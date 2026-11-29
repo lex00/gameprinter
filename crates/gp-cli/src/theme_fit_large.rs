@@ -265,8 +265,12 @@ pub(crate) fn conform(
     // A crisp edge like the original's: a dark outline one picture pixel
     // wide along the outline, in a shade of the color beside it (the
     // owner, 2026-11-29: crummy edges).
+    // Past the picture's sides counts as the figure: a part cut from a
+    // whole figure meets the next part there, and a waist-up figure goes on
+    // behind the counter, so the picture's edge is no outline (owner
+    // 2026-11-29: dark lines drawn across the bartender where his parts meet).
     let solid = |img: &Rgba, x: i64, y: i64| {
-        x >= 0 && y >= 0 && x < i64::from(img.width) && y < i64::from(img.height) && img.get(x as u32, y as u32)[3] >= 128
+        x < 0 || y < 0 || x >= i64::from(img.width) || y >= i64::from(img.height) || img.get(x as u32, y as u32)[3] >= 128
     };
     // The edge's own colors are the model's fringe (its light backdrop
     // blended in: white rims round a hat, owner 2026-11-29): every pixel
@@ -281,15 +285,6 @@ pub(crate) fn conform(
         for x in 0..iw {
             if !solid(&img, x as i64, y as i64) {
                 depth[y * iw + x] = 0;
-                q.push_back((x, y));
-            }
-        }
-    }
-    // Past the picture's sides is outside too.
-    for y in 0..ih {
-        for x in 0..iw {
-            if depth[y * iw + x] == u32::MAX && (x == 0 || y == 0 || x + 1 == iw || y + 1 == ih) {
-                depth[y * iw + x] = 1;
                 q.push_back((x, y));
             }
         }
@@ -638,6 +633,7 @@ pub(crate) fn fit_large(
     rom: Option<&Path>,
     conform_to: Option<f64>,
     bank: Option<u8>,
+    only: &[String],
     paths: &Paths,
 ) -> Result<Outcome> {
     let tdir = crate::theme_kit::template_dir(game)?;
@@ -702,6 +698,9 @@ pub(crate) fn fit_large(
             continue;
         };
         for c in &s.cells {
+            if !only.is_empty() && !only.iter().any(|o| o == &c.cell) {
+                continue;
+            }
             // A figure's pose drawn whole: placed by its parts' bodies,
             // then cut at their seams, each picture once.
             if !c.parts.is_empty() {
@@ -722,13 +721,16 @@ pub(crate) fn fit_large(
                     // In a bank, only a banked picture the theme draws is
                     // its own; the plain name's is the other characters'.
                     let out_name = banked(&name);
-                    let partial = bank.is_some()
-                        && name.starts_with("sprite-")
+                    // A part the theme draws partly (it clears some pens and
+                    // lays its own glass or tap over the rest) gets the new
+                    // picture at the pens kept, the theme's also over it,
+                    // banked or not (owner 2026-11-29: the bartender's
+                    // drinking and pouring poses kept the old arm).
+                    let partial = name.starts_with("sprite-")
                         && rules.recolor.iter().any(|r| r.build == name);
                     if drawn.contains_key(&out_name)
                         || rules.pics.iter().any(|p| p.build == out_name)
-                        || (bank.is_none() && rules.also.iter().any(|p| p.build == name))
-                        || (bank.is_some() && !partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
+                        || (!partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
                     {
                         continue;
                     }
@@ -808,7 +810,7 @@ pub(crate) fn fit_large(
             record.push(line);
         }
     }
-    for p in &manifest.pictures {
+    for p in manifest.pictures.iter().filter(|_| only.is_empty()) {
         let Some(slot) = kit.art.iter().find(|a| a.id == p.slot) else {
             continue;
         };

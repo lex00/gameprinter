@@ -238,6 +238,11 @@ pub enum ThemeCmd {
         /// plain name's `also` lines.
         #[arg(long, requires = "large")]
         bank: Option<u8>,
+        /// With --large: fit only these cells (`B01,R03`), leaving every
+        /// other picture of the theme as it is (one character in a colour
+        /// bank, another under plain names).
+        #[arg(long, value_delimiter = ',', requires = "large")]
+        only: Vec<String>,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -585,6 +590,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             conform,
             outline,
             bank,
+            only,
             ..
         } => crate::theme_fit_large::fit_large(
             game,
@@ -594,6 +600,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             rom.as_deref(),
             (*conform).then_some(*outline),
             *bank,
+            only,
             paths,
         ),
         ThemeCmd::Fit {
