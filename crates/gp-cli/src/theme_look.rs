@@ -2104,7 +2104,8 @@ fn board_seen(
 fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit, r: &mut Report) {
     let ruled = ruled_names(rules);
     let pics: BTreeSet<&str> = ruled.iter().map(String::as_str).collect();
-    let screen = |n: &str| !n.starts_with("sprite-") && !n.starts_with("counter-");
+    let all_screens = board_screens(k);
+    let screen = |n: &str| all_screens.contains(n);
     let screens: Vec<&str> = k
         .names
         .iter()
@@ -2153,6 +2154,18 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
     }
 }
 
+/// A board's screens: its `board-screen` slots and stages, the names the
+/// kit gives at a whole screen's size. A sprite, a counter's digit or tile
+/// and a font's letter (`letter-A`, `letter-x03a`) are pictures a `pic`
+/// line draws, never a screen (look-check-calls-letters-painted-screens).
+fn board_screens(k: &crate::theme_board::BoardKit) -> BTreeSet<&str> {
+    k.names
+        .iter()
+        .filter(|(_, size)| *size == gp_look::board::SCREEN_SIZE)
+        .map(|(n, _)| n.as_str())
+        .collect()
+}
+
 /// A board's screen a `pic` or `timed` line draws as one picture: a room is
 /// built from the theme's pieces on the screen's own cells (`#+ room`), so
 /// its layout comes from the player's romset and the theme holds none of
@@ -2165,12 +2178,7 @@ fn painted_rooms(
     k: &crate::theme_board::BoardKit,
     r: &mut Report,
 ) {
-    let screens: BTreeSet<&str> = k
-        .names
-        .iter()
-        .map(|(n, _)| n.as_str())
-        .filter(|n| !n.starts_with("sprite-") && !n.starts_with("counter-"))
-        .collect();
+    let screens = board_screens(k);
     let drawn = rules
         .pics
         .iter()
@@ -4586,6 +4594,61 @@ mod tests {
         let mut r = Report::default();
         painted_rooms(&rules, text, "theme/art.txt", &k, &mut r);
         assert!(r.found.is_empty(), "{:?}", r.found);
+    }
+
+    /// A board's screens are its screen slots, the names of a screen's
+    /// size, never its font's letters (look-check-calls-letters-painted-screens):
+    /// a `pic letter-A` line is a letter drawn, not a screen painted whole,
+    /// and a letter with nothing drawn is a picture left, not a screen.
+    #[test]
+    fn a_boards_letters_are_never_taken_for_painted_screens() {
+        let k = crate::theme_board::BoardKit {
+            names: vec![
+                ("rooftop".into(), [512, 480]),
+                ("sprite-cab-4d".into(), [32, 32]),
+                ("counter-score-0".into(), [16, 16]),
+                ("letter-A".into(), [16, 16]),
+                ("letter-Z".into(), [16, 16]),
+                ("letter-x03a".into(), [16, 16]),
+            ],
+            present: gp_present::Present::default(),
+            seen: None,
+            sheet: PathBuf::from("/made/up/board"),
+        };
+        let problems = |r: &Report| -> Vec<String> {
+            r.found
+                .iter()
+                .filter(|f| f.level == Level::Problem)
+                .map(|f| f.text.clone())
+                .collect()
+        };
+        let letters = "gp-art 1\nscale 2\npic letter-A art/a.png 16 16 0 0\npic letter-x03a art/colon.png 16 16 0 0\n";
+        let rules = ArtRules::read(letters).unwrap();
+        let mut r = Report::default();
+        painted_rooms(&rules, letters, "theme/art.txt", &k, &mut r);
+        assert!(problems(&r).is_empty(), "{:?}", problems(&r));
+        // The screen painted whole is still one.
+        let text = format!("{letters}pic rooftop art/rooftop.png 512 480 0 0\n");
+        let rules = ArtRules::read(&text).unwrap();
+        let mut r = Report::default();
+        painted_rooms(&rules, &text, "theme/art.txt", &k, &mut r);
+        let p = problems(&r);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with("draws the board's screen rooftop as one picture"),
+            "{p:?}"
+        );
+        // With nothing drawn for the screen, it alone is the screen left.
+        let rules = ArtRules::read(letters).unwrap();
+        let mut r = Report::default();
+        board_drawn(&rules, "theme/art.txt", &k, &mut r);
+        let p = problems(&r);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("1 screen with nothing drawn for it") && p[0].contains(": rooftop."),
+            "{p:?}"
+        );
+        assert!(!p[0].contains("letter-"), "{p:?}");
     }
 
     /// The check reads a `#+ under` line and a `#+ room_react_stagger`

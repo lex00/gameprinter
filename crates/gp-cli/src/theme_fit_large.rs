@@ -188,7 +188,14 @@ pub(crate) fn conform(
         let mut uneven = (-1.0, ((1.0, 1.0), 0.0, 0.0));
         for (ki, ri) in (0..10).flat_map(|ki| (0..5).map(move |ri| (ki, ri))) {
             let kx = 0.8 + 0.05 * f64::from(ki);
-            let k = (kx, if ri == 2 { kx } else { kx * (0.9 + 0.05 * f64::from(ri)) });
+            let k = (
+                kx,
+                if ri == 2 {
+                    kx
+                } else {
+                    kx * (0.9 + 0.05 * f64::from(ri))
+                },
+            );
             let mut dy = -reach;
             while dy <= reach {
                 let mut dx = -reach;
@@ -213,9 +220,17 @@ pub(crate) fn conform(
                     either += u32::from(a || o);
                 }
             }
-            if either == 0 { 0.0 } else { f64::from(both) / f64::from(either) }
+            if either == 0 {
+                0.0
+            } else {
+                f64::from(both) / f64::from(either)
+            }
         };
-        best = if uneven.0 >= 0.0 && full(uneven.1) > full(even.1) + 1e-9 { uneven.1 } else { even.1 };
+        best = if uneven.0 >= 0.0 && full(uneven.1) > full(even.1) + 1e-9 {
+            uneven.1
+        } else {
+            even.1
+        };
     }
     let (k, dx, dy) = best;
     let mut moved = Rgba::new(pic.width, pic.height);
@@ -271,7 +286,16 @@ pub(crate) fn conform(
                     continue;
                 }
                 let (mut n, mut sum) = (0u32, [0u32; 3]);
-                for (ox, oy) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                for (ox, oy) in [
+                    (-1i64, -1i64),
+                    (0, -1),
+                    (1, -1),
+                    (-1, 0),
+                    (1, 0),
+                    (-1, 1),
+                    (0, 1),
+                    (1, 1),
+                ] {
                     let (nx, ny) = (x as i64 + ox, y as i64 + oy);
                     if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                         continue;
@@ -283,8 +307,9 @@ pub(crate) fn conform(
                         }
                     }
                 }
-                if n > 0 {
-                    ring.push((y * w + x, [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]));
+                let mean = |s: u32| s.checked_div(n).map(|v| v as u8);
+                if let (Some(r), Some(g), Some(b)) = (mean(sum[0]), mean(sum[1]), mean(sum[2])) {
+                    ring.push((y * w + x, [r, g, b, 255]));
                 }
             }
         }
