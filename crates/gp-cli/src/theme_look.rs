@@ -103,6 +103,20 @@ pub enum LookCmd {
         #[arg(long = "not", value_name = "CLASS", num_args = 1..)]
         not: Vec<String>,
     },
+    /// What of an arcade game's board a large-art theme leaves to the board
+    /// though it has a picture for it: it plays the game's corpus clips
+    /// (every one, or each --clip) on your own romset, draws each frame as
+    /// the page does, and lists each sprite the board still draws whose
+    /// name the theme has a picture by (plain or NAME@BANK), and each
+    /// sprite the board still draws of a body the theme draws only in part,
+    /// as stretches of frames (clip, frames, body, entity, code, bank, the
+    /// name). Exits 1 on any, else 0. With --look A-B it writes those frames
+    /// of each clip as the board's own picture beside the theme's, outside
+    /// any repo.
+    ///
+    /// Example: gp theme look coverage ~/my-theme --game rooftop --clip
+    /// rooftop.l1.001 --look 120-180
+    Coverage(crate::theme_coverage::CoverageArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
     /// lists (still to draw), a README and a .gitattributes. Writes nothing
@@ -266,6 +280,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         LookCmd::Where(a) => crate::theme_where::run(a, paths),
         LookCmd::Check { dir, game, rom } => check(dir, game, rom.as_deref(), paths),
+        LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Cells {
             dir,
             game,

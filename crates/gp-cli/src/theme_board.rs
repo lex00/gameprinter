@@ -190,7 +190,7 @@ pub(crate) fn new_lines(
 }
 
 /// Whether a folder is inside a git repository (a `.git` in it or above).
-fn in_repo(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn in_repo(dir: &Path) -> Option<PathBuf> {
     let mut d = dir.canonicalize().ok().or_else(|| Some(dir.to_owned()))?;
     loop {
         if d.join(".git").exists() {
@@ -204,7 +204,7 @@ fn in_repo(dir: &Path) -> Option<PathBuf> {
 
 /// The nearest existing folder at or above `p`, so a folder still to be
 /// made is judged by where it would go.
-fn existing(p: &Path) -> PathBuf {
+pub(crate) fn existing(p: &Path) -> PathBuf {
     let mut d = p.to_owned();
     while !d.exists() {
         if !d.pop() {
@@ -218,15 +218,17 @@ fn existing(p: &Path) -> PathBuf {
 /// power-on with its clip's `inputs/ID.presses` after it, as frames.
 /// A recorded play from power-on: its name, the set its log names (an
 /// arcade log's `arcade SET` line), the log's frames as the original takes
-/// them and as the model takes them.
-struct Play {
-    name: String,
-    set: Option<String>,
-    log: Vec<gp_evidence::input_log::InputFrame>,
-    frames: Vec<gp_runtime::InputFrame>,
+/// them and as the model takes them, and how many of them come before the
+/// clip (its start; 0 for a start with no clip after it).
+pub(crate) struct Play {
+    pub(crate) name: String,
+    pub(crate) set: Option<String>,
+    pub(crate) log: Vec<gp_evidence::input_log::InputFrame>,
+    pub(crate) frames: Vec<gp_runtime::InputFrame>,
+    pub(crate) start: usize,
 }
 
-fn plays(game: &Path) -> Result<Vec<Play>> {
+pub(crate) fn plays(game: &Path) -> Result<Vec<Play>> {
     let dir = game.join("inputs");
     let mut starts: Vec<PathBuf> = fs::read_dir(&dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -255,7 +257,9 @@ fn plays(game: &Path) -> Result<Vec<Play>> {
             .unwrap_or_default();
         let mut log = log_of(&s)?;
         let clip = dir.join(format!("{name}.presses"));
+        let mut start = 0;
         if clip.is_file() {
+            start = log.frames.len();
             log.frames.extend(log_of(&clip)?.frames);
         }
         out.push(Play {
@@ -263,6 +267,7 @@ fn plays(game: &Path) -> Result<Vec<Play>> {
             frames: crate::run::frames(&log),
             log: log.frames,
             name,
+            start,
         });
     }
     Ok(out)

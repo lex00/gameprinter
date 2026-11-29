@@ -1609,18 +1609,43 @@ impl Companion {
         state: &[u8],
         shown: &[bool],
     ) -> Result<Option<Themed>, String> {
-        let (w, shown) = self.lagged(state, shown)?;
+        let w = World::from_canonical(&self.spec, state)?;
+        let mut lag = self
+            .lag
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(self
+            .art
+            .themed_lagged(theme, &mut lag, &self.present, &self.spec, &w, shown))
+    }
+}
+
+impl BoardArt {
+    /// [`BoardArt::themed`] of a frame played in turn, as the page draws
+    /// it ([`Companion::themed`]): its sprites a frame late (`lag`, kept by
+    /// the caller over the frames), the painter keeping to its bodies
+    /// across a drop of removed ones, ranked by the scene of the lagged
+    /// world. For a tool that plays clips natively (`gp theme look
+    /// coverage`).
+    pub fn themed_lagged(
+        &self,
+        theme: &mut BoardTheme,
+        lag: &mut SpriteLag,
+        present: &gp_present::Present,
+        spec: &Spec,
+        w: &World,
+        shown: &[bool],
+    ) -> Option<Themed> {
+        let (w, shown) = lag
+            .lagged(self, w, shown)
+            .unwrap_or_else(|| (w.clone(), shown.to_vec()));
         // The painter keeps to its bodies across a drop of removed ones
         // (core `level.drop_removed`), on the frame it steps on to.
         if theme.last.is_some_and(|l| l + 1 == w.frame) {
-            let lag = self
-                .lag
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             theme.painter.drop_bodies(lag.dropped());
         }
-        let scene = gp_present::Animator::new().scene(&self.present, &self.spec, &w);
-        Ok(self.art.themed(theme, &w, &shown, &scene.rank))
+        let scene = gp_present::Animator::new().scene(present, spec, &w);
+        self.themed(theme, &w, &shown, &scene.rank)
     }
 }
 
@@ -1691,6 +1716,11 @@ pub struct Themed {
     pub picture: Picture,
     pub frame: gp_present::art::ArtFrame,
     pub board_at: usize,
+    /// By `picture.drawn`: whether the board still draws that sprite (the
+    /// theme left it the game's own), for a tool that asks what of a frame
+    /// the theme covers (`gp theme look coverage`). Empty where nobody
+    /// asked.
+    pub kept: Vec<bool>,
 }
 
 impl BoardArt {
@@ -2234,10 +2264,19 @@ impl BoardArt {
                 }
             }
         }
+        let kept = picture
+            .drawn
+            .iter()
+            .map(|d| {
+                !omit.bodies.get(d.body).copied().unwrap_or(false)
+                    && !omit.parts.contains(&(d.body, d.extra))
+            })
+            .collect();
         Some(Themed {
             picture,
             frame: gp_present::art::ArtFrame { draws, ..f },
             board_at,
+            kept,
         })
     }
 }
@@ -4564,5 +4603,82 @@ asset = "stage2"
         let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
         let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
         assert!(BoardArt::load(&model, &spec, dir.path()).unwrap().is_none());
+    }
+
+    /// A themed frame says, by sprite drawn, which the board still draws:
+    /// a body with two sprites whose theme names one keeps the other the
+    /// board's; a body whose one sprite the theme names keeps none; one it
+    /// names nothing of keeps all. Played in turn (`themed_lagged`) the
+    /// sprites are a frame late, as the page draws them (row
+    /// theme-coverage-over-clips).
+    #[test]
+    fn a_themed_frame_says_which_sprites_the_board_still_draws() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let text = MODEL.replace(
+            "flags = { word = 1 }\n",
+            "flags = { word = 1 }\n\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\nflags = { number = 3 }\n",
+        );
+        let model = Model::parse(&text).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let mut w = World::default();
+        w.bodies.push(gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(53),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            // Its own sprite picture 2, its other sprite picture 1.
+            ext: [0, 0x0203, 1, 0],
+            ..Default::default()
+        });
+        let kept = |pics: &str, w: &World| {
+            let mut theme = art.theme(&format!("gp-art 1\nscale 2\n{pics}")).unwrap();
+            let t = art.themed(&mut theme, w, &[true], &[u32::MAX]).unwrap();
+            assert_eq!(t.kept.len(), t.picture.drawn.len());
+            t.picture
+                .drawn
+                .iter()
+                .zip(&t.kept)
+                .map(|(d, k)| (d.code, *k))
+                .collect::<Vec<_>>()
+        };
+        let other = "pic sprite-player-01 mug.png 32 32 0 0\n";
+        let own = "pic sprite-player-02 body.png 32 32 0 0\n";
+        assert_eq!(
+            kept(other, &w),
+            [(2, true), (1, false)],
+            "only the named one is the theme's"
+        );
+        let mut alone = w.clone();
+        alone.bodies[0].ext[2] = 0;
+        assert_eq!(
+            kept(own, &alone),
+            [(2, false)],
+            "its one sprite is the theme's"
+        );
+        assert_eq!(kept(other, &alone), [(2, true)], "nothing of it is named");
+
+        // Played in turn: the second frame's sprite stands where the body
+        // stood on the first.
+        let present = art.present();
+        let mut theme = art.theme(&format!("gp-art 1\nscale 2\n{own}")).unwrap();
+        let mut lag = SpriteLag::default();
+        alone.frame = 1;
+        let first = art
+            .themed_lagged(&mut theme, &mut lag, &present, &spec, &alone, &[true])
+            .unwrap();
+        let mut next = alone.clone();
+        next.frame = 2;
+        next.bodies[0].x = gp_sim::Fx::from_int(80);
+        let second = art
+            .themed_lagged(&mut theme, &mut lag, &present, &spec, &next, &[true])
+            .unwrap();
+        assert_eq!(second.picture.drawn[0].rect, first.picture.drawn[0].rect);
+        assert_ne!(
+            art.draw(&next, &[true], &[u32::MAX]).unwrap().drawn[0].rect,
+            first.picture.drawn[0].rect
+        );
+        assert_eq!(second.kept, [false]);
     }
 }

@@ -336,6 +336,7 @@ mod tests {
             picture: pic(pens.clone()),
             frame: d.clone(),
             board_at: 0,
+            kept: Vec::new(),
         };
         assert_eq!(
             themed_picture_bytes(&plain.picture),
@@ -369,6 +370,7 @@ mod tests {
             picture: pic(pens),
             frame: d,
             board_at: 1,
+            kept: Vec::new(),
         };
         let b = themed_bytes(&t);
         assert_eq!(b[4 + 4], 64);
