@@ -1914,6 +1914,30 @@ fn enhance_calls(
             })
             .copied()
             .unwrap_or("1024:1024");
+        // The piece padded with its backdrop to the output's own shape,
+        // centred, so the picture sent and the picture made line up point
+        // for point and "the same size as @orig" is the same pixels (owner
+        // 2026-11-29: a 1:2 crop made into 2:3 came back a smaller figure).
+        if let Ok(img) = Rgba::load(&piece) {
+            let (rw_, rh_) = ratio.split_once(':').and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))).unwrap_or((1.0, 1.0));
+            let a = rw_ / rh_.max(1.0);
+            let (w0, h0) = (f64::from(img.width), f64::from(img.height));
+            let (nw, nh) = if w0 / h0 < a { ((h0 * a).round() as u32, img.height) } else { (img.width, (w0 / a).round() as u32) };
+            if (nw, nh) != (img.width, img.height) {
+                let ground = if gray { [255, 255, 255, 255] } else { [255, 0, 255, 255] };
+                let mut out = Rgba::new(nw, nh);
+                for p in &mut out.pixels {
+                    *p = ground;
+                }
+                let (ox, oy) = ((nw - img.width) / 2, (nh - img.height) / 2);
+                for y in 0..img.height {
+                    for x in 0..img.width {
+                        out.set(ox + x, oy + y, img.get(x, y));
+                    }
+                }
+                fs::write(&piece, out.png())?;
+            }
+        }
         // The silhouette beside the art: a model given only the art
         // redraws the figure at its own size and place, so it gets the
         // outline as a flat black shape on white, the same size.
