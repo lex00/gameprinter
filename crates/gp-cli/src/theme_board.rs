@@ -615,7 +615,10 @@ pub(crate) fn piece(
         .max()
         .unwrap_or(side)
         .max(least.map_or(0, |l| l[1]));
-    let k = scale.unwrap_or_else(|| (small / w.max(h)).max(1));
+    // Four times the original by default (each pixel a 4 by 4 block, as the
+    // characters were made, owner 2026-11-29), less where that passes the
+    // largest piece.
+    let k = scale.unwrap_or_else(|| (small / w.max(h)).clamp(1, 4));
     if w * k > small || h * k > small {
         bail!(
             "the piece would be {} by {} pixels; a piece is at most {small} a side (a sprite or a figure, never a screen)",

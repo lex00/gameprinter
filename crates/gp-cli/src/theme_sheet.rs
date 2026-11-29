@@ -834,6 +834,59 @@ fn figure_pose(f: &FigureOf, words: &BTreeMap<String, String>) -> String {
     s
 }
 
+/// Each cell's pose words as the kit has them now (`[art.frames]` of its
+/// pictures, a figure's body first and then its other parts), by cell id:
+/// a words file changed since the sheets were made reaches the next call
+/// (owner 2026-11-29: a bartender's new words never reached his prompt).
+/// Empty when the kit can't be read.
+pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok((m, _)) = crate::theme::read_model(tdir) else {
+        return out;
+    };
+    let (id, _, _) = crate::theme_kit::manifest(tdir);
+    let local: Option<Local> = fs::read_to_string(crate::theme_kit::local_dir(paths, &id).join("local.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let Ok((kit, _)) = crate::theme_kit::kit_with_local(&m, &id, tdir, local.as_ref()) else {
+        return out;
+    };
+    let words = picture_words(&m, &kit);
+    for s in &man.sheets {
+        for c in &s.cells {
+            let pose = if let Some(first) = c.parts.first() {
+                let mut p = words.get(&first.picture).cloned().unwrap_or_default();
+                for part in c.parts.iter().skip(1) {
+                    if let Some(w) = words.get(&part.picture)
+                        && !p.contains(w.as_str())
+                    {
+                        p.push_str(&format!("; with {w}"));
+                    }
+                }
+                p
+            } else {
+                let Some(a) = kit.art.iter().find(|a| a.id == c.slot) else {
+                    continue;
+                };
+                let mut said: Vec<String> = Vec::new();
+                for n in &c.frame_names {
+                    if let Some(k) = a.frame_names.iter().position(|x| x == n)
+                        && let Some(w) = a.poses.get(k).filter(|w| !w.trim().is_empty())
+                        && !said.contains(w)
+                    {
+                        said.push(w.clone());
+                    }
+                }
+                said.join("; ")
+            };
+            if !pose.trim().is_empty() {
+                out.insert(c.cell.clone(), pose);
+            }
+        }
+    }
+    out
+}
+
 /// Each board picture's words from the kit (`[art.frames]`), by picture
 /// name; a picture with only its code for words has none.
 fn picture_words(m: &gp_model::Model, kit: &crate::theme_kit::Kit) -> BTreeMap<String, String> {
