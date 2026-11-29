@@ -232,4 +232,81 @@ mod tests {
         assert!(get("nope", &none).is_none());
         assert_eq!(list()["prompts"].as_array().unwrap().len(), SOURCES.len());
     }
+
+    /// The audit of what the prompts and the sessions' memory notes ask of
+    /// an agent (row skills-memory-audit): a rule only words hold works only
+    /// while an agent reads and follows them, so each is held by code, or a
+    /// row is filed to put it in code.
+    const AUDIT: &str = include_str!("../../../docs/research/skills-memory-audit.md");
+
+    /// The audit's rules table: each line `| ID | FROM | RULE | HELD BY |
+    /// LEFT |`, LEFT what the code doesn't hold yet.
+    fn audit_rules() -> Vec<[String; 5]> {
+        AUDIT
+            .lines()
+            .filter(|l| l.starts_with("| ") && !l.starts_with("| ID "))
+            .filter_map(|l| {
+                let cells: Vec<String> = l
+                    .trim()
+                    .trim_matches('|')
+                    .split(" | ")
+                    .map(|c| c.trim().to_owned())
+                    .collect();
+                <[String; 5]>::try_from(cells).ok()
+            })
+            .collect()
+    }
+
+    /// The `code` spans of a cell.
+    fn spans(cell: &str) -> Vec<&str> {
+        cell.split('`').skip(1).step_by(2).collect()
+    }
+
+    #[test]
+    fn every_skill_rule_is_held_by_code_or_a_row() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let rules = audit_rules();
+        assert!(
+            rules.len() >= 10,
+            "the audit's table has {} rules",
+            rules.len()
+        );
+        assert_eq!(
+            rules.len(),
+            AUDIT.lines().filter(|l| l.starts_with("| ")).count() - 1,
+            "a line of the audit's table hasn't five cells"
+        );
+        let mut ids = std::collections::BTreeSet::new();
+        for [id, from, rule, held, _] in &rules {
+            assert!(ids.insert(id.clone()), "rule {id} is listed twice");
+            assert!(!rule.is_empty(), "rule {id} says nothing");
+            let known = SOURCES.iter().any(|s| s.name == from) || from.starts_with("memory ");
+            assert!(known, "rule {id} is from {from}: no prompt or memory note");
+            if let Some(code) = held.strip_prefix("code ") {
+                let paths = spans(code);
+                assert!(!paths.is_empty(), "rule {id}: code names no file");
+                for p in paths {
+                    assert!(root.join(p).exists(), "rule {id}: no file {p}");
+                }
+            } else if let Some(row) = held.strip_prefix("row ") {
+                let names = spans(row);
+                assert!(!names.is_empty(), "rule {id}: names no row");
+                for n in names {
+                    let kebab = !n.is_empty()
+                        && n.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                    assert!(kebab, "rule {id}: {n} is not a row's name");
+                }
+            } else {
+                panic!("rule {id} is held by neither code nor a row: {held}");
+            }
+        }
+        for s in SOURCES {
+            assert!(
+                rules.iter().any(|[_, from, ..]| from == s.name),
+                "{}: none of its rules is in the audit",
+                s.path
+            );
+        }
+    }
 }
