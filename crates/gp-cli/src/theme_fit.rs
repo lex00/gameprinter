@@ -7,7 +7,7 @@
 //!
 //! | Step | What |
 //! |---|---|
-//! | Background | Clear where the picture has alpha; else the key color (magenta) wherever it is, or else a flood from the edges over the edge's most common color |
+//! | Background | Clear where the picture has alpha; else, on a key (magenta) ground, a flood from the edges over key-like pixels and the key itself (each channel within 24) wherever it is; or else a flood from the edges over the edge's most common color (within 40). A figure's own colors near the ground are kept inside its outline |
 //! | Figure | The opaque pixels' box. One scale per slot (the largest any frame needs, never smaller than the sheet's box), so every frame keeps the same size |
 //! | Place | By the anchor: a sheet cell's figure keeps its place against the cell's box and line; a loose picture's stands on the slot's bottom, centered |
 //! | Downscale | Area averaging: a slot pixel is opaque when half its footprint is, colored by the mean of the opaque pixels in it |
@@ -70,12 +70,28 @@ pub fn area_scale(img: &Rgba, w: u32, h: u32) -> Rgba {
 
 /// Whether a color reads as the key color: strong red and blue, little
 /// green (the sheet's magenta, its box and line, and a model's drift).
+/// Wide, so it clears only through the flood from the edges: a figure's
+/// own pink or purple inside its outline is kept
+/// (theme-fit-refuses-a-colour-distance-key).
 pub fn is_key(p: [u8; 4]) -> bool {
     p[0] > 150 && p[2] > 150 && p[1] < 110 && p[0].abs_diff(p[2]) < 90
 }
 
-/// The picture with its background clear: alpha when it has any, else the
-/// key color when its edge is mostly key, else a flood from the edges.
+/// How far each channel of a pixel may be from the sheet's key and still be
+/// the key wherever it is: a hole of plain ground the flood can't reach.
+pub const KEY_EXACT: u8 = 24;
+
+/// Whether a pixel is the sheet's key itself, each channel within
+/// [`KEY_EXACT`] of it.
+pub fn is_exact_key(p: [u8; 4]) -> bool {
+    let k = crate::theme_sheet::KEY;
+    (0..3).all(|i| p[i].abs_diff(k[i]) <= KEY_EXACT)
+}
+
+/// The picture with its background clear: alpha when it has any; else,
+/// when its edge is mostly key, a flood from the edges over key-like
+/// pixels and the key itself wherever it is; else a flood from the edges
+/// over what is near the edge's most common color.
 pub fn clear_background(img: &Rgba) -> Rgba {
     let mut out = img.clone();
     if img.pixels.iter().any(|p| p[3] < 128) {
@@ -91,8 +107,9 @@ pub fn clear_background(img: &Rgba) -> Rgba {
     let edge = edge_of(img);
     let keyed = edge.iter().filter(|(x, y)| is_key(img.get(*x, *y))).count();
     if keyed * 2 > edge.len() {
+        let mut out = flood_from_edges(img, is_key);
         for p in &mut out.pixels {
-            if is_key(*p) {
+            if is_exact_key(*p) {
                 *p = [0; 4];
             }
         }
@@ -735,6 +752,47 @@ mod tests {
             (10, 30),
         );
         assert_eq!(opaque_box(&clear_background(&w)), Some([5, 8, 15, 38]));
+    }
+
+    #[test]
+    fn a_near_backdrop_pixel_inside_a_figure_is_kept() {
+        // theme-fit-refuses-a-colour-distance-key: on a magenta ground, a
+        // pink pixel inside the figure (key-like, not the key) is kept, and
+        // a hole of the key itself inside it is cleared.
+        let mut k = figure(
+            40,
+            40,
+            [255, 0, 255, 255],
+            [20, 120, 60, 255],
+            (10, 10),
+            (20, 20),
+        );
+        let pink = [200, 60, 190, 255];
+        assert!(is_key(pink) && !is_exact_key(pink));
+        k.set(15, 15, pink);
+        k.set(24, 24, [250, 8, 244, 255]);
+        let c = clear_background(&k);
+        assert_eq!(c.get(15, 15), pink);
+        assert_eq!(c.get(24, 24)[3], 0);
+        assert_eq!(c.get(0, 0)[3], 0);
+        // A key-like drift on the ground that reaches the edge goes too.
+        k.set(5, 5, pink);
+        assert_eq!(clear_background(&k).get(5, 5)[3], 0);
+        // On a pale blue ground, flooded from the edge: a near-blue pixel
+        // inside the figure is kept.
+        let mut b = figure(
+            40,
+            40,
+            [180, 210, 240, 255],
+            [20, 120, 60, 255],
+            (10, 10),
+            (20, 20),
+        );
+        let near = [190, 215, 235, 255];
+        b.set(18, 18, near);
+        let c = clear_background(&b);
+        assert_eq!(c.get(18, 18), near);
+        assert_eq!(opaque_box(&c), Some([10, 10, 30, 30]));
     }
 
     #[test]

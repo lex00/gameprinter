@@ -7,7 +7,7 @@
 //!
 //! | Step | What |
 //! |---|---|
-//! | Backdrop | Fit's ([`crate::theme_fit::clear_background`]): alpha, the key color (magenta) wherever it is, or a flood from the edge over the edge's commonest color. With `--key`, every pixel near that color, inside the object too |
+//! | Backdrop | Fit's ([`crate::theme_fit::clear_background`]): alpha, a flood from the edges over the key colors (magenta) with the key itself cleared wherever it is, or a flood from the edge over the edge's commonest color. With `--key`, every pixel near that color, inside the object too |
 //! | Rim | An object pixel beside the cleared backdrop that is a mix of its neighbour and the backdrop's color is cleared too, three pixels deep |
 //! | Objects | The opaque pixels' 8-connected parts; a part under a fiftieth of the largest is a speck and dropped. With `--each`, each part is an object, in reading order (rows, then left to right) |
 //! | Mirror, lean | `--flip` mirrors it; `--lean K` moves each row K pixels a row right of the row below it (negative: left), the bottom row kept |

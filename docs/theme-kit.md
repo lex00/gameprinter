@@ -272,7 +272,7 @@ To retry some cells, `gp theme sheet GAME -o DIR --retry D03,F02` writes `retry-
 
 | Step | What |
 |---|---|
-| Background | Clear where the picture has alpha; else the key color wherever it is (strong red and blue, little green: the magenta, the box, the line) when the edge is mostly key; else a flood from the edges over the edge's most common color |
+| Background | Clear where the picture has alpha; else, when the edge is mostly key, a flood from the edges over key-like pixels (strong red and blue, little green: the magenta, the box, the line, a model's drift) and the key itself (each channel within 24 of `#FF00FF`) wherever it is, so a pink or purple inside a figure stays (before 2026-11-29 every key-like pixel went, inside the figure too); else a flood from the edges over what is within 40 (RGB distance) of the edge's most common color. A flood stops at the figure's outline: a figure color near the ground is lost only where it touches the ground, so draw figures with a dark rim. Test `theme_fit::tests::a_near_backdrop_pixel_inside_a_figure_is_kept` |
 | Figure | The opaque pixels' box. One scale per slot, the largest any of its frames needs (to fit the original's body, for a loose picture), and never smaller than the grid's box, so every frame of a slot keeps one size |
 | Place | By the anchor: a cell's figure keeps its place against the cell's box and line; a loose picture's fills the original's body in its frame and stands on its bottom ("Gameplay geometry"), or without the local bodies stands on the slot's bottom, centered |
 | Downscale | Area averaging: a slot pixel is opaque when half its footprint is, colored by the mean of what's opaque in it (nearest before 2026-11-03) |
@@ -288,7 +288,7 @@ The tiles are then cut as before: three tones a tile, the tones' colors the art'
 | Step | What |
 |---|---|
 | Which pictures | Each cell's `pictures` from sheets.json (else the board's names, else the game's build, which needs the ROM): one new picture for each game picture the cell stands for |
-| Background | As above: alpha, the key color, or a flood from the edges. No color-distance key |
+| Background | As above: alpha, or a flood from the edges (over key-like pixels, with the key itself cleared anywhere, or over the edge's color). No color-distance key over the whole picture |
 | Place | The figure's box is moved and scaled, one scale both ways, to fill the original's body in that frame (the local part's `board_bodies` or `bodies`): it stands on the body's bottom, centered on its middle. Without a body (a digit) it keeps its place against the cell's box |
 | Scale | To the game picture's size times the theme's `scale` (`--scale`, else art.txt's, else 2 for a board's 512 by 480 picture and 6 otherwise), by area averaging: a pixel is solid when half its area is figure and takes the mean color of the figure's pixels in it only, so no backdrop color reaches an edge. Lone pixels are dropped. No glow or rim is added |
 | Rules | A picture in `theme/art/` and a `pic NAME art/NAME.png W H 0 0` line in `theme/art.txt` for each, at the game picture's own size and place; a line for a picture drawn now replaces its old one, and every other line stays |
@@ -321,7 +321,7 @@ A picture made for one game picture of a large-art theme (a model's answer to a 
 
 | Step | What |
 |---|---|
-| Backdrop | As fit's: alpha, the key color (magenta) wherever it is, or a flood from the edges over the edge's most common color, so a white inside the object stays. `--key COLOR` (RRGGBB, `white`, `magenta`) clears every pixel near that color, inside the object too |
+| Backdrop | As fit's: alpha, a flood from the edges over the key colors (magenta) with the key itself cleared wherever it is, or a flood from the edges over the edge's most common color, so a white inside the object stays. `--key COLOR` (RRGGBB, `white`, `magenta`) clears every pixel near that color, inside the object too |
 | Rim | An object pixel beside the cleared backdrop that is a mix of its neighbour's color and the backdrop's is cleared too, up to three pixels deep |
 | Objects | The 8-connected parts left; a part under a fiftieth of the largest is a speck and dropped. `--each` cuts each part of a sheet as an object of its own, in reading order (rows top to bottom, each left to right), into `STEM-N.png` beside OUT, or `NAME.png` when `--for` names each |
 | Mirror, lean | `--flip` mirrors left to right; `--lean K` moves each row K pixels right of the row below it (negative: left), the bottom row kept |
