@@ -466,6 +466,100 @@
       ],
       "type": "object"
     },
+    "BoardPose": {
+      "additionalProperties": false,
+      "description": "One pose of a board-drawn body (feature `sprite.board.poses`): its\ncodes are byte `column` of each row of the `rows` table `rows` (or of\nrow `row` alone), plus `plus`, and with `toggle` each code xor it too,\nas a program that flips a code's low bit for a two-picture walk.",
+      "properties": {
+        "column": {
+          "description": "The byte of each row that holds the code.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extra": {
+          "description": "Which of the body's sprites shows it: the k-th of `extra` (from 0).\nWithout it, the body's own.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "groups": {
+          "description": "How the table's rows group, outermost first: row r is in group\n`(r / every) % of + 1` of each (`room 2, kind 3`).",
+          "items": {
+            "$ref": "#/$defs/BoardPoseGroup"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The pose's name, in words a theme maker reads (`walking`).",
+          "type": "string"
+        },
+        "plus": {
+          "description": "A number added to the byte (0x100 for the picture's ninth bit, or\nthe distance from a row's first code). Default 0; a code is 0 to\n0x1ff.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row": {
+          "description": "Only this row of the table. Without it, every row.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "A slot of kind `rows` the codes are read from.",
+          "type": "string"
+        },
+        "toggle": {
+          "description": "Each code xor this is the pose too (1 for a code and the one beside\nit, shown in turn).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "BoardPoseGroup": {
+      "additionalProperties": false,
+      "description": "A way a pose's table's rows group (feature `sprite.board.poses`): each\n`every` rows one group, numbered from 1, `of` groups before the\nnumbers start again.",
+      "properties": {
+        "every": {
+          "description": "Rows a group. Default 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "What a group is (`room`, `kind`).",
+          "type": "string"
+        },
+        "of": {
+          "description": "Groups before the numbering starts again. Without it, never.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "BoardRepeat": {
       "additionalProperties": false,
       "description": "A counter drawn as one tile repeated in an arcade board's tile layer\n(feature `level.board.counters`), as a row of lives.",
@@ -585,6 +679,13 @@
         "picture": {
           "$ref": "#/$defs/BoardByte",
           "description": "The picture byte (byte 2 of the entry): the sprite's number, its\nninth bit in the flags."
+        },
+        "poses": {
+          "description": "Feature `sprite.board.poses`: the body's poses, each the picture\ncodes a column of a `rows` table holds, so a theme kit names each\ncode by its pose from the model (`gp theme kit GAME --rom ROM`)\nin place of a list written by hand from contact sheets. What the\nprogram draws is still read from `picture`; this only names it.",
+          "items": {
+            "$ref": "#/$defs/BoardPose"
+          },
+          "type": "array"
         },
         "slot": {
           "description": "A slot of kind `board-sprites`.",

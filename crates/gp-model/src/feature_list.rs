@@ -463,6 +463,12 @@ pub const FEATURES: &[Feature] = &[
         &["entities.*.board_sprite.gone_next"],
     ),
     core(
+        "sprite.board.poses",
+        "",
+        "A body's poses named in the model, each the picture codes a column of a rows table holds, grouped by its rows and with a toggled code, so a theme kit names each code by its pose",
+        &["entities.*.board_sprite.poses"],
+    ),
+    core(
         "level.board",
         "",
         "A level drawn as an arcade board draws its picture: its background tile layer from a whole screen, in the board's colours",

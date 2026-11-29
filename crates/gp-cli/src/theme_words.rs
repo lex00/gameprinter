@@ -128,10 +128,19 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
                     }
                 }
             }
+            // A code the words don't name keeps the pose the model's
+            // poses gave it (crate::theme_board_kit::add_seen).
             a.poses = a
                 .frame_names
                 .iter()
-                .map(|f| aw.frames.get(f).cloned().unwrap_or_default())
+                .enumerate()
+                .map(|(i, f)| {
+                    aw.frames
+                        .get(f)
+                        .cloned()
+                        .or_else(|| a.poses.get(i).filter(|_| board_sprite).cloned())
+                        .unwrap_or_default()
+                })
                 .collect();
         }
         if !aw.poses.is_empty() {

@@ -997,6 +997,104 @@ pub struct BoardSprite {
     /// or the game over ($5F31 empties every object).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone_next: Option<BoardHidden>,
+    /// Feature `sprite.board.poses`: the body's poses, each the picture
+    /// codes a column of a `rows` table holds, so a theme kit names each
+    /// code by its pose from the model (`gp theme kit GAME --rom ROM`)
+    /// in place of a list written by hand from contact sheets. What the
+    /// program draws is still read from `picture`; this only names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poses: Vec<BoardPose>,
+}
+
+/// One pose of a board-drawn body (feature `sprite.board.poses`): its
+/// codes are byte `column` of each row of the `rows` table `rows` (or of
+/// row `row` alone), plus `plus`, and with `toggle` each code xor it too,
+/// as a program that flips a code's low bit for a two-picture walk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPose {
+    /// The pose's name, in words a theme maker reads (`walking`).
+    pub name: String,
+    /// A slot of kind `rows` the codes are read from.
+    pub rows: String,
+    /// The byte of each row that holds the code.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub column: u32,
+    /// Only this row of the table. Without it, every row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    /// A number added to the byte (0x100 for the picture's ninth bit, or
+    /// the distance from a row's first code). Default 0; a code is 0 to
+    /// 0x1ff.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub plus: u32,
+    /// Each code xor this is the pose too (1 for a code and the one beside
+    /// it, shown in turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<u32>,
+    /// How the table's rows group, outermost first: row r is in group
+    /// `(r / every) % of + 1` of each (`room 2, kind 3`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<BoardPoseGroup>,
+    /// Which of the body's sprites shows it: the k-th of `extra` (from 0).
+    /// Without it, the body's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<u32>,
+}
+
+/// A way a pose's table's rows group (feature `sprite.board.poses`): each
+/// `every` rows one group, numbered from 1, `of` groups before the
+/// numbers start again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPoseGroup {
+    /// What a group is (`room`, `kind`).
+    pub name: String,
+    /// Rows a group. Default 1.
+    #[serde(default = "one_u32", skip_serializing_if = "is_one_u32")]
+    pub every: u32,
+    /// Groups before the numbering starts again. Without it, never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
+}
+
+impl BoardPose {
+    /// Each code this pose names in a table's rows, with the row it was
+    /// read from, in row order (a code once a row; 0 isn't a code). A row
+    /// too short for `column` names none.
+    pub fn codes(&self, rows: &[Vec<u32>]) -> Vec<(u32, u16)> {
+        let mut out = Vec::new();
+        for (r, row) in rows.iter().enumerate() {
+            let r = r as u32;
+            if self.row.is_some_and(|w| w != r) {
+                continue;
+            }
+            let Some(b) = row.get(self.column as usize) else {
+                continue;
+            };
+            let c = ((b & 0xff) + self.plus) & 0x1ff;
+            let mut cs = vec![c];
+            if let Some(t) = self.toggle {
+                cs.push((c ^ t) & 0x1ff);
+            }
+            cs.dedup();
+            out.extend(cs.into_iter().filter(|c| *c != 0).map(|c| (r, c as u16)));
+        }
+        out
+    }
+
+    /// The groups' words for row `r` (`room 2, kind 3`), empty with none.
+    pub fn group_of(&self, r: u32) -> String {
+        self.groups
+            .iter()
+            .map(|g| {
+                let n = r / g.every.max(1);
+                let n = g.of.map_or(n, |o| n % o.max(1));
+                format!("{} {}", g.name, n + 1)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// When a body's board sprites are left out (feature
@@ -3360,6 +3458,12 @@ fn is_one(n: &i64) -> bool {
     *n == 1
 }
 fn one() -> i64 {
+    1
+}
+fn is_one_u32(n: &u32) -> bool {
+    *n == 1
+}
+fn one_u32() -> u32 {
     1
 }
 

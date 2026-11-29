@@ -197,6 +197,19 @@ pub struct Local {
     /// person's own lift, so a theme's flashes can keep the board's time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_cycles: Vec<crate::theme_board_kit::Cycle>,
+    /// Each code a board sprite slot's poses name (feature
+    /// `sprite.board.poses`), by slot, by code in hex: its pose, the group
+    /// of the row it was read from and the sprite that shows it, resolved
+    /// on the person's own lift (ROM data: never committed).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_poses: BTreeMap<String, BTreeMap<String, Vec<crate::theme_board_kit::PoseOf>>>,
+    /// The codes the poses name that no recorded play showed, by slot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_unshown: BTreeMap<String, Vec<String>>,
+    /// The codes the recorded plays showed that no pose names, by slot, for
+    /// a slot whose body declares poses.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_unnamed: BTreeMap<String, Vec<String>>,
 }
 
 /// The words a role's description starts with.
@@ -1624,6 +1637,25 @@ pub fn kit(
             local.board_frames.len(),
             sheet.join(crate::theme_board::SEEN_FILE).display()
         ));
+        for (slot, named) in &local.board_poses {
+            let shown = local.board_frames.get(slot).map_or(0, Vec::len);
+            let unnamed = local.board_unnamed.get(slot).map_or(&[][..], Vec::as_slice);
+            let unshown = local.board_unshown.get(slot).map_or(&[][..], Vec::as_slice);
+            text.push_str(&format!(
+                "\nposes of {slot}: the model's poses name {} codes; {} of the {shown} shown are named",
+                named.len(),
+                shown - unnamed.len()
+            ));
+            if !unnamed.is_empty() {
+                text.push_str(&format!("; shown with no pose: {}", unnamed.join(" ")));
+            }
+            if !unshown.is_empty() {
+                text.push_str(&format!(
+                    "; named but no recorded play showed them: {}",
+                    unshown.join(" ")
+                ));
+            }
+        }
         for c in &local.board_cycles {
             let steps: Vec<String> = c
                 .steps

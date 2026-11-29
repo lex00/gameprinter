@@ -228,7 +228,95 @@ pub(crate) fn add_seen(kit: &mut Kit, local: &Local) {
         codes.dedup();
         a.frame_names = codes.into_iter().map(frame_of).collect();
         a.frames = a.frame_names.len() as u32;
+        // Each code's pose words from the model's poses, where it names
+        // them; the words file's `[art.frames]` still has the last word.
+        if let Some(named) = local.board_poses.get(&a.id) {
+            a.poses = a
+                .frame_names
+                .iter()
+                .map(|f| pose_words(named.get(f).map_or(&[][..], Vec::as_slice)))
+                .collect();
+        }
     }
+}
+
+/// A code's pose words: its poses' names, each once, `or` between.
+fn pose_words(of: &[PoseOf]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for p in of {
+        if !names.contains(&p.pose.as_str()) {
+            names.push(&p.pose);
+        }
+    }
+    names.join(" or ")
+}
+
+/// A pose a code is shown in (feature `sprite.board.poses`), as the local
+/// part lists it: the pose's name, the group of the row it was read from
+/// (`room 2, kind 3`; empty when the pose names no groups) and which of
+/// the body's sprites shows it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PoseOf {
+    pub pose: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// The `extra` sprite (from 0) that shows it; without it, the body's
+    /// own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<u32>,
+}
+
+/// Every code each board-drawn entity's poses name, read from the tables
+/// of the person's lift: by entity, by code, each pose once a group.
+pub(crate) fn poses_of(
+    m: &Model,
+    lifted: &Path,
+) -> Result<BTreeMap<String, BTreeMap<u16, Vec<PoseOf>>>> {
+    let mut tables: BTreeMap<&str, Vec<Vec<u32>>> = BTreeMap::new();
+    let mut out: BTreeMap<String, BTreeMap<u16, Vec<PoseOf>>> = BTreeMap::new();
+    for (name, e) in &m.entities {
+        let Some(b) = &e.core.board_sprite else {
+            continue;
+        };
+        for (i, p) in b.poses.iter().enumerate() {
+            let at = format!("entities.{name}.board_sprite.poses[{i}]");
+            if !tables.contains_key(p.rows.as_str()) {
+                let r = crate::theme_kit::read_rows(lifted, m, &p.rows)
+                    .map_err(|e| anyhow!("{at}: {e:#}"))?;
+                tables.insert(p.rows.as_str(), r);
+            }
+            let rows = &tables[p.rows.as_str()];
+            if let Some(r) = p.row
+                && r as usize >= rows.len()
+            {
+                return Err(anyhow!(
+                    "{at}: `{}` has {} rows, so no row {r}",
+                    p.rows,
+                    rows.len()
+                ));
+            }
+            if !rows.iter().any(|r| r.len() > p.column as usize) {
+                return Err(anyhow!(
+                    "{at}: no row of `{}` has a byte {}",
+                    p.rows,
+                    p.column
+                ));
+            }
+            let codes = out.entry(name.clone()).or_default();
+            for (r, c) in p.codes(rows) {
+                let of = PoseOf {
+                    pose: p.name.clone(),
+                    group: p.group_of(r),
+                    extra: p.extra,
+                };
+                let v = codes.entry(c).or_default();
+                if !v.contains(&of) {
+                    v.push(of);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The local part of a board-drawn game's kit: from the names its recorded
@@ -286,6 +374,41 @@ pub(crate) fn local_of(
     for v in local.board_frames.values_mut() {
         v.sort_by_key(|f| code_of(f));
         v.dedup();
+    }
+    // Each code's pose from the model's poses (feature
+    // `sprite.board.poses`), the codes they name that no play showed, and
+    // the codes shown that none names, for each body that declares poses.
+    for (entity, named) in poses_of(m, lifted)? {
+        let Some(slot) = slot_of.get(entity.as_str()) else {
+            continue;
+        };
+        let shown: BTreeSet<u16> = local
+            .board_frames
+            .get(slot)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| code_of(f))
+            .collect();
+        let unshown: Vec<String> = named
+            .keys()
+            .filter(|c| !shown.contains(c))
+            .map(|c| frame_of(*c))
+            .collect();
+        let unnamed: Vec<String> = shown
+            .iter()
+            .filter(|c| !named.contains_key(c))
+            .map(|c| frame_of(*c))
+            .collect();
+        if !unshown.is_empty() {
+            local.board_unshown.insert(slot.clone(), unshown);
+        }
+        if !unnamed.is_empty() {
+            local.board_unnamed.insert(slot.clone(), unnamed);
+        }
+        local.board_poses.insert(
+            slot.clone(),
+            named.into_iter().map(|(c, p)| (frame_of(c), p)).collect(),
+        );
     }
     local.board_cycles = cycles_of(m, lifted)?;
     Ok(local)
@@ -744,5 +867,90 @@ screen = "stage"
             ],
             "{json}"
         );
+    }
+
+    /// The row theme-kit-poses-by-code-from-model's measure: a made-up
+    /// model that declares poses for a body (`board_sprite.poses`, each a
+    /// column of a `rows` table, its rows grouped, a code and the one
+    /// beside it) gives each code its pose name and group in the kit's
+    /// local part, read on the person's own lift, lists the codes the
+    /// poses name that no play showed and the codes shown that no pose
+    /// names, and gives the kit's slot each shown code's pose words.
+    #[test]
+    fn the_local_part_names_each_code_by_its_pose() {
+        let d = tempfile::tempdir().unwrap();
+        board_lift(d.path());
+        // `lights` rows: [8, 33, 63, ...] and [16, 48, 21, ...]. Walking
+        // is byte 0 of each row and the code after it, a room a row;
+        // drinking is byte 2 of row 1 alone.
+        let m = Model::parse(&board_model("").replace(
+            "picture = { number = 2 }",
+            "picture = { number = 2 }\nposes = [{ name = \"walking\", rows = \"lights\", toggle = 1, groups = [{ name = \"room\" }] }, { name = \"drinking\", rows = \"lights\", column = 2, row = 1 }]",
+        ))
+        .unwrap_or_else(|e| panic!("the model can't declare a body's poses: {e}"));
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        // The plays showed 08 and 10, which poses name, and 02, which none
+        // does.
+        let seen: BTreeMap<String, u64> =
+            ["sprite-player-08", "sprite-player-10", "sprite-player-02"]
+                .into_iter()
+                .map(|n| (n.to_owned(), 1))
+                .collect();
+        let local = local_of(&m, &kit, &seen, d.path()).unwrap();
+        let json = serde_json::to_value(&local).unwrap();
+        let poses = json
+            .get("board_poses")
+            .and_then(|p| p.get("entity.player"))
+            .and_then(|p| p.as_object())
+            .unwrap_or_else(|| panic!("the local part names no poses: {json}"));
+        let by_code: Vec<(String, String, String)> = poses
+            .iter()
+            .flat_map(|(code, of)| {
+                of.as_array().unwrap().iter().map(move |p| {
+                    (
+                        code.clone(),
+                        p["pose"].as_str().unwrap_or_default().to_owned(),
+                        p.get("group")
+                            .and_then(|g| g.as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )
+                })
+            })
+            .collect();
+        let want = [
+            ("08", "walking", "room 1"),
+            ("09", "walking", "room 1"),
+            ("10", "walking", "room 2"),
+            ("11", "walking", "room 2"),
+            ("15", "drinking", ""),
+        ]
+        .map(|(c, p, g)| (c.to_owned(), p.to_owned(), g.to_owned()));
+        assert_eq!(by_code, want, "{json}");
+        assert_eq!(
+            json["board_unshown"]["entity.player"],
+            serde_json::json!(["09", "11", "15"]),
+            "{json}"
+        );
+        assert_eq!(
+            json["board_unnamed"]["entity.player"],
+            serde_json::json!(["02"]),
+            "{json}"
+        );
+        // The kit's slot gives each shown code its pose words.
+        let (kit, _) = crate::theme_kit::kit_with_local(&m, "cab", d.path(), Some(&local)).unwrap();
+        let p = kit.art.iter().find(|a| a.id == "entity.player").unwrap();
+        assert_eq!(p.frame_names, ["02", "08", "10"]);
+        assert_eq!(p.poses, ["", "walking", "walking"]);
+        // A pose's row the table hasn't is refused, naming the pose.
+        let bad = Model::parse(&board_model("").replace(
+            "picture = { number = 2 }",
+            "picture = { number = 2 }\nposes = [{ name = \"waving\", rows = \"lights\", row = 5 }]",
+        ))
+        .unwrap();
+        let err = local_of(&bad, &kit, &seen, d.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("poses[0]") && err.contains("row 5"), "{err}");
     }
 }

@@ -278,6 +278,37 @@ A program that empties every object as a frame ends (Tapper's $5F31 before a bon
 gone_next = { word = 3, byte = 7, bit = 6 }
 ```
 
+### Poses
+
+Which code is which pose is the program's: a table of codes for each room and kind of body, a code and the one beside it shown in turn for a walk. `poses` (feature `sprite.board.poses`) names them in the model, each pose the codes a column of a `rows` table holds, so `gp theme kit GAME --rom ROM` names each code the person's plays showed by its pose (docs/theme-kit.md, "A game drawn by its board") and `gp theme look sheet` labels each cell with it. It changes nothing the board draws: `picture` still gives the code.
+
+```toml
+[entities.guest.board_sprite]
+slot = "sprites"
+picture = { word = 1, byte = 1 }
+extra = [{ offset = [8, 0], picture = { word = 2 } }]
+poses = [
+  # byte 0x10 of each row of `blocks`, and the code xor 1; four rows a room
+  { name = "walking", rows = "blocks", column = 0x10, toggle = 1, groups = [{ name = "room", every = 4 }, { name = "kind", of = 4 }] },
+  { name = "drinking", rows = "blocks", column = 0x14, groups = [{ name = "room", every = 4 }] },
+  # the mug, drawn by the body's first extra sprite: one row of `mugs`
+  { name = "a full mug", rows = "mugs", column = 2, row = 0, extra = 0 },
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Required: the pose, in words a theme maker reads |
+| `rows` | Required: a slot of kind `rows` the codes are read from |
+| `column` | The byte of each row that holds the code. Default 0 |
+| `row` | Only this row. Without it, every row |
+| `plus` | Added to the byte: 0x100 for the ninth bit, or a distance from the row's code. Default 0 |
+| `toggle` | Each code xor this is the pose too (1: the code and the one beside it) |
+| `groups` | How the rows group, outermost first: each `{ name, every, of }`, row r in group `(r / every) % of + 1` (`every` default 1, `of` default none), so row 6 above is `room 2, kind 3` |
+| `extra` | The `extra` sprite (from 0) that shows it. Without it, the body's own |
+
+`gp model check` holds each to a `rows` slot, an `extra` the body has, and groups of one row or more. The codes are read from the person's lift when the kit or the sheet is made, so they stay out of any repo; a `row` the table hasn't, or a `column` no row has, is refused there with the pose named.
+
 Each of `picture` and `flags` is `{ word = W, byte = B }`, byte B (0 the lowest, default 0) of the body's `ext[W]` (W 0 to 3), or `{ number = N }`, N 0 to 255. A state mapping that reads two bytes into one word (`ram = [flags, picture]`) puts the first at byte 0 and the second at byte 1, so one word holds both.
 
 The body's position gives the entry's x and y. With the mapping's `board_units = true` (feature `platform.board_units`) the position is the board's own units, from the screen's top left with y down, and the board draws the 32 by 32 picture with its top left there, each unit two screen pixels: the entry holds the bytes that draw it there, `(x + 3, 241 - y)` (`gp_arcade::video::sprite_bytes`). Without it the position is the sprite RAM's own bytes, as the mapping reads them from the game's object slots (Tapper's model today), the entry holds them as they are, and the board draws the picture with its top left at `(x - 3, 241 - y)` units (`gp_arcade::video::sprite_place`). The two draw the same picture of the same frame, and a theme's picture of a sprite lands in the same place either way. An entity with a `board_sprite` is drawn only by the board; a body of an entity without one is still drawn by tile kind over the board's picture, placed the board's way.

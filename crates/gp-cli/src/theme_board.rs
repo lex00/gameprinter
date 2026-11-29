@@ -436,9 +436,16 @@ pub(crate) fn sheet(
             per_entity.entry(e).or_default().push((c, n.clone()));
         }
     }
+    // Each cell's pose, where the model's poses name it (feature
+    // `sprite.board.poses`); a pose the lift can't resolve leaves the
+    // cells with their codes alone, and says why.
+    let (poses, poses_said) = match crate::theme_board_kit::poses_of(&model, lifted.path()) {
+        Ok(p) => (p, None),
+        Err(e) => (BTreeMap::new(), Some(format!("{e:#}"))),
+    };
     let mut entity_lines = Vec::new();
     for (e, codes) in &per_entity {
-        let img = contact_sheet(&art, codes, &first);
+        let img = contact_sheet(&art, codes, &first, poses.get(*e));
         let f = format!("sprites-{e}.png");
         fs::write(out.join(&f), img.png())?;
         written.push(f);
@@ -460,6 +467,9 @@ pub(crate) fn sheet(
         "  screens: {}",
         screens.keys().cloned().collect::<Vec<_>>().join(", ")
     );
+    if let Some(why) = &poses_said {
+        let _ = writeln!(text, "The cells aren't labelled with their poses: {why}");
+    }
     if !no_draws.is_empty() {
         let _ = writeln!(
             text,
@@ -508,17 +518,38 @@ fn rgba_of(p: &gp_look::board::Picture) -> Rgba {
     img
 }
 
+/// A cell's pose label: its poses' names, each once, and the first's
+/// group, `-` where the model's poses name it not at all.
+fn pose_label(of: Option<&Vec<crate::theme_board_kit::PoseOf>>) -> (String, String) {
+    let Some(of) = of.filter(|v| !v.is_empty()) else {
+        return ("-".into(), String::new());
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for p in of {
+        if !names.contains(&p.pose.as_str()) {
+            names.push(&p.pose);
+        }
+    }
+    let mut group = of[0].group.clone();
+    if of.len() > 1 && !group.is_empty() {
+        group.push_str(" +");
+    }
+    (names.join("/"), group)
+}
+
 /// An entity's codes as a contact sheet: each sprite at twice its size on
-/// grey, its code under it, eight to a row.
+/// grey, its code under it, eight to a row; with the model's poses
+/// (`poses`), each code's pose and group under that.
 fn contact_sheet(
     art: &BoardArt,
     codes: &[(u16, String)],
     first: &BTreeMap<String, (usize, u8)>,
+    poses: Option<&BTreeMap<u16, Vec<crate::theme_board_kit::PoseOf>>>,
 ) -> Rgba {
     const PER_ROW: u32 = 8;
-    const CELL: [u32; 2] = [80, 92];
+    let cell: [u32; 2] = [80, if poses.is_some() { 112 } else { 92 }];
     let rows = (codes.len() as u32).div_ceil(PER_ROW).max(1);
-    let mut img = Rgba::new(CELL[0] * PER_ROW, CELL[1] * rows);
+    let mut img = Rgba::new(cell[0] * PER_ROW, cell[1] * rows);
     for y in 0..img.height {
         for x in 0..img.width {
             img.set(x, y, [96, 96, 104, 255]);
@@ -526,8 +557,8 @@ fn contact_sheet(
     }
     for (k, (code, name)) in codes.iter().enumerate() {
         let (cx, cy) = (
-            (k as u32 % PER_ROW) * CELL[0],
-            (k as u32 / PER_ROW) * CELL[1],
+            (k as u32 % PER_ROW) * cell[0],
+            (k as u32 / PER_ROW) * cell[1],
         );
         let (level, flags) = first.get(name).copied().unwrap_or((0, 0));
         if let Some(px) = art.sprite_rgba(level, *code, flags) {
@@ -552,6 +583,12 @@ fn contact_sheet(
             [255, 255, 255, 255],
             64,
         );
+        if let Some(p) = poses {
+            let (pose, group) = pose_label(p.get(code));
+            let ink = [255, 230, 140, 255];
+            crate::theme_sheet::text(&mut img, cx + 4, cy + 90, &pose, 1, ink, 72);
+            crate::theme_sheet::text(&mut img, cx + 4, cy + 100, &group, 1, ink, 72);
+        }
     }
     img
 }

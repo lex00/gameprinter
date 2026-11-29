@@ -749,6 +749,43 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                     c.add(here, "`bit` is 0 to 7");
                 }
             }
+            // Feature `sprite.board.poses`.
+            for (i, p) in b.poses.iter().enumerate() {
+                let here = format!("{bat}.poses[{i}]");
+                if p.name.trim().is_empty() {
+                    c.add(format!("{here}.name"), "a pose needs a name");
+                }
+                want_slot(&mut c, format!("{here}.rows"), &p.rows, AssetKind::Rows);
+                if p.plus > 0x1ff {
+                    c.add(format!("{here}.plus"), "`plus` is 0 to 0x1ff");
+                }
+                if p.toggle.is_some_and(|t| t == 0 || t > 0x1ff) {
+                    c.add(format!("{here}.toggle"), "`toggle` is 1 to 0x1ff");
+                }
+                if let Some(k) = p.extra
+                    && k as usize >= b.extra.len()
+                {
+                    c.add(
+                        format!("{here}.extra"),
+                        format!(
+                            "the body has {} extra sprites, so `extra` is below that",
+                            b.extra.len()
+                        ),
+                    );
+                }
+                for (g, grp) in p.groups.iter().enumerate() {
+                    let gat = format!("{here}.groups[{g}]");
+                    if grp.name.trim().is_empty() {
+                        c.add(format!("{gat}.name"), "a group needs a name");
+                    }
+                    if grp.every == 0 {
+                        c.add(format!("{gat}.every"), "must be at least 1");
+                    }
+                    if grp.of == Some(0) {
+                        c.add(format!("{gat}.of"), "must be at least 1");
+                    }
+                }
+            }
         }
         if let Some(s) = &e.core.sprite {
             want_slot(

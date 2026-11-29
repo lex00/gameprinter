@@ -274,7 +274,35 @@ fn board_art_is_checked() {
     assert!(m.features_used().contains("sprite.board"));
     assert!(m.features_used().contains("level.board"));
     assert!(m.features_used().contains("asset.board"));
+    assert!(!m.features_used().contains("sprite.board.poses"));
+    // A body's poses (row theme-kit-poses-by-code-from-model): each read
+    // from a `rows` table, by a sprite the body has.
+    let posed = board(
+        "slot = \"sprites\"\npicture = { word = 1 }\nposes = [{ name = \"walking\", rows = \"pokes\", column = 1, toggle = 1, groups = [{ name = \"room\", every = 4 }, { name = \"kind\", of = 4 }] }]",
+        "palette = \"colors\"",
+    );
+    let p = problems(&posed);
+    assert!(!p.iter().any(|x| x.contains("board")), "{p:?}");
+    let m = Model::parse(&posed).unwrap();
+    assert!(m.features_used().contains("sprite.board.poses"));
+    let pose = &m.entities["hero"].core.board_sprite.as_ref().unwrap().poses[0];
+    assert_eq!(pose.group_of(6), "room 2, kind 3");
     for (sprite, look, want) in [
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"walking\", rows = \"sprites\" }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.poses[0].rows",
+        ),
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"holding\", rows = \"pokes\", extra = 0 }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.poses[0].extra",
+        ),
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \" \", rows = \"pokes\", groups = [{ name = \"room\", every = 0 }] }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.poses[0].groups[0].every",
+        ),
         (
             "slot = \"tiles\"\npicture = { number = 1 }",
             "palette = \"colors\"",
