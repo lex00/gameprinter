@@ -527,6 +527,24 @@ pub(crate) fn sheet(
 /// a picture of the ROM's game: written outside any repo, and only a game
 /// played from its ROM may send it to an image model (`gp theme generate
 /// --shape`).
+/// The board's art from the player's romset, for a game folder: what
+/// `gp theme look piece` draws from, and `gp theme fit --bank` reads a
+/// sprite's pens from.
+pub(crate) fn board_art(game_dir: &Path, rom: Option<&Path>, paths: &Paths) -> Result<BoardArt> {
+    let (model, _) = crate::theme::read_model(game_dir)?;
+    let t = crate::template_extract::Template::load(game_dir)?;
+    let lifted = crate::template_font::lifted_dir(&t, rom, paths)?.map_err(|e| {
+        anyhow!("{e}: the board is drawn from your own romset; add it with `gp roms add`, or give it with --rom")
+    })?;
+    let bundle = gp_look::bundle(&model, lifted.path()).map_err(anyhow::Error::msg)?;
+    let spec = gp_interp::compile::compile(&model, &bundle.assets).map_err(anyhow::Error::msg)?;
+    let units = gp_interp::mapping::board_units_in(game_dir).map_err(anyhow::Error::msg)?;
+    Ok(BoardArt::load(&model, &spec, lifted.path())
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| anyhow!("the model names no board art"))?
+        .in_board_units(units))
+}
+
 pub(crate) fn piece(
     game_arg: &Path,
     rom: Option<&Path>,

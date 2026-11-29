@@ -229,6 +229,15 @@ pub enum ThemeCmd {
         /// either), 0 to 1.
         #[arg(long, requires = "conform", default_value_t = 0.8)]
         outline: f64,
+        /// With --large: write every board sprite fitted now under its
+        /// name in this colour bank, sprite-ENTITY-CODE@BANK (one character
+        /// of several drawn with the same codes in other banks), leaving the
+        /// plain name's picture and rules to the others. A part the theme
+        /// draws partly (`#+ recolor` keeping some pens, a hand on its own
+        /// mug) keeps only the pixels of the pens it keeps, and gets the
+        /// plain name's `also` lines.
+        #[arg(long, requires = "large")]
+        bank: Option<u8>,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -575,6 +584,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             rom,
             conform,
             outline,
+            bank,
             ..
         } => crate::theme_fit_large::fit_large(
             game,
@@ -583,6 +593,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             *scale,
             rom.as_deref(),
             (*conform).then_some(*outline),
+            *bank,
             paths,
         ),
         ThemeCmd::Fit {

@@ -376,6 +376,39 @@ fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale
     img
 }
 
+/// A picture's name without its colour bank (`NAME@BANK` to `NAME`).
+fn body_name(name: &str) -> &str {
+    name.split_once('@').map_or(name, |(n, _)| n)
+}
+
+/// A new picture for a sprite the theme draws partly (`#+ recolor`
+/// clearing some of its pens, a guest's hand kept on the theme's own mug):
+/// only its pixels where the original's pen is one the rules keep, so the
+/// new hand takes the old hand's place and the theme's picture shows
+/// around it.
+fn keep_kept_pens(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, pens: &[u8], scale: u32) -> Rgba {
+    let side = gp_look::board::SPRITE_SIZE[0];
+    for (i, pen) in pens.iter().enumerate() {
+        let (x, y) = (i as u32 % side, i as u32 / side);
+        let cleared = *pen == 0
+            || rules.recolor.iter().filter(|r| r.build == name).any(|r| {
+                r.area.is_none_or(|[x0, y0, x1, y1]| {
+                    (u32::from(x0)..=u32::from(x1)).contains(&x) && (u32::from(y0)..=u32::from(y1)).contains(&y)
+                }) && r.colors.iter().any(|(n, to)| n == pen && to.is_none())
+            });
+        if cleared {
+            for py in y * scale..(y + 1) * scale {
+                for px in x * scale..(x + 1) * scale {
+                    if px < img.width && py < img.height {
+                        img.set(px, py, [0; 4]);
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
 /// What `--conform` did over a fit: the pictures brought to their outline,
 /// those under the least match (to make again) with their match, and
 /// those whose outline the local kit doesn't hold.
@@ -604,9 +637,17 @@ pub(crate) fn fit_large(
     scale_arg: Option<u32>,
     rom: Option<&Path>,
     conform_to: Option<f64>,
+    bank: Option<u8>,
     paths: &Paths,
 ) -> Result<Outcome> {
     let tdir = crate::theme_kit::template_dir(game)?;
+    // A board sprite's name in --bank's colour bank; other names as given.
+    let banked = |n: &str| match bank {
+        Some(b) if n.starts_with("sprite-") => format!("{n}@{b}"),
+        _ => n.to_owned(),
+    };
+    let mut pens_of: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+    let mut board_art: Option<gp_look::board::BoardArt> = None;
     let (m, _) = crate::theme::read_model(&tdir)?;
     let (id, _, _) = crate::theme_kit::manifest(&tdir);
     let ldir = crate::theme_kit::local_dir(paths, &id);
@@ -678,9 +719,16 @@ pub(crate) fn fit_large(
                 for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
                     // A part the theme already draws (its own glass or
                     // hand) keeps its picture: the cell was made without it.
-                    if drawn.contains_key(&name)
-                        || rules.pics.iter().any(|p| p.build == name)
-                        || rules.also.iter().any(|p| p.build == name)
+                    // In a bank, only a banked picture the theme draws is
+                    // its own; the plain name's is the other characters'.
+                    let out_name = banked(&name);
+                    let partial = bank.is_some()
+                        && name.starts_with("sprite-")
+                        && rules.recolor.iter().any(|r| r.build == name);
+                    if drawn.contains_key(&out_name)
+                        || rules.pics.iter().any(|p| p.build == out_name)
+                        || (bank.is_none() && rules.also.iter().any(|p| p.build == name))
+                        || (bank.is_some() && !partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
                     {
                         continue;
                     }
@@ -696,15 +744,30 @@ pub(crate) fn fit_large(
                         scale,
                         false,
                     );
-                    let img = theme_cut(&rules, &name, img, scale);
+                    let mut img = theme_cut(&rules, &name, img, scale);
+                    if partial {
+                        if board_art.is_none() {
+                            board_art = Some(crate::theme_board::board_art(&tdir, rom, paths)?);
+                        }
+                        let pens = pens_of
+                            .entry(name.clone())
+                            .or_insert_with(|| {
+                                let code = name.rsplit('-').next().and_then(|c| u16::from_str_radix(c, 16).ok())?;
+                                board_art.as_ref()?.sprite_pens(code)
+                            })
+                            .clone();
+                        if let Some(pens) = pens {
+                            img = keep_kept_pens(&rules, &name, img, &pens, scale);
+                        }
+                    }
                     drawn.insert(
-                        name.clone(),
+                        out_name.clone(),
                         Drawn {
                             img,
                             size: gp_look::board::SPRITE_SIZE,
                         },
                     );
-                    let _ = write!(line, " {name}");
+                    let _ = write!(line, " {out_name}");
                 }
                 record.push(line);
                 continue;
@@ -739,8 +802,8 @@ pub(crate) fn fit_large(
                 let shape = shape_for(local.as_ref(), slot, name, *frame);
                 let pic = fits.conform(conform_to, pic, shape, name, size, scale, true);
                 let pic = theme_cut(&rules, name, pic, scale);
-                drawn.insert(name.clone(), Drawn { img: pic, size });
-                let _ = write!(line, " {name}");
+                drawn.insert(banked(name), Drawn { img: pic, size });
+                let _ = write!(line, " {}", banked(name));
             }
             record.push(line);
         }
@@ -791,12 +854,68 @@ pub(crate) fn fit_large(
         );
     }
 
+    // A sprite code is the same picture whichever entity the board draws
+    // it as (a guest is drawn as another entity while he slides back,
+    // drinks and throws: owner 2026-11-29, his body still the old sprite
+    // there): each sprite picture drawn now is drawn under every other
+    // entity whose frames show its code, unless the theme draws that name.
+    if let Some(l) = local.as_ref() {
+        let mut more: Vec<(String, Drawn)> = Vec::new();
+        for (name, d) in &drawn {
+            let Some(rest) = name.strip_prefix("sprite-") else {
+                continue;
+            };
+            let (body, at) = rest.split_once('@').map_or((rest, None), |(b, k)| (b, Some(k)));
+            let Some((_, code)) = body.rsplit_once('-') else {
+                continue;
+            };
+            for (slot_id, codes) in &l.board_frames {
+                if !codes.iter().any(|c| c == code) {
+                    continue;
+                }
+                // The board's name of the slot's sprite at this code.
+                let Some(plain) = kit
+                    .art
+                    .iter()
+                    .find(|a| a.id == *slot_id)
+                    .and_then(|a| crate::theme_board_kit::picture(&m, a, code))
+                else {
+                    continue;
+                };
+                if plain == body_name(name) {
+                    continue;
+                }
+                // Only where the theme cuts the code the same way: a
+                // picture cut to a guest's hand would erase another
+                // entity's whole sprite.
+                let cuts = |n: &str| -> Vec<(Option<[u8; 4]>, Vec<(u8, Option<[u8; 3]>)>)> {
+                    rules.recolor.iter().filter(|r| r.build == n).map(|r| (r.area, r.colors.clone())).collect()
+                };
+                if cuts(&plain) != cuts(body_name(name)) {
+                    continue;
+                }
+                let n = match at {
+                    Some(k) => format!("{plain}@{k}"),
+                    None => plain,
+                };
+                if drawn.contains_key(&n) || rules.pics.iter().any(|p| p.build == n) {
+                    continue;
+                }
+                more.push((n, Drawn { img: d.img.clone(), size: d.size }));
+            }
+        }
+        for (n, d) in more {
+            record.push(format!("placed {n}"));
+            drawn.entry(n).or_insert(d);
+        }
+    }
+
     // The pictures, then the rules: each game picture drawn now gets its
     // `pic` line, in place of any it had; every other line stays.
     fs::create_dir_all(theme.join("art"))?;
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     for (name, d) in &drawn {
-        let f = art_file(name);
+        let f = art_file(&name.replace('@', "-bank"));
         fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
         files.insert(name.clone(), f);
     }
@@ -851,6 +970,20 @@ pub(crate) fn fit_large(
             "pic {name} {} {} {} 0 0",
             files[name], d.size[0], d.size[1]
         );
+        // A banked part keeps what the theme lays over the plain one (its
+        // own mug on a hand): the plain name's `also` lines, by this name.
+        if let Some((plain, _)) = name.split_once('@') {
+            for l in old.lines() {
+                let t = l.trim_start();
+                if let Some(rest) = t.strip_prefix("also ")
+                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
+                    && b == plain
+                    && !text.contains(&format!("also {name} {more}"))
+                {
+                    let _ = writeln!(text, "also {name} {more}");
+                }
+            }
+        }
     }
     gp_present::art::ArtRules::read(&text)
         .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
@@ -1044,12 +1177,25 @@ mod tests {
         }
         let c = conform(&pic, &shape, [16, 16], 2, true).unwrap();
         // Moved onto the outline, it holds just the outline's pixels, in
-        // the figure's colors, the hole filled from its nearest.
+        // the figure's colors, the hole filled from its nearest; its edge
+        // is a dark line in a shade of the color inside it.
+        let dark = |c: [u8; 4]| [c[0] / 3, c[1] / 3, c[2] / 3, 255];
+        let inside = |x: u32, y: u32| x < 32 && y < 32 && solid(x / 2, y / 2);
         for y in 0..32 {
             for x in 0..32 {
                 let p = c.img.get(x, y);
                 if solid(x / 2, y / 2) {
-                    assert_eq!(p, if y < 8 { red } else { green }, "({x}, {y})");
+                    let edge = x == 0
+                        || y == 0
+                        || !inside(x - 1, y)
+                        || !inside(x + 1, y)
+                        || !inside(x, y - 1)
+                        || !inside(x, y + 1);
+                    if edge {
+                        assert!(p == dark(red) || p == dark(green), "({x}, {y}) {p:?}");
+                    } else {
+                        assert!(p == red || p == green, "({x}, {y}) {p:?}");
+                    }
                 } else {
                     assert_eq!(p[3], 0, "({x}, {y}) is outside the outline");
                 }

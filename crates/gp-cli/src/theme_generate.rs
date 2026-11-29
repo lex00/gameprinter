@@ -2659,8 +2659,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let sheet = t.path().join("s.png");
         fs::write(&sheet, Rgba::new(512, 512).png()).unwrap();
+        // A figure on the model's own pale ground, which the paste cuts.
         let mut cell = Rgba::new(10, 10);
-        cell.pixels.fill([1, 2, 3, 255]);
+        cell.pixels.fill([240, 240, 240, 255]);
+        for y in 1..9 {
+            for x in 1..9 {
+                cell.set(x, y, [1, 2, 3, 255]);
+            }
+        }
         fs::write(t.path().join("c.png"), cell.png()).unwrap();
         paste(
             &t.path().join("c.png"),
@@ -2672,10 +2678,12 @@ mod tests {
         )
         .unwrap();
         let s = Rgba::load(&sheet).unwrap();
-        // The rect at half size is 50,50 100x50: the figure 50x50, centered.
+        // The rect at half size is 50,50 100x50: the cell 50x50, centered,
+        // its figure 40x40 inside its cut ground.
         assert_eq!(s.get(50, 50), [255, 0, 255, 255]);
-        assert_eq!(s.get(75, 50), [1, 2, 3, 255]);
-        assert_eq!(s.get(124, 99), [1, 2, 3, 255]);
+        assert_eq!(s.get(76, 51), [255, 0, 255, 255]);
+        assert_eq!(s.get(81, 56), [1, 2, 3, 255]);
+        assert_eq!(s.get(118, 93), [1, 2, 3, 255]);
         assert_eq!(s.get(126, 99), [255, 0, 255, 255]);
         assert_eq!(s.get(10, 10), [0, 0, 0, 0]);
     }
