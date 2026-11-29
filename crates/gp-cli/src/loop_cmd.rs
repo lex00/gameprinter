@@ -1055,9 +1055,11 @@ fn published_pages_problem(link: &std::path::Path) -> Option<String> {
 }
 
 /// Where the published gp (`link`) stands against `branch` of `repo`: a
-/// line when it is the branch's tip or behind it, a problem when its
-/// commit isn't on the branch at all (a history rebased under the link),
-/// None when no gp is published as a link or `repo` has no such branch.
+/// line when it is the branch's tip or behind it, or of another local
+/// branch the branch doesn't hold yet (published by hand from a checkout
+/// on it), a problem when no branch holds its commit (a history rebased
+/// under the link), None when no gp is published as a link or `repo` has
+/// no such branch.
 fn published_against(
     link: &std::path::Path,
     repo: &std::path::Path,
@@ -1084,6 +1086,9 @@ fn published_against(
     let mut is = format!("is on {branch},");
     if git(&["merge-base", "--is-ancestor", &short, &tip]).is_none() {
         let Some(same) = same_files_on(repo, &short, &tip) else {
+            if let Some(line) = on_a_branch_of_its_own(repo, &short, &tip, branch) {
+                return Some(Ok(line));
+            }
             return Some(Err(format!(
                 "The published gp {short} is of a commit {branch} doesn't hold (a history rebased under it?), so gp serve serves a page {branch} ({at}) may no longer have. The tool gate's next landing on {branch} moves the link; to move it now, run `just publish` in a clean checkout of {branch}."
             )));
@@ -1110,6 +1115,44 @@ fn published_against(
             "The published gp {short} {is} {n} commit(s) behind its tip {at}, which change more than words (landed by hand, or a release's version): the tool gate's next landing publishes them, or `just publish` in a clean checkout of {branch}"
         )
     }))
+}
+
+/// Where the published `commit`, which `branch` (at `tip`) doesn't hold,
+/// stands when a local branch of `repo` holds it: published by hand from a
+/// checkout on a branch not landed yet, which is no fault of the loop's.
+/// A branch that isn't a worker's (loop/) is named before one that is.
+/// None when no other branch holds it (a history rebased under the link).
+fn on_a_branch_of_its_own(
+    repo: &std::path::Path,
+    commit: &str,
+    tip: &str,
+    branch: &str,
+) -> Option<String> {
+    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let held = git(&[
+        "for-each-ref",
+        "--contains",
+        commit,
+        "--format=%(refname:short)",
+        "refs/heads/",
+    ])?;
+    let names: Vec<&str> = held
+        .lines()
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && *b != branch)
+        .collect();
+    let on = names
+        .iter()
+        .find(|b| !b.starts_with("loop/"))
+        .or(names.first())?;
+    let fork = git(&["merge-base", commit, tip])?;
+    let own = git(&["rev-list", "--count", &format!("{tip}..{commit}")])?;
+    let past = git(&["rev-list", "--count", &format!("{commit}..{tip}")])?;
+    Some(format!(
+        "The published gp {commit} is of {on}, a branch {own} commit(s) past {branch}'s {} that {branch} doesn't hold yet (published from a checkout on it); {branch} is {past} commit(s) past where they part, at {}. The tool gate's next landing on {branch} moves the link onto {branch}, without {on}'s commits",
+        &fork[..fork.len().min(12)],
+        &tip[..tip.len().min(12)],
+    ))
 }
 
 /// The newest of the last 500 commits up to `tip` whose files (git's tree)
@@ -1967,6 +2010,81 @@ mod tests {
                 && said.contains("more than words"),
             "{said}"
         );
+    }
+
+    /// Row trouble-the-published-gp-is-of-a-commit-main-e9e950: a gp
+    /// published by hand from a checkout on a branch of its own, not landed
+    /// on main, is said to be that branch's, no problem; once no branch
+    /// holds it, it is the problem it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_gp_published_from_a_branch_of_its_own_is_no_problem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let run = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "user.name", "health test"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let one = run(&["rev-parse", "HEAD"]);
+        // The person's branch: two commits of its own, published from it.
+        run(&["checkout", "-q", "-b", "rooftop-batch"]);
+        std::fs::write(repo.join("theme.rs"), "fit").unwrap();
+        run(&["add", "theme.rs"]);
+        run(&["commit", "-q", "-m", "fit"]);
+        std::fs::write(repo.join("theme.rs"), "fit again").unwrap();
+        run(&["commit", "-q", "-am", "fit again"]);
+        let wip = run(&["rev-parse", "HEAD"]);
+        // A worker's branch made from it holds it too; the person's is named.
+        run(&["branch", "loop/s0123456789ab"]);
+        // Main goes on with three landings of its own.
+        run(&["checkout", "-q", "main"]);
+        for n in ["two", "three", "four"] {
+            std::fs::write(repo.join("main.rs"), n).unwrap();
+            run(&["add", "main.rs"]);
+            run(&["commit", "-q", "-m", n]);
+        }
+        let tip = run(&["rev-parse", "HEAD"]);
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let link = bin.join("gp");
+        let name = format!("gp-{}", &wip[..12]);
+        std::fs::write(bin.join(&name), "gp").unwrap();
+        std::os::unix::fs::symlink(&name, &link).unwrap();
+
+        let said = published_against(&link, &repo, "main").unwrap().unwrap();
+        assert!(
+            said.contains(&format!(
+                "is of rooftop-batch, a branch 2 commit(s) past main's {}",
+                &one[..12]
+            )) && said.contains(&format!(
+                "main is 3 commit(s) past where they part, at {}",
+                &tip[..12]
+            )) && said.contains("without rooftop-batch's commits"),
+            "{said}"
+        );
+
+        // Only the worker's branch holds it: that one is named.
+        run(&["branch", "-q", "-D", "rooftop-batch"]);
+        let said = published_against(&link, &repo, "main").unwrap().unwrap();
+        assert!(said.contains("is of loop/s0123456789ab"), "{said}");
+
+        // No branch holds it: a problem.
+        run(&["branch", "-q", "-D", "loop/s0123456789ab"]);
+        let said = published_against(&link, &repo, "main")
+            .unwrap()
+            .unwrap_err();
+        assert!(said.contains("main doesn't hold"), "{said}");
     }
 
     /// Issue 55: gp loop health counts the open rows with no target, and
