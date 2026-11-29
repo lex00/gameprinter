@@ -81,8 +81,9 @@ pub struct PlayArgs {
     pub anyway: bool,
     /// Instead of serving, play the game's route in headless Chrome on each
     /// ROM of the game that is here and save pictures at its moments in this
-    /// folder. They show your theme over the ROM's game: never commit them.
-    /// Example: --shots ~/theme-shots
+    /// folder. They show your theme over the ROM's game: never commit them,
+    /// and a folder inside a git work tree is refused (so is --strip's
+    /// file). Example: --shots ~/theme-shots
     #[arg(long, value_name = "DIR")]
     pub shots: Option<PathBuf>,
     /// Your ROM, for the check and the pictures (default: each one under
@@ -1909,6 +1910,28 @@ pub(crate) fn pair(a: &Rgba, b: &Rgba) -> Rgba {
 // ---------------------------------------------------------------------
 // The command.
 
+/// Refuses a --shots folder or --strip file inside a git work tree: the
+/// pictures show the theme over the ROM's game, so they are never
+/// committed (row theme-shots-never-committed).
+fn pictures_outside_git(a: &PlayArgs) -> Result<()> {
+    let given = [
+        ("--shots", a.shots.as_deref()),
+        ("--strip", a.strip.as_deref()),
+    ];
+    for (flag, path) in given {
+        if let Some(p) = path
+            && let Some(repo) = gp_evidence::paths::enclosing_git_work_tree(p)
+        {
+            bail!(
+                "{flag} {}: inside the git work tree at {}; pictures of the game stay outside any repo (for example under $GP_HOME/work)",
+                p.display(),
+                repo.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run(a: &PlayArgs, paths: &Paths) -> Result<Outcome> {
     if let Some(root) = &a.serve_prepared {
         return serve_prepared(root);
@@ -1920,6 +1943,7 @@ pub(crate) fn run(a: &PlayArgs, paths: &Paths) -> Result<Outcome> {
     if a.shots.is_none() && (a.frames.is_some() || a.strip.is_some() || !a.find.is_empty()) {
         bail!("--frames, --strip and --find are for the pictures: give --shots DIR too");
     }
+    pictures_outside_git(a)?;
     let game_dir = crate::theme_kit::template_dir(&a.game)?;
     let game_dir = game_dir.canonicalize().unwrap_or(game_dir);
     let facts = game_facts(&game_dir)?;

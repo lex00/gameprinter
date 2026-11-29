@@ -703,3 +703,50 @@ fn a_rom_the_page_refuses_is_skipped_with_its_words() {
     ];
     assert_eq!(refused_by_page(&played), None);
 }
+
+/// The pictures --shots and --strip write show a theme over the ROM's
+/// game, so a folder or file inside a git work tree is refused before
+/// anything is played (row theme-shots-never-committed).
+#[test]
+fn shots_inside_a_git_checkout_are_refused() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        a: PlayArgs,
+    }
+    use clap::Parser as _;
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        home: d.path().join("home"),
+        store: d.path().join("store"),
+        roms: d.path().join("roms"),
+    };
+    // This crate's folder is in the checkout's git work tree.
+    let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("made-up-shots");
+    let inside = inside.to_str().unwrap();
+    let outside = d.path().join("shots");
+    let outside = outside.to_str().unwrap();
+    let args = |extra: &[&str]| {
+        let mut v = vec!["play", "theme", "--game", "rooftop"];
+        v.extend_from_slice(extra);
+        Cli::try_parse_from(v).unwrap().a
+    };
+    let refused = |a: &PlayArgs| match run(a, &paths) {
+        Ok(o) => panic!("not refused: {}", o.text),
+        Err(e) => e.to_string(),
+    };
+    let e = refused(&args(&["--shots", inside]));
+    assert!(
+        e.starts_with("--shots ") && e.contains("git work tree"),
+        "{e}"
+    );
+    assert!(!Path::new(inside).exists(), "nothing is written");
+    let strip = format!("{inside}.png");
+    let e = refused(&args(&["--shots", outside, "--strip", &strip]));
+    assert!(
+        e.starts_with("--strip ") && e.contains("git work tree"),
+        "{e}"
+    );
+    // A folder outside any repo is taken.
+    pictures_outside_git(&args(&["--shots", outside])).unwrap();
+}
