@@ -1179,7 +1179,9 @@ fn report(
         names_check(rules, text, &art_rel, b, &mut r);
         if let Some(k) = &b.board {
             board_drawn(rules, &art_rel, k, &mut r);
+            painted_rooms(rules, text, &art_rel, k, &mut r);
         }
+        copies(rules, text, &art_rel, &images, b, &mut r);
         let tol = game
             .kit
             .as_ref()
@@ -2027,7 +2029,7 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
             Some(art_rel),
             None,
             format!(
-                "the game shows {} screen{} with nothing drawn for {}, so the board's own room shows behind your pictures: {}. Draw each from its sheet's picture (`gp theme sheet`, then `gp theme fit --large`), a `pic SLOT art/SLOT.png 512 480 0 0` line each",
+                "the game shows {} screen{} with nothing drawn for {}, so the board's own room shows behind your pictures: {}. Build each from your pieces on the screen's own cells (`#+ room SCREEN`, its `#+ room_cells` classes and the pieces they lay), never as one picture",
                 screens.len(),
                 if screens.len() == 1 { "" } else { "s" },
                 if screens.len() == 1 { "it" } else { "them" },
@@ -2057,6 +2059,184 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
                 if left.len() > shown.len() { ", ..." } else { "" },
                 k.sheet.join(crate::theme_board::SEEN_FILE).display()
             ),
+        );
+    }
+}
+
+/// A board's screen a `pic` or `timed` line draws as one picture: a room is
+/// built from the theme's pieces on the screen's own cells (`#+ room`), so
+/// its layout comes from the player's romset and the theme holds none of
+/// it; a painted screen is the original's layout drawn over
+/// (theme-holds-no-rom-picture).
+fn painted_rooms(
+    rules: &ArtRules,
+    text: &str,
+    art_rel: &str,
+    k: &crate::theme_board::BoardKit,
+    r: &mut Report,
+) {
+    let screens: BTreeSet<&str> = k
+        .names
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| !n.starts_with("sprite-") && !n.starts_with("counter-"))
+        .collect();
+    let drawn = rules
+        .pics
+        .iter()
+        .map(|p| (&p.build, &p.art.art))
+        .chain(rules.timed.iter().map(|t| (&t.build, &t.art.art)));
+    let mut seen = BTreeSet::new();
+    for (build, art) in drawn {
+        if !screens.contains(build.as_str()) || !seen.insert(build) {
+            continue;
+        }
+        r.add(
+            Group::Kit,
+            Level::Problem,
+            Some(art_rel),
+            pic_line(text, build),
+            format!(
+                "draws the board's screen {build} as one picture ({art}). A room is built from your pieces on the screen's own cells, never painted whole, so the layout stays your romset's and the theme holds none of it: take this line out and give the screen a `#+ room {build}` with `#+ room_cells` classes and the pieces they lay (themes.md, Rooms)"
+            ),
+        );
+    }
+}
+
+/// The share of the drawn pixels, the original's or the theme's, at or
+/// above which a theme's picture is the game's own: both drawn there in
+/// the same colour, within [`SAME_COLOUR`] a channel.
+const COPY_SHARE: f64 = 0.95;
+const SAME_COLOUR: i32 = 8;
+/// An original with fewer drawn pixels than this (a dot, a dash) isn't
+/// compared: a picture that small owns no shape.
+const COPY_MIN: usize = 16;
+
+/// The game's own pictures of a name a rule draws, from the person's
+/// lift: a board's sprite as the board draws it unflipped, in each level's
+/// colours, else the build's picture of that name.
+fn originals(b: &Built, name: &str) -> Vec<Rgba> {
+    if let Some(rest) = name.strip_prefix("sprite-") {
+        let (Some(art), Some(code)) = (
+            b.board_art.as_ref(),
+            rest.rsplit_once('-')
+                .and_then(|(_, c)| u16::from_str_radix(c, 16).ok()),
+        ) else {
+            return Vec::new();
+        };
+        return (0..b.board_art_levels())
+            .filter_map(|l| art.sprite_rgba(l, code, 0))
+            .map(|px| {
+                let mut img = Rgba::new(32, 32);
+                for (i, p) in px.iter().enumerate() {
+                    img.set(i as u32 % 32, i as u32 / 32, *p);
+                }
+                img
+            })
+            .collect();
+    }
+    b.art
+        .pictures
+        .iter()
+        .filter(|p| p.file == name)
+        .filter_map(|p| Rgba::from_png(&p.png).ok())
+        .collect()
+}
+
+/// How much of `own` the theme's picture `img`, drawn where `rule` puts
+/// it, is: over the original's pixels drawn in either, the share drawn in
+/// both in the same colour, the theme's pixel taken at the middle of each
+/// game pixel. None for an original under [`COPY_MIN`] drawn pixels.
+fn sameness(own: &Rgba, img: &Rgba, rule: &Sized) -> Option<f64> {
+    if rule.size[0] <= 0 || rule.size[1] <= 0 || img.width == 0 || img.height == 0 {
+        return None;
+    }
+    let sx = f64::from(img.width) / rule.size[0] as f64;
+    let sy = f64::from(img.height) / rule.size[1] as f64;
+    let (mut ink, mut either, mut same) = (0usize, 0usize, 0usize);
+    for y in 0..own.height {
+        for x in 0..own.width {
+            let o = own.get(x, y);
+            let ax = ((f64::from(x) + 0.5 - rule.offset[0] as f64) * sx).floor();
+            let ay = ((f64::from(y) + 0.5 - rule.offset[1] as f64) * sy).floor();
+            let inside =
+                ax >= 0.0 && ay >= 0.0 && ax < f64::from(img.width) && ay < f64::from(img.height);
+            let t = if inside {
+                img.get(ax as u32, ay as u32)
+            } else {
+                [0; 4]
+            };
+            let (od, td) = (o[3] >= INK, t[3] >= INK);
+            ink += usize::from(od);
+            if !od && !td {
+                continue;
+            }
+            either += 1;
+            if od && td && (0..3).all(|c| (i32::from(o[c]) - i32::from(t[c])).abs() <= SAME_COLOUR)
+            {
+                same += 1;
+            }
+        }
+    }
+    (ink >= COPY_MIN).then(|| same as f64 / either as f64)
+}
+
+/// Each picture a `pic` or `timed` line draws against the game's own
+/// picture it stands for, pixel by pixel where the rule puts it: one that
+/// is the original (the lift's picture saved into the theme, or scaled
+/// up) is refused, since a theme holds nothing from the ROM
+/// (theme-holds-no-rom-picture). The ROM-data check finds the ROM's bytes;
+/// this finds its pictures, whatever file holds them.
+fn copies(
+    rules: &ArtRules,
+    text: &str,
+    art_rel: &str,
+    images: &BTreeMap<String, Rgba>,
+    b: &Built,
+    r: &mut Report,
+) {
+    let drawn = rules
+        .pics
+        .iter()
+        .map(|p| (&p.build, &p.art))
+        .chain(rules.timed.iter().map(|t| (&t.build, &t.art)));
+    let mut seen = BTreeSet::new();
+    let (mut compared, mut copied) = (0usize, 0usize);
+    for (build, rule) in drawn {
+        if !seen.insert((build, &rule.art)) {
+            continue;
+        }
+        let Some(img) = images.get(&rule.art) else {
+            continue;
+        };
+        let best = originals(b, build)
+            .iter()
+            .filter_map(|own| sameness(own, img, rule))
+            .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
+        let Some(best) = best else { continue };
+        compared += 1;
+        if best >= COPY_SHARE {
+            copied += 1;
+            r.add(
+                Group::Rom,
+                Level::Problem,
+                Some(art_rel),
+                pic_line(text, build),
+                format!(
+                    "draws {build} with {}, which is the game's own picture: {:.0}% of the pixels drawn in either are the same colour where the line puts it. A theme may hold nothing from the ROM: draw your own picture for it",
+                    rule.art,
+                    best * 100.0
+                ),
+            );
+        }
+    }
+    if compared > 0 && copied == 0 {
+        r.add(
+            Group::Rom,
+            Level::Ok,
+            None,
+            None,
+            format!("{compared} pictures compared pixel by pixel with the game's own they stand for: none is a copy"),
         );
     }
 }
@@ -3296,6 +3476,18 @@ mod tests {
         img
     }
 
+    /// [`picture`] in the made-up game's own colour, the build's: a theme's
+    /// picture of it is a copy.
+    pub(super) fn original(w: u32, h: u32, ink: [u32; 4]) -> Rgba {
+        let mut img = Rgba::new(w, h);
+        for y in ink[1]..ink[3] {
+            for x in ink[0]..ink[2] {
+                img.set(x, y, [40, 120, 200, 255]);
+            }
+        }
+        img
+    }
+
     pub(super) fn put(dir: &Path, rel: &str, bytes: &[u8]) {
         let p = dir.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -3399,7 +3591,7 @@ mod tests {
     pub(super) fn built() -> Built {
         let mut art = gp_look::present::Art::default();
         for (i, f) in ["frame-0-0.png", "frame-1-0.png"].into_iter().enumerate() {
-            let img = picture(16, 16, [2, 2, 14, 16]);
+            let img = original(16, 16, [2, 2, 14, 16]);
             art.present.pictures.push(gp_present::Picture {
                 file: f.into(),
                 size: [16, 16],
@@ -4198,6 +4390,99 @@ mod tests {
             p.iter().all(|t| !t.contains("screen with nothing drawn")),
             "{p:?}"
         );
+    }
+
+    /// A theme holds nothing from the ROM (theme-holds-no-rom-picture):
+    /// a picture that is the game's own, scaled up or not, is refused by
+    /// its line, and one of the theme's own passes; a board's screen drawn
+    /// as one picture is refused, and the same screen built as a room isn't.
+    #[test]
+    fn a_copy_of_the_games_picture_and_a_room_painted_whole_are_refused() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        theme(
+            t.path(),
+            GOOD_PACKAGE,
+            GOOD_LOOK,
+            "gp-art 1\nscale 4\npic frame-0-0.png art/roll.png 16 16 0 0\npic frame-1-0.png art/squash.png 16 16 0 0\n",
+        );
+        let squash = picture(64, 64, [4, 16, 60, 64]).png();
+        put(t.path(), "theme/art/squash.png", &squash);
+        let rom_problems = |o: &Outcome| -> Vec<String> {
+            o.json["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["group"] == "rom_data" && f["level"] == "problem")
+                .map(|f| format!("{} {}", f["line"], f["message"].as_str().unwrap()))
+                .collect()
+        };
+        // The build's picture as it is, and four times as large.
+        for copy in [
+            original(16, 16, [2, 2, 14, 16]),
+            original(64, 64, [8, 8, 56, 64]),
+        ] {
+            put(t.path(), "theme/art/roll.png", &copy.png());
+            let o = report(t.path(), &game, Ok(built()), None).unwrap();
+            assert_eq!(o.exit, 1, "{}", o.text);
+            let p = rom_problems(&o);
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(
+                p[0].starts_with("3 ")
+                    && p[0].contains(
+                        "draws frame-0-0.png with art/roll.png, which is the game's own picture"
+                    ),
+                "{p:?}"
+            );
+        }
+        // The same shape in the theme's own colour is its own.
+        put(
+            t.path(),
+            "theme/art/roll.png",
+            &picture(64, 64, [8, 8, 56, 64]).png(),
+        );
+        let o = report(t.path(), &game, Ok(built()), None).unwrap();
+        assert!(rom_problems(&o).is_empty(), "{}", o.text);
+        assert!(
+            o.text
+                .contains("2 pictures compared pixel by pixel with the game's own they stand for: none is a copy"),
+            "{}",
+            o.text
+        );
+
+        // A made-up board with one screen.
+        let k = crate::theme_board::BoardKit {
+            names: vec![
+                ("rooftop".into(), [512, 480]),
+                ("sprite-cab-4d".into(), [32, 32]),
+            ],
+            present: gp_present::Present::default(),
+            seen: None,
+            sheet: PathBuf::from("/made/up/board"),
+        };
+        let text = "gp-art 1\nscale 2\npic sprite-cab-4d art/a.png 32 32 0 0\npic rooftop art/rooftop.png 512 480 0 0\n";
+        let rules = ArtRules::read(text).unwrap();
+        let mut r = Report::default();
+        painted_rooms(&rules, text, "theme/art.txt", &k, &mut r);
+        let p: Vec<&Finding> = r
+            .found
+            .iter()
+            .filter(|f| f.level == Level::Problem)
+            .collect();
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].line, Some(4), "{p:?}");
+        assert!(
+            p[0].text
+                .starts_with("draws the board's screen rooftop as one picture (art/rooftop.png)")
+                && p[0].text.contains("`#+ room rooftop`"),
+            "{p:?}"
+        );
+        let text = "gp-art 1\nscale 2\npic sprite-cab-4d art/a.png 32 32 0 0\nstage 2 0 0 0 0 0 0\nstage_piece p art/p.png 16 16\n#+ room rooftop\n#+ room_cells all\n#+ room_fill all p\n";
+        let rules = ArtRules::read(text).unwrap();
+        let mut r = Report::default();
+        painted_rooms(&rules, text, "theme/art.txt", &k, &mut r);
+        assert!(r.found.is_empty(), "{:?}", r.found);
     }
 
     /// The check reads a `#+ under` line and a `#+ room_react_stagger`

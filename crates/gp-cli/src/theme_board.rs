@@ -149,8 +149,8 @@ pub(crate) fn new_lines(
         slots += 1;
         let _ = writeln!(
             out,
-            "\n# TO DRAW the screen {s}: {} by {} (`pic {s} art/{s}.png {} {} 0 0`)",
-            SCREEN_SIZE[0], SCREEN_SIZE[1], SCREEN_SIZE[0], SCREEN_SIZE[1]
+            "\n# TO DRAW the screen {s}: {} by {}, a room built from your pieces on its cells\n# (`#+ room {s}` after a `stage` line), never one picture",
+            SCREEN_SIZE[0], SCREEN_SIZE[1]
         );
     }
     for e in &n.entities {
@@ -665,7 +665,7 @@ high = { slot = "codes", column = 1 }
         assert_eq!(slots, 5);
         assert!(
             text.contains(
-                "# TO DRAW the screen stage: 512 by 480 (`pic stage art/stage.png 512 480 0 0`)"
+                "# TO DRAW the screen stage: 512 by 480, a room built from your pieces on its cells\n# (`#+ room stage` after a `stage` line), never one picture"
             ),
             "{text}"
         );
