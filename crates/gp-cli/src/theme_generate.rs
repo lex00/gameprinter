@@ -582,9 +582,20 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
     // The result's own ground (a model paints its own pale backdrop, not
     // the key) cut away first, so only the figure goes into the cell.
-    let img = crate::theme_fit::clear_background(
+    let mut img = crate::theme_fit::clear_background(
         &Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?,
     );
+    // The model's magenta left in pockets the flood from the edges doesn't
+    // reach (under a hat brim, through a glass: owner 2026-11-29, pink in
+    // the figure): a pixel of the key's hue, strong red and blue over a
+    // weak green, is backdrop wherever it is. A drunk's rouge (red over
+    // blue) stays.
+    for px in &mut img.pixels {
+        let [r, g, b, _] = *px;
+        if r >= 170 && b >= 140 && u16::from(g) + 60 <= u16::from(r.min(b)) {
+            *px = [0, 0, 0, 0];
+        }
+    }
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
     let sy = f64::from(sheet.height) / f64::from(p.grid[1].max(1));
     let [x, y, w, h] = p.rect;
