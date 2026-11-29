@@ -37,6 +37,20 @@ pub struct Words {
     pub art: Vec<ArtWords>,
     #[serde(default)]
     pub sound: Vec<SoundWords>,
+    /// The words every `gp theme generate --enhance` call is built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<EnhanceWords>,
+}
+
+/// A game's base words for enhancing its original frames: one template
+/// for all its work, so the ask, the lighting and the edges hold across
+/// every character and frame (owner 2026-11-29).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnhanceWords {
+    /// The words sent with each frame; `{pose}` is the frame's own words
+    /// (else they follow as "Pose and expression, as in @orig: ...").
+    pub template: String,
 }
 
 /// The words for one art slot.
@@ -68,6 +82,10 @@ pub struct ArtWords {
     /// For people only: the game's own term. Never copied into the kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A line added to every enhance call for this slot's frames, after
+    /// the game's template (a character kept from a look it drifts to).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<String>,
 }
 
 /// The words for one sound role.

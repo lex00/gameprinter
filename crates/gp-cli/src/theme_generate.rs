@@ -130,6 +130,12 @@ pub struct GenerateArgs {
     /// the original anatomical structure and outlines.").
     #[arg(long, value_name = "WORDS")]
     pub enhance_words: Option<String>,
+    /// With --enhance: a line added after the game's template and the
+    /// frame's words for this run, the template kept (its lighting and
+    /// edges hold). The game's words file ([enhance] template) is the base;
+    /// --enhance-words, which replaces it, is refused when there is one.
+    #[arg(long, value_name = "WORDS", requires = "enhance")]
+    pub enhance_add: Option<String>,
     /// With --enhance: make each --only cell again exactly as its record
     /// (CELL.enhanced.json) says: the recorded prompt word for word, model,
     /// ratio and quality, and the same reference pictures, held to their
@@ -1605,7 +1611,21 @@ fn enhance_calls(
     words: Option<&str>,
     poses: &BTreeMap<String, String>,
     part_box: Option<[u32; 4]>,
+    add: Option<&str>,
 ) -> Result<(Vec<Call>, Vec<String>)> {
+    // The game's own template and its slots' lines, from its words file.
+    let kit_words = crate::theme_words::load(game).ok().flatten();
+    let template = kit_words.as_ref().and_then(|w| w.enhance.as_ref()).map(|e| e.template.clone());
+    if words.is_some() && template.is_some() {
+        bail!("--enhance-words would replace the game's template ([enhance] template in its words file), and with it the lighting and edges every frame shares: add a line with --enhance-add, or change the template");
+    }
+    let slot_line = |slot: &str| {
+        kit_words
+            .as_ref()
+            .and_then(|w| w.art.iter().find(|a| a.id == slot))
+            .and_then(|a| a.enhance.clone())
+    };
+    let words = words.or(template.as_deref());
     // The pictures the theme already draws, by name (`pic NAME ...`).
     let theirs: BTreeSet<String> = theme
         .and_then(|t| {
@@ -1841,6 +1861,12 @@ fn enhance_calls(
                     call.prompt.push_str(&format!(" Pose and expression, as in @orig: {pose}."));
                 }
             }
+        }
+        if let Some(l) = slot_line(&c.slot) {
+            call.prompt.push_str(&format!(" {}", l.trim()));
+        }
+        if let Some(l) = add {
+            call.prompt.push_str(&format!(" {}", l.trim()));
         }
         if let Some(d) = call.out.parent() {
             call.out = d.join(format!("{}.enhanced.png", safe(&tag)));
@@ -2249,6 +2275,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                     }
                 })
                 .transpose()?,
+            a.enhance_add.as_deref(),
         )?;
         for l in said {
             eprintln!("{l}");
