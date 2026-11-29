@@ -309,6 +309,28 @@ poses = [
 
 `gp model check` holds each to a `rows` slot, an `extra` the body has, and groups of one row or more. The codes are read from the person's lift when the kit or the sheet is made, so they stay out of any repo; a `row` the table hasn't, or a `column` no row has, is refused there with the pose named.
 
+### Figures
+
+A body the board draws as several sprites that move together (a body with its head over it, the thing it carries beside it) is one figure to a theme maker, and a picture model drawing each sprite apart gives pieces that don't meet. `figures` (feature `sprite.board.figures`) names its poses, each the poses of its parts at their places, so `gp theme sheet` asks for each pose as one picture of the whole figure and `gp theme fit --large` cuts it at the seams into each part's picture:
+
+```toml
+[entities.porter.board_sprite]
+poses = [{ name = "legs", rows = "steps", toggle = 1 }, { name = "legs back", rows = "steps", column = 2 }]
+figures = [
+  { name = "walking", parts = [{ pose = "legs", at = [0, 32] }, { entity = "head", pose = "head" }, { entity = "tray", pose = "tray", at = [32, 16] }] },
+  # the same figure facing left, drawn with its own codes: cut from walking's picture flipped
+  { name = "walking back", mirror_of = "walking", parts = [{ pose = "legs back", at = [32, 32] }, { entity = "head", pose = "head", at = [32, 0] }, { entity = "tray", pose = "tray", at = [0, 16] }] },
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Required: the figure's pose, in words a theme maker reads |
+| `parts` | Required: its parts, each `{ entity, pose, at }`: `pose` one of the `poses` of `entity` (default this body), `at` its picture's top left from the figure's in the board's picture's pixels (default `[0, 0]`) |
+| `mirror_of` | Another of this body's figures that this one is drawn as flipped left to right. It gets no cell of its own; its parts are cut from that pose's picture flipped, and they make a figure of the same size |
+
+Row r of one part's pose goes with row r of the others' (a part whose pose has a `row` goes with every row), and the k-th code of a toggled pose with the k-th of the others, so each row and toggle is a pose of the whole figure. `gp model check` holds each part to a pose its entity has and `mirror_of` to a figure of the body that isn't drawn as another itself. `gp theme kit GAME --rom ROM` resolves them on the person's lift into the local part's `board_figures`, by the body's slot: each pose's group, the figure's size (the box of its parts' 32 by 32 pictures), its parts by picture name and place, and the parts of the poses drawn as it flipped. A pose whose parts are another's is that one. `gp theme sheet` gives each pose with a picture no pose before it draws one cell at the figure's size (its dashed box the original's bodies of its parts, at their places), none to a pose drawn as another flipped, and asks for the parts' codes in no cell of their own slots, so a code two poses share is drawn once, by the first. `gp theme fit --large` places the cell's picture by its parts' bodies, cuts it at each part's place into that part's `sprite-ENTITY-CODE` picture, and cuts the flipped poses' parts from it flipped; a picture already cut keeps the first.
+
 Each of `picture` and `flags` is `{ word = W, byte = B }`, byte B (0 the lowest, default 0) of the body's `ext[W]` (W 0 to 3), or `{ number = N }`, N 0 to 255. A state mapping that reads two bytes into one word (`ram = [flags, picture]`) puts the first at byte 0 and the second at byte 1, so one word holds both.
 
 The body's position gives the entry's x and y. With the mapping's `board_units = true` (feature `platform.board_units`) the position is the board's own units, from the screen's top left with y down, and the board draws the 32 by 32 picture with its top left there, each unit two screen pixels: the entry holds the bytes that draw it there, `(x + 3, 241 - y)` (`gp_arcade::video::sprite_bytes`). Without it the position is the sprite RAM's own bytes, as the mapping reads them from the game's object slots (Tapper's model today), the entry holds them as they are, and the board draws the picture with its top left at `(x - 3, 241 - y)` units (`gp_arcade::video::sprite_place`). The two draw the same picture of the same frame, and a theme's picture of a sprite lands in the same place either way. An entity with a `board_sprite` is drawn only by the board; a body of an entity without one is still drawn by tile kind over the board's picture, placed the board's way.

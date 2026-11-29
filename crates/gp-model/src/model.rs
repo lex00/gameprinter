@@ -1004,6 +1004,52 @@ pub struct BoardSprite {
     /// program draws is still read from `picture`; this only names it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<BoardPose>,
+    /// Feature `sprite.board.figures`: the poses of a figure the board
+    /// draws as several sprites (a body and its head over it, the thing it
+    /// holds, another object placed beside it), each the poses of its
+    /// parts, read from the same row of their tables, at their places. A
+    /// theme kit asks for each pose as one picture of the whole figure and
+    /// cuts it into each part's picture at its seams. Names only, as
+    /// `poses`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<BoardFigure>,
+}
+
+/// One pose of a figure made of several board sprites (feature
+/// `sprite.board.figures`): each part a pose of this body or of another
+/// board-drawn entity, at its place in the figure. Row r of one part's
+/// table goes with row r of the others' (a part whose pose has a `row`
+/// goes with every row), and a toggled code with the toggled code of the
+/// others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFigure {
+    /// The figure's pose, in words a theme maker reads (`standing`).
+    pub name: String,
+    /// Its parts, the first the one it is placed by.
+    pub parts: Vec<BoardFigurePart>,
+    /// The pose of this body's figures that this one is drawn as, flipped
+    /// left to right (the same figure facing the other way, drawn with
+    /// its own codes): it gets no picture of its own to make, and its
+    /// parts are cut from that pose's picture flipped. Its parts make a
+    /// figure of the same size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_of: Option<String>,
+}
+
+/// A part of a figure's pose (feature `sprite.board.figures`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFigurePart {
+    /// The board-drawn entity whose pose it is. Without it, this body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// One of that entity's `poses`, by name.
+    pub pose: String,
+    /// The top left of its picture from the figure's, in the board's
+    /// picture's pixels (a sprite's picture is 32 by 32).
+    #[serde(default, skip_serializing_if = "is_zero_pair")]
+    pub at: [i32; 2],
 }
 
 /// One pose of a board-drawn body (feature `sprite.board.poses`): its

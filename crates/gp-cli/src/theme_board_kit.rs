@@ -319,6 +319,216 @@ pub(crate) fn poses_of(
     Ok(out)
 }
 
+/// A part of a figure's pose, as the local part lists it: the picture it
+/// is (`sprite-ENTITY-CODE`) and its top left in the figure's picture, in
+/// the board's picture's pixels.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FigurePart {
+    pub picture: String,
+    pub at: [u32; 2],
+}
+
+/// One pose of a figure drawn as several board sprites (feature
+/// `sprite.board.figures`), as the local part lists it: its name and
+/// group, the size of the whole figure, its parts, and the parts of each
+/// pose drawn as this one flipped left to right (`mirror_of`), placed in
+/// this pose's picture flipped, so the person's picture maker draws one
+/// side only.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FigureOf {
+    pub pose: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    pub size: [u32; 2],
+    pub parts: Vec<FigurePart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrored: Vec<FigurePart>,
+}
+
+/// A `rows` slot's table from the lift, read once.
+fn table<'a>(
+    tables: &'a mut BTreeMap<String, Vec<Vec<u32>>>,
+    m: &Model,
+    lifted: &Path,
+    slot: &str,
+) -> Result<&'a Vec<Vec<u32>>> {
+    if !tables.contains_key(slot) {
+        let r = crate::theme_kit::read_rows(lifted, m, slot)?;
+        tables.insert(slot.to_owned(), r);
+    }
+    Ok(&tables[slot])
+}
+
+/// A figure's pose's instances, each keyed by its row (none for a pose
+/// whose parts are each of one row) and its toggled code.
+type Instances = Vec<((Option<u32>, usize), FigureOf)>;
+
+/// A part of a figure's pose on the tables: its entity, its codes by row,
+/// whether its pose is of one row only, and its place.
+type PartCodes<'a> = (&'a str, BTreeMap<u32, Vec<u16>>, bool, [i32; 2]);
+
+/// A figure's pose resolved on the tables: each of its instances (a row of
+/// its parts' tables and a toggled code), keyed by row and toggle, with
+/// its group and its parts placed from the figure's top left.
+fn figure_instances(
+    m: &Model,
+    lead: &str,
+    f: &gp_model::model::BoardFigure,
+    tables: &mut BTreeMap<String, Vec<Vec<u32>>>,
+    lifted: &Path,
+    at: &str,
+) -> Result<Instances> {
+    // Each part's codes by row, and whether its pose is of one row only.
+    let mut parts: Vec<PartCodes> = Vec::new();
+    let mut group_by: Option<&gp_model::model::BoardPose> = None;
+    for (k, p) in f.parts.iter().enumerate() {
+        let entity = p.entity.as_deref().unwrap_or(lead);
+        let pose = m
+            .entities
+            .get(entity)
+            .and_then(|e| e.core.board_sprite.as_ref())
+            .and_then(|b| b.poses.iter().find(|q| q.name == p.pose))
+            .ok_or_else(|| anyhow!("{at}.parts[{k}]: `{entity}` has no pose `{}`", p.pose))?;
+        let rows = table(tables, m, lifted, &pose.rows).map_err(|e| anyhow!("{at}: {e:#}"))?;
+        let mut by_row: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
+        for (r, c) in pose.codes(rows) {
+            by_row.entry(r).or_default().push(c);
+        }
+        if pose.row.is_none() && group_by.is_none() {
+            group_by = Some(pose);
+        }
+        parts.push((entity, by_row, pose.row.is_some(), p.at));
+    }
+    let rows: Vec<Option<u32>> = if parts.iter().all(|p| p.2) {
+        vec![None]
+    } else {
+        let mut all: BTreeSet<u32> = BTreeSet::new();
+        for p in parts.iter().filter(|p| !p.2) {
+            all.extend(p.1.keys());
+        }
+        all.into_iter().map(Some).collect()
+    };
+    let x0 = parts.iter().map(|p| p.3[0]).min().unwrap_or(0);
+    let y0 = parts.iter().map(|p| p.3[1]).min().unwrap_or(0);
+    let x1 = parts.iter().map(|p| p.3[0]).max().unwrap_or(0) + SPRITE_SIZE[0] as i32;
+    let y1 = parts.iter().map(|p| p.3[1]).max().unwrap_or(0) + SPRITE_SIZE[1] as i32;
+    let size = [(x1 - x0) as u32, (y1 - y0) as u32];
+    let mut out = Vec::new();
+    for r in rows {
+        let lists: Option<Vec<&Vec<u16>>> = parts
+            .iter()
+            .map(|p| {
+                if p.2 {
+                    p.1.values().next()
+                } else {
+                    p.1.get(&r.unwrap_or(0))
+                }
+                .filter(|l| !l.is_empty())
+            })
+            .collect();
+        let Some(lists) = lists else {
+            continue;
+        };
+        let n = lists.iter().map(|l| l.len()).max().unwrap_or(0);
+        for k in 0..n {
+            let placed = parts
+                .iter()
+                .zip(&lists)
+                .map(|(p, l)| FigurePart {
+                    picture: gp_look::board::sprite_name(p.0, l[k.min(l.len() - 1)]),
+                    at: [(p.3[0] - x0) as u32, (p.3[1] - y0) as u32],
+                })
+                .collect();
+            out.push((
+                (r, k),
+                FigureOf {
+                    pose: f.name.clone(),
+                    group: match (group_by, r) {
+                        (Some(g), Some(r)) => g.group_of(r),
+                        _ => String::new(),
+                    },
+                    size,
+                    parts: placed,
+                    mirrored: Vec::new(),
+                },
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Every board-drawn body's figures (feature `sprite.board.figures`),
+/// resolved on the person's lift: by the body's slot, each pose of each
+/// figure once (a pose whose parts are another's is that one), the poses
+/// drawn as another flipped given as that one's `mirrored` parts.
+pub(crate) fn figures_of(m: &Model, lifted: &Path) -> Result<BTreeMap<String, Vec<FigureOf>>> {
+    let ids = crate::theme_kit::names_of(m);
+    let mut tables: BTreeMap<String, Vec<Vec<u32>>> = BTreeMap::new();
+    let mut out: BTreeMap<String, Vec<FigureOf>> = BTreeMap::new();
+    for (name, e) in &m.entities {
+        let Some(b) = &e.core.board_sprite else {
+            continue;
+        };
+        if b.figures.is_empty() {
+            continue;
+        }
+        let mut own: Vec<(&str, Instances)> = Vec::new();
+        for (i, f) in b
+            .figures
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.mirror_of.is_none())
+        {
+            let at = format!("entities.{name}.board_sprite.figures[{i}]");
+            own.push((
+                f.name.as_str(),
+                figure_instances(m, name, f, &mut tables, lifted, &at)?,
+            ));
+        }
+        for (i, f) in b.figures.iter().enumerate() {
+            let Some(of) = &f.mirror_of else {
+                continue;
+            };
+            let at = format!("entities.{name}.board_sprite.figures[{i}]");
+            let Some((_, to)) = own.iter_mut().find(|(n, _)| n == of) else {
+                return Err(anyhow!("{at}.mirror_of: no figure `{of}`"));
+            };
+            for (key, mut mf) in figure_instances(m, name, f, &mut tables, lifted, &at)? {
+                let Some((_, t)) = to.iter_mut().find(|(k, _)| *k == key) else {
+                    continue;
+                };
+                if mf.size != t.size {
+                    return Err(anyhow!(
+                        "{at}: its parts make a figure {} by {}, and `{of}`'s is {} by {}; a figure drawn as another flipped is the same size",
+                        mf.size[0],
+                        mf.size[1],
+                        t.size[0],
+                        t.size[1]
+                    ));
+                }
+                t.mirrored.append(&mut mf.parts);
+            }
+        }
+        let mut list: Vec<FigureOf> = Vec::new();
+        for (_, v) in own {
+            for (_, f) in v {
+                match list.iter_mut().find(|o| o.parts == f.parts) {
+                    Some(o) => {
+                        for p in f.mirrored {
+                            if !o.mirrored.contains(&p) {
+                                o.mirrored.push(p);
+                            }
+                        }
+                    }
+                    None => list.push(f),
+                }
+            }
+        }
+        out.insert(entity_id(name, &e.core.role, &ids), list);
+    }
+    Ok(out)
+}
+
 /// The local part of a board-drawn game's kit: from the names its recorded
 /// plays showed on the person's romset (`seen`, names.toml), each board
 /// sprite slot's codes and each code's visible body in the original
@@ -410,6 +620,7 @@ pub(crate) fn local_of(
             named.into_iter().map(|(c, p)| (frame_of(c), p)).collect(),
         );
     }
+    local.board_figures = figures_of(m, lifted)?;
     local.board_cycles = cycles_of(m, lifted)?;
     Ok(local)
 }
@@ -952,5 +1163,176 @@ screen = "stage"
             .unwrap_err()
             .to_string();
         assert!(err.contains("poses[0]") && err.contains("row 5"), "{err}");
+    }
+
+    /// The made-up board's model with a figure of three objects: the
+    /// body's legs (a code and the one beside it, a room a row of
+    /// `lights`), a head over them and a tray beside them (one row only,
+    /// so the same code in every pose). `walking back` is `walking`
+    /// flipped, with the legs' own codes; `resting` is the legs and head
+    /// alone.
+    fn figure_model() -> String {
+        board_model("").replace(
+            "picture = { number = 2 }",
+            r#"picture = { number = 2 }
+poses = [{ name = "legs", rows = "lights", toggle = 1, groups = [{ name = "room" }] }, { name = "legs back", rows = "lights", column = 2 }]
+figures = [
+  { name = "walking", parts = [{ pose = "legs", at = [0, 32] }, { entity = "head", pose = "head" }, { entity = "tray", pose = "tray", at = [32, 16] }] },
+  { name = "walking back", mirror_of = "walking", parts = [{ pose = "legs back", at = [32, 32] }, { entity = "head", pose = "head", at = [32, 0] }, { entity = "tray", pose = "tray", at = [0, 16] }] },
+  { name = "resting", parts = [{ pose = "legs", at = [0, 32] }, { entity = "head", pose = "head" }] },
+]
+
+[entities.head]
+role = "npc"
+size = [16, 16]
+hitbox = { x = 0, y = 0, w = 16, h = 16 }
+
+[entities.head.board_sprite]
+slot = "sprites"
+picture = { number = 3 }
+poses = [{ name = "head", rows = "lights", column = 1 }]
+
+[entities.tray]
+role = "npc"
+size = [16, 16]
+hitbox = { x = 0, y = 0, w = 16, h = 16 }
+
+[entities.tray.board_sprite]
+slot = "sprites"
+picture = { number = 4 }
+poses = [{ name = "tray", rows = "lights", column = 4, row = 1 }]"#,
+        )
+    }
+
+    /// The row theme-kit-figures-from-parts's measure: a figure the board
+    /// draws as three objects (`board_sprite.figures`) is asked for as one
+    /// cell a pose at the whole figure's size, the cut of that picture
+    /// gives each object's picture by its code at its seam, a pose drawn
+    /// as another flipped asks for no cell and is cut from that one's
+    /// picture flipped, and a code two poses share is drawn once.
+    #[test]
+    fn a_figure_is_drawn_whole_and_cut_into_its_parts() {
+        use crate::theme_board_kit::FigurePart;
+        let d = tempfile::tempdir().unwrap();
+        board_lift(d.path());
+        let m = Model::parse(&figure_model())
+            .unwrap_or_else(|e| panic!("the model can't declare a figure: {e}"));
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        let local = local_of(&m, &kit, &BTreeMap::new(), d.path()).unwrap();
+        let figs = local
+            .board_figures
+            .get("entity.player")
+            .unwrap_or_else(|| panic!("the local part has no figures: {local:?}"));
+        let part = |p: &str, x: u32, y: u32| FigurePart {
+            picture: p.to_owned(),
+            at: [x, y],
+        };
+        // `lights` rows: [8, 33, 63, 4, 33, ...] and [16, 48, 21, 0, 9, ...].
+        let first = &figs[0];
+        assert_eq!(
+            (first.pose.as_str(), first.group.as_str(), first.size),
+            ("walking", "room 1", [64, 64])
+        );
+        assert_eq!(
+            first.parts,
+            [
+                part("sprite-player-08", 0, 32),
+                part("sprite-head-21", 0, 0),
+                part("sprite-tray-09", 32, 16),
+            ]
+        );
+        assert_eq!(
+            first.mirrored,
+            [
+                part("sprite-player-3f", 32, 32),
+                part("sprite-head-21", 32, 0),
+                part("sprite-tray-09", 0, 16),
+            ]
+        );
+        // The sheet: one cell for each pose with a picture of its own, at
+        // the whole figure's size; none for the pose drawn flipped, none
+        // for `resting`, whose pictures `walking` draws.
+        let (cells, drawn) = crate::theme_sheet::figure_plan(Some(&local));
+        let asked: Vec<(&str, String, [u32; 2])> = cells
+            .iter()
+            .map(|(s, f)| (*s, format!("{} {}", f.pose, f.group), f.size))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("entity.player", "walking room 1".to_owned(), [64, 64]),
+                ("entity.player", "walking room 1".to_owned(), [64, 64]),
+                ("entity.player", "walking room 2".to_owned(), [64, 64]),
+                ("entity.player", "walking room 2".to_owned(), [64, 64]),
+            ]
+        );
+        assert_eq!(cells[1].1.parts[0].picture, "sprite-player-09");
+        for p in ["sprite-player-3f", "sprite-player-15", "sprite-tray-09"] {
+            assert!(drawn.contains(p), "{p} in {drawn:?}");
+        }
+        assert!(
+            figs.iter().any(|f| f.pose == "resting"),
+            "resting is in the local part"
+        );
+        // The cut: a picture of the whole figure, the head red, the legs
+        // green on their left half and yellow on their right, the tray
+        // blue; each part is its piece, the flipped legs their mirror.
+        let (red, green, yellow, blue) = (
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [255, 255, 0, 255],
+            [0, 0, 255, 255],
+        );
+        let mut pic = gp_theme::pix::Rgba::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let c = match (x, y) {
+                    (0..32, 0..32) => red,
+                    (0..16, 32..) => green,
+                    (16..32, 32..) => yellow,
+                    (32.., 16..48) => blue,
+                    _ => continue,
+                };
+                pic.set(x, y, c);
+            }
+        }
+        let cut = crate::theme_fit_large::cut_figure(&pic, 1, &first.parts, &first.mirrored);
+        let names: Vec<&str> = cut.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "sprite-player-08",
+                "sprite-head-21",
+                "sprite-tray-09",
+                "sprite-player-3f"
+            ],
+            "a picture two poses share is cut once"
+        );
+        let at = |n: &str, x: u32, y: u32| cut.iter().find(|(m, _)| m == n).unwrap().1.get(x, y);
+        assert_eq!(at("sprite-player-08", 0, 0), green);
+        assert_eq!(at("sprite-player-08", 31, 31), yellow);
+        assert_eq!(at("sprite-head-21", 5, 5), red);
+        assert_eq!(at("sprite-tray-09", 0, 0), blue);
+        assert_eq!(at("sprite-tray-09", 0, 31), blue);
+        assert_eq!(at("sprite-player-3f", 0, 0), yellow);
+        assert_eq!(at("sprite-player-3f", 31, 0), green);
+        // At the theme's scale, each piece is a sprite's picture at it.
+        let big = crate::theme_fit::area_scale(&pic, 128, 128);
+        let cut2 = crate::theme_fit_large::cut_figure(&big, 2, &first.parts, &[]);
+        assert!(cut2.iter().all(|(_, p)| (p.width, p.height) == (64, 64)));
+        assert_eq!(cut2[2].1.get(10, 10), blue);
+        // A pose drawn flipped whose parts make another size is refused.
+        let bad = Model::parse(&figure_model().replace(
+            "{ entity = \"tray\", pose = \"tray\", at = [0, 16] }",
+            "{ entity = \"tray\", pose = \"tray\", at = [0, 48] }",
+        ))
+        .unwrap();
+        let err = local_of(&bad, &kit, &BTreeMap::new(), d.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("figures[1]") && err.contains("same size"),
+            "{err}"
+        );
     }
 }

@@ -319,6 +319,66 @@
       ],
       "type": "object"
     },
+    "BoardFigure": {
+      "additionalProperties": false,
+      "description": "One pose of a figure made of several board sprites (feature\n`sprite.board.figures`): each part a pose of this body or of another\nboard-drawn entity, at its place in the figure. Row r of one part's\ntable goes with row r of the others' (a part whose pose has a `row`\ngoes with every row), and a toggled code with the toggled code of the\nothers.",
+      "properties": {
+        "mirror_of": {
+          "description": "The pose of this body's figures that this one is drawn as, flipped\nleft to right (the same figure facing the other way, drawn with\nits own codes): it gets no picture of its own to make, and its\nparts are cut from that pose's picture flipped. Its parts make a\nfigure of the same size.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The figure's pose, in words a theme maker reads (`standing`).",
+          "type": "string"
+        },
+        "parts": {
+          "description": "Its parts, the first the one it is placed by.",
+          "items": {
+            "$ref": "#/$defs/BoardFigurePart"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "parts"
+      ],
+      "type": "object"
+    },
+    "BoardFigurePart": {
+      "additionalProperties": false,
+      "description": "A part of a figure's pose (feature `sprite.board.figures`).",
+      "properties": {
+        "at": {
+          "description": "The top left of its picture from the figure's, in the board's\npicture's pixels (a sprite's picture is 32 by 32).",
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "entity": {
+          "description": "The board-drawn entity whose pose it is. Without it, this body.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pose": {
+          "description": "One of that entity's `poses`, by name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pose"
+      ],
+      "type": "object"
+    },
     "BoardHidden": {
       "additionalProperties": false,
       "description": "When a body's board sprites are left out (feature\n`sprite.board.hidden`): while bit `bit` of byte `byte` of the body's\n`ext` word `word` is set, or without `bit` while that byte isn't 0.",
@@ -636,6 +696,13 @@
           "description": "Feature `sprite.board.extra`: more sprites the board draws for the\nsame object, as a program that copies an object's second sprite\n(something it holds) into the next entry of sprite RAM. Each is\ndrawn while its picture isn't 0: the k-th drawn in the entry k+1\nafter the body's own, or when that one is taken in the lowest\nentry free after every body's own.",
           "items": {
             "$ref": "#/$defs/BoardSpriteExtra"
+          },
+          "type": "array"
+        },
+        "figures": {
+          "description": "Feature `sprite.board.figures`: the poses of a figure the board\ndraws as several sprites (a body and its head over it, the thing it\nholds, another object placed beside it), each the poses of its\nparts, read from the same row of their tables, at their places. A\ntheme kit asks for each pose as one picture of the whole figure and\ncuts it into each part's picture at its seams. Names only, as\n`poses`.",
+          "items": {
+            "$ref": "#/$defs/BoardFigure"
           },
           "type": "array"
         },

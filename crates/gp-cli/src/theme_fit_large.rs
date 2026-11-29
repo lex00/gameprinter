@@ -93,6 +93,44 @@ pub(crate) fn place(
     Some(out)
 }
 
+/// A figure's picture (its whole size at `scale`) cut at its parts' seams:
+/// each part's picture, a sprite's 32 by 32 at `scale` from its place, by
+/// its name, in order, a name once (the first); then the parts of the
+/// poses drawn as it flipped, cut from it flipped left to right.
+pub(crate) fn cut_figure(
+    pic: &Rgba,
+    scale: u32,
+    parts: &[crate::theme_board_kit::FigurePart],
+    mirrored: &[crate::theme_board_kit::FigurePart],
+) -> Vec<(String, Rgba)> {
+    let [sw, sh] = gp_look::board::SPRITE_SIZE.map(|v| v * scale);
+    let mut flipped = Rgba::new(pic.width, pic.height);
+    for y in 0..pic.height {
+        for x in 0..pic.width {
+            flipped.set(pic.width - 1 - x, y, pic.get(x, y));
+        }
+    }
+    let mut out: Vec<(String, Rgba)> = Vec::new();
+    for (from, list) in [(pic, parts), (&flipped, mirrored)] {
+        for p in list {
+            if out.iter().any(|(n, _)| *n == p.picture) {
+                continue;
+            }
+            let (x0, y0) = (p.at[0] * scale, p.at[1] * scale);
+            let mut piece = Rgba::new(sw, sh);
+            for y in 0..sh {
+                for x in 0..sw {
+                    if x0 + x < from.width && y0 + y < from.height {
+                        piece.set(x, y, from.get(x0 + x, y0 + y));
+                    }
+                }
+            }
+            out.push((p.picture.clone(), piece));
+        }
+    }
+    out
+}
+
 /// The mean of a square of a picture `step` pixels wide from (x0, y0),
 /// each source pixel weighted by the area of it the square covers: solid
 /// when half the square is figure, colored by the figure's pixels only.
@@ -285,6 +323,36 @@ pub(crate) fn fit_large(
             continue;
         };
         for c in &s.cells {
+            // A figure's pose drawn whole: placed by its parts' bodies,
+            // then cut at their seams, each picture once.
+            if !c.parts.is_empty() {
+                let src = clear_background(&crate::theme_sheet::crop(&img, c.rect));
+                let box_at = [
+                    f64::from(c.body[0]) - f64::from(c.rect[0]),
+                    f64::from(c.body[1]) - f64::from(c.rect[1]),
+                ];
+                let body = crate::theme_sheet::parts_body(local.as_ref(), &c.parts);
+                let Some(pic) = place(&src, box_at, f64::from(s.scale), c.size, scale, body) else {
+                    missing.push(format!("{} {} (nothing drawn in it)", s.id, c.cell));
+                    continue;
+                };
+                let mut line = format!("cell {} {}", s.id, c.cell);
+                for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
+                    if drawn.contains_key(&name) {
+                        continue;
+                    }
+                    drawn.insert(
+                        name.clone(),
+                        Drawn {
+                            img,
+                            size: gp_look::board::SPRITE_SIZE,
+                        },
+                    );
+                    let _ = write!(line, " {name}");
+                }
+                record.push(line);
+                continue;
+            }
             let Some(slot) = kit.art.iter().find(|a| a.id == c.slot) else {
                 missing.push(format!("{} {} (no slot {})", s.id, c.cell, c.slot));
                 continue;

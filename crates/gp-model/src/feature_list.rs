@@ -469,6 +469,12 @@ pub const FEATURES: &[Feature] = &[
         &["entities.*.board_sprite.poses"],
     ),
     core(
+        "sprite.board.figures",
+        "",
+        "A figure the board draws as several sprites, each of its poses the poses of its parts at their places, one of them drawn as another flipped, so a theme kit asks for each pose whole and cuts it into its parts",
+        &["entities.*.board_sprite.figures"],
+    ),
+    core(
         "level.board",
         "",
         "A level drawn as an arcade board draws its picture: its background tile layer from a whole screen, in the board's colours",

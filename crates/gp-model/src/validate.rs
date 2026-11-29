@@ -786,6 +786,50 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                     }
                 }
             }
+            // Feature `sprite.board.figures`.
+            for (i, f) in b.figures.iter().enumerate() {
+                let here = format!("{bat}.figures[{i}]");
+                if f.name.trim().is_empty() {
+                    c.add(format!("{here}.name"), "a figure's pose needs a name");
+                }
+                if f.parts.is_empty() {
+                    c.add(format!("{here}.parts"), "a figure needs a part at least");
+                }
+                for (k, p) in f.parts.iter().enumerate() {
+                    let pat = format!("{here}.parts[{k}]");
+                    let of = p.entity.as_deref().unwrap_or(name);
+                    let Some(ob) = model
+                        .entities
+                        .get(of)
+                        .and_then(|o| o.core.board_sprite.as_ref())
+                    else {
+                        c.add(
+                            format!("{pat}.entity"),
+                            format!("`{of}` is no entity with a board_sprite"),
+                        );
+                        continue;
+                    };
+                    if !ob.poses.iter().any(|q| q.name == p.pose) {
+                        c.add(
+                            format!("{pat}.pose"),
+                            format!("`{of}` has no pose `{}`", p.pose),
+                        );
+                    }
+                }
+                if let Some(m) = &f.mirror_of {
+                    match b.figures.iter().find(|o| &o.name == m) {
+                        None => c.add(
+                            format!("{here}.mirror_of"),
+                            format!("the body has no figure `{m}`"),
+                        ),
+                        Some(o) if o.mirror_of.is_some() || o.name == f.name => c.add(
+                            format!("{here}.mirror_of"),
+                            format!("`{m}` is drawn as another itself; name the one it is"),
+                        ),
+                        Some(_) => {}
+                    }
+                }
+            }
         }
         if let Some(s) = &e.core.sprite {
             want_slot(

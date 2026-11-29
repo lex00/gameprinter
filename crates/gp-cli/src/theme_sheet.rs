@@ -15,7 +15,7 @@
 //! `sheets.json`, which maps each cell back to its slot, frames and anchor
 //! so `gp theme fit --sheets` reads the results back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::Outcome;
+use crate::theme_board_kit::{FigureOf, FigurePart};
 use crate::theme_kit::{ArtSlot, Local};
 use crate::theme_style::Card;
 
@@ -74,6 +75,32 @@ fn keep_box(local: Option<&Local>, id: &str, frames: &[u32]) -> Option<[i64; 4]>
     frames
         .iter()
         .filter_map(|f| bodies.get(*f as usize).copied().flatten())
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+}
+
+/// The union of the original's bodies of a figure's parts, each at its
+/// place, in the figure's pixels.
+fn figure_keep(local: Option<&Local>, f: &FigureOf) -> Option<[i64; 4]> {
+    parts_body(local, &f.parts)
+}
+
+/// The union of the original's bodies of some parts, each at its place.
+pub(crate) fn parts_body(local: Option<&Local>, parts: &[FigurePart]) -> Option<[i64; 4]> {
+    let bodies = &local?.board_bodies;
+    parts
+        .iter()
+        .filter_map(|p| {
+            let b = bodies.get(&p.picture)?;
+            let (x, y) = (i64::from(p.at[0]), i64::from(p.at[1]));
+            Some([b[0] + x, b[1] + y, b[2] + x, b[3] + y])
+        })
         .reduce(|a, b| {
             [
                 a[0].min(b[0]),
@@ -198,6 +225,15 @@ pub struct SheetCell {
     /// without its ROM here); fit then reads them from the game's build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<Vec<String>>,
+    /// A figure's pose drawn whole (feature `sprite.board.figures`): the
+    /// game picture each of its parts is and its top left in `size`, the
+    /// seams `gp theme fit --large` cuts it at. `frames` is empty then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<FigurePart>,
+    /// And the parts of the poses drawn as it flipped left to right, cut
+    /// from the picture flipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrored: Vec<FigurePart>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -677,9 +713,9 @@ struct Layout {
 /// pictures (gpt_image_2 1024:1024, 1536:1024 and 1024:1536).
 const TARGETS: [[u32; 2]; 3] = [[1024, 1024], [1536, 1024], [1024, 1536]];
 
-fn layout(slots: &[&ArtSlot], n: usize) -> Layout {
-    let mw = slots.iter().map(|a| a.size[0]).max().unwrap_or(16);
-    let mh = slots.iter().map(|a| a.size[1]).max().unwrap_or(16);
+fn layout(sizes: &[[u32; 2]], n: usize) -> Layout {
+    let mw = sizes.iter().map(|s| s[0]).max().unwrap_or(16);
+    let mh = sizes.iter().map(|s| s[1]).max().unwrap_or(16);
     let n = n.max(1) as u32;
     let mut best: Option<Layout> = None;
     for t in TARGETS {
@@ -726,10 +762,57 @@ fn layout(slots: &[&ArtSlot], n: usize) -> Layout {
     })
 }
 
-/// One cell to draw: its slot, its frames and its pose.
+/// One cell to draw: its slot, its frames and its pose, or a figure's
+/// pose drawn whole (its slot the body that declares it).
 struct Planned<'a> {
     slot: &'a ArtSlot,
     frames: Vec<u32>,
+    figure: Option<&'a FigureOf>,
+}
+
+impl Planned<'_> {
+    /// The cell's box, in the game's pixels: a figure's whole size.
+    fn size(&self) -> [u32; 2] {
+        self.figure.map_or(self.slot.size, |f| f.size)
+    }
+}
+
+/// The figures' poses a sheet asks for (feature `sprite.board.figures`),
+/// by the slot of the body that declares each, in the local part's order:
+/// each pose with a picture no pose before it has (a code two poses share
+/// is drawn once, by the first), and the pictures they draw, which their
+/// own slots then ask for no more. A pose drawn as another flipped is that
+/// one's `mirrored` parts, so it has no cell.
+pub(crate) fn figure_plan(local: Option<&Local>) -> (Vec<(&str, &FigureOf)>, BTreeSet<String>) {
+    let mut cells = Vec::new();
+    let mut drawn: BTreeSet<String> = BTreeSet::new();
+    for (slot, figs) in local.map(|l| &l.board_figures).into_iter().flatten() {
+        for f in figs {
+            let pics: Vec<&String> = f
+                .parts
+                .iter()
+                .chain(&f.mirrored)
+                .map(|p| &p.picture)
+                .collect();
+            if pics.iter().all(|p| drawn.contains(*p)) {
+                continue;
+            }
+            drawn.extend(pics.into_iter().cloned());
+            cells.push((slot.as_str(), f));
+        }
+    }
+    (cells, drawn)
+}
+
+/// A figure's pose words on its cell: the pose, its group, and that it is
+/// one whole figure.
+fn figure_pose(f: &FigureOf) -> String {
+    let mut s = f.pose.clone();
+    if !f.group.is_empty() {
+        s.push_str(&format!(", {}", f.group));
+    }
+    s.push_str(", the whole figure in one picture");
+    s
 }
 
 /// The style card's lines for a prompt.
@@ -903,6 +986,28 @@ pub fn sheet_cmd(
     let mut code = Vec::new();
     let mut groups: Vec<(String, Vec<Planned>)> = Vec::new();
     let mut props: Vec<Planned> = Vec::new();
+    // A figure's poses first, each drawn whole: the pictures they draw
+    // are no frame of their own slots' cells.
+    let (figures, by_figure) = figure_plan(local.as_ref());
+    let mut whole: Vec<(String, Vec<Planned>)> = Vec::new();
+    for (slot, f) in figures {
+        let Some(a) = kit.art.iter().find(|a| a.id == slot) else {
+            continue;
+        };
+        let p = Planned {
+            slot: a,
+            frames: Vec::new(),
+            figure: Some(f),
+        };
+        match whole
+            .iter_mut()
+            .find(|(s, v)| s == slot && v.len() < MAX_CELLS)
+        {
+            Some((_, v)) => v.push(p),
+            None => whole.push((slot.to_owned(), vec![p])),
+        }
+    }
+    groups.extend(whole.into_iter().map(|(_, v)| (v[0].slot.label.clone(), v)));
     for a in &kit.art {
         if a.kind == "picture" || a.kind == crate::theme_board_kit::SCREEN {
             continue;
@@ -920,8 +1025,27 @@ pub fn sheet_cmd(
         let ds = drawings(a, local.as_ref());
         let planned: Vec<Planned> = ds
             .into_iter()
-            .map(|f| Planned { slot: a, frames: f })
+            .filter_map(|f| {
+                let f: Vec<u32> = f
+                    .into_iter()
+                    .filter(|k| {
+                        a.kind != crate::theme_board_kit::SPRITE
+                            || a.frame_names
+                                .get(*k as usize)
+                                .and_then(|n| crate::theme_board_kit::picture(&m, a, n))
+                                .is_none_or(|p| !by_figure.contains(&p))
+                    })
+                    .collect();
+                (!f.is_empty()).then_some(Planned {
+                    slot: a,
+                    frames: f,
+                    figure: None,
+                })
+            })
             .collect();
+        if planned.is_empty() {
+            continue;
+        }
         if is_subject(a) || planned.len() >= 8 {
             let parts = planned.len().div_ceil(MAX_CELLS).max(1);
             let per = planned.len().div_ceil(parts);
@@ -1015,8 +1139,8 @@ pub fn sheet_cmd(
     for (si, (_, cells)) in groups.iter().enumerate() {
         let letter = char::from(b'A' + (si % 26) as u8);
         let sid = format!("sheet-{:02}", si + 1);
-        let slots: Vec<&ArtSlot> = cells.iter().map(|p| p.slot).collect();
-        let lay = layout(&slots, cells.len());
+        let sizes: Vec<[u32; 2]> = cells.iter().map(Planned::size).collect();
+        let lay = layout(&sizes, cells.len());
         let mut img = Rgba::new(lay.size[0], lay.size[1]);
         fill(&mut img, 0, 0, lay.size[0], lay.size[1], KEY);
         let tw = lay.cell[0] + 2 * BORDER;
@@ -1038,12 +1162,11 @@ pub fn sheet_cmd(
             );
             fill(&mut img, x0, y0 + BORDER + lay.label_h, tw, BORDER, INK);
             let code_id = format!("{letter}{:02}", k + 1);
-            let pose = pose_of(a, p.frames[0]);
-            let first = a
-                .frame_names
-                .get(p.frames[0] as usize)
-                .cloned()
-                .unwrap_or_default();
+            let pose = match p.figure {
+                Some(f) => figure_pose(f),
+                None => pose_of(a, p.frames[0]),
+            };
+            let size = p.size();
             let chars = (lay.cell[0] as usize - 4) / 6;
             let mut lines = vec![format!("{code_id} {}", a.label)];
             lines.extend(wrap(&pose, chars).into_iter().take(2));
@@ -1064,7 +1187,7 @@ pub fn sheet_cmd(
                 lay.cell[0],
                 lay.cell[1],
             ];
-            let (bw, bh) = (a.size[0] * lay.scale, a.size[1] * lay.scale);
+            let (bw, bh) = (size[0] * lay.scale, size[1] * lay.scale);
             let bx = rect[0] + (rect[2] - bw) / 2;
             let by = rect[1] + rect[3] - bh - 2 * lay.scale;
             frame_rect(&mut img, bx, by, bw, bh, 1, BOX);
@@ -1076,7 +1199,11 @@ pub fn sheet_cmd(
                 1.max(lay.scale / 4),
                 LINE,
             );
-            let keep = keep_box(local.as_ref(), &a.id, &p.frames).map(|k| {
+            let kept = match p.figure {
+                Some(f) => figure_keep(local.as_ref(), f),
+                None => keep_box(local.as_ref(), &a.id, &p.frames),
+            };
+            let keep = kept.map(|k| {
                 let s = i64::from(lay.scale);
                 [
                     (i64::from(bx) + k[0] * s).max(0) as u32,
@@ -1107,14 +1234,15 @@ pub fn sheet_cmd(
                     .collect(),
                 rect,
                 body: [bx, by, bw, bh],
-                size: a.size,
+                size,
                 anchor: a.anchor.clone(),
                 baseline: by + bh,
                 pose,
                 keep,
                 pictures: pictures_of(a, &p.frames),
+                parts: p.figure.map(|f| f.parts.clone()).unwrap_or_default(),
+                mirrored: p.figure.map(|f| f.mirrored.clone()).unwrap_or_default(),
             });
-            let _ = first;
         }
         let image = format!("{sid}.png");
         fs::write(out.join(&image), img.png())?;
@@ -1157,6 +1285,9 @@ pub fn sheet_cmd(
                 ));
             }
             gpt.push('\n');
+        }
+        if out_cells.iter().any(|c| !c.parts.is_empty()) {
+            gpt.push_str("A cell whose pose says the whole figure in one picture holds one figure the game draws in pieces: paint it as one figure across its whole box, joined where the pieces meet.\n");
         }
         gpt.push_str("Cells:\n");
         for oc in &out_cells {
@@ -1337,7 +1468,7 @@ pub fn sheet_cmd(
         .sheets
         .iter()
         .flat_map(|s| s.cells.iter())
-        .filter(|c| c.pictures.is_empty())
+        .filter(|c| c.pictures.is_empty() && c.parts.is_empty())
         .count();
     let gen4_calls =
         manifest.refs.iter().filter(|r| r.image.is_none()).count() + manifest.pictures.len();

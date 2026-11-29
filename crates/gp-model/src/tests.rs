@@ -287,7 +287,36 @@ fn board_art_is_checked() {
     assert!(m.features_used().contains("sprite.board.poses"));
     let pose = &m.entities["hero"].core.board_sprite.as_ref().unwrap().poses[0];
     assert_eq!(pose.group_of(6), "room 2, kind 3");
+    // A figure's poses (row theme-kit-figures-from-parts): each part a
+    // pose the body has, one pose drawn as another flipped.
+    let figured = board(
+        "slot = \"sprites\"\npicture = { word = 1 }\nposes = [{ name = \"walking\", rows = \"pokes\" }]\nfigures = [{ name = \"walking\", parts = [{ pose = \"walking\" }, { pose = \"walking\", at = [32, 0] }] }, { name = \"walking back\", mirror_of = \"walking\", parts = [{ pose = \"walking\" }] }]",
+        "palette = \"colors\"",
+    );
+    let p = problems(&figured);
+    assert!(!p.iter().any(|x| x.contains("board")), "{p:?}");
+    assert!(
+        Model::parse(&figured)
+            .unwrap()
+            .features_used()
+            .contains("sprite.board.figures")
+    );
     for (sprite, look, want) in [
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"walking\", rows = \"pokes\" }]\nfigures = [{ name = \"walking\", parts = [{ pose = \"waving\" }] }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.figures[0].parts[0].pose",
+        ),
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"walking\", rows = \"pokes\" }]\nfigures = [{ name = \"walking\", parts = [{ entity = \"nobody\", pose = \"walking\" }] }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.figures[0].parts[0].entity",
+        ),
+        (
+            "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"walking\", rows = \"pokes\" }]\nfigures = [{ name = \"back\", mirror_of = \"front\", parts = [{ pose = \"walking\" }] }]",
+            "palette = \"colors\"",
+            "entities.hero.board_sprite.figures[0].mirror_of",
+        ),
         (
             "slot = \"sprites\"\npicture = { number = 1 }\nposes = [{ name = \"walking\", rows = \"sprites\" }]",
             "palette = \"colors\"",

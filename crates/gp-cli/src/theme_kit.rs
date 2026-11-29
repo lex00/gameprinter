@@ -210,6 +210,12 @@ pub struct Local {
     /// a slot whose body declares poses.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_unnamed: BTreeMap<String, Vec<String>>,
+    /// The poses of each figure drawn as several board sprites (feature
+    /// `sprite.board.figures`), by the slot of the body that declares it:
+    /// each pose's parts by picture and place, and the parts of the poses
+    /// drawn as it flipped, resolved on the person's own lift.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_figures: BTreeMap<String, Vec<crate::theme_board_kit::FigureOf>>,
 }
 
 /// The words a role's description starts with.
@@ -1655,6 +1661,13 @@ pub fn kit(
                     unshown.join(" ")
                 ));
             }
+        }
+        for (slot, figs) in &local.board_figures {
+            let mirrored = figs.iter().filter(|f| !f.mirrored.is_empty()).count();
+            text.push_str(&format!(
+                "\nfigures of {slot}: {} poses to draw whole, {mirrored} of them also cut flipped for the other side",
+                figs.len()
+            ));
         }
         for c in &local.board_cycles {
             let steps: Vec<String> = c
