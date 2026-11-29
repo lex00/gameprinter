@@ -136,6 +136,10 @@ pub struct GenerateArgs {
     /// --enhance-words, which replaces it, is refused when there is one.
     #[arg(long, value_name = "WORDS", requires = "enhance")]
     pub enhance_add: Option<String>,
+    /// With --enhance: send the original's silhouette too (`@outline`, the
+    /// figure in black on white), asking the figure to fill it exactly.
+    #[arg(long, requires = "enhance")]
+    pub silhouette: bool,
     /// With --enhance: make each --only cell again exactly as its record
     /// (CELL.enhanced.json) says: the recorded prompt word for word, model,
     /// ratio and quality, and the same reference pictures, held to their
@@ -1612,6 +1616,7 @@ fn enhance_calls(
     poses: &BTreeMap<String, String>,
     part_box: Option<[u32; 4]>,
     add: Option<&str>,
+    silhouette: bool,
 ) -> Result<(Vec<Call>, Vec<String>)> {
     // The game's own template and its slots' lines, from its words file.
     let kit_words = crate::theme_words::load(game).ok().flatten();
@@ -1846,7 +1851,14 @@ fn enhance_calls(
         // frame as --character, the character, pose and outline hold.
         call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference. Light every frame the same way: a soft warm key light from the upper left, highlights inside the shapes, soft shadows falling to the lower right. Keep @orig's flat magenta background exactly as it is: the figure's edge against it is a hard, dark outline, with no anti-aliasing, no background color blended into the figure, and no glow, halo or light rim along the outline.").to_owned();
 
-        call.refs.truncate(1);
+        // The silhouette goes too when asked for: a pose far from standing
+        // (running, lying flat, hopping) drifted without it (owner
+        // 2026-11-29: "THE POSE MATTERS").
+        if silhouette {
+            call.prompt.push_str(" @outline is @orig's exact silhouette in black: the figure fills that shape exactly, every limb, hand and the head where @outline has them.");
+        } else {
+            call.refs.truncate(1);
+        }
         // The frame's own words (the kit's [art.frames]): its pose and
         // expression, so a character's reference doesn't set its face.
         if words.is_none() || words.is_some_and(|w| w.contains("{pose}")) {
@@ -2276,6 +2288,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                 })
                 .transpose()?,
             a.enhance_add.as_deref(),
+            a.silhouette,
         )?;
         for l in said {
             eprintln!("{l}");
