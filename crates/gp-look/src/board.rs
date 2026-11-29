@@ -422,6 +422,16 @@ pub struct CellDrawn {
 /// The name a theme gives a sprite of the board: its entity and its
 /// picture code (0 to 511) in hex, `sprite-mug-4d`.
 #[must_use]
+/// The name of a board sprite's picture in one colour bank,
+/// `sprite-ENTITY-CODE@BANK`, BANK the low two bits of the sprite's flags
+/// (the bank [`BoardArt::sprite_rgba`] draws it in). A theme gives it to
+/// draw a code one way in one bank and another way in another (two
+/// characters drawn with the same codes); the page draws it where the
+/// theme has it, else the plain [`sprite_name`].
+pub fn banked_sprite_name(entity: &str, code: u16, flags: u8) -> String {
+    format!("{}@{}", sprite_name(entity, code), flags & 3)
+}
+
 pub fn sprite_name(entity: &str, code: u16) -> String {
     format!("sprite-{entity}-{code:02x}")
 }
@@ -1303,6 +1313,18 @@ impl BoardArt {
                 add(sprite_name(&self.kind_names[k], c), SPRITE_SIZE, &mut out);
             }
         }
+        // Each sprite in each colour bank ([`banked_sprite_name`]): unique
+        // by their `@`, so pushed without the search.
+        for (k, ks) in self.kinds.iter().enumerate() {
+            if ks.is_none() {
+                continue;
+            }
+            for c in 0..codes {
+                for bank in 0..4u8 {
+                    out.push((banked_sprite_name(&self.kind_names[k], c, bank), SPRITE_SIZE));
+                }
+            }
+        }
         for l in self.levels.iter().flatten() {
             for n in &l.numbers {
                 for d in 0..10 {
@@ -1749,6 +1771,7 @@ impl BoardArt {
         rules: &[gp_present::art::Recolor],
         pic: &Picture,
         omit: &Omit,
+        has_pic: &dyn Fn(&str) -> bool,
     ) -> Vec<(u32, Option<[u8; 3]>)> {
         let mut out = Vec::new();
         if rules.is_empty() || pic.pens.is_empty() {
@@ -1759,11 +1782,18 @@ impl BoardArt {
                 continue;
             }
             let name = sprite_name(&self.kind_names[d.kind], d.code);
+            let banked = banked_sprite_name(&self.kind_names[d.kind], d.code, d.flags);
             let Some(sprite) = self.gfx.sprites.get(usize::from(d.code)) else {
                 continue;
             };
-            // Every rule for the picture, each in its own box.
-            for rule in rules.iter().filter(|r| r.build == name) {
+            // Every rule for the picture, each in its own box: the banked
+            // name's where the theme names the banked picture at all (in a
+            // rule or a picture), else the plain name's.
+            let of_bank = has_pic(&banked) || rules.iter().any(|r| r.build == banked);
+            for rule in rules
+                .iter()
+                .filter(|r| if of_bank { r.build == banked } else { r.build == name })
+            {
                 let color = ((!d.flags & 3) << 4) & 0x30;
                 let (hf, vf) = (d.flags & 0x10 != 0, d.flags & 0x20 != 0);
                 for y in 0..32usize {
@@ -1884,8 +1914,10 @@ impl BoardArt {
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
             }
+            let entity = &self.kind_names[d.kind];
             if let (Some(p), Some(b)) = (
-                pic(&sprite_name(&self.kind_names[d.kind], d.code)),
+                pic(&banked_sprite_name(entity, d.code, d.flags))
+                    .or_else(|| pic(&sprite_name(entity, d.code))),
                 bodies.get_mut(d.body),
             ) {
                 chosen[d.body] = Some(d.extra);
@@ -2147,7 +2179,9 @@ impl BoardArt {
         } else {
             full
         };
-        picture.recolor = self.recolored(&theme.art.rules.recolor, &picture, &omit);
+        picture.recolor = self.recolored(&theme.art.rules.recolor, &picture, &omit, &|n: &str| {
+            theme.index.contains_key(n)
+        });
         // A recolour's nothing shows what is under it: the theme's room
         // where the theme draws the screen, else the board's own screen
         // there (a screen a theme leaves the board's, as a title's).

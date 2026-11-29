@@ -2453,14 +2453,23 @@ fn made_from(
             None => wrong.push(format!("line {line}: {name}'s cell isn't in sheets.json")),
             // A cell the sheet couldn't name pictures for can't be held.
             Some(v) if v.is_empty() => {}
-            Some(v) if !v.contains(&name) => wrong.push(format!(
+            // A sprite's picture in one colour bank (`NAME@BANK`) stands
+            // where its cell stands for the plain name.
+            Some(v)
+                if !v.contains(&name)
+                    && !name
+                        .rsplit_once('@')
+                        .is_some_and(|(plain, _)| v.iter().any(|x| x.as_str() == plain)) =>
+            {
+                wrong.push(format!(
                 "line {line}: {name}, but that cell stands for {}",
                 v.iter()
                     .take(4)
                     .map(|s| s.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ));
+            }
             Some(_) => {}
         }
     }
