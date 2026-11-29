@@ -2348,9 +2348,8 @@ fn look(ctx: &Ctx) {
     crate::port_run::end_finished(home, &loop_state::workers(home));
     let v = crate::loop_cmd::steps_json(&ctx.paths, Some(&ctx.games));
     let open = v["open"].as_array().cloned().unwrap_or_default();
-    // A row with neither a target nor words for what would measure it
-    // gets no worker (issue 55); gp loop health counts them.
-    let open = measured(open, s.runner.measure_required);
+    // What starts is what [`standing`] says starts, the notion gp loop
+    // health reports by (a row with no measure gets no worker, issue 55).
     let Ok(todo) = starts(
         open,
         || super::runner_limits::held_now(home),
@@ -2382,22 +2381,12 @@ fn look(ctx: &Ctx) {
     }
 }
 
-/// The open steps the runner may start: with `required`, not those of a
-/// quest-log row that has no measurable done (crate::steps::no_measure).
-fn measured(open: Vec<Value>, required: bool) -> Vec<Value> {
-    if !required {
-        return open;
-    }
-    open.into_iter()
-        .filter(|s| s["no_measure"] != json!(true))
-        .collect()
-}
-
 /// What one look starts of the `open` steps: the hold's words while
 /// `held` (serve/runner_limits.rs: the day's spend cap or the load
-/// ceiling) holds the runner, else the steps [`plan`] gives once those
-/// whose workers failed too many tries in the runs ledger (`lines`) are
-/// left out. `held` and `lines` are read only when needed: no hold is read
+/// ceiling) holds the runner, else the steps [`standing`] says start: the
+/// ones [`plan`] gives once those with no measure and those whose workers
+/// failed too many tries in the runs ledger (`lines`) are left out.
+/// `held` and `lines` are read only when needed: no hold is read
 /// with nothing open, no ledger with no try cap
 /// (load-ceiling-holds-a-start-test).
 fn starts(
@@ -2409,16 +2398,183 @@ fn starts(
     live: &BTreeSet<String>,
     now_ms: u64,
 ) -> Result<Vec<Value>, String> {
-    let open = if open.is_empty() {
-        open
-    } else if let Some(why) = held() {
+    if !open.is_empty()
+        && let Some(why) = held()
+    {
         return Err(why);
-    } else if r.fail_tries == 0 {
-        open
-    } else {
-        super::runner_limits::not_given_up(open, &lines(), r.fail_tries)
+    }
+    Ok(standing(&open, || None, lines, r, workers, live, now_ms)
+        .into_iter()
+        .filter(|(_, st)| *st == Standing::Starts)
+        .map(|(s, _)| s)
+        .collect())
+}
+
+/// Where an open quest-log item stands with the runner ([`standing`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Standing {
+    /// A live worker holds it (its step, or its row).
+    AtWork,
+    /// The runner's next look starts a worker on it.
+    Starts,
+    /// The runner starts no worker on it now: why, in words.
+    Not(String),
+}
+
+/// Each open quest-log item of the agent's in `open` (the quest-log steps
+/// of crate::loop_cmd::steps_json) and where it stands with the runner.
+/// This is the one notion of open and taken: the runner's look starts the
+/// items that stand at [`Standing::Starts`] ([`starts`]), and gp loop
+/// health reports every other one no worker holds (crate::loop_cmd), so
+/// the two can't disagree. `held` is the runner's hold (the day's spend
+/// cap or the load ceiling), `lines` the runs ledger; each is read only
+/// when needed.
+pub(crate) fn standing(
+    open: &[Value],
+    held: impl FnOnce() -> Option<String>,
+    lines: impl FnOnce() -> Vec<Value>,
+    r: &loop_state::Runner,
+    workers: &[Value],
+    live: &BTreeSet<String>,
+    now_ms: u64,
+) -> Vec<(Value, Standing)> {
+    let items: Vec<&Value> = open
+        .iter()
+        .filter(|s| {
+            s["who"] == json!("agent")
+                && s["journey"] == json!("quest log")
+                && s["id"].as_str().is_some_and(id_ok)
+        })
+        .collect();
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let is_live = |w: &Value| {
+        w["step"]["id"].as_str().is_some_and(|id| live.contains(id)) || loop_state::holds(w)
     };
-    Ok(plan(&open, workers, live, r.max_workers as usize, now_ms))
+    let live_steps: Vec<Value> = workers
+        .iter()
+        .filter(|w| is_live(w))
+        .map(|w| w["step"].clone())
+        .collect();
+    // A live worker on the step, or on its row from a step of before the
+    // row's status changed.
+    let rows_of = |s: &Value| -> BTreeSet<String> {
+        s["touches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|t| t.starts_with("row:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let at_work = |s: &Value| {
+        let mine = rows_of(s);
+        live_steps
+            .iter()
+            .any(|h| h["id"] == s["id"] || !rows_of(h).is_disjoint(&mine))
+    };
+    let mut out: Vec<(Value, Option<Standing>)> = items
+        .iter()
+        .map(|s| ((*s).clone(), at_work(s).then_some(Standing::AtWork)))
+        .collect();
+    let settle = |out: &mut Vec<(Value, Option<Standing>)>,
+                  f: &dyn Fn(&Value) -> Option<String>| {
+        for (s, st) in out.iter_mut().filter(|(_, st)| st.is_none()) {
+            if let Some(why) = f(s) {
+                *st = Some(Standing::Not(why));
+            }
+        }
+    };
+    // A row with neither a target nor words for what would measure it
+    // gets no worker (issue 55).
+    if r.measure_required {
+        settle(&mut out, &|s| {
+            (s["no_measure"] == json!(true)).then(|| {
+                "it has no target and doesn't say what would measure it (--target, or --measure-needed WORDS)".into()
+            })
+        });
+    }
+    if out.iter().any(|(_, st)| st.is_none())
+        && let Some(why) = held()
+    {
+        settle(&mut out, &|_| Some(format!("the runner is held: {why}")));
+    }
+    if r.fail_tries > 0 && out.iter().any(|(_, st)| st.is_none()) {
+        let lines = lines();
+        let left: BTreeSet<String> = super::runner_limits::not_given_up(
+            out.iter()
+                .filter(|(_, st)| st.is_none())
+                .map(|(s, _)| s.clone())
+                .collect(),
+            &lines,
+            r.fail_tries,
+        )
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+        let cap = r.fail_tries;
+        settle(&mut out, &|s| {
+            (!s["id"].as_str().is_some_and(|id| left.contains(id))).then(|| {
+                format!("its workers failed {cap} tries (gp loop set --fail-tries); setting the row next again gives it a worker")
+            })
+        });
+    }
+    let rest: Vec<Value> = out
+        .iter()
+        .filter(|(_, st)| st.is_none())
+        .map(|(s, _)| s.clone())
+        .collect();
+    let starting: BTreeSet<String> = plan(&rest, workers, live, r.max_workers as usize, now_ms)
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+    let live_n = workers.iter().filter(|w| is_live(w)).count();
+    let max = r.max_workers as usize;
+    for (s, st) in out.iter_mut().filter(|(_, st)| st.is_none()) {
+        let id = s["id"].as_str().unwrap_or("");
+        if starting.contains(id) {
+            *st = Some(Standing::Starts);
+            continue;
+        }
+        // Why plan left it, in plan's order of tests.
+        let mine: Vec<&Value> = workers
+            .iter()
+            .filter(|w| w["step"]["id"] == s["id"])
+            .collect();
+        let why = if mine.iter().any(|w| runs(w) >= MAX_RUNS) {
+            format!(
+                "it had {MAX_RUNS} workers; it waits for its row to change (a new note or status)"
+            )
+        } else if let Some(w) = mine.iter().find(|w| {
+            let ended = w["last_ms"]
+                .as_u64()
+                .or_else(|| w["started_ms"].as_u64())
+                .unwrap_or(0);
+            w["stopped_by"] != json!("person") && now_ms.saturating_sub(ended) < AGAIN_AFTER_MS
+        }) {
+            let ended = w["last_ms"]
+                .as_u64()
+                .or_else(|| w["started_ms"].as_u64())
+                .unwrap_or(0);
+            format!(
+                "its last worker ended {} min ago; a new one takes it {} min after",
+                now_ms.saturating_sub(ended) / 60_000,
+                AGAIN_AFTER_MS / 60_000
+            )
+        } else if let Some(w) = crate::steps::waits_for(s, &live_steps) {
+            w
+        } else if live_n + starting.len() >= max {
+            format!("the runner's {max} worker slot(s) are full")
+        } else {
+            "another open row of this look holds what it claims".into()
+        };
+        *st = Some(Standing::Not(why));
+    }
+    out.into_iter()
+        .map(|(s, st)| (s, st.unwrap_or(Standing::Starts)))
+        .collect()
 }
 
 /// When the runner last looked and found fewer workers at work than
@@ -3270,9 +3426,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
 /// Whether a row's step is for the train: its iterating words name it
 /// ("for the train", "gp loop train").
 fn for_the_train(step: &Value) -> bool {
-    step["iterating"]
-        .as_str()
-        .is_some_and(|w| w.to_lowercase().contains("train"))
+    crate::steps::for_the_train(step)
 }
 
 /// The game and row of a quest-log item's step (it touches `row:GAME/ROW`).
@@ -6118,20 +6272,40 @@ mod tests {
             st
         };
         let open = vec![
-            row("s0000000000h2", true),
-            row("s0000000000h3", false),
-            s("s0000000000h4", "agent", &["game:g"]),
+            row("s0000000000b2", true),
+            row("s0000000000b3", false),
+            s("s0000000000b4", "agent", &["game:g"]),
         ];
         let ids = |v: &[Value]| -> Vec<String> {
             v.iter()
                 .map(|x| x["id"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(
-            ids(&measured(open.clone(), true)),
-            ["s0000000000h3", "s0000000000h4"]
+        let none = BTreeSet::new();
+        let look = |required: bool| {
+            let r = loop_state::Runner {
+                measure_required: required,
+                max_workers: 3,
+                fail_tries: 0,
+                ..loop_state::Runner::default()
+            };
+            standing(&open, || None, Vec::new, &r, &[], &none, 1)
+        };
+        let st = look(true);
+        let started: Vec<Value> = st
+            .iter()
+            .filter(|(_, x)| *x == Standing::Starts)
+            .map(|(s, _)| s.clone())
+            .collect();
+        assert_eq!(ids(&started), ["s0000000000b3", "s0000000000b4"]);
+        assert!(
+            matches!(&st[0].1, Standing::Not(w) if w.contains("what would measure it")),
+            "{st:?}"
         );
-        assert_eq!(ids(&measured(open, false)).len(), 3);
+        // Not required: the row with no measure is taken (it and h3 share
+        // their row, so the first of them in line starts).
+        let st = look(false);
+        assert_eq!(st[0].1, Standing::Starts, "{st:?}");
         assert!(crate::steps::no_measure(
             &json!({"mechanic": "r", "status": "next"})
         ));

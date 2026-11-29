@@ -481,6 +481,33 @@ pub fn body_of(t: &[u8], w: u32) -> Option<Body> {
     b
 }
 
+/// A frame's solid pixels: one string a row, `#` solid and `.` clear.
+pub type Shape = Vec<String>;
+
+/// The solid pixels of a frame of tones (0 clear), `w` wide; none when no
+/// pixel is solid.
+pub fn shape_of(t: &[u8], w: u32) -> Option<Shape> {
+    if t.iter().all(|v| *v == 0) {
+        return None;
+    }
+    let w = w.max(1) as usize;
+    Some(
+        t.chunks(w)
+            .map(|r| r.iter().map(|v| if *v == 0 { '.' } else { '#' }).collect())
+            .collect(),
+    )
+}
+
+/// Whether a shape's pixel (x, y) is solid; off it, clear.
+pub fn shape_at(s: &Shape, x: i64, y: i64) -> bool {
+    if x < 0 || y < 0 {
+        return false;
+    }
+    s.get(y as usize)
+        .and_then(|r| r.as_bytes().get(x as usize))
+        .is_some_and(|c| *c == b'#')
+}
+
 /// What the check found wrong with one frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Flag {

@@ -37,6 +37,20 @@ pub struct Words {
     pub art: Vec<ArtWords>,
     #[serde(default)]
     pub sound: Vec<SoundWords>,
+    /// The words every `gp theme generate --enhance` call is built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<EnhanceWords>,
+}
+
+/// A game's base words for enhancing its original frames: one template
+/// for all its work, so the ask, the lighting and the edges hold across
+/// every character and frame (owner 2026-11-29).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnhanceWords {
+    /// The words sent with each frame; `{pose}` is the frame's own words
+    /// (else they follow as "Pose and expression, as in @orig: ...").
+    pub template: String,
 }
 
 /// The words for one art slot.
@@ -59,9 +73,19 @@ pub struct ArtWords {
     /// romset shows (`"4d" = "walking left"`), so no order is fixed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub frames: std::collections::BTreeMap<String, String>,
+    /// The slot's characters, when it draws several (one of a room's
+    /// four guests): each its name, as it starts each of its frames'
+    /// phrases, and its look. `gp theme sheet` asks for a turnaround of
+    /// each and gives each its own sheets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<crate::theme_kit::Cast>,
     /// For people only: the game's own term. Never copied into the kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A line added to every enhance call for this slot's frames, after
+    /// the game's template (a character kept from a look it drifts to).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<String>,
 }
 
 /// The words for one sound role.
@@ -105,6 +129,7 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
         if let Some(d) = &aw.description {
             a.description.clone_from(d);
         }
+        a.cast.clone_from(&aw.cast);
         let board_sprite = a.kind == crate::theme_board_kit::SPRITE;
         if board_sprite && !aw.poses.is_empty() {
             problems.push(format!(

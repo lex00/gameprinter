@@ -16,7 +16,7 @@ What went wrong when this was skipped (Tapper's Neon Shift, withdrawn 2026-11-16
 ## The owner's rules, at every step
 
 - Art and sound of your own only. No character's likeness, name or logo, and no original melody, even played on other instruments.
-- Prompts come from the game's kit words (`GAME/themes/kit/words.toml`) and the style the person names, never from a character's or the game's name. Check every prompt against the words file's `deny` list before sending it (`gp theme sheet` refuses a denied word in the prompts it writes; check any of yours by grep).
+- Prompts come from the game's kit words (`GAME/themes/kit/words.toml`) and the style the person names. A theme of a ported game plays only from the player's own ROM, so its words file has no `deny` list (the owner, 2026-11-28). Only an original game's theme, which plays with no ROM, keeps one: then check every prompt against it before sending (`gp theme sheet` refuses a denied word in the prompts it writes).
 - Only our own files go to an image model: our earlier outputs, a style board, a cell we approved. Never the original sprites, a screenshot of the game, the lifted assets or anything made from the ROM. The contact sheets and the game's pictures are for you to look at, to write words and measure boxes.
 - Nothing from the ROM goes into the theme or any repo. A stage or room is never a picture in the theme: rules build it from pieces over what the player's ROM gives.
 - Theme work happens in a folder outside every repo (`WORK`, such as `~/.gameprinter/work/themes/NAME`). The theme ends in `GAME/themes/NAME/` in the games repo (`THEME`), with its pictures and sound in Git LFS. Never a repo of its own.
@@ -43,7 +43,7 @@ A skin swaps art for the picture the game draws on each frame, so the game must 
 ## 4. Words for every frame
 
 - `words.toml` gets one plain phrase per frame or sprite code (a board sprite's by code, in `[art.frames]`: `"4d" = "..."`), written by looking at that frame on the contact sheet ("walking right, arms swinging", "pushed back off the counter, arms up", "catching a sliding glass"). Frames that are the same pose facing the other way say so; the rules flip one picture.
-- It also gets a `deny` list: the original's names, brands and iconic things.
+- An original game's words file (one that plays with no ROM) also gets a `deny` list: names of other games and brands its theme must not take. A ported game's has none.
 - Done when: every frame in the kit has its phrase.
 
 ## 5. Grids and prompts

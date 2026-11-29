@@ -422,6 +422,16 @@ pub struct CellDrawn {
 /// The name a theme gives a sprite of the board: its entity and its
 /// picture code (0 to 511) in hex, `sprite-mug-4d`.
 #[must_use]
+/// The name of a board sprite's picture in one colour bank,
+/// `sprite-ENTITY-CODE@BANK`, BANK the low two bits of the sprite's flags
+/// (the bank [`BoardArt::sprite_rgba`] draws it in). A theme gives it to
+/// draw a code one way in one bank and another way in another (two
+/// characters drawn with the same codes); the page draws it where the
+/// theme has it, else the plain [`sprite_name`].
+pub fn banked_sprite_name(entity: &str, code: u16, flags: u8) -> String {
+    format!("{}@{}", sprite_name(entity, code), flags & 3)
+}
+
 pub fn sprite_name(entity: &str, code: u16) -> String {
     format!("sprite-{entity}-{code:02x}")
 }
@@ -1303,6 +1313,18 @@ impl BoardArt {
                 add(sprite_name(&self.kind_names[k], c), SPRITE_SIZE, &mut out);
             }
         }
+        // Each sprite in each colour bank ([`banked_sprite_name`]): unique
+        // by their `@`, so pushed without the search.
+        for (k, ks) in self.kinds.iter().enumerate() {
+            if ks.is_none() {
+                continue;
+            }
+            for c in 0..codes {
+                for bank in 0..4u8 {
+                    out.push((banked_sprite_name(&self.kind_names[k], c, bank), SPRITE_SIZE));
+                }
+            }
+        }
         for l in self.levels.iter().flatten() {
             for n in &l.numbers {
                 for d in 0..10 {
@@ -1390,6 +1412,14 @@ impl BoardArt {
     /// person's own contact sheet of the codes an entity shows, from their
     /// own lift. Its colours are the level's first look's.
     #[must_use]
+    /// A sprite's pens (0 to 15), as `#+ recolor` names them.
+    pub fn sprite_pens(&self, code: u16) -> Option<Vec<u8>> {
+        self.gfx
+            .sprites
+            .get(code as usize % self.gfx.sprites.len().max(1))
+            .map(|s| s.to_vec())
+    }
+
     pub fn sprite_rgba(&self, level: usize, code: u16, flags: u8) -> Option<Vec<[u8; 4]>> {
         let l = self.levels.get(level)?.as_ref()?;
         let sprite = self
@@ -1579,18 +1609,43 @@ impl Companion {
         state: &[u8],
         shown: &[bool],
     ) -> Result<Option<Themed>, String> {
-        let (w, shown) = self.lagged(state, shown)?;
+        let w = World::from_canonical(&self.spec, state)?;
+        let mut lag = self
+            .lag
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(self
+            .art
+            .themed_lagged(theme, &mut lag, &self.present, &self.spec, &w, shown))
+    }
+}
+
+impl BoardArt {
+    /// [`BoardArt::themed`] of a frame played in turn, as the page draws
+    /// it ([`Companion::themed`]): its sprites a frame late (`lag`, kept by
+    /// the caller over the frames), the painter keeping to its bodies
+    /// across a drop of removed ones, ranked by the scene of the lagged
+    /// world. For a tool that plays clips natively (`gp theme look
+    /// coverage`).
+    pub fn themed_lagged(
+        &self,
+        theme: &mut BoardTheme,
+        lag: &mut SpriteLag,
+        present: &gp_present::Present,
+        spec: &Spec,
+        w: &World,
+        shown: &[bool],
+    ) -> Option<Themed> {
+        let (w, shown) = lag
+            .lagged(self, w, shown)
+            .unwrap_or_else(|| (w.clone(), shown.to_vec()));
         // The painter keeps to its bodies across a drop of removed ones
         // (core `level.drop_removed`), on the frame it steps on to.
         if theme.last.is_some_and(|l| l + 1 == w.frame) {
-            let lag = self
-                .lag
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             theme.painter.drop_bodies(lag.dropped());
         }
-        let scene = gp_present::Animator::new().scene(&self.present, &self.spec, &w);
-        Ok(self.art.themed(theme, &w, &shown, &scene.rank))
+        let scene = gp_present::Animator::new().scene(present, spec, &w);
+        self.themed(theme, &w, &shown, &scene.rank)
     }
 }
 
@@ -1661,6 +1716,11 @@ pub struct Themed {
     pub picture: Picture,
     pub frame: gp_present::art::ArtFrame,
     pub board_at: usize,
+    /// By `picture.drawn`: whether the board still draws that sprite (the
+    /// theme left it the game's own), for a tool that asks what of a frame
+    /// the theme covers (`gp theme look coverage`). Empty where nobody
+    /// asked.
+    pub kept: Vec<bool>,
 }
 
 impl BoardArt {
@@ -1696,10 +1756,23 @@ impl BoardArt {
                 });
             }
         }
+        // A banked name (`NAME@BANK`) is in the index only where the theme
+        // draws that picture by it: every other sprite keeps its plain
+        // name's picture and rules (owner 2026-11-29: with every banked
+        // name indexed, each sprite took a banked picture the theme
+        // hasn't got, and the mugs lost theirs).
+        let banked: std::collections::BTreeSet<&str> = art
+            .rules
+            .pics
+            .iter()
+            .map(|p| p.build.as_str())
+            .filter(|b| b.contains('@'))
+            .collect();
         let index = present
             .pictures
             .iter()
             .enumerate()
+            .filter(|(_, p)| !p.file.contains('@') || banked.contains(p.file.as_str()))
             .map(|(i, p)| (p.file.clone(), i as u32))
             .collect();
         let counter = |name: &str| self.counter_names.iter().position(|n| n == name);
@@ -1741,6 +1814,7 @@ impl BoardArt {
         rules: &[gp_present::art::Recolor],
         pic: &Picture,
         omit: &Omit,
+        has_pic: &dyn Fn(&str) -> bool,
     ) -> Vec<(u32, Option<[u8; 3]>)> {
         let mut out = Vec::new();
         if rules.is_empty() || pic.pens.is_empty() {
@@ -1751,11 +1825,18 @@ impl BoardArt {
                 continue;
             }
             let name = sprite_name(&self.kind_names[d.kind], d.code);
+            let banked = banked_sprite_name(&self.kind_names[d.kind], d.code, d.flags);
             let Some(sprite) = self.gfx.sprites.get(usize::from(d.code)) else {
                 continue;
             };
-            // Every rule for the picture, each in its own box.
-            for rule in rules.iter().filter(|r| r.build == name) {
+            // Every rule for the picture, each in its own box: the banked
+            // name's where the theme names the banked picture at all (in a
+            // rule or a picture), else the plain name's.
+            let of_bank = has_pic(&banked) || rules.iter().any(|r| r.build == banked);
+            for rule in rules
+                .iter()
+                .filter(|r| if of_bank { r.build == banked } else { r.build == name })
+            {
                 let color = ((!d.flags & 3) << 4) & 0x30;
                 let (hf, vf) = (d.flags & 0x10 != 0, d.flags & 0x20 != 0);
                 for y in 0..32usize {
@@ -1870,16 +1951,25 @@ impl BoardArt {
         let unseen = self.unseen(w, &full, bare.as_ref());
         let mut bodies = vec![None; n];
         let mut order = vec![u32::MAX; n];
-        // By body: which of its sprites the theme draws (the last named).
+        // By body: which of its sprites the theme draws (the last named),
+        // and its other sprites the theme draws too (a guest's head and the
+        // hand on his mug, owner 2026-11-29: with one picture a body, the
+        // head snapped back to the board's), each a draw after the bodies.
         let mut chosen: Vec<Option<Option<usize>>> = vec![None; n];
+        let mut more: Vec<(usize, Option<usize>, gp_present::Draw, u32)> = Vec::new();
         for d in &full.drawn {
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
             }
+            let entity = &self.kind_names[d.kind];
             if let (Some(p), Some(b)) = (
-                pic(&sprite_name(&self.kind_names[d.kind], d.code)),
+                pic(&banked_sprite_name(entity, d.code, d.flags))
+                    .or_else(|| pic(&sprite_name(entity, d.code))),
                 bodies.get_mut(d.body),
             ) {
+                if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body]) {
+                    more.push((d.body, prev_part, *prev, order[d.body]));
+                }
                 chosen[d.body] = Some(d.extra);
                 *b = Some(gp_present::Draw {
                     pic: p,
@@ -1994,12 +2084,19 @@ impl BoardArt {
             .filter(|st| theme.art.rules.pics.iter().any(|p| p.build == *st))
             .or(full.screen.as_deref())
             .and_then(pic);
+        let mut bodies = bodies;
+        let mut order = order;
+        for (_, _, d, o) in &more {
+            bodies.push(Some(*d));
+            order.push(*o);
+        }
+        let all = bodies.len();
         let scene = gp_present::Scene {
             level,
             cells,
-            behind: vec![false; n],
-            front: vec![false; n],
-            name_table: vec![false; n],
+            behind: vec![false; all],
+            front: vec![false; all],
+            name_table: vec![false; all],
             bodies,
             rank: order,
             ..gp_present::Scene::default()
@@ -2023,14 +2120,14 @@ impl BoardArt {
                 wall: 0,
                 hud: [0, 0],
             },
-            alpha: vec![255; n],
+            alpha: vec![255; all],
             ..gp_present::view::Framed::default()
         };
         let f = theme
             .painter
             .frame(&theme.art, &theme.present, &framed, SCREEN_SIZE[1]);
         // What the board still draws: what the theme left as the game's own.
-        let mut keep_body = vec![false; n];
+        let mut keep_body = vec![false; all];
         let mut keep_cell = unnamed;
         let mut keep_screen = false;
         for d in &f.draws {
@@ -2059,10 +2156,29 @@ impl BoardArt {
             sprites[d.body] += 1;
         }
         for i in 0..n {
-            let themed = framed_named(&framed.scene, i) && !keep_body[i];
-            match chosen[i] {
-                Some(part) if themed && sprites[i] > 1 => omit.parts.push((i, part)),
-                _ => omit.bodies[i] = themed || unseen[i],
+            // Each of its sprites the theme draws, the chosen one and any
+            // more, each judged on its own: one the theme leaves to the
+            // board (no art for it) doesn't keep the others on the board
+            // (owner 2026-11-29: a guest's head drawn twice, his new one
+            // and the board's, beside a hand with no picture).
+            let mut drawn_here: Vec<Option<usize>> = Vec::new();
+            if framed_named(&framed.scene, i) && !keep_body[i]
+                && let Some(part) = chosen[i]
+            {
+                drawn_here.push(part);
+            }
+            drawn_here.extend(
+                more.iter()
+                    .enumerate()
+                    .filter(|(k, (b, ..))| *b == i && !keep_body[n + k])
+                    .map(|(_, (_, part, ..))| *part),
+            );
+            if drawn_here.is_empty() {
+                omit.bodies[i] = unseen[i];
+            } else if drawn_here.len() >= sprites[i] {
+                omit.bodies[i] = true;
+            } else {
+                omit.parts.extend(drawn_here.into_iter().map(|p| (i, p)));
             }
         }
         let mut draws: Vec<ArtDraw> = Vec::with_capacity(f.draws.len());
@@ -2139,7 +2255,9 @@ impl BoardArt {
         } else {
             full
         };
-        picture.recolor = self.recolored(&theme.art.rules.recolor, &picture, &omit);
+        picture.recolor = self.recolored(&theme.art.rules.recolor, &picture, &omit, &|n: &str| {
+            theme.index.contains_key(n)
+        });
         // A recolour's nothing shows what is under it: the theme's room
         // where the theme draws the screen, else the board's own screen
         // there (a screen a theme leaves the board's, as a title's).
@@ -2155,10 +2273,19 @@ impl BoardArt {
                 }
             }
         }
+        let kept = picture
+            .drawn
+            .iter()
+            .map(|d| {
+                !omit.bodies.get(d.body).copied().unwrap_or(false)
+                    && !omit.parts.contains(&(d.body, d.extra))
+            })
+            .collect();
         Some(Themed {
             picture,
             frame: gp_present::art::ArtFrame { draws, ..f },
             board_at,
+            kept,
         })
     }
 }
@@ -2867,6 +2994,49 @@ asset = "stage2"
             video::SPRITE_BIT,
             "the other sprite is left to the theme"
         );
+        // A theme naming both of the body's pictures (a guest's head and
+        // the hand on his mug) draws both, and the board neither.
+        let mut both = art
+            .theme("gp-art 1\nscale 2\npic sprite-player-01 mug.png 32 32 0 0\npic sprite-player-02 head.png 32 32 0 0\n")
+            .unwrap();
+        let t = art.themed(&mut both, &w, &[true], &[u32::MAX]).unwrap();
+        let arts = t
+            .frame
+            .draws
+            .iter()
+            .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
+            .count();
+        assert_eq!(arts, 2, "both pictures are the theme's");
+        // A theme naming only the body's own picture (2), its other sprite
+        // (1, drawn after it) having none: the theme draws 2 and the board
+        // only 1, never 2 under the theme's.
+        let mut own_only = art
+            .theme("gp-art 1\nscale 2\npic sprite-player-02 head.png 32 32 0 0\n")
+            .unwrap();
+        let t = art.themed(&mut own_only, &w, &[true], &[u32::MAX]).unwrap();
+        assert!(
+            !t.picture.pens.contains(&(video::SPRITE_BIT | 3)) || {
+                let other = art.draw(&w, &[true], &[u32::MAX]).unwrap();
+                let r = other.drawn[0].rect;
+                (0..32).all(|dy| (0..32).all(|dx| {
+                    let (x, y) = ((r[0] + dx) as usize, (r[1] + dy) as usize);
+                    x >= video::WIDTH || y >= video::HEIGHT || t.picture.pens[y * video::WIDTH + x] & video::SPRITE_BIT == 0
+                        || other.drawn[1].rect[0] <= r[0] + dx && r[0] + dx < other.drawn[1].rect[0] + 32
+                }))
+            },
+            "the board draws none of the sprite the theme draws"
+        );
+        let arts = t
+            .frame
+            .draws
+            .iter()
+            .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
+            .count();
+        assert_eq!(arts, 1, "the theme draws its one picture");
+        assert!(
+            !t.picture.pens.iter().any(|p| p & video::SPRITE_BIT != 0),
+            "the board draws none of the body"
+        );
         // A body in entry 5 has its other sprite in entry 6, the one after
         // its own, above every entry below; with 6 taken by another body
         // it goes to the lowest free one.
@@ -3215,7 +3385,10 @@ asset = "stage2"
     fn a_theme_names_the_boards_pictures_from_the_model() {
         let dir = tempfile::tempdir().unwrap();
         let (_, art, _) = two_bodies(dir.path());
-        let names: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        let all: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        // Each sprite in each colour bank too, after the plain names.
+        assert!(all.iter().any(|n| n == "sprite-player-01@3"));
+        let names: Vec<&String> = all.iter().filter(|n| !n.contains('@')).collect();
         assert_eq!(
             names,
             [
@@ -4465,5 +4638,82 @@ asset = "stage2"
         let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
         let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
         assert!(BoardArt::load(&model, &spec, dir.path()).unwrap().is_none());
+    }
+
+    /// A themed frame says, by sprite drawn, which the board still draws:
+    /// a body with two sprites whose theme names one keeps the other the
+    /// board's; a body whose one sprite the theme names keeps none; one it
+    /// names nothing of keeps all. Played in turn (`themed_lagged`) the
+    /// sprites are a frame late, as the page draws them (row
+    /// theme-coverage-over-clips).
+    #[test]
+    fn a_themed_frame_says_which_sprites_the_board_still_draws() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let text = MODEL.replace(
+            "flags = { word = 1 }\n",
+            "flags = { word = 1 }\n\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\nflags = { number = 3 }\n",
+        );
+        let model = Model::parse(&text).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let mut w = World::default();
+        w.bodies.push(gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(53),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            // Its own sprite picture 2, its other sprite picture 1.
+            ext: [0, 0x0203, 1, 0],
+            ..Default::default()
+        });
+        let kept = |pics: &str, w: &World| {
+            let mut theme = art.theme(&format!("gp-art 1\nscale 2\n{pics}")).unwrap();
+            let t = art.themed(&mut theme, w, &[true], &[u32::MAX]).unwrap();
+            assert_eq!(t.kept.len(), t.picture.drawn.len());
+            t.picture
+                .drawn
+                .iter()
+                .zip(&t.kept)
+                .map(|(d, k)| (d.code, *k))
+                .collect::<Vec<_>>()
+        };
+        let other = "pic sprite-player-01 mug.png 32 32 0 0\n";
+        let own = "pic sprite-player-02 body.png 32 32 0 0\n";
+        assert_eq!(
+            kept(other, &w),
+            [(2, true), (1, false)],
+            "only the named one is the theme's"
+        );
+        let mut alone = w.clone();
+        alone.bodies[0].ext[2] = 0;
+        assert_eq!(
+            kept(own, &alone),
+            [(2, false)],
+            "its one sprite is the theme's"
+        );
+        assert_eq!(kept(other, &alone), [(2, true)], "nothing of it is named");
+
+        // Played in turn: the second frame's sprite stands where the body
+        // stood on the first.
+        let present = art.present();
+        let mut theme = art.theme(&format!("gp-art 1\nscale 2\n{own}")).unwrap();
+        let mut lag = SpriteLag::default();
+        alone.frame = 1;
+        let first = art
+            .themed_lagged(&mut theme, &mut lag, &present, &spec, &alone, &[true])
+            .unwrap();
+        let mut next = alone.clone();
+        next.frame = 2;
+        next.bodies[0].x = gp_sim::Fx::from_int(80);
+        let second = art
+            .themed_lagged(&mut theme, &mut lag, &present, &spec, &next, &[true])
+            .unwrap();
+        assert_eq!(second.picture.drawn[0].rect, first.picture.drawn[0].rect);
+        assert_ne!(
+            art.draw(&next, &[true], &[u32::MAX]).unwrap().drawn[0].rect,
+            first.picture.drawn[0].rect
+        );
+        assert_eq!(second.kept, [false]);
     }
 }

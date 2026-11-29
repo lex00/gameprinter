@@ -280,6 +280,11 @@ impl Ctx {
         };
         let games = crate::roms_cmd::games_dir(opts.games.as_deref())
             .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+        // The rest of the server finds the games checkout the way a
+        // command does: the page's theme list among them, which came back
+        // empty for a server started with --games from another folder
+        // (2026-11-28). So --games is what they find.
+        crate::roms_cmd::serve_games(&games);
         let mut modules = HashMap::new();
         for m in &opts.module {
             let (game, file) = m

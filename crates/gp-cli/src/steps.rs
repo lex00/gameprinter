@@ -329,9 +329,105 @@ pub(crate) fn clashes(taken: &BTreeSet<String>, t: &str) -> bool {
 /// problem is gone (crate::trouble). The runner starts no worker on a row
 /// with no measure, since a worker that picks its own finish line picks a
 /// near one (issue 55).
+///
+/// A row for the train ([`for_the_train`]) has its measure in its work:
+/// its brief has the worker build the test that passes once the work is
+/// in and hand it in with the work (crate::loop_train), so the mark never
+/// keeps a worker off the row.
 pub(crate) fn no_measure(r: &Value) -> bool {
     let has = |k: &str| r[k].as_str().is_some_and(|v| !v.trim().is_empty());
-    !has("target") && !has("measure_needed") && !r["trouble"].is_object()
+    !has("target") && !has("measure_needed") && !r["trouble"].is_object() && !for_the_train(r)
+}
+
+/// Whether a row (or its step) is for the train: its iterating words name
+/// it ("for the train", "gp loop train"). The mark puts off the row's gate
+/// and tests till gp loop train, never its work: the runner takes the row
+/// like any next row, and its worker hands its patch in (issue 58).
+pub(crate) fn for_the_train(r: &Value) -> bool {
+    r["iterating"]
+        .as_str()
+        .is_some_and(|w| w.to_lowercase().contains("train"))
+}
+
+/// Whether quest-log row `r` of game `g` is open for the runner: the one
+/// test [`row_steps`] makes a step by and `gp mechanic queue` reports by.
+/// Ok with whether the person's turn woke it, else why not in words.
+/// `last` reads the last turn of the row's talk, only when the cheaper
+/// reasons don't settle it.
+pub(crate) fn row_open(
+    s: &gp_mcp::steps::Settings,
+    g: &str,
+    r: &Value,
+    last: impl FnOnce() -> Option<Value>,
+) -> Result<bool, String> {
+    if !(s.games.is_empty() || s.games.iter().any(|x| x == g)) {
+        return Err(format!(
+            "the loop works only {} (gp loop set --games)",
+            s.games.join(", ")
+        ));
+    }
+    // The game's work is held (gp loop set --hold): its game rows wait,
+    // answered or not, until the owner lifts it; its tool rows go on.
+    if s.held(g) && r["repo"] != json!("tools") {
+        return Err(format!("{g}'s game rows are held (gp loop set --hold)"));
+    }
+    // The owner's yes to a look waits for gp serve's runner to lock it
+    // (serve/runner.rs, run_confirms): no worker's.
+    if r["confirmed"].is_object() {
+        return Err("the person's yes to its look waits for gp serve to lock it".into());
+    }
+    // A session works the row by hand ([`taken_by_hand`]): no worker's,
+    // until another status hands it back.
+    if taken_by_hand(r) {
+        return Err(format!(
+            "a session works it by hand ({})",
+            r["worker"].as_str().unwrap_or("")
+        ));
+    }
+    let status = r["status"].as_str().unwrap_or("");
+    // The person's turn is the last in the row's talk: they answered or
+    // asked, so the row is the agent's whatever its status says. A row in
+    // line was parked (on a card, a row, a stop, a duplicate NO): the
+    // person's words written before the park don't wake it, words after
+    // it do (their COMMENT, a card's answer box). Its park time is
+    // `parked_ms`, else when it last changed.
+    let parked_at = r["parked_ms"]
+        .as_u64()
+        .or_else(|| r["changed_ms"].as_u64())
+        .unwrap_or(0);
+    let woke =
+        |t: &Value| status != "in line" || t["at_ms"].as_u64().is_some_and(|at| at > parked_at);
+    let answered = status != "done"
+        && last()
+            .as_ref()
+            .filter(|t| t["by"] == json!("player"))
+            .is_some_and(woke);
+    if !answered && !matches!(status, "next" | "agent working") {
+        return Err(format!(
+            "its status is {}: the runner takes rows that are next, or that the person answered in their talk",
+            if status.is_empty() { "unset" } else { status }
+        ));
+    }
+    Ok(answered)
+}
+
+/// The talk of row `row` of game `g`: its last turn and how many turns.
+pub(crate) fn talk_of(paths: &gp_evidence::Paths, g: &str, row: &str) -> (Option<Value>, usize) {
+    let talk = std::fs::read_to_string(
+        paths
+            .home
+            .join("mechanics")
+            .join(g)
+            .join(row)
+            .join("talk.ndjson"),
+    )
+    .unwrap_or_default();
+    let last = talk
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| serde_json::from_str(l).ok());
+    (last, talk.lines().filter(|l| !l.trim().is_empty()).count())
 }
 
 /// The quest-log items that wait for work, as steps of the agent's: each
@@ -346,9 +442,11 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
         .map(crate::next::games_in)
         .unwrap_or_default();
     let s = gp_mcp::steps::settings(&paths.home);
-    let only = &s.games;
     let mut out = Vec::new();
-    for g in all.iter().filter(|g| only.is_empty() || only.contains(g)) {
+    for g in all
+        .iter()
+        .filter(|g| s.games.is_empty() || s.games.contains(g))
+    {
         let Ok(f) = crate::mechanic::session::queue_file(paths, g) else {
             continue;
         };
@@ -357,55 +455,27 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             let Some(row) = r["mechanic"].as_str() else {
                 continue;
             };
-            // The game's work is held (gp loop set --hold): its game rows
-            // wait, answered or not, until the owner lifts it; its tool rows
-            // go on.
-            if s.held(g) && r["repo"] != json!("tools") {
+            // Open by the one test (row_open); the talk is read only when
+            // the cheaper reasons don't settle it.
+            let mut talk = None;
+            let Ok(answered) = row_open(&s, g, &r, || {
+                let t = talk_of(paths, g, row);
+                let last = t.0.clone();
+                talk = Some(t);
+                last
+            }) else {
                 continue;
-            }
+            };
+            let (last, turns) = talk.unwrap_or_else(|| talk_of(paths, g, row));
             let status = r["status"].as_str().unwrap_or("");
-            // The owner's yes to a look waits for gp serve's runner to lock
-            // it (serve/runner.rs, run_confirms): no worker's.
-            if r["confirmed"].is_object() {
-                continue;
-            }
-            // A session works the row by hand ([`taken_by_hand`]): no
-            // worker's, until another status hands it back.
-            if taken_by_hand(&r) {
-                continue;
-            }
-            // The person's turn is the last in the row's talk: they answered
-            // or asked, so the row is the agent's whatever its status says.
-            let talk = std::fs::read_to_string(
-                paths
-                    .home
-                    .join("mechanics")
-                    .join(g)
-                    .join(row)
-                    .join("talk.ndjson"),
-            )
-            .unwrap_or_default();
-            let last: Option<Value> = talk
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .and_then(|l| serde_json::from_str(l).ok());
-            // A row in line was parked (on a card, a row, a stop, a duplicate
-            // NO): the person's words written before the park don't wake it,
-            // words after it do (their COMMENT, a card's answer box). Its
-            // park time is `parked_ms`, else when it last changed.
-            let parked_at = r["parked_ms"]
-                .as_u64()
-                .or_else(|| r["changed_ms"].as_u64())
+            // Since when the row has stood open: its last change, or the
+            // person's turn that woke it (gp loop health's unheld time).
+            let woke_at = last
+                .as_ref()
+                .filter(|_| answered)
+                .and_then(|t| t["at_ms"].as_u64())
                 .unwrap_or(0);
-            let after_park = |t: &Value| t["at_ms"].as_u64().is_some_and(|at| at > parked_at);
-            let woke = |t: &Value| status != "in line" || after_park(t);
-            let by_person = last.as_ref().filter(|t| t["by"] == json!("player"));
-            let answered = status != "done" && by_person.is_some_and(woke);
-            if !answered && !matches!(status, "next" | "agent working") {
-                continue;
-            }
-            let turns = talk.lines().filter(|l| !l.trim().is_empty()).count();
+            let since_ms = r["changed_ms"].as_u64().unwrap_or(0).max(woke_at);
             let cli = ROW_CLI.replace("GAME", g).replace("ROW", row);
             let note = r["note"].as_str().unwrap_or("");
             // A row the answer set next has the words on its note already
@@ -488,6 +558,10 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 // brief end with gp loop hand-in (crate::loop_train).
                 "iterating": r["iterating"],
                 "no_measure": no_measure(&r),
+                // For gp loop health: the row's status, and since when it
+                // has stood open.
+                "status": status,
+                "since_ms": since_ms,
             }));
         }
     }

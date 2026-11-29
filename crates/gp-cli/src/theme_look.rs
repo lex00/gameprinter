@@ -103,6 +103,20 @@ pub enum LookCmd {
         #[arg(long = "not", value_name = "CLASS", num_args = 1..)]
         not: Vec<String>,
     },
+    /// What of an arcade game's board a large-art theme leaves to the board
+    /// though it has a picture for it: it plays the game's corpus clips
+    /// (every one, or each --clip) on your own romset, draws each frame as
+    /// the page does, and lists each sprite the board still draws whose
+    /// name the theme has a picture by (plain or NAME@BANK), and each
+    /// sprite the board still draws of a body the theme draws only in part,
+    /// as stretches of frames (clip, frames, body, entity, code, bank, the
+    /// name). Exits 1 on any, else 0. With --look A-B it writes those frames
+    /// of each clip as the board's own picture beside the theme's, outside
+    /// any repo.
+    ///
+    /// Example: gp theme look coverage ~/my-theme --game rooftop --clip
+    /// rooftop.l1.001 --look 120-180
+    Coverage(crate::theme_coverage::CoverageArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
     /// lists (still to draw), a README and a .gitattributes. Writes nothing
@@ -212,12 +226,61 @@ pub enum LookCmd {
     /// Example: gp theme look cut returned.png
     /// ~/my-theme/theme/art/sprite-mug-4d.png --size 32x32
     Cut(crate::theme_look_cut::CutArgs),
+    /// For an arcade game drawn by its board's art: one sprite, or a
+    /// figure's parts at their places, from your own romset as a small
+    /// picture on a flat magenta backdrop, in the colours the game showed
+    /// it in, enlarged to at most 128 pixels a side. It is for `gp theme
+    /// generate --shape`: an image model redraws the frame from it. A
+    /// picture of your ROM's game, written outside any repo.
+    ///
+    /// Example: gp theme look piece --game tapper sprite-customer-1f@0,0
+    /// sprite-customer-24@32,0 -o ~/pieces/guest-drink.png
+    Piece {
+        /// The game: its folder, or its name in the games checkout.
+        #[arg(long)]
+        game: PathBuf,
+        /// Each picture and its place in the piece, `PICTURE[@X,Y]`.
+        #[arg(required = true)]
+        parts: Vec<String>,
+        /// Your romset of the game (default: one under $GP_ROM_DIR the game
+        /// accepts).
+        #[arg(long)]
+        rom: Option<PathBuf>,
+        /// Times the game's size (default: the most that fits 128 pixels).
+        #[arg(long)]
+        scale: Option<u32>,
+        /// The folder `gp theme look sheet` wrote, for each picture's
+        /// colours (default: $GP_HOME/work/theme-kits/MODEL/board).
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+        /// The least size, `WxH` in the game's pixels: a figure some of
+        /// whose parts are left out keeps its whole size.
+        #[arg(long, value_parser = parse_wxh)]
+        least: Option<[u32; 2]>,
+        /// A large-art theme folder: draw each picture as the theme draws
+        /// it in play (its `pic`, `#+ recolor` and `also` lines), so the
+        /// piece shows the theme's own glass in the hand, say.
+        #[arg(long)]
+        theme: Option<PathBuf>,
+        /// The picture to write.
+        #[arg(long, short)]
+        out: PathBuf,
+    },
+}
+
+fn parse_wxh(s: &str) -> std::result::Result<[u32; 2], String> {
+    let (w, h) = s.split_once('x').ok_or("WxH, as 64x32")?;
+    Ok([
+        w.trim().parse().map_err(|_| "WxH, as 64x32")?,
+        h.trim().parse().map_err(|_| "WxH, as 64x32")?,
+    ])
 }
 
 pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         LookCmd::Where(a) => crate::theme_where::run(a, paths),
         LookCmd::Check { dir, game, rom } => check(dir, game, rom.as_deref(), paths),
+        LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Cells {
             dir,
             game,
@@ -251,6 +314,26 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
         }
         LookCmd::Take { copy, into, only } => crate::theme_take::take(copy, into, only),
         LookCmd::Cut(a) => crate::theme_look_cut::cut_cmd(a),
+        LookCmd::Piece {
+            game,
+            parts,
+            rom,
+            scale,
+            sheet,
+            least,
+            theme,
+            out,
+        } => crate::theme_board::piece(
+            game,
+            rom.as_deref(),
+            parts,
+            *scale,
+            sheet.as_deref(),
+            *least,
+            theme.as_deref(),
+            out,
+            paths,
+        ),
     }
 }
 
@@ -471,6 +554,11 @@ struct Game {
     title: String,
     kit: Option<Kit>,
     deny: Vec<String>,
+    /// Whether the game plays only from the player's own ROM (it has a
+    /// roms.toml): a theme of it can't be played or passed off without
+    /// that ROM, so it needs no list of the original's names (the owner,
+    /// 2026-11-28). Only an original game's theme is checked for one.
+    needs_rom: bool,
     /// The regions of the stage the game's level kit names
     /// (`level-kit/kit.toml`'s `[[levels.regions]]`, docs/level-kit.md),
     /// which a `#+ in REGION` line may name; None for a game with no
@@ -517,11 +605,13 @@ fn game_of(arg: &Path) -> Result<Game> {
     } else {
         None
     };
+    let needs_rom = dir.join("roms.toml").is_file();
     Ok(Game {
         dir,
         title,
         kit,
         deny,
+        needs_rom,
         regions,
     })
 }
@@ -2558,14 +2648,23 @@ fn made_from(
             None => wrong.push(format!("line {line}: {name}'s cell isn't in sheets.json")),
             // A cell the sheet couldn't name pictures for can't be held.
             Some(v) if v.is_empty() => {}
-            Some(v) if !v.contains(&name) => wrong.push(format!(
+            // A sprite's picture in one colour bank (`NAME@BANK`) stands
+            // where its cell stands for the plain name.
+            Some(v)
+                if !v.contains(&name)
+                    && !name
+                        .rsplit_once('@')
+                        .is_some_and(|(plain, _)| v.iter().any(|x| x.as_str() == plain)) =>
+            {
+                wrong.push(format!(
                 "line {line}: {name}, but that cell stands for {}",
                 v.iter()
                     .take(4)
                     .map(|s| s.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ));
+            }
             Some(_) => {}
         }
     }
@@ -3041,6 +3140,9 @@ fn words(
     game: &Game,
     r: &mut Report,
 ) {
+    if game.deny.is_empty() && game.needs_rom {
+        return;
+    }
     if game.deny.is_empty() {
         r.add(Group::Words, Level::Note, None, None, format!("{} has no list of names a theme may not use (themes/kit/words.toml), so names weren't checked", game.title));
         return;
@@ -3565,6 +3667,7 @@ mod tests {
                     min_size: [6, 6],
                     ..Geometry::default()
                 }),
+                cast: Vec::new(),
             }],
             sound,
             tolerance: Tolerance::default(),

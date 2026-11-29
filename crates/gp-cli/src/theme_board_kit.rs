@@ -112,6 +112,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: role_label(&e.core.role, false).into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     // A screen's slot asks for the room's pieces, never one picture of it
@@ -141,6 +142,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "room".into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for c in &n.digits {
@@ -161,6 +163,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "digits".into(),
             poses: (0..10).map(|d| format!("the digit {d}")).collect(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for c in &n.tiles {
@@ -181,6 +184,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "counter mark".into(),
             poses: vec!["one mark".into()],
             geometry: None,
+            cast: Vec::new(),
         });
     }
     out
@@ -584,6 +588,9 @@ pub(crate) fn local_of(
             let tones: Vec<u8> = px.iter().map(|p| u8::from(p[3] > 0)).collect();
             if let Some(b) = crate::theme_geometry::body_of(&tones, SPRITE_SIZE[0]) {
                 local.board_bodies.insert(name.clone(), b);
+            }
+            if let Some(s) = crate::theme_geometry::shape_of(&tones, SPRITE_SIZE[0]) {
+                local.board_shapes.insert(name.clone(), s);
             }
         }
     }
@@ -1297,7 +1304,7 @@ screen = "stage"
         .unwrap();
 
         let o =
-            crate::theme_fit_large::fit_large(&game, &sheets, &out, Some(1), None, &paths).unwrap();
+            crate::theme_fit_large::fit_large(&game, &sheets, &out, Some(1), None, None, None, &[], None, &paths).unwrap();
         let art = std::fs::read_to_string(out.join("theme/art.txt")).unwrap();
         let pics: Vec<&str> = art
             .lines()

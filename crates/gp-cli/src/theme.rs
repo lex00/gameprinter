@@ -216,6 +216,40 @@ pub enum ThemeCmd {
         /// $GP_ROM_DIR the game accepts).
         #[arg(long, requires = "large")]
         rom: Option<PathBuf>,
+        /// With --large: bring each picture to the original's outline in
+        /// its frame (from the kit's local part): the figure moved and
+        /// scaled to sit best on it, only its pixels inside kept, and each
+        /// inside pixel it left empty filled from its nearest color. A
+        /// picture that matched the outline under --outline is listed to
+        /// make again.
+        #[arg(long, requires = "large")]
+        conform: bool,
+        /// With --conform: the least share of the outline a fitted figure
+        /// must match (its pixels shared with the outline over those in
+        /// either), 0 to 1.
+        #[arg(long, requires = "conform", default_value_t = 0.8)]
+        outline: f64,
+        /// With --large: write every board sprite fitted now under its
+        /// name in this colour bank, sprite-ENTITY-CODE@BANK (one character
+        /// of several drawn with the same codes in other banks), leaving the
+        /// plain name's picture and rules to the others. A part the theme
+        /// draws partly (`#+ recolor` keeping some pens, a hand on its own
+        /// mug) keeps only the pixels of the pens it keeps, and gets the
+        /// plain name's `also` lines.
+        #[arg(long, requires = "large")]
+        bank: Option<u8>,
+        /// With --large: fit only these cells (`B01,R03`), leaving every
+        /// other picture of the theme as it is (one character in a colour
+        /// bank, another under plain names).
+        #[arg(long, value_delimiter = ',', requires = "large")]
+        only: Vec<String>,
+        /// With --large: bring each fitted picture's colours to this
+        /// picture's (a character's approved reference) at the same part of
+        /// the figure, its legs to the reference's legs: each colour
+        /// channel's mean and spread moved to the reference's, so frames
+        /// made apart keep one set of colours with their own shading.
+        #[arg(long, value_name = "FILE", requires = "large")]
+        colors_from: Option<PathBuf>,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -560,8 +594,24 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             large: true,
             scale,
             rom,
+            conform,
+            outline,
+            bank,
+            only,
+            colors_from,
             ..
-        } => crate::theme_fit_large::fit_large(game, sheets, out, *scale, rom.as_deref(), paths),
+        } => crate::theme_fit_large::fit_large(
+            game,
+            sheets,
+            out,
+            *scale,
+            rom.as_deref(),
+            (*conform).then_some(*outline),
+            *bank,
+            only,
+            colors_from.as_deref(),
+            paths,
+        ),
         ThemeCmd::Fit {
             game,
             art,

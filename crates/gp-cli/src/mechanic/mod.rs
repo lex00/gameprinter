@@ -1768,6 +1768,7 @@ fn clip_words(cl: &Value) -> String {
 fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Result<Outcome> {
     let f = queue_file(paths, game)?;
     let mut hint: Option<String> = None;
+    let mut runner_says: Option<String> = None;
     let board = c
         .games
         .and_then(|g| crate::scoreboard::board(&paths.home, g, game));
@@ -2033,6 +2034,10 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             }
             Ok(())
         })?;
+        // On filing or changing a row: whether the loop's runner takes it,
+        // and if not exactly why (crate::loop_cmd::runner_takes, by the
+        // runner's own notion of open and taken).
+        runner_says = Some(crate::loop_cmd::runner_takes(paths, c.games, game, m));
     }
     let mut q = scores::scored_queue(&paths.home, game);
     // The target as this call's games checkout measures it.
@@ -2093,12 +2098,19 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let text = match &runner_says {
+        Some(r) => format!("{text}\nrunner: {r}"),
+        None => text,
+    };
     match hint {
         Some(h) => Ok(Outcome::ok(
-            json!({"queue": q, "hint": h}),
+            json!({"queue": q, "hint": h, "runner": runner_says}),
             format!("{text}\nhint: {h}"),
         )),
-        None => Ok(Outcome::ok(json!({"queue": q}), text)),
+        None => Ok(Outcome::ok(
+            json!({"queue": q, "runner": runner_says}),
+            text,
+        )),
     }
 }
 

@@ -93,6 +93,429 @@ pub(crate) fn place(
     Some(out)
 }
 
+/// A picture brought to the original's outline by [`conform`], and how
+/// well the figure matched the outline as it was fitted, before it was cut
+/// to it: the solid pixels it shares with the outline over those in either
+/// (1 is the outline exactly).
+pub(crate) struct Conformed {
+    pub img: Rgba,
+    pub outline: f64,
+}
+
+/// The figure of a placed picture (`size` game pixels at `scale`) brought
+/// to the original's outline (`shape`, its solid pixels in game pixels):
+/// moved and scaled (with `search`) to sit best on it, about the bottom
+/// middle of the outline's box, from 0.8 to 1.25 times and up to two game
+/// pixels each way; then only its pixels inside the outline kept, and each
+/// inside pixel it left empty filled from the nearest of its colors. An
+/// image model takes the original as guidance, never as a mask; this is the
+/// mask. None when the shape isn't the picture's size or the picture holds
+/// nothing.
+pub(crate) fn conform(
+    pic: &Rgba,
+    shape: &crate::theme_geometry::Shape,
+    size: [u32; 2],
+    scale: u32,
+    search: bool,
+) -> Option<Conformed> {
+    use crate::theme_geometry::shape_at;
+    let scale = scale.max(1);
+    if shape.len() != size[1] as usize
+        || shape.iter().any(|r| r.len() != size[0] as usize)
+        || (pic.width, pic.height) != (size[0] * scale, size[1] * scale)
+        || !pic.pixels.iter().any(|p| p[3] >= 128)
+    {
+        return None;
+    }
+    let s = i64::from(scale);
+    let inside = |x: u32, y: u32| shape_at(shape, i64::from(x) / s, i64::from(y) / s);
+    // The anchor: the bottom middle of the outline's box, picture pixels.
+    let tones: Vec<u8> = shape
+        .iter()
+        .flat_map(|r| r.bytes().map(|c| u8::from(c == b'#')))
+        .collect();
+    let b = crate::theme_geometry::body_of(&tones, size[0])?;
+    let (ax, ay) = (
+        (b[0] + b[2]) as f64 / 2.0 * scale as f64,
+        b[3] as f64 * scale as f64,
+    );
+    // The picture's pixel moved by (k, dx, dy) to (x, y): the one it came
+    // from, when it is on the picture.
+    let from = |x: f64, y: f64, k: f64, dx: f64, dy: f64| -> Option<(u32, u32)> {
+        let sx = ax + (x - ax - dx) / k;
+        let sy = ay + (y - ay - dy) / k;
+        if sx < 0.0 || sy < 0.0 || sx >= f64::from(pic.width) || sy >= f64::from(pic.height) {
+            return None;
+        }
+        Some((sx as u32, sy as u32))
+    };
+    let solid_at = |x: f64, y: f64, k: f64, dx: f64, dy: f64| {
+        from(x, y, k, dx, dy).is_some_and(|(sx, sy)| pic.get(sx, sy)[3] >= 128)
+    };
+    // The search, on each game pixel's middle: shared over either.
+    let mut best = (1.0, 0.0, 0.0);
+    if search {
+        let score = |k: f64, dx: f64, dy: f64| {
+            let (mut both, mut either) = (0u32, 0u32);
+            for gy in 0..size[1] {
+                for gx in 0..size[0] {
+                    let (x, y) = (
+                        (f64::from(gx) + 0.5) * s as f64,
+                        (f64::from(gy) + 0.5) * s as f64,
+                    );
+                    let a = solid_at(x, y, k, dx, dy);
+                    let o = shape_at(shape, i64::from(gx), i64::from(gy));
+                    both += u32::from(a && o);
+                    either += u32::from(a || o);
+                }
+            }
+            if either == 0 {
+                0.0
+            } else {
+                f64::from(both) / f64::from(either)
+            }
+        };
+        let step = (scale / 2).max(1) as i64;
+        let reach = 2 * s;
+        let mut top = score(1.0, 0.0, 0.0);
+        for ki in 0..10 {
+            let k = 0.8 + 0.05 * f64::from(ki);
+            let mut dy = -reach;
+            while dy <= reach {
+                let mut dx = -reach;
+                while dx <= reach {
+                    let v = score(k, dx as f64, dy as f64);
+                    if v > top + 1e-9 {
+                        top = v;
+                        best = (k, dx as f64, dy as f64);
+                    }
+                    dx += step;
+                }
+                dy += step;
+            }
+        }
+    }
+    let (k, dx, dy) = best;
+    let mut moved = Rgba::new(pic.width, pic.height);
+    for y in 0..pic.height {
+        for x in 0..pic.width {
+            if let Some((sx, sy)) = from(f64::from(x) + 0.5, f64::from(y) + 0.5, k, dx, dy) {
+                let p = pic.get(sx, sy);
+                if p[3] >= 128 {
+                    moved.set(x, y, p);
+                }
+            }
+        }
+    }
+    let (mut both, mut either) = (0u32, 0u32);
+    for y in 0..pic.height {
+        for x in 0..pic.width {
+            let a = moved.get(x, y)[3] >= 128;
+            let o = inside(x, y);
+            both += u32::from(a && o);
+            either += u32::from(a || o);
+        }
+    }
+    let outline = if either == 0 {
+        0.0
+    } else {
+        f64::from(both) / f64::from(either)
+    };
+    // The nearest of the figure's colors for every pixel, from all of its
+    // pixels (those the outline cuts off too), a step at a time.
+    let (w, h) = (pic.width as usize, pic.height as usize);
+    let mut near: Vec<Option<[u8; 4]>> = vec![None; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            let p = moved.get(x as u32, y as u32);
+            if p[3] >= 128 {
+                near[y * w + x] = Some(p);
+                queue.push_back((x, y));
+            }
+        }
+    }
+    if queue.is_empty() {
+        return None;
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        let c = near[y * w + x];
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < w && ny < h && near[ny * w + nx].is_none() {
+                near[ny * w + nx] = c;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let mut img = Rgba::new(pic.width, pic.height);
+    for y in 0..pic.height {
+        for x in 0..pic.width {
+            if inside(x, y)
+                && let Some(c) = near[y as usize * w + x as usize]
+            {
+                img.set(x, y, c);
+            }
+        }
+    }
+    // A crisp edge like the original's: a dark outline one picture pixel
+    // wide along the outline, in a shade of the color beside it (the
+    // owner, 2026-11-29: crummy edges).
+    // Past the picture's sides counts as the figure: a part cut from a
+    // whole figure meets the next part there, and a waist-up figure goes on
+    // behind the counter, so the picture's edge is no outline (owner
+    // 2026-11-29: dark lines drawn across the bartender where his parts meet).
+    let solid = |img: &Rgba, x: i64, y: i64| {
+        x < 0 || y < 0 || x >= i64::from(img.width) || y >= i64::from(img.height) || img.get(x as u32, y as u32)[3] >= 128
+    };
+    // The edge's own colors are the model's fringe (its light backdrop
+    // blended in: white rims round a hat, owner 2026-11-29): every pixel
+    // within FRINGE of the outside takes the color of the nearest pixel
+    // deeper in, where the figure has one (a part thinner than that keeps
+    // its own).
+    const FRINGE: u32 = 3;
+    let (iw, ih) = (img.width as usize, img.height as usize);
+    let mut depth = vec![u32::MAX; iw * ih];
+    let mut q = std::collections::VecDeque::new();
+    for y in 0..ih {
+        for x in 0..iw {
+            if !solid(&img, x as i64, y as i64) {
+                depth[y * iw + x] = 0;
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let d = depth[y * iw + x];
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx < iw && ny < ih && depth[ny * iw + nx] == u32::MAX {
+                depth[ny * iw + nx] = d + 1;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    let mut from: Vec<Option<[u8; 4]>> = vec![None; iw * ih];
+    let mut q = std::collections::VecDeque::new();
+    for y in 0..ih {
+        for x in 0..iw {
+            let d = depth[y * iw + x];
+            if d > FRINGE && d != u32::MAX {
+                from[y * iw + x] = Some(img.get(x as u32, y as u32));
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let c = from[y * iw + x];
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx < iw && ny < ih && from[ny * iw + nx].is_none() && depth[ny * iw + nx] >= 1 {
+                from[ny * iw + nx] = c;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    for y in 0..ih {
+        for x in 0..iw {
+            let d = depth[y * iw + x];
+            if (1..=FRINGE).contains(&d)
+                && let Some(c) = from[y * iw + x]
+            {
+                img.set(x as u32, y as u32, c);
+            }
+        }
+    }
+    let mut ring = Vec::new();
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let (xi, yi) = (i64::from(x), i64::from(y));
+            if solid(&img, xi, yi)
+                && [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(ox, oy)| !solid(&img, xi + ox, yi + oy))
+            {
+                ring.push((x, y));
+            }
+        }
+    }
+    for (x, y) in ring {
+        let c = img.get(x, y);
+        img.set(x, y, [c[0] / 3, c[1] / 3, c[2] / 3, 255]);
+    }
+    Some(Conformed { img, outline })
+}
+
+/// A new picture for a sprite the theme cuts (`#+ recolor NAME box=...`
+/// clearing every pen in a box: the original's glass cut out of a guest,
+/// where the theme lays its own glass and the game draws the drink inside
+/// it): the same box cleared in the new picture, so only the theme's own
+/// glass shows there, at its own size (the owner, 2026-11-29).
+fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale: u32) -> Rgba {
+    for rc in rules.recolor.iter().filter(|r| r.build == name) {
+        let Some([x0, y0, x1, y1]) = rc.area else {
+            continue;
+        };
+        let cleared = (1..16u8).all(|pen| rc.colors.iter().any(|(n, to)| *n == pen && to.is_none()));
+        if !cleared {
+            continue;
+        }
+        for y in u32::from(y0) * scale..(u32::from(y1) + 1) * scale {
+            for x in u32::from(x0) * scale..(u32::from(x1) + 1) * scale {
+                if x < img.width && y < img.height {
+                    img.set(x, y, [0; 4]);
+                }
+            }
+        }
+    }
+    img
+}
+
+/// The box of a picture's solid pixels, `[x, y, w, h]`.
+fn solid_box(img: &Rgba) -> Option<[u32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if img.get(x, y)[3] >= 128 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
+/// `img`'s solid pixels with each colour channel's mean and spread moved
+/// to those of `reference`'s solid pixels in `region`: one set of colours
+/// across frames made apart, each keeping its own shading (owner
+/// 2026-11-29: the bartender's legs a different brown frame to frame).
+fn match_colors(img: &Rgba, reference: &Rgba, region: [u32; 4]) -> Rgba {
+    let stats = |pix: &mut dyn Iterator<Item = [u8; 4]>| {
+        let (mut n, mut s, mut q) = (0f64, [0f64; 3], [0f64; 3]);
+        for p in pix.filter(|p| p[3] >= 128) {
+            n += 1.0;
+            for c in 0..3 {
+                let v = f64::from(p[c]);
+                s[c] += v;
+                q[c] += v * v;
+            }
+        }
+        if n < 16.0 {
+            return None;
+        }
+        let m = s.map(|v| v / n);
+        let sd = [0, 1, 2].map(|c| (q[c] / n - m[c] * m[c]).max(1.0).sqrt());
+        Some((m, sd))
+    };
+    let [rx, ry, rw, rh] = region;
+    let mut refs = (ry..(ry + rh).min(reference.height))
+        .flat_map(|y| (rx..(rx + rw).min(reference.width)).map(move |x| (x, y)))
+        .map(|(x, y)| reference.get(x, y));
+    let mut own = img.pixels.iter().copied();
+    let (Some((rm, rs)), Some((m, sd))) = (stats(&mut refs), stats(&mut own)) else {
+        return img.clone();
+    };
+    let mut out = img.clone();
+    for p in &mut out.pixels {
+        if p[3] < 128 {
+            continue;
+        }
+        for c in 0..3 {
+            let v = (f64::from(p[c]) - m[c]) / sd[c] * rs[c] + rm[c];
+            p[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// A picture's name without its colour bank (`NAME@BANK` to `NAME`).
+fn body_name(name: &str) -> &str {
+    name.split_once('@').map_or(name, |(n, _)| n)
+}
+
+/// A new picture for a sprite the theme draws partly (`#+ recolor`
+/// clearing some of its pens, a guest's hand kept on the theme's own mug):
+/// only its pixels where the original's pen is one the rules keep, so the
+/// new hand takes the old hand's place and the theme's picture shows
+/// around it.
+fn keep_kept_pens(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, pens: &[u8], scale: u32) -> Rgba {
+    let side = gp_look::board::SPRITE_SIZE[0];
+    for (i, pen) in pens.iter().enumerate() {
+        let (x, y) = (i as u32 % side, i as u32 / side);
+        let cleared = *pen == 0
+            || rules.recolor.iter().filter(|r| r.build == name).any(|r| {
+                r.area.is_none_or(|[x0, y0, x1, y1]| {
+                    (u32::from(x0)..=u32::from(x1)).contains(&x) && (u32::from(y0)..=u32::from(y1)).contains(&y)
+                }) && r.colors.iter().any(|(n, to)| n == pen && to.is_none())
+            });
+        if cleared {
+            for py in y * scale..(y + 1) * scale {
+                for px in x * scale..(x + 1) * scale {
+                    if px < img.width && py < img.height {
+                        img.set(px, py, [0; 4]);
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
+/// What `--conform` did over a fit: the pictures brought to their outline,
+/// those under the least match (to make again) with their match, and
+/// those whose outline the local kit doesn't hold.
+#[derive(Default)]
+struct Fits {
+    conformed: usize,
+    again: Vec<(String, f64)>,
+    unknown: Vec<String>,
+}
+
+impl Fits {
+    /// The picture brought to its outline when `least` asks for it and the
+    /// outline is known; the picture as it was otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn conform(
+        &mut self,
+        least: Option<f64>,
+        pic: Rgba,
+        shape: Option<&crate::theme_geometry::Shape>,
+        name: &str,
+        size: [u32; 2],
+        scale: u32,
+        search: bool,
+    ) -> Rgba {
+        let Some(least) = least else {
+            return pic;
+        };
+        let Some(c) = shape.and_then(|s| conform(&pic, s, size, scale, search)) else {
+            self.unknown.push(name.to_owned());
+            return pic;
+        };
+        self.conformed += 1;
+        if c.outline < least {
+            self.again.push((name.to_owned(), c.outline));
+        }
+        c.img
+    }
+}
+
+/// The original's outline of a game picture in its frame.
+fn shape_for<'a>(
+    local: Option<&'a Local>,
+    slot: &ArtSlot,
+    name: &str,
+    frame: usize,
+) -> Option<&'a crate::theme_geometry::Shape> {
+    let l = local?;
+    if let Some(s) = l.board_shapes.get(name) {
+        return Some(s);
+    }
+    l.shapes.get(&slot.id)?.get(frame)?.as_ref()
+}
+
 /// A figure's picture (its whole size at `scale`) cut at its parts' seams:
 /// each part's picture, a sprite's 32 by 32 at `scale` from its place, by
 /// its name, in order, a name once (the first); then the parts of the
@@ -276,9 +699,30 @@ pub(crate) fn fit_large(
     out: &Path,
     scale_arg: Option<u32>,
     rom: Option<&Path>,
+    conform_to: Option<f64>,
+    bank: Option<u8>,
+    only: &[String],
+    colors_from: Option<&Path>,
     paths: &Paths,
 ) -> Result<Outcome> {
+    // The reference's figure: its solid pixels' box, for each part's
+    // region of it.
+    let colors_ref: Option<(Rgba, [u32; 4])> = match colors_from {
+        Some(f) => {
+            let img = clear_background(&Rgba::load(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
+            let b = solid_box(&img).ok_or_else(|| anyhow::anyhow!("{}: no figure in it", f.display()))?;
+            Some((img, b))
+        }
+        None => None,
+    };
     let tdir = crate::theme_kit::template_dir(game)?;
+    // A board sprite's name in --bank's colour bank; other names as given.
+    let banked = |n: &str| match bank {
+        Some(b) if n.starts_with("sprite-") => format!("{n}@{b}"),
+        _ => n.to_owned(),
+    };
+    let mut pens_of: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+    let mut board_art: Option<gp_look::board::BoardArt> = None;
     let (m, _) = crate::theme::read_model(&tdir)?;
     let (id, _, _) = crate::theme_kit::manifest(&tdir);
     let ldir = crate::theme_kit::local_dir(paths, &id);
@@ -322,16 +766,29 @@ pub(crate) fn fit_large(
         .unwrap_or(if kit.screen[0] >= 512 { 2 } else { 6 })
         .max(1);
 
+    // The pictures an earlier fit made from a cell (made-from.txt's `cell`
+    // lines): fitted again, not kept as the theme's own (owner 2026-11-29:
+    // a refit over its own output silently changed nothing).
+    let fitted_before: std::collections::BTreeSet<String> = fs::read_to_string(theme.join(MADE_FROM))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("cell "))
+        .flat_map(|l| l.split_whitespace().skip(3).map(str::to_owned).collect::<Vec<_>>())
+        .collect();
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut built = None;
+    let mut fits = Fits::default();
     for s in &manifest.sheets {
         let Some(img) = crate::theme_sheet::filled(sheets, s)? else {
             missing.extend(s.cells.iter().map(|c| format!("{} {}", s.id, c.cell)));
             continue;
         };
         for c in &s.cells {
+            if !only.is_empty() && !only.iter().any(|o| o == &c.cell) {
+                continue;
+            }
             // A figure's pose drawn whole: placed by its parts' bodies,
             // then cut at their seams, each picture once.
             if !c.parts.is_empty() {
@@ -346,18 +803,79 @@ pub(crate) fn fit_large(
                     continue;
                 };
                 let mut line = format!("cell {} {}", s.id, c.cell);
+                let fig_size = c.size;
+                let part_at: BTreeMap<String, [u32; 2]> = c.parts.iter().map(|p| (p.picture.clone(), [p.at[0].max(0) as u32, p.at[1].max(0) as u32])).collect();
                 for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
-                    if drawn.contains_key(&name) {
+                    let img = match (&colors_ref, part_at.get(&name)) {
+                        (Some((r, rb)), Some(at)) => {
+                            let fw = f64::from(fig_size[0].max(1));
+                            let fh = f64::from(fig_size[1].max(1));
+                            let side = f64::from(gp_look::board::SPRITE_SIZE[0]);
+                            let region = [
+                                rb[0] + (f64::from(at[0]) / fw * f64::from(rb[2])) as u32,
+                                rb[1] + (f64::from(at[1]) / fh * f64::from(rb[3])) as u32,
+                                ((side / fw) * f64::from(rb[2])) as u32,
+                                ((side / fh) * f64::from(rb[3])) as u32,
+                            ];
+                            match_colors(&img, r, region)
+                        }
+                        (Some((r, rb)), None) => match_colors(&img, r, *rb),
+                        _ => img,
+                    };
+                    // A part the theme already draws (its own glass or
+                    // hand) keeps its picture: the cell was made without it.
+                    // In a bank, only a banked picture the theme draws is
+                    // its own; the plain name's is the other characters'.
+                    let out_name = banked(&name);
+                    // A part the theme draws partly (it clears some pens and
+                    // lays its own glass or tap over the rest) gets the new
+                    // picture at the pens kept, the theme's also over it,
+                    // banked or not (owner 2026-11-29: the bartender's
+                    // drinking and pouring poses kept the old arm).
+                    let partial = name.starts_with("sprite-")
+                        && rules.recolor.iter().any(|r| r.build == name);
+                    if drawn.contains_key(&out_name)
+                        || (rules.pics.iter().any(|p| p.build == out_name) && !fitted_before.contains(&out_name))
+                        || (!partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
+                    {
                         continue;
                     }
+                    // A part stays where the figure put it, beside the
+                    // others: cut to its outline, never moved.
+                    let shape = local.as_ref().and_then(|l| l.board_shapes.get(&name));
+                    let img = fits.conform(
+                        conform_to,
+                        img,
+                        shape,
+                        &name,
+                        gp_look::board::SPRITE_SIZE,
+                        scale,
+                        false,
+                    );
+                    let mut img = theme_cut(&rules, &name, img, scale);
+                    if partial {
+                        if board_art.is_none() {
+                            board_art = Some(crate::theme_board::board_art(&tdir, rom, paths)?);
+                        }
+                        let pens = pens_of
+                            .entry(name.clone())
+                            .or_insert_with(|| {
+                                let code = name.rsplit('-').next().and_then(|c| u16::from_str_radix(c, 16).ok())?;
+                                board_art.as_ref()?.sprite_pens(code)
+                            })
+                            .clone();
+                        if let Some(pens) = pens {
+                            img = keep_kept_pens(&rules, &name, img, &pens, scale);
+                        }
+                    }
                     drawn.insert(
-                        name.clone(),
+                        out_name.clone(),
                         Drawn {
                             img,
                             size: gp_look::board::SPRITE_SIZE,
                         },
                     );
-                    let _ = write!(line, " {name}");
+                    let _ = write!(line, " {out_name}");
                 }
                 record.push(line);
                 continue;
@@ -398,8 +916,15 @@ pub(crate) fn fit_large(
                     missing.push(format!("{} {} (nothing drawn in it)", s.id, c.cell));
                     break;
                 };
-                drawn.insert(name.clone(), Drawn { img: pic, size });
-                let _ = write!(line, " {name}");
+                let shape = shape_for(local.as_ref(), slot, name, *frame);
+                let pic = match &colors_ref {
+                    Some((r, rb)) => match_colors(&pic, r, *rb),
+                    None => pic,
+                };
+                let pic = fits.conform(conform_to, pic, shape, name, size, scale, true);
+                let pic = theme_cut(&rules, name, pic, scale);
+                drawn.insert(banked(name), Drawn { img: pic, size });
+                let _ = write!(line, " {}", banked(name));
             }
             record.push(line);
         }
@@ -408,7 +933,7 @@ pub(crate) fn fit_large(
     // `stage` lines, a board's screen by `#+ room` (row
     // kit-screen-slot-asks-for-one-picture), a score display or title by
     // its own lines.
-    for p in &manifest.pictures {
+    for p in manifest.pictures.iter().filter(|_| only.is_empty()) {
         let Some(slot) = kit.art.iter().find(|a| a.id == p.slot) else {
             continue;
         };
@@ -426,12 +951,68 @@ pub(crate) fn fit_large(
         );
     }
 
+    // A sprite code is the same picture whichever entity the board draws
+    // it as (a guest is drawn as another entity while he slides back,
+    // drinks and throws: owner 2026-11-29, his body still the old sprite
+    // there): each sprite picture drawn now is drawn under every other
+    // entity whose frames show its code, unless the theme draws that name.
+    if let Some(l) = local.as_ref() {
+        let mut more: Vec<(String, Drawn)> = Vec::new();
+        for (name, d) in &drawn {
+            let Some(rest) = name.strip_prefix("sprite-") else {
+                continue;
+            };
+            let (body, at) = rest.split_once('@').map_or((rest, None), |(b, k)| (b, Some(k)));
+            let Some((_, code)) = body.rsplit_once('-') else {
+                continue;
+            };
+            for (slot_id, codes) in &l.board_frames {
+                if !codes.iter().any(|c| c == code) {
+                    continue;
+                }
+                // The board's name of the slot's sprite at this code.
+                let Some(plain) = kit
+                    .art
+                    .iter()
+                    .find(|a| a.id == *slot_id)
+                    .and_then(|a| crate::theme_board_kit::picture(&m, a, code))
+                else {
+                    continue;
+                };
+                if plain == body_name(name) {
+                    continue;
+                }
+                // Only where the theme cuts the code the same way: a
+                // picture cut to a guest's hand would erase another
+                // entity's whole sprite.
+                let cuts = |n: &str| -> Vec<(Option<[u8; 4]>, Vec<(u8, Option<[u8; 3]>)>)> {
+                    rules.recolor.iter().filter(|r| r.build == n).map(|r| (r.area, r.colors.clone())).collect()
+                };
+                if cuts(&plain) != cuts(body_name(name)) {
+                    continue;
+                }
+                let n = match at {
+                    Some(k) => format!("{plain}@{k}"),
+                    None => plain,
+                };
+                if drawn.contains_key(&n) || rules.pics.iter().any(|p| p.build == n) {
+                    continue;
+                }
+                more.push((n, Drawn { img: d.img.clone(), size: d.size }));
+            }
+        }
+        for (n, d) in more {
+            record.push(format!("placed {n}"));
+            drawn.entry(n).or_insert(d);
+        }
+    }
+
     // The pictures, then the rules: each game picture drawn now gets its
     // `pic` line, in place of any it had; every other line stays.
     fs::create_dir_all(theme.join("art"))?;
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     for (name, d) in &drawn {
-        let f = art_file(name);
+        let f = art_file(&name.replace('@', "-bank"));
         fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
         files.insert(name.clone(), f);
     }
@@ -440,6 +1021,17 @@ pub(crate) fn fit_large(
     for l in old.lines() {
         let t = l.trim_start();
         if let Some(rest) = t.strip_prefix("pic ")
+            && rest
+                .split_whitespace()
+                .next()
+                .is_some_and(|b| drawn.contains_key(b))
+        {
+            continue;
+        }
+        // A recolored sprite is drawn as the board draws it, so the page
+        // would show the original in place of our picture: its recolor
+        // lines go (our picture already holds the same cut, theme_cut).
+        if let Some(rest) = t.strip_prefix("#+ recolor ")
             && rest
                 .split_whitespace()
                 .next()
@@ -475,6 +1067,20 @@ pub(crate) fn fit_large(
             "pic {name} {} {} {} 0 0",
             files[name], d.size[0], d.size[1]
         );
+        // A banked part keeps what the theme lays over the plain one (its
+        // own mug on a hand): the plain name's `also` lines, by this name.
+        if let Some((plain, _)) = name.split_once('@') {
+            for l in old.lines() {
+                let t = l.trim_start();
+                if let Some(rest) = t.strip_prefix("also ")
+                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
+                    && b == plain
+                    && !text.contains(&format!("also {name} {more}"))
+                {
+                    let _ = writeln!(text, "also {name} {more}");
+                }
+            }
+        }
     }
     gp_present::art::ArtRules::read(&text)
         .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
@@ -538,14 +1144,52 @@ pub(crate) fn fit_large(
             }
         );
     }
+    if let Some(least) = conform_to {
+        let _ = write!(
+            msg,
+            "\n{} pictures brought to the original's outline",
+            fits.conformed
+        );
+        if !fits.unknown.is_empty() {
+            let _ = write!(
+                msg,
+                "; {} kept as fitted, with no outline in the local kit for them (run `gp theme kit {}` again): {}",
+                fits.unknown.len(),
+                tdir.display(),
+                fits.unknown.join(", ")
+            );
+        }
+        if !fits.again.is_empty() {
+            let list: Vec<String> = fits
+                .again
+                .iter()
+                .map(|(n, v)| format!("{n} {:.0}%", v * 100.0))
+                .collect();
+            let _ = write!(
+                msg,
+                "\n{} matched the outline under {:.0}% as fitted; make them again: {}",
+                fits.again.len(),
+                least * 100.0,
+                list.join(", ")
+            );
+        }
+    }
     let _ = write!(
         msg,
         "\nNext: `gp theme look check {} --game {}`",
         out.display(),
         tdir.display()
     );
+    let again: Vec<_> = fits
+        .again
+        .iter()
+        .map(|(n, v)| json!({ "picture": n, "outline": v }))
+        .collect();
     Ok(Outcome::ok(
-        json!({ "theme": out, "scale": scale, "fitted": n, "missing": missing }),
+        json!({
+            "theme": out, "scale": scale, "fitted": n, "missing": missing,
+            "conformed": fits.conformed, "make_again": again, "no_outline": fits.unknown,
+        }),
         msg,
     ))
 }
@@ -591,6 +1235,99 @@ mod tests {
         for p in out.pixels.iter().filter(|p| p[3] > 0) {
             assert_eq!(*p, [30, 140, 60, 255]);
         }
+    }
+
+    #[test]
+    fn a_figure_is_brought_to_the_originals_outline() {
+        // A made-up 16 by 16 original (theme-fit-conforms-to-the-original-
+        // outline): a head of 4 by 3 on a body of 6 by 10, at scale 2.
+        let mut tones = vec![0u8; 16 * 16];
+        let solid = |x: u32, y: u32| {
+            (6..10).contains(&x) && (1..4).contains(&y)
+                || (5..11).contains(&x) && (4..14).contains(&y)
+        };
+        for y in 0..16 {
+            for x in 0..16 {
+                tones[(y * 16 + x) as usize] = u8::from(solid(x, y));
+            }
+        }
+        let shape = crate::theme_geometry::shape_of(&tones, 16).unwrap();
+        assert_eq!(shape[1], "......####......");
+        let (red, green, blue) = ([200, 30, 30, 255], [30, 160, 60, 255], [20, 20, 220, 255]);
+        // The new figure: the same shape two game pixels right, a hole in
+        // its middle, and a blot outside it.
+        let mut pic = Rgba::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                if x >= 4 && solid((x - 4) / 2, y / 2) {
+                    pic.set(x, y, if y < 8 { red } else { green });
+                }
+            }
+        }
+        for (x, y) in [(20, 16), (21, 16), (20, 17), (21, 17)] {
+            pic.set(x, y, [0, 0, 0, 0]);
+        }
+        for y in 28..30 {
+            for x in 0..3 {
+                pic.set(x, y, blue);
+            }
+        }
+        let c = conform(&pic, &shape, [16, 16], 2, true).unwrap();
+        // Moved onto the outline, it holds just the outline's pixels, in
+        // the figure's colors, the hole filled from its nearest; its edge
+        // is a dark line in a shade of the color inside it.
+        let dark = |c: [u8; 4]| [c[0] / 3, c[1] / 3, c[2] / 3, 255];
+        let inside = |x: u32, y: u32| x < 32 && y < 32 && solid(x / 2, y / 2);
+        for y in 0..32 {
+            for x in 0..32 {
+                let p = c.img.get(x, y);
+                if solid(x / 2, y / 2) {
+                    let edge = x == 0
+                        || y == 0
+                        || !inside(x - 1, y)
+                        || !inside(x + 1, y)
+                        || !inside(x, y - 1)
+                        || !inside(x, y + 1);
+                    if edge {
+                        assert!(p == dark(red) || p == dark(green), "({x}, {y}) {p:?}");
+                    } else {
+                        assert!(p == red || p == green, "({x}, {y}) {p:?}");
+                    }
+                } else {
+                    assert_eq!(p[3], 0, "({x}, {y}) is outside the outline");
+                }
+            }
+        }
+        assert!(c.outline > 0.95, "{}", c.outline);
+        // Left where it was fitted, it matched less; and a figure of
+        // another shape (a thin pole) is under the least match.
+        let still = conform(&pic, &shape, [16, 16], 2, false).unwrap();
+        assert!(still.outline < 0.7, "{}", still.outline);
+        let mut pole = Rgba::new(32, 32);
+        for y in 2..28 {
+            for x in 15..17 {
+                pole.set(x, y, green);
+            }
+        }
+        let p = conform(&pole, &shape, [16, 16], 2, true).unwrap();
+        assert!(p.outline < 0.8, "{}", p.outline);
+        let mut fits = Fits::default();
+        let _ = fits.conform(
+            Some(0.8),
+            pole,
+            Some(&shape),
+            "sprite-hilltop-01",
+            [16, 16],
+            2,
+            true,
+        );
+        assert_eq!(
+            fits.again.len(),
+            1,
+            "a picture under --outline is listed to make again"
+        );
+        // A shape of another size is no outline for the picture.
+        assert!(conform(&pic, &shape, [8, 8], 4, true).is_none());
     }
 
     #[test]
