@@ -1726,10 +1726,23 @@ impl BoardArt {
                 });
             }
         }
+        // A banked name (`NAME@BANK`) is in the index only where the theme
+        // draws that picture by it: every other sprite keeps its plain
+        // name's picture and rules (owner 2026-11-29: with every banked
+        // name indexed, each sprite took a banked picture the theme
+        // hasn't got, and the mugs lost theirs).
+        let banked: std::collections::BTreeSet<&str> = art
+            .rules
+            .pics
+            .iter()
+            .map(|p| p.build.as_str())
+            .filter(|b| b.contains('@'))
+            .collect();
         let index = present
             .pictures
             .iter()
             .enumerate()
+            .filter(|(_, p)| !p.file.contains('@') || banked.contains(p.file.as_str()))
             .map(|(i, p)| (p.file.clone(), i as u32))
             .collect();
         let counter = |name: &str| self.counter_names.iter().position(|n| n == name);
@@ -3257,7 +3270,10 @@ asset = "stage2"
     fn a_theme_names_the_boards_pictures_from_the_model() {
         let dir = tempfile::tempdir().unwrap();
         let (_, art, _) = two_bodies(dir.path());
-        let names: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        let all: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        // Each sprite in each colour bank too, after the plain names.
+        assert!(all.iter().any(|n| n == "sprite-player-01@3"));
+        let names: Vec<&String> = all.iter().filter(|n| !n.contains('@')).collect();
         assert_eq!(
             names,
             [
