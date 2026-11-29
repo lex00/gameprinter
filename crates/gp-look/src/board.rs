@@ -2156,20 +2156,29 @@ impl BoardArt {
             sprites[d.body] += 1;
         }
         for i in 0..n {
-            let themed = framed_named(&framed.scene, i) && !keep_body[i];
-            // Its sprites the theme draws: the chosen one and any more.
-            let others: Vec<Option<usize>> = more
-                .iter()
-                .enumerate()
-                .filter(|(k, (b, ..))| *b == i && !keep_body[n + k])
-                .map(|(_, (_, part, ..))| *part)
-                .collect();
-            match chosen[i] {
-                Some(part) if themed && sprites[i] > 1 + others.len() => {
-                    omit.parts.push((i, part));
-                    omit.parts.extend(others.into_iter().map(|p| (i, p)));
-                }
-                _ => omit.bodies[i] = themed || unseen[i],
+            // Each of its sprites the theme draws, the chosen one and any
+            // more, each judged on its own: one the theme leaves to the
+            // board (no art for it) doesn't keep the others on the board
+            // (owner 2026-11-29: a guest's head drawn twice, his new one
+            // and the board's, beside a hand with no picture).
+            let mut drawn_here: Vec<Option<usize>> = Vec::new();
+            if framed_named(&framed.scene, i) && !keep_body[i]
+                && let Some(part) = chosen[i]
+            {
+                drawn_here.push(part);
+            }
+            drawn_here.extend(
+                more.iter()
+                    .enumerate()
+                    .filter(|(k, (b, ..))| *b == i && !keep_body[n + k])
+                    .map(|(_, (_, part, ..))| *part),
+            );
+            if drawn_here.is_empty() {
+                omit.bodies[i] = unseen[i];
+            } else if drawn_here.len() >= sprites[i] {
+                omit.bodies[i] = true;
+            } else {
+                omit.parts.extend(drawn_here.into_iter().map(|p| (i, p)));
             }
         }
         let mut draws: Vec<ArtDraw> = Vec::with_capacity(f.draws.len());
@@ -2998,6 +3007,32 @@ asset = "stage2"
             .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
             .count();
         assert_eq!(arts, 2, "both pictures are the theme's");
+        // A theme naming only the body's own picture (2), its other sprite
+        // (1, drawn after it) having none: the theme draws 2 and the board
+        // only 1, never 2 under the theme's.
+        let mut own_only = art
+            .theme("gp-art 1\nscale 2\npic sprite-player-02 head.png 32 32 0 0\n")
+            .unwrap();
+        let t = art.themed(&mut own_only, &w, &[true], &[u32::MAX]).unwrap();
+        assert!(
+            !t.picture.pens.contains(&(video::SPRITE_BIT | 3)) || {
+                let other = art.draw(&w, &[true], &[u32::MAX]).unwrap();
+                let r = other.drawn[0].rect;
+                (0..32).all(|dy| (0..32).all(|dx| {
+                    let (x, y) = ((r[0] + dx) as usize, (r[1] + dy) as usize);
+                    x >= video::WIDTH || y >= video::HEIGHT || t.picture.pens[y * video::WIDTH + x] & video::SPRITE_BIT == 0
+                        || other.drawn[1].rect[0] <= r[0] + dx && r[0] + dx < other.drawn[1].rect[0] + 32
+                }))
+            },
+            "the board draws none of the sprite the theme draws"
+        );
+        let arts = t
+            .frame
+            .draws
+            .iter()
+            .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
+            .count();
+        assert_eq!(arts, 1, "the theme draws its one picture");
         assert!(
             !t.picture.pens.iter().any(|p| p & video::SPRITE_BIT != 0),
             "the board draws none of the body"
