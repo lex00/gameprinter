@@ -181,24 +181,41 @@ pub(crate) fn conform(
         };
         let step = (scale / 2).max(1) as i64;
         let reach = 2 * s;
-        let mut top = score((1.0, 1.0), 0.0, 0.0);
+        // The best even scale and the best with width and height apart,
+        // each by the sampled score, then the two measured on every pixel
+        // of the outline: the sample can flatter an uneven one.
+        let mut even = (score((1.0, 1.0), 0.0, 0.0), ((1.0, 1.0), 0.0, 0.0));
+        let mut uneven = (-1.0, ((1.0, 1.0), 0.0, 0.0));
         for (ki, ri) in (0..10).flat_map(|ki| (0..5).map(move |ri| (ki, ri))) {
             let kx = 0.8 + 0.05 * f64::from(ki);
-            let k = (kx, kx * (0.9 + 0.05 * f64::from(ri)));
+            let k = (kx, if ri == 2 { kx } else { kx * (0.9 + 0.05 * f64::from(ri)) });
             let mut dy = -reach;
             while dy <= reach {
                 let mut dx = -reach;
                 while dx <= reach {
                     let v = score(k, dx as f64, dy as f64);
-                    if v > top + 1e-9 {
-                        top = v;
-                        best = (k, dx as f64, dy as f64);
+                    let slot = if ri == 2 { &mut even } else { &mut uneven };
+                    if v > slot.0 + 1e-9 {
+                        *slot = (v, (k, dx as f64, dy as f64));
                     }
                     dx += step;
                 }
                 dy += step;
             }
         }
+        let full = |(k, dx, dy): ((f64, f64), f64, f64)| {
+            let (mut both, mut either) = (0u32, 0u32);
+            for y in 0..pic.height {
+                for x in 0..pic.width {
+                    let a = solid_at(f64::from(x) + 0.5, f64::from(y) + 0.5, k, dx, dy);
+                    let o = inside(x, y);
+                    both += u32::from(a && o);
+                    either += u32::from(a || o);
+                }
+            }
+            if either == 0 { 0.0 } else { f64::from(both) / f64::from(either) }
+        };
+        best = if uneven.0 >= 0.0 && full(uneven.1) > full(even.1) + 1e-9 { uneven.1 } else { even.1 };
     }
     let (k, dx, dy) = best;
     let mut moved = Rgba::new(pic.width, pic.height);
