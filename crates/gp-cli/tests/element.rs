@@ -109,7 +109,7 @@ fn names_the_routine_and_its_inputs_on_moss_hop() {
     std::fs::copy(dir.path().join("mosshop.nes"), &rom).unwrap();
     let made = gp(&home)
         .args(["game", "new", "hop", "--genre", "platformer"])
-        .args(["--namespace", "test", "--no-draws", "--rom"])
+        .args(["--namespace", "test", "--no-draws", "--own-id", "--rom"])
         .arg(&rom)
         .output()
         .unwrap();

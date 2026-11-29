@@ -204,7 +204,7 @@ function stderrTail(p) {
 
 async function main() {
   gpRun(["roms", "add", romFile, "--games", games]);
-  gpRun(["game", "new", GAME, "--rom", join(home, "roms", "nes", "mosshop.nes"), "--genre", "platformer", "--namespace", "check", "--games", games]);
+  gpRun(["game", "new", GAME, "--rom", join(home, "roms", "nes", "mosshop.nes"), "--genre", "platformer", "--namespace", "check", "--games", games, "--own-id"]);
   const queue = JSON.parse(readFileSync(join(home, "mechanics", GAME, "queue.json"), "utf8"));
   if (!queue.some((r) => r.mechanic === MECH && r.status === "next")) fail(`gp game new seeded no ${MECH} row: ${JSON.stringify(queue)}`);
   ok(`gp game new seeded the quest log: ${queue.length} rows, ${MECH} among them`);
@@ -445,7 +445,7 @@ async function arcade() {
   await older("the arcade run", async () => {
     gpRun(["roms", "add", arcadeRom, "--games", games]);
     const zip = join(home, "roms", "arcade", arcadeRom.split("/").pop());
-    gpRun(["game", "new", game, "--rom", zip, "--genre", "other", "--namespace", "check", "--games", games]);
+    gpRun(["game", "new", game, "--rom", zip, "--genre", "other", "--namespace", "check", "--games", games, "--own-id"]);
     const url = await serve({}, game, mech);
     const page = await browser.newPage();
     const errors = [];
@@ -1107,7 +1107,7 @@ process.exit(code);
  * Hop made here as main() makes it. */
 async function journeysOnly() {
   gpRun(["roms", "add", romFile, "--games", games]);
-  gpRun(["game", "new", GAME, "--rom", join(home, "roms", "nes", "mosshop.nes"), "--genre", "platformer", "--namespace", "check", "--games", games]);
+  gpRun(["game", "new", GAME, "--rom", join(home, "roms", "nes", "mosshop.nes"), "--genre", "platformer", "--namespace", "check", "--games", games, "--own-id"]);
   browser = await chromium.launch({ executablePath: browserPath, args: ["--no-sandbox"] });
   await journeys();
   await seeItInTheGame();

@@ -866,6 +866,7 @@ mod arcade_tests {
                 source: None,
                 date: "2026-11-11",
                 draws: true,
+                own_id: true,
             },
             &paths,
         )

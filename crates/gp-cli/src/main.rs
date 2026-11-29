@@ -1148,8 +1148,14 @@ enum GameCmd {
         genre: Option<String>,
         /// Start from nothing: no ROM and no template. Example: gp game new
         /// my_game --empty
-        #[arg(long, conflicts_with_all = ["rom", "genre", "namespace", "games", "no_draws", "source"])]
+        #[arg(long, conflicts_with_all = ["rom", "genre", "namespace", "games", "no_draws", "source", "own_id"])]
         empty: bool,
+        /// Name the game GAME yourself. Without it GAME must be the id `gp
+        /// roms scan` gives the ROM (from the games checkout's known list,
+        /// the arcade set, or the file's name), so everyone porting one ROM
+        /// gets one folder
+        #[arg(long)]
+        own_id: bool,
         /// The game's title (default: the ROM's name in the games checkout's
         /// known list or its arcade set's, else GAME)
         #[arg(long)]
@@ -1797,6 +1803,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                     games,
                     no_draws,
                     source,
+                    own_id,
                     ..
                 },
         } => game_new::run(
@@ -1810,6 +1817,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 source: source.as_deref(),
                 date: &game_new::today(),
                 draws: !no_draws,
+                own_id: *own_id,
             },
             &gp_evidence::Paths::from_env()?,
         ),

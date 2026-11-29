@@ -59,6 +59,9 @@ pub struct New<'a> {
     pub date: &'a str,
     /// Search an idle run for draw sites (an NES ROM's).
     pub draws: bool,
+    /// The person named the game's id: take it even where it isn't the
+    /// one `gp roms scan` gives the ROM (crate::new_game_name).
+    pub own_id: bool,
 }
 
 /// How many frames of no input the draw search runs from power-on: a
@@ -282,14 +285,23 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
             games.display()
         );
     }
-    // The ROM's known name, as `gp roms scan` proposes it, else the id.
+    // What `gp roms scan` calls this ROM's game: its id is the game's, so
+    // two people porting one ROM get one folder, unless the person named
+    // another (row game-new-keeps-the-roms-id). Its title is the game's
+    // when none is given, else the id.
+    let rel = rom_path.strip_prefix(&paths.roms).unwrap_or(&rom_path);
+    let proposal =
+        crate::new_game_name::propose(Some(games.as_path()), rel, &sha, rom.system.as_deref());
+    if !a.own_id && proposal.id != game {
+        bail!(
+            "gp roms scan names this ROM's game {} ({}): start it with `{}`, or pass --own-id to name it {game} yourself",
+            proposal.id,
+            proposal.from,
+            proposal.line(rel)
+        );
+    }
     let title = a.title.map_or_else(
-        || {
-            let system = rom.system.as_deref();
-            crate::new_game_name::propose(Some(games.as_path()), &rom_path, &sha, system)
-                .title
-                .unwrap_or_else(|| game.to_owned())
-        },
+        || proposal.title.clone().unwrap_or_else(|| game.to_owned()),
         str::to_owned,
     );
     let shape = shape(a.genre);
@@ -1230,6 +1242,7 @@ mod tests {
             source: None,
             date: "2026-11-11",
             draws: true,
+            own_id: true,
         };
         let out = run(&a, &paths).unwrap();
         assert_eq!(out.json["package"], "someone/test-hop");
@@ -1320,6 +1333,7 @@ mod tests {
             source: None,
             date: "2026-11-11",
             draws: true,
+            own_id: true,
         };
         let out = run(&a, &paths).unwrap();
         assert_eq!(out.json["platform"], "arcade");
@@ -1473,7 +1487,7 @@ mod tests {
         let games = d.path().join("games");
         fs::create_dir_all(&games).unwrap();
         let a = New {
-            game: "test-hop",
+            game: "test",
             rom: &rom,
             genre: "platformer",
             title: None,
@@ -1482,9 +1496,100 @@ mod tests {
             source: None,
             date: "2026-11-21",
             draws: false,
+            own_id: false,
         };
         let out = run(&a, &paths).unwrap();
-        assert_eq!(out.json["package"], "local/test-hop");
+        assert_eq!(out.json["package"], "local/test");
+    }
+
+    /// The id is the one `gp roms scan` gives the ROM (here from its file's
+    /// name, and with the known list naming it, from that), so two people
+    /// porting one ROM get one folder; another is refused, naming the line
+    /// scan prints, and writes nothing, unless the person names it with
+    /// --own-id (row game-new-keeps-the-roms-id).
+    #[test]
+    fn a_new_game_keeps_the_id_roms_scan_gives_its_rom() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let paths = Paths {
+            home: home.clone(),
+            store: home.join("store"),
+            roms: home.join("roms"),
+        };
+        fs::create_dir_all(paths.roms.join("nes")).unwrap();
+        let rel = Path::new("nes/Hill Top (USA).nes");
+        fs::write(paths.roms.join(rel), image()).unwrap();
+        let games = d.path().join("games");
+        fs::create_dir_all(&games).unwrap();
+        let a = New {
+            game: "rooftop",
+            rom: rel,
+            genre: "platformer",
+            title: None,
+            namespace: None,
+            games: Some(&games),
+            source: None,
+            date: "2026-11-29",
+            draws: false,
+            own_id: false,
+        };
+        let e = run(&a, &paths).err().unwrap().to_string();
+        let line = "gp game new hill-top-usa --rom 'nes/Hill Top (USA).nes' --genre GENRE";
+        assert!(
+            e.contains("names this ROM's game hill-top-usa")
+                && e.contains(line)
+                && e.contains("--own-id"),
+            "{e}"
+        );
+        assert!(!games.join("rooftop").exists());
+        assert!(!home.join("mechanics/rooftop").exists());
+        // The scanned id is taken.
+        let out = run(
+            &New {
+                game: "hill-top-usa",
+                ..a
+            },
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(out.json["package"], "local/hill-top-usa");
+        // Another ROM the known list names: its id, not its file's.
+        let mut other = image();
+        other[16] ^= 0xFF;
+        let sha = gp_evidence::source::identify_nes(&other).unwrap().sha256;
+        let rel2 = Path::new("nes/hilltop2.nes");
+        fs::write(paths.roms.join(rel2), &other).unwrap();
+        fs::create_dir_all(games.join("known")).unwrap();
+        fs::write(
+            games.join(KNOWN_FILE),
+            format!("[[source]]\nid = \"seaside-usa\"\ntitle = \"Seaside\"\nplatform = \"nes\"\nregion = \"ntsc\"\nsha256 = \"{sha}\"\nstatus = \"unverified\"\n"),
+        )
+        .unwrap();
+        let b = New {
+            game: "hilltop2",
+            rom: rel2,
+            ..a
+        };
+        let e = run(&b, &paths).err().unwrap().to_string();
+        assert!(
+            e.contains("game seaside-usa")
+                && e.contains("--title Seaside")
+                && e.contains("--own-id"),
+            "{e}"
+        );
+        // Named by the person: their id, with the known title.
+        let out = run(
+            &New {
+                game: "rooftop",
+                own_id: true,
+                ..b
+            },
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(out.json["package"], "local/rooftop");
+        let roms = fs::read_to_string(games.join("rooftop/roms.toml")).unwrap();
+        assert!(roms.contains("title = \"Seaside\""), "{roms}");
     }
 
     #[test]
@@ -1510,6 +1615,7 @@ mod tests {
             source: None,
             date: "2026-11-11",
             draws: true,
+            own_id: false,
         };
         let e = run(&a, &paths).err().unwrap();
         assert!(e.to_string().contains("gp roms add"), "{e}");
