@@ -815,12 +815,21 @@ pub(crate) fn figure_plan(local: Option<&Local>) -> (Vec<(&str, &FigureOf)>, BTr
 /// room's four guests, not only the room), else the pose and its group;
 /// then that it is one whole figure.
 fn figure_pose(f: &FigureOf, words: &BTreeMap<String, String>) -> String {
+    // The body's words, then each other part's (a hand, a glass): two
+    // figures of one body differ by their other parts.
     let own = f.parts.first().and_then(|p| words.get(&p.picture));
     let mut s = match own {
         Some(w) => w.clone(),
         None if f.group.is_empty() => f.pose.clone(),
         None => format!("{}, {}", f.pose, f.group),
     };
+    for p in f.parts.iter().skip(1) {
+        if let Some(w) = words.get(&p.picture)
+            && !s.contains(w.as_str())
+        {
+            s.push_str(&format!("; with {w}"));
+        }
+    }
     s.push_str(", the whole figure in one picture");
     s
 }

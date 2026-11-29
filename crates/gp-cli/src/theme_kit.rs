@@ -240,6 +240,14 @@ pub struct Local {
     /// drawn as it flipped, resolved on the person's own lift.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_figures: BTreeMap<String, Vec<crate::theme_board_kit::FigureOf>>,
+    /// Each sprite frame's solid pixels in the original (its outline, for
+    /// `gp theme fit --large --conform`), by art slot id, in frame order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<String, Vec<Option<crate::theme_geometry::Shape>>>,
+    /// And each board picture's, by the name a theme draws it by, in its
+    /// 32 by 32 picture.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_shapes: BTreeMap<String, crate::theme_geometry::Shape>,
 }
 
 /// The words a role's description starts with.
@@ -1370,15 +1378,29 @@ pub fn local_of(m: &Model, kit: &Kit, dir: &Path, map: &gp_assets::AssetMap) -> 
         let Some(cuts) = local.cuts.get(&a.id) else {
             continue;
         };
-        let bodies = cuts
+        let frames: Vec<_> = cuts
             .iter()
             .map(|c| {
                 let (sz, px) = orig.get(&c.slot)?;
-                let f = crate::theme_original::frame_of(px, *sz, c);
-                crate::theme_geometry::body_of(&f.t, f.w)
+                Some(crate::theme_original::frame_of(px, *sz, c))
+            })
+            .collect();
+        let bodies = frames
+            .iter()
+            .map(|f| {
+                f.as_ref()
+                    .and_then(|f| crate::theme_geometry::body_of(&f.t, f.w))
+            })
+            .collect();
+        let shapes = frames
+            .iter()
+            .map(|f| {
+                f.as_ref()
+                    .and_then(|f| crate::theme_geometry::shape_of(&f.t, f.w))
             })
             .collect();
         local.bodies.insert(a.id.clone(), bodies);
+        local.shapes.insert(a.id.clone(), shapes);
     }
     Ok(local)
 }

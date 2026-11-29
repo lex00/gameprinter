@@ -583,6 +583,9 @@ pub(crate) fn local_of(
             if let Some(b) = crate::theme_geometry::body_of(&tones, SPRITE_SIZE[0]) {
                 local.board_bodies.insert(name.clone(), b);
             }
+            if let Some(s) = crate::theme_geometry::shape_of(&tones, SPRITE_SIZE[0]) {
+                local.board_shapes.insert(name.clone(), s);
+            }
         }
     }
     for v in local.board_frames.values_mut() {

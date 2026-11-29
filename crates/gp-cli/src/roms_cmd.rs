@@ -192,12 +192,25 @@ pub fn know_sets(given: Option<&Path>) -> Result<()> {
 /// The games checkout, if there is one: `--games`, $GP_GAMES_DIR, the
 /// current folder or one above it when it holds a game (`GAME/roms.toml`),
 /// else a `games` folder beside one of those.
+/// The games checkout `gp serve --games` was given, for the parts of the
+/// server that find one as a command does.
+static SERVED_GAMES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Records the games checkout gp serve runs with; [`games_dir`] gives it
+/// when none is named, after GP_GAMES_DIR.
+pub fn serve_games(games: &Path) {
+    let _ = SERVED_GAMES.set(games.to_path_buf());
+}
+
 pub fn games_dir(given: Option<&Path>) -> Option<PathBuf> {
     if let Some(g) = given {
         return Some(g.to_path_buf());
     }
     if let Some(g) = std::env::var_os("GP_GAMES_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(g));
+    }
+    if let Some(g) = SERVED_GAMES.get() {
+        return Some(g.clone());
     }
     let holds_games = |d: &Path| {
         fs::read_dir(d).is_ok_and(|rd| {

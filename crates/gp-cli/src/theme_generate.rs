@@ -119,7 +119,7 @@ pub struct GenerateArgs {
     /// 180 or 270) before it is sent, and the result back after. Turned,
     /// a figure is read for its shapes and drawn without a third-party
     /// refusal; 90 by default.
-    #[arg(long, default_value_t = 90, value_parser = |v: &str| match v { "0" | "90" | "180" | "270" => Ok(v.parse::<u32>().unwrap_or(0)), _ => Err("0, 90, 180 or 270".to_owned()) })]
+    #[arg(long, default_value_t = 0, value_parser = |v: &str| match v { "0" | "90" | "180" | "270" => Ok(v.parse::<u32>().unwrap_or(0)), _ => Err("0, 90, 180 or 270".to_owned()) })]
     pub rotate: u32,
     /// With --enhance: send each piece in shades of gray (its backdrop
     /// stays white), so the model reads its structure and not its colors.
@@ -580,7 +580,11 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
         fs::copy(&grid, &p.sheet).with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
     }
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
-    let img = Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?;
+    // The result's own ground (a model paints its own pale backdrop, not
+    // the key) cut away first, so only the figure goes into the cell.
+    let img = crate::theme_fit::clear_background(
+        &Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?,
+    );
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
     let sy = f64::from(sheet.height) / f64::from(p.grid[1].max(1));
     let [x, y, w, h] = p.rect;
@@ -1588,7 +1592,7 @@ fn enhance_calls(
         // The owner's words, 2026-11-28, tried on Last Call's first guest:
         // with Seedream 5.5, the piece turned 90 degrees and the approved
         // frame as --character, the character, pose and outline hold.
-        call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference.").to_owned();
+        call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference. Light every frame the same way: a soft warm key light from the upper left, highlights on the upper-left edges, soft shadows falling to the lower right.").to_owned();
 
         call.refs.truncate(1);
         // The frame's own words (the kit's [art.frames]): its pose and
@@ -2277,6 +2281,19 @@ fn paid_run(
                 if let Some(p) = &c.paste {
                     paste(&c.out, p)?;
                 }
+            }
+        }
+    }
+    // Every selected frame's result goes into its cell, made in this run
+    // or an earlier one: a sheet written again (new words) loses what was
+    // pasted into it, and the ledger skips a frame it already has.
+    if a.enhance && a.slices == 1 {
+        for c in calls.iter().filter(|c| c.id.starts_with("enhance:") && !c.id.contains("#s")) {
+            if let Some(p) = &c.paste
+                && c.out.is_file()
+                && !first.done.iter().any(|d| d == &c.id)
+            {
+                paste(&c.out, p)?;
             }
         }
     }

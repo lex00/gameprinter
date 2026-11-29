@@ -216,6 +216,19 @@ pub enum ThemeCmd {
         /// $GP_ROM_DIR the game accepts).
         #[arg(long, requires = "large")]
         rom: Option<PathBuf>,
+        /// With --large: bring each picture to the original's outline in
+        /// its frame (from the kit's local part): the figure moved and
+        /// scaled to sit best on it, only its pixels inside kept, and each
+        /// inside pixel it left empty filled from its nearest color. A
+        /// picture that matched the outline under --outline is listed to
+        /// make again.
+        #[arg(long, requires = "large")]
+        conform: bool,
+        /// With --conform: the least share of the outline a fitted figure
+        /// must match (its pixels shared with the outline over those in
+        /// either), 0 to 1.
+        #[arg(long, requires = "conform", default_value_t = 0.8)]
+        outline: f64,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -560,8 +573,18 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             large: true,
             scale,
             rom,
+            conform,
+            outline,
             ..
-        } => crate::theme_fit_large::fit_large(game, sheets, out, *scale, rom.as_deref(), paths),
+        } => crate::theme_fit_large::fit_large(
+            game,
+            sheets,
+            out,
+            *scale,
+            rom.as_deref(),
+            (*conform).then_some(*outline),
+            paths,
+        ),
         ThemeCmd::Fit {
             game,
             art,
