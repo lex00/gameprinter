@@ -1478,15 +1478,213 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(l) = ended_line(&workers, now) {
         lines.push(l);
     }
+    // The open quest-log items, by the runner's own notion of open and
+    // taken (serve/runner.rs, standing): one no worker has held for over
+    // OPEN_UNHELD_MS is a problem naming the card and why.
+    let open: Vec<Value> = if crate::wrong::halt(home).is_some() {
+        Vec::new()
+    } else {
+        steps_json(paths, games_dir)["open"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let unheld = open_unheld(
+        &open,
+        &workers,
+        &s.runner,
+        || {
+            s.runner
+                .on
+                .then(|| crate::serve::runner_limits::held_now(home))
+                .flatten()
+        },
+        || crate::worker_runs::lines_of(&crate::worker_runs::ledger(home)),
+        now,
+    );
+    for p in &unheld.problems {
+        bad(&mut lines, &mut problems, p.clone());
+    }
     let at_work = workers.iter().filter(|w| gp_mcp::steps::holds(w)).count();
     if at_work > 0 {
         ok(&mut lines, format!("{at_work} worker(s) at work"));
+    } else if !unheld.open.is_empty() {
+        lines.push(format!(
+            "OPEN     No worker at work, and {} item(s) are open: {}",
+            unheld.open.len(),
+            unheld.open.join(", ")
+        ));
     } else if waiting > 0 || !asking.is_empty() {
         lines.push(format!("IDLE     No worker at work: the loop waits on the person ({waiting} card(s), rows asking: {})", if asking.is_empty() { "none".to_owned() } else { asking.join(", ") }));
     } else {
         lines.push("IDLE     No worker at work and nothing waits on the person: the quest log has no open item".into());
     }
     json!({"lines": lines, "problems": problems})
+}
+
+/// Whether the loop's runner takes row `row` of `game`, and if not why, in
+/// words (`gp mechanic queue` prints it on filing). It asks what the
+/// runner asks: the row open by crate::steps::row_open, its step among
+/// [`steps_json`]'s open ones, and where that stands
+/// (crate::serve::runner::standing).
+pub(crate) fn runner_takes(
+    paths: &gp_evidence::Paths,
+    games: Option<&std::path::Path>,
+    game: &str,
+    row: &str,
+) -> String {
+    use crate::serve::runner::{Standing, standing};
+    let home = &paths.home;
+    let s = gp_mcp::steps::settings(home);
+    let r = crate::mechanic::session::queue_file(paths, game)
+        .map(|f| crate::mechanic::session::read_queue(&f))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r["mechanic"] == json!(row));
+    let Some(r) = r else {
+        return format!("won't take it: {game} has no row {row}");
+    };
+    let train = if crate::steps::for_the_train(&r) {
+        " It is marked for the train: its worker builds it whole and hands it in (gp loop hand-in), and gp loop train gates it with the others."
+    } else {
+        ""
+    };
+    if let Err(why) =
+        crate::steps::row_open(&s, game, &r, || crate::steps::talk_of(paths, game, row).0)
+    {
+        return format!("won't take it: {why}.{train}");
+    }
+    if let Some(h) = crate::wrong::halt(home) {
+        return format!(
+            "won't take it: the loop is halted ({}).{train}",
+            crate::wrong::halted_json(&h)["says"].as_str().unwrap_or("")
+        );
+    }
+    let open: Vec<Value> = steps_json(paths, games)["open"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let touch = json!(format!("row:{game}/{row}"));
+    if !open
+        .iter()
+        .any(|st| st["touches"].as_array().is_some_and(|t| t.contains(&touch)))
+    {
+        return format!(
+            "won't take it now: an open step of the game's engine touches what it claims, so the row's step waits for it (gp loop steps).{train}"
+        );
+    }
+    let workers = gp_mcp::steps::workers(home);
+    let none = std::collections::BTreeSet::new();
+    let st = standing(
+        &open,
+        || crate::serve::runner_limits::held_now(home),
+        || crate::worker_runs::lines_of(&crate::worker_runs::ledger(home)),
+        &s.runner,
+        &workers,
+        &none,
+        gp_mcp::asks::now_ms(),
+    )
+    .into_iter()
+    .find(|(st, _)| st["touches"].as_array().is_some_and(|t| t.contains(&touch)))
+    .map(|(_, x)| x);
+    let says = match st {
+        Some(Standing::AtWork) => "a worker is on it".to_owned(),
+        Some(_) if !s.runner.on => {
+            "won't take it: the runner is off (gp loop set --runner on)".to_owned()
+        }
+        Some(Standing::Starts) => "takes it on its next look".to_owned(),
+        Some(Standing::Not(why)) => format!("won't take it now: {why}"),
+        None => "won't take it: its step isn't the agent's".to_owned(),
+    };
+    format!("{says}.{train}")
+}
+
+/// How long an open quest-log item may stand with no worker holding it
+/// before gp loop health calls it a problem.
+pub(crate) const OPEN_UNHELD_MS: u64 = 10 * 60 * 1000;
+
+/// The open quest-log items in gp loop health's words ([`open_unheld`]).
+#[derive(Debug, Default)]
+pub(crate) struct Unheld {
+    /// Each open item no worker holds, as GAME/ROW.
+    pub open: Vec<String>,
+    /// A problem line for each of them unheld past [`OPEN_UNHELD_MS`].
+    pub problems: Vec<String>,
+}
+
+/// The open quest-log items of `open` (crate::loop_cmd::steps_json's) and
+/// where each stands with the runner (crate::serve::runner::standing, the
+/// same call the runner's look starts workers by): each that no live
+/// worker holds is open, and one unheld for over [`OPEN_UNHELD_MS`],
+/// counted from its row's last change or the end of its last worker, is a
+/// problem naming the row and why no worker took it.
+pub(crate) fn open_unheld(
+    open: &[Value],
+    workers: &[Value],
+    runner: &gp_mcp::steps::Runner,
+    held: impl FnOnce() -> Option<String>,
+    ledger: impl FnOnce() -> Vec<Value>,
+    now: u64,
+) -> Unheld {
+    use crate::serve::runner::{Standing, standing};
+    let mut out = Unheld::default();
+    let none = std::collections::BTreeSet::new();
+    for (s, st) in standing(open, held, ledger, runner, workers, &none, now) {
+        if st == Standing::AtWork {
+            continue;
+        }
+        let row = s["touches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|t| t.starts_with("row:"))
+            .map(str::to_owned);
+        let name = row
+            .as_deref()
+            .and_then(|r| r.strip_prefix("row:"))
+            .unwrap_or_else(|| s["id"].as_str().unwrap_or("a step"))
+            .to_owned();
+        // Unheld since the row's last change, or the end of the last
+        // worker on its row, whichever is later.
+        let ended = workers
+            .iter()
+            .filter(|w| {
+                row.as_ref().is_some_and(|r| {
+                    w["step"]["touches"]
+                        .as_array()
+                        .is_some_and(|t| t.iter().any(|t| t.as_str() == Some(r)))
+                }) || w["step"]["id"] == s["id"]
+            })
+            .filter_map(|w| w["last_ms"].as_u64().or_else(|| w["started_ms"].as_u64()))
+            .max()
+            .unwrap_or(0);
+        let since = s["since_ms"].as_u64().unwrap_or(0).max(ended);
+        let unheld = now.saturating_sub(since);
+        out.open.push(name.clone());
+        if unheld <= OPEN_UNHELD_MS {
+            continue;
+        }
+        let why = match st {
+            Standing::Not(why) => why,
+            _ if !runner.on => "the runner is off (gp loop set --runner on)".into(),
+            _ => "the runner's look would start it, yet none did: is a gp serve's runner looking, with a worker command set?".into(),
+        };
+        let status = s["status"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("open");
+        let train = if crate::steps::for_the_train(&s) {
+            " (marked for the train: its worker builds it and hands it in)"
+        } else {
+            ""
+        };
+        out.problems.push(format!(
+            "{name} is {status}{train} and no worker has held it for {} min: {why}.",
+            unheld / 60_000
+        ));
+    }
+    out
 }
 
 /// gp loop health's count of the open rows with no target (`no_target`),
@@ -2071,5 +2269,126 @@ mod tests {
         assert_eq!(failed_card_problem(&failed, now + 3_600_000), None);
         let landed = json!({"id": "c2", "ran": {"state": "landed", "done_ms": now}});
         assert_eq!(failed_card_problem(&landed, now), None);
+    }
+
+    /// The owner, 2026-11-29: a tools row filed next and marked for the
+    /// train, with no target, sat unrun for hours while health said IDLE.
+    /// The mark puts off only the gate: the runner's selection takes the
+    /// row like any next row, a row with no measure and no train mark
+    /// still gets none, and gp mechanic queue's line says which.
+    #[test]
+    fn a_train_marked_next_row_is_taken_by_the_runner() {
+        let t = tempfile::tempdir().unwrap();
+        let p = crate::test_paths(&t.path().join("home"));
+        let games = t.path().join("games");
+        std::fs::create_dir_all(games.join("hilltop")).unwrap();
+        std::fs::write(games.join("hilltop").join("package.toml"), "").unwrap();
+        let q = json!([
+            {"mechanic": "build-it", "status": "next", "repo": "tools",
+             "iterating": "for the train: build them all, gate them together at the end"},
+            {"mechanic": "no-measure", "status": "next", "repo": "tools"},
+            {"mechanic": "parked-one", "status": "in line", "repo": "tools"},
+        ]);
+        let f = crate::mechanic::session::queue_file(&p, "hilltop").unwrap();
+        crate::mechanic::session::write_queue(&f, q.as_array().unwrap()).unwrap();
+        let open = crate::steps::row_steps(&p, Some(&games));
+        let r = gp_mcp::steps::Runner {
+            on: true,
+            max_workers: 2,
+            fail_tries: 0,
+            measure_required: true,
+            ..gp_mcp::steps::Runner::default()
+        };
+        let none = std::collections::BTreeSet::new();
+        let st = crate::serve::runner::standing(&open, || None, Vec::new, &r, &[], &none, 1);
+        let of = |row: &str| {
+            st.iter()
+                .find(|(s, _)| s["touches"][0] == json!(format!("row:hilltop/{row}")))
+                .map(|(_, x)| x.clone())
+        };
+        use crate::serve::runner::Standing;
+        assert_eq!(of("build-it"), Some(Standing::Starts), "{st:?}");
+        assert!(
+            matches!(of("no-measure"), Some(Standing::Not(w)) if w.contains("what would measure it")),
+            "{st:?}"
+        );
+        assert_eq!(of("parked-one"), None, "a parked row isn't open");
+        // gp mechanic queue's line, by the same notion.
+        let mut s = gp_mcp::steps::settings(&p.home);
+        s.runner = r.clone();
+        gp_mcp::steps::save(&p.home, &s).unwrap();
+        let says = runner_takes(&p, Some(&games), "hilltop", "build-it");
+        assert!(says.starts_with("takes it on its next look"), "{says}");
+        assert!(says.contains("marked for the train"), "{says}");
+        let says = runner_takes(&p, Some(&games), "hilltop", "no-measure");
+        assert!(
+            says.starts_with("won't take it now: it has no target"),
+            "{says}"
+        );
+        let says = runner_takes(&p, Some(&games), "hilltop", "parked-one");
+        assert!(
+            says.starts_with("won't take it: its status is in line"),
+            "{says}"
+        );
+    }
+
+    /// Health and the runner share one notion of open: an open card no
+    /// worker has held for over ten minutes is a PROBLEM naming it and
+    /// why; a newer one is open but no problem yet; one a live worker
+    /// holds is neither.
+    #[test]
+    fn health_reports_an_open_unheld_card_older_than_ten_minutes() {
+        let now = 50 * 3_600_000u64;
+        let step = |since: u64| {
+            json!({"id": "s0000000000a1", "journey": "quest log", "who": "agent",
+                "subject": "hilltop", "says": "Work on build-it.", "touches": ["row:hilltop/build-it"],
+                "status": "next", "since_ms": since, "no_measure": false,
+                "iterating": "for the train"})
+        };
+        let r = gp_mcp::steps::Runner {
+            on: true,
+            max_workers: 2,
+            fail_tries: 0,
+            ..gp_mcp::steps::Runner::default()
+        };
+        let look = |open: &[Value], workers: &[Value]| {
+            open_unheld(open, workers, &r, || None, Vec::new, now)
+        };
+        let old = look(&[step(now - OPEN_UNHELD_MS - 60_000)], &[]);
+        assert_eq!(old.open, ["hilltop/build-it"]);
+        assert_eq!(old.problems.len(), 1, "{:?}", old.problems);
+        let p = &old.problems[0];
+        assert!(
+            p.starts_with("hilltop/build-it is next (marked for the train")
+                && p.contains("no worker has held it for 11 min"),
+            "{p}"
+        );
+        // Held back by the runner's own reason: health says that reason.
+        let mut no = step(now - OPEN_UNHELD_MS - 60_000);
+        no["no_measure"] = json!(true);
+        no["iterating"] = Value::Null;
+        let req = gp_mcp::steps::Runner {
+            measure_required: true,
+            ..r.clone()
+        };
+        let u = open_unheld(&[no], &[], &req, || None, Vec::new, now);
+        assert!(
+            u.problems[0].contains("what would measure it"),
+            "{:?}",
+            u.problems
+        );
+        // Newer than ten minutes: open, no problem yet.
+        let new = look(&[step(now - 60_000)], &[]);
+        assert_eq!(new.open.len(), 1);
+        assert!(new.problems.is_empty(), "{:?}", new.problems);
+        // A worker that ended a minute ago restarts the count.
+        let ended = [json!({"step": step(0), "state": "done", "last_ms": now - 60_000})];
+        assert!(look(&[step(0)], &ended).problems.is_empty());
+        // A live worker on its row: neither open nor a problem.
+        let live = [json!({"step": step(0), "state": "working", "pid": std::process::id()})];
+        let held = look(&[step(0)], &live);
+        assert!(held.open.is_empty() && held.problems.is_empty(), "{held:?}");
+        // Nothing open: nothing.
+        assert!(look(&[], &[]).open.is_empty());
     }
 }
