@@ -368,6 +368,9 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoomRules {
     pub screens: Vec<String>,
+    /// `sets=A,B` on the `#+ room` line: the romsets whose screens the
+    /// rules were drawn on (their tile codes). Empty: every set.
+    pub sets: Vec<String>,
     pub classes: Vec<CellClass>,
     pub places: Vec<Place>,
     /// `#+ room_front`: boxes of cells, `[c0, r0, c1, r1]`, the room drawn
@@ -389,6 +392,13 @@ fn small(s: &str) -> Result<u8, ()> {
 }
 
 impl RoomRules {
+    /// Whether the room is drawn on a lift of romset `set` (None: a lift
+    /// that doesn't say): every set without `sets=`, else those it names.
+    #[must_use]
+    pub fn holds_set(&self, set: Option<&str>) -> bool {
+        self.sets.is_empty() || set.is_some_and(|s| self.sets.iter().any(|x| x == s))
+    }
+
     /// Reads a `#+ room...` line's words into `rooms`; false when they
     /// aren't one. A room needs the stage (its scale and backdrop).
     pub(crate) fn line(
@@ -399,12 +409,28 @@ impl RoomRules {
     ) -> Result<bool, ()> {
         let name_ok = |n: &str| super::region_name(n);
         match w {
-            ["room", screens @ ..] => {
+            ["room", words @ ..] => {
+                let mut screens = Vec::new();
+                let mut sets = Vec::new();
+                for w in words {
+                    match w.strip_prefix("sets=") {
+                        Some(v) => {
+                            for s in v.split(',') {
+                                if !name_ok(s) || sets.iter().any(|x| x == s) {
+                                    return Err(());
+                                }
+                                sets.push(s.to_owned());
+                            }
+                        }
+                        None => screens.push((*w).to_owned()),
+                    }
+                }
                 if stage.is_none() || screens.is_empty() {
                     return Err(());
                 }
                 rooms.push(RoomRules {
-                    screens: screens.iter().map(|s| (*s).to_owned()).collect(),
+                    screens,
+                    sets,
                     ..RoomRules::default()
                 });
             }
@@ -1782,6 +1808,7 @@ mod tests {
             "room_fill floor wall",
         ]);
         assert_eq!(r.screens, ["screen_a", "screen_b"]);
+        assert!(r.sets.is_empty() && r.holds_set(None) && r.holds_set(Some("any")));
         assert_eq!(r.classes[0].tiles, [[2, 2]]);
         assert_eq!(r.classes[0].share, 30);
         assert_eq!(r.classes[1].tiles, [[1, 3]]);
@@ -1816,6 +1843,41 @@ mod tests {
             RoomRules::line(&mut Vec::new(), None, &["room", "s"], 1),
             Err(())
         );
+        // `sets=`: the romsets the room was drawn on, in any place on the
+        // line; it holds on those alone, and not where the set is unknown.
+        let mut set_rooms = Vec::new();
+        assert_eq!(
+            RoomRules::line(
+                &mut set_rooms,
+                Some(&st),
+                &["room", "sets=hilltop,hilltop2", "s"],
+                1
+            ),
+            Ok(true)
+        );
+        let r = &set_rooms[0];
+        assert_eq!(
+            (&r.screens[..], &r.sets[..]),
+            (
+                &["s".to_owned()][..],
+                &["hilltop".to_owned(), "hilltop2".to_owned()][..]
+            )
+        );
+        assert!(
+            r.holds_set(Some("hilltop2")) && !r.holds_set(Some("rooftop")) && !r.holds_set(None)
+        );
+        for bad in [
+            &["room", "sets=", "s"][..],
+            &["room", "sets=a,a", "s"],
+            &["room", "sets=A", "s"],
+            &["room", "sets=a"],
+        ] {
+            assert_eq!(
+                RoomRules::line(&mut set_rooms, Some(&st), bad, 1),
+                Err(()),
+                "{bad:?}"
+            );
+        }
         assert_eq!(
             RoomRules::line(&mut rooms, None, &["stage_piece"], 1),
             Ok(false)

@@ -968,6 +968,10 @@ pub struct Art {
     /// are picked by ([`room::pick`]); the page gives a new one each time
     /// it loads a theme, so each is as likely.
     pub room_seed: u64,
+    /// The romset the player's lift is of (its `source.toml`), which a
+    /// room's `sets=` must name for the room to be built
+    /// ([`room::RoomRules::holds_set`]). None: a lift that doesn't say.
+    pub room_set: Option<String>,
     /// By the build's picture: a changed cell drawn as the backdrop.
     holes: Vec<bool>,
     /// By the build's picture: a level's HUD layer.
@@ -1214,6 +1218,7 @@ impl Art {
             .collect();
         Ok(Art {
             room_seed: 0,
+            room_set: None,
             stages: vec![None; n],
             live: vec![Vec::new(); n],
             moving: vec![Vec::new(); n],
@@ -1394,14 +1399,19 @@ impl Art {
     /// The screens the look builds rooms of (`#+ room`), by picture
     /// number, each with its room's number in [`ArtRules::rooms`]: a
     /// runtime gives [`Art::build_room`] each one's cells. A screen two
-    /// rooms name is the first's.
+    /// rooms name is the first's whose `sets=` holds [`Art::room_set`]; a
+    /// screen none holds for keeps its own picture.
     #[must_use]
     pub fn room_screens(&self, p: &Present) -> Vec<(u32, usize)> {
         if self.rules.stage.is_none() {
             return Vec::new();
         }
+        let set = self.room_set.as_deref();
         let mut out: Vec<(u32, usize)> = Vec::new();
         for (k, r) in self.rules.rooms.iter().enumerate() {
+            if !r.holds_set(set) {
+                continue;
+            }
             for s in &r.screens {
                 if let Some(i) = p.pictures.iter().position(|x| x.file == *s)
                     && !out.iter().any(|(pic, _)| *pic == i as u32)

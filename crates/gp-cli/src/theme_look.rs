@@ -870,7 +870,7 @@ fn cells(
     let room = rules
         .rooms
         .iter()
-        .find(|r| r.screens.iter().any(|s| s == screen));
+        .find(|r| r.holds_set(a.set()) && r.screens.iter().any(|s| s == screen));
     let classes = room.map(|r| gp_present::art::room::classify(r, &cells));
     let mut text = format!(
         "{screen}: {} by {} cells of {} board pixels; each cell is TILE.BANK then its class{}\n",
@@ -878,7 +878,7 @@ fn cells(
         cells.rows,
         cells.size,
         if room.is_none() {
-            " (no `#+ room` line names this screen, so none)"
+            " (no `#+ room` line names this screen for this lift's set, so none)"
         } else {
             ""
         }

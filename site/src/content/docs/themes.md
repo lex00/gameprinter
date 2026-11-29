@@ -141,7 +141,7 @@ stage_piece door pieces/door.png 40 64
 
 | Line | What it does |
 |---|---|
-| `#+ room SCREEN...` | The lines after it build those screens. It comes after the `stage` line, whose scale and backdrop it uses, and its pieces are `stage_piece` lines |
+| `#+ room SCREEN...` | The lines after it build those screens. It comes after the `stage` line, whose scale and backdrop it uses, and its pieces are `stage_piece` lines. Add `sets=NAME,...` when its `tile=` tests were written for some romsets only: on any other set the room isn't built and the game's own screen shows, and a room after it can be written for those sets' tiles |
 | `#+ room_cells CLASS TEST...` | A class of cells. `tile=N` or `tile=LO-HI` (decimal or `0x` hex), `bank=N` and `prio=N` test the cell's tile, colour bank and priority. A colour test like a stage's `floor` (`r>g+40`) holds when at least `share=P` percent of the cell's pixels pass (half when not given). `!CLASS` leaves out a class given before |
 | `#+ room_fill CLASS PIECE` | The piece repeated over the class's cells at its own size: a wall, a floor. A piece one cell square goes cell by cell, mirrored where the game mirrors the cell, so a piece for each tile code skins the room tile for tile |
 | `#+ room_run CLASS LEFT MID RIGHT` | Each group of the class's cells gets the end pieces at its ends and the middle one repeated between, as tall as the group: a counter, a shelf. `-` for none |

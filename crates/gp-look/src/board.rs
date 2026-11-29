@@ -53,6 +53,9 @@ pub struct BoardArt {
     /// bytes that draw it there ([`video::sprite_bytes`]). Otherwise they
     /// are the sprite RAM's bytes as they are.
     board_units: bool,
+    /// The romset the lift was made from (`source.toml`), None when it
+    /// doesn't say: a theme's rooms are built on the sets they name.
+    set: Option<String>,
 }
 
 #[derive(Clone)]
@@ -994,7 +997,22 @@ impl BoardArt {
                 .map(|l| (l.spawns.len(), l.drop_removed))
                 .collect(),
             board_units: false,
+            // The romset the lift is of, as its `source.toml` says; a lift
+            // without one (or one the page didn't hand over) says none.
+            set: read_file(gp_assets::arcade::SOURCE_FILE)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|t| t.parse::<toml::Table>().ok())
+                .and_then(|t| t.get("set")?.as_str().map(str::to_owned)),
         }))
+    }
+
+    /// The romset the lift was made from (its `source.toml`'s `set`),
+    /// which a theme's `#+ room ... sets=` is held to. None when the lift
+    /// doesn't say.
+    #[must_use]
+    pub fn set(&self) -> Option<&str> {
+        self.set.as_deref()
     }
 
     /// The art for a model whose positions are the board's own units
@@ -1661,6 +1679,9 @@ impl BoardArt {
         let present = self.present();
         let mut art = gp_present::art::Art::new(rules, &present)?;
         art.room_seed = seed;
+        // A room drawn on other sets' tile codes (`sets=`) isn't built on
+        // this lift's screen, which keeps the board's own picture.
+        art.room_set = self.set.clone();
         // Each room over its screen's cells, as the board has them.
         let mut rooms = Vec::new();
         for (pic, room) in art.room_screens(&present) {
@@ -3986,6 +4007,106 @@ asset = "stage2"
             tops.iter()
                 .all(|d| d.clip == Some([4 * 32, 10 * 32, 16 * 32, 32]))
         );
+    }
+
+    /// A room is built on the romsets its `sets=` names
+    /// (theme-rooms-on-other-sets): two sets draw a screen with other codes,
+    /// and a room sorted by one set's codes, laid on the other's, would
+    /// find none of its cells there and leave holes. On a set no room
+    /// names the board's own screen shows; a room for that set takes it,
+    /// every cell with its piece; a lift that names no set builds neither.
+    #[test]
+    fn a_room_is_built_only_on_the_sets_it_was_drawn_on() {
+        let lift_of = |set: Option<&str>, counter: &str, wall: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, _, w) = two_bodies(dir.path());
+            let rows: Vec<String> = (0..30)
+                .map(|y| {
+                    let row: Vec<&str> = (0..32)
+                        .map(|x| {
+                            if y == 10 && (4..20).contains(&x) {
+                                counter
+                            } else {
+                                wall
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", row.join(", "))
+                })
+                .collect();
+            std::fs::write(
+                dir.path().join("stage.toml"),
+                format!("rows = [{}]\n", rows.join(",\n")),
+            )
+            .unwrap();
+            if let Some(s) = set {
+                std::fs::write(
+                    dir.path().join(gp_assets::arcade::SOURCE_FILE),
+                    format!("set = {s:?}\nidentity = \"made-up\"\n"),
+                )
+                .unwrap();
+            }
+            let model = Model::parse(MODEL).unwrap();
+            let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+            let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+            let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+            // The page hands the set's file over with the rest.
+            if set.is_some() {
+                let files = BoardArt::files(&model, &spec, dir.path()).unwrap();
+                assert!(
+                    files.iter().any(|f| f == gp_assets::arcade::SOURCE_FILE),
+                    "{files:?}"
+                );
+            }
+            (art, w)
+        };
+        // The first set: the counter tile 0, the wall tile 1; the second
+        // draws the same screen with tiles 2 and 3.
+        let (first, w) = lift_of(Some("hilltop"), "0x2000", "0x1001");
+        let (second, _) = lift_of(Some("hilltop2"), "0x2002", "0x1003");
+        let (unsaid, _) = lift_of(None, "0x2000", "0x1001");
+        assert_eq!(first.set(), Some("hilltop"));
+        assert_eq!(unsaid.set(), None);
+        let head = "gp-art 1\nscale 2\nstage 2 0 0 0 0 0 0\n\
+                    stage_piece top top.png 64 32\nstage_piece brick brick.png 64 64\n";
+        let first_room = "#+ room stage sets=hilltop\n#+ room_cells counter tile=0\n\
+                          #+ room_cells back tile=1\n#+ room_fill back brick\n\
+                          #+ room_run counter - top -\n";
+        let second_room = "#+ room stage sets=hilltop2\n#+ room_cells counter tile=2\n\
+                           #+ room_cells back tile=3\n#+ room_fill back brick\n\
+                           #+ room_run counter - top -\n";
+        // On its own set: every cell is the wall's or the counter's (by
+        // rule: the wall's fill, then the counter's run).
+        let only_first = format!("{head}{first_room}");
+        let t = first.theme(&only_first).unwrap();
+        assert_eq!(t.rooms.len(), 1);
+        assert_eq!(t.rooms[0].cells, [960 - 16, 16]);
+        // On the other set it isn't built: the board's own screen is drawn.
+        let mut t = second.theme(&only_first).unwrap();
+        assert!(t.rooms.is_empty(), "{:?}", t.rooms);
+        let f = second
+            .themed(&mut t, &w, &[true, true], &[u32::MAX; 2])
+            .unwrap();
+        assert!(
+            !f.frame
+                .draws
+                .iter()
+                .any(|d| matches!(d.src, gp_present::art::Src::Stage(_))),
+            "{:?}",
+            f.frame.draws
+        );
+        assert!(f.picture.pens.iter().all(|p| *p != TRANSPARENT));
+        // With a room for the second set, each set takes its own, whole.
+        let both = format!("{head}{first_room}{second_room}");
+        let t = second.theme(&both).unwrap();
+        assert_eq!((t.rooms.len(), t.rooms[0].room), (1, 1));
+        assert_eq!(t.rooms[0].cells, [960 - 16, 16]);
+        assert!(t.empty_rooms(&|_| true).is_empty());
+        let t = first.theme(&both).unwrap();
+        assert_eq!((t.rooms.len(), t.rooms[0].room), (1, 0));
+        assert_eq!(t.rooms[0].cells, [960 - 16, 16]);
+        // A lift that names no set builds no room tied to sets.
+        assert!(unsaid.theme(&both).unwrap().rooms.is_empty());
     }
 
     /// A room's `#+ room_react` piece is drawn over the room and under the
