@@ -1350,11 +1350,11 @@ pub fn sheet_cmd(
     if rom_guides && !authored {
         warnings.push("WARNING: --rom-guides writes stage guides made from your ROM (the original's platforms and ladders). They are marked rom_derived in sheets.json, and gp theme generate sends them to a service only with its own --rom-guides. Never share them.".to_owned());
     }
-    for a in kit
-        .art
-        .iter()
-        .filter(|a| a.kind == "picture" || a.kind == crate::theme_board_kit::SCREEN)
-    {
+    // A board's screen is no picture to make: the theme builds it from its
+    // pieces on the screen's own cells (`#+ room SCREEN`), and its
+    // pieces are drawn with the theme's other pieces (row
+    // kit-screen-slot-asks-for-one-picture).
+    for a in kit.art.iter().filter(|a| a.kind == "picture") {
         let pid = a.id.replace('.', "-");
         let mut prefs = vec!["style-board".to_owned()];
         let guide_src =

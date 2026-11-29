@@ -114,6 +114,10 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             geometry: None,
         });
     }
+    // A screen's slot asks for the room's pieces, never one picture of it
+    // (row kit-screen-slot-asks-for-one-picture): `gp theme look check`
+    // refuses a screen painted whole. Its one frame stays, so the slot's
+    // fingerprint is the one themes made before hold.
     for (i, s) in n.screens.iter().enumerate() {
         out.push(ArtSlot {
             id: format!("screen.{s}"),
@@ -122,11 +126,13 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             size: SCREEN_SIZE,
             frames: 1,
             frame_names: vec!["base".into()],
-            timing: "one picture, while a level's look shows this screen".into(),
+            timing: format!(
+                "built from pieces while a level's look shows this screen: `#+ room {s}`, its `#+ room_cells` classes of the screen's own cells and the `stage_piece` pieces they lay, never as one picture"
+            ),
             colors: colors.into(),
-            anchor: "the board's picture's top left".into(),
+            anchor: "the screen's own cells, as the board lays its tiles".into(),
             description: format!(
-                "a whole screen the board draws, {} by {}: the room the play happens in (screen {} of {}), its floors, counters, walls and doors where the game's own are, since the bodies stand and walk on them; no bodies and no score in it",
+                "the pieces of a room the board draws, {} by {} (screen {} of {}), such as its floors, counters, walls and doors, each a piece laid on the cells where the game's own are, since the bodies stand and walk on them; no bodies and no score in them",
                 SCREEN_SIZE[0],
                 SCREEN_SIZE[1],
                 i + 1,
@@ -1163,6 +1169,153 @@ screen = "stage"
             .unwrap_err()
             .to_string();
         assert!(err.contains("poses[0]") && err.contains("row 5"), "{err}");
+    }
+
+    /// The row kit-screen-slot-asks-for-one-picture's measure: a board
+    /// screen's kit slot asks for the room's pieces laid by `#+ room`, not
+    /// one picture of the screen, and `gp theme fit --large` on sheets with
+    /// a cell and a whole picture for a screen fits the sprite beside them
+    /// and writes no `pic` line for the screen, naming `#+ room` for each.
+    #[test]
+    fn a_board_screen_is_built_from_pieces_and_never_fitted_whole() {
+        use crate::theme_sheet::{
+            Manifest, PictureJob, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell,
+        };
+        let m = Model::parse(&board_model("")).unwrap();
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        let screen = kit.art.iter().find(|a| a.id == "screen.stage").unwrap();
+        assert!(
+            !screen.timing.starts_with("one picture") && screen.timing.contains("#+ room stage"),
+            "{}",
+            screen.timing
+        );
+        assert!(
+            screen.description.contains("pieces") && !screen.description.contains("a whole screen"),
+            "{}",
+            screen.description
+        );
+        // Its one frame stays, so a theme made before keeps its kit.
+        assert_eq!((screen.frames, screen.size), (1, SCREEN_SIZE));
+
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: [("sprite-player-02".to_owned(), [8, 8, 24, 32])].into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+
+        // A grid of two cells on the key: the player's, a green body, and
+        // the screen's, painted blue all over; and the screen drawn whole.
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(sheets.join("pictures")).unwrap();
+        let (key, green, blue) = ([255, 0, 255, 255], [0, 200, 0, 255], [0, 0, 200, 255]);
+        let mut grid = gp_theme::pix::Rgba::new(64, 32);
+        for y in 0..32 {
+            for x in 0..64 {
+                let c = match (x, y) {
+                    (8..24, 8..32) => green,
+                    (32.., _) => blue,
+                    _ => key,
+                };
+                grid.set(x, y, c);
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+        let mut whole = gp_theme::pix::Rgba::new(64, 60);
+        whole.pixels.fill(blue);
+        std::fs::write(sheets.join("pictures/screen-stage.out.png"), whole.png()).unwrap();
+        let cell = |cell: &str, slot: &str, frame: &str, x: u32| SheetCell {
+            cell: cell.into(),
+            slot: slot.into(),
+            label: "a cell".into(),
+            frames: vec![0],
+            frame_names: vec![frame.into()],
+            rect: [x, 0, 32, 32],
+            body: [x, 0, 32, 32],
+            size: [32, 32],
+            anchor: String::new(),
+            baseline: 32,
+            pose: String::new(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: Vec::new(),
+            mirrored: Vec::new(),
+        };
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [64, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![
+                    cell("A01", "entity.player", "02", 0),
+                    cell("A02", "screen.stage", "base", 32),
+                ],
+            }],
+            pictures: vec![PictureJob {
+                id: "screen-stage".into(),
+                slot: "screen.stage".into(),
+                size: SCREEN_SIZE,
+                model: "gen4_image".into(),
+                ratio: "1440:1080".into(),
+                prompt_file: "pictures/screen-stage.gen4_image.txt".into(),
+                out: "pictures/screen-stage.out.png".into(),
+                guide: None,
+                rom_derived: false,
+                refs: Vec::new(),
+                pictures: vec!["stage".into()],
+            }],
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let o =
+            crate::theme_fit_large::fit_large(&game, &sheets, &out, Some(1), None, &paths).unwrap();
+        let art = std::fs::read_to_string(out.join("theme/art.txt")).unwrap();
+        let pics: Vec<&str> = art
+            .lines()
+            .filter_map(|l| l.strip_prefix("pic "))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        assert_eq!(pics, ["sprite-player-02"], "{art}");
+        let missing: Vec<&str> = o.json["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(missing.len(), 2, "{missing:?}");
+        assert!(
+            missing.iter().all(|l| l.contains("#+ room stage")),
+            "{missing:?}"
+        );
     }
 
     /// The made-up board's model with a figure of three objects: the

@@ -36,7 +36,7 @@ A finished theme is shared with `gp theme publish` ([theme publishing](theme-pub
 | `picture` | `picture.<slot>.<entry>` | One picture of a layout entry, drawn whole in any colors (format 0.1.3's restyle `entry`): a stage, the score display's fixed part, a title screen |
 | `font` | `font` | The digits 0 to 9, a glyph a frame |
 | `board-sprite` | `entity.<name>` (as a sprite's) | A game drawn by its board's art (an arcade game): one picture a code its sprite entry draws, 32 by 32, drawn whole in any colors. The frames are the codes in hex (`4d`); a theme's rules draw each as `sprite-ENTITY-CODE` ("A game drawn by its board", below) |
-| `board-screen` | `screen.<slot>` | A whole screen of the board, 512 by 480, drawn as the theme's rules draw the screen's slot |
+| `board-screen` | `screen.<slot>` | A screen of the board, 512 by 480, built from the theme's pieces on the screen's own cells (`#+ room SCREEN`, its `#+ room_cells` classes and the pieces they lay), never as one picture: `gp theme sheet` makes no picture for it, `gp theme fit --large` writes no `pic` line for it (a cell or picture of one is listed as not fitted, naming `#+ room`), and `gp theme look check` refuses a screen painted whole |
 | `board-counter` | `digits.<counter>`, `tile.<counter>` | A counter's digits 0 to 9 (`counter-NAME-D`) or the tile it repeats (`counter-NAME`), 16 by 16 a cell |
 
 Descriptions come from the role's words, the entity's size and its model description with every name left out: a capitalized word that isn't a common sentence starter, a word of the model's title, and a word of an entity's name that isn't a plain word for a thing (`theme_kit::GENERIC`). Counters in a clip's condition are shown with names hidden (`x_pose`).

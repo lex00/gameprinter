@@ -169,10 +169,19 @@ pub(crate) fn footprint(src: &Rgba, x0: f64, y0: f64, step: f64) -> Option<[u8; 
     ])
 }
 
-/// A whole picture (a screen) at `size` times `scale`, by area averaging;
-/// its backdrop is its own, so nothing is cleared.
-fn whole(img: &Rgba, size: [u32; 2], scale: u32) -> Rgba {
-    crate::theme_fit::area_scale(img, size[0] * scale, size[1] * scale)
+/// Why a slot drawn as one picture is fitted as none, and the lines that
+/// build it: a board's screen from the theme's pieces on its own cells
+/// (`#+ room SCREEN`), which `gp theme look check` asks for; a stage, a
+/// score display or a title from its own lines.
+fn built_not_drawn(m: &gp_model::Model, slot: &ArtSlot) -> String {
+    if slot.kind == crate::theme_board_kit::SCREEN {
+        let name = crate::theme_board_kit::picture(m, slot, "base").unwrap_or_default();
+        format!(
+            "a board screen: build it from your pieces on its own cells with `#+ room {name}`, its `#+ room_cells` classes and the pieces they lay, never as one picture"
+        )
+    } else {
+        "a stage or a screen of tiles: build it with `stage` lines".to_owned()
+    }
 }
 
 /// A file name for a game picture's art: its name without `.png`, kept to
@@ -357,6 +366,15 @@ pub(crate) fn fit_large(
                 missing.push(format!("{} {} (no slot {})", s.id, c.cell, c.slot));
                 continue;
             };
+            if slot.kind == crate::theme_board_kit::SCREEN {
+                missing.push(format!(
+                    "{} {} ({})",
+                    s.id,
+                    c.cell,
+                    built_not_drawn(&m, slot)
+                ));
+                continue;
+            }
             let names = cell_pictures(&m, slot, c, &mut built, &tdir, &kit, rom, paths)
                 .map_err(|e| {
                     anyhow::anyhow!(
@@ -386,49 +404,25 @@ pub(crate) fn fit_large(
             record.push(line);
         }
     }
+    // A whole picture is never fitted: a stage is built from pieces by
+    // `stage` lines, a board's screen by `#+ room` (row
+    // kit-screen-slot-asks-for-one-picture), a score display or title by
+    // its own lines.
     for p in &manifest.pictures {
         let Some(slot) = kit.art.iter().find(|a| a.id == p.slot) else {
             continue;
         };
-        if slot.kind != crate::theme_board_kit::SCREEN {
-            // A stage is built from pieces by `stage` lines, never one
-            // picture; a score display or title by its own lines.
-            missing.push(format!(
-                "{} (a stage or a screen of tiles: build it with `stage` lines)",
-                p.id
-            ));
-            continue;
-        }
-        let f = sheets.join(&p.out);
-        if !f.is_file() {
-            missing.push(p.id.clone());
-            continue;
-        }
-        let names: Vec<String> = if p.pictures.is_empty() {
-            crate::theme_board_kit::picture(&m, slot, "base")
-                .into_iter()
-                .collect()
-        } else {
-            p.pictures.clone()
-        };
-        let img = Rgba::load(&f).map_err(anyhow::Error::msg)?;
-        let mut line = format!("picture {}", p.id);
-        for n in names {
-            drawn.insert(
-                n.clone(),
-                Drawn {
-                    img: whole(&img, p.size, scale),
-                    size: p.size,
-                },
-            );
-            let _ = write!(line, " {n}");
-        }
-        record.push(line);
+        missing.push(format!("{} ({})", p.id, built_not_drawn(&m, slot)));
     }
     if drawn.is_empty() {
         bail!(
-            "nothing to fit: no filled grid or picture in {} (each sheet's `out`)",
-            sheets.display()
+            "nothing to fit: no filled grid in {} (each sheet's `out`){}",
+            sheets.display(),
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!(":\n  {}", missing.join("\n  "))
+            }
         );
     }
 
