@@ -112,6 +112,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: role_label(&e.core.role, false).into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for (i, s) in n.screens.iter().enumerate() {
@@ -135,6 +136,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "room".into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for c in &n.digits {
@@ -155,6 +157,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "digits".into(),
             poses: (0..10).map(|d| format!("the digit {d}")).collect(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for c in &n.tiles {
@@ -175,6 +178,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             label: "counter mark".into(),
             poses: vec!["one mark".into()],
             geometry: None,
+            cast: Vec::new(),
         });
     }
     out

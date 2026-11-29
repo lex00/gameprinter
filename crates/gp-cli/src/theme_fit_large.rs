@@ -338,7 +338,13 @@ pub(crate) fn fit_large(
                 };
                 let mut line = format!("cell {} {}", s.id, c.cell);
                 for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
-                    if drawn.contains_key(&name) {
+                    // A part the theme already draws (its own glass or
+                    // hand) keeps its picture: the cell was made without it.
+                    if drawn.contains_key(&name)
+                        || rules.pics.iter().any(|p| p.build == name)
+                        || rules.also.iter().any(|p| p.build == name)
+                        || rules.recolor.iter().any(|p| p.build == name)
+                    {
                         continue;
                     }
                     drawn.insert(

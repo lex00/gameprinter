@@ -322,6 +322,10 @@ pub(crate) fn sheet(
     // first picture.
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
     let mut first: BTreeMap<String, (usize, u8)> = BTreeMap::new();
+    // Each sprite's colour banks by the frames it showed in each: a code
+    // first seen on a screen of another palette (the attract, the
+    // how-to-play) is drawn in the one it shows in most.
+    let mut often: BTreeMap<String, BTreeMap<(usize, u8), u64>> = BTreeMap::new();
     let mut screens: BTreeMap<String, Rgba> = BTreeMap::new();
     let runs = plays(&game_dir)?;
     if runs.is_empty() {
@@ -385,6 +389,7 @@ pub(crate) fn sheet(
             for d in &pic.drawn {
                 let n = sprite_name(&kind_names[d.kind], d.code);
                 first.entry(n.clone()).or_insert((w.level, d.flags));
+                *often.entry(n.clone()).or_default().entry((w.level, d.flags)).or_insert(0) += 1;
                 names.push(n);
             }
             if let Some(s) = &pic.screen {
@@ -416,6 +421,18 @@ pub(crate) fn sheet(
     );
     for (n, c) in &seen {
         let _ = writeln!(toml_text, "\"{n}\" = {c}");
+    }
+    // Each sprite's first level (its colour bank) and flags, so `gp theme
+    // look piece` draws it in the colours the game showed it in.
+    toml_text.push_str("\n[first]\n");
+    for (n, (level, flags)) in &first {
+        let _ = writeln!(toml_text, "\"{n}\" = [{level}, {flags}]");
+    }
+    toml_text.push_str("\n[most]\n");
+    for (n, counts) in &often {
+        if let Some(((level, flags), _)) = counts.iter().max_by_key(|(_, c)| **c) {
+            let _ = writeln!(toml_text, "\"{n}\" = [{level}, {flags}]");
+        }
     }
     fs::write(out.join(SEEN_FILE), toml_text)?;
     let mut written = vec![SEEN_FILE.to_owned()];
@@ -502,6 +519,227 @@ pub(crate) fn sheet(
 }
 
 /// A board picture as RGBA, a pen left to a theme clear.
+/// One sprite, or a figure's parts at their places, from the person's own
+/// romset, as a small picture on a flat magenta backdrop (`gp theme look
+/// piece`): each `PICTURE[@X,Y]` (`sprite-guest-1f@0,0`) in the colour bank
+/// the game first showed it in (names.toml's `[first]`, from `gp theme look
+/// sheet`), enlarged `scale` times, at most SMALL_PIECE pixels a side. It is
+/// a picture of the ROM's game: written outside any repo, and only a game
+/// played from its ROM may send it to an image model (`gp theme generate
+/// --shape`).
+pub(crate) fn piece(
+    game_arg: &Path,
+    rom: Option<&Path>,
+    parts: &[String],
+    scale: Option<u32>,
+    sheet: Option<&Path>,
+    least: Option<[u32; 2]>,
+    theme: Option<&Path>,
+    out: &Path,
+    paths: &Paths,
+) -> Result<Outcome> {
+    // With a theme, each picture is drawn as the theme draws it in play: a
+    // `pic` line's picture in its place, `#+ recolor` on its pens, and its
+    // `also` pictures over it.
+    let theme_dir = theme.map(|t| if t.join("theme").is_dir() { t.join("theme") } else { t.to_owned() });
+    let rules = match &theme_dir {
+        Some(d) => Some(
+            gp_present::art::ArtRules::read(&fs::read_to_string(d.join("art.txt")).with_context(|| format!("reading {}", d.join("art.txt").display()))?)
+                .map_err(|e| anyhow!("{}: {e}", d.display()))?,
+        ),
+        None => None,
+    };
+    let small = crate::theme_generate::SMALL_PIECE;
+    let game_dir = crate::theme_kit::template_dir(game_arg)?;
+    let game_dir = game_dir.canonicalize().unwrap_or(game_dir);
+    let (model, _) = crate::theme::read_model(&game_dir)?;
+    if let Some(repo) = in_repo(&existing(out)) {
+        bail!(
+            "{} is inside the repository {}: a piece is a picture of your ROM's game, which never goes in a repo",
+            out.display(),
+            repo.display()
+        );
+    }
+    let mut placed: Vec<(u16, u32, u32, String)> = Vec::new();
+    for p in parts {
+        let (name, at) = p.split_once('@').unwrap_or((p.as_str(), "0,0"));
+        let code = name
+            .rsplit_once('-')
+            .and_then(|(_, c)| u16::from_str_radix(c, 16).ok())
+            .filter(|_| name.starts_with("sprite-"))
+            .ok_or_else(|| anyhow!("`{name}` isn't a board sprite's name (sprite-ENTITY-CODE)"))?;
+        let (x, y) = at
+            .split_once(',')
+            .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+            .ok_or_else(|| anyhow!("`{p}`: the place after @ is X,Y"))?;
+        placed.push((code, x, y, name.to_owned()));
+    }
+    if placed.is_empty() {
+        bail!("name at least one picture");
+    }
+    let side = SPRITE_SIZE[0];
+    // A figure some of whose parts are left out (a theme draws them)
+    // keeps the whole figure's size, so the rest stay at their places.
+    let w = placed
+        .iter()
+        .map(|(_, x, _, _)| x + side)
+        .max()
+        .unwrap_or(side)
+        .max(least.map_or(0, |l| l[0]));
+    let h = placed
+        .iter()
+        .map(|(_, _, y, _)| y + side)
+        .max()
+        .unwrap_or(side)
+        .max(least.map_or(0, |l| l[1]));
+    let k = scale.unwrap_or_else(|| (small / w.max(h)).max(1));
+    if w * k > small || h * k > small {
+        bail!(
+            "the piece would be {} by {} pixels; a piece is at most {small} a side (a sprite or a figure, never a screen)",
+            w * k,
+            h * k
+        );
+    }
+    let sheet = sheet.map_or_else(|| sheet_dir(&paths.home, &model.model.name), Path::to_path_buf);
+    let first: BTreeMap<String, (usize, u8)> = fs::read_to_string(sheet.join(SEEN_FILE))
+    .ok()
+    .and_then(|t| t.parse::<toml::Table>().ok())
+    .and_then(|t| {
+        t.get("most")
+            .or_else(|| t.get("first"))
+            .and_then(|f| f.as_table())
+            .cloned()
+    })
+    .map(|f| {
+        f.iter()
+            .filter_map(|(n, v)| {
+                let a = v.as_array()?;
+                Some((
+                    n.clone(),
+                    (
+                        usize::try_from(a.first()?.as_integer()?).ok()?,
+                        u8::try_from(a.get(1)?.as_integer()?).ok()?,
+                    ),
+                ))
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    let t = crate::template_extract::Template::load(&game_dir)?;
+    let lifted = crate::template_font::lifted_dir(&t, rom, paths)?.map_err(|e| {
+        anyhow!("{e}: a piece is drawn from your own romset; add it with `gp roms add`, or give it with --rom")
+    })?;
+    let bundle = gp_look::bundle(&model, lifted.path()).map_err(anyhow::Error::msg)?;
+    let spec = gp_interp::compile::compile(&model, &bundle.assets).map_err(anyhow::Error::msg)?;
+    let units = gp_interp::mapping::board_units_in(&game_dir).map_err(anyhow::Error::msg)?;
+    let art = BoardArt::load(&model, &spec, lifted.path())
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| anyhow!("the model names no board art"))?
+        .in_board_units(units);
+    let mut img = Rgba::new(w * k, h * k);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img.set(x, y, [255, 0, 255, 255]);
+        }
+    }
+    let mut unseen = Vec::new();
+    for (code, px0, py0, name) in &placed {
+        let (level, flags) = match first.get(name) {
+            Some(f) => *f,
+            None => {
+                unseen.push(name.clone());
+                (0, 0)
+            }
+        };
+        let Some(mut px) = art.sprite_rgba(level, *code, flags) else {
+            bail!("the romset has no sprite {code:02x}");
+        };
+        let load = |art_file: &str| -> Option<Rgba> {
+            theme_dir.as_ref().and_then(|d| Rgba::load(&d.join(art_file)).ok())
+        };
+        let mut over: Vec<(Rgba, [i64; 2], [i64; 2])> = Vec::new();
+        if let Some(r) = &rules {
+            if let Some(p) = r.pics.iter().find(|p| p.build == *name)
+                && let Some(pic) = load(&p.art.art)
+            {
+                px = vec![[0; 4]; px.len()];
+                over.push((pic, p.art.size, p.art.offset));
+            }
+            if let Some(pens) = art.sprite_pens(*code) {
+                for rc in r.recolor.iter().filter(|rc| rc.build == *name) {
+                    for (i, pen) in pens.iter().enumerate() {
+                        let (x, y) = (i as u32 % side, i as u32 / side);
+                        if let Some([x0, y0, x1, y1]) = rc.area
+                            && (x < u32::from(x0) || x > u32::from(x1) || y < u32::from(y0) || y > u32::from(y1))
+                        {
+                            continue;
+                        }
+                        if let Some((_, to)) = rc.colors.iter().find(|(n, _)| *n == *pen) {
+                            px[i] = match to {
+                                Some([r, g, b]) => [*r, *g, *b, 255],
+                                None => [0; 4],
+                            };
+                        }
+                    }
+                }
+            }
+            for a in r.also.iter().filter(|a| a.build == *name) {
+                if let Some(pic) = load(&a.art.art) {
+                    over.push((pic, a.art.size, a.art.offset));
+                }
+            }
+        }
+        for (i, c) in px.iter().enumerate() {
+            if c[3] == 0 {
+                continue;
+            }
+            let (x, y) = (i as u32 % side, i as u32 / side);
+            for dy in 0..k {
+                for dx in 0..k {
+                    img.set((px0 + x) * k + dx, (py0 + y) * k + dy, *c);
+                }
+            }
+        }
+        // The theme's own pictures over it, at their size and offset in
+        // the game's pixels, shrunk or grown to the piece's scale.
+        for (pic, size, off) in over {
+            let (w2, h2) = ((size[0].max(1) as u32) * k, (size[1].max(1) as u32) * k);
+            let fitted = crate::theme_paper::scale_to(&pic, w2, h2);
+            let (ox, oy) = (i64::from(*px0 * k) + off[0] * i64::from(k), i64::from(*py0 * k) + off[1] * i64::from(k));
+            for y in 0..h2 {
+                for x in 0..w2 {
+                    let c = fitted.get(x, y);
+                    let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
+                    if c[3] >= 128 && tx >= 0 && ty >= 0 && (tx as u32) < img.width && (ty as u32) < img.height {
+                        img.set(tx as u32, ty as u32, [c[0], c[1], c[2], 255]);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(out, img.png())?;
+    let mut text = format!(
+        "wrote {} ({} by {} pixels, {k} times the game's) from your romset; a picture of your ROM's game, never to commit\n",
+        out.display(),
+        w * k,
+        h * k
+    );
+    if !unseen.is_empty() {
+        let _ = writeln!(
+            text,
+            "drawn in the first colour bank, since `gp theme look sheet` hasn't seen them: {}",
+            unseen.join(", ")
+        );
+    }
+    Ok(Outcome::ok(
+        json!({"out": out, "size": [w * k, h * k], "scale": k, "unseen": unseen}),
+        text,
+    ))
+}
+
 fn rgba_of(p: &gp_look::board::Picture) -> Rgba {
     let mut img = Rgba::new(SCREEN_SIZE[0], SCREEN_SIZE[1]);
     for (i, pen) in p.pens.iter().enumerate() {

@@ -149,7 +149,8 @@ description = "a soft tick on every second step"
 
 | Key | Meaning |
 |---|---|
-| `deny` | Words (or phrases) no prompt-facing text may hold, matched whole, without case, with an `s` or `es` plural: the original's names and its iconic things. They are hidden in the kit's counter names too (`drum_flame` -> `x_flame`) |
+| `deny` | Only for an original game, one that plays with no ROM. Words (or phrases) no prompt-facing text may hold, matched whole, without case, with an `s` or `es` plural: names of other games and brands its theme must not take. They are hidden in the kit's counter names too (`drum_flame` -> `x_flame`). A ported game's words file has none: a theme of it plays only from the player's own ROM, so it can't be passed off as the original (the owner, 2026-11-28), and `gp theme look check` asks for no list from a game with a roms.toml |
+| `art.cast` | The slot's characters, when it draws several (one of a room's four guests): `[[art.cast]]` tables, each a `name`, as it starts each of its frames' phrases (`"first room's first guest, the old long-nosed man"`), and a `look`. `gp theme sheet` asks for a turnaround of each (`turn-KEY-N`, none of them all together) and gives each its own sheets, its turnaround the only character reference, so a character stays the same in every pose |
 | `art.label` | A short neutral name, printed on each cell of a sheet. Without one, the role's (`hero`, `foe`, `big foe`, `hazard`) |
 | `art.description` | The description a prompt starts from, in plain function words: "the big foe at the top who rolls hazards down", "a fire source at the bottom", "sloped platforms" |
 | `art.poses` | One plain phrase a frame, in the kit's frame order (`base`, then `clipI.J`): "walking, legs apart", "climbing, seen from behind, left hand up". `clip14.0` means nothing to an image model; these do |

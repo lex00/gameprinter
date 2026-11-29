@@ -212,6 +212,54 @@ pub enum LookCmd {
     /// Example: gp theme look cut returned.png
     /// ~/my-theme/theme/art/sprite-mug-4d.png --size 32x32
     Cut(crate::theme_look_cut::CutArgs),
+    /// For an arcade game drawn by its board's art: one sprite, or a
+    /// figure's parts at their places, from your own romset as a small
+    /// picture on a flat magenta backdrop, in the colours the game showed
+    /// it in, enlarged to at most 128 pixels a side. It is for `gp theme
+    /// generate --shape`: an image model redraws the frame from it. A
+    /// picture of your ROM's game, written outside any repo.
+    ///
+    /// Example: gp theme look piece --game tapper sprite-customer-1f@0,0
+    /// sprite-customer-24@32,0 -o ~/pieces/guest-drink.png
+    Piece {
+        /// The game: its folder, or its name in the games checkout.
+        #[arg(long)]
+        game: PathBuf,
+        /// Each picture and its place in the piece, `PICTURE[@X,Y]`.
+        #[arg(required = true)]
+        parts: Vec<String>,
+        /// Your romset of the game (default: one under $GP_ROM_DIR the game
+        /// accepts).
+        #[arg(long)]
+        rom: Option<PathBuf>,
+        /// Times the game's size (default: the most that fits 128 pixels).
+        #[arg(long)]
+        scale: Option<u32>,
+        /// The folder `gp theme look sheet` wrote, for each picture's
+        /// colours (default: $GP_HOME/work/theme-kits/MODEL/board).
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+        /// The least size, `WxH` in the game's pixels: a figure some of
+        /// whose parts are left out keeps its whole size.
+        #[arg(long, value_parser = parse_wxh)]
+        least: Option<[u32; 2]>,
+        /// A large-art theme folder: draw each picture as the theme draws
+        /// it in play (its `pic`, `#+ recolor` and `also` lines), so the
+        /// piece shows the theme's own glass in the hand, say.
+        #[arg(long)]
+        theme: Option<PathBuf>,
+        /// The picture to write.
+        #[arg(long, short)]
+        out: PathBuf,
+    },
+}
+
+fn parse_wxh(s: &str) -> std::result::Result<[u32; 2], String> {
+    let (w, h) = s.split_once('x').ok_or("WxH, as 64x32")?;
+    Ok([
+        w.trim().parse().map_err(|_| "WxH, as 64x32")?,
+        h.trim().parse().map_err(|_| "WxH, as 64x32")?,
+    ])
 }
 
 pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
@@ -251,6 +299,26 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
         }
         LookCmd::Take { copy, into, only } => crate::theme_take::take(copy, into, only),
         LookCmd::Cut(a) => crate::theme_look_cut::cut_cmd(a),
+        LookCmd::Piece {
+            game,
+            parts,
+            rom,
+            scale,
+            sheet,
+            least,
+            theme,
+            out,
+        } => crate::theme_board::piece(
+            game,
+            rom.as_deref(),
+            parts,
+            *scale,
+            sheet.as_deref(),
+            *least,
+            theme.as_deref(),
+            out,
+            paths,
+        ),
     }
 }
 
@@ -471,6 +539,11 @@ struct Game {
     title: String,
     kit: Option<Kit>,
     deny: Vec<String>,
+    /// Whether the game plays only from the player's own ROM (it has a
+    /// roms.toml): a theme of it can't be played or passed off without
+    /// that ROM, so it needs no list of the original's names (the owner,
+    /// 2026-11-28). Only an original game's theme is checked for one.
+    needs_rom: bool,
     /// The regions of the stage the game's level kit names
     /// (`level-kit/kit.toml`'s `[[levels.regions]]`, docs/level-kit.md),
     /// which a `#+ in REGION` line may name; None for a game with no
@@ -517,11 +590,13 @@ fn game_of(arg: &Path) -> Result<Game> {
     } else {
         None
     };
+    let needs_rom = dir.join("roms.toml").is_file();
     Ok(Game {
         dir,
         title,
         kit,
         deny,
+        needs_rom,
         regions,
     })
 }
@@ -2861,6 +2936,9 @@ fn words(
     game: &Game,
     r: &mut Report,
 ) {
+    if game.deny.is_empty() && game.needs_rom {
+        return;
+    }
     if game.deny.is_empty() {
         r.add(Group::Words, Level::Note, None, None, format!("{} has no list of names a theme may not use (themes/kit/words.toml), so names weren't checked", game.title));
         return;
@@ -3373,6 +3451,7 @@ mod tests {
                     min_size: [6, 6],
                     ..Geometry::default()
                 }),
+                cast: Vec::new(),
             }],
             sound,
             tolerance: Tolerance::default(),

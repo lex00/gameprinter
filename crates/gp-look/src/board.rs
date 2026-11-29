@@ -1390,6 +1390,14 @@ impl BoardArt {
     /// person's own contact sheet of the codes an entity shows, from their
     /// own lift. Its colours are the level's first look's.
     #[must_use]
+    /// A sprite's pens (0 to 15), as `#+ recolor` names them.
+    pub fn sprite_pens(&self, code: u16) -> Option<Vec<u8>> {
+        self.gfx
+            .sprites
+            .get(code as usize % self.gfx.sprites.len().max(1))
+            .map(|s| s.to_vec())
+    }
+
     pub fn sprite_rgba(&self, level: usize, code: u16, flags: u8) -> Option<Vec<[u8; 4]>> {
         let l = self.levels.get(level)?.as_ref()?;
         let sprite = self

@@ -103,6 +103,30 @@ pub struct ArtSlot {
     /// readability needs (docs/theme-kit.md, "Gameplay geometry").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<crate::theme_geometry::Geometry>,
+    /// The slot's characters, from the words file's `cast`, when it draws
+    /// several: each gets a turnaround and sheets of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<Cast>,
+}
+
+/// One character of a slot that draws several (docs/theme-kit.md,
+/// "Prompt words"): its name, as it starts each of its frames' phrases,
+/// and its look, for its turnaround and its sheets.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cast {
+    pub name: String,
+    pub look: String,
+}
+
+impl ArtSlot {
+    /// Which of the slot's characters a pose's words are of: the one whose
+    /// name starts them.
+    pub fn member_of(&self, pose: &str) -> Option<usize> {
+        self.cast
+            .iter()
+            .position(|c| !c.name.is_empty() && pose.starts_with(c.name.as_str()))
+    }
 }
 
 /// One sound role of a kit.
@@ -653,6 +677,7 @@ fn kit_named(
             label: role_label(&e.core.role, size[0] * size[1] >= 1024).into(),
             poses: Vec::new(),
             geometry,
+            cast: Vec::new(),
         });
     }
     for (i, fx) in present.effects.iter().enumerate() {
@@ -686,6 +711,7 @@ fn kit_named(
             label: "effect".into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for (i, sc) in present.screens.iter().enumerate() {
@@ -704,6 +730,7 @@ fn kit_named(
                 label: "cursor".into(),
                 poses: Vec::new(),
                 geometry: None,
+                cast: Vec::new(),
             });
         }
     }
@@ -730,6 +757,7 @@ fn kit_named(
                 },
                 poses: Vec::new(),
                 geometry: None,
+                cast: Vec::new(),
             });
         }
     };
@@ -786,6 +814,7 @@ fn kit_named(
             label: "digits".into(),
             poses: (0..10).map(|d| format!("the digit {d}")).collect(),
             geometry: None,
+            cast: Vec::new(),
         });
     }
     for sc in &present.screens {
@@ -1906,6 +1935,7 @@ mod tests {
             label: "thing".into(),
             poses: Vec::new(),
             geometry: None,
+            cast: Vec::new(),
         }
     }
 

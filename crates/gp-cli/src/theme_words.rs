@@ -59,6 +59,12 @@ pub struct ArtWords {
     /// romset shows (`"4d" = "walking left"`), so no order is fixed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub frames: std::collections::BTreeMap<String, String>,
+    /// The slot's characters, when it draws several (one of a room's
+    /// four guests): each its name, as it starts each of its frames'
+    /// phrases, and its look. `gp theme sheet` asks for a turnaround of
+    /// each and gives each its own sheets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<crate::theme_kit::Cast>,
     /// For people only: the game's own term. Never copied into the kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -105,6 +111,7 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
         if let Some(d) = &aw.description {
             a.description.clone_from(d);
         }
+        a.cast.clone_from(&aw.cast);
         let board_sprite = a.kind == crate::theme_board_kit::SPRITE;
         if board_sprite && !aw.poses.is_empty() {
             problems.push(format!(

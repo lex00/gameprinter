@@ -167,6 +167,10 @@ pub struct RefJob {
     /// Ids of the refs to pass with it.
     #[serde(default)]
     pub refs: Vec<String>,
+    /// A turnaround of one of its slot's characters (the words file's
+    /// `cast`), by its place there; none for a whole subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<usize>,
 }
 
 /// One grid.
@@ -768,6 +772,8 @@ struct Planned<'a> {
     slot: &'a ArtSlot,
     frames: Vec<u32>,
     figure: Option<&'a FigureOf>,
+    /// Which of the slot's characters (`cast`) it shows, by its words.
+    member: Option<usize>,
 }
 
 impl Planned<'_> {
@@ -856,15 +862,29 @@ fn within(s: &str, limit: usize) -> String {
     if s.len() <= limit {
         return s.to_owned();
     }
-    let mut out = String::new();
-    for l in s.lines() {
-        if out.len() + l.len() + 1 > limit {
+    // Shorten the longest line at a word, again and again, so every line
+    // stays: dropping the last lines lost a turnaround's character, style
+    // and views together.
+    let mut lines: Vec<String> = s.lines().map(str::to_owned).collect();
+    let total = |ls: &[String]| ls.iter().map(|l| l.len() + 1).sum::<usize>();
+    while total(&lines) > limit {
+        let Some((i, _)) = lines.iter().enumerate().max_by_key(|(_, l)| l.len()) else {
             break;
+        };
+        let over = total(&lines) - limit;
+        let l = &lines[i];
+        if l.len() <= over + 4 {
+            lines.remove(i);
+            continue;
         }
-        out.push_str(l);
-        out.push('\n');
+        let mut cut = l.len() - over - 4;
+        while !l.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let cut = l[..cut].rfind(' ').unwrap_or(cut);
+        lines[i] = format!("{}...", l[..cut].trim_end_matches([',', ';', ' ']));
     }
-    out
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// Retry prompts for some cells of filled grids: per sheet holding any of
@@ -1020,10 +1040,12 @@ pub fn sheet_cmd(
             slot: a,
             frames: Vec::new(),
             figure: Some(f),
+            member: a.member_of(&figure_pose(f, &part_words)),
         };
+        // A slot's characters each get sheets of their own.
         match whole
             .iter_mut()
-            .find(|(s, v)| s == slot && v.len() < MAX_CELLS)
+            .find(|(s, v)| s == slot && v[0].member == p.member && v.len() < MAX_CELLS)
         {
             Some((_, v)) => v.push(p),
             None => whole.push((slot.to_owned(), vec![p])),
@@ -1058,10 +1080,12 @@ pub fn sheet_cmd(
                                 .is_none_or(|p| !by_figure.contains(&p))
                     })
                     .collect();
+                let member = f.first().and_then(|k| a.member_of(&pose_of(a, *k)));
                 (!f.is_empty()).then_some(Planned {
                     slot: a,
                     frames: f,
                     figure: None,
+                    member,
                 })
             })
             .collect();
@@ -1069,11 +1093,23 @@ pub fn sheet_cmd(
             continue;
         }
         if is_subject(a) || planned.len() >= 8 {
-            let parts = planned.len().div_ceil(MAX_CELLS).max(1);
-            let per = planned.len().div_ceil(parts);
-            let mut it = planned.into_iter().peekable();
-            while it.peek().is_some() {
-                groups.push((a.label.clone(), it.by_ref().take(per).collect()));
+            // A slot's characters each get sheets of their own, in the
+            // words' order, then the cells no character's name starts.
+            let mut by_member: Vec<(Option<usize>, Vec<Planned>)> = Vec::new();
+            for p in planned {
+                match by_member.iter_mut().find(|(m, _)| *m == p.member) {
+                    Some((_, v)) => v.push(p),
+                    None => by_member.push((p.member, vec![p])),
+                }
+            }
+            by_member.sort_by_key(|(m, _)| m.unwrap_or(usize::MAX));
+            for (_, planned) in by_member {
+                let parts = planned.len().div_ceil(MAX_CELLS).max(1);
+                let per = planned.len().div_ceil(parts);
+                let mut it = planned.into_iter().peekable();
+                while it.peek().is_some() {
+                    groups.push((a.label.clone(), it.by_ref().take(per).collect()));
+                }
             }
         } else {
             props.extend(planned);
@@ -1092,8 +1128,41 @@ pub fn sheet_cmd(
             .as_ref()
             .map(|b| c.resolve(f.parent().unwrap_or(Path::new(".")), b))
     });
+    // The board shows this game's own cast and things, from its kit: a
+    // fixed list (a hero jumping, foes, a ladder) drew a platformer for
+    // every game.
+    // The cast: the hero, then two of each slot's named characters
+    // (`cast`), each short; the things: the other sprite slots' labels.
+    let sprites = || {
+        kit.art
+            .iter()
+            .filter(|a| a.kind == "sprite" || a.kind == crate::theme_board_kit::SPRITE)
+    };
+    let short = |a: &ArtSlot| {
+        let first = a.description.split([';', ':', '(', ',']).next().unwrap_or("").trim();
+        if first.is_empty() { a.label.clone() } else { format!("{} ({first})", a.label) }
+    };
+    let mut cast: Vec<String> = Vec::new();
+    for a in sprites().filter(|a| a.role == "player") {
+        if !cast.iter().any(|c| c.starts_with(&a.label)) {
+            cast.push(short(a));
+        }
+    }
+    for a in sprites().filter(|a| !a.cast.is_empty()) {
+        for c in a.cast.iter().take(2) {
+            cast.push(format!("a {}: {}", a.label, c.look));
+        }
+    }
+    let mut things: Vec<String> = Vec::new();
+    for a in sprites().filter(|a| a.role != "player" && a.cast.is_empty()) {
+        if !a.label.is_empty() && !things.contains(&a.label) && things.len() < 6 {
+            things.push(a.label.clone());
+        }
+    }
     let board = format!(
-        "A style board for an original 2D side-view video game. No text, no letters, no logos.\n{style_text}Show, on a plain light background: a row of the palette's color swatches, the hero in three poses (standing, walking, jumping), two foes, a ground tile, a platform and a ladder. Everything original; no character from any existing game.\n"
+        "A style board for an original 2D video game. No text, no letters, no logos.\n{style_text}Show, on a plain light background: a row of the palette's color swatches; the game's cast, each a full figure: {}; and its things: {}. Everything original; no character from any existing game.\n",
+        if cast.is_empty() { "the hero and two others".to_owned() } else { cast.join("; ") },
+        if things.is_empty() { "a few of its props".to_owned() } else { things.join(", ") },
     );
     refs.push(RefJob {
         id: "style-board".into(),
@@ -1106,6 +1175,7 @@ pub fn sheet_cmd(
         out: "refs/style-board.png".into(),
         image: board_image.map(|p| p.display().to_string()),
         refs: Vec::new(),
+        member: None,
     });
     prompts.push((
         "refs/style-board.gen4_image.txt".into(),
@@ -1131,35 +1201,67 @@ pub fn sheet_cmd(
                     .to_string()
             })
         });
-        let p = format!(
-            "A turnaround of one original character, in the style of @style_board. No text.\nThe character: {} ({}).\n{style_text}Three full-body views side by side, the same size and colors: front, side facing right, back. Standing on one line, on a flat magenta (#FF00FF) background.\n",
-            a.label, a.description
-        );
-        let file = format!("refs/{rid}.gen4_image.txt");
-        prompts.push((file.clone(), within(&p, GEN4_LIMIT)));
-        refs.push(RefJob {
-            id: rid.clone(),
-            kind: "turnaround".into(),
-            subject: Some(a.label.clone()),
-            slots: kit
-                .art
+        let slots: Vec<String> = kit
+            .art
+            .iter()
+            .filter(|x| x.label == a.label)
+            .map(|x| x.id.clone())
+            .collect();
+        // A slot that draws several characters gets a turnaround of each,
+        // `turn-KEY-N`, and none of them all together.
+        let whom: Vec<(String, String, Option<usize>)> = if a.cast.is_empty() {
+            vec![(rid.clone(), format!("{} ({})", a.label, a.description), None)]
+        } else {
+            a.cast
                 .iter()
-                .filter(|x| x.label == a.label)
-                .map(|x| x.id.clone())
-                .collect(),
-            model: "gen4_image".into(),
-            ratio: "1440:1080".into(),
-            prompt_file: file,
-            out: format!("refs/{rid}.png"),
-            image: have,
-            refs: vec!["style-board".into()],
-        });
+                .enumerate()
+                .map(|(n, c)| {
+                    (
+                        format!("{rid}-{}", n + 1),
+                        format!("{}, {}: {}", a.label, c.name, c.look),
+                        Some(n),
+                    )
+                })
+                .collect()
+        };
+        for (id, who, member) in whom {
+            let p = format!(
+                "A turnaround of one original character, in the style of @style_board. No text.\nThe character: {who}.\n{style_text}Three full-body views side by side, the same size and colors: front, side facing right, back. Standing on one line, on a flat magenta (#FF00FF) background.\n"
+            );
+            let file = format!("refs/{id}.gen4_image.txt");
+            prompts.push((file.clone(), within(&p, GEN4_LIMIT)));
+            refs.push(RefJob {
+                id: id.clone(),
+                kind: "turnaround".into(),
+                subject: Some(a.label.clone()),
+                slots: slots.clone(),
+                model: "gen4_image".into(),
+                ratio: "1440:1080".into(),
+                prompt_file: file,
+                out: format!("refs/{id}.png"),
+                image: if member.is_none() { have.clone() } else { None },
+                refs: vec!["style-board".into()],
+                member,
+            });
+        }
     }
 
     // The sheets.
     let mut sheets = Vec::new();
     for (si, (_, cells)) in groups.iter().enumerate() {
-        let letter = char::from(b'A' + (si % 26) as u8);
+        // A, B, ... Z, then AA, AB: a cell's id is unique past 26 sheets.
+        let letter = {
+            let mut n = si;
+            let mut l = String::new();
+            loop {
+                l.insert(0, char::from(b'A' + (n % 26) as u8));
+                if n < 26 {
+                    break;
+                }
+                n = n / 26 - 1;
+            }
+            l
+        };
         let sid = format!("sheet-{:02}", si + 1);
         let sizes: Vec<[u32; 2]> = cells.iter().map(Planned::size).collect();
         let lay = layout(&sizes, cells.len());
@@ -1271,7 +1373,12 @@ pub fn sheet_cmd(
         // Refs for this sheet: the board and the turnarounds of its slots.
         let mut srefs = vec!["style-board".to_owned()];
         for r in &refs {
-            if r.kind == "turnaround" && cells.iter().any(|p| r.slots.contains(&p.slot.id)) {
+            // A character's sheet takes its own turnaround only.
+            if r.kind == "turnaround"
+                && cells
+                    .iter()
+                    .any(|p| r.slots.contains(&p.slot.id) && r.member == p.member)
+            {
                 srefs.push(r.id.clone());
             }
         }
@@ -1294,7 +1401,22 @@ pub fn sheet_cmd(
             }
         );
         for s in &subj {
-            gpt.push_str(&format!("- {}: {}", s.label, s.description));
+            let one = cells
+                .iter()
+                .find(|p| p.slot.id == s.id)
+                .and_then(|p| p.member)
+                .filter(|m| cells.iter().all(|p| p.slot.id != s.id || p.member == Some(*m)))
+                .and_then(|m| s.cast.get(m));
+            match one {
+                Some(c) => gpt.push_str(&format!(
+                    "- {}, {}: {}; the same character in every cell, as @{}",
+                    s.label,
+                    c.name,
+                    c.look,
+                    tags.last().map_or("", String::as_str)
+                )),
+                None => gpt.push_str(&format!("- {}: {}", s.label, s.description)),
+            }
             if let Some(g) = &s.geometry
                 && !g.danger.is_empty()
             {
@@ -1591,6 +1713,7 @@ mod tests {
             label: "hero".into(),
             poses: vec![],
             geometry: None,
+            cast: Vec::new(),
         };
         assert_eq!(figure_kind(&a, "walking, legs apart"), "stick");
         assert_eq!(figure_kind(&a, "empty: draw nothing"), "none");

@@ -46,6 +46,90 @@ pub struct GenerateArgs {
     /// are added.
     #[arg(long, value_delimiter = ',')]
     pub only: Vec<String>,
+    /// A picture of your own sent with each selected call as `@TAG`
+    /// (`TAG=FILE`, repeated): a line in its prompt asks the model to
+    /// match its drawing style, outlines, shading and colors. A theme's
+    /// finished pieces, say.
+    #[arg(long = "ref", value_name = "TAG=FILE")]
+    pub with: Vec<String>,
+    /// A picture sent with each selected call as `@TAG` (`TAG=FILE`,
+    /// repeated) for a figure's shape: a line in its prompt asks the model
+    /// to take the figure's shape, proportions and pose from it and draw it
+    /// new in the style. For a game played from the player's own ROM it
+    /// may be a small piece of the original (`gp theme look piece`: one
+    /// sprite or figure, at most SMALL_PIECE pixels a side), never a whole
+    /// screen or level.
+    #[arg(long = "shape", value_name = "TAG=FILE")]
+    pub shape: Vec<String>,
+    /// A picture of the character itself, sent with each selected call as
+    /// `@TAG` (`TAG=FILE`): an approved frame, so every other frame of the
+    /// character keeps its face, hair, headwear, glasses and clothes. Each
+    /// frame made alone drifts into another figure.
+    #[arg(long = "character", value_name = "TAG=FILE")]
+    pub character: Vec<String>,
+    /// A picture of the theme's own that takes the place of something the
+    /// original shows (`glass@mug=FILE`: where @orig shows a glass, the
+    /// one in @mug is drawn in its place, its look kept carefully).
+    #[arg(long = "swap", value_name = "WHAT@TAG=FILE")]
+    pub swap: Vec<String>,
+    /// For a game played from the player's own ROM: each selected cell (by
+    /// --only: a cell, a slot or a sheet) is made by enhancing the
+    /// original's own frame. `gp theme look piece` draws the cell's
+    /// pictures (a figure's parts at their places) from the romset, and a
+    /// single-cell call on gen4_image_turbo (2 credits) sends only that
+    /// piece, asking for the same figure, pose, silhouette, proportions and
+    /// colors, sharper; the result goes into the cell for `gp theme fit`.
+    #[arg(long)]
+    pub enhance: bool,
+    /// With --enhance: the model to redraw each frame on: gpt_image_2 (at
+    /// --quality: 1, 5 or 20 credits), gen4_image (8) or gen4_image_turbo
+    /// (2).
+    #[arg(long, default_value = "seedream5.5", value_parser = ["seedream5.5", "gpt_image_2", "gen4_image", "gen4_image_turbo", "nano_banana_2.1", "gemini_image3.1_flash"])]
+    pub enhance_model: String,
+    /// With --enhance: the folder `gp theme look sheet` wrote, passed to
+    /// `gp theme look piece` (default: its own).
+    #[arg(long, value_name = "DIR")]
+    pub sheet: Option<PathBuf>,
+    /// With --enhance: the theme folder the pictures go into. A part of a
+    /// figure its art.txt already draws (the theme's own glass or hand) is
+    /// left out of the piece sent, so the model draws the figure without
+    /// it, where the theme's picture goes.
+    #[arg(long, value_name = "DIR")]
+    pub theme: Option<PathBuf>,
+    /// With --enhance: pictures of a figure left out of the piece sent
+    /// (`sprite-customer-23`, repeated or comma-separated), as --theme
+    /// leaves out what the theme draws: the game's own glass, say, which
+    /// the theme replaces another way.
+    #[arg(long, value_delimiter = ',', value_name = "PICTURE")]
+    pub leave_out: Vec<String>,
+    /// With --enhance: the least share of the original's outline (its
+    /// solid pixels and the new figure's, at the game's size, the overlap
+    /// over the union) a frame must keep; one under it is named to make
+    /// again.
+    #[arg(long, default_value_t = 0.85)]
+    pub outline: f64,
+    /// With --enhance: cut each frame's piece into an N by N grid of
+    /// sections (each with an eighth of its side of overlap), send each
+    /// section alone, and stitch the results back in their places; a
+    /// model given a section fills it and keeps its structure where a
+    /// whole figure drifts. 1 sends the frame whole.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=4))]
+    pub slices: u32,
+    /// With --enhance: turn each piece this many degrees clockwise (0, 90,
+    /// 180 or 270) before it is sent, and the result back after. Turned,
+    /// a figure is read for its shapes and drawn without a third-party
+    /// refusal; 90 by default.
+    #[arg(long, default_value_t = 90, value_parser = |v: &str| match v { "0" | "90" | "180" | "270" => Ok(v.parse::<u32>().unwrap_or(0)), _ => Err("0, 90, 180 or 270".to_owned()) })]
+    pub rotate: u32,
+    /// With --enhance: send each piece in shades of gray (its backdrop
+    /// stays white), so the model reads its structure and not its colors.
+    #[arg(long)]
+    pub gray: bool,
+    /// With --enhance: the words sent with each piece, in place of the
+    /// default ("@orig is 8-bit art. Enhance it into 64-bit art. Preserve
+    /// the original anatomical structure and outlines.").
+    #[arg(long, value_name = "WORDS")]
+    pub enhance_words: Option<String>,
     /// Stop before a call would take the run past this many credits
     /// (default: the estimate and a quarter more, for retries).
     #[arg(long, value_name = "CREDITS")]
@@ -199,6 +283,16 @@ pub struct Cell {
     pub rect: [u32; 4],
     #[serde(default)]
     pub pose: String,
+    /// The game pictures each of its frames draws (board sprites by name).
+    #[serde(default)]
+    pub pictures: Vec<Vec<String>>,
+    /// A whole figure's parts at their places (feature
+    /// `sprite.board.figures`).
+    #[serde(default)]
+    pub parts: Vec<crate::theme_board_kit::FigurePart>,
+    /// The cell's picture size in the game's pixels (a figure's whole).
+    #[serde(default)]
+    pub size: [u32; 2],
 }
 
 /// The manifest format this reads (docs/theme-kit.md, "sheets.json").
@@ -479,6 +573,12 @@ impl Manifest {
 /// the cell's rect (the grid scaled to the filled grid's size), standing
 /// on the rect's bottom, centered, on the key color.
 pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
+    // A sheet no grid call filled yet starts from its empty grid
+    // (`sheet-01.png` beside `sheet-01.out.png`).
+    if !p.sheet.is_file() {
+        let grid = p.sheet.to_string_lossy().replace(".out.png", ".png");
+        fs::copy(&grid, &p.sheet).with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
+    }
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
     let img = Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?;
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
@@ -514,11 +614,20 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     Ok(())
 }
 
-/// A file that may never go to a service: anything under the lifted
-/// assets, the ROMs, a theme kit's local part, or named like the
-/// reference sheet. Only files of the sheets folder and the run's own
-/// results go.
-fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path]) -> Option<String> {
+/// The largest side, in pixels, of a piece of the original that may go to
+/// a service for a game played from its ROM: one sprite or a small crop,
+/// never a whole screen or level (the owner, 2026-11-28).
+pub const SMALL_PIECE: u32 = 128;
+
+/// A file that may never go to a service: the ROMs; anything under the
+/// lifted assets or a theme kit's local part, but for a game played from
+/// the player's own ROM (`rom_game`) a small piece (at most SMALL_PIECE
+/// pixels a side, not a screen); or a file named like the reference
+/// sheet. Otherwise only files of the sheets folder and the run's own
+/// results go. A theme of a game played from its ROM can't be played or
+/// passed off without that ROM, so a crop of the original helps the model
+/// and takes nothing from anyone (the owner, 2026-11-28).
+fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path], rom_game: bool) -> Option<String> {
     let real = fs::canonicalize(f).unwrap_or_else(|_| f.to_owned());
     let name = real
         .file_name()
@@ -531,16 +640,26 @@ fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path]) -> Option<String> {
     if name.starts_with("reference") {
         return Some("it is named like the original's reference sheet".into());
     }
+    if under(&paths.roms) {
+        return Some(format!("it is under the ROMs ({})", paths.roms.display()));
+    }
     for (d, what) in [
         (paths.home.join("work").join("assets"), "the lifted assets"),
-        (paths.roms.clone(), "the ROMs"),
         (
             paths.home.join("work").join("theme-kits"),
             "a theme kit's local part",
         ),
     ] {
         if under(&d) {
-            return Some(format!("it is under {what} ({})", d.display()));
+            let small = png_size(&real).is_some_and(|(w, h)| w <= SMALL_PIECE && h <= SMALL_PIECE);
+            if rom_game && small && !name.starts_with("screen") {
+                return None;
+            }
+            return Some(if rom_game {
+                format!("it is under {what} ({}) and isn't a small piece (one sprite or a crop at most {SMALL_PIECE} pixels a side, not a screen)", d.display())
+            } else {
+                format!("it is under {what} ({})", d.display())
+            });
         }
     }
     if !allowed.iter().any(|a| under(a)) {
@@ -551,7 +670,7 @@ fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path]) -> Option<String> {
 
 /// Every problem the plan has that the API would refuse, or that the
 /// rules refuse, before anything is paid.
-fn validate(calls: &[Call], paths: &Paths, allowed: &[&Path]) -> Vec<String> {
+fn validate(calls: &[Call], paths: &Paths, allowed: &[&Path], rom_game: bool) -> Vec<String> {
     let mut errs = Vec::new();
     let ids: BTreeSet<&str> = calls.iter().map(|c| c.id.as_str()).collect();
     for c in calls {
@@ -598,7 +717,7 @@ fn validate(calls: &[Call], paths: &Paths, allowed: &[&Path]) -> Vec<String> {
                 Source::File(f) => {
                     if !f.is_file() {
                         errs.push(format!("{}: no file {}", c.id, f.display()));
-                    } else if let Some(why) = forbidden(f, paths, allowed) {
+                    } else if let Some(why) = forbidden(f, paths, allowed, rom_game) {
                         errs.push(format!("{}: won't send {}: {why}", c.id, f.display()));
                     } else if png_size(f).is_none() {
                         errs.push(format!("{}: {} isn't a PNG", c.id, f.display()));
@@ -920,11 +1039,24 @@ impl Runner<'_> {
     fn body(&self, c: &Call) -> Result<Value> {
         let mut refs = Vec::new();
         for (tag, s) in &c.refs {
-            refs.push(json!({"uri": self.reference(s)?, "tag": tag}));
+            // Seedream's references carry no tag: its prompt names them by
+            // their order.
+            refs.push(if c.model.starts_with("seedream") {
+                json!({"uri": self.reference(s)?})
+            } else {
+                json!({"uri": self.reference(s)?, "tag": tag})
+            });
+        }
+        // Seedream names its references by their order, not by tag.
+        let mut prompt = c.prompt.clone();
+        if c.model.starts_with("seedream") {
+            for (k, (tag, _)) in c.refs.iter().enumerate() {
+                prompt = prompt.replace(&format!("@{tag}"), &format!("reference image {}", k + 1));
+            }
         }
         let mut b = json!({
             "model": c.model,
-            "promptText": c.prompt,
+            "promptText": prompt,
             "ratio": c.ratio,
         });
         if !refs.is_empty() {
@@ -1276,6 +1408,377 @@ impl Runner<'_> {
 
 /// The calls `--only` selects, with the references they need and
 /// haven't got.
+/// The calls of `--enhance`: for each cell `only` names (a cell, or every
+/// cell of a slot or sheet), its piece of the original drawn by `gp theme
+/// look piece` into RUN/pieces, and a gen4_image_turbo call sending only
+/// that piece, its result pasted into the cell. A cell with no board
+/// picture is left out, and said.
+fn enhance_calls(
+    m: &Manifest,
+    only: &[String],
+    game: &Path,
+    run: &Path,
+    sheet: Option<&Path>,
+    model: &str,
+    quality: &str,
+    theme: Option<&Path>,
+    leave_out: &[String],
+    slices: u32,
+    rotate: u32,
+    gray: bool,
+    words: Option<&str>,
+) -> Result<(Vec<Call>, Vec<String>)> {
+    // The pictures the theme already draws, by name (`pic NAME ...`).
+    let theirs: BTreeSet<String> = theme
+        .and_then(|t| {
+            fs::read_to_string(t.join("theme").join("art.txt"))
+                .or_else(|_| fs::read_to_string(t.join("art.txt")))
+                .ok()
+        })
+        .map(|t| {
+            t.lines()
+                .filter_map(|l| l.trim().strip_prefix("pic "))
+                .filter_map(|r| r.split_whitespace().next().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if only.is_empty() {
+        bail!("--enhance takes --only: the cells, slots or sheets to make from the original's frames");
+    }
+    let mut cells: Vec<String> = Vec::new();
+    // `CELL#sK` asks for one section of a frame cut with --slices.
+    let wanted: BTreeSet<String> = only.iter().filter(|o| o.contains("#s")).cloned().collect();
+    let only: Vec<String> = only
+        .iter()
+        .map(|o| o.split("#s").next().unwrap_or(o).to_owned())
+        .collect();
+    for o in &only {
+        let before = cells.len();
+        for (id, (c, sheet, _)) in &m.cells {
+            let bare = sheet.split_once(':').map_or(sheet.as_str(), |x| x.1);
+            if (id == o || c.slot == *o || bare == o || sheet == o) && !cells.contains(id) {
+                cells.push(id.clone());
+            }
+        }
+        if cells.len() == before {
+            bail!("--only {o}: no cell, slot or sheet of that name in sheets.json");
+        }
+    }
+    // With --theme the piece shows each picture as the theme draws it in
+    // play (`gp theme look piece --theme`), so nothing is left out for it;
+    // only --leave-out leaves a picture out.
+    drop(theirs);
+    let theirs: BTreeSet<String> = leave_out.iter().cloned().collect();
+    let mut calls = Vec::new();
+    let mut said = Vec::new();
+    let pieces = run.join("pieces");
+    for id in cells {
+        let Some(mut call) = m.cell_call(&id, 0) else {
+            continue;
+        };
+        let (c, _, _) = &m.cells[&id];
+        let parts: Vec<String> = if c.parts.is_empty() {
+            c.pictures
+                .first()
+                .and_then(|p| p.first())
+                .map(|p| vec![format!("{p}@0,0")])
+                .unwrap_or_default()
+        } else {
+            c.parts
+                .iter()
+                .filter(|p| !theirs.contains(&p.picture))
+                .map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1]))
+                .collect()
+        };
+
+        if parts.iter().all(|p| !p.starts_with("sprite-")) {
+            said.push(format!("{id}: no board sprite to enhance, left out"));
+            continue;
+        }
+        let piece = pieces.join(format!("{}.png", safe(&id)));
+        let o = gp()?
+            .args(["theme", "look", "piece", "--game"])
+            .arg(game)
+            .args(&parts)
+            .args(sheet.iter().flat_map(|d| [std::ffi::OsStr::new("--sheet"), d.as_os_str()]))
+            .args(theme.iter().flat_map(|d| [std::ffi::OsStr::new("--theme"), d.as_os_str()]))
+            .args(
+                (!c.parts.is_empty())
+                    .then(|| ["--least".to_owned(), format!("{}x{}", c.size[0], c.size[1])])
+                    .into_iter()
+                    .flatten(),
+            )
+            .arg("-o")
+            .arg(&piece)
+            .output()?;
+        if !o.status.success() {
+            said.push(format!(
+                "{id}: no piece ({}), left out",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+            continue;
+        }
+        if rotate != 0 || gray {
+            let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+            let mut t = turn(&img, rotate);
+            if gray {
+                for p in &mut t.pixels {
+                    *p = if p[..3] == [255, 0, 255] {
+                        [255, 255, 255, 255]
+                    } else {
+                        let l = ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11) / 100) as u8;
+                        [l, l, l, 255]
+                    };
+                }
+            }
+            fs::write(&piece, t.png())?;
+        }
+        let (w, h) = png_size(&piece).unwrap_or((1, 1));
+        let want = f64::from(w) / f64::from(h.max(1));
+        let ratio = rw::ratios(model)
+            .iter()
+            .min_by(|a, b| {
+                let r = |s: &str| {
+                    let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
+                    x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
+                };
+                (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
+            })
+            .copied()
+            .unwrap_or("1024:1024");
+        // The silhouette beside the art: a model given only the art
+        // redraws the figure at its own size and place, so it gets the
+        // outline as a flat black shape on white, the same size.
+        let outline = pieces.join(format!("{}.outline.png", safe(&id)));
+        if let Ok(img) = Rgba::load(&piece) {
+            let mut sil = img.clone();
+            for p in &mut sil.pixels {
+                *p = if p[3] >= 128 && p[..3] != [255, 0, 255] && !(gray && p[..3] == [255, 255, 255]) {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+            }
+            fs::write(&outline, sil.png())?;
+        }
+        call.id = format!("enhance:{id}");
+        call.ratio = ratio.to_owned();
+        call.model = model.to_owned();
+        if model != "gpt_image_2" {
+            call.credits = rw::credits(model, &call.ratio, None, 1).unwrap_or(call.credits);
+            call.quality = None;
+            call.background = None;
+        }
+        if model == "gpt_image_2" {
+            call.quality = Some(quality.to_owned());
+            call.background = Some("opaque".into());
+            call.credits = match quality {
+                "low" => 1,
+                "medium" => 5,
+                _ => 20,
+            };
+        }
+        call.refs = vec![
+            ("orig".to_owned(), Source::File(piece.clone())),
+            ("outline".to_owned(), Source::File(outline)),
+        ];
+        // The owner, 2026-11-28: the reference and a short ask, nothing
+        // else. Longer prompts (style, silhouette, framing) made each model
+        // redraw the figure its own way.
+        // The owner's words, 2026-11-28, tried on Last Call's first guest:
+        // with Seedream 5.5, the piece turned 90 degrees and the approved
+        // frame as --character, the character, pose and outline hold.
+        call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference.").to_owned();
+
+        call.refs.truncate(1);
+        // The frame's own words (the kit's [art.frames]): its pose and
+        // expression, so a character's reference doesn't set its face.
+        if words.is_none() || words.is_some_and(|w| w.contains("{pose}")) {
+            let pose = c.pose.split_once(": ").map_or(c.pose.as_str(), |x| x.1);
+            let pose = pose.trim_end_matches(", the whole figure in one picture");
+            if !pose.is_empty() {
+                if call.prompt.contains("{pose}") {
+                    call.prompt = call.prompt.replace("{pose}", pose);
+                } else {
+                    call.prompt.push_str(&format!(" Pose and expression, as in @orig: {pose}."));
+                }
+            }
+        }
+        if let Some(d) = call.out.parent() {
+            call.out = d.join(format!("{}.enhanced.png", safe(&id)));
+        }
+        if slices > 1 {
+            let all = sections(&call, &piece, slices, model)?;
+            let mine: Vec<Call> = all
+                .into_iter()
+                .filter(|s| {
+                    let short = s.id.trim_start_matches("enhance:");
+                    !wanted.iter().any(|w| w.starts_with(&format!("{id}#s"))) || wanted.contains(short)
+                })
+                .collect();
+            calls.extend(mine);
+        } else {
+            calls.push(call);
+        }
+    }
+    Ok((calls, said))
+}
+
+/// A section of a piece: its box in the piece, with its overlap, and the
+/// box it stands for without it.
+fn section_boxes(w: u32, h: u32, n: u32) -> Vec<([u32; 4], [u32; 4])> {
+    let mut out = Vec::new();
+    for r in 0..n {
+        for c in 0..n {
+            let (x0, x1) = (c * w / n, (c + 1) * w / n);
+            let (y0, y1) = (r * h / n, (r + 1) * h / n);
+            let (mx, my) = ((x1 - x0) / 8, (y1 - y0) / 8);
+            let (ox0, oy0) = (x0.saturating_sub(mx), y0.saturating_sub(my));
+            let (ox1, oy1) = ((x1 + mx).min(w), (y1 + my).min(h));
+            out.push(([ox0, oy0, ox1 - ox0, oy1 - oy0], [x0, y0, x1 - x0, y1 - y0]));
+        }
+    }
+    out
+}
+
+/// The calls for a frame cut into sections: each section of the piece
+/// written beside it, sent alone with the frame's prompt, its result kept
+/// (no paste); `stitch` lays them back together.
+fn sections(call: &Call, piece: &Path, n: u32, model: &str) -> Result<Vec<Call>> {
+    let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+    let mut out = Vec::new();
+    for (k, (b, _)) in section_boxes(img.width, img.height, n).into_iter().enumerate() {
+        let crop = crate::theme_sheet::crop(&img, b);
+        let f = piece.with_extension(format!("s{k}.png"));
+        fs::write(&f, crop.png())?;
+        let want = f64::from(b[2]) / f64::from(b[3].max(1));
+        let ratio = rw::ratios(model)
+            .iter()
+            .min_by(|a, c| {
+                let r = |s: &str| {
+                    let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
+                    x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
+                };
+                (r(a) - want).abs().total_cmp(&(r(c) - want).abs())
+            })
+            .copied()
+            .unwrap_or("1024:1024");
+        let mut s = call.clone();
+        s.id = format!("{}#s{k}", call.id);
+        s.ratio = ratio.to_owned();
+        s.refs = vec![("orig".to_owned(), Source::File(f))];
+        s.out = call.out.with_extension(format!("s{k}.png"));
+        s.paste = None;
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// A frame's sections stitched back: each result shrunk or grown to its
+/// box at `up` times the piece, its overlap dropped, laid in its place;
+/// written to `out` and pasted into its cell when the frame has one.
+fn stitch(piece: &Path, parts: &[PathBuf], n: u32, up: u32, out: &Path, into: Option<&Paste>) -> Result<bool> {
+    let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+    if parts.iter().any(|p| !p.is_file()) {
+        return Ok(false);
+    }
+    let mut whole = Rgba::new(img.width * up, img.height * up);
+    for p in &mut whole.pixels {
+        *p = [255, 0, 255, 255];
+    }
+    for ((b, inner), f) in section_boxes(img.width, img.height, n).into_iter().zip(parts) {
+        let got = Rgba::load(f).map_err(|e| anyhow!("{}: {e}", f.display()))?;
+        let fitted = crate::theme_paper::scale_to(&got, b[2] * up, b[3] * up);
+        let (dx, dy) = ((inner[0] - b[0]) * up, (inner[1] - b[1]) * up);
+        for y in 0..inner[3] * up {
+            for x in 0..inner[2] * up {
+                whole.set(inner[0] * up + x, inner[1] * up + y, fitted.get(dx + x, dy + y));
+            }
+        }
+    }
+    fs::write(out, whole.png())?;
+    if let Some(p) = into {
+        paste(out, p)?;
+    }
+    Ok(true)
+}
+
+/// A picture turned `deg` degrees clockwise (0, 90, 180 or 270).
+fn turn(img: &Rgba, deg: u32) -> Rgba {
+    let (w, h) = (img.width, img.height);
+    match deg % 360 {
+        90 => {
+            let mut o = Rgba::new(h, w);
+            for y in 0..h {
+                for x in 0..w {
+                    o.set(h - 1 - y, x, img.get(x, y));
+                }
+            }
+            o
+        }
+        180 => {
+            let mut o = Rgba::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    o.set(w - 1 - x, h - 1 - y, img.get(x, y));
+                }
+            }
+            o
+        }
+        270 => turn(&turn(img, 180), 90),
+        _ => img.clone(),
+    }
+}
+
+/// How much of a piece's outline an enhanced frame keeps: both made solid
+/// where they aren't their flat backdrop (the piece's exact magenta; the
+/// frame's keyed as `gp theme fit` keys it), shrunk to the piece's game
+/// size (a cell solid when half its area is), and their overlap over their
+/// union. With whether that is at least `least`.
+fn outline_match(piece: &Path, frame: &Path, least: f64) -> Option<(f64, bool)> {
+    let p = Rgba::load(piece).ok()?;
+    let f = crate::theme_fit::clear_background(&Rgba::load(frame).ok()?);
+    // The piece is the game's sprite enlarged k times; find k by its
+    // runs of equal pixels is fragile, so shrink both to a fixed grid.
+    let (gw, gh) = (p.width.min(64), p.height.min(64));
+    let grid = |img: &Rgba, solid: &dyn Fn([u8; 4]) -> bool| -> Vec<bool> {
+        let mut out = vec![false; (gw * gh) as usize];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let (x0, x1) = (gx * img.width / gw, ((gx + 1) * img.width / gw).max(gx * img.width / gw + 1));
+                let (y0, y1) = (gy * img.height / gh, ((gy + 1) * img.height / gh).max(gy * img.height / gh + 1));
+                let (mut n, mut on) = (0u32, 0u32);
+                for y in y0..y1.min(img.height) {
+                    for x in x0..x1.min(img.width) {
+                        n += 1;
+                        if solid(img.get(x, y)) {
+                            on += 1;
+                        }
+                    }
+                }
+                out[(gy * gw + gx) as usize] = on * 2 >= n.max(1);
+            }
+        }
+        out
+    };
+    let a = grid(&p, &|c| c[3] >= 128 && c[..3] != [255, 0, 255]);
+    let b = grid(&f, &|c| c[3] >= 128);
+    let both = a.iter().zip(&b).filter(|(x, y)| **x && **y).count();
+    let either = a.iter().zip(&b).filter(|(x, y)| **x || **y).count();
+    if either == 0 {
+        return None;
+    }
+    let share = both as f64 / either as f64;
+    Some((share, share >= least))
+}
+
+/// Now, as seconds since 1970, for a record.
+fn chrono_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn select(m: &Manifest, only: &[String]) -> Result<Vec<Call>> {
     if only.is_empty() {
         return Ok(m.calls.clone());
@@ -1476,12 +1979,112 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         }
     }
     let manifest = Manifest::read(&sheets, &a.quality)?;
-    let calls = select(&manifest, &a.only)?;
+    let rom_game = tdir.join("roms.toml").is_file();
+    let mut calls = if a.enhance {
+        if !rom_game {
+            bail!("--enhance redraws the original's own frames, so it is for a game played from the player's ROM (one with a roms.toml)");
+        }
+        let (calls, said) = enhance_calls(
+            &manifest,
+            &a.only,
+            &tdir,
+            &run,
+            a.sheet.as_deref(),
+            &a.enhance_model,
+            &a.quality,
+            a.theme.as_deref(),
+            &a.leave_out,
+            a.slices,
+            a.rotate,
+            a.gray,
+            a.enhance_words.as_deref(),
+        )?;
+        for l in said {
+            eprintln!("{l}");
+        }
+        calls
+    } else {
+        select(&manifest, &a.only)?
+    };
+    // Pictures the person names go with every selected call.
+    let mut named: Vec<PathBuf> = Vec::new();
+    let asks = a
+        .with
+        .iter()
+        .map(|w| (w, "--ref", "Match the drawing style, outlines, shading and colors of @"))
+        .chain(a.shape.iter().map(|w| {
+            (w, "--shape", "Take the figure's shape, proportions and pose from @")
+        }))
+        .chain(a.character.iter().map(|w| {
+            (w, "--character", "It is the same character as in @")
+        }));
+    let swaps: Vec<(String, String, String)> = a
+        .swap
+        .iter()
+        .map(|w| {
+            let (what, rest) = w
+                .split_once('@')
+                .ok_or_else(|| anyhow!("--swap takes WHAT@TAG=FILE, not `{w}`"))?;
+            let (tag, file) = rest
+                .split_once('=')
+                .ok_or_else(|| anyhow!("--swap takes WHAT@TAG=FILE, not `{w}`"))?;
+            Ok((what.to_owned(), tag.to_owned(), file.to_owned()))
+        })
+        .collect::<Result<_>>()?;
+    for (what, tag, file) in &swaps {
+        // A picture with see-through parts (a glass) goes flattened onto
+        // white, so the model sees the object and not holes in it.
+        let mut file = PathBuf::from(file);
+        if let Ok(img) = Rgba::load(&file)
+            && img.pixels.iter().any(|p| p[3] < 255)
+        {
+            let mut flat = img.clone();
+            for p in &mut flat.pixels {
+                let a = u32::from(p[3]);
+                for k in 0..3 {
+                    p[k] = ((u32::from(p[k]) * a + 255 * (255 - a)) / 255) as u8;
+                }
+                p[3] = 255;
+            }
+            let out = run.join("pieces").join(format!("swap-{tag}.png"));
+            fs::create_dir_all(run.join("pieces"))?;
+            fs::write(&out, flat.png())?;
+            file = out;
+        }
+        for c in &mut calls {
+            c.refs.push((tag.clone(), Source::File(file.clone())));
+            c.prompt.push_str(&format!(
+                "\nWhere @orig shows a {what}, draw the {what} in @{tag} in its place instead, preserving its look and feel carefully.\n"
+            ));
+        }
+        if let Some(d) = file.parent() {
+            named.push(d.to_owned());
+        }
+    }
+    for (w, flag, says) in asks {
+        let Some((tag, file)) = w.split_once('=') else {
+            bail!("{flag} takes TAG=FILE, not `{w}`");
+        };
+        let file = PathBuf::from(file);
+        for c in &mut calls {
+            c.refs.push((tag.to_owned(), Source::File(file.clone())));
+            let tail = match flag {
+                "--shape" => ", and draw it new in the style above, not copied",
+                "--character" => ": the same face, hair, headwear, glasses, clothes and colors, drawn the same way; only the pose changes",
+                _ => "",
+            };
+            c.prompt.push_str(&format!("\n{says}{tag}{tail}.\n"));
+        }
+        if let Some(d) = file.parent() {
+            named.push(d.to_owned());
+        }
+    }
     // The card's own pictures may go too: they are the maker's.
     let given: Vec<&Path> = manifest.given.values().map(PathBuf::as_path).collect();
     let mut allowed: Vec<&Path> = vec![&sheets, &run];
     allowed.extend(given);
-    let errs = validate(&calls, paths, &allowed);
+    allowed.extend(named.iter().map(PathBuf::as_path));
+    let errs = validate(&calls, paths, &allowed, rom_game);
     let ledger = Ledger::open(&run.join("ledger.jsonl"))?;
     let again: BTreeSet<String> = if a.again {
         calls.iter().map(|c| c.id.clone()).collect()
@@ -1654,6 +2257,136 @@ fn paid_run(
         log: Vec::new(),
     };
     let first = runner.pass(&calls, again)?;
+    // Each enhanced frame against its piece: the new figure has to keep
+    // the original's outline, since the game lays other pictures (a
+    // glass, a hand, the counter) against it.
+    if a.enhance && a.rotate != 0 {
+        for c in calls.iter().filter(|c| c.id.starts_with("enhance:")) {
+            // Only a result this run made: a failed call leaves the
+            // earlier one, already turned back.
+            if !first.done.iter().any(|d| d == &c.id) || !c.out.is_file() {
+                continue;
+            }
+            if let Ok(img) = Rgba::load(&c.out) {
+                fs::write(&c.out, turn(&img, 360 - a.rotate).png())?;
+                if let Some((_, Source::File(p))) = c.refs.iter().find(|(t, _)| t == "orig")
+                    && let Ok(pi) = Rgba::load(p)
+                {
+                    fs::write(p, turn(&pi, 360 - a.rotate).png())?;
+                }
+                if let Some(p) = &c.paste {
+                    paste(&c.out, p)?;
+                }
+            }
+        }
+    }
+    if a.enhance && a.slices > 1 {
+        let mut frames: BTreeMap<String, Vec<&Call>> = BTreeMap::new();
+        for c in calls.iter().filter(|c| c.id.contains("#s")) {
+            let frame = c.id.split("#s").next().unwrap_or(&c.id).to_owned();
+            frames.entry(frame).or_default().push(c);
+        }
+        for (frame, secs) in &frames {
+            // Every section of the frame, made in this run or an earlier
+            // one (`--only CELL#sK` remakes one).
+            let Some((_, Source::File(sec))) = secs[0].refs.iter().find(|(t, _)| t == "orig") else {
+                continue;
+            };
+            let k0 = secs[0].id.rsplit("#s").next().unwrap_or("0");
+            let piece = PathBuf::from(sec.to_string_lossy().replace(&format!(".s{k0}.png"), ".png"));
+            let out = PathBuf::from(secs[0].out.to_string_lossy().replace(&format!(".s{k0}.png"), ".png"));
+            let parts: Vec<PathBuf> = (0..a.slices * a.slices)
+                .map(|k| out.with_extension(format!("s{k}.png")))
+                .collect();
+            let cell = frame.trim_start_matches("enhance:");
+            let paste = manifest.cell_call(cell, 0).and_then(|c| c.paste);
+            if stitch(&piece, &parts, a.slices, 8, &out, paste.as_ref())? {
+                runner.say(format!("{frame}: stitched from {} sections, {}", parts.len(), out.display()));
+            }
+        }
+    }
+    if a.enhance {
+        let mut stitched: Vec<Call> = Vec::new();
+        for c in calls.iter().filter(|c| c.id.contains("#s")) {
+            let (frame, k) = c.id.rsplit_once("#s").unwrap_or((&c.id, "0"));
+            if stitched.iter().any(|w| w.id == frame) {
+                continue;
+            }
+            let mut w = c.clone();
+            w.id = frame.to_owned();
+            w.out = PathBuf::from(c.out.to_string_lossy().replace(&format!(".s{k}.png"), ".png"));
+            if let Some((_, Source::File(f))) = w.refs.first_mut() {
+                *f = PathBuf::from(f.to_string_lossy().replace(&format!(".s{k}.png"), ".png"));
+            }
+            stitched.push(w);
+        }
+        for c in calls
+            .iter()
+            .filter(|c| c.id.starts_with("enhance:") && !c.id.contains("#s"))
+            .chain(stitched.iter())
+        {
+            let Some((_, Source::File(piece))) = c.refs.iter().find(|(t, _)| t == "orig") else {
+                continue;
+            };
+            if !c.out.is_file() {
+                continue;
+            }
+            if let Some((share, ok)) = outline_match(piece, &c.out, a.outline) {
+                runner.say(format!(
+                    "{}: outline {:.0}% of the original's{}",
+                    c.id,
+                    share * 100.0,
+                    if ok {
+                        String::new()
+                    } else {
+                        format!(", under {:.0}%: make it again (--again --only {})", a.outline * 100.0, c.cells.join(","))
+                    }
+                ));
+            }
+        }
+    }
+    // A record beside each frame made: what was sent and how, so it can be
+    // made again. The piece is from the player's ROM and is never kept, so
+    // the record names the command that draws it.
+    if a.enhance {
+        for c in calls.iter().filter(|c| c.id.starts_with("enhance:") && first.done.iter().any(|d| d == &c.id)) {
+            let cell = c.id.trim_start_matches("enhance:");
+            let cell = cell.split("#s").next().unwrap_or(cell);
+            let mut refs = Vec::new();
+            for (tag, s) in &c.refs {
+                if let Source::File(f) = s {
+                    let sha = fs::read(f).map(|b| { use sha2::Digest as _; hex::encode(sha2::Sha256::digest(&b)) }).unwrap_or_default();
+                    refs.push(json!({"tag": tag, "file": f, "sha256": sha}));
+                }
+            }
+            let parts: Vec<String> = manifest.cells.get(cell).map(|(m, _, _)| {
+                if m.parts.is_empty() {
+                    m.pictures.first().and_then(|p| p.first()).map(|p| vec![format!("{p}@0,0")]).unwrap_or_default()
+                } else {
+                    m.parts.iter().map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1])).collect()
+                }
+            }).unwrap_or_default();
+            let rec = json!({
+                "format": "gp-enhance 1",
+                "cell": cell,
+                "call": c.id,
+                "model": c.model,
+                "ratio": c.ratio,
+                "quality": c.quality,
+                "credits": c.credits,
+                "prompt": c.prompt,
+                "references": refs,
+                "piece": format!("gp theme look piece --game {} {}{}{}", tdir.display(), parts.join(" "), a.sheet.as_ref().map(|s| format!(" --sheet {}", s.display())).unwrap_or_default(), a.theme.as_ref().map(|s| format!(" --theme {}", s.display())).unwrap_or_default()),
+                "rotate": a.rotate,
+                "gray": a.gray,
+                "slices": a.slices,
+                "out": c.out,
+                "made": chrono_now(),
+            });
+            let f = c.out.with_extension("json");
+            fs::write(&f, serde_json::to_string_pretty(&rec)?)?;
+        }
+    }
     let mut rounds = Vec::new();
     let mut post = json!(null);
     if !a.no_fit && first.stopped.is_none() {
@@ -1977,7 +2710,7 @@ mod tests {
             roms: home.path().join("roms"),
         };
         let m = Manifest::read(t.path(), "high").unwrap();
-        assert!(validate(&m.calls, &paths, &[t.path()]).is_empty());
+        assert!(validate(&m.calls, &paths, &[t.path()], false).is_empty());
         let mut bad = m.calls.clone();
         bad[0].ratio = "7:3".into();
         bad[1].prompt = "x".repeat(1001);
@@ -1994,7 +2727,7 @@ mod tests {
         bad[3]
             .refs
             .push(("guide".into(), Source::File(kits.join("guide.png"))));
-        let errs = validate(&bad, &paths, &[t.path(), kits.as_path()]).join("\n");
+        let errs = validate(&bad, &paths, &[t.path(), kits.as_path()], false).join("\n");
         assert!(errs.contains("no ratio 7:3"), "{errs}");
         assert!(errs.contains("1001 characters"), "{errs}");
         assert!(errs.contains("tag `no`"), "{errs}");
