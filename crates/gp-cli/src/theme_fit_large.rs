@@ -535,7 +535,17 @@ fn keep_kept_pens(
     let side = gp_look::board::SPRITE_SIZE[0];
     for (i, pen) in pens.iter().enumerate() {
         let (x, y) = (i as u32 % side, i as u32 / side);
+        // Nothing inside a box the theme cuts the sprite in (its glass: the
+        // pens it keeps there are the original's own logo, owner
+        // 2026-11-29: the bowtie showed through our picture), nor where the
+        // original is clear or the theme clears a pen.
+        let in_box = rules.recolor.iter().filter(|r| r.build == name).any(|r| {
+            r.area.is_some_and(|[x0, y0, x1, y1]| {
+                (u32::from(x0)..=u32::from(x1)).contains(&x) && (u32::from(y0)..=u32::from(y1)).contains(&y)
+            })
+        });
         let cleared = *pen == 0
+            || in_box
             || rules.recolor.iter().filter(|r| r.build == name).any(|r| {
                 r.area.is_none_or(|[x0, y0, x1, y1]| {
                     (u32::from(x0)..=u32::from(x1)).contains(&x)
