@@ -141,21 +141,25 @@ pub(crate) fn conform(
     );
     // The picture's pixel moved by (k, dx, dy) to (x, y): the one it came
     // from, when it is on the picture.
-    let from = |x: f64, y: f64, k: f64, dx: f64, dy: f64| -> Option<(u32, u32)> {
-        let sx = ax + (x - ax - dx) / k;
-        let sy = ay + (y - ay - dy) / k;
+    // k packs the width scale and the height scale (kx, ky): a figure
+    // drawn a little slimmer or squatter than the original covers its
+    // outline before anything is filled (owner 2026-11-29: the gaps
+    // filled were the stretching he saw).
+    let from = |x: f64, y: f64, k: (f64, f64), dx: f64, dy: f64| -> Option<(u32, u32)> {
+        let sx = ax + (x - ax - dx) / k.0;
+        let sy = ay + (y - ay - dy) / k.1;
         if sx < 0.0 || sy < 0.0 || sx >= f64::from(pic.width) || sy >= f64::from(pic.height) {
             return None;
         }
         Some((sx as u32, sy as u32))
     };
-    let solid_at = |x: f64, y: f64, k: f64, dx: f64, dy: f64| {
+    let solid_at = |x: f64, y: f64, k: (f64, f64), dx: f64, dy: f64| {
         from(x, y, k, dx, dy).is_some_and(|(sx, sy)| pic.get(sx, sy)[3] >= 128)
     };
     // The search, on each game pixel's middle: shared over either.
-    let mut best = (1.0, 0.0, 0.0);
+    let mut best = ((1.0, 1.0), 0.0, 0.0);
     if search {
-        let score = |k: f64, dx: f64, dy: f64| {
+        let score = |k: (f64, f64), dx: f64, dy: f64| {
             let (mut both, mut either) = (0u32, 0u32);
             for gy in 0..size[1] {
                 for gx in 0..size[0] {
@@ -177,9 +181,10 @@ pub(crate) fn conform(
         };
         let step = (scale / 2).max(1) as i64;
         let reach = 2 * s;
-        let mut top = score(1.0, 0.0, 0.0);
-        for ki in 0..10 {
-            let k = 0.8 + 0.05 * f64::from(ki);
+        let mut top = score((1.0, 1.0), 0.0, 0.0);
+        for (ki, ri) in (0..10).flat_map(|ki| (0..5).map(move |ri| (ki, ri))) {
+            let kx = 0.8 + 0.05 * f64::from(ki);
+            let k = (kx, kx * (0.9 + 0.05 * f64::from(ri)));
             let mut dy = -reach;
             while dy <= reach {
                 let mut dx = -reach;
@@ -238,18 +243,39 @@ pub(crate) fn conform(
     if queue.is_empty() {
         return None;
     }
-    while let Some((x, y)) = queue.pop_front() {
-        let c = near[y * w + x];
-        for (nx, ny) in [
-            (x.wrapping_sub(1), y),
-            (x + 1, y),
-            (x, y.wrapping_sub(1)),
-            (x, y + 1),
-        ] {
-            if nx < w && ny < h && near[ny * w + nx].is_none() {
-                near[ny * w + nx] = c;
-                queue.push_back((nx, ny));
+    // A gap filled a ring at a time, each pixel the mean of its filled
+    // neighbours (all eight), so no colour is dragged across it in streaks.
+    drop(queue);
+    loop {
+        let mut ring: Vec<(usize, [u8; 4])> = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if near[y * w + x].is_some() {
+                    continue;
+                }
+                let (mut n, mut sum) = (0u32, [0u32; 3]);
+                for (ox, oy) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x as i64 + ox, y as i64 + oy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    if let Some(c) = near[ny as usize * w + nx as usize] {
+                        n += 1;
+                        for i in 0..3 {
+                            sum[i] += u32::from(c[i]);
+                        }
+                    }
+                }
+                if n > 0 {
+                    ring.push((y * w + x, [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]));
+                }
             }
+        }
+        if ring.is_empty() {
+            break;
+        }
+        for (i, c) in ring {
+            near[i] = Some(c);
         }
     }
     let mut img = Rgba::new(pic.width, pic.height);
