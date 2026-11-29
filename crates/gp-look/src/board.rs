@@ -1921,8 +1921,12 @@ impl BoardArt {
         let unseen = self.unseen(w, &full, bare.as_ref());
         let mut bodies = vec![None; n];
         let mut order = vec![u32::MAX; n];
-        // By body: which of its sprites the theme draws (the last named).
+        // By body: which of its sprites the theme draws (the last named),
+        // and its other sprites the theme draws too (a guest's head and the
+        // hand on his mug, owner 2026-11-29: with one picture a body, the
+        // head snapped back to the board's), each a draw after the bodies.
         let mut chosen: Vec<Option<Option<usize>>> = vec![None; n];
+        let mut more: Vec<(usize, Option<usize>, gp_present::Draw, u32)> = Vec::new();
         for d in &full.drawn {
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
@@ -1933,6 +1937,9 @@ impl BoardArt {
                     .or_else(|| pic(&sprite_name(entity, d.code))),
                 bodies.get_mut(d.body),
             ) {
+                if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body]) {
+                    more.push((d.body, prev_part, *prev, order[d.body]));
+                }
                 chosen[d.body] = Some(d.extra);
                 *b = Some(gp_present::Draw {
                     pic: p,
@@ -2047,12 +2054,19 @@ impl BoardArt {
             .filter(|st| theme.art.rules.pics.iter().any(|p| p.build == *st))
             .or(full.screen.as_deref())
             .and_then(pic);
+        let mut bodies = bodies;
+        let mut order = order;
+        for (_, _, d, o) in &more {
+            bodies.push(Some(*d));
+            order.push(*o);
+        }
+        let all = bodies.len();
         let scene = gp_present::Scene {
             level,
             cells,
-            behind: vec![false; n],
-            front: vec![false; n],
-            name_table: vec![false; n],
+            behind: vec![false; all],
+            front: vec![false; all],
+            name_table: vec![false; all],
             bodies,
             rank: order,
             ..gp_present::Scene::default()
@@ -2076,14 +2090,14 @@ impl BoardArt {
                 wall: 0,
                 hud: [0, 0],
             },
-            alpha: vec![255; n],
+            alpha: vec![255; all],
             ..gp_present::view::Framed::default()
         };
         let f = theme
             .painter
             .frame(&theme.art, &theme.present, &framed, SCREEN_SIZE[1]);
         // What the board still draws: what the theme left as the game's own.
-        let mut keep_body = vec![false; n];
+        let mut keep_body = vec![false; all];
         let mut keep_cell = unnamed;
         let mut keep_screen = false;
         for d in &f.draws {
@@ -2113,8 +2127,18 @@ impl BoardArt {
         }
         for i in 0..n {
             let themed = framed_named(&framed.scene, i) && !keep_body[i];
+            // Its sprites the theme draws: the chosen one and any more.
+            let others: Vec<Option<usize>> = more
+                .iter()
+                .enumerate()
+                .filter(|(k, (b, ..))| *b == i && !keep_body[n + k])
+                .map(|(_, (_, part, ..))| *part)
+                .collect();
             match chosen[i] {
-                Some(part) if themed && sprites[i] > 1 => omit.parts.push((i, part)),
+                Some(part) if themed && sprites[i] > 1 + others.len() => {
+                    omit.parts.push((i, part));
+                    omit.parts.extend(others.into_iter().map(|p| (i, p)));
+                }
                 _ => omit.bodies[i] = themed || unseen[i],
             }
         }
@@ -2921,6 +2945,23 @@ asset = "stage2"
             t.picture.pens[y * video::WIDTH + x] & video::SPRITE_BIT,
             video::SPRITE_BIT,
             "the other sprite is left to the theme"
+        );
+        // A theme naming both of the body's pictures (a guest's head and
+        // the hand on his mug) draws both, and the board neither.
+        let mut both = art
+            .theme("gp-art 1\nscale 2\npic sprite-player-01 mug.png 32 32 0 0\npic sprite-player-02 head.png 32 32 0 0\n")
+            .unwrap();
+        let t = art.themed(&mut both, &w, &[true], &[u32::MAX]).unwrap();
+        let arts = t
+            .frame
+            .draws
+            .iter()
+            .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
+            .count();
+        assert_eq!(arts, 2, "both pictures are the theme's");
+        assert!(
+            !t.picture.pens.iter().any(|p| p & video::SPRITE_BIT != 0),
+            "the board draws none of the body"
         );
         // A body in entry 5 has its other sprite in entry 6, the one after
         // its own, above every entry below; with 6 taken by another body
