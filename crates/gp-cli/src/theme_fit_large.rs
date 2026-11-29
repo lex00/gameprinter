@@ -268,6 +268,71 @@ pub(crate) fn conform(
     let solid = |img: &Rgba, x: i64, y: i64| {
         x >= 0 && y >= 0 && x < i64::from(img.width) && y < i64::from(img.height) && img.get(x as u32, y as u32)[3] >= 128
     };
+    // The edge's own colors are the model's fringe (its light backdrop
+    // blended in: white rims round a hat, owner 2026-11-29): every pixel
+    // within FRINGE of the outside takes the color of the nearest pixel
+    // deeper in, where the figure has one (a part thinner than that keeps
+    // its own).
+    const FRINGE: u32 = 3;
+    let (iw, ih) = (img.width as usize, img.height as usize);
+    let mut depth = vec![u32::MAX; iw * ih];
+    let mut q = std::collections::VecDeque::new();
+    for y in 0..ih {
+        for x in 0..iw {
+            if !solid(&img, x as i64, y as i64) {
+                depth[y * iw + x] = 0;
+                q.push_back((x, y));
+            }
+        }
+    }
+    // Past the picture's sides is outside too.
+    for y in 0..ih {
+        for x in 0..iw {
+            if depth[y * iw + x] == u32::MAX && (x == 0 || y == 0 || x + 1 == iw || y + 1 == ih) {
+                depth[y * iw + x] = 1;
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let d = depth[y * iw + x];
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx < iw && ny < ih && depth[ny * iw + nx] == u32::MAX {
+                depth[ny * iw + nx] = d + 1;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    let mut from: Vec<Option<[u8; 4]>> = vec![None; iw * ih];
+    let mut q = std::collections::VecDeque::new();
+    for y in 0..ih {
+        for x in 0..iw {
+            let d = depth[y * iw + x];
+            if d > FRINGE && d != u32::MAX {
+                from[y * iw + x] = Some(img.get(x as u32, y as u32));
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        let c = from[y * iw + x];
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx < iw && ny < ih && from[ny * iw + nx].is_none() && depth[ny * iw + nx] >= 1 {
+                from[ny * iw + nx] = c;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    for y in 0..ih {
+        for x in 0..iw {
+            let d = depth[y * iw + x];
+            if (1..=FRINGE).contains(&d)
+                && let Some(c) = from[y * iw + x]
+            {
+                img.set(x as u32, y as u32, c);
+            }
+        }
+    }
     let mut ring = Vec::new();
     for y in 0..img.height {
         for x in 0..img.width {
