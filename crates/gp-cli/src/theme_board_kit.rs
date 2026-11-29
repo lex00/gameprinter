@@ -1303,8 +1303,19 @@ screen = "stage"
         )
         .unwrap();
 
-        let o =
-            crate::theme_fit_large::fit_large(&game, &sheets, &out, Some(1), None, None, None, &[], None, &paths).unwrap();
+        let o = crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            &out,
+            Some(1),
+            None,
+            None,
+            None,
+            &[],
+            None,
+            &paths,
+        )
+        .unwrap();
         let art = std::fs::read_to_string(out.join("theme/art.txt")).unwrap();
         let pics: Vec<&str> = art
             .lines()

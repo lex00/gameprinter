@@ -270,7 +270,11 @@ pub(crate) fn conform(
     // behind the counter, so the picture's edge is no outline (owner
     // 2026-11-29: dark lines drawn across the bartender where his parts meet).
     let solid = |img: &Rgba, x: i64, y: i64| {
-        x < 0 || y < 0 || x >= i64::from(img.width) || y >= i64::from(img.height) || img.get(x as u32, y as u32)[3] >= 128
+        x < 0
+            || y < 0
+            || x >= i64::from(img.width)
+            || y >= i64::from(img.height)
+            || img.get(x as u32, y as u32)[3] >= 128
     };
     // The edge's own colors are the model's fringe (its light backdrop
     // blended in: white rims round a hat, owner 2026-11-29): every pixel
@@ -291,7 +295,12 @@ pub(crate) fn conform(
     }
     while let Some((x, y)) = q.pop_front() {
         let d = depth[y * iw + x];
-        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
             if nx < iw && ny < ih && depth[ny * iw + nx] == u32::MAX {
                 depth[ny * iw + nx] = d + 1;
                 q.push_back((nx, ny));
@@ -311,7 +320,12 @@ pub(crate) fn conform(
     }
     while let Some((x, y)) = q.pop_front() {
         let c = from[y * iw + x];
-        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
             if nx < iw && ny < ih && from[ny * iw + nx].is_none() && depth[ny * iw + nx] >= 1 {
                 from[ny * iw + nx] = c;
                 q.push_back((nx, ny));
@@ -333,7 +347,9 @@ pub(crate) fn conform(
         for x in 0..img.width {
             let (xi, yi) = (i64::from(x), i64::from(y));
             if solid(&img, xi, yi)
-                && [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(ox, oy)| !solid(&img, xi + ox, yi + oy))
+                && [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|(ox, oy)| !solid(&img, xi + ox, yi + oy))
             {
                 ring.push((x, y));
             }
@@ -356,7 +372,8 @@ fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale
         let Some([x0, y0, x1, y1]) = rc.area else {
             continue;
         };
-        let cleared = (1..16u8).all(|pen| rc.colors.iter().any(|(n, to)| *n == pen && to.is_none()));
+        let cleared =
+            (1..16u8).all(|pen| rc.colors.iter().any(|(n, to)| *n == pen && to.is_none()));
         if !cleared {
             continue;
         }
@@ -440,14 +457,21 @@ fn body_name(name: &str) -> &str {
 /// only its pixels where the original's pen is one the rules keep, so the
 /// new hand takes the old hand's place and the theme's picture shows
 /// around it.
-fn keep_kept_pens(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, pens: &[u8], scale: u32) -> Rgba {
+fn keep_kept_pens(
+    rules: &gp_present::art::ArtRules,
+    name: &str,
+    mut img: Rgba,
+    pens: &[u8],
+    scale: u32,
+) -> Rgba {
     let side = gp_look::board::SPRITE_SIZE[0];
     for (i, pen) in pens.iter().enumerate() {
         let (x, y) = (i as u32 % side, i as u32 / side);
         let cleared = *pen == 0
             || rules.recolor.iter().filter(|r| r.build == name).any(|r| {
                 r.area.is_none_or(|[x0, y0, x1, y1]| {
-                    (u32::from(x0)..=u32::from(x1)).contains(&x) && (u32::from(y0)..=u32::from(y1)).contains(&y)
+                    (u32::from(x0)..=u32::from(x1)).contains(&x)
+                        && (u32::from(y0)..=u32::from(y1)).contains(&y)
                 }) && r.colors.iter().any(|(n, to)| n == pen && to.is_none())
             });
         if cleared {
@@ -692,7 +716,7 @@ fn body_of(local: Option<&Local>, slot: &ArtSlot, name: &str, frame: usize) -> O
 }
 
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn fit_large(
     game: &Path,
     sheets: &Path,
@@ -709,8 +733,11 @@ pub(crate) fn fit_large(
     // region of it.
     let colors_ref: Option<(Rgba, [u32; 4])> = match colors_from {
         Some(f) => {
-            let img = clear_background(&Rgba::load(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
-            let b = solid_box(&img).ok_or_else(|| anyhow::anyhow!("{}: no figure in it", f.display()))?;
+            let img = clear_background(
+                &Rgba::load(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?,
+            );
+            let b = solid_box(&img)
+                .ok_or_else(|| anyhow::anyhow!("{}: no figure in it", f.display()))?;
             Some((img, b))
         }
         None => None,
@@ -769,12 +796,18 @@ pub(crate) fn fit_large(
     // The pictures an earlier fit made from a cell (made-from.txt's `cell`
     // lines): fitted again, not kept as the theme's own (owner 2026-11-29:
     // a refit over its own output silently changed nothing).
-    let fitted_before: std::collections::BTreeSet<String> = fs::read_to_string(theme.join(MADE_FROM))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| l.starts_with("cell "))
-        .flat_map(|l| l.split_whitespace().skip(3).map(str::to_owned).collect::<Vec<_>>())
-        .collect();
+    let fitted_before: std::collections::BTreeSet<String> =
+        fs::read_to_string(theme.join(MADE_FROM))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("cell "))
+            .flat_map(|l| {
+                l.split_whitespace()
+                    .skip(3)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -804,7 +837,8 @@ pub(crate) fn fit_large(
                 };
                 let mut line = format!("cell {} {}", s.id, c.cell);
                 let fig_size = c.size;
-                let part_at: BTreeMap<String, [u32; 2]> = c.parts.iter().map(|p| (p.picture.clone(), [p.at[0].max(0) as u32, p.at[1].max(0) as u32])).collect();
+                let part_at: BTreeMap<String, [u32; 2]> =
+                    c.parts.iter().map(|p| (p.picture.clone(), p.at)).collect();
                 for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
                     let img = match (&colors_ref, part_at.get(&name)) {
                         (Some((r, rb)), Some(at)) => {
@@ -835,8 +869,11 @@ pub(crate) fn fit_large(
                     let partial = name.starts_with("sprite-")
                         && rules.recolor.iter().any(|r| r.build == name);
                     if drawn.contains_key(&out_name)
-                        || (rules.pics.iter().any(|p| p.build == out_name) && !fitted_before.contains(&out_name))
-                        || (!partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
+                        || (rules.pics.iter().any(|p| p.build == out_name)
+                            && !fitted_before.contains(&out_name))
+                        || (!partial
+                            && rules.pics.iter().all(|p| p.build != name)
+                            && rules.also.iter().any(|p| p.build == name))
                     {
                         continue;
                     }
@@ -860,7 +897,10 @@ pub(crate) fn fit_large(
                         let pens = pens_of
                             .entry(name.clone())
                             .or_insert_with(|| {
-                                let code = name.rsplit('-').next().and_then(|c| u16::from_str_radix(c, 16).ok())?;
+                                let code = name
+                                    .rsplit('-')
+                                    .next()
+                                    .and_then(|c| u16::from_str_radix(c, 16).ok())?;
                                 board_art.as_ref()?.sprite_pens(code)
                             })
                             .clone();
@@ -962,7 +1002,9 @@ pub(crate) fn fit_large(
             let Some(rest) = name.strip_prefix("sprite-") else {
                 continue;
             };
-            let (body, at) = rest.split_once('@').map_or((rest, None), |(b, k)| (b, Some(k)));
+            let (body, at) = rest
+                .split_once('@')
+                .map_or((rest, None), |(b, k)| (b, Some(k)));
             let Some((_, code)) = body.rsplit_once('-') else {
                 continue;
             };
@@ -985,8 +1027,14 @@ pub(crate) fn fit_large(
                 // Only where the theme cuts the code the same way: a
                 // picture cut to a guest's hand would erase another
                 // entity's whole sprite.
+                #[allow(clippy::type_complexity)]
                 let cuts = |n: &str| -> Vec<(Option<[u8; 4]>, Vec<(u8, Option<[u8; 3]>)>)> {
-                    rules.recolor.iter().filter(|r| r.build == n).map(|r| (r.area, r.colors.clone())).collect()
+                    rules
+                        .recolor
+                        .iter()
+                        .filter(|r| r.build == n)
+                        .map(|r| (r.area, r.colors.clone()))
+                        .collect()
                 };
                 if cuts(&plain) != cuts(body_name(name)) {
                     continue;
@@ -998,7 +1046,13 @@ pub(crate) fn fit_large(
                 if drawn.contains_key(&n) || rules.pics.iter().any(|p| p.build == n) {
                     continue;
                 }
-                more.push((n, Drawn { img: d.img.clone(), size: d.size }));
+                more.push((
+                    n,
+                    Drawn {
+                        img: d.img.clone(),
+                        size: d.size,
+                    },
+                ));
             }
         }
         for (n, d) in more {

@@ -573,7 +573,7 @@ fn side_by_side(
         }
     }
     let themed_board = board(&t.picture, true);
-    let sub = i64::from(gp_present::art::ART_SUB);
+    let sub = gp_present::art::ART_SUB;
     for (k, d) in t.frame.draws.iter().enumerate() {
         if k == t.board_at {
             paint_board(&mut img, &themed_board, w);

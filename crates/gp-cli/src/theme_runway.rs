@@ -186,15 +186,29 @@ pub fn credits(model: &str, ratio: &str, quality: Option<&str>, outputs: u32) ->
         }
         // 1K and 2K tiers, 2026-11-28 (4K is dearer and never asked for).
         "nano_banana_2.1" => {
-            if longer_side(ratio) > 1600 { 6 } else { 4 }
+            if longer_side(ratio) > 1600 {
+                6
+            } else {
+                4
+            }
         }
         "seedream5.5" => {
-            if longer_side(ratio) > 1600 || ratio == "auto_2k" { 4 } else { 2 }
+            if longer_side(ratio) > 1600 || ratio == "auto_2k" {
+                4
+            } else {
+                2
+            }
         }
         "gemini_image3.1_flash" => {
-            if longer_side(ratio) > 1600 { 11 } else { 7 }
+            if longer_side(ratio) > 1600 {
+                11
+            } else {
+                7
+            }
         }
-        m => bail!("no price for model `{m}` (gen4_image, gen4_image_turbo, gpt_image_2, nano_banana_2.1, seedream5.5, gemini_image3.1_flash)"),
+        m => bail!(
+            "no price for model `{m}` (gen4_image, gen4_image_turbo, gpt_image_2, nano_banana_2.1, seedream5.5, gemini_image3.1_flash)"
+        ),
     };
     Ok(per * outputs.max(1))
 }

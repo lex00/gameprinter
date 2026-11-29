@@ -233,8 +233,8 @@ pub enum LookCmd {
     /// generate --shape`: an image model redraws the frame from it. A
     /// picture of your ROM's game, written outside any repo.
     ///
-    /// Example: gp theme look piece --game tapper sprite-customer-1f@0,0
-    /// sprite-customer-24@32,0 -o ~/pieces/guest-drink.png
+    /// Example: gp theme look piece --game rooftop sprite-walker-1f@0,0
+    /// sprite-walker-24@32,0 -o ~/pieces/walker-step.png
     Piece {
         /// The game: its folder, or its name in the games checkout.
         #[arg(long)]
@@ -2657,13 +2657,13 @@ fn made_from(
                         .is_some_and(|(plain, _)| v.iter().any(|x| x.as_str() == plain)) =>
             {
                 wrong.push(format!(
-                "line {line}: {name}, but that cell stands for {}",
-                v.iter()
-                    .take(4)
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+                    "line {line}: {name}, but that cell stands for {}",
+                    v.iter()
+                        .take(4)
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
             }
             Some(_) => {}
         }

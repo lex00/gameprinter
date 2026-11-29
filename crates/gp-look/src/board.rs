@@ -1321,7 +1321,10 @@ impl BoardArt {
             }
             for c in 0..codes {
                 for bank in 0..4u8 {
-                    out.push((banked_sprite_name(&self.kind_names[k], c, bank), SPRITE_SIZE));
+                    out.push((
+                        banked_sprite_name(&self.kind_names[k], c, bank),
+                        SPRITE_SIZE,
+                    ));
                 }
             }
         }
@@ -1833,10 +1836,13 @@ impl BoardArt {
             // name's where the theme names the banked picture at all (in a
             // rule or a picture), else the plain name's.
             let of_bank = has_pic(&banked) || rules.iter().any(|r| r.build == banked);
-            for rule in rules
-                .iter()
-                .filter(|r| if of_bank { r.build == banked } else { r.build == name })
-            {
+            for rule in rules.iter().filter(|r| {
+                if of_bank {
+                    r.build == banked
+                } else {
+                    r.build == name
+                }
+            }) {
                 let color = ((!d.flags & 3) << 4) & 0x30;
                 let (hf, vf) = (d.flags & 0x10 != 0, d.flags & 0x20 != 0);
                 for y in 0..32usize {
@@ -1967,7 +1973,8 @@ impl BoardArt {
                     .or_else(|| pic(&sprite_name(entity, d.code))),
                 bodies.get_mut(d.body),
             ) {
-                if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body]) {
+                if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body])
+                {
                     more.push((d.body, prev_part, *prev, order[d.body]));
                 }
                 chosen[d.body] = Some(d.extra);
@@ -2084,8 +2091,6 @@ impl BoardArt {
             .filter(|st| theme.art.rules.pics.iter().any(|p| p.build == *st))
             .or(full.screen.as_deref())
             .and_then(pic);
-        let mut bodies = bodies;
-        let mut order = order;
         for (_, _, d, o) in &more {
             bodies.push(Some(*d));
             order.push(*o);
@@ -2162,7 +2167,8 @@ impl BoardArt {
             // (owner 2026-11-29: a guest's head drawn twice, his new one
             // and the board's, beside a hand with no picture).
             let mut drawn_here: Vec<Option<usize>> = Vec::new();
-            if framed_named(&framed.scene, i) && !keep_body[i]
+            if framed_named(&framed.scene, i)
+                && !keep_body[i]
                 && let Some(part) = chosen[i]
             {
                 drawn_here.push(part);
@@ -3018,11 +3024,16 @@ asset = "stage2"
             !t.picture.pens.contains(&(video::SPRITE_BIT | 3)) || {
                 let other = art.draw(&w, &[true], &[u32::MAX]).unwrap();
                 let r = other.drawn[0].rect;
-                (0..32).all(|dy| (0..32).all(|dx| {
-                    let (x, y) = ((r[0] + dx) as usize, (r[1] + dy) as usize);
-                    x >= video::WIDTH || y >= video::HEIGHT || t.picture.pens[y * video::WIDTH + x] & video::SPRITE_BIT == 0
-                        || other.drawn[1].rect[0] <= r[0] + dx && r[0] + dx < other.drawn[1].rect[0] + 32
-                }))
+                (0..32).all(|dy| {
+                    (0..32).all(|dx| {
+                        let (x, y) = ((r[0] + dx) as usize, (r[1] + dy) as usize);
+                        x >= video::WIDTH
+                            || y >= video::HEIGHT
+                            || t.picture.pens[y * video::WIDTH + x] & video::SPRITE_BIT == 0
+                            || other.drawn[1].rect[0] <= r[0] + dx
+                                && r[0] + dx < other.drawn[1].rect[0] + 32
+                    })
+                })
             },
             "the board draws none of the sprite the theme draws"
         );

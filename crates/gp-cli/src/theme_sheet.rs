@@ -845,9 +845,10 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
         return out;
     };
     let (id, _, _) = crate::theme_kit::manifest(tdir);
-    let local: Option<Local> = fs::read_to_string(crate::theme_kit::local_dir(paths, &id).join("local.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let local: Option<Local> =
+        fs::read_to_string(crate::theme_kit::local_dir(paths, &id).join("local.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
     let Ok((kit, _)) = crate::theme_kit::kit_with_local(&m, &id, tdir, local.as_ref()) else {
         return out;
     };
@@ -891,7 +892,11 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
 /// name; a picture with only its code for words has none.
 fn picture_words(m: &gp_model::Model, kit: &crate::theme_kit::Kit) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for a in kit.art.iter().filter(|a| a.kind == crate::theme_board_kit::SPRITE) {
+    for a in kit
+        .art
+        .iter()
+        .filter(|a| a.kind == crate::theme_board_kit::SPRITE)
+    {
         for (k, n) in a.frame_names.iter().enumerate() {
             let Some(w) = a.poses.get(k).filter(|p| !p.trim().is_empty()) else {
                 continue;
@@ -1201,8 +1206,17 @@ pub fn sheet_cmd(
             .filter(|a| a.kind == "sprite" || a.kind == crate::theme_board_kit::SPRITE)
     };
     let short = |a: &ArtSlot| {
-        let first = a.description.split([';', ':', '(', ',']).next().unwrap_or("").trim();
-        if first.is_empty() { a.label.clone() } else { format!("{} ({first})", a.label) }
+        let first = a
+            .description
+            .split([';', ':', '(', ','])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if first.is_empty() {
+            a.label.clone()
+        } else {
+            format!("{} ({first})", a.label)
+        }
     };
     let mut cast: Vec<String> = Vec::new();
     for a in sprites().filter(|a| a.role == "player") {
@@ -1223,8 +1237,16 @@ pub fn sheet_cmd(
     }
     let board = format!(
         "A style board for an original 2D video game. No text, no letters, no logos.\n{style_text}Show, on a plain light background: a row of the palette's color swatches; the game's cast, each a full figure: {}; and its things: {}. Everything original; no character from any existing game.\n",
-        if cast.is_empty() { "the hero and two others".to_owned() } else { cast.join("; ") },
-        if things.is_empty() { "a few of its props".to_owned() } else { things.join(", ") },
+        if cast.is_empty() {
+            "the hero and two others".to_owned()
+        } else {
+            cast.join("; ")
+        },
+        if things.is_empty() {
+            "a few of its props".to_owned()
+        } else {
+            things.join(", ")
+        },
     );
     refs.push(RefJob {
         id: "style-board".into(),
@@ -1272,7 +1294,11 @@ pub fn sheet_cmd(
         // A slot that draws several characters gets a turnaround of each,
         // `turn-KEY-N`, and none of them all together.
         let whom: Vec<(String, String, Option<usize>)> = if a.cast.is_empty() {
-            vec![(rid.clone(), format!("{} ({})", a.label, a.description), None)]
+            vec![(
+                rid.clone(),
+                format!("{} ({})", a.label, a.description),
+                None,
+            )]
         } else {
             a.cast
                 .iter()
@@ -1467,7 +1493,11 @@ pub fn sheet_cmd(
                 .iter()
                 .find(|p| p.slot.id == s.id)
                 .and_then(|p| p.member)
-                .filter(|m| cells.iter().all(|p| p.slot.id != s.id || p.member == Some(*m)))
+                .filter(|m| {
+                    cells
+                        .iter()
+                        .all(|p| p.slot.id != s.id || p.member == Some(*m))
+                })
                 .and_then(|m| s.cast.get(m));
             match one {
                 Some(c) => gpt.push_str(&format!(

@@ -257,7 +257,8 @@ fn keep_ref(run: &Path, f: &Path, sha: &str) -> Option<PathBuf> {
 fn replay_call(c: &mut Call, run: &Path) -> Result<()> {
     let rec_path = c.out.with_extension("json");
     let rec: Value = serde_json::from_str(
-        &fs::read_to_string(&rec_path).with_context(|| format!("{}: no record to replay ({})", c.id, rec_path.display()))?,
+        &fs::read_to_string(&rec_path)
+            .with_context(|| format!("{}: no record to replay ({})", c.id, rec_path.display()))?,
     )?;
     let s = |k: &str| rec.get(k).and_then(Value::as_str).map(str::to_owned);
     c.prompt = s("prompt").ok_or_else(|| anyhow!("{}: its record has no prompt", c.id))?;
@@ -266,10 +267,28 @@ fn replay_call(c: &mut Call, run: &Path) -> Result<()> {
     c.quality = s("quality");
     c.background = (c.model == "gpt_image_2").then(|| "opaque".into());
     let mut refs = Vec::new();
-    for r in rec.get("references").and_then(Value::as_array).into_iter().flatten() {
-        let tag = r.get("tag").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let sha = r.get("sha256").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let hash = |f: &Path| fs::read(f).ok().map(|b| { use sha2::Digest as _; hex::encode(sha2::Sha256::digest(&b)) });
+    for r in rec
+        .get("references")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let tag = r
+            .get("tag")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let sha = r
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let hash = |f: &Path| {
+            fs::read(f).ok().map(|b| {
+                use sha2::Digest as _;
+                hex::encode(sha2::Sha256::digest(&b))
+            })
+        };
         let kept = run.join("kept").join(format!("{sha}.png"));
         let file = if kept.is_file() && hash(&kept).as_deref() == Some(sha.as_str()) {
             kept
@@ -287,7 +306,11 @@ fn replay_call(c: &mut Call, run: &Path) -> Result<()> {
                 let tmp = run.join("kept").join(format!("{sha}.try.png"));
                 fs::create_dir_all(run.join("kept"))?;
                 for k in 1..=8u32 {
-                    let o = gp()?.args(&args).args(["--scale", &k.to_string(), "-o"]).arg(&tmp).output()?;
+                    let o = gp()?
+                        .args(&args)
+                        .args(["--scale", &k.to_string(), "-o"])
+                        .arg(&tmp)
+                        .output()?;
                     if !o.status.success() {
                         continue;
                     }
@@ -712,7 +735,8 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     // (`sheet-01.png` beside `sheet-01.out.png`).
     if !p.sheet.is_file() {
         let grid = p.sheet.to_string_lossy().replace(".out.png", ".png");
-        fs::copy(&grid, &p.sheet).with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
+        fs::copy(&grid, &p.sheet)
+            .with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
     }
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
     // The result's own ground (a model paints its own pale backdrop, not
@@ -748,7 +772,10 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     let small = crate::theme_paper::scale_to(&img, iw, ih);
     let [cx, cy, cw, ch] = p.clear.unwrap_or(p.rect);
     let (cx, cy) = ((f64::from(cx) * sx) as u32, (f64::from(cy) * sy) as u32);
-    let (cw, ch) = (((f64::from(cw) * sx) as u32).max(1), ((f64::from(ch) * sy) as u32).max(1));
+    let (cw, ch) = (
+        ((f64::from(cw) * sx) as u32).max(1),
+        ((f64::from(ch) * sy) as u32).max(1),
+    );
     for yy in 0..ch {
         for xx in 0..cw {
             if cx + xx < sheet.width && cy + yy < sheet.height {
@@ -781,12 +808,18 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
             // (owner 2026-11-29: stretched to the box, he looked squashed
             // or pulled), standing on the box's bottom, centred across it.
             let (bx, by) = ((f64::from(fx) * sx) as u32, (f64::from(fy) * sy) as u32);
-            let (bw, bh) = (((f64::from(fw) * sx) as u32).max(1), ((f64::from(fh) * sy) as u32).max(1));
+            let (bw, bh) = (
+                ((f64::from(fw) * sx) as u32).max(1),
+                ((f64::from(fh) * sy) as u32).max(1),
+            );
             // The original's height: his head reaches where the original's
             // does (a fit inside the box left gaps conform filled with
             // stripes); a wider figure is trimmed at the cell's sides.
             let k = f64::from(bh) / f64::from(fig.height.max(1));
-            let (tw, th) = (((f64::from(fig.width) * k).round() as u32).max(1), ((f64::from(fig.height) * k).round() as u32).max(1));
+            let (tw, th) = (
+                ((f64::from(fig.width) * k).round() as u32).max(1),
+                ((f64::from(fig.height) * k).round() as u32).max(1),
+            );
             let (tx, ty) = (
                 (i64::from(bx) + (i64::from(bw) - i64::from(tw)) / 2).max(0) as u32,
                 by + (bh - th.min(bh)),
@@ -860,7 +893,10 @@ fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path], rom_game: bool) -> Opti
                 return None;
             }
             return Some(if rom_game {
-                format!("it is under {what} ({}) and isn't a small piece (one sprite or a crop at most {SMALL_PIECE} pixels a side, not a screen)", d.display())
+                format!(
+                    "it is under {what} ({}) and isn't a small piece (one sprite or a crop at most {SMALL_PIECE} pixels a side, not a screen)",
+                    d.display()
+                )
             } else {
                 format!("it is under {what} ({})", d.display())
             });
@@ -1644,6 +1680,7 @@ impl Runner<'_> {
 /// look piece` into RUN/pieces, and a gen4_image_turbo call sending only
 /// that piece, its result pasted into the cell. A cell with no board
 /// picture is left out, and said.
+#[allow(clippy::too_many_arguments)]
 fn enhance_calls(
     m: &Manifest,
     only: &[String],
@@ -1665,9 +1702,14 @@ fn enhance_calls(
 ) -> Result<(Vec<Call>, Vec<String>)> {
     // The game's own template and its slots' lines, from its words file.
     let kit_words = crate::theme_words::load(game).ok().flatten();
-    let template = kit_words.as_ref().and_then(|w| w.enhance.as_ref()).map(|e| e.template.clone());
+    let template = kit_words
+        .as_ref()
+        .and_then(|w| w.enhance.as_ref())
+        .map(|e| e.template.clone());
     if words.is_some() && template.is_some() {
-        bail!("--enhance-words would replace the game's template ([enhance] template in its words file), and with it the lighting and edges every frame shares: add a line with --enhance-add, or change the template");
+        bail!(
+            "--enhance-words would replace the game's template ([enhance] template in its words file), and with it the lighting and edges every frame shares: add a line with --enhance-add, or change the template"
+        );
     }
     let slot_line = |slot: &str| {
         kit_words
@@ -1691,7 +1733,9 @@ fn enhance_calls(
         })
         .unwrap_or_default();
     if only.is_empty() {
-        bail!("--enhance takes --only: the cells, slots or sheets to make from the original's frames");
+        bail!(
+            "--enhance takes --only: the cells, slots or sheets to make from the original's frames"
+        );
     }
     let mut cells: Vec<String> = Vec::new();
     // `CELL#sK` asks for one section of a frame cut with --slices.
@@ -1772,8 +1816,16 @@ fn enhance_calls(
             .args(["theme", "look", "piece", "--game"])
             .arg(game)
             .args(&parts)
-            .args(sheet.iter().flat_map(|d| [std::ffi::OsStr::new("--sheet"), d.as_os_str()]))
-            .args(theme.iter().flat_map(|d| [std::ffi::OsStr::new("--theme"), d.as_os_str()]))
+            .args(
+                sheet
+                    .iter()
+                    .flat_map(|d| [std::ffi::OsStr::new("--sheet"), d.as_os_str()]),
+            )
+            .args(
+                theme
+                    .iter()
+                    .flat_map(|d| [std::ffi::OsStr::new("--theme"), d.as_os_str()]),
+            )
             .args(
                 (!c.parts.is_empty())
                     .then(|| ["--least".to_owned(), format!("{}x{}", c.size[0], c.size[1])])
@@ -1795,7 +1847,15 @@ fn enhance_calls(
             let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
             let size = if c.size == [0, 0] { [32, 32] } else { c.size };
             let k = (img.width / size[0].max(1)).max(1);
-            let cut = crate::theme_sheet::crop(&img, [x * k, y * k, (w * k).min(img.width.saturating_sub(x * k)), (h * k).min(img.height.saturating_sub(y * k))]);
+            let cut = crate::theme_sheet::crop(
+                &img,
+                [
+                    x * k,
+                    y * k,
+                    (w * k).min(img.width.saturating_sub(x * k)),
+                    (h * k).min(img.height.saturating_sub(y * k)),
+                ],
+            );
             fs::write(&piece, cut.png())?;
         }
         // Where the piece's own figure sits in it, so its result's figure is
@@ -1832,7 +1892,9 @@ fn enhance_calls(
                     *p = if p[..3] == [255, 0, 255] {
                         [255, 255, 255, 255]
                     } else {
-                        let l = ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11) / 100) as u8;
+                        let l =
+                            ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11)
+                                / 100) as u8;
                         [l, l, l, 255]
                     };
                 }
@@ -1859,7 +1921,10 @@ fn enhance_calls(
         if let Ok(img) = Rgba::load(&piece) {
             let mut sil = img.clone();
             for p in &mut sil.pixels {
-                *p = if p[3] >= 128 && p[..3] != [255, 0, 255] && !(gray && p[..3] == [255, 255, 255]) {
+                *p = if p[3] >= 128
+                    && p[..3] != [255, 0, 255]
+                    && !(gray && p[..3] == [255, 255, 255])
+                {
                     [0, 0, 0, 255]
                 } else {
                     [255, 255, 255, 255]
@@ -1915,7 +1980,8 @@ fn enhance_calls(
                 if call.prompt.contains("{pose}") {
                     call.prompt = call.prompt.replace("{pose}", pose);
                 } else {
-                    call.prompt.push_str(&format!(" Pose and expression, as in @orig: {pose}."));
+                    call.prompt
+                        .push_str(&format!(" Pose and expression, as in @orig: {pose}."));
                 }
             }
         }
@@ -1934,7 +2000,8 @@ fn enhance_calls(
                 .into_iter()
                 .filter(|s| {
                     let short = s.id.trim_start_matches("enhance:");
-                    !wanted.iter().any(|w| w.starts_with(&format!("{id}#s"))) || wanted.contains(short)
+                    !wanted.iter().any(|w| w.starts_with(&format!("{id}#s")))
+                        || wanted.contains(short)
                 })
                 .collect();
             calls.extend(mine);
@@ -1968,7 +2035,10 @@ fn section_boxes(w: u32, h: u32, n: u32) -> Vec<([u32; 4], [u32; 4])> {
 fn sections(call: &Call, piece: &Path, n: u32, model: &str) -> Result<Vec<Call>> {
     let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
     let mut out = Vec::new();
-    for (k, (b, _)) in section_boxes(img.width, img.height, n).into_iter().enumerate() {
+    for (k, (b, _)) in section_boxes(img.width, img.height, n)
+        .into_iter()
+        .enumerate()
+    {
         let crop = crate::theme_sheet::crop(&img, b);
         let f = piece.with_extension(format!("s{k}.png"));
         fs::write(&f, crop.png())?;
@@ -1998,22 +2068,34 @@ fn sections(call: &Call, piece: &Path, n: u32, model: &str) -> Result<Vec<Call>>
 /// A frame's sections stitched back: each result shrunk or grown to its
 /// box at `up` times the piece, its overlap dropped, laid in its place;
 /// written to `out` and pasted into its cell when the frame has one.
-fn stitch(piece: &Path, parts: &[PathBuf], n: u32, up: u32, out: &Path, into: Option<&Paste>) -> Result<bool> {
+fn stitch(
+    piece: &Path,
+    parts: &[PathBuf],
+    n: u32,
+    up: u32,
+    out: &Path,
+    into: Option<&Paste>,
+) -> Result<bool> {
     let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
     if parts.iter().any(|p| !p.is_file()) {
         return Ok(false);
     }
     let mut whole = Rgba::new(img.width * up, img.height * up);
-    for p in &mut whole.pixels {
-        *p = [255, 0, 255, 255];
-    }
-    for ((b, inner), f) in section_boxes(img.width, img.height, n).into_iter().zip(parts) {
+    whole.pixels.fill([255, 0, 255, 255]);
+    for ((b, inner), f) in section_boxes(img.width, img.height, n)
+        .into_iter()
+        .zip(parts)
+    {
         let got = Rgba::load(f).map_err(|e| anyhow!("{}: {e}", f.display()))?;
         let fitted = crate::theme_paper::scale_to(&got, b[2] * up, b[3] * up);
         let (dx, dy) = ((inner[0] - b[0]) * up, (inner[1] - b[1]) * up);
         for y in 0..inner[3] * up {
             for x in 0..inner[2] * up {
-                whole.set(inner[0] * up + x, inner[1] * up + y, fitted.get(dx + x, dy + y));
+                whole.set(
+                    inner[0] * up + x,
+                    inner[1] * up + y,
+                    fitted.get(dx + x, dy + y),
+                );
             }
         }
     }
@@ -2066,8 +2148,14 @@ fn outline_match(piece: &Path, frame: &Path, least: f64) -> Option<(f64, bool)> 
         let mut out = vec![false; (gw * gh) as usize];
         for gy in 0..gh {
             for gx in 0..gw {
-                let (x0, x1) = (gx * img.width / gw, ((gx + 1) * img.width / gw).max(gx * img.width / gw + 1));
-                let (y0, y1) = (gy * img.height / gh, ((gy + 1) * img.height / gh).max(gy * img.height / gh + 1));
+                let (x0, x1) = (
+                    gx * img.width / gw,
+                    ((gx + 1) * img.width / gw).max(gx * img.width / gw + 1),
+                );
+                let (y0, y1) = (
+                    gy * img.height / gh,
+                    ((gy + 1) * img.height / gh).max(gy * img.height / gh + 1),
+                );
                 let (mut n, mut on) = (0u32, 0u32);
                 for y in y0..y1.min(img.height) {
                     for x in x0..x1.min(img.width) {
@@ -2303,7 +2391,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     let rom_game = tdir.join("roms.toml").is_file();
     let mut calls = if a.enhance {
         if !rom_game {
-            bail!("--enhance redraws the original's own frames, so it is for a game played from the player's ROM (one with a roms.toml)");
+            bail!(
+                "--enhance redraws the original's own frames, so it is for a game played from the player's ROM (one with a roms.toml)"
+            );
         }
         let (calls, said) = enhance_calls(
             &manifest,
@@ -2353,16 +2443,30 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     let asks = a
         .with
         .iter()
-        .map(|w| (w, "--ref", "Match the drawing style, outlines, shading and colors of @"))
+        .map(|w| {
+            (
+                w,
+                "--ref",
+                "Match the drawing style, outlines, shading and colors of @",
+            )
+        })
         .chain(a.shape.iter().map(|w| {
-            (w, "--shape", "Take the figure's shape, proportions and pose from @")
+            (
+                w,
+                "--shape",
+                "Take the figure's shape, proportions and pose from @",
+            )
         }))
-        .chain(a.face.iter().map(|w| {
-            (w, "--face", "Give him the face in @")
-        }))
-        .chain(a.character.iter().map(|w| {
-            (w, "--character", "It is the same character as in @")
-        }));
+        .chain(
+            a.face
+                .iter()
+                .map(|w| (w, "--face", "Give him the face in @")),
+        )
+        .chain(
+            a.character
+                .iter()
+                .map(|w| (w, "--character", "It is the same character as in @")),
+        );
     let swaps: Vec<(String, String, String)> = a
         .swap
         .iter()
@@ -2386,8 +2490,8 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             let mut flat = img.clone();
             for p in &mut flat.pixels {
                 let a = u32::from(p[3]);
-                for k in 0..3 {
-                    p[k] = ((u32::from(p[k]) * a + 255 * (255 - a)) / 255) as u8;
+                for c in p.iter_mut().take(3) {
+                    *c = ((u32::from(*c) * a + 255 * (255 - a)) / 255) as u8;
                 }
                 p[3] = 255;
             }
@@ -2415,8 +2519,12 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             c.refs.push((tag.to_owned(), Source::File(file.clone())));
             let tail = match flag {
                 "--shape" => ", and draw it new in the style above, not copied",
-                "--character" => ": the same face, hair, headwear, clothes and colors, drawn the same way; only the pose changes",
-                "--face" => ": the same face, eyes, nose, moustache and hair, drawn the same way; only the face, nothing else from it: his body, pose and proportions come from @orig and @outline alone",
+                "--character" => {
+                    ": the same face, hair, headwear, clothes and colors, drawn the same way; only the pose changes"
+                }
+                "--face" => {
+                    ": the same face, eyes, nose, moustache and hair, drawn the same way; only the face, nothing else from it: his body, pose and proportions come from @orig and @outline alone"
+                }
                 _ => "",
             };
             c.prompt.push_str(&format!("\n{says}{tag}{tail}.\n"));
@@ -2639,7 +2747,10 @@ fn paid_run(
     // or an earlier one: a sheet written again (new words) loses what was
     // pasted into it, and the ledger skips a frame it already has.
     if a.enhance && a.slices == 1 {
-        for c in calls.iter().filter(|c| c.id.starts_with("enhance:") && !c.id.contains("#s")) {
+        for c in calls
+            .iter()
+            .filter(|c| c.id.starts_with("enhance:") && !c.id.contains("#s"))
+        {
             if let Some(p) = &c.paste
                 && c.out.is_file()
                 && !first.done.iter().any(|d| d == &c.id)
@@ -2657,19 +2768,32 @@ fn paid_run(
         for (frame, secs) in &frames {
             // Every section of the frame, made in this run or an earlier
             // one (`--only CELL#sK` remakes one).
-            let Some((_, Source::File(sec))) = secs[0].refs.iter().find(|(t, _)| t == "orig") else {
+            let Some((_, Source::File(sec))) = secs[0].refs.iter().find(|(t, _)| t == "orig")
+            else {
                 continue;
             };
             let k0 = secs[0].id.rsplit("#s").next().unwrap_or("0");
-            let piece = PathBuf::from(sec.to_string_lossy().replace(&format!(".s{k0}.png"), ".png"));
-            let out = PathBuf::from(secs[0].out.to_string_lossy().replace(&format!(".s{k0}.png"), ".png"));
+            let piece = PathBuf::from(
+                sec.to_string_lossy()
+                    .replace(&format!(".s{k0}.png"), ".png"),
+            );
+            let out = PathBuf::from(
+                secs[0]
+                    .out
+                    .to_string_lossy()
+                    .replace(&format!(".s{k0}.png"), ".png"),
+            );
             let parts: Vec<PathBuf> = (0..a.slices * a.slices)
                 .map(|k| out.with_extension(format!("s{k}.png")))
                 .collect();
             let cell = frame.trim_start_matches("enhance:");
             let paste = manifest.cell_call(cell, 0).and_then(|c| c.paste);
             if stitch(&piece, &parts, a.slices, 8, &out, paste.as_ref())? {
-                runner.say(format!("{frame}: stitched from {} sections, {}", parts.len(), out.display()));
+                runner.say(format!(
+                    "{frame}: stitched from {} sections, {}",
+                    parts.len(),
+                    out.display()
+                ));
             }
         }
     }
@@ -2682,7 +2806,11 @@ fn paid_run(
             }
             let mut w = c.clone();
             w.id = frame.to_owned();
-            w.out = PathBuf::from(c.out.to_string_lossy().replace(&format!(".s{k}.png"), ".png"));
+            w.out = PathBuf::from(
+                c.out
+                    .to_string_lossy()
+                    .replace(&format!(".s{k}.png"), ".png"),
+            );
             if let Some((_, Source::File(f))) = w.refs.first_mut() {
                 *f = PathBuf::from(f.to_string_lossy().replace(&format!(".s{k}.png"), ".png"));
             }
@@ -2707,7 +2835,11 @@ fn paid_run(
                     if ok {
                         String::new()
                     } else {
-                        format!(", under {:.0}%: make it again (--again --only {})", a.outline * 100.0, c.cells.join(","))
+                        format!(
+                            ", under {:.0}%: make it again (--again --only {})",
+                            a.outline * 100.0,
+                            c.cells.join(",")
+                        )
                     }
                 ));
             }
@@ -2717,26 +2849,45 @@ fn paid_run(
     // made again. The piece is from the player's ROM and is never kept, so
     // the record names the command that draws it.
     if a.enhance {
-        for c in calls.iter().filter(|c| c.id.starts_with("enhance:") && first.done.iter().any(|d| d == &c.id)) {
+        for c in calls
+            .iter()
+            .filter(|c| c.id.starts_with("enhance:") && first.done.iter().any(|d| d == &c.id))
+        {
             let cell = c.id.trim_start_matches("enhance:");
             let cell = cell.split('#').next().unwrap_or(cell);
             let mut refs = Vec::new();
             for (tag, s) in &c.refs {
                 if let Source::File(f) = s {
-                    let sha = fs::read(f).map(|b| { use sha2::Digest as _; hex::encode(sha2::Sha256::digest(&b)) }).unwrap_or_default();
+                    let sha = fs::read(f)
+                        .map(|b| {
+                            use sha2::Digest as _;
+                            hex::encode(sha2::Sha256::digest(&b))
+                        })
+                        .unwrap_or_default();
                     // The exact bytes sent, kept by their hash in the run
                     // (outside any repo), so --replay can send them again.
-                    let kept = keep_ref(&run, f, &sha);
+                    let kept = keep_ref(run, f, &sha);
                     refs.push(json!({"tag": tag, "file": f, "sha256": sha, "kept": kept}));
                 }
             }
-            let parts: Vec<String> = manifest.cells.get(cell).map(|(m, _, _)| {
-                if m.parts.is_empty() {
-                    m.pictures.first().and_then(|p| p.first()).map(|p| vec![format!("{p}@0,0")]).unwrap_or_default()
-                } else {
-                    m.parts.iter().map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1])).collect()
-                }
-            }).unwrap_or_default();
+            let parts: Vec<String> = manifest
+                .cells
+                .get(cell)
+                .map(|(m, _, _)| {
+                    if m.parts.is_empty() {
+                        m.pictures
+                            .first()
+                            .and_then(|p| p.first())
+                            .map(|p| vec![format!("{p}@0,0")])
+                            .unwrap_or_default()
+                    } else {
+                        m.parts
+                            .iter()
+                            .map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1]))
+                            .collect()
+                    }
+                })
+                .unwrap_or_default();
             let rec = json!({
                 "format": "gp-enhance 1",
                 "cell": cell,
@@ -3152,7 +3303,13 @@ mod tests {
             #[command(flatten)]
             a: GenerateArgs,
         }
-        let mut a = <Cli as clap::Parser>::parse_from(["gp", game.path().to_str().unwrap(), "--style", "paper"]).a;
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+        ])
+        .a;
         a.game = game.path().to_owned();
         a.style = "paper".into();
         a.only = Vec::new();

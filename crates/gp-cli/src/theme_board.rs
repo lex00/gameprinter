@@ -394,7 +394,11 @@ pub(crate) fn sheet(
             for d in &pic.drawn {
                 let n = sprite_name(&kind_names[d.kind], d.code);
                 first.entry(n.clone()).or_insert((w.level, d.flags));
-                *often.entry(n.clone()).or_default().entry((w.level, d.flags)).or_insert(0) += 1;
+                *often
+                    .entry(n.clone())
+                    .or_default()
+                    .entry((w.level, d.flags))
+                    .or_insert(0) += 1;
                 names.push(n);
             }
             if let Some(s) = &pic.screen {
@@ -550,6 +554,7 @@ pub(crate) fn board_art(game_dir: &Path, rom: Option<&Path>, paths: &Paths) -> R
         .in_board_units(units))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn piece(
     game_arg: &Path,
     rom: Option<&Path>,
@@ -564,11 +569,20 @@ pub(crate) fn piece(
     // With a theme, each picture is drawn as the theme draws it in play: a
     // `pic` line's picture in its place, `#+ recolor` on its pens, and its
     // `also` pictures over it.
-    let theme_dir = theme.map(|t| if t.join("theme").is_dir() { t.join("theme") } else { t.to_owned() });
+    let theme_dir = theme.map(|t| {
+        if t.join("theme").is_dir() {
+            t.join("theme")
+        } else {
+            t.to_owned()
+        }
+    });
     let rules = match &theme_dir {
         Some(d) => Some(
-            gp_present::art::ArtRules::read(&fs::read_to_string(d.join("art.txt")).with_context(|| format!("reading {}", d.join("art.txt").display()))?)
-                .map_err(|e| anyhow!("{}: {e}", d.display()))?,
+            gp_present::art::ArtRules::read(
+                &fs::read_to_string(d.join("art.txt"))
+                    .with_context(|| format!("reading {}", d.join("art.txt").display()))?,
+            )
+            .map_err(|e| anyhow!("{}: {e}", d.display()))?,
         ),
         None => None,
     };
@@ -626,31 +640,34 @@ pub(crate) fn piece(
             h * k
         );
     }
-    let sheet = sheet.map_or_else(|| sheet_dir(&paths.home, &model.model.name), Path::to_path_buf);
+    let sheet = sheet.map_or_else(
+        || sheet_dir(&paths.home, &model.model.name),
+        Path::to_path_buf,
+    );
     let first: BTreeMap<String, (usize, u8)> = fs::read_to_string(sheet.join(SEEN_FILE))
-    .ok()
-    .and_then(|t| t.parse::<toml::Table>().ok())
-    .and_then(|t| {
-        t.get("most")
-            .or_else(|| t.get("first"))
-            .and_then(|f| f.as_table())
-            .cloned()
-    })
-    .map(|f| {
-        f.iter()
-            .filter_map(|(n, v)| {
-                let a = v.as_array()?;
-                Some((
-                    n.clone(),
-                    (
-                        usize::try_from(a.first()?.as_integer()?).ok()?,
-                        u8::try_from(a.get(1)?.as_integer()?).ok()?,
-                    ),
-                ))
-            })
-            .collect()
-    })
-    .unwrap_or_default();
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| {
+            t.get("most")
+                .or_else(|| t.get("first"))
+                .and_then(|f| f.as_table())
+                .cloned()
+        })
+        .map(|f| {
+            f.iter()
+                .filter_map(|(n, v)| {
+                    let a = v.as_array()?;
+                    Some((
+                        n.clone(),
+                        (
+                            usize::try_from(a.first()?.as_integer()?).ok()?,
+                            u8::try_from(a.get(1)?.as_integer()?).ok()?,
+                        ),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let t = crate::template_extract::Template::load(&game_dir)?;
     let lifted = crate::template_font::lifted_dir(&t, rom, paths)?.map_err(|e| {
         anyhow!("{e}: a piece is drawn from your own romset; add it with `gp roms add`, or give it with --rom")
@@ -681,7 +698,9 @@ pub(crate) fn piece(
             bail!("the romset has no sprite {code:02x}");
         };
         let load = |art_file: &str| -> Option<Rgba> {
-            theme_dir.as_ref().and_then(|d| Rgba::load(&d.join(art_file)).ok())
+            theme_dir
+                .as_ref()
+                .and_then(|d| Rgba::load(&d.join(art_file)).ok())
         };
         let mut over: Vec<(Rgba, [i64; 2], [i64; 2])> = Vec::new();
         if let Some(r) = &rules {
@@ -696,7 +715,10 @@ pub(crate) fn piece(
                     for (i, pen) in pens.iter().enumerate() {
                         let (x, y) = (i as u32 % side, i as u32 / side);
                         if let Some([x0, y0, x1, y1]) = rc.area
-                            && (x < u32::from(x0) || x > u32::from(x1) || y < u32::from(y0) || y > u32::from(y1))
+                            && (x < u32::from(x0)
+                                || x > u32::from(x1)
+                                || y < u32::from(y0)
+                                || y > u32::from(y1))
                         {
                             continue;
                         }
@@ -731,12 +753,20 @@ pub(crate) fn piece(
         for (pic, size, off) in over {
             let (w2, h2) = ((size[0].max(1) as u32) * k, (size[1].max(1) as u32) * k);
             let fitted = crate::theme_paper::scale_to(&pic, w2, h2);
-            let (ox, oy) = (i64::from(*px0 * k) + off[0] * i64::from(k), i64::from(*py0 * k) + off[1] * i64::from(k));
+            let (ox, oy) = (
+                i64::from(*px0 * k) + off[0] * i64::from(k),
+                i64::from(*py0 * k) + off[1] * i64::from(k),
+            );
             for y in 0..h2 {
                 for x in 0..w2 {
                     let c = fitted.get(x, y);
                     let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
-                    if c[3] >= 128 && tx >= 0 && ty >= 0 && (tx as u32) < img.width && (ty as u32) < img.height {
+                    if c[3] >= 128
+                        && tx >= 0
+                        && ty >= 0
+                        && (tx as u32) < img.width
+                        && (ty as u32) < img.height
+                    {
                         img.set(tx as u32, ty as u32, [c[0], c[1], c[2], 255]);
                     }
                 }

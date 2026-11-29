@@ -372,8 +372,13 @@ pub const TABLE: &[Row] = &[
     r("theme list", O, Read),
     r("theme look check", J, Read),
     r("theme look cells", J, Read),
+    // With --look it writes the board's frames beside the theme's, outside
+    // any repo.
+    r("theme look coverage", J, Write),
     r("theme look cut", J, Write),
     r("theme look new", J, Write),
+    // Writes the piece's picture (-o), outside any repo.
+    r("theme look piece", J, Write),
     r(
         "theme look play",
         J,

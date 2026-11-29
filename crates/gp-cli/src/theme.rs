@@ -72,6 +72,7 @@ impl ThemeArgs {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum ThemeCmd {
     /// Check a model's theme stack: each theme's file, its restyles' slot names
     /// against every model in its `for` list (read from the templates of the
