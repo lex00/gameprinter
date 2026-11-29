@@ -371,6 +371,65 @@ fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale
     img
 }
 
+/// The box of a picture's solid pixels, `[x, y, w, h]`.
+fn solid_box(img: &Rgba) -> Option<[u32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if img.get(x, y)[3] >= 128 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
+/// `img`'s solid pixels with each colour channel's mean and spread moved
+/// to those of `reference`'s solid pixels in `region`: one set of colours
+/// across frames made apart, each keeping its own shading (owner
+/// 2026-11-29: the bartender's legs a different brown frame to frame).
+fn match_colors(img: &Rgba, reference: &Rgba, region: [u32; 4]) -> Rgba {
+    let stats = |pix: &mut dyn Iterator<Item = [u8; 4]>| {
+        let (mut n, mut s, mut q) = (0f64, [0f64; 3], [0f64; 3]);
+        for p in pix.filter(|p| p[3] >= 128) {
+            n += 1.0;
+            for c in 0..3 {
+                let v = f64::from(p[c]);
+                s[c] += v;
+                q[c] += v * v;
+            }
+        }
+        if n < 16.0 {
+            return None;
+        }
+        let m = s.map(|v| v / n);
+        let sd = [0, 1, 2].map(|c| (q[c] / n - m[c] * m[c]).max(1.0).sqrt());
+        Some((m, sd))
+    };
+    let [rx, ry, rw, rh] = region;
+    let mut refs = (ry..(ry + rh).min(reference.height))
+        .flat_map(|y| (rx..(rx + rw).min(reference.width)).map(move |x| (x, y)))
+        .map(|(x, y)| reference.get(x, y));
+    let mut own = img.pixels.iter().copied();
+    let (Some((rm, rs)), Some((m, sd))) = (stats(&mut refs), stats(&mut own)) else {
+        return img.clone();
+    };
+    let mut out = img.clone();
+    for p in &mut out.pixels {
+        if p[3] < 128 {
+            continue;
+        }
+        for c in 0..3 {
+            let v = (f64::from(p[c]) - m[c]) / sd[c] * rs[c] + rm[c];
+            p[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 /// A picture's name without its colour bank (`NAME@BANK` to `NAME`).
 fn body_name(name: &str) -> &str {
     name.split_once('@').map_or(name, |(n, _)| n)
@@ -634,8 +693,19 @@ pub(crate) fn fit_large(
     conform_to: Option<f64>,
     bank: Option<u8>,
     only: &[String],
+    colors_from: Option<&Path>,
     paths: &Paths,
 ) -> Result<Outcome> {
+    // The reference's figure: its solid pixels' box, for each part's
+    // region of it.
+    let colors_ref: Option<(Rgba, [u32; 4])> = match colors_from {
+        Some(f) => {
+            let img = clear_background(&Rgba::load(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
+            let b = solid_box(&img).ok_or_else(|| anyhow::anyhow!("{}: no figure in it", f.display()))?;
+            Some((img, b))
+        }
+        None => None,
+    };
     let tdir = crate::theme_kit::template_dir(game)?;
     // A board sprite's name in --bank's colour bank; other names as given.
     let banked = |n: &str| match bank {
@@ -687,6 +757,15 @@ pub(crate) fn fit_large(
         .unwrap_or(if kit.screen[0] >= 512 { 2 } else { 6 })
         .max(1);
 
+    // The pictures an earlier fit made from a cell (made-from.txt's `cell`
+    // lines): fitted again, not kept as the theme's own (owner 2026-11-29:
+    // a refit over its own output silently changed nothing).
+    let fitted_before: std::collections::BTreeSet<String> = fs::read_to_string(theme.join(MADE_FROM))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("cell "))
+        .flat_map(|l| l.split_whitespace().skip(3).map(str::to_owned).collect::<Vec<_>>())
+        .collect();
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -715,7 +794,25 @@ pub(crate) fn fit_large(
                     continue;
                 };
                 let mut line = format!("cell {} {}", s.id, c.cell);
+                let fig_size = c.size;
+                let part_at: BTreeMap<String, [u32; 2]> = c.parts.iter().map(|p| (p.picture.clone(), [p.at[0].max(0) as u32, p.at[1].max(0) as u32])).collect();
                 for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
+                    let img = match (&colors_ref, part_at.get(&name)) {
+                        (Some((r, rb)), Some(at)) => {
+                            let fw = f64::from(fig_size[0].max(1));
+                            let fh = f64::from(fig_size[1].max(1));
+                            let side = f64::from(gp_look::board::SPRITE_SIZE[0]);
+                            let region = [
+                                rb[0] + (f64::from(at[0]) / fw * f64::from(rb[2])) as u32,
+                                rb[1] + (f64::from(at[1]) / fh * f64::from(rb[3])) as u32,
+                                ((side / fw) * f64::from(rb[2])) as u32,
+                                ((side / fh) * f64::from(rb[3])) as u32,
+                            ];
+                            match_colors(&img, r, region)
+                        }
+                        (Some((r, rb)), None) => match_colors(&img, r, *rb),
+                        _ => img,
+                    };
                     // A part the theme already draws (its own glass or
                     // hand) keeps its picture: the cell was made without it.
                     // In a bank, only a banked picture the theme draws is
@@ -729,7 +826,7 @@ pub(crate) fn fit_large(
                     let partial = name.starts_with("sprite-")
                         && rules.recolor.iter().any(|r| r.build == name);
                     if drawn.contains_key(&out_name)
-                        || rules.pics.iter().any(|p| p.build == out_name)
+                        || (rules.pics.iter().any(|p| p.build == out_name) && !fitted_before.contains(&out_name))
                         || (!partial && rules.pics.iter().all(|p| p.build != name) && rules.also.iter().any(|p| p.build == name))
                     {
                         continue;
@@ -802,6 +899,10 @@ pub(crate) fn fit_large(
                     break;
                 };
                 let shape = shape_for(local.as_ref(), slot, name, *frame);
+                let pic = match &colors_ref {
+                    Some((r, rb)) => match_colors(&pic, r, *rb),
+                    None => pic,
+                };
                 let pic = fits.conform(conform_to, pic, shape, name, size, scale, true);
                 let pic = theme_cut(&rules, name, pic, scale);
                 drawn.insert(banked(name), Drawn { img: pic, size });

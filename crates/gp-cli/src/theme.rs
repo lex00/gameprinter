@@ -243,6 +243,13 @@ pub enum ThemeCmd {
         /// bank, another under plain names).
         #[arg(long, value_delimiter = ',', requires = "large")]
         only: Vec<String>,
+        /// With --large: bring each fitted picture's colours to this
+        /// picture's (a character's approved reference) at the same part of
+        /// the figure, its legs to the reference's legs: each colour
+        /// channel's mean and spread moved to the reference's, so frames
+        /// made apart keep one set of colours with their own shading.
+        #[arg(long, value_name = "FILE", requires = "large")]
+        colors_from: Option<PathBuf>,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -591,6 +598,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             outline,
             bank,
             only,
+            colors_from,
             ..
         } => crate::theme_fit_large::fit_large(
             game,
@@ -601,6 +609,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             (*conform).then_some(*outline),
             *bank,
             only,
+            colors_from.as_deref(),
             paths,
         ),
         ThemeCmd::Fit {
