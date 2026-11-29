@@ -1522,8 +1522,9 @@ struct RowChange<'a> {
     no_iterating: bool,
     /// The games checkout, for the game's scoreboard.
     games: Option<&'a std::path::Path>,
-    /// Run as a loop step's (GP_STEP): a row asks the person only about a
-    /// look (worker_ask_refused).
+    /// Run as a loop step's (GP_STEP): a row goes done only once its look
+    /// is locked (unlocked_look). A row asks the person only about a look
+    /// with or without it (worker_ask_refused).
     under_step: bool,
 }
 
@@ -1603,7 +1604,8 @@ fn say_keeps_status(paths: &Paths, game: &str, mechanic: &str, in_step: bool) ->
         .is_some_and(|r| matches!(r["status"].as_str(), Some("next" | "in line")))
 }
 
-/// Why a worker may not leave row `r` asking the person, or None: only a
+/// Why an agent (a loop worker or the session) may not leave row `r` asking
+/// the person, or None: only a
 /// look asks the owner (a clip on the row for them to watch, or a card for
 /// their YES, which the page shows on its own). A question about tools,
 /// routing or how to do the work is the worker's to decide (owner,
@@ -2006,21 +2008,22 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                     "{m} has no target: give it one on a line of the scoreboard (--target \"LINE sprites at least N of M\"), or say what would measure it (--measure-needed WORDS)"
                 ));
             }
-            // A question for the person with nothing to look at: say how to
-            // give it one, since the page sets the clip up from the row.
+            // A question for the person with nothing to look at is refused,
+            // from a step or not (the session is an agent too:
+            // worker-ask-needs-a-clip-everywhere), unless its card is on the
+            // page; with a card and no clip, say how to give it one, since
+            // the page sets the clip up from the row.
             let r = q
                 .iter()
                 .find(|r| r["mechanic"] == json!(m))
                 .expect("just changed");
-            let card = (c.under_step
-                && r["status"] == json!("asking you")
-                && r.get("clip").is_none())
-            .then(|| crate::serve::runner::row_card(&paths.home, game, m, gp_mcp::asks::now_ms()))
-            .flatten()
-            .map(|(_, s)| s);
-            if c.under_step
-                && let Some(why) = worker_ask_refused(r, card)
-            {
+            let card = (r["status"] == json!("asking you") && r.get("clip").is_none())
+                .then(|| {
+                    crate::serve::runner::row_card(&paths.home, game, m, gp_mcp::asks::now_ms())
+                })
+                .flatten()
+                .map(|(_, s)| s);
+            if let Some(why) = worker_ask_refused(r, card) {
                 bail!("{m}: {why}");
             }
             if r["status"] == json!("asking you") && r.get("clip").is_none() {
@@ -3020,13 +3023,14 @@ mod tests {
             note: Some("does the mug look right?"),
             ..plain
         };
-        let o = queue(&p, "test-hop", Some("mug"), &asking).unwrap();
-        assert!(
-            o.json["hint"].as_str().unwrap().contains("--clip"),
-            "{}",
-            o.json
-        );
-        // Under a step, only a look asks the person: a clip or a card.
+        // Off a step too (the session), an ask with no clip and no card is
+        // refused and writes nothing (worker-ask-needs-a-clip-everywhere).
+        let Err(e) = queue(&p, "test-hop", Some("mug"), &asking) else {
+            panic!("an ask off a step with no clip and no card was taken");
+        };
+        assert!(format!("{e}").contains("--clip N"), "{e}");
+        assert!(read_queue(&queue_file(&p, "test-hop").unwrap()).is_empty());
+        // Only a look asks the person: a clip or a card.
         let tools_q = json!({"status": "asking you", "note": "Should this row move to the tool's quest log?"});
         assert!(worker_ask_refused(&tools_q, None).is_some());
         for ok in [
@@ -3078,6 +3082,17 @@ mod tests {
             json!({"state": "open"}),
         );
         let o = queue(&p, "test-hop", Some("fix"), &of_card).unwrap();
+        assert!(
+            o.json["hint"].as_str().unwrap().contains("--clip"),
+            "{}",
+            o.json
+        );
+        // Off a step the same ask holds while its card is in play.
+        let off_step = RowChange {
+            under_step: false,
+            ..of_card
+        };
+        queue(&p, "test-hop", Some("fix"), &off_step).unwrap();
         let fix = o.json["queue"]
             .as_array()
             .unwrap()
@@ -3097,22 +3112,37 @@ mod tests {
             "{}",
             o.json
         );
-        assert_eq!(o.json["queue"][0]["clip"], cl);
+        let mug = |j: &Value| {
+            j["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["mechanic"] == "mug")
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(mug(&o.json)["clip"], cl);
         let words = "to judge on: clip 1, frames 10 to 20, in game";
         assert!(o.text.contains(words), "{}", o.text);
-        // A later note keeps the clip; --no-clip takes it off.
+        // A later note keeps the clip; --no-clip takes it off, though not
+        // from a row left asking the person (nothing to look at then).
         let again = RowChange {
             note: Some("again?"),
             ..asking
         };
         let o = queue(&p, "test-hop", Some("mug"), &again).unwrap();
-        assert_eq!(o.json["queue"][0]["clip"], cl);
+        assert_eq!(mug(&o.json)["clip"], cl);
         let off = RowChange {
             no_clip: true,
             ..plain
         };
+        assert!(queue(&p, "test-hop", Some("mug"), &off).is_err());
+        let off = RowChange {
+            status: Some("next"),
+            ..off
+        };
         let o = queue(&p, "test-hop", Some("mug"), &off).unwrap();
-        assert!(o.json["queue"][0].get("clip").is_none());
+        assert!(mug(&o.json).get("clip").is_none());
     }
 
     /// Under a step, a row with a look to lock goes done only once

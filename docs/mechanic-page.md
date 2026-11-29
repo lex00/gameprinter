@@ -562,9 +562,9 @@ words went into the card and the redraw right after wiped them.
 
 A row asking the person about a card, with no clip, asks nothing of its
 own: YOUR TURN shows its card while the card is there and never an open
-question once it is gone. `gp mechanic queue` under a loop step refuses
-such an ask unless the row's newest card is still in play (open, holding
-the person's yes, or running on it): with no card it says to raise the
+question once it is gone. `gp mechanic queue` refuses such an ask unless
+the row's newest card is still in play (open, holding the person's yes,
+or running on it): with no card it says to raise the
 card first, with a card that already landed to set the row done. Once a
 minute the runner's `settle_card_asks` moves each row still asking about a
 card that is gone as `settle_card_rows` would, even when the row was set
@@ -578,8 +578,10 @@ clip that shows it: `gp mechanic queue GAME ROW --status "asking you"
 --note QUESTION --clip N --frames A-B --look THEME` writes `clip` on the
 row in `queue.json` (`{"n": N}`, `{"mechanic": ROW, "n": N}` for another
 row's clip, or `{"id": ID}` for a corpus clip, with `from`, `to` and
-`look`; `--no-clip` takes it off, and a row set asking with no clip gets a
-hint). The row in the quest log, its item in YOUR TURN, its card and its
+`look`; `--no-clip` takes it off). A row set asking with no clip is
+refused unless its newest card is in play, from a loop step or not (the
+session is an agent too: worker-ask-needs-a-clip-everywhere), and one
+with a card in play gets a hint to give it the clip. The row in the quest log, its item in YOUR TURN, its card and its
 button in NOW then have LOOK AT IT with the clip in words, and a click on
 any of them (or on the row itself) sets it up on the screens: the original
 beside the model, in that theme (game for the game's own pictures), at
