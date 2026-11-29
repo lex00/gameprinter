@@ -67,6 +67,12 @@ pub struct GenerateArgs {
     /// frame made alone drifts into another figure.
     #[arg(long = "character", value_name = "TAG=FILE")]
     pub character: Vec<String>,
+    /// A picture of a character's face (its head alone), sent with each
+    /// call as the face to give it, and nothing else of it: for a character
+    /// who moves so much that a whole-figure reference pulls every pose
+    /// toward its own build and stance (owner 2026-11-29, the bartender).
+    #[arg(long = "face", value_name = "TAG=FILE")]
+    pub face: Vec<String>,
     /// A picture of the theme's own that takes the place of something the
     /// original shows (`glass@mug=FILE`: where @orig shows a glass, the
     /// one in @mug is drawn in its place, its look kept carefully).
@@ -2351,6 +2357,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         .chain(a.shape.iter().map(|w| {
             (w, "--shape", "Take the figure's shape, proportions and pose from @")
         }))
+        .chain(a.face.iter().map(|w| {
+            (w, "--face", "Give him the face in @")
+        }))
         .chain(a.character.iter().map(|w| {
             (w, "--character", "It is the same character as in @")
         }));
@@ -2407,6 +2416,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             let tail = match flag {
                 "--shape" => ", and draw it new in the style above, not copied",
                 "--character" => ": the same face, hair, headwear, clothes and colors, drawn the same way; only the pose changes",
+                "--face" => ": the same face, eyes, nose, moustache and hair, drawn the same way; only the face, nothing else from it: his body, pose and proportions come from @orig and @outline alone",
                 _ => "",
             };
             c.prompt.push_str(&format!("\n{says}{tag}{tail}.\n"));
