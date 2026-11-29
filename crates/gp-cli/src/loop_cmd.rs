@@ -2415,6 +2415,11 @@ mod tests {
             max_workers: 2,
             fail_tries: 0,
             measure_required: true,
+            // runner_takes asks held_now, which reads the machine's real
+            // load against these saved settings: a ceiling no load reaches
+            // keeps a busy machine (a full tool gate run) from holding the
+            // runner (train-row-test-fails-under-load).
+            max_load: f64::MAX,
             ..gp_mcp::steps::Runner::default()
         };
         let none = std::collections::BTreeSet::new();
