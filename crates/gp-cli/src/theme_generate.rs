@@ -63,7 +63,7 @@ pub struct GenerateArgs {
     pub shape: Vec<String>,
     /// A picture of the character itself, sent with each selected call as
     /// `@TAG` (`TAG=FILE`): an approved frame, so every other frame of the
-    /// character keeps its face, hair, headwear, glasses and clothes. Each
+    /// character keeps its face, hair, headwear and clothes. Each
     /// frame made alone drifts into another figure.
     #[arg(long = "character", value_name = "TAG=FILE")]
     pub character: Vec<String>,
@@ -1592,7 +1592,7 @@ fn enhance_calls(
         // The owner's words, 2026-11-28, tried on Last Call's first guest:
         // with Seedream 5.5, the piece turned 90 degrees and the approved
         // frame as --character, the character, pose and outline hold.
-        call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference. Light every frame the same way: a soft warm key light from the upper left, highlights on the upper-left edges, soft shadows falling to the lower right.").to_owned();
+        call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference. Light every frame the same way: a soft warm key light from the upper left, highlights inside the shapes, soft shadows falling to the lower right. Keep @orig's flat magenta background exactly as it is: the figure's edge against it is a hard, dark outline, with no anti-aliasing, no background color blended into the figure, and no glow, halo or light rim along the outline.").to_owned();
 
         call.refs.truncate(1);
         // The frame's own words (the kit's [art.frames]): its pose and
@@ -2074,7 +2074,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             c.refs.push((tag.to_owned(), Source::File(file.clone())));
             let tail = match flag {
                 "--shape" => ", and draw it new in the style above, not copied",
-                "--character" => ": the same face, hair, headwear, glasses, clothes and colors, drawn the same way; only the pose changes",
+                "--character" => ": the same face, hair, headwear, clothes and colors, drawn the same way; only the pose changes",
                 _ => "",
             };
             c.prompt.push_str(&format!("\n{says}{tag}{tail}.\n"));
