@@ -804,15 +804,36 @@ pub(crate) fn figure_plan(local: Option<&Local>) -> (Vec<(&str, &FigureOf)>, BTr
     (cells, drawn)
 }
 
-/// A figure's pose words on its cell: the pose, its group, and that it is
-/// one whole figure.
-fn figure_pose(f: &FigureOf) -> String {
-    let mut s = f.pose.clone();
-    if !f.group.is_empty() {
-        s.push_str(&format!(", {}", f.group));
-    }
+/// A figure's pose words on its cell: its first part's own words where the
+/// kit gives them (`[art.frames]`, which say whose picture it is: one of a
+/// room's four guests, not only the room), else the pose and its group;
+/// then that it is one whole figure.
+fn figure_pose(f: &FigureOf, words: &BTreeMap<String, String>) -> String {
+    let own = f.parts.first().and_then(|p| words.get(&p.picture));
+    let mut s = match own {
+        Some(w) => w.clone(),
+        None if f.group.is_empty() => f.pose.clone(),
+        None => format!("{}, {}", f.pose, f.group),
+    };
     s.push_str(", the whole figure in one picture");
     s
+}
+
+/// Each board picture's words from the kit (`[art.frames]`), by picture
+/// name; a picture with only its code for words has none.
+fn picture_words(m: &gp_model::Model, kit: &crate::theme_kit::Kit) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for a in kit.art.iter().filter(|a| a.kind == crate::theme_board_kit::SPRITE) {
+        for (k, n) in a.frame_names.iter().enumerate() {
+            let Some(w) = a.poses.get(k).filter(|p| !p.trim().is_empty()) else {
+                continue;
+            };
+            if let Some(p) = crate::theme_board_kit::picture(m, a, n) {
+                out.entry(p).or_insert_with(|| w.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The style card's lines for a prompt.
@@ -989,6 +1010,7 @@ pub fn sheet_cmd(
     // A figure's poses first, each drawn whole: the pictures they draw
     // are no frame of their own slots' cells.
     let (figures, by_figure) = figure_plan(local.as_ref());
+    let part_words = picture_words(&m, &kit);
     let mut whole: Vec<(String, Vec<Planned>)> = Vec::new();
     for (slot, f) in figures {
         let Some(a) = kit.art.iter().find(|a| a.id == slot) else {
@@ -1163,7 +1185,7 @@ pub fn sheet_cmd(
             fill(&mut img, x0, y0 + BORDER + lay.label_h, tw, BORDER, INK);
             let code_id = format!("{letter}{:02}", k + 1);
             let pose = match p.figure {
-                Some(f) => figure_pose(f),
+                Some(f) => figure_pose(f, &part_words),
                 None => pose_of(a, p.frames[0]),
             };
             let size = p.size();
