@@ -509,6 +509,57 @@ pub(crate) fn waiting_line(s: &Standing) -> Option<String> {
     ))
 }
 
+/// A failing standing with no newer run on GitHub while the checkout's own
+/// main is `past` commits past its commit (`past` from [`past_on_main`]):
+/// those commits aren't on GitHub yet, so no run can say whether they fix
+/// it, and health holds the failure back as a WAITING line until they are
+/// pushed and run (trouble-github-s-check-of-gameprinter-fails-on-f5e415:
+/// efd928bf failed at fmt, main's 67bd7897 fixed it through the tool gate,
+/// and with nothing pushed health filed the same row again after each
+/// worker found the fix on main and set it done).
+pub(crate) fn unpushed_line(s: &Standing, past: usize) -> Option<String> {
+    if s.failed_in_a_row == 0 || s.running.is_some() || past == 0 {
+        return None;
+    }
+    let at = &s.sha[..s.sha.len().min(8)];
+    Some(format!(
+        "GitHub's {} of {} failed on main at {at}, and main here is {past} commit(s) past it that GitHub has no run of (not pushed yet): health waits for a run on a newer commit",
+        s.workflow,
+        s.repo.name()
+    ))
+}
+
+/// How many commits the checkout `repo`'s own main has past `sha` that
+/// origin/main hasn't (pushed ones a workflow's paths left unrun don't
+/// count, so their failure stays a PROBLEM): 0 when main doesn't hold
+/// `sha` (a rebased history) or git can't say.
+pub(crate) fn past_on_main(repo: &Path, sha: &str) -> usize {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    if sha.is_empty() || git(&["merge-base", "--is-ancestor", sha, "refs/heads/main"]).is_none() {
+        return 0;
+    }
+    let not = format!("^{sha}");
+    git(&[
+        "rev-list",
+        "--count",
+        "refs/heads/main",
+        &not,
+        "^refs/remotes/origin/main",
+    ])
+    .and_then(|n| n.parse().ok())
+    .unwrap_or(0)
+}
+
 /// The `gh` to run: $GP_GH, else gh on the PATH, else Homebrew's (gp serve
 /// started from launchd has a short PATH).
 fn gh() -> String {
@@ -643,14 +694,19 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64) -> Value
         } else {
             (Vec::new(), Vec::new(), None)
         };
-        // A failure with a newer run going is held back until that run ends.
-        lines.push(
-            match (waiting_line(&s), line(&s, &steps, &why, log.as_deref())) {
-                (_, Ok(l)) => json!({"ok": l}),
-                (Some(w), Err((p, _))) => json!({"waiting": w, "held": p}),
-                (None, Err((p, under))) => json!({"problem": p, "under": under}),
-            },
-        );
+        // A failure with a newer run going is held back until that run ends,
+        // and one main here is past with commits GitHub has no run of until
+        // they are pushed and run.
+        let waiting = waiting_line(&s).or_else(|| {
+            (s.failed_in_a_row > 0 && s.running.is_none())
+                .then(|| unpushed_line(&s, past_on_main(repo, &s.sha)))
+                .flatten()
+        });
+        lines.push(match (waiting, line(&s, &steps, &why, log.as_deref())) {
+            (_, Ok(l)) => json!({"ok": l}),
+            (Some(w), Err((p, _))) => json!({"waiting": w, "held": p}),
+            (None, Err((p, under))) => json!({"problem": p, "under": under}),
+        });
     }
     // A run sitting queued: the jobs waiting, with their runners' labels.
     let runner = Some(runner_dir(home)).filter(|d| d.join("run.sh").is_file());
@@ -1022,6 +1078,69 @@ mod tests {
             ..s[0].clone()
         };
         assert_eq!(waiting_line(&ended), None);
+    }
+
+    /// A failure main here is past with commits origin/main hasn't is held
+    /// back as WAITING: with nothing pushed, GitHub never runs the fix, and
+    /// health filed the same row after each worker set it done
+    /// (trouble-github-s-check-of-gameprinter-fails-on-f5e415). Once they
+    /// are pushed, or main holds nothing past it, it is a PROBLEM again.
+    #[test]
+    fn a_failure_main_is_past_with_unpushed_commits_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(d.path())
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {o:?}");
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "failed"]);
+        let failed = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &failed]);
+        git(&["commit", "-q", "--allow-empty", "-m", "fix"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "after"]);
+        assert_eq!(past_on_main(d.path(), &failed), 2);
+        let runs = json!([run("check", 7, &failed, "completed", "failure")]);
+        let s = standings(&runs, Repo::Gameprinter);
+        let w = unpushed_line(&s[0], past_on_main(d.path(), &failed)).unwrap();
+        assert!(
+            w.starts_with(&format!(
+                "GitHub's check of gameprinter failed on main at {}, and main here is 2 commit(s) past it",
+                &failed[..8]
+            )),
+            "{w}"
+        );
+        // Pushed: GitHub has them, so no wait (a run that never came, or
+        // one that will, is GitHub's to say).
+        let fix = git(&["rev-parse", "HEAD~1"]);
+        git(&["update-ref", "refs/remotes/origin/main", &fix]);
+        assert_eq!(past_on_main(d.path(), &failed), 1, "only the unpushed one");
+        let tip = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &tip]);
+        assert_eq!(past_on_main(d.path(), &failed), 0);
+        assert_eq!(unpushed_line(&s[0], 0), None);
+        // A commit main doesn't hold counts nothing.
+        git(&["checkout", "-q", "-b", "side", &failed]);
+        git(&["commit", "-q", "--allow-empty", "-m", "side"]);
+        let side = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &failed]);
+        assert_eq!(past_on_main(d.path(), &side), 0);
+        // A passing check, or one with a newer run going, isn't this wait.
+        let passing = Standing {
+            failed_in_a_row: 0,
+            ..s[0].clone()
+        };
+        assert_eq!(unpushed_line(&passing, 2), None);
+        let going = Standing {
+            running: Some("b32f4590".into()),
+            ..s[0].clone()
+        };
+        assert_eq!(unpushed_line(&going, 2), None);
     }
 
     #[test]
