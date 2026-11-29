@@ -617,6 +617,33 @@ fn validate(calls: &[Call], paths: &Paths, allowed: &[&Path]) -> Vec<String> {
     errs
 }
 
+/// Each prompt the run could send that holds a word the game's words file
+/// denies: the selected calls', and every cell's single-cell call (a
+/// retry round may make any cell again). gp theme sheet refuses them in
+/// the prompts it writes; a sheets folder edited by hand or written by
+/// another gp is checked here too, before anything is paid.
+fn denied_prompts(m: &Manifest, calls: &[Call], deny: &[String]) -> Vec<String> {
+    if deny.is_empty() {
+        return Vec::new();
+    }
+    let cells = m.cells.keys().filter_map(|c| m.cell_call(c, 1));
+    calls
+        .iter()
+        .cloned()
+        .chain(cells)
+        .filter_map(|c| {
+            let d = crate::theme_words::denied(&c.prompt, deny);
+            (!d.is_empty()).then(|| {
+                format!(
+                    "{}: its prompt holds {}, which the game's words file denies",
+                    c.id,
+                    d.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
 const DATA_URI_MAX: usize = 5_000_000;
 
 fn data_uri_len(f: &Path) -> usize {
@@ -1481,7 +1508,11 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     let given: Vec<&Path> = manifest.given.values().map(PathBuf::as_path).collect();
     let mut allowed: Vec<&Path> = vec![&sheets, &run];
     allowed.extend(given);
-    let errs = validate(&calls, paths, &allowed);
+    let mut errs = validate(&calls, paths, &allowed);
+    let deny = crate::theme_words::load(&tdir)?
+        .map(|w| w.deny)
+        .unwrap_or_default();
+    errs.extend(denied_prompts(&manifest, &calls, &deny));
     let ledger = Ledger::open(&run.join("ledger.jsonl"))?;
     let again: BTreeSet<String> = if a.again {
         calls.iter().map(|c| c.id.clone()).collect()
@@ -2001,6 +2032,89 @@ mod tests {
         assert!(errs.contains("refers to ref:none"), "{errs}");
         assert!(errs.contains("tag `turn_the_one_to_rescue`"), "{errs}");
         assert!(errs.contains("a theme kit's local part"), "{errs}");
+    }
+
+    /// theme-generate-checks-the-deny-list: a prompt holding a word of the
+    /// words file's deny list is refused before any paid call, in a dry
+    /// run's problems and in a paid run's refusal, the retry cells' prompts
+    /// too; with no words file the same sheets plan clean.
+    #[test]
+    fn a_prompt_with_a_denied_word_is_refused_before_any_paid_call() {
+        let game = tempfile::tempdir().unwrap();
+        fs::write(
+            game.path().join("template.toml"),
+            "[template]\nid = \"rooftop\"\n",
+        )
+        .unwrap();
+        let sheets = tempfile::tempdir().unwrap();
+        write_sheets(
+            sheets.path(),
+            "A Zorp turnaround in @style_board.",
+            "A stage in @style_board on @guide.",
+        );
+        let f = sheets.path().join("sheets.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        v["sheets"][0]["cells"][0]["pose"] = json!("two blorbs waving");
+        fs::write(&f, v.to_string()).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let run_dir = home.path().join("run");
+        let mut a = GenerateArgs {
+            game: game.path().to_owned(),
+            style: "paper".into(),
+            only: Vec::new(),
+            budget: None,
+            dry_run: true,
+            yes: true,
+            sheets: Some(sheets.path().to_owned()),
+            logo: None,
+            run: Some(run_dir.clone()),
+            concurrency: 2,
+            retries: 2,
+            quality: "high".into(),
+            again: false,
+            no_fit: false,
+            rom: None,
+            rom_guides: false,
+            // Nothing listens here: a call made would fail, not pass.
+            api: "http://127.0.0.1:9".into(),
+            poll_ms: 1,
+        };
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "no words file, nothing denied: {}", o.text);
+
+        let kit = game.path().join("themes/kit");
+        fs::create_dir_all(&kit).unwrap();
+        fs::write(
+            kit.join(crate::theme_words::WORDS_FILE),
+            "format = \"0.1.0\"\ndeny = [\"zorp\", \"blorb\"]\n",
+        )
+        .unwrap();
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        let problems = o.json["problems"].to_string();
+        assert!(
+            problems.contains("ref:turn-hero: its prompt holds zorp"),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("cell:A01#r1: its prompt holds blorb"),
+            "{problems}"
+        );
+        assert!(!problems.contains("sheet:sheet-01"), "{problems}");
+
+        a.dry_run = false;
+        let Err(e) = run(&a, &paths) else {
+            panic!("a paid run with a denied word went on");
+        };
+        let e = format!("{e:#}");
+        assert!(e.contains("nothing was sent") && e.contains("zorp"), "{e}");
+        let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap_or_default();
+        assert!(ledger.trim().is_empty(), "no call in the ledger: {ledger}");
     }
 
     #[test]

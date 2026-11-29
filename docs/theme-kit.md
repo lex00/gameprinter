@@ -478,7 +478,7 @@ As Runway documents them (https://docs.dev.runwayml.com/errors/errors/ and error
 
 ### What is sent
 
-Only the sheets folder's files (grids, a stage's geometry guide, prompts), the run's own results, and a style card's own pictures. gp refuses to send a file under the lifted assets (`$GP_HOME/work/assets`), the ROMs (`$GP_ROM_DIR`), a theme kit's local part (`$GP_HOME/work/theme-kits`), or one named `reference*`. A reference made by an earlier call is sent as a data URI of the downloaded file when it is under the API's 5 MB, else as a fresh URL of its task's output.
+Only the sheets folder's files (grids, a stage's geometry guide, prompts), the run's own results, and a style card's own pictures. gp refuses to send a file under the lifted assets (`$GP_HOME/work/assets`), the ROMs (`$GP_ROM_DIR`), a theme kit's local part (`$GP_HOME/work/theme-kits`), or one named `reference*`. No prompt goes that holds a word of the words file's `deny` list: every prompt of the plan, and each cell's retry prompt, is held to it before anything is paid, as a problem of the dry run's plan and a refusal of a paid run, the same check `gp theme sheet` makes of the prompts it writes. A reference made by an earlier call is sent as a data URI of the downloaded file when it is under the API's 5 MB, else as a fresh URL of its task's output.
 
 ### Tests
 
