@@ -771,8 +771,14 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
         }
         if x1 > x0 && y1 > y0 {
             let fig = crate::theme_sheet::crop(&img, [x0, y0, x1 - x0, y1 - y0]);
-            let (tx, ty) = ((f64::from(fx) * sx) as u32, (f64::from(fy) * sy) as u32);
-            let (tw, th) = (((f64::from(fw) * sx) as u32).max(1), ((f64::from(fh) * sy) as u32).max(1));
+            // One scale both ways, so the figure keeps its proportions
+            // (owner 2026-11-29: stretched to the box, he looked squashed
+            // or pulled), standing on the box's bottom, centred across it.
+            let (bx, by) = ((f64::from(fx) * sx) as u32, (f64::from(fy) * sy) as u32);
+            let (bw, bh) = (((f64::from(fw) * sx) as u32).max(1), ((f64::from(fh) * sy) as u32).max(1));
+            let k = (f64::from(bw) / f64::from(fig.width.max(1))).min(f64::from(bh) / f64::from(fig.height.max(1)));
+            let (tw, th) = (((f64::from(fig.width) * k).round() as u32).max(1), ((f64::from(fig.height) * k).round() as u32).max(1));
+            let (tx, ty) = (bx + (bw - tw.min(bw)) / 2, by + (bh - th.min(bh)));
             let small = crate::theme_paper::scale_to(&fig, tw, th);
             for yy in 0..th {
                 for xx in 0..tw {
