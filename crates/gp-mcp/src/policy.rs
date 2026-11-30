@@ -665,6 +665,9 @@ pub const TABLE: &[Row] = &[
     // A train row's worker hands its patch in: it writes the home's train
     // folder and the row.
     r("loop hand-in", S, Write),
+    // Takes a hand-in off the train, filed away and kept, its row parked:
+    // the home's train folder and the row, as a hand-in writes them.
+    r("loop hand-out", S, Write),
     // Lands the handed-in patches through the gates: the person's yes, as
     // a gate's; its dry run lands nothing.
     r("loop train", S, Rule::Ask(Ask::Publish, DRY_RUN)),

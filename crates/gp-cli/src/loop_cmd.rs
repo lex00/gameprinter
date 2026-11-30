@@ -137,6 +137,23 @@ pub enum LoopCmd {
         #[arg(long = "removes-test", value_name = "NAME")]
         removes_test: Vec<String>,
     },
+    /// Take a row's hand-in off the train (docs/loop.md, "The train"): its
+    /// patch and message are filed under $GP_HOME/work/loop/train/off/,
+    /// gp loop train no longer stacks it, and the row is parked in line
+    /// with why. --replaced-by names the row whose hand-in on the train
+    /// redoes its work; else --why says why.
+    HandOut {
+        /// The game whose quest log has the row ("rooftop").
+        game: String,
+        /// The row whose hand-in comes off.
+        row: String,
+        /// The row whose hand-in on the train replaces this one's.
+        #[arg(long, value_name = "ROW")]
+        replaced_by: Option<String>,
+        /// Why it comes off, when no hand-in replaces it.
+        #[arg(long)]
+        why: Option<String>,
+    },
     /// Gate the handed-in patches together (docs/loop.md, "The train"):
     /// stacks them in the order they came on a scratch worktree of the tip
     /// with git apply --3way, keeping both where two only added lines at
@@ -712,6 +729,27 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             let text = format!(
                 "{game}/{row} handed in to the train ({}); the row is in line until gp loop train gates it.",
                 v["id"].as_str().unwrap_or("")
+            );
+            Ok(Outcome::ok(v, text))
+        }
+        LoopCmd::HandOut {
+            game,
+            row,
+            replaced_by,
+            why,
+        } => {
+            let v = crate::loop_train::hand_out(
+                paths,
+                game,
+                row,
+                replaced_by.as_deref(),
+                why.as_deref(),
+            )?;
+            let text = format!(
+                "{game}/{row}'s hand-in ({}) is off the train, filed under {}; the row is parked: {}.",
+                v["id"].as_str().unwrap_or(""),
+                v["filed"].as_str().unwrap_or(""),
+                v["parked"].as_str().unwrap_or("")
             );
             Ok(Outcome::ok(v, text))
         }

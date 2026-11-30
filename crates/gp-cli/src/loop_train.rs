@@ -197,6 +197,72 @@ pub(crate) fn hand_in(
     Ok(v)
 }
 
+/// `gp loop hand-out`: takes row `row`'s hand-in off the train, filed
+/// under `train/off/` (kept, as a landed one is under `done/`), and parks
+/// the row in line with why. `replaced_by` names the row whose hand-in on
+/// the train redoes this one's work, which must be there; else `why` says
+/// why. Row old-colour-bank-hand-in-off-the-train: on 2026-11-29 a hand-in
+/// left on the train numbered colour banks the other way from the one that
+/// replaced it, and nothing took it off but deleting its files or a train
+/// run sending it back for a clash.
+pub(crate) fn hand_out(
+    paths: &gp_evidence::Paths,
+    game: &str,
+    row: &str,
+    replaced_by: Option<&str>,
+    why: Option<&str>,
+) -> Result<Value> {
+    let dir = train_dir(&paths.home);
+    let _lock = lock_train(&dir)?;
+    let on = pending(&paths.home);
+    let Some(h) = on.iter().find(|h| h.game == game && h.row == row) else {
+        bail!("no hand-in of {game}/{row} is on the train (gp loop train --dry-run lists them)");
+    };
+    let why = match (replaced_by, why.map(str::trim).filter(|w| !w.is_empty())) {
+        (Some(other), _) => {
+            let Some(by) = on.iter().find(|o| o.game == game && o.row == other) else {
+                bail!(
+                    "{game}/{other} has no hand-in on the train to replace {row}'s: hand that in first, or say --why"
+                );
+            };
+            if by.id == h.id {
+                bail!("a hand-in can't replace itself");
+            }
+            format!(
+                "replaced by {other}'s hand-in ({}), taken off the train",
+                by.id
+            )
+        }
+        (None, Some(w)) => format!("taken off the train: {w}"),
+        (None, None) => bail!("say why it comes off the train: --replaced-by ROW or --why WHY"),
+    };
+    let qf = queue_file(paths, game)?;
+    crate::mechanic::session::update_queue(&qf, |q| {
+        let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(row)) else {
+            bail!("{game}'s quest log has no row {row}");
+        };
+        crate::mechanic::park_row(r, &why);
+        if let Some(o) = r.as_object_mut() {
+            o.remove("train");
+        }
+        Ok(())
+    })?;
+    let off = dir.join("off");
+    fs::create_dir_all(&off)?;
+    for ext in ["json", "patch"] {
+        let name = format!("{}.{ext}", h.id);
+        fs::rename(dir.join(&name), off.join(&name))
+            .with_context(|| format!("filing {name} under {}", off.display()))?;
+    }
+    Ok(json!({
+        "id": h.id,
+        "game": game,
+        "row": row,
+        "filed": off.join(format!("{}.patch", h.id)),
+        "parked": why,
+    }))
+}
+
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("").trim()
 }
@@ -1557,6 +1623,59 @@ mod tests {
         hand(&paths, "one", &p);
         assert_eq!(pending(&paths.home).len(), 1);
         assert!(hand_in(&paths, "rooftop", "nope", &p, "m", &[]).is_err());
+    }
+
+    /// A hand-in another row's redoes comes off the train: it is filed
+    /// under off/, the train no longer lists or gates it, and its row is
+    /// parked as replaced. It needs the other's hand-in on the train, or
+    /// words saying why.
+    #[test]
+    fn a_replaced_hand_in_comes_off_the_train_and_its_row_is_parked() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p1 = patch_of(d.path(), &repo, "one", &[("1.txt", "one")]);
+        let p2 = patch_of(d.path(), &repo, "two", &[("2.txt", "two")]);
+        hand(&paths, "one", &p1);
+        let e = hand_out(&paths, "rooftop", "one", Some("two"), None).unwrap_err();
+        assert!(e.to_string().contains("no hand-in on the train"), "{e}");
+        hand(&paths, "two", &p2);
+        assert!(hand_out(&paths, "rooftop", "one", None, None).is_err());
+        assert!(hand_out(&paths, "rooftop", "one", Some("one"), None).is_err());
+        assert!(hand_out(&paths, "rooftop", "three", None, Some("x")).is_err());
+        assert_eq!(pending(&paths.home).len(), 2);
+        let id = pending(&paths.home)[0].id.clone();
+        let v = hand_out(&paths, "rooftop", "one", Some("two"), None).unwrap();
+        assert_eq!(v["id"], json!(id));
+        let left = pending(&paths.home);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].row, "two");
+        let off = train_dir(&paths.home).join("off");
+        assert!(off.join(format!("{id}.patch")).is_file());
+        assert!(off.join(format!("{id}.json")).is_file());
+        let r = row(&paths, "one");
+        assert_eq!(r["status"], "in line");
+        assert!(r.get("train").is_none());
+        assert!(crate::mechanic::is_parked(&r));
+        assert!(
+            r["parked"]
+                .as_str()
+                .unwrap()
+                .starts_with("replaced by two's hand-in"),
+            "{r}"
+        );
+        // Off the train, it isn't there to take off again; the train gates
+        // the other alone.
+        assert!(hand_out(&paths, "rooftop", "one", None, Some("x")).is_err());
+        let mut gated = Vec::new();
+        train_t(&paths, &repos(&repo), false, &mut |b: &Batch| {
+            gated.push(b.message.to_owned());
+            Ok("abc1234".into())
+        })
+        .unwrap();
+        assert!(!gated.is_empty());
+        assert!(gated.iter().all(|m| !m.contains("one's work")), "{gated:?}");
+        assert_eq!(row(&paths, "one")["status"], "in line");
+        assert_eq!(row(&paths, "two")["status"], "done");
     }
 
     /// Three handed-in patches stack in the order they came and gate once,
