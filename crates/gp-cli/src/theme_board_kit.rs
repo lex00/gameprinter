@@ -1840,6 +1840,223 @@ screen = "stage"
         (d, art, out)
     }
 
+    /// `gp theme fit --large` of one figure's cell on the made-up board:
+    /// the player's `parts` (each a 32 by 32 sprite whose original body is
+    /// its whole box), the figure `size` game pixels, the grid `grid`
+    /// pixels at one a game pixel, the cell its whole, the original's body
+    /// at `body` (`[x, y, w, h]`) in it and the figure green where `fill`
+    /// says; `enhanced`, the cell as an enhance run pasted it (its record
+    /// beside it). Gives the folder, the art.txt fit wrote and the theme's
+    /// folder.
+    fn figure_fit(
+        parts: &[(&str, [u32; 2])],
+        size: [u32; 2],
+        grid: [u32; 2],
+        body: [u32; 4],
+        fill: &dyn Fn(u32, u32) -> bool,
+        enhanced: bool,
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        use crate::theme_board_kit::FigurePart;
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: parts
+                .iter()
+                .map(|(n, _)| ((*n).to_owned(), [0, 0, 32, 32]))
+                .collect(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(&art_path, "gp-art 1\n").unwrap();
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut img = gp_theme::pix::Rgba::new(grid[0], grid[1]);
+        for y in 0..grid[1] {
+            for x in 0..grid[0] {
+                let c = if fill(x, y) {
+                    [0, 200, 0, 255]
+                } else {
+                    [255, 0, 255, 255]
+                };
+                img.set(x, y, c);
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), img.png()).unwrap();
+        if enhanced {
+            std::fs::create_dir_all(sheets.join("cells")).unwrap();
+            std::fs::write(sheets.join("cells/R01.enhanced.json"), "{}").unwrap();
+        }
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: grid,
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![SheetCell {
+                    cell: "R01".into(),
+                    slot: "entity.player".into(),
+                    label: "a pose".into(),
+                    frames: vec![0],
+                    frame_names: vec!["02".into()],
+                    rect: [0, 0, grid[0], grid[1]],
+                    body,
+                    size,
+                    anchor: String::new(),
+                    baseline: body[1] + body[3],
+                    pose: String::new(),
+                    keep: None,
+                    pictures: Vec::new(),
+                    parts: parts
+                        .iter()
+                        .map(|(n, at)| FigurePart {
+                            picture: (*n).to_owned(),
+                            at: *at,
+                        })
+                        .collect(),
+                    mirrored: Vec::new(),
+                }],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            &out,
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            None,
+            &[],
+            None,
+            &paths,
+        )
+        .unwrap_or_else(|e| panic!("the fit: {e:#}"));
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        (d, art, out)
+    }
+
+    /// The rows of a fitted picture holding green, as `(first, last)`
+    /// column of each, top to bottom.
+    fn green_rows(img: &gp_theme::pix::Rgba) -> Vec<Option<(u32, u32)>> {
+        (0..img.height)
+            .map(|y| {
+                let xs: Vec<u32> = (0..img.width)
+                    .filter(|&x| img.get(x, y) == [0, 200, 0, 255])
+                    .collect();
+                Some((*xs.first()?, *xs.last()?))
+            })
+            .collect()
+    }
+
+    /// The row fit-keeps-pixels-past-sprite-boxes's measure: a figure of
+    /// two 32 by 32 parts, one over the other, drawn 3 pixels over the
+    /// original's body (a round head over a flat one) is fitted with those
+    /// pixels: the top part's picture 35 tall, its `pic` line 32 35 0 -3,
+    /// the figure at its size (the box's top to its feet the body's
+    /// height); the part under it as it was. The same for a cell an
+    /// enhance run pasted, kept where it sits.
+    #[test]
+    fn a_figure_drawn_over_its_parts_boxes_keeps_those_pixels() {
+        for enhanced in [false, true] {
+            figure_drawn_over_its_boxes(enhanced);
+        }
+    }
+
+    fn figure_drawn_over_its_boxes(enhanced: bool) {
+        // The grid: the original's body 32 by 64 from row 4, the figure
+        // from row 1 to its feet on the body's bottom, columns 4 to 27.
+        let (_d, art, out) = figure_fit(
+            &[("sprite-player-02", [0, 0]), ("sprite-player-03", [0, 32])],
+            [32, 64],
+            [32, 72],
+            [0, 4, 32, 64],
+            &|x, y| (4..28).contains(&x) && (1..68).contains(&y),
+            enhanced,
+        );
+        assert!(
+            art.lines()
+                .any(|l| l == "pic sprite-player-02 art/sprite-player-02.png 32 35 0 -3"),
+            "{art}"
+        );
+        assert!(
+            art.lines()
+                .any(|l| l == "pic sprite-player-03 art/sprite-player-03.png 32 32 0 0"),
+            "{art}"
+        );
+        let head = banked_pic(&art, &out, "sprite-player-02");
+        assert_eq!((head.width, head.height), (32, 35));
+        let rows = green_rows(&head);
+        assert!(
+            rows.iter().all(|r| *r == Some((4, 27))),
+            "every row of the head's picture, the 3 over its box first, is the figure's: {rows:?}"
+        );
+        let legs = banked_pic(&art, &out, "sprite-player-03");
+        assert_eq!((legs.width, legs.height), (32, 32));
+        assert!(green_rows(&legs).iter().all(|r| *r == Some((4, 27))));
+    }
+
+    /// And a part with no part over it inside the figure (a head sprite
+    /// from the figure's row 32, nothing in the quarter over it, a part
+    /// beside it reaching the figure's top): the figure's 3 rows over the
+    /// head's box, which no part's box holds, are the head's, its `pic`
+    /// line 32 35 0 -3; the parts beside it as they were.
+    #[test]
+    fn a_part_with_no_part_over_it_keeps_the_figure_over_its_box() {
+        let (_d, art, out) = figure_fit(
+            &[
+                ("sprite-player-02", [32, 0]),
+                ("sprite-player-03", [0, 32]),
+                ("sprite-player-04", [32, 32]),
+            ],
+            [64, 64],
+            [64, 64],
+            [0, 0, 64, 64],
+            &|x, y| (32..60).contains(&x) || (4..28).contains(&x) && y >= 29,
+            true,
+        );
+        for l in [
+            "pic sprite-player-03 art/sprite-player-03.png 32 35 0 -3",
+            "pic sprite-player-02 art/sprite-player-02.png 32 32 0 0",
+            "pic sprite-player-04 art/sprite-player-04.png 32 32 0 0",
+        ] {
+            assert!(art.lines().any(|a| a == l), "{l} in:\n{art}");
+        }
+        let head = banked_pic(&art, &out, "sprite-player-03");
+        assert_eq!((head.width, head.height), (32, 35));
+        let rows = green_rows(&head);
+        assert!(rows.iter().all(|r| *r == Some((4, 27))), "{rows:?}");
+    }
+
     /// The made-up board's model with a figure of three objects: the
     /// body's legs (a code and the one beside it, a room a row of
     /// `lights`), a head over them and a tray beside them (one row only,

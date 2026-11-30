@@ -34,13 +34,16 @@ pub(crate) const MADE_FROM: &str = "made-from.txt";
 /// Its first line.
 pub(crate) const MADE_FROM_FORMAT: &str = "gp-made-from 1";
 
-/// One game picture's new picture: the art at the theme's scale, the game
-/// picture's size in game pixels, and the picture before the theme's cut
+/// One game picture's new picture: the art at the theme's scale, its size
+/// in game pixels and its place from the game picture's (its `pic` line's
+/// W H DX DY: more than the sprite, over it, for a part that keeps pixels
+/// past its box, [`grow_part`]), and the picture before the theme's cut
 /// for this name (`theme_cut`), which another entity drawing the same code
 /// is given, cut by its own rules (row fit-bank-copies-to-scene-entity).
 struct Drawn {
     img: Rgba,
     size: [u32; 2],
+    offset: [i64; 2],
     whole: Rgba,
 }
 
@@ -94,6 +97,14 @@ impl Default for FitBy {
 /// the cell's box. `src` is the cell's inside with its backdrop cleared;
 /// `box_at` the box's top left in it and `sheet_scale` its pixels per game
 /// pixel.
+///
+/// `above` game pixels of room are kept over the picture (it is that much
+/// taller, the figure that much lower in it): a figure drawn up to that far
+/// over the cell's box keeps that part over the body's top at its size,
+/// the box's top to its feet the body's height (row
+/// fit-keeps-pixels-past-sprite-boxes: a round head painted a pixel or two
+/// over the original's flat one). With 0, the figure's whole height is the
+/// body's.
 pub(crate) fn place(
     src: &Rgba,
     box_at: [f64; 2],
@@ -101,6 +112,7 @@ pub(crate) fn place(
     size: [u32; 2],
     scale: u32,
     body: Option<Body>,
+    above: u32,
 ) -> Option<Rgba> {
     let fb = opaque_box(src)?;
     // The figure in game pixels, as the cell's box puts it.
@@ -113,7 +125,9 @@ pub(crate) fn place(
     // Game pixel of the figure to game pixel of the picture: x' = ox + k x.
     let (k, ox, oy) = match body {
         Some(b) if b[2] > b[0] && b[3] > b[1] => {
-            let gh = (g[3] - g[1]).max(1e-6);
+            // How far the figure reaches over the box, up to `above`.
+            let over = (-g[1]).clamp(0.0, f64::from(above));
+            let gh = (g[3] - g[1] - over).max(1e-6);
             let k = (b[3] - b[1]) as f64 / gh;
             let cx = (b[0] + b[2]) as f64 / 2.0;
             (k, cx - k * (g[0] + g[2]) / 2.0, b[3] as f64 - k * g[3])
@@ -121,12 +135,12 @@ pub(crate) fn place(
         _ => (1.0, 0.0, 0.0),
     };
     let s = f64::from(scale);
-    let (w, h) = (size[0] * scale, size[1] * scale);
+    let (w, h) = (size[0] * scale, (size[1] + above) * scale);
     let mut out = Rgba::new(w, h);
     // An output pixel's footprint in the cell's pixels.
     let step = sheet_scale / (k * s);
     for y in 0..h {
-        let gy0 = (f64::from(y) / s - oy) / k;
+        let gy0 = (f64::from(y) / s - f64::from(above) - oy) / k;
         let sy0 = box_at[1] + gy0 * sheet_scale;
         for x in 0..w {
             let gx0 = (f64::from(x) / s - ox) / k;
@@ -542,8 +556,16 @@ pub(crate) fn fit_rules(old: &str) -> Result<gp_present::art::ArtRules, String> 
 /// clearing every pen in a box: the original's glass cut out of a guest,
 /// where the theme lays its own glass and the game draws the drink inside
 /// it): the same box cleared in the new picture, so only the theme's own
-/// glass shows there, at its own size (the owner, 2026-11-29).
-fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale: u32) -> Rgba {
+/// glass shows there, at its own size (the owner, 2026-11-29). `at` is
+/// where the sprite's own box starts in the picture, game pixels (more
+/// than 0 for a picture grown past its box, [`grow_part`]).
+fn theme_cut(
+    rules: &gp_present::art::ArtRules,
+    name: &str,
+    mut img: Rgba,
+    scale: u32,
+    at: [u32; 2],
+) -> Rgba {
     for rc in rules.recolor.iter().filter(|r| r.build == name) {
         let Some([x0, y0, x1, y1]) = rc.area else {
             continue;
@@ -553,8 +575,10 @@ fn theme_cut(rules: &gp_present::art::ArtRules, name: &str, mut img: Rgba, scale
         if !cleared {
             continue;
         }
-        for y in u32::from(y0) * scale..(u32::from(y1) + 1) * scale {
-            for x in u32::from(x0) * scale..(u32::from(x1) + 1) * scale {
+        let (x0, x1) = (u32::from(x0) + at[0], u32::from(x1) + at[0]);
+        let (y0, y1) = (u32::from(y0) + at[1], u32::from(y1) + at[1]);
+        for y in y0 * scale..(y1 + 1) * scale {
+            for x in x0 * scale..(x1 + 1) * scale {
                 if x < img.width && y < img.height {
                     img.set(x, y, [0; 4]);
                 }
@@ -758,12 +782,47 @@ fn shape_for<'a>(
 /// each part's picture, a sprite's 32 by 32 at `scale` from its place, by
 /// its name, in order, a name once (the first); then the parts of the
 /// poses drawn as it flipped, cut from it flipped left to right.
+#[cfg(test)]
 pub(crate) fn cut_figure(
     pic: &Rgba,
     scale: u32,
     parts: &[crate::theme_board_kit::FigurePart],
     mirrored: &[crate::theme_board_kit::FigurePart],
 ) -> Vec<(String, Rgba)> {
+    cut_figure_past(pic, scale, 0, parts, mirrored)
+        .into_iter()
+        .map(|p| (p.name, p.core))
+        .collect()
+}
+
+/// How far past its sprite's box a part's picture takes the figure's
+/// pixels no part's box holds, game pixels, above or below it (row
+/// fit-keeps-pixels-past-sprite-boxes): a round head painted a pixel or
+/// two over a head sprite the original draws flat at its top.
+pub(crate) const PAST: u32 = 4;
+
+/// One part of a figure as [`cut_figure_past`] cuts it: its sprite's box
+/// of the picture (`core`), and the figure's pixels in no part's box it
+/// takes (`loose`: picture pixels from the box's top left, each a colour).
+pub(crate) struct FigurePiece {
+    pub name: String,
+    pub core: Rgba,
+    pub loose: Vec<(i64, i64, [u8; 4])>,
+}
+
+/// [`cut_figure`] of a picture with `above` game pixels of room over the
+/// figure ([`place`]), keeping the figure's pixels that no part's box
+/// holds: each goes with the part whose box is nearest it straight above
+/// or below, in the box's columns, up to [`PAST`] game pixels away. A
+/// pixel beside every box is still left out: a part drawn flipped would
+/// take it to the wrong side.
+pub(crate) fn cut_figure_past(
+    pic: &Rgba,
+    scale: u32,
+    above: u32,
+    parts: &[crate::theme_board_kit::FigurePart],
+    mirrored: &[crate::theme_board_kit::FigurePart],
+) -> Vec<FigurePiece> {
     let [sw, sh] = gp_look::board::SPRITE_SIZE.map(|v| v * scale);
     let mut flipped = Rgba::new(pic.width, pic.height);
     for y in 0..pic.height {
@@ -771,13 +830,52 @@ pub(crate) fn cut_figure(
             flipped.set(pic.width - 1 - x, y, pic.get(x, y));
         }
     }
-    let mut out: Vec<(String, Rgba)> = Vec::new();
+    let reach = i64::from(PAST * scale);
+    let mut out: Vec<FigurePiece> = Vec::new();
     for (from, list) in [(pic, parts), (&flipped, mirrored)] {
-        for p in list {
-            if out.iter().any(|(n, _)| *n == p.picture) {
+        // Each part's box, picture pixels: x0, y0.
+        let boxes: Vec<(i64, i64)> = list
+            .iter()
+            .map(|p| {
+                (
+                    i64::from(p.at[0] * scale),
+                    i64::from((p.at[1] + above) * scale),
+                )
+            })
+            .collect();
+        let (w, h) = (i64::from(sw), i64::from(sh));
+        let in_box =
+            |x: i64, y: i64, (bx, by): (i64, i64)| x >= bx && x < bx + w && y >= by && y < by + h;
+        // The part each loose pixel goes with, by its index in `list`.
+        let mut loose: Vec<Vec<(i64, i64, [u8; 4])>> = vec![Vec::new(); list.len()];
+        for y in 0..from.height {
+            for x in 0..from.width {
+                let c = from.get(x, y);
+                let (x, y) = (i64::from(x), i64::from(y));
+                if c[3] < 128 || boxes.iter().any(|b| in_box(x, y, *b)) {
+                    continue;
+                }
+                let near = boxes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (bx, _))| x >= *bx && x < bx + w)
+                    .map(|(i, (_, by))| {
+                        let d = if y < *by { by - y } else { y - (by + h) + 1 };
+                        (d, i)
+                    })
+                    .filter(|(d, _)| *d <= reach)
+                    .min();
+                if let Some((_, i)) = near {
+                    let (bx, by) = boxes[i];
+                    loose[i].push((x - bx, y - by, c));
+                }
+            }
+        }
+        for (i, p) in list.iter().enumerate() {
+            if out.iter().any(|q| q.name == p.picture) {
                 continue;
             }
-            let (x0, y0) = (p.at[0] * scale, p.at[1] * scale);
+            let (x0, y0) = (boxes[i].0 as u32, boxes[i].1 as u32);
             let mut piece = Rgba::new(sw, sh);
             for y in 0..sh {
                 for x in 0..sw {
@@ -786,10 +884,49 @@ pub(crate) fn cut_figure(
                     }
                 }
             }
-            out.push((p.picture.clone(), piece));
+            out.push(FigurePiece {
+                name: p.picture.clone(),
+                core: piece,
+                loose: std::mem::take(&mut loose[i]),
+            });
         }
     }
     out
+}
+
+/// A part's fitted picture (`core`, its sprite's box at `scale`) with the
+/// loose pixels it takes ([`cut_figure_past`]): the picture grown by whole
+/// game pixels over and under the box to hold them, and how many game
+/// pixels it grew over and under. A loose pixel never lands in the box or
+/// beside it; one that would is left out.
+pub(crate) fn grow_part(
+    core: &Rgba,
+    loose: &[(i64, i64, [u8; 4])],
+    scale: u32,
+) -> (Rgba, u32, u32) {
+    let (w, h) = (i64::from(core.width), i64::from(core.height));
+    let at: Vec<(i64, i64, [u8; 4])> = loose
+        .iter()
+        .copied()
+        .filter(|&(x, y, _)| x >= 0 && x < w && !(0..h).contains(&y))
+        .collect();
+    let s = scale.max(1);
+    let past = |d: i64| u32::try_from(d.max(0)).unwrap_or(0);
+    let top = past(at.iter().map(|&(_, y, _)| -y).max().unwrap_or(0));
+    let bottom = past(at.iter().map(|&(_, y, _)| y - h + 1).max().unwrap_or(0));
+    // Whole game pixels.
+    let (top, bottom) = (top.div_ceil(s), bottom.div_ceil(s));
+    let mut out = Rgba::new(core.width, core.height + (top + bottom) * s);
+    let oy = top * s;
+    for y in 0..core.height {
+        for x in 0..core.width {
+            out.set(x, y + oy, core.get(x, y));
+        }
+    }
+    for (x, y, c) in at {
+        out.set(x as u32, (y + i64::from(oy)) as u32, c);
+    }
+    (out, top, bottom)
 }
 
 /// The mean of a square of a picture `step` pixels wide from (x0, y0),
@@ -1134,7 +1271,7 @@ pub(crate) fn fit_large(
                 } else {
                     f64::from(s.scale)
                 };
-                let Some(pic) = place(&src, box_at, per, c.size, scale, body) else {
+                let Some(pic) = place(&src, box_at, per, c.size, scale, body, PAST) else {
                     missing.push(format!("{} {} (nothing drawn in it)", s.id, c.cell));
                     continue;
                 };
@@ -1142,7 +1279,12 @@ pub(crate) fn fit_large(
                 let fig_size = c.size;
                 let part_at: BTreeMap<String, [u32; 2]> =
                     c.parts.iter().map(|p| (p.picture.clone(), p.at)).collect();
-                for (name, img) in cut_figure(&pic, scale, &c.parts, &c.mirrored) {
+                for FigurePiece {
+                    name,
+                    core: img,
+                    loose,
+                } in cut_figure_past(&pic, scale, PAST, &c.parts, &c.mirrored)
+                {
                     if owner.get(&name).is_some_and(|o| *o != c.cell) {
                         record.push(format!(
                             "kept {name} ({}'s; {} shares it)",
@@ -1215,13 +1357,28 @@ pub(crate) fn fit_large(
                         let kept = keep_body(img, pens.as_deref(), scale);
                         (kept.clone(), kept)
                     } else {
-                        (theme_cut(&rules, &name, img.clone(), scale), img)
+                        (theme_cut(&rules, &name, img.clone(), scale, [0, 0]), img)
                     };
+                    // The figure's pixels past every part's box that this
+                    // part takes: its picture grown over and under its
+                    // sprite to hold them (row
+                    // fit-keeps-pixels-past-sprite-boxes). With --fit
+                    // outline the part is the original's outline, nothing
+                    // past it.
+                    let loose = if by.way == FitWay::Outline {
+                        Vec::new()
+                    } else {
+                        loose
+                    };
+                    let (img, top, bottom) = grow_part(&img, &loose, scale);
+                    let (whole, _, _) = grow_part(&whole, &loose, scale);
+                    let [sw, sh] = gp_look::board::SPRITE_SIZE;
                     drawn.insert(
                         out_name.clone(),
                         Drawn {
                             img,
-                            size: gp_look::board::SPRITE_SIZE,
+                            size: [sw, sh + top + bottom],
+                            offset: [0, -i64::from(top)],
                             whole,
                         },
                     );
@@ -1262,7 +1419,8 @@ pub(crate) fn fit_large(
             let mut line = format!("cell {} {}", s.id, c.cell);
             for (name, frame) in &names {
                 let body = body_of(local.as_ref(), slot, name, *frame);
-                let Some(pic) = place(&src, box_at, f64::from(s.scale), size, scale, body) else {
+                let Some(pic) = place(&src, box_at, f64::from(s.scale), size, scale, body, 0)
+                else {
                     missing.push(format!("{} {} (nothing drawn in it)", s.id, c.cell));
                     break;
                 };
@@ -1273,12 +1431,13 @@ pub(crate) fn fit_large(
                 };
                 let pic = fits.fit(by, pic, shape, name, size, scale, true);
                 let whole = pic.clone();
-                let pic = theme_cut(&rules, name, pic, scale);
+                let pic = theme_cut(&rules, name, pic, scale, [0, 0]);
                 drawn.insert(
                     banked(name),
                     Drawn {
                         img: pic,
                         size,
+                        offset: [0, 0],
                         whole,
                     },
                 );
@@ -1364,8 +1523,15 @@ pub(crate) fn fit_large(
                 more.push((
                     n,
                     Drawn {
-                        img: theme_cut(&rules, &plain, d.whole.clone(), scale),
+                        img: theme_cut(
+                            &rules,
+                            &plain,
+                            d.whole.clone(),
+                            scale,
+                            [(-d.offset[0]) as u32, (-d.offset[1]) as u32],
+                        ),
                         size: d.size,
+                        offset: d.offset,
                         whole: d.whole.clone(),
                     },
                 ));
@@ -1440,8 +1606,8 @@ pub(crate) fn fit_large(
     for (name, d) in &drawn {
         let _ = writeln!(
             text,
-            "pic {name} {} {} {} 0 0",
-            files[name], d.size[0], d.size[1]
+            "pic {name} {} {} {} {} {}",
+            files[name], d.size[0], d.size[1], d.offset[0], d.offset[1]
         );
         // A banked part keeps what the theme lays over the plain one (its
         // own mug on a hand): the plain name's `also` lines, by this name.
@@ -1615,7 +1781,16 @@ mod tests {
             (40, 60),
             (120, 200),
         ));
-        let out = place(&cell, [10.0, 10.0], 8.0, [32, 32], 2, Some([11, 8, 21, 28])).unwrap();
+        let out = place(
+            &cell,
+            [10.0, 10.0],
+            8.0,
+            [32, 32],
+            2,
+            Some([11, 8, 21, 28]),
+            0,
+        )
+        .unwrap();
         assert_eq!((out.width, out.height), (64, 64));
         let b = opaque_box(&out).unwrap();
         // The figure (15 by 25 game pixels as drawn) at one scale both
@@ -1646,7 +1821,16 @@ mod tests {
             }
         }
         let cell = clear_background(&cell);
-        let out = place(&cell, [10.0, 10.0], 8.0, [32, 32], 2, Some([11, 8, 21, 28])).unwrap();
+        let out = place(
+            &cell,
+            [10.0, 10.0],
+            8.0,
+            [32, 32],
+            2,
+            Some([11, 8, 21, 28]),
+            0,
+        )
+        .unwrap();
         let b = opaque_box(&out).unwrap();
         // It stands on the original's feet row (28, 56 at scale 2) at the
         // original's height (20 game pixels, 40), centered on its middle.
@@ -1929,6 +2113,7 @@ mod tests {
             [30, 45],
             scale,
             None,
+            0,
         )
         .unwrap();
         assert_eq!((got.width, got.height), (60, 90));
