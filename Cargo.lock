@@ -1152,6 +1152,7 @@ dependencies = [
  "hex",
  "lz4_flex",
  "md-5",
+ "nix",
  "parquet",
  "png",
  "proc-macro2",

@@ -88,6 +88,11 @@ syn = { version = "2.0.119", default-features = false, features = ["full", "pars
 toml = "1.1.8"
 wit-parser = "0.262.0"
 
+# gp loop train waits for SIGTERM/SIGINT on a thread (sigwait) and ends
+# the gate's process group (killpg) when it comes: safe calls, no handler.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["signal", "process"] }
+
 [build-dependencies]
 blake3 = "1.8.7"
 

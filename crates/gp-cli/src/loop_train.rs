@@ -15,7 +15,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
@@ -412,7 +414,20 @@ pub(crate) struct Checks<'a> {
     pub gate: &'a mut Gate<'a>,
     pub web: &'a mut WebCheck<'a>,
     pub check_web: bool,
+    /// Up when the train is to stop (a SIGTERM or SIGINT, see
+    /// [`watch_signals`]): no gate is started after it, and the rows not
+    /// decided yet are held in line with their hand-ins.
+    pub stop: &'a AtomicBool,
 }
+
+impl Checks<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Why the rows a stopped train hadn't decided stay in line.
+const STOPPED: &str = "gp loop train was stopped (SIGTERM or SIGINT) before it decided this row: the gate it ran was ended";
 
 /// What the train did to each row, in its order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,6 +447,46 @@ pub(crate) enum Fate {
 pub(crate) struct Trained {
     pub fates: Vec<(HandIn, Fate)>,
     pub said: Vec<String>,
+    /// Stopped by a signal before it was through.
+    pub stopped: bool,
+}
+
+/// Where the train puts each row's fate the moment it is decided: the row
+/// is set and its hand-in filed then (unless a dry run), and its line
+/// printed, so a train stopped midway leaves each row it decided as it
+/// decided it (row train-settles-as-it-goes: a train stopped by hand after
+/// 3 hours had written no row's fate, as it settled them all at its end).
+struct Ledger<'p> {
+    paths: &'p gp_evidence::Paths,
+    dir: PathBuf,
+    dry_run: bool,
+    fates: Vec<(HandIn, Fate)>,
+    said: Vec<String>,
+}
+
+impl Ledger<'_> {
+    fn fate(&mut self, h: HandIn, f: Fate) -> Result<()> {
+        if !self.dry_run {
+            settle(self.paths, &self.dir, &h, &f)?;
+            say(&fate_line(&h, &f));
+        }
+        self.fates.push((h, f));
+        Ok(())
+    }
+
+    fn say(&mut self, line: String) {
+        if !self.dry_run {
+            say(&line);
+        }
+        self.said.push(line);
+    }
+}
+
+/// One line of the train's on stderr as it happens, flushed.
+fn say(line: &str) {
+    use std::io::Write as _;
+    eprintln!("gp loop train: {line}");
+    let _ = std::io::stderr().flush();
 }
 
 /// A stack on a scratch worktree of the tip.
@@ -757,7 +812,10 @@ fn removes_of(items: &[HandIn]) -> Vec<String> {
 /// runs dry first, then `just check-web` on the stack, then (unless
 /// `dry_run`) the tool gate lands it: a failure of either is the gate's.
 /// The gate's answer is None when the stack's patch is empty: no gate is
-/// called then.
+/// called then. Unless `dry_run`, the rows whose patches don't go on are
+/// sent back in `led` before the gate starts, so a train stopped in its
+/// gate has set them.
+#[allow(clippy::too_many_arguments)]
 fn gate_items(
     dir: &Path,
     group: &Group,
@@ -766,8 +824,14 @@ fn gate_items(
     items: &[HandIn],
     dry_run: bool,
     checks: &mut Checks,
+    led: &mut Ledger,
 ) -> Result<(Stack, Option<std::result::Result<String, String>>)> {
-    let s = stack(repo, tree, items)?;
+    let mut s = stack(repo, tree, items)?;
+    if !dry_run {
+        for (h, why) in s.dropped.drain(..) {
+            led.fate(h, Fate::Back(why))?;
+        }
+    }
     if s.kept.is_empty() {
         return Ok((s, Some(Err("nothing applies".into()))));
     }
@@ -825,19 +889,20 @@ fn gate_items(
 
 /// Holds every row of `todo` in line with `why`: its hand-in stays for the
 /// next train.
-fn hold(
-    fates: &mut Vec<(HandIn, Fate)>,
-    said: &mut Vec<String>,
-    todo: &mut Vec<HandIn>,
-    why: String,
-) {
-    said.push(format!("{why}; its rows stay in line with their hand-ins"));
-    for h in todo.drain(..) {
-        fates.push((h, Fate::Held(why.clone())));
+fn hold(led: &mut Ledger, todo: &mut Vec<HandIn>, why: String) -> Result<()> {
+    if todo.is_empty() {
+        return Ok(());
     }
+    led.say(format!("{why}; its rows stay in line with their hand-ins"));
+    for h in todo.drain(..) {
+        led.fate(h, Fate::Held(why.clone()))?;
+    }
+    Ok(())
 }
 
-/// The train for one gate's hand-ins: each row's fate, in their order.
+/// The train for one gate's hand-ins: each row's fate, in their order, put
+/// in `led` as it is decided. Its scratch worktree is removed however it
+/// ends.
 fn run_group(
     dir: &Path,
     group: &Group,
@@ -845,23 +910,37 @@ fn run_group(
     items: &[HandIn],
     dry_run: bool,
     checks: &mut Checks,
-    said: &mut Vec<String>,
-) -> Result<Vec<(HandIn, Fate)>> {
+    led: &mut Ledger,
+) -> Result<()> {
     let tree = dir.join(format!("stack-{}", group.slug()));
-    let mut fates: Vec<(HandIn, Fate)> = Vec::new();
+    let r = group_on(dir, group, repo, &tree, items, dry_run, checks, led);
+    remove_tree(repo, &tree);
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_on(
+    dir: &Path,
+    group: &Group,
+    repo: &Path,
+    tree: &Path,
+    items: &[HandIn],
+    dry_run: bool,
+    checks: &mut Checks,
+    led: &mut Ledger,
+) -> Result<()> {
     let mut todo = items.to_vec();
-    if let Some(why) = tip_fails_names(repo, &tree)? {
-        hold(&mut fates, said, &mut todo, why);
-        return Ok(fates);
+    if let Some(why) = tip_fails_names(repo, tree)? {
+        return hold(led, &mut todo, why);
     }
     if dry_run {
-        let mut s = stack(repo, &tree, &todo)?;
+        let mut s = stack(repo, tree, &todo)?;
         for (h, why) in s.dropped.drain(..) {
-            fates.push((h, Fate::Back(why)));
+            led.fate(h, Fate::Back(why))?;
         }
         if !s.kept.is_empty() && stack_diff(&s)?.trim().is_empty() {
             let why = empty_words(group, &s);
-            hold(&mut fates, said, &mut s.kept, why);
+            hold(led, &mut s.kept, why)?;
         }
         for h in s.kept {
             let page = if *group == Group::Tools {
@@ -882,30 +961,33 @@ fn run_group(
                     some_files(&page)
                 ),
             };
-            fates.push((h, Fate::WouldGate(words)));
+            led.fate(h, Fate::WouldGate(words))?;
         }
-        remove_tree(repo, &tree);
-        return Ok(fates);
+        return Ok(());
     }
+    // A gate a stop ended decides nothing: the rows it had are held.
+    let stop_words = || STOPPED.to_owned();
     let mut tried_again = false;
-    'train: loop {
-        let (s, r) = gate_items(dir, group, repo, &tree, &todo, false, checks)?;
-        let empty = r.is_none().then(|| empty_words(group, &s));
-        for (h, why) in s.dropped {
-            fates.push((h, Fate::Back(why)));
+    loop {
+        if checks.stopped() {
+            return hold(led, &mut todo, stop_words());
         }
+        let (s, r) = gate_items(dir, group, repo, tree, &todo, false, checks, led)?;
+        let empty = r.is_none().then(|| empty_words(group, &s));
         todo = s.kept;
         if todo.is_empty() {
-            break;
+            return Ok(());
+        }
+        if checks.stopped() {
+            return hold(led, &mut todo, stop_words());
         }
         let Some(mut r) = r else {
-            hold(&mut fates, said, &mut todo, empty.unwrap_or_default());
-            break;
+            return hold(led, &mut todo, empty.unwrap_or_default());
         };
         // Each row's fate gives only the last words it got: why the
         // whole stack failed is said once in the train's last lines.
         if let Err(w) = &r {
-            said.push(format!(
+            led.say(format!(
                 "{} failed the stack of {}: {w}",
                 group.words(),
                 todo.iter().map(HandIn::name).collect::<Vec<_>>().join(", ")
@@ -914,12 +996,14 @@ fn run_group(
         // A failure is tried once more, as a flaky check may pass.
         if r.is_err() && !tried_again {
             tried_again = true;
-            let (s, again) = gate_items(dir, group, repo, &tree, &todo, false, checks)?;
+            let (s, again) = gate_items(dir, group, repo, tree, &todo, false, checks, led)?;
+            if checks.stopped() {
+                return hold(led, &mut todo, stop_words());
+            }
             let Some(again) = again else {
-                hold(&mut fates, said, &mut todo, empty_words(group, &s));
-                break;
+                return hold(led, &mut todo, empty_words(group, &s));
             };
-            said.push(match &again {
+            led.say(match &again {
                 Ok(_) => "tried once more, it passed".to_owned(),
                 Err(w) => format!("tried once more, it failed again: {w}"),
             });
@@ -928,13 +1012,12 @@ fn run_group(
         match r {
             Ok(c) => {
                 for h in todo.drain(..) {
-                    fates.push((h, Fate::Landed(c.clone())));
+                    led.fate(h, Fate::Landed(c.clone()))?;
                 }
-                break;
+                return Ok(());
             }
             Err(words) if todo.len() == 1 => {
-                fates.push((todo.remove(0), Fate::Back(words)));
-                break;
+                return led.fate(todo.remove(0), Fate::Back(words));
             }
             Err(words) => {
                 // Split in halves: todo[..good] passes, todo[..end] fails.
@@ -942,7 +1025,10 @@ fn run_group(
                 while end - good > 1 {
                     let mid = good + (end - good) / 2;
                     let (s, half) =
-                        gate_items(dir, group, repo, &tree, &todo[..mid], true, checks)?;
+                        gate_items(dir, group, repo, tree, &todo[..mid], true, checks, led)?;
+                    if checks.stopped() {
+                        return hold(led, &mut todo, stop_words());
+                    }
                     match half {
                         Some(Ok(_)) => good = mid,
                         Some(Err(w)) => {
@@ -950,17 +1036,14 @@ fn run_group(
                             why = w;
                         }
                         None => {
-                            hold(&mut fates, said, &mut todo, empty_words(group, &s));
-                            break 'train;
+                            return hold(led, &mut todo, empty_words(group, &s));
                         }
                     }
                 }
-                fates.push((todo.remove(good), Fate::Back(why)));
+                led.fate(todo.remove(good), Fate::Back(why))?;
             }
         }
     }
-    remove_tree(repo, &tree);
-    Ok(fates)
 }
 
 /// Where each gate's patches land.
@@ -1000,8 +1083,10 @@ fn lock_train(dir: &Path) -> Result<fs::File> {
     Ok(f)
 }
 
-/// `gp loop train`: every hand-in's fate, the rows set to match (unless
-/// `dry_run`), in the order they came.
+/// `gp loop train`: every hand-in's fate, in the order they came, each row
+/// set to match (unless `dry_run`) as its fate is decided. Stopped
+/// (`checks.stop`), it ends the gate it ran, removes its scratch worktree
+/// and holds the rows it hadn't decided in line with their hand-ins.
 pub(crate) fn train(
     paths: &gp_evidence::Paths,
     repos: &Repos,
@@ -1010,36 +1095,45 @@ pub(crate) fn train(
 ) -> Result<Trained> {
     let dir = train_dir(&paths.home);
     let _lock = lock_train(&dir)?;
-    let mut said = Vec::new();
     let all = pending(&paths.home);
     let mut groups: Vec<Group> = all.iter().map(Group::of).collect();
     groups.sort();
     groups.dedup();
-    let mut fates = Vec::new();
+    let mut led = Ledger {
+        paths,
+        dir: dir.clone(),
+        dry_run,
+        fates: Vec::new(),
+        said: Vec::new(),
+    };
     for g in &groups {
-        let items: Vec<HandIn> = all.iter().filter(|h| &Group::of(h) == g).cloned().collect();
+        let mut items: Vec<HandIn> = all.iter().filter(|h| &Group::of(h) == g).cloned().collect();
+        if !dry_run && checks.stopped() {
+            hold(&mut led, &mut items, STOPPED.to_owned())?;
+            continue;
+        }
         let repo = match g {
             Group::Tools => repos.tools.as_deref(),
             Group::Game(_) => repos.games.as_deref(),
         };
         let Some(repo) = repo else {
             for h in items {
-                fates.push((h, Fate::Back(format!("no checkout for {}", g.words()))));
+                led.fate(h, Fate::Back(format!("no checkout for {}", g.words())))?;
             }
             continue;
         };
-        fates.extend(run_group(
-            &dir, g, repo, &items, dry_run, checks, &mut said,
-        )?);
+        run_group(&dir, g, repo, &items, dry_run, checks, &mut led)?;
     }
+    let Ledger {
+        mut fates, said, ..
+    } = led;
     // In the order they came.
     fates.sort_by(|a, b| (a.0.at_ms, &a.0.id).cmp(&(b.0.at_ms, &b.0.id)));
-    if !dry_run {
-        for (h, f) in &fates {
-            settle(paths, &dir, h, f)?;
-        }
-    }
-    Ok(Trained { fates, said })
+    Ok(Trained {
+        fates,
+        said,
+        stopped: !dry_run && checks.stopped(),
+    })
 }
 
 /// Sets a row as the train left it and files its hand-in away; a held
@@ -1102,23 +1196,118 @@ fn last_lines(s: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join(" / ")
 }
 
+/// Runs `cmd` to its end as [`Command::output`] does, in a process group
+/// of its own (unix), and ends that whole group (the gate and the cargo it
+/// runs) when `stop` goes up: Ok(None) then. Row train-settles-as-it-goes:
+/// a train stopped by hand left its tool gate running with no parent.
+fn output_until(cmd: &mut Command, stop: &AtomicBool) -> std::io::Result<Option<Output>> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    fn drain(p: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(Output {
+                status,
+                stdout: out.join().unwrap_or_default(),
+                stderr: err.join().unwrap_or_default(),
+            }));
+        }
+        if stop.load(Ordering::SeqCst) {
+            // The readers are left to end with the pipes: one held open
+            // by a process outside the group would never let them.
+            end_group(&mut child);
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Ends `child` and its process group: SIGTERM, up to 5 s for it to go,
+/// then SIGKILL to whatever of the group is left; reaped.
+fn end_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let group = i32::try_from(child.id()).map(Pid::from_raw).ok();
+        if let Some(g) = group {
+            let _ = killpg(g, Signal::SIGTERM);
+            for _ in 0..50 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = killpg(g, Signal::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether `gp loop train` was told to stop: set by [`watch_signals`].
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Waits on a thread of its own for SIGTERM or SIGINT, blocked in this
+/// thread and in the threads it starts (a child it spawns starts with none
+/// blocked: std resets the mask): the first puts [`STOP`] up, so the train
+/// ends its gate and settles; a second ends gp at once.
+fn watch_signals() {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{SigSet, Signal};
+        let mut set = SigSet::empty();
+        set.add(Signal::SIGTERM);
+        set.add(Signal::SIGINT);
+        if set.thread_block().is_err() {
+            return;
+        }
+        std::thread::spawn(move || {
+            while let Ok(sig) = set.wait() {
+                if STOP.swap(true, Ordering::SeqCst) {
+                    say(&format!("{sig} again: ending now"));
+                    std::process::exit(1);
+                }
+                say(&format!(
+                    "{sig}: stopping: the gate it runs is ended, its scratch worktree removed, the rows it hasn't decided held in line (send it again to end at once)"
+                ));
+            }
+        });
+    }
+}
+
 /// The gate the train runs: this gp's tool gate or model gate on the
-/// stack's patch, from the repo the gate lands in.
-pub(crate) fn real_gate(b: &Batch) -> std::result::Result<String, String> {
+/// stack's patch, from the repo the gate lands in, ended when `stop` goes
+/// up.
+pub(crate) fn real_gate(b: &Batch, stop: &AtomicBool) -> std::result::Result<String, String> {
     let gp = crate::gate::this_gp().map_err(|e| {
         format!(
             "{} didn't run: this gp's own file isn't found: {e}",
             b.group.words()
         )
     })?;
-    gate_with(&gp, b)
+    gate_with(&gp, b, stop)
 }
 
 /// [`real_gate`] with the gp file `gp`. A gate that can't start says the
 /// command and the file or folder it missed, not the bare error of the
 /// system (row train-sendback-no-such-file: rows came back with only "No
 /// such file or directory (os error 2)").
-fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
+fn gate_with(gp: &Path, b: &Batch, stop: &AtomicBool) -> std::result::Result<String, String> {
     let mut cmd = Command::new(gp);
     match b.group {
         Group::Tools => {
@@ -1138,12 +1327,12 @@ fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
     if b.dry_run {
         cmd.arg("--dry-run");
     }
-    eprintln!(
-        "gp loop train: {}{} for {}",
+    say(&format!(
+        "{}{} for {}",
         b.group.words(),
         if b.dry_run { " (dry run)" } else { "" },
         b.rows.join(", ")
-    );
+    ));
     // The command as words, its message left out (it runs to paragraphs).
     let line = |c: &Command| {
         let mut words = vec![c.get_program().to_string_lossy().into_owned()];
@@ -1156,7 +1345,7 @@ fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
         }
         words.join(" ")
     };
-    let o = cmd.current_dir(b.repo).output().map_err(|e| {
+    let o = output_until(cmd.current_dir(b.repo), stop).map_err(|e| {
         let missing = if !gp.is_file() {
             format!("the gp file {} is not there", gp.display())
         } else if !b.repo.is_dir() {
@@ -1170,6 +1359,12 @@ fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
             line(&cmd)
         )
     })?;
+    let Some(o) = o else {
+        return Err(format!(
+            "{} was ended: the train was stopped",
+            b.group.words()
+        ));
+    };
     let said = format!(
         "{}\n{}",
         String::from_utf8_lossy(&o.stdout),
@@ -1195,17 +1390,24 @@ fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
 /// cargo target folder under `dir` (kept from one train to the next, so it
 /// stays built) and its whole output in `dir/check-web.log`. Err with the
 /// failed steps (step.sh's `check-step: NAME S s (failed)` lines) or the
-/// last lines, and the log's place.
-pub(crate) fn real_check_web(dir: &Path, tree: &Path) -> std::result::Result<(), String> {
+/// last lines, and the log's place. Ended when `stop` goes up.
+pub(crate) fn real_check_web(
+    dir: &Path,
+    tree: &Path,
+    stop: &AtomicBool,
+) -> std::result::Result<(), String> {
     let log = dir.join("check-web.log");
-    let o = Command::new("just")
-        .arg("check-web")
-        .current_dir(tree)
-        .env("CARGO_TARGET_DIR", dir.join("target-web"))
-        .env_remove("GP_STEP")
-        .env_remove("GP_WORKER")
-        .output()
-        .map_err(|e| format!("just check-web didn't run: {e}"))?;
+    let o = output_until(
+        Command::new("just")
+            .arg("check-web")
+            .current_dir(tree)
+            .env("CARGO_TARGET_DIR", dir.join("target-web"))
+            .env_remove("GP_STEP")
+            .env_remove("GP_WORKER"),
+        stop,
+    )
+    .map_err(|e| format!("just check-web didn't run: {e}"))?
+    .ok_or_else(|| "just check-web was ended: the train was stopped".to_owned())?;
     let said = format!(
         "{}\n{}",
         String::from_utf8_lossy(&o.stdout),
@@ -1275,15 +1477,24 @@ pub(crate) fn run_train(
         ));
     }
     let dir = train_dir(&paths.home);
-    let mut web = |tree: &Path| real_check_web(&dir, tree);
-    let Trained { fates, said } = train(
+    if !dry_run {
+        watch_signals();
+    }
+    let mut web = |tree: &Path| real_check_web(&dir, tree, &STOP);
+    let mut gate = |b: &Batch| real_gate(b, &STOP);
+    let Trained {
+        fates,
+        said,
+        stopped,
+    } = train(
         paths,
         &repos,
         dry_run,
         &mut Checks {
-            gate: &mut real_gate,
+            gate: &mut gate,
             web: &mut web,
             check_web,
+            stop: &STOP,
         },
     )?;
     let mut lines: Vec<String> = fates.iter().map(|(h, f)| fate_line(h, f)).collect();
@@ -1313,15 +1524,27 @@ pub(crate) fn run_train(
     } else {
         format!("{} handed-in patches:", fates.len())
     };
-    Ok(Outcome::ok(
-        json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web}),
+    if stopped {
+        lines.push(
+            "stopped by a signal: the gate it ran is ended and its scratch worktree removed; the rows it decided are set, the rest held in line with their hand-ins for the next train".into(),
+        );
+    }
+    let mut out = Outcome::ok(
+        json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped}),
         format!("{head}\n{}", lines.join("\n")),
-    ))
+    );
+    if stopped {
+        out.exit = 1;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stop of a train no one stops.
+    static NO_STOP: AtomicBool = AtomicBool::new(false);
 
     /// A made-up home with game rooftop's quest log, and a made-up repo
     /// whose file `list.txt` has the lines a..f.
@@ -1429,6 +1652,7 @@ mod tests {
                 gate,
                 web: &mut web,
                 check_web: true,
+                stop: &NO_STOP,
             },
         )
     }
@@ -1486,7 +1710,7 @@ mod tests {
         let p = patch_of(d.path(), &repo, "one", &[("one.txt", "one")]);
         hand(&paths, "one", &p);
         let gone = d.path().join("gone").join("gp");
-        let mut gate = |b: &Batch| gate_with(&gone, b);
+        let mut gate = |b: &Batch| gate_with(&gone, b, &NO_STOP);
         let fates = train_t(&paths, &repos(&repo), false, &mut gate).unwrap();
         let Fate::Back(why) = &fates[0].1 else {
             panic!("sent back: {:?}", fates[0].1);
@@ -1551,6 +1775,7 @@ mod tests {
                 gate: &mut gate_ok,
                 web: &mut web,
                 check_web: true,
+                stop: &NO_STOP,
             },
         )
         .unwrap()
@@ -1571,6 +1796,7 @@ mod tests {
                 gate: &mut gate_ok,
                 web: &mut web_ok,
                 check_web: false,
+                stop: &NO_STOP,
             },
         )
         .unwrap()
@@ -1606,6 +1832,7 @@ mod tests {
                 gate: &mut gate,
                 web: &mut web,
                 check_web: true,
+                stop: &NO_STOP,
             },
         )
         .unwrap()
@@ -1663,6 +1890,7 @@ mod tests {
                 gate: &mut gate,
                 web: &mut web,
                 check_web: true,
+                stop: &NO_STOP,
             },
         )
         .unwrap();
@@ -1696,6 +1924,7 @@ mod tests {
                 gate: &mut gate,
                 web: &mut web_never,
                 check_web: false,
+                stop: &NO_STOP,
             },
         )
         .unwrap();
@@ -2168,5 +2397,101 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fates[0].1, Fate::Landed("abc1234".into()));
+    }
+
+    /// Row train-settles-as-it-goes: a train stopped after its first row
+    /// is sent back leaves that row in next with its reason, set the
+    /// moment it was decided (before the stop); the gate it ran (a gp that
+    /// sleeps) is ended, its scratch worktree is gone, and the row it was
+    /// gating stays in line with its hand-in for the next train.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_train_leaves_what_it_decided_and_no_gate_or_tree() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let bad = d.path().join("bad.patch");
+        fs::write(
+            &bad,
+            "diff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ b/gone.txt\n@@ -1 +1 @@\n-was\n+now\n",
+        )
+        .unwrap();
+        hand(&paths, "one", &bad);
+        let p = patch_of(d.path(), &repo, "two", &[("2.txt", "two")]);
+        hand(&paths, "two", &p);
+        let pid_file = d.path().join("gate.pid");
+        let gp = d.path().join("gp");
+        fs::write(
+            &gp,
+            format!(
+                "#!/bin/sh\necho $$ > '{}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gp, fs::Permissions::from_mode(0o755)).unwrap();
+        let stop = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let (trained, one_at_stop) = std::thread::scope(|s| {
+            // Stopped once the gate runs, as by hand.
+            let stopper = s.spawn(|| {
+                while !pid_file.is_file() && started.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let one = row(&paths, "one");
+                stop.store(true, Ordering::SeqCst);
+                one
+            });
+            let mut gate = |b: &Batch| gate_with(&gp, b, &stop);
+            let mut web = |_: &Path| Ok(());
+            let t = train(
+                &paths,
+                &repos(&repo),
+                false,
+                &mut Checks {
+                    gate: &mut gate,
+                    web: &mut web,
+                    check_web: true,
+                    stop: &stop,
+                },
+            );
+            (t, stopper.join().unwrap())
+        });
+        let trained = trained.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the gate was ended, not waited for"
+        );
+        assert!(trained.stopped);
+        assert_eq!(
+            one_at_stop["status"], "next",
+            "one was set when it was sent back, before the stop: {one_at_stop}"
+        );
+        let one = row(&paths, "one");
+        assert_eq!(one["status"], "next");
+        assert!(
+            one["note"].as_str().unwrap().contains("doesn't apply"),
+            "{one}"
+        );
+        let two = row(&paths, "two");
+        assert_eq!(two["status"], "in line");
+        assert!(two["train"].is_object(), "{two}");
+        assert!(two["note"].as_str().unwrap().contains("stopped"), "{two}");
+        let left = pending(&paths.home);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].row, "two");
+        // No gate process.
+        let pid = fs::read_to_string(&pid_file).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the gate {} still runs", pid.trim());
+        // No scratch worktree.
+        assert!(!train_dir(&paths.home).join("stack-tools").exists());
+        let trees = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+        assert!(!trees.contains("stack-tools"), "{trees}");
     }
 }
