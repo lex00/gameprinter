@@ -1927,7 +1927,15 @@ fn poses_route(
         }
         ("POST", [cell, "approve"]) => {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            match pose_approve(&run, cell, v["sha256"].as_str()) {
+            // Approved into the theme the page shows (?look), not the theme
+            // the run cuts its pieces through, which must draw the game's
+            // own pictures (owner 2026-11-29: R02 was sent the enhanced
+            // bartender as its original).
+            let into = super::live::own_themes(paths, game)
+                .into_iter()
+                .find(|(id, _)| id == theme)
+                .and_then(|(_, d)| d.parent().map(Path::to_path_buf));
+            match pose_approve(&run, cell, v["sha256"].as_str(), into.as_deref()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -2199,7 +2207,12 @@ fn pose_generate(
 /// APPROVE: the candidate (default the pose's last) pasted into its cell
 /// of the run's sheet and fitted into the theme (`gp theme fit --large
 /// --only CELL`, when the run names its theme), then the pose locked.
-fn pose_approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<(), String> {
+fn pose_approve(
+    run: &Path,
+    cell: &str,
+    sha: Option<&str>,
+    into: Option<&Path>,
+) -> Result<(), String> {
     use gp_mcp::pose;
     let cands = pose::candidates(run, cell);
     let c = match sha {
@@ -2225,7 +2238,7 @@ fn pose_approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<(), String>
                 .arg(sheets)
                 .arg("--large")
                 .arg("-o")
-                .arg(theme)
+                .arg(into.unwrap_or(theme))
                 .args(["--only", cell])
                 .output()
                 .map_err(|e| e.to_string())?;
