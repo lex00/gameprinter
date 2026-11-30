@@ -65,9 +65,19 @@ async function list() {
   if (!r.ok) { say(v.error ?? `api/poses: ${r.status}`); return; }
   allPoses = v.poses ?? [];
   if (!allPoses.length) { say(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`); return; }
+  // A sprite is a label, split by character where the sheets name one
+  // (a pose's words before its first colon, shared by two or more cells:
+  // "first room's first guest, the old long-nosed man"), so each guest is
+  // his own sprite (owner 2026-11-29: the cowboy's screen held other guests'
+  // poses).
+  const nameOf = (p) => { const w = String(p.pose ?? ""); const i = w.indexOf(":"); return i > 0 && i < 90 ? w.slice(0, i) : ""; };
+  const named = new Map();
+  for (const p of allPoses) { const n = nameOf(p); if (n) named.set(n, (named.get(n) ?? 0) + 1); }
+  const keyOf = (p) => { const n = nameOf(p); return n && named.get(n) > 1 ? n : (p.label || p.slot || "other"); };
+  for (const p of allPoses) p.group = keyOf(p);
   const groups = new Map();
   for (const p of allPoses) {
-    const k = p.label || p.slot || "other";
+    const k = p.group;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(p);
   }
@@ -199,7 +209,7 @@ function render(v) {
   // (@pose_R01): click one to add it, click an added one to take it off.
   const chosen = new Set(v.pose_refs ?? []);
   const mine = allPoses.find((x) => x.cell === v.cell);
-  const same = allPoses.filter((x) => x.cell !== v.cell && mine && (x.label || x.slot) === (mine.label || mine.slot));
+  const same = allPoses.filter((x) => x.cell !== v.cell && mine && x.group === mine.group);
   // This pose's own references: each pose keeps its own (owner
   // 2026-11-29: the references sent should be individualized per pose).
   $("pose-ref-opts")?.remove();

@@ -2158,7 +2158,20 @@ fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
     let [w, h] = size[..] else { return None };
     let mut out = Rgba::new(w * scale, h * scale);
     let mut drew = false;
-    for p in c["parts"].as_array().into_iter().flatten() {
+    // A cell drawn from one game picture names it under "pictures", with no
+    // parts: that picture at the cell's top left.
+    let one: Vec<Value> = c["pictures"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .map(|n| vec![json!({"picture": n, "at": [0, 0]})])
+        .unwrap_or_default();
+    let parts: Vec<Value> = match c["parts"].as_array() {
+        Some(a) if !a.is_empty() => a.clone(),
+        _ => one,
+    };
+    for p in &parts {
         let Some(name) = p["picture"].as_str() else {
             continue;
         };
