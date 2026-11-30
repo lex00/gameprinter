@@ -2065,6 +2065,15 @@ fn enhance_calls(
             }
             fs::write(&outline, sil.png())?;
         }
+        // The piece and its outline at the output's own size, each pixel a
+        // block of whole pixels, so Runway never enlarges a small sprite
+        // with smoothing (owner 2026-11-29: R01 from the scratch build, which
+        // did this, came back pixel art; R02 from the editor, which sent
+        // the 128 by 256 crop, came back a smooth cartoon). The small-piece
+        // rule held on the crop as gp cut it, above.
+        if slices <= 1 {
+            upscale_to(&piece, &outline, ratio)?;
+        }
         call.id = format!("enhance:{tag}");
         call.ratio = ratio.to_owned();
         call.model = model.to_owned();
@@ -2222,6 +2231,48 @@ fn ratio_size(ratio: &str) -> (u32, u32) {
         .split_once(':')
         .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
         .unwrap_or((1024, 1024))
+}
+
+/// Scales a piece and its outline up, nearest-neighbour, by the largest
+/// whole factor at which the piece fits the output `ratio` names (`W:H`
+/// pixels; `auto_1k`, `auto_1.5k`, `auto_2k`: about that many pixels a
+/// side squared, in the piece's own shape), both to the same size; the
+/// factor, 1 when none fits.
+fn upscale_to(piece: &Path, outline: &Path, ratio: &str) -> Result<u32> {
+    let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+    let (w, h) = (img.width.max(1), img.height.max(1));
+    let k = if let Some(side) = ratio.strip_prefix("auto_") {
+        let side = match side {
+            "1.5k" => 1536.0,
+            "2k" => 2048.0,
+            _ => 1024.0,
+        };
+        ((side * side) / f64::from(w * h)).sqrt().floor() as u32
+    } else {
+        let (ow, oh) = ratio
+            .split_once(':')
+            .and_then(|(x, y)| Some((x.parse::<u32>().ok()?, y.parse::<u32>().ok()?)))
+            .unwrap_or((w, h));
+        (ow / w).min(oh / h)
+    }
+    .max(1);
+    if k == 1 {
+        return Ok(1);
+    }
+    let big = |img: &Rgba| {
+        let mut out = Rgba::new(img.width * k, img.height * k);
+        for y in 0..out.height {
+            for x in 0..out.width {
+                out.set(x, y, img.get(x / k, y / k));
+            }
+        }
+        out
+    };
+    fs::write(piece, big(&img).png())?;
+    if let Ok(o) = Rgba::load(outline) {
+        fs::write(outline, big(&o).png())?;
+    }
+    Ok(k)
 }
 
 /// A section of a piece: its box in the piece, with its overlap, and the
