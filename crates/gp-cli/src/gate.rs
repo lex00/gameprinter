@@ -2478,6 +2478,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
                 game.display()
             );
         }
+        let _waiter = crate::gate_hold::Waiter::start(&home, lane);
         let turn = if a.dry_run {
             crate::gate_queue::take_turn(
                 &lock,
@@ -2542,6 +2543,9 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
                 "--patch is needed: give the diff to gate, or point the gate at a working copy with no git",
             )?
         };
+        // While it waits, a holder that is gone or stuck past its watch is
+        // cleared (gate_hold::Waiter).
+        let _waiter = crate::gate_hold::Waiter::start(&home, lane);
         if !a.score_only && !a.dry_run && !a.no_rebase {
             let common = git(
                 &repo,

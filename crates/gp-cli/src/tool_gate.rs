@@ -1273,6 +1273,9 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
     if !waited {
         lock.unlock()?;
     }
+    // While it waits, a holder that is gone or stuck past its watch is
+    // cleared (gate_hold::Waiter).
+    let waiter = crate::gate_hold::Waiter::start(&home, lane);
     // Landings before dry runs, each oldest first (gate_queue::take_turn).
     let turn = crate::gate_queue::take_turn(
         &lock,
@@ -1282,6 +1285,7 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
             None => crate::gate_queue::Comer::DryRun,
         },
     )?;
+    drop(waiter);
     if let Some(o) = ticket.as_ref().and_then(|t| t.result()) {
         return Ok(o);
     }

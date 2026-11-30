@@ -43,6 +43,12 @@ const GRACE: Duration = Duration::from_secs(30);
 /// How long a gate with no steps file (the model gate) may hold the lock
 /// before gp loop health calls it stuck.
 const HELD_LONG: Duration = Duration::from_secs(30 * 60);
+/// How long past its idle limit and [`GRACE`] a quiet holder may still be
+/// running before a gate waiting for its lock ends it: its own watch should
+/// have ended it by then, so the watch itself is stuck (gate-lock-held-silent).
+const PAST_ITS_WATCH: Duration = Duration::from_secs(2 * 60);
+/// How often a waiting gate looks at the holder of the lock it waits for.
+const WAITER_EVERY: Duration = Duration::from_secs(30);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static WHY: Mutex<String> = Mutex::new(String::new());
@@ -343,6 +349,7 @@ impl Hold {
             "ppid": parent(),
             "since_ms": gp_mcp::asks::now_ms(),
             "what": what,
+            "command": this_command(),
             "steps": steps.map(|p| p.display().to_string()),
             "dry_run": dry_run,
         });
@@ -391,7 +398,7 @@ fn watch(h: &Value, what: &str, lock: &str, file: &Path, done: &AtomicBool) {
         let Some(why) = why_stop(h, gp_mcp::asks::now_ms(), parent(), idle) else {
             continue;
         };
-        let says = format!("{what} {} gives up {lock}: {why}", std::process::id());
+        let says = give_up_line(what, lock, &why, h);
         // The flag and the exit timer come before any writing: an orphaned
         // dry run's stderr is closed (eprintln! panics there) or full (a
         // write blocks), and either kept this watch from stopping the gate.
@@ -407,6 +414,181 @@ fn watch(h: &Value, what: &str, lock: &str, file: &Path, done: &AtomicBool) {
         say(&format!("gate: {says}"));
         return;
     }
+}
+
+/// This process's command line, cut to 300 characters, for its holder file.
+fn this_command() -> String {
+    let c = std::env::args().collect::<Vec<_>>().join(" ");
+    match c.char_indices().nth(300) {
+        Some((i, _)) => format!("{}...", &c[..i]),
+        None => c,
+    }
+}
+
+/// `ms` since the epoch as UTC to the second (2026-11-29T14:02:11Z).
+fn utc_of_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    let day = secs % 86_400;
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        crate::game_new::date_of_days((secs / 86_400) as i64),
+        day / 3600,
+        day / 60 % 60,
+        day % 60
+    )
+}
+
+/// The last step the holder `h` logged to its steps file, and when: the
+/// last line of its run that names a step. Only the file's end is read.
+fn last_step(h: &Value) -> Option<(String, String)> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let pid = h["pid"].as_u64()?;
+    let mut f = fs::File::open(h["steps"].as_str()?).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes).lines().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        (v["run"].as_u64() == Some(pid)).then_some(())?;
+        Some((
+            v["step"].as_str()?.to_owned(),
+            v["at"].as_str().unwrap_or("?").to_owned(),
+        ))
+    })
+}
+
+/// Who the holder `h` is, for a line that names it: its pid, its command,
+/// since when it holds the lock and its last step.
+pub(crate) fn holder_says(h: &Value) -> String {
+    let pid = h["pid"].as_u64().unwrap_or(0);
+    let command = h["command"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+        .or(h["what"].as_str())
+        .unwrap_or("a gate");
+    let since = utc_of_ms(h["since_ms"].as_u64().unwrap_or(0));
+    let step = match last_step(h) {
+        Some((step, at)) => format!("its last step {step} at {at}"),
+        None if h["steps"].is_string() => "no step logged".to_owned(),
+        None => "it logs no steps".to_owned(),
+    };
+    format!("pid {pid}, {command}, holding since {since}, {step}")
+}
+
+/// Ends process `pid` (unix kill -KILL, Windows taskkill /F); whether it
+/// could.
+fn end_pid(pid: u64) -> bool {
+    #[cfg(unix)]
+    let o = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    #[cfg(windows)]
+    let o = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    #[cfg(not(any(unix, windows)))]
+    let o: std::io::Result<std::process::ExitStatus> = Err(std::io::ErrorKind::Unsupported.into());
+    o.is_ok_and(|s| s.success())
+}
+
+/// Removes `home`'s holder file of `lane` if it still holds `h`: a gate
+/// that took the lock since wrote its own.
+fn remove_holder_if(home: &Path, lane: Lane, h: &Value) {
+    let file = holder_file(home, lane);
+    let same = fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|now| now == *h);
+    if same {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// What a gate waiting for `home`'s lock of `lane` does about its holder,
+/// at `now_ms` (gate-lock-held-silent): a holder file whose process is
+/// gone is cleared, and a holder still running that logged no step for
+/// `idle`, its [`GRACE`] and [`PAST_ITS_WATCH`] is ended with `end` (its
+/// own watch should have ended it), so the lock is free for the next gate.
+/// Returns the line that says what it did, naming the holder.
+fn clear_stuck(
+    home: &Path,
+    lane: Lane,
+    now_ms: u64,
+    idle: Duration,
+    end: &dyn Fn(u64) -> bool,
+) -> Option<String> {
+    let h: Value = serde_json::from_slice(&fs::read(holder_file(home, lane)).ok()?).ok()?;
+    let pid = h["pid"].as_u64()?;
+    if pid == u64::from(std::process::id()) {
+        return None;
+    }
+    let lock = lane.lock_name();
+    let who = holder_says(&h);
+    if !gp_mcp::proc::alive_since(pid, h["since_ms"].as_u64().unwrap_or(0)) {
+        remove_holder_if(home, lane, &h);
+        return Some(format!(
+            "gate: cleared the holder of {lock} whose process is gone ({who})"
+        ));
+    }
+    if !h["steps"].is_string() {
+        return None;
+    }
+    let quiet = now_ms.saturating_sub(last_ms(&h));
+    let limit = (idle + GRACE + PAST_ITS_WATCH).as_millis() as u64;
+    if quiet < limit || !end(pid) {
+        return None;
+    }
+    let says = format!(
+        "gate: ended the holder of {lock}, which logged no step for {} min and wasn't ended by its own watch ({who}): the lock is free for the next gate",
+        quiet / 60_000
+    );
+    note(&h, &says);
+    remove_holder_if(home, lane, &h);
+    Some(says)
+}
+
+/// The watch a gate keeps on the holder of the lock it waits for
+/// ([`clear_stuck`]); it ends when dropped.
+pub(crate) struct Waiter(Arc<AtomicBool>);
+
+impl Waiter {
+    pub(crate) fn start(home: &Path, lane: Lane) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let (ended, home) = (done.clone(), home.to_owned());
+        std::thread::spawn(move || {
+            let idle = idle();
+            while !ended.load(Ordering::SeqCst) {
+                if let Some(line) = clear_stuck(&home, lane, gp_mcp::asks::now_ms(), idle, &end_pid)
+                {
+                    say(&line);
+                }
+                std::thread::sleep(WAITER_EVERY);
+            }
+        });
+        Waiter(done)
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The line of the gate `what` holding `lock` as `h` that gives it up for
+/// `why`, naming itself as [`holder_says`] does: the error its run ends with.
+fn give_up_line(what: &str, lock: &str, why: &str, h: &Value) -> String {
+    format!(
+        "{what} {} gives up {lock}: {why} ({})",
+        h["pid"].as_u64().unwrap_or(0),
+        holder_says(h)
+    )
 }
 
 /// A note in the holder's steps file, when it has one.
@@ -623,5 +805,104 @@ mod tests {
         assert!(wait_for_an_older_tool_gate(home).is_none());
         // Each kind's tickets go in a queue of its own.
         assert_ne!(Lane::Model.queue_home(home), Lane::Tool.queue_home(home));
+    }
+
+    /// gate-lock-held-silent: a gate waiting for the lock ends a holder that
+    /// logged no step past its limit and its own watch's, and clears the
+    /// holder of a process that is gone, so the next gate takes the lock;
+    /// what it says, and the line of a gate that gives the lock up, name
+    /// the holder: its pid, its command, since when and its last step.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_or_silent_holder_is_cleared_and_named() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let steps = home.join("steps.jsonl");
+        // The holder: a live process that isn't this one.
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = u64::from(child.id());
+        let since = gp_mcp::asks::now_ms();
+        fs::write(
+            &steps,
+            format!(
+                "{}\n{}\n",
+                json!({"at": "2026-11-29T14:02:11Z", "run": pid, "step": "kit", "secs": 1.0, "ok": true}),
+                json!({"at": "2026-11-29T14:03:00Z", "run": pid, "beat": true}),
+            ),
+        )
+        .unwrap();
+        let h = json!({"pid": pid, "ppid": 1, "since_ms": since, "what": "model gate dry run",
+                       "command": "gp model gate rooftop --patch p.patch --dry-run",
+                       "steps": steps.display().to_string(), "dry_run": true});
+        let names = |line: &str| {
+            for part in [
+                format!("pid {pid}, gp model gate rooftop --patch p.patch --dry-run"),
+                format!("holding since {}", utc_of_ms(since)),
+                "its last step kit at 2026-11-29T14:02:11Z".to_owned(),
+            ] {
+                assert!(line.contains(&part), "{line} lacks {part}");
+            }
+        };
+        // The line its own watch gives the lock up with names it.
+        let gives_up = give_up_line(
+            "model gate dry run",
+            "gate.lock",
+            "it logged no step for 15 min",
+            &h,
+        );
+        assert!(
+            gives_up.starts_with(&format!(
+                "model gate dry run {pid} gives up gate.lock: it logged no step for 15 min ("
+            )),
+            "{gives_up}"
+        );
+        names(&gives_up);
+
+        fs::write(holder_file(home, Lane::Model), h.to_string()).unwrap();
+        // It holds the lock (here an open of it in this process).
+        let held = open_lock(home, Lane::Model).unwrap();
+        held.lock().unwrap();
+        let ended = Mutex::new(Vec::new());
+        let end = |p: u64| {
+            ended.lock().unwrap().push(p);
+            held.unlock().is_ok()
+        };
+        let idle = Duration::from_secs(60);
+        let quiet = modified_ms(&steps).unwrap();
+        // Past its idle limit but not past its own watch's end: left alone.
+        let soon = quiet + (idle + GRACE).as_millis() as u64;
+        assert_eq!(clear_stuck(home, Lane::Model, soon, idle, &end), None);
+        assert!(ended.lock().unwrap().is_empty());
+        assert!(open_lock(home, Lane::Model).unwrap().try_lock().is_err());
+        // Past it: ended, named, and the next gate takes the lock.
+        let later = soon + PAST_ITS_WATCH.as_millis() as u64 + 1000;
+        let line = clear_stuck(home, Lane::Model, later, idle, &end).unwrap();
+        assert_eq!(*ended.lock().unwrap(), [pid]);
+        assert!(line.contains("ended the holder of gate.lock"), "{line}");
+        names(&line);
+        assert!(!holder_file(home, Lane::Model).exists());
+        assert!(
+            fs::read_to_string(&steps)
+                .unwrap()
+                .contains("ended the holder")
+        );
+        assert!(open_lock(home, Lane::Model).unwrap().try_lock().is_ok());
+
+        // A holder whose process is gone is cleared, and named.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::write(holder_file(home, Lane::Model), h.to_string()).unwrap();
+        let line = clear_stuck(home, Lane::Model, since, idle, &|_| {
+            panic!("a gone process is not ended")
+        })
+        .unwrap();
+        assert!(line.contains("whose process is gone"), "{line}");
+        names(&line);
+        assert!(!holder_file(home, Lane::Model).exists());
+        // With no holder file there is nothing to clear.
+        assert_eq!(clear_stuck(home, Lane::Model, later, idle, &end), None);
     }
 }
