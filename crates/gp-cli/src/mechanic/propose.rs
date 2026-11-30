@@ -59,6 +59,13 @@ pub(crate) struct Proposal<'a> {
     /// close it again at once). None leaves a reopened row with what would
     /// measure it.
     pub target: Option<&'a str>,
+    /// What would measure the row when no scoreboard line can
+    /// (`--measure-needed`): a new row and a reopened one with no target
+    /// take it as their `measure_needed`. A new row needs a target, these
+    /// words or clips the gap is seen in, or it is refused: one with no
+    /// measure gets no worker, and gp loop health files trouble for it
+    /// (row propose-takes-a-measure).
+    pub measure_needed: Option<&'a str>,
     /// How many frames above where the line reads now the target is, and
     /// the frames the gap covers on that layer (more when the target was
     /// capped at the line's total): the row's note says so
@@ -232,7 +239,9 @@ fn reopen(r: &mut Value, p: &Proposal, list: &str) -> String {
             Some(t) => o.insert("target".into(), json!(t.trim())),
             None => o.insert(
                 "measure_needed".into(),
-                json!(format!("gp picture no longer finds it on {list}: {what}")),
+                json!(given_measure(p).map(str::to_owned).unwrap_or_else(|| {
+                    format!("gp picture no longer finds it on {list}: {what}")
+                })),
             ),
         };
         if let Some(l) = line_of(p) {
@@ -250,6 +259,37 @@ fn reopen(r: &mut Value, p: &Proposal, list: &str) -> String {
 /// (crate::steps::claim_of).
 fn line_of<'a>(p: &Proposal<'a>) -> Option<&'a str> {
     p.line.map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// The proposal's words for what would measure it, or None.
+fn given_measure<'a>(p: &Proposal<'a>) -> Option<&'a str> {
+    p.measure_needed.map(str::trim).filter(|w| !w.is_empty())
+}
+
+/// A new row's measure: its target, else what would measure it (the
+/// proposal's words, or for a gap seen in clips, gp picture no longer
+/// finding it there), as the key and the words. None when it has none: the
+/// row is refused, since the runner starts no worker on a row with no
+/// measure and gp loop health files trouble for each (17 rows on
+/// 2026-11-29, every one filed by propose; row propose-takes-a-measure).
+fn new_measure(p: &Proposal) -> Option<(&'static str, String)> {
+    if let Some(t) = p.target.map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(("target", t.to_owned()));
+    }
+    if let Some(w) = given_measure(p) {
+        return Some(("measure_needed", w.to_owned()));
+    }
+    if p.clips.is_empty() {
+        return None;
+    }
+    Some((
+        "measure_needed",
+        format!(
+            "gp picture no longer finds it on {}: {}",
+            p.clips.join(", "),
+            p.what.trim()
+        ),
+    ))
 }
 
 /// The row's clip for the proposal's `shows`: a corpus clip and frames.
@@ -383,6 +423,9 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
     if parked.is_some_and(str::is_empty) {
         bail!("a parked row says why it waits (--parked WHY)");
     }
+    if let Some(t) = p.target {
+        crate::scoreboard::parse_target(t).map_err(anyhow::Error::msg)?;
+    }
     let f = queue_file(paths, p.game)?;
     // The log's read, change and write under its lock; a proposal sent on
     // to a row of its own (the line case) and the reopened row's log come
@@ -442,6 +485,7 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
         "before": before,
         "target": p.target.filter(|_| gave_target),
         "target_frames": p.target_frames.filter(|_| gave_target && p.target.is_some()).map(|(n, _)| n),
+        "measure_needed": given_measure(p).filter(|_| gave_target && p.target.is_none()),
         "test": wrote_test,
         "test_was_there": had_test,
         "repo": new_repo,
@@ -550,6 +594,12 @@ fn settle<'a>(
         _ if same.is_some() => {}
         None if archived => {}
         None => {
+            let Some((key, measure)) = new_measure(p) else {
+                bail!(
+                    "a new row says what measures it, or no worker is started on it: --target \"LINE sprites at least N of M\" (a line of {}'s scoreboard.toml) or --measure-needed WORDS (the test or command that reads done when the row is done, and not before)",
+                    p.game
+                );
+            };
             let mut proposed = format!("{MARK} {} (from {})", p.what.trim(), p.from.trim());
             let tw = target_words(p);
             if !tw.is_empty() {
@@ -580,9 +630,7 @@ fn settle<'a>(
             if !p.clips.is_empty() {
                 r["seen_in"] = json!(p.clips);
             }
-            if let Some(t) = p.target {
-                r["target"] = json!(t.trim());
-            }
+            r[key] = json!(measure);
             if let Some(l) = line_of(p) {
                 r["line"] = json!(l);
             }
@@ -665,7 +713,10 @@ pub(crate) fn words(v: &Value) -> String {
     let target = match (v["target"].as_str(), v["target_frames"].as_u64()) {
         (Some(t), Some(n)) => format!(", its target {t} ({n} frames above now)"),
         (Some(t), None) => format!(", its target {t}"),
-        _ => String::new(),
+        _ => match v["measure_needed"].as_str() {
+            Some(w) => format!(", what would measure it: {w}"),
+            None => String::new(),
+        },
     };
     let mut s = if v["same_failure"] == json!(true) {
         format!(
@@ -739,6 +790,7 @@ mod tests {
             row: "lose-a-life",
             from: "a worker on get-ready-screen",
             what: "no clip shows a life lost",
+            measure_needed: Some("a corpus clip where lives goes to 2"),
             test: Some(Test {
                 goal: "lives == 2",
                 todo: Some("Lose a life"),
@@ -1149,6 +1201,7 @@ mod tests {
             row: "approved-lock-trips-package-scan",
             from: "step s22475c59b953: gp model gate hilltop dry run, hook FAIL approved.toml:14 look[0].apart",
             what: "the package scan refuses approved.toml",
+            measure_needed: Some("the package scan passes approved.toml"),
             repo: Some("tools"),
             ..Proposal::default()
         };
@@ -1187,6 +1240,7 @@ mod tests {
             row: "onboarding-later",
             from: "a smoke test",
             what: "the hint names the wrong genre",
+            measure_needed: Some("a test that the hint names the template's genre"),
             repo: Some("tools"),
             parked: Some("not a blocker for the first model step."),
             ..Proposal::default()
@@ -1247,6 +1301,7 @@ mod tests {
             row: "in-a-tools-step",
             from: "a worker",
             what: "a trouble row never hears its problem changed",
+            measure_needed: Some("a trouble.rs test"),
             step: Some("s49db893760f8"),
             ..Proposal::default()
         };
@@ -1310,6 +1365,112 @@ mod tests {
             assert_eq!(repo(row), want, "{row}");
         }
         assert_eq!(steps_named("step s49db893760f8: x, s12"), ["s49db893760f8"]);
+    }
+
+    /// Row propose-takes-a-measure: every row the loop filed came in with
+    /// no measure, so the runner started no worker on it and gp loop
+    /// health filed trouble for each. A new row takes --measure-needed or
+    /// --target; one with neither (and no clips to say it by) is refused
+    /// with nothing written, and a row the quest log has is left as it is.
+    #[test]
+    fn a_new_row_takes_its_measure() {
+        use clap::Parser as _;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let game = d.path().join("games/rooftop");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("triage.toml"), "[watch]\nlives = 0x10\n").unwrap();
+        let p = paths(&home);
+        let f = queue_file(&p, "rooftop").unwrap();
+        let base = Proposal {
+            game: "rooftop",
+            row: "hop-lands-late",
+            from: "a worker on hop",
+            what: "the hop lands a frame late",
+            ..Proposal::default()
+        };
+
+        let bare = Proposal {
+            test: Some(Test {
+                goal: "lives == 2",
+                ..Test::default()
+            }),
+            ..base
+        };
+        let e = propose(&p, Some(&game), &bare).unwrap_err().to_string();
+        assert!(e.contains("--measure-needed"), "{e}");
+        assert!(read_queue(&f).is_empty(), "a refused row writes nothing");
+        assert!(
+            !super::super::triage::home_file(&p, "rooftop")
+                .unwrap()
+                .exists()
+        );
+        let blank = Proposal {
+            measure_needed: Some("  "),
+            ..base
+        };
+        assert!(propose(&p, None, &blank).is_err());
+        let bad = Proposal {
+            target: Some("the hop is right"),
+            ..base
+        };
+        assert!(propose(&p, None, &bad).is_err());
+        assert!(read_queue(&f).is_empty());
+
+        let words_given = Proposal {
+            measure_needed: Some(" a gp-cli test where the hop lands on frame 12 "),
+            ..base
+        };
+        let v = propose(&p, None, &words_given).unwrap();
+        assert!(
+            words(&v).contains("what would measure it: a gp-cli test where the hop lands"),
+            "{}",
+            words(&v)
+        );
+        let targeted = Proposal {
+            row: "level-one-sprites",
+            target: Some("level 1 sprites at least 330 of 336"),
+            ..base
+        };
+        propose(&p, None, &targeted).unwrap();
+        let clips = vec!["rooftop.l1.001".to_owned()];
+        let seen = Proposal {
+            row: "picture-hud",
+            clips: &clips,
+            ..base
+        };
+        propose(&p, None, &seen).unwrap();
+        let q = read_queue(&f);
+        assert_eq!(
+            q[0]["measure_needed"],
+            "a gp-cli test where the hop lands on frame 12"
+        );
+        assert_eq!(q[1]["target"], "level 1 sprites at least 330 of 336");
+        assert!(q[1].get("measure_needed").is_none());
+        assert_eq!(
+            q[2]["measure_needed"],
+            "gp picture no longer finds it on rooftop.l1.001: the hop lands a frame late"
+        );
+        assert!(
+            q.iter().all(|r| !crate::steps::no_measure(r)),
+            "gp loop health lists none of them: {q:?}"
+        );
+
+        // Proposed again with no measure, the row it is stays as it is.
+        let again = propose(&p, None, &base).unwrap();
+        assert_eq!(again["added"], json!(false));
+        assert_eq!(read_queue(&f).len(), 3);
+
+        // The command takes either, not both.
+        let cmd = |more: &[&str]| {
+            let mut a = vec!["gp", "mechanic", "propose", "rooftop", "x", "--what", "w"];
+            a.extend(["--from", "f"]);
+            a.extend(more);
+            crate::Cli::try_parse_from(a)
+        };
+        assert!(cmd(&["--measure-needed", "a test"]).is_ok());
+        assert!(cmd(&["--target", "level 1 sprites at least 1"]).is_ok());
+        assert!(cmd(&["--target", "t", "--measure-needed", "m"]).is_err());
     }
 
     /// A test the triage can't read writes nothing: no row, no item.

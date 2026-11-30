@@ -247,6 +247,18 @@ pub enum MechanicCmd {
         /// hand fix of the loop's work
         #[arg(long, value_name = "WHY")]
         parked: Option<String>,
+        /// The new row's target, a line of the game's scoreboard.toml
+        /// (`level 1 sprites at least 330 of 336`): the row closes when the
+        /// scoreboard measures it there.
+        #[arg(long, conflicts_with = "measure_needed")]
+        target: Option<String>,
+        /// What would measure the new row when no scoreboard line can: the
+        /// test or command that reads done when the row is done, and not
+        /// before. A new row needs this or --target: one with neither is
+        /// refused, since the runner starts no worker on a row with no
+        /// measure.
+        #[arg(long, value_name = "WORDS")]
+        measure_needed: Option<String>,
         /// The games checkout (default $GP_GAMES_DIR).
         #[arg(long)]
         games: Option<PathBuf>,
@@ -1009,6 +1021,8 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             todo,
             stop,
             parked,
+            target,
+            measure_needed,
             games,
         } => {
             let dir = crate::roms_cmd::games_dir(games.as_deref())
@@ -1034,6 +1048,8 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     }),
                     parked: parked.as_deref(),
                     plain: plain.as_deref(),
+                    target: target.as_deref(),
+                    measure_needed: measure_needed.as_deref(),
                     ..propose::Proposal::default()
                 },
             )?;
