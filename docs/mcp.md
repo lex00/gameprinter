@@ -331,6 +331,8 @@ The named tools above are the short road for common steps. `gp_commands` and `gp
 
 The rules are one table, crates/gp-mcp/src/policy.rs, with a row for every command and its road (journey, port stage, developer, off target, from the product review). A gp-cli test walks the clap tree and fails when a command has no row or a row names no command, so a new command can't reach an agent unclassified. A command missing from the table anyway (a different gp) is judged by its words, and anything that sounds like publishing, a gate, fetching, generating or serving needs a yes or is refused.
 
+The same table holds for a gp an agent runs from its own shell (crates/gp-cli/src/agent_shell.rs, row agent-shell-runs-gp-run-policy): when `GP_CALLER`, `AI_AGENT` or `CLAUDECODE` is set and no gp started this one, gp makes gp_run's decision on the call and refuses (exit 3) anything gp_run would hold, ask or refuse, naming the way through gp_run. A read runs, and so does a dry run. A write to the person's games is refused, since only gp_run's net holds a change for their yes; a landing, publish, spend or download is refused whatever the agent passes, `--yes` included, since only the person's YES on the card gp_run raises is their yes; and with `steps_required` on, every write is refused, since a shell can't cite a step. gp's own front ends (`mcp`, `serve`, `worker`, `help`) aren't checked, nor a gp a gp started (gp_run's commands, a gate's checks) or one on a test's home in the temp folder.
+
 | Rule | Commands | What runs |
 |---|---|---|
 | read | 122 | At once. Writes nothing outside the home's work and cache areas |

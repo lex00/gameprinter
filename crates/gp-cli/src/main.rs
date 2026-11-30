@@ -7,6 +7,7 @@ mod agent_bench;
 mod agent_brief;
 mod agent_cmd;
 mod agent_integrate;
+mod agent_shell;
 mod approved;
 mod arcade_rec;
 mod arcade_stage0;
@@ -2098,6 +2099,14 @@ fn main() -> ExitCode {
         && let Some(why) = gp_mcp::steps::worker_shell_write()
     {
         eprintln!("gp {name}: {why}");
+        return ExitCode::from(3);
+    }
+    // An agent's own shell gets gp_run's decision (agent_shell): what
+    // gp_run would hold, ask or refuse is refused, with the way through it.
+    if let Some(why) =
+        agent_shell::check(&<Cli as clap::CommandFactory>::command(), &matches, &name)
+    {
+        eprintln!("{why}");
         return ExitCode::from(3);
     }
     // The runner check (gp_mcp::steps::no_runner): a call from outside the
