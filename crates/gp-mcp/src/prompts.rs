@@ -233,6 +233,38 @@ mod tests {
         assert_eq!(list()["prompts"].as_array().unwrap().len(), SOURCES.len());
     }
 
+    /// Row theme-skill-step-9-ship-check: the theme skill's step 9 has the
+    /// maker name the tools in theme/made-from.txt (`made-with TOOL...` or
+    /// `made-with none`), and is done when `gp theme look check ... --ship`
+    /// finds no problem, the check gp registry publish runs on a theme.
+    /// Ignored until row theme-ship-check gives look check its --ship.
+    #[test]
+    #[ignore = "waits on row theme-ship-check: look check has no --ship yet"]
+    fn the_theme_skills_step_9_is_done_by_the_ship_check() {
+        let skill = body(find("theme-generation").unwrap());
+        let start = skill.find("## 9. ").expect("no step 9");
+        let rest = &skill[start..];
+        let step9 = &rest[..rest[1..].find("\n## ").map_or(rest.len(), |i| i + 1)];
+        assert!(
+            step9.contains("theme/made-from.txt")
+                && step9.contains("made-with TOOL")
+                && step9.contains("made-with none"),
+            "step 9 doesn't have the maker name the tools in theme/made-from.txt: {step9}"
+        );
+        let done = step9
+            .lines()
+            .find(|l| l.starts_with("Done when") || l.starts_with("- Done when"))
+            .unwrap_or_else(|| panic!("step 9 has no Done when line: {step9}"));
+        assert!(
+            done.contains("gp theme look check") && done.contains("--ship"),
+            "step 9's Done when isn't the ship check: {done}"
+        );
+        assert!(
+            step9.contains("gp registry publish") && step9.contains("same check"),
+            "step 9 doesn't say gp registry publish runs the same check: {step9}"
+        );
+    }
+
     /// Row theme-skill-deny-only-made-here: a ported game's words file has no
     /// deny list (gp refuses one), so the theme skill gives one only to an
     /// original game, in its owner's rules and in step 4.
