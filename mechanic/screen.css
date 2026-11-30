@@ -187,6 +187,8 @@ body.loop-page #input-set { display: none; }
 /* Why the person's answer didn't save, kept on the card through redraws
    (open or not) until an answer saves. */
 .asks .ask-refused { flex-basis: 100%; order: 2; color: var(--rec); font: 12px var(--mono); overflow-wrap: anywhere; }
+/* Another row's card or hand-in changes the same lines: shown open or not. */
+.asks .ask-overlap { flex-basis: 100%; order: 2; color: var(--gold); font: 12px var(--mono); overflow-wrap: anywhere; }
 .asks button { flex: none; font: bold 12px var(--mono); padding: 0 10px; }
 .asks .ask-yes { color: var(--bg); background: var(--gold); border: 2px solid var(--gold); }
 .asks .ask-no { color: var(--fg); background: transparent; border: 2px solid var(--muted); }

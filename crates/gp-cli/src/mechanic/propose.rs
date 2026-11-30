@@ -474,7 +474,9 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
         wrote_test = Some(file.display().to_string());
     }
     let gave_target = reopened || !had_row;
+    let near = near_rows(&super::session::read_queue(&f), &row, p.what);
     Ok(json!({
+        "near": near,
         "row": row,
         "proposed_as": p.row,
         "same_failure": same,
@@ -708,6 +710,61 @@ fn item_toml(row: &str, t: &Test) -> String {
     s
 }
 
+/// The files and functions `text` names: a file by its last part
+/// (`tool_gate.rs`), a path in the code by its last name (`a::b::fmt_why`
+/// gives `fmt_why`), and a name with `_` in it of six letters or more.
+pub(crate) fn code_names(text: &str) -> std::collections::BTreeSet<String> {
+    const EXT: &[&str] = &[
+        ".rs", ".js", ".py", ".toml", ".css", ".html", ".sh", ".md", ".ts",
+    ];
+    let mut out = std::collections::BTreeSet::new();
+    for w in text.split_whitespace() {
+        let w = w.trim_matches(|c: char| ",;:.()[]{}'\"`".contains(c));
+        let w = w.strip_suffix("()").unwrap_or(w);
+        let last = w.rsplit('/').next().unwrap_or(w);
+        if EXT
+            .iter()
+            .any(|x| last.len() > x.len() && last.ends_with(x))
+        {
+            out.insert(last.to_owned());
+            continue;
+        }
+        let name = w.rsplit("::").next().unwrap_or(w);
+        let ident = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if ident && (w.contains("::") || (name.contains('_') && name.len() >= 6)) && name.len() >= 3
+        {
+            out.insert(name.to_owned());
+        }
+    }
+    out
+}
+
+/// The open rows of quest log `q` other than `row` whose note, what would
+/// measure them or where they came from name a file or function `what`
+/// names ([`code_names`]): `{row, status, names}` each, so a worker sees the
+/// row that may be the same work before it builds it twice
+/// (cards-name-overlapping-patches: two rows fixed one fault of one file).
+fn near_rows(q: &[Value], row: &str, what: &str) -> Vec<Value> {
+    let mine = code_names(what);
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    q.iter()
+        .filter(|r| r["mechanic"] != json!(row) && r["status"] != json!("done"))
+        .filter_map(|r| {
+            let text = ["note", "measure_needed", "from", "what"]
+                .iter()
+                .filter_map(|k| r[*k].as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let theirs = code_names(&text);
+            let shared: Vec<&String> = theirs.intersection(&mine).collect();
+            (!shared.is_empty())
+                .then(|| json!({"row": r["mechanic"], "status": r["status"], "names": shared}))
+        })
+        .collect()
+}
+
 /// The line `gp mechanic propose` prints.
 pub(crate) fn words(v: &Value) -> String {
     let row = v["row"].as_str().unwrap_or("");
@@ -753,6 +810,31 @@ pub(crate) fn words(v: &Value) -> String {
     if let Some(why) = v["repo_why"].as_str() {
         s.push_str(&format!(
             " Its work is in gameprinter (repo tools): {why}; --repo games files it as the game's."
+        ));
+    }
+    let near: Vec<String> = v["near"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| {
+            let names: Vec<&str> = n["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!(
+                "{} ({}, {})",
+                n["row"].as_str().unwrap_or("?"),
+                n["status"].as_str().unwrap_or("?"),
+                names.join(", ")
+            )
+        })
+        .collect();
+    if !near.is_empty() {
+        s.push_str(&format!(
+            " Open rows that name the same code: {}; if one is the same work, park this row on it (--waits-on).",
+            near.join("; ")
         ));
     }
     if let Some(f) = v["test"].as_str() {
@@ -1230,6 +1312,47 @@ mod tests {
         q[1]["status"] = json!("done");
         write_queue(&f, &q).unwrap();
         assert_eq!(propose(&p, None, &prop).unwrap()["added"], json!(true));
+    }
+
+    /// A new row's proposal names the open rows whose notes name the same
+    /// file or function, and leaves out done rows and rows that share none.
+    #[test]
+    fn a_proposal_names_the_open_rows_on_the_same_code() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(&d.path().join("home"));
+        let f = queue_file(&p, "rooftop").unwrap();
+        write_queue(
+            &f,
+            &[
+                json!({"mechanic": "fmt-checks-the-wrong-tree", "status": "in line", "repo": "tools",
+                       "note": "tool_gate::fmt_why reads the person's checkout"}),
+                json!({"mechanic": "fmt-old", "status": "done",
+                       "note": "crates/gp-cli/src/tool_gate.rs fixed"}),
+                json!({"mechanic": "elsewhere", "status": "next",
+                       "note": "the page's scoreboard (scoreboard.rs) lags"}),
+            ],
+        )
+        .unwrap();
+        let prop = Proposal {
+            game: "rooftop",
+            row: "fmt-precheck-reads-the-checkout",
+            from: "step s1",
+            what: "the fmt precheck in crates/gp-cli/src/tool_gate.rs (fmt_why()) reads the wrong tree",
+            measure_needed: Some("a test"),
+            repo: Some("tools"),
+            ..Proposal::default()
+        };
+        assert!(code_names(prop.what).contains("tool_gate.rs"));
+        assert!(code_names(prop.what).contains("fmt_why"));
+        let v = propose(&p, None, &prop).unwrap();
+        assert_eq!(v["added"], json!(true));
+        assert_eq!(
+            v["near"],
+            json!([{"row": "fmt-checks-the-wrong-tree", "status": "in line", "names": ["fmt_why"]}])
+        );
+        assert!(words(&v).contains(
+            "Open rows that name the same code: fmt-checks-the-wrong-tree (in line, fmt_why)"
+        ));
     }
 
     /// A row proposed parked is added in line with why before the

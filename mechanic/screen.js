@@ -2129,7 +2129,7 @@ async function refreshAsks() {
   // Open questions first, then the runner's turn, then what it finished.
   const rank = (a) => (!a.ran && a.state === "open" ? 0 : turn.includes(a) ? 1 : 2);
   list.sort((x, y) => rank(x) - rank(y) || (rank(x) === 1 ? turn.indexOf(x) - turn.indexOf(y) : 0));
-  const key = JSON.stringify([list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id)]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
+  const key = JSON.stringify([list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
   if (key === asksDrawn) { drawYourTurn(); return; }
   asksDrawn = key;
   const box = $("asks");
@@ -2189,6 +2189,8 @@ async function refreshAsks() {
     card.append(q);
     const says = el("span", "ask-says", msg || (a.says ?? ""));
     card.append(says);
+    // Another row's card or hand-in changes the same lines (serve/overlap.rs).
+    if (a.overlap_says) card.append(el("span", "ask-overlap", a.overlap_says));
     if (askRefused.has(a.id)) card.append(el("span", "ask-refused", askRefused.get(a.id)));
     // The quest-log row it is for: its step's (row:GAME/ROW), which a
     // click opens; a card with no step was raised outside the loop.

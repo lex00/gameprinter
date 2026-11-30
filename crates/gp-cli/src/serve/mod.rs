@@ -52,6 +52,7 @@ mod ladder;
 mod laya;
 mod lockstep;
 mod next;
+mod overlap;
 mod pages;
 mod pair;
 mod pictures;

@@ -3030,7 +3030,7 @@ pub(crate) fn pending_cards(home: &Path, game: &str, now: u64) -> Vec<Value> {
 /// A card's patch: the file its `--patch` names, else the copy its look
 /// kept (crate::mechanic::ask_look) once the worker's tree that wrote it
 /// is gone.
-fn card_patch(home: &Path, game: &str, a: &Value) -> Result<Vec<u8>, String> {
+pub(crate) fn card_patch(home: &Path, game: &str, a: &Value) -> Result<Vec<u8>, String> {
     let Some(p) = arg_values(a, "--patch").pop() else {
         return Err("its card names no --patch".into());
     };

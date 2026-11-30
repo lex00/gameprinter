@@ -5,7 +5,7 @@
 //!
 //! | Endpoint | What |
 //! |---|---|
-//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first |
+//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first; a gate card in play whose patch changes the same lines as another card's or a waiting hand-in's has `overlaps` and `overlap_says` naming their rows (super::overlap) |
 //! | `POST /api/asks/{id}` | `{answer: "yes" \| "no", words?, duplicate_of?, keep_going?}`: the person's answer to an open ask, with what they wrote beside it: kept on the ask, written to its row's talk as their turn, and put in the row's note when the runner settles the row by the card (a NO with words sends the row to next with them). A NO with `duplicate_of` (another open card of the game, the card's DUPLICATE OF) parks the row in line waiting on that card's row, instead of sending it back to make the same card again. A NO with `keep_going` (a gate card's DON'T LAND IT YET) lands nothing and parks the row in line marked iterating: no worker gates it until the person presses LAND IT on the row. An answer to a gate card whose change is on main already (runner::on_main) closes it as landed whatever the answer, and the reply's `on_main` says why |
 
 use serde_json::{Value, json};
@@ -43,6 +43,9 @@ fn list(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fail> {
             a
         })
         .collect();
+    // Each gate card in play names the rows whose cards or hand-ins change
+    // the same lines (cards-name-overlapping-patches).
+    let shown = super::overlap::mark(home, shown);
     Ok(Response::json(&json!({"asks": shown})))
 }
 
