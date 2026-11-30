@@ -161,7 +161,8 @@ pub struct GenerateArgs {
     /// cell's own for that box (CELL#bX-Y-W-H).
     #[arg(long = "box", value_name = "X,Y,W,H", requires = "enhance")]
     pub part_box: Option<String>,
-    /// Stop before a call would take the run past this many credits
+    /// Stop before a call would take this run's spending past this many
+    /// credits, on top of what the run folder's ledger already holds
     /// (default: the estimate and a quarter more, for retries).
     #[arg(long, value_name = "CREDITS")]
     pub budget: Option<u32>,
@@ -2599,7 +2600,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     }
     let paid = ledger.spent();
     let todo: u32 = marked.iter().filter(|x| !x.1).map(|x| x.0.credits).sum();
-    let cap = a.budget.unwrap_or(paid + todo + todo.div_ceil(4));
+    let cap = run_cap(paid, todo, a.budget);
     let (mut text, total) = estimate(&marked, paid, cap, a.retries);
     if !manifest.code.is_empty() {
         text.push_str(&format!(
@@ -2673,6 +2674,15 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     );
     unlock(&run);
     res.map_err(|e| anyhow!("{}", client.redact(&format!("{e:#}"))))
+}
+
+/// The most the run folder's ledger may hold when this run ends: what it
+/// holds already (`paid`) and what this run may spend, `--budget` or the
+/// estimate of the calls still to make (`todo`) and a quarter more. A cap
+/// on the ledger's whole total would stop every later run in the folder at
+/// its first call once earlier runs had spent it (ledger-skips-capped-calls).
+fn run_cap(paid: u32, todo: u32, budget: Option<u32>) -> u32 {
+    paid + budget.unwrap_or(todo + todo.div_ceil(4))
 }
 
 /// Why a paid run without --yes is refused rather than asked on stdin.
@@ -3445,6 +3455,202 @@ mod tests {
         let last: Entry =
             serde_json::from_str(fs::read_to_string(&f).unwrap().lines().last().unwrap()).unwrap();
         assert_eq!(last.spent, 20);
+    }
+
+    /// A stand-in for Runway on this machine: every request made is said
+    /// on the channel (method and path), each text_to_image a new task
+    /// that has succeeded at once, its output a small PNG served here.
+    fn fake_runway() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::Read as _;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let png = Rgba::new(8, 8).png();
+        let me = base.clone();
+        std::thread::spawn(move || {
+            let mut tasks = 0;
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                // The head, then as much body as it says.
+                let head_end = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while req.len() < head_end + len {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let mut words = head.split_whitespace();
+                let (method, path) = (
+                    words.next().unwrap_or("").to_owned(),
+                    words.next().unwrap_or("").to_owned(),
+                );
+                let _ = tx.send(format!("{method} {path}"));
+                let (kind, body): (&str, Vec<u8>) = if method == "POST" {
+                    tasks += 1;
+                    (
+                        "application/json",
+                        json!({"id": format!("t{tasks}")}).to_string().into(),
+                    )
+                } else if path == "/v1/organization" {
+                    (
+                        "application/json",
+                        json!({"creditBalance": 100000}).to_string().into(),
+                    )
+                } else if let Some(t) = path.strip_prefix("/v1/tasks/") {
+                    let out = format!("{me}/out/{t}.png");
+                    let v = json!({"status": "SUCCEEDED", "output": [out]});
+                    ("application/json", v.to_string().into())
+                } else {
+                    ("image/png", png.clone())
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+        (base, rx)
+    }
+
+    /// ledger-skips-capped-calls: a run stopped by --budget leaves the calls
+    /// it didn't make unrecorded, so the next run, the same command without
+    /// --again, makes them, and pays for none of the ones the first run
+    /// made. Both runs take --budget 28, their caps as run() sets them.
+    #[test]
+    fn a_run_stopped_by_its_budget_makes_the_rest_next_time() {
+        let game = tempfile::tempdir().unwrap();
+        let sheets = manifest_dir();
+        let home = tempfile::tempdir().unwrap();
+        let run_dir = home.path().join("run");
+        fs::create_dir_all(&run_dir).unwrap();
+        let (api, said) = fake_runway();
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+            "--no-fit",
+            "--yes",
+        ])
+        .a;
+        a.api.clone_from(&api);
+        a.poll_ms = 1;
+        a.concurrency = 1;
+        let key = rw::Key::new("test-key-12345", "the test").unwrap();
+        let client = Client::new(&api, key);
+        let manifest = Manifest::read(sheets.path(), "high").unwrap();
+        let calls = manifest.calls.clone();
+        let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
+        // The style board and the hero's turnaround (8 credits each) fit
+        // a budget of 28; the sheet (20) would pass it.
+        let budget = Some(28);
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        let none = BTreeSet::new();
+        let cap = run_cap(ledger.spent(), 44, budget);
+        assert_eq!(cap, 28);
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            calls.clone(),
+            ledger,
+            cap,
+            "",
+            44,
+            &none,
+            &client,
+        )
+        .unwrap();
+        assert_eq!(
+            o.json["pass"]["done"],
+            json!(["ref:style-board", "ref:turn-hero"]),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("stopped: budget"), "{}", o.text);
+        assert_eq!(posts(), 2);
+        // The next run, with no --again and a cap the rest fits.
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        assert_eq!(ledger.spent(), 16);
+        let mut keys = BTreeMap::new();
+        let mut states = Vec::new();
+        for c in &calls {
+            let k = format!("{}@{}", c.id, c.hash(&keys));
+            states.push((c.id.clone(), state_of(&ledger, &k, &c.out).0));
+            keys.insert(c.id.clone(), k);
+        }
+        assert_eq!(
+            states,
+            [
+                ("ref:style-board".to_owned(), State::Done),
+                ("ref:turn-hero".to_owned(), State::Done),
+                ("sheet:sheet-01".to_owned(), State::New),
+                ("picture:picture-stage".to_owned(), State::New),
+            ]
+        );
+        // The same --budget again: the 28 credits left to make fit it.
+        let todo: u32 = calls
+            .iter()
+            .zip(&states)
+            .filter(|(_, (_, s))| *s == State::New)
+            .map(|(c, _)| c.credits)
+            .sum();
+        assert_eq!(todo, 28);
+        let cap = run_cap(ledger.spent(), todo, budget);
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            calls,
+            ledger,
+            cap,
+            "",
+            28,
+            &none,
+            &client,
+        )
+        .unwrap();
+        assert_eq!(
+            o.json["pass"]["done"],
+            json!(["sheet:sheet-01", "picture:picture-stage"]),
+            "{}",
+            o.text
+        );
+        assert_eq!(posts(), 2, "the two it hadn't made, and no more");
+        assert!(o.text.contains("2 done"), "{}", o.text);
     }
 
     #[test]

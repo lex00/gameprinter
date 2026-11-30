@@ -413,7 +413,7 @@ The thresholds are first settings, tested in the module: a copy, and a copy with
 ```sh
 gp theme generate GAME --style NAME --dry-run              # every call, its model and credits, the total in dollars; no call
 gp theme generate GAME --style NAME                        # asks on the terminal, then runs
-gp theme generate GAME --style NAME --yes --budget 300     # no question; stops before passing 300 credits
+gp theme generate GAME --style NAME --yes --budget 300     # no question; stops before this run spends past 300 credits
 gp theme generate GAME --style NAME --only turn-hero,A07   # some refs, sheets, slots or cells
 ```
 
@@ -445,7 +445,7 @@ The key is read from the first of these that has one. gp never prints it: curl r
 |---|---|
 | The estimate | `--dry-run` prints a line a call (model, ratio, quality, references, credits), the total in credits and dollars (a credit is $0.01), what the ledger holds already, the cap and the slots drawn in code, and writes `plan.json` and `estimate.txt` in the run folder. It needs no key and sends nothing. It also lists what the API or the rules would refuse (a ratio a model hasn't, a prompt over its limit, a tag that isn't 3 to 16 letters, digits or `_`, a file that may not be sent), and exits 1 when there is any |
 | Asking | A paid run without `--yes` prints the estimate and the account's balance (`GET /v1/organization`, which costs nothing) and asks for `yes` on the terminal. Run without a terminal, or by an agent (`GP_CALLER`, which gp mcp sets on every gp it runs, or `AI_AGENT` or `CLAUDECODE`, which agents' shells set, even one with a terminal), it never waits for an answer: it refuses unless `--yes` is given, saying the person paying must agree to the cost first (`theme_generate::tests::a_paid_run_never_waits_for_a_yes_an_agent_would_have_to_type`) |
-| The cap | `--budget CREDITS` is the most the run folder's ledger may hold. Before each call, the credits spent or held so far plus the call's are compared with it, and the run stops before passing it. Without `--budget` the cap is the estimate and a quarter more, for retries |
+| The cap | `--budget CREDITS` is the most this run may spend: the cap is what the run folder's ledger holds when the run starts plus the budget. Before each call, the credits spent or held so far plus the call's are compared with the cap, and the run stops before passing it. Without `--budget` the cap is what the ledger holds plus the estimate and a quarter more, for retries. A call the cap stopped is left unmade in the ledger (only a `stopped` line names it), so the same command run again makes it, with no `--again`: the budget counts each run's spending, not the folder's, so one run's spending never stops the next at its first call (`theme_generate::tests::a_run_stopped_by_its_budget_makes_the_rest_next_time`) |
 | The balance | A run whose estimate is over the account's balance stops before the first call |
 
 Donkey Kong with kitTK's sheets of 2026-11-03 (riso-site): 13 calls, 176 credits ($1.76): 4 refs and 3 pictures on `gen4_image` at 8, 6 sheets on `gpt_image_2` high at 20. Cap 220 with the retries' quarter.
