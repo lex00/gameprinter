@@ -35,10 +35,13 @@ pub(crate) const MADE_FROM: &str = "made-from.txt";
 pub(crate) const MADE_FROM_FORMAT: &str = "gp-made-from 1";
 
 /// One game picture's new picture: the art at the theme's scale, the game
-/// picture's size in game pixels, and the cell it came from.
+/// picture's size in game pixels, and the picture before the theme's cut
+/// for this name (`theme_cut`), which another entity drawing the same code
+/// is given, cut by its own rules (row fit-bank-copies-to-scene-entity).
 struct Drawn {
     img: Rgba,
     size: [u32; 2],
+    whole: Rgba,
 }
 
 /// How `gp theme fit --large` fits a picture (`--fit`), written for each
@@ -1132,7 +1135,7 @@ pub(crate) fn fit_large(
                     );
                     // The theme's prop is laid over the part, so the part
                     // keeps its body under it, uncut (body-under-prop).
-                    let img = if partial {
+                    let (img, whole) = if partial {
                         if board_art.is_none() {
                             board_art = Some(crate::theme_board::board_art(&tdir, rom, paths)?);
                         }
@@ -1143,15 +1146,17 @@ pub(crate) fn fit_large(
                                 .and_then(|c| u16::from_str_radix(c, 16).ok())?;
                             board_art.as_ref()?.sprite_pens(code)
                         });
-                        keep_body(img, pens.as_deref(), scale)
+                        let kept = keep_body(img, pens.as_deref(), scale);
+                        (kept.clone(), kept)
                     } else {
-                        theme_cut(&rules, &name, img, scale)
+                        (theme_cut(&rules, &name, img.clone(), scale), img)
                     };
                     drawn.insert(
                         out_name.clone(),
                         Drawn {
                             img,
                             size: gp_look::board::SPRITE_SIZE,
+                            whole,
                         },
                     );
                     let _ = write!(line, " {out_name}");
@@ -1201,8 +1206,16 @@ pub(crate) fn fit_large(
                     None => pic,
                 };
                 let pic = fits.fit(by, pic, shape, name, size, scale, true);
+                let whole = pic.clone();
                 let pic = theme_cut(&rules, name, pic, scale);
-                drawn.insert(banked(name), Drawn { img: pic, size });
+                drawn.insert(
+                    banked(name),
+                    Drawn {
+                        img: pic,
+                        size,
+                        whole,
+                    },
+                );
                 let _ = write!(line, " {}", banked(name));
             }
             record.push(line);
@@ -1263,24 +1276,15 @@ pub(crate) fn fit_large(
                 if plain == body_name(name) {
                     continue;
                 }
-                // Only where the theme cuts the code the same way: a
-                // picture cut to a guest's hand would erase another
-                // entity's whole sprite.
-                #[allow(clippy::type_complexity)]
-                let cuts = |n: &str| -> Vec<(Option<[u8; 4]>, Vec<(u8, Option<[u8; 3]>)>)> {
-                    rules
-                        .recolor
-                        .iter()
-                        .filter(|r| r.build == n)
-                        .map(|r| (r.area, r.colors.clone()))
-                        .collect()
-                };
-                if cuts(&plain) != cuts(body_name(name)) {
-                    continue;
-                }
+                // The picture before this name's cut, cut by the other
+                // entity's own rules: a glass box the theme clears out of
+                // one guest stays in another that has no glass laid over
+                // it, and the copy goes in every bank and whatever the
+                // theme cuts (row fit-bank-copies-to-scene-entity: a guest's
+                // poses with a glass never reached the scenes' guest).
                 let n = match at {
                     Some(k) => format!("{plain}@{k}"),
-                    None => plain,
+                    None => plain.clone(),
                 };
                 if drawn.contains_key(&n) || rules.pics.iter().any(|p| p.build == n) {
                     continue;
@@ -1288,8 +1292,9 @@ pub(crate) fn fit_large(
                 more.push((
                     n,
                     Drawn {
-                        img: d.img.clone(),
+                        img: theme_cut(&rules, &plain, d.whole.clone(), scale),
                         size: d.size,
+                        whole: d.whole.clone(),
                     },
                 ));
             }

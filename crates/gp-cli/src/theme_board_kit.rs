@@ -1475,6 +1475,153 @@ screen = "stage"
         }
     }
 
+    /// The row fit-bank-copies-to-scene-entity's measure: `gp theme fit
+    /// --large --bank 3` of a cell whose code another entity also draws
+    /// writes `NAME@3` for both, though the theme cuts a glass out of the
+    /// first only; the other entity's picture keeps the body there.
+    #[test]
+    fn a_banked_fit_is_drawn_for_every_entity_showing_its_code() {
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        // A second entity, a guest the title screen draws, with the same
+        // codes as the player.
+        let model = board_model("").replace(
+            "picture = { number = 2 }",
+            "picture = { number = 2 }\n\n[entities.guest]\nrole = \"npc\"\nsize = [16, 16]\nhitbox = { x = 0, y = 0, w = 16, h = 16 }\n\n[entities.guest.board_sprite]\nslot = \"sprites\"\npicture = { number = 3 }",
+        );
+        Model::parse(&model).unwrap_or_else(|e| panic!("the model: {e}"));
+        std::fs::write(game.join(gp_model::MODEL_FILE), &model).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+            board_frames: [
+                ("entity.player".to_owned(), vec!["02".to_owned()]),
+                ("entity.guest".to_owned(), vec!["02".to_owned()]),
+            ]
+            .into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        // The theme cuts a glass out of the player only.
+        let clear: Vec<String> = (1..16).map(|p| format!("{p}=-")).collect();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(
+            &art_path,
+            format!(
+                "gp-art 1\n#+ recolor sprite-player-02 box=12,12,17,17 {}\n",
+                clear.join(" ")
+            ),
+        )
+        .unwrap();
+
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut grid = gp_theme::pix::Rgba::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                let body = (4..28).contains(&x) && (4..28).contains(&y);
+                grid.set(
+                    x,
+                    y,
+                    if body {
+                        [0, 200, 0, 255]
+                    } else {
+                        [255, 0, 255, 255]
+                    },
+                );
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [32, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![SheetCell {
+                    cell: "A01".into(),
+                    slot: "entity.player".into(),
+                    label: "a cell".into(),
+                    frames: vec![0],
+                    frame_names: vec!["02".into()],
+                    rect: [0, 0, 32, 32],
+                    body: [0, 0, 32, 32],
+                    size: [32, 32],
+                    anchor: String::new(),
+                    baseline: 32,
+                    pose: String::new(),
+                    keep: None,
+                    pictures: Vec::new(),
+                    parts: Vec::new(),
+                    mirrored: Vec::new(),
+                }],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            &out,
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            Some(3),
+            &[],
+            None,
+            &paths,
+        )
+        .unwrap_or_else(|e| panic!("the fit: {e:#}"));
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        let pic_of = |name: &str| {
+            let file = art
+                .lines()
+                .filter_map(|l| l.strip_prefix(&format!("pic {name} ")))
+                .find_map(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("no pic line for {name}:\n{art}"));
+            gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap()
+        };
+        let player = pic_of("sprite-player-02@3");
+        let guest = pic_of("sprite-guest-02@3");
+        assert_eq!(player.get(14, 14)[3], 0, "the player's glass isn't cut");
+        assert!(
+            guest.get(14, 14)[3] >= 128,
+            "the guest lost his body where the player's glass is cut"
+        );
+        assert!(guest.get(20, 20)[3] >= 128, "the guest has no body");
+        assert!(
+            !art.lines().any(|l| l.starts_with("pic sprite-guest-02 ")),
+            "the guest's plain picture was drawn over:\n{art}"
+        );
+    }
+
     /// The made-up board's model with a figure of three objects: the
     /// body's legs (a code and the one beside it, a room a row of
     /// `lights`), a head over them and a tray beside them (one row only,
