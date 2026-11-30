@@ -11,7 +11,11 @@
 //! watching, and the loop can file the fix from the list (row
 //! theme-coverage-over-clips). With --look A-B it writes those frames of
 //! each clip as the board's own picture beside the theme's, the sprites
-//! listed boxed in red, outside any repo.
+//! listed boxed in red, outside any repo. With --shows PICTURE it answers
+//! which frames draw that picture instead (row coverage-shows-a-picture):
+//! the clip, frames and place of each, --look writing only those frames,
+//! and --crop each one's surroundings, the board's beside the theme's,
+//! enlarged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,7 +25,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use gp_evidence::Paths;
-use gp_look::board::{BoardArt, BoardTheme, Drawn, Picture, SCREEN_SIZE, Themed, sprite_name};
+use gp_look::board::{
+    BoardArt, BoardTheme, CELL_SIZE, Drawn, Picture, SCREEN_SIZE, Themed, banked_sprite_name,
+    sprite_name,
+};
 use gp_theme::pix::Rgba;
 use serde_json::json;
 
@@ -29,6 +36,13 @@ use crate::Outcome;
 
 /// The most frames --look writes of one clip.
 const MOST_LOOKED: u64 = 600;
+/// The most pictures --crop writes in a run.
+const MOST_CROPPED: usize = 600;
+/// How far around the picture --crop takes, in the board's picture's
+/// pixels.
+const CROP_MARGIN: i64 = 24;
+/// How many times --crop enlarges.
+const CROP_SCALE: u32 = 4;
 
 #[derive(Args)]
 pub struct CoverageArgs {
@@ -52,7 +66,19 @@ pub struct CoverageArgs {
     /// theme's, the sprites listed boxed in red.
     #[arg(long, value_name = "A-B")]
     pub look: Option<String>,
-    /// The folder --look writes (default
+    /// A picture to find, by its name as names.toml has it
+    /// (sprite-ENTITY-CODE, sprite-ENTITY-CODE@BANK, a screen's slot,
+    /// counter-NAME-D). Repeatable. Lists only the frames that draw it, each
+    /// with the clip, the frames and its place, in place of the theme's
+    /// gaps; --look then writes only those frames. Exits 1 when one is
+    /// never drawn.
+    #[arg(long = "shows", value_name = "PICTURE")]
+    pub shows: Vec<String>,
+    /// With --shows: write each frame's surroundings of the picture, the
+    /// board's own beside the theme's, enlarged 4 times (at most 600).
+    #[arg(long, requires = "shows")]
+    pub crop: bool,
+    /// The folder --look and --crop write (default
     /// $GP_HOME/work/theme-coverage/MODEL/THEME). Refused inside a repo.
     #[arg(long, short)]
     pub out: Option<PathBuf>,
@@ -202,6 +228,137 @@ fn line(s: &Stretch) -> String {
     )
 }
 
+/// The pictures of `wanted` a frame draws, each by the name asked for and
+/// its place (left, top, width, height) in the board's picture's pixels:
+/// a sprite by its plain or banked name (one asked by both is listed
+/// under each), the screen by its slot or its look's own name over the
+/// whole picture, a counter's or a text's cell by its name.
+pub(crate) fn pictures_shown(
+    p: &Picture,
+    kinds: &[String],
+    wanted: &[String],
+) -> Vec<(String, [i64; 4])> {
+    let asked = |n: &str| wanted.iter().any(|w| w == n);
+    let mut out = Vec::new();
+    for name in [&p.screen, &p.stage].into_iter().flatten() {
+        if asked(name) {
+            let [w, h] = SCREEN_SIZE;
+            out.push((name.clone(), [0, 0, i64::from(w), i64::from(h)]));
+        }
+    }
+    for d in &p.drawn {
+        let entity = kinds.get(d.kind).map_or("", String::as_str);
+        for name in [
+            sprite_name(entity, d.code),
+            banked_sprite_name(entity, d.code, d.flags),
+        ] {
+            if asked(&name) {
+                out.push((name, d.rect));
+            }
+        }
+    }
+    let [cw, ch] = CELL_SIZE.map(i64::from);
+    for c in &p.cells {
+        if asked(&c.name) {
+            let (col, row) = ((c.cell % 32) as i64, (c.cell / 32) as i64);
+            out.push((c.name.clone(), [col * cw, row * ch, cw, ch]));
+        }
+    }
+    out
+}
+
+/// A frame (counted from the clip's first) and the pictures asked for it
+/// draws, as [`pictures_shown`] gives them.
+pub(crate) type FrameShown = (u64, Vec<(String, [i64; 4])>);
+
+/// A clip's run of frames (first to last, both in) drawing a picture asked
+/// for at the same place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Showing {
+    pub clip: String,
+    pub first: u64,
+    pub last: u64,
+    pub name: String,
+    pub rect: [i64; 4],
+}
+
+/// The runs of a clip's frames' pictures found ([`pictures_shown`]), by
+/// first frame: the same picture at the same place on frame f and f+1 is
+/// one run.
+pub(crate) fn showings(clip: &str, frames: &[FrameShown]) -> Vec<Showing> {
+    // A picture's name and place, and its runs of frames.
+    type Place<'a> = (&'a str, [i64; 4]);
+    let mut runs: BTreeMap<Place<'_>, Vec<(u64, u64)>> = BTreeMap::new();
+    for (f, found) in frames {
+        for (name, rect) in found {
+            let v = runs.entry((name.as_str(), *rect)).or_default();
+            match v.last_mut() {
+                Some((_, last)) if *last + 1 == *f => *last = *f,
+                Some((_, last)) if *last == *f => {}
+                _ => v.push((*f, *f)),
+            }
+        }
+    }
+    let mut out: Vec<Showing> = runs
+        .into_iter()
+        .flat_map(|((name, rect), v)| {
+            v.into_iter().map(move |(first, last)| Showing {
+                clip: clip.to_owned(),
+                first,
+                last,
+                name: name.to_owned(),
+                rect,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| (a.first, &a.name, a.rect).cmp(&(b.first, &b.name, b.rect)));
+    out
+}
+
+/// A run of frames drawing a picture as one line.
+fn showing_line(s: &Showing) -> String {
+    let frames = if s.first == s.last {
+        format!("frame {}", s.first)
+    } else {
+        format!("frames {}-{}", s.first, s.last)
+    };
+    let [x, y, w, h] = s.rect;
+    format!("{} {frames}: {} at {x},{y} ({w}x{h})", s.clip, s.name)
+}
+
+/// The surroundings of `rect` (CROP_MARGIN around it, within the screen)
+/// from a [`side_by_side`] picture: the board's own left and the theme's
+/// right, a dark gap between, enlarged CROP_SCALE times. None for a place
+/// wholly off the screen.
+fn crop(full: &Rgba, rect: [i64; 4]) -> Option<Rgba> {
+    let [w, h] = SCREEN_SIZE.map(i64::from);
+    let x0 = (rect[0] - CROP_MARGIN).clamp(0, w);
+    let y0 = (rect[1] - CROP_MARGIN).clamp(0, h);
+    let x1 = (rect[0] + rect[2] + CROP_MARGIN).clamp(0, w);
+    let y1 = (rect[1] + rect[3] + CROP_MARGIN).clamp(0, h);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let gap = 2;
+    let s = CROP_SCALE;
+    let mut out = Rgba::new((cw * 2 + gap) * s, ch * s);
+    for y in 0..ch * s {
+        for x in 0..gap * s {
+            out.set(cw * s + x, y, [32, 32, 32, 255]);
+        }
+    }
+    for (side, dx) in [(0, 0), (w as u32, (cw + gap) * s)] {
+        for y in 0..ch * s {
+            for x in 0..cw * s {
+                let c = full.get(side + x0 as u32 + x / s, y0 as u32 + y / s);
+                out.set(dx + x, y, c);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// `A-B` or `A`.
 fn frame_range(s: &str) -> Result<(u64, u64)> {
     let bad = || anyhow!("--look `{s}`: frames are A-B (or A), counted from the clip's first");
@@ -273,7 +430,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
             .join(&model.model.name)
             .join(&theme_name),
     };
-    if look.is_some()
+    if (look.is_some() || a.crop)
         && let Some(repo) = crate::theme_board::in_repo(&crate::theme_board::existing(&out_dir))
     {
         bail!(
@@ -369,6 +526,12 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
     let mut not_run: Vec<String> = Vec::new();
     let mut looked: Vec<String> = Vec::new();
     let mut files: BTreeMap<u32, Option<Rgba>> = BTreeMap::new();
+    // With --shows: the runs of frames drawing each picture asked for, the
+    // crops written, and those past MOST_CROPPED left out.
+    let asking = !a.shows.is_empty();
+    let mut found_shown: Vec<Showing> = Vec::new();
+    let mut cropped: Vec<String> = Vec::new();
+    let mut not_cropped = 0usize;
     for play in &runs {
         let mut rt = crate::theme_run::Run::open(&bundle, &game_dir, paths)?;
         not_run.clone_from(&rt.not_run);
@@ -404,6 +567,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         // The board's own picture, a frame late as well, for --look.
         let mut own_lag = gp_look::board::SpriteLag::default();
         let mut per_frame: Vec<(u64, Vec<Gap>)> = Vec::new();
+        let mut shown_frames: Vec<FrameShown> = Vec::new();
         for (i, f) in play.frames.iter().enumerate() {
             rt.advance(f).map_err(anyhow::Error::msg)?;
             let (spec, w) = (rt.spec(), rt.world());
@@ -427,24 +591,155 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
                 &|n: &str| pics.contains(n),
                 &|n: &str| recolors.contains(n),
             );
-            if let Some((a0, a1)) = look
-                && (a0..=a1).contains(&at)
-            {
+            let asked = if asking {
+                pictures_shown(&t.picture, &kinds, &a.shows)
+            } else {
+                Vec::new()
+            };
+            // With --shows, --look writes only the frames that draw one,
+            // boxing it; --crop writes its surroundings.
+            let look_here = look.is_some_and(|(a0, a1)| (a0..=a1).contains(&at))
+                && (!asking || !asked.is_empty());
+            let crop_here = a.crop && !asked.is_empty() && cropped.len() < MOST_CROPPED;
+            if a.crop && !crop_here {
+                not_cropped += asked.len();
+            }
+            if look_here || crop_here {
                 let (ow, os) = own.unwrap_or_else(|| (w.clone(), shown.clone()));
                 let rank = gp_present::Animator::new().scene(&present, spec, &ow).rank;
                 if let Some(original) = art.draw(&ow, &os, &rank) {
-                    let boxes: Vec<[i64; 4]> = found.iter().map(|(_, r)| *r).collect();
-                    let img = side_by_side(&original, &t, &theme, &theme_dir, &mut files, &boxes);
                     fs::create_dir_all(&out_dir)
                         .with_context(|| format!("creating {}", out_dir.display()))?;
-                    let name = format!("{}-{at:05}.png", play.name);
-                    fs::write(out_dir.join(&name), img.png())?;
-                    looked.push(name);
+                    if look_here {
+                        let boxes: Vec<[i64; 4]> = if asking {
+                            asked.iter().map(|(_, r)| *r).collect()
+                        } else {
+                            found.iter().map(|(_, r)| *r).collect()
+                        };
+                        let img =
+                            side_by_side(&original, &t, &theme, &theme_dir, &mut files, &boxes);
+                        let name = format!("{}-{at:05}.png", play.name);
+                        fs::write(out_dir.join(&name), img.png())?;
+                        looked.push(name);
+                    }
+                    if crop_here {
+                        let img = side_by_side(&original, &t, &theme, &theme_dir, &mut files, &[]);
+                        for (k, (pic, rect)) in asked.iter().enumerate() {
+                            if cropped.len() >= MOST_CROPPED {
+                                not_cropped += 1;
+                                continue;
+                            }
+                            let Some(c) = crop(&img, *rect) else { continue };
+                            let name = format!("{}-{at:05}-{pic}-{k}.png", play.name);
+                            fs::write(out_dir.join(&name), c.png())?;
+                            cropped.push(name);
+                        }
+                    }
                 }
+            }
+            if !asked.is_empty() {
+                shown_frames.push((at, asked));
             }
             per_frame.push((at, found.into_iter().map(|(g, _)| g).collect()));
         }
         all.extend(stretches(&play.name, &per_frame));
+        found_shown.extend(showings(&play.name, &shown_frames));
+    }
+    let mut notes = String::new();
+    if !no_draws.is_empty() {
+        let _ = writeln!(
+            notes,
+            "These clips ran without the original's random draws, so they may end sooner than the recording: {}",
+            no_draws.join("; ")
+        );
+    }
+    if !not_run.is_empty() {
+        let _ = writeln!(
+            notes,
+            "These hooks didn't run (no module for the game), so the clips may show less than the game does: {}",
+            not_run.join(", ")
+        );
+    }
+    if asking {
+        let mut text = format!(
+            "Played {} clips of {} ({frames} frames with the board drawn) in the theme {} on your own lift; the frames that draw {}, counted from each clip's first, with the place in the board's picture's pixels:\n",
+            runs.len(),
+            model.model.title,
+            theme_dir.display(),
+            a.shows.join(", ")
+        );
+        for s in &found_shown {
+            let _ = writeln!(text, "  {}", showing_line(s));
+        }
+        let never: Vec<&String> = a
+            .shows
+            .iter()
+            .filter(|n| !found_shown.iter().any(|s| &s.name == *n))
+            .collect();
+        if !never.is_empty() {
+            let _ = writeln!(
+                text,
+                "Never drawn in these clips: {} (a name as names.toml has it: sprite-ENTITY-CODE, sprite-ENTITY-CODE@BANK, a screen's slot, counter-NAME-D)",
+                never
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if !looked.is_empty() {
+            let _ = writeln!(
+                text,
+                "Wrote {} frames to {} (the board's own picture left, the theme's right, the picture boxed in red): pictures of your ROM's game, never to commit.",
+                looked.len(),
+                out_dir.display()
+            );
+        }
+        if !cropped.is_empty() {
+            let _ = writeln!(
+                text,
+                "Wrote {} crops to {} (the board's own left, the theme's right, {CROP_SCALE} times as large): pictures of your ROM's game, never to commit.",
+                cropped.len(),
+                out_dir.display()
+            );
+        }
+        if not_cropped > 0 {
+            let _ = writeln!(
+                text,
+                "Left {not_cropped} crops unwritten past the first {MOST_CROPPED}: name fewer clips with --clip."
+            );
+        }
+        text.push_str(&notes);
+        let json_shown: Vec<_> = found_shown
+            .iter()
+            .map(|s| {
+                json!({
+                    "clip": s.clip,
+                    "first": s.first,
+                    "last": s.last,
+                    "name": s.name,
+                    "rect": s.rect,
+                })
+            })
+            .collect();
+        return Ok(Outcome {
+            json: json!({
+                "theme": theme_dir.display().to_string(),
+                "game": model.model.name,
+                "clips": runs.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+                "frames": frames,
+                "shows": a.shows,
+                "shown": json_shown,
+                "never_drawn": never,
+                "looked": looked,
+                "cropped": cropped,
+                "not_cropped": not_cropped,
+                "look_dir": (!looked.is_empty() || !cropped.is_empty())
+                    .then(|| out_dir.display().to_string()),
+            }),
+            text,
+            exit: u8::from(!never.is_empty()),
+        });
     }
 
     let mut text = format!(
@@ -478,20 +773,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
             out_dir.display()
         );
     }
-    if !no_draws.is_empty() {
-        let _ = writeln!(
-            text,
-            "These clips ran without the original's random draws, so they may end sooner than the recording: {}",
-            no_draws.join("; ")
-        );
-    }
-    if !not_run.is_empty() {
-        let _ = writeln!(
-            text,
-            "These hooks didn't run (no module for the game), so the clips may show less than the game does: {}",
-            not_run.join(", ")
-        );
-    }
+    text.push_str(&notes);
     let json_stretches: Vec<_> = all
         .iter()
         .map(|s| {
@@ -762,5 +1044,135 @@ mod tests {
         assert_eq!(frame_range("5-9").unwrap(), (5, 9));
         assert_eq!(frame_range("7").unwrap(), (7, 7));
         assert!(frame_range("9-5").is_err());
+    }
+
+    fn picture(drawn: Vec<Drawn>, screen: Option<&str>, cells: &[(&str, usize)]) -> Picture {
+        Picture {
+            pens: Vec::new(),
+            palette: [0; 64],
+            drawn,
+            screen: screen.map(str::to_owned),
+            stage: None,
+            cells: cells
+                .iter()
+                .map(|(n, c)| gp_look::board::CellDrawn {
+                    name: (*n).to_owned(),
+                    cell: *c,
+                    text: None,
+                    counter: Some(0),
+                })
+                .collect(),
+            recolor: Vec::new(),
+        }
+    }
+
+    fn at(body: usize, code: u16, flags: u8, x: i64, y: i64) -> Drawn {
+        Drawn {
+            rect: [x, y, 32, 32],
+            ..drawn(body, None, code, flags)
+        }
+    }
+
+    /// --shows NAME: of a clip's frames, those that draw the picture and
+    /// no others, each with its place; a banked name only in its bank, a
+    /// screen over the whole picture, a counter's cell at its cell; frames
+    /// with it at one place make one run (row coverage-shows-a-picture).
+    #[test]
+    fn shows_lists_the_frames_a_picture_is_in() {
+        let kinds = ["guest".to_owned()];
+        let frames = [
+            picture(vec![at(0, 0x10, 0, 40, 96)], Some("screen_saloon"), &[]),
+            picture(vec![at(0, 0x10, 0, 40, 96)], Some("screen_saloon"), &[]),
+            picture(
+                vec![at(0, 0x11, 0, 40, 96), at(1, 0x10, 1, 200, 96)],
+                Some("screen_saloon"),
+                &[("counter-score-7", 33)],
+            ),
+            picture(vec![at(0, 0x11, 0, 48, 96)], None, &[]),
+            picture(vec![at(0, 0x10, 2, 56, 96)], Some("screen_title"), &[]),
+        ];
+        let find = |wanted: &[&str]| -> Vec<FrameShown> {
+            let wanted: Vec<String> = wanted.iter().map(|s| (*s).to_owned()).collect();
+            frames
+                .iter()
+                .enumerate()
+                .map(|(f, p)| (f as u64, pictures_shown(p, &kinds, &wanted)))
+                .filter(|(_, s)| !s.is_empty())
+                .collect()
+        };
+        let frames_of =
+            |found: &[FrameShown]| -> Vec<u64> { found.iter().map(|(f, _)| *f).collect() };
+
+        // The plain name: every frame with code 10 in any bank, at its place.
+        let plain = find(&["sprite-guest-10"]);
+        assert_eq!(frames_of(&plain), [0, 1, 2, 4]);
+        assert_eq!(
+            plain[2].1,
+            [("sprite-guest-10".to_owned(), [200, 96, 32, 32])]
+        );
+        // A banked name: only where it is drawn in that bank.
+        assert_eq!(frames_of(&find(&["sprite-guest-10@2"])), [4]);
+        // A code no frame draws, and a name of nothing: no frames.
+        assert!(find(&["sprite-guest-12", "sprite-other-10"]).is_empty());
+        // A screen by its slot, over the whole picture; a counter's cell.
+        let screen = find(&["screen_saloon"]);
+        assert_eq!(frames_of(&screen), [0, 1, 2]);
+        let [w, h] = SCREEN_SIZE.map(i64::from);
+        assert_eq!(screen[0].1[0].1, [0, 0, w, h]);
+        let cell = find(&["counter-score-7"]);
+        assert_eq!(frames_of(&cell), [2]);
+        assert_eq!(cell[0].1[0].1, [16, 16, 16, 16]);
+        // Two names asked: a frame with either.
+        assert_eq!(
+            frames_of(&find(&["sprite-guest-11", "screen_title"])),
+            [2, 3, 4]
+        );
+
+        // As runs: the same place on following frames is one, a move or a
+        // frame without it starts another.
+        let runs = showings(
+            "rooftop.l1.001",
+            &find(&["sprite-guest-10", "sprite-guest-11"]),
+        );
+        let got: Vec<(u64, u64, &str, i64)> = runs
+            .iter()
+            .map(|s| (s.first, s.last, s.name.as_str(), s.rect[0]))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, 1, "sprite-guest-10", 40),
+                (2, 2, "sprite-guest-10", 200),
+                (2, 2, "sprite-guest-11", 40),
+                (3, 3, "sprite-guest-11", 48),
+                (4, 4, "sprite-guest-10", 56),
+            ]
+        );
+        assert_eq!(
+            showing_line(&runs[0]),
+            "rooftop.l1.001 frames 0-1: sprite-guest-10 at 40,96 (32x32)"
+        );
+
+        // --crop: the surroundings of the place, the board's beside the
+        // theme's, enlarged; a place off the screen has none.
+        let mut full = Rgba::new(w as u32 * 2, h as u32);
+        full.set(50, 100, [9, 9, 9, 255]);
+        full.set(w as u32 + 50, 100, [7, 7, 7, 255]);
+        let c = crop(&full, [40, 96, 32, 32]).expect("on the screen");
+        let side = (32 + 2 * CROP_MARGIN) as u32;
+        assert_eq!(
+            (c.width, c.height),
+            ((side * 2 + 2) * CROP_SCALE, side * CROP_SCALE)
+        );
+        let (ox, oy) = (
+            (50 - 40 + CROP_MARGIN) as u32,
+            (100 - 96 + CROP_MARGIN) as u32,
+        );
+        assert_eq!(c.get(ox * CROP_SCALE, oy * CROP_SCALE), [9, 9, 9, 255]);
+        assert_eq!(
+            c.get((side + 2 + ox) * CROP_SCALE + 3, oy * CROP_SCALE + 3),
+            [7, 7, 7, 255]
+        );
+        assert!(crop(&full, [-100, -100, 32, 32]).is_none());
     }
 }

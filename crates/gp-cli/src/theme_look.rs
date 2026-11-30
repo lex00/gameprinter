@@ -112,10 +112,17 @@ pub enum LookCmd {
     /// as stretches of frames (clip, frames, body, entity, code, bank, the
     /// name). Exits 1 on any, else 0. With --look A-B it writes those frames
     /// of each clip as the board's own picture beside the theme's, outside
-    /// any repo.
+    /// any repo. With --shows PICTURE (a name as names.toml has it,
+    /// repeatable) it lists instead only the frames that draw that picture,
+    /// with the clip, frames and its place, --look writes only those, and
+    /// --crop writes each one's surroundings, the board's beside the
+    /// theme's, enlarged.
     ///
     /// Example: gp theme look coverage ~/my-theme --game rooftop --clip
     /// rooftop.l1.001 --look 120-180
+    ///
+    /// Example: gp theme look coverage ~/my-theme --game rooftop --shows
+    /// sprite-guest-1e --crop
     Coverage(crate::theme_coverage::CoverageArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
