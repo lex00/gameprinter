@@ -450,7 +450,15 @@ fn git_try(dir: &Path, args: &[&str]) -> (bool, String, String) {
             String::from_utf8_lossy(&o.stdout).into_owned(),
             String::from_utf8_lossy(&o.stderr).trim().to_owned(),
         ),
-        Err(e) => (false, String::new(), e.to_string()),
+        Err(e) => (
+            false,
+            String::new(),
+            format!(
+                "git {} in {} didn't run: {e}",
+                args.join(" "),
+                dir.display()
+            ),
+        ),
     }
 }
 
@@ -594,7 +602,7 @@ fn apply_one(tree: &Path, h: &HandIn, snap: &mut String) -> std::result::Result<
         }
         Err(e) => {
             reset(tree, snap);
-            Err(e.to_string())
+            Err(format!("{e:#}"))
         }
     }
 }
@@ -1097,7 +1105,20 @@ fn last_lines(s: &str, n: usize) -> String {
 /// The gate the train runs: this gp's tool gate or model gate on the
 /// stack's patch, from the repo the gate lands in.
 pub(crate) fn real_gate(b: &Batch) -> std::result::Result<String, String> {
-    let gp = crate::gate::this_gp().map_err(|e| e.to_string())?;
+    let gp = crate::gate::this_gp().map_err(|e| {
+        format!(
+            "{} didn't run: this gp's own file isn't found: {e}",
+            b.group.words()
+        )
+    })?;
+    gate_with(&gp, b)
+}
+
+/// [`real_gate`] with the gp file `gp`. A gate that can't start says the
+/// command and the file or folder it missed, not the bare error of the
+/// system (row train-sendback-no-such-file: rows came back with only "No
+/// such file or directory (os error 2)").
+fn gate_with(gp: &Path, b: &Batch) -> std::result::Result<String, String> {
     let mut cmd = Command::new(gp);
     match b.group {
         Group::Tools => {
@@ -1123,10 +1144,32 @@ pub(crate) fn real_gate(b: &Batch) -> std::result::Result<String, String> {
         if b.dry_run { " (dry run)" } else { "" },
         b.rows.join(", ")
     );
-    let o = cmd
-        .current_dir(b.repo)
-        .output()
-        .map_err(|e| e.to_string())?;
+    // The command as words, its message left out (it runs to paragraphs).
+    let line = |c: &Command| {
+        let mut words = vec![c.get_program().to_string_lossy().into_owned()];
+        let mut args = c.get_args();
+        while let Some(a) = args.next() {
+            words.push(a.to_string_lossy().into_owned());
+            if a == "--message" && args.next().is_some() {
+                words.push("MESSAGE".into());
+            }
+        }
+        words.join(" ")
+    };
+    let o = cmd.current_dir(b.repo).output().map_err(|e| {
+        let missing = if !gp.is_file() {
+            format!("the gp file {} is not there", gp.display())
+        } else if !b.repo.is_dir() {
+            format!("the folder {} is not there", b.repo.display())
+        } else {
+            format!("in {}", b.repo.display())
+        };
+        format!(
+            "{} didn't run ({missing}): `{}`: {e}",
+            b.group.words(),
+            line(&cmd)
+        )
+    })?;
     let said = format!(
         "{}\n{}",
         String::from_utf8_lossy(&o.stdout),
@@ -1145,7 +1188,7 @@ pub(crate) fn real_gate(b: &Batch) -> std::result::Result<String, String> {
     }
     // The branch it landed on, not the gate tree's HEAD (see tip_of).
     let branch = crate::gate::onto_branch(None, b.repo, false).unwrap_or_else(|_| "HEAD".into());
-    git(b.repo, &["rev-parse", "--short", &branch]).map_err(|e| e.to_string())
+    git(b.repo, &["rev-parse", "--short", &branch]).map_err(|e| format!("{e:#}"))
 }
 
 /// `just check-web` on the scratch worktree `tree`, with the train's own
@@ -1431,6 +1474,37 @@ mod tests {
             patch_files(p),
             ["scripts/web/a.mjs", "old.txt", "editor/new.txt"]
         );
+    }
+
+    /// Row train-sendback-no-such-file: a gate whose gp file is gone sends
+    /// its row back naming that file and the command that missed it, not
+    /// only "No such file or directory (os error 2)".
+    #[test]
+    fn a_gate_that_cant_start_names_the_missing_file_and_its_command() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("one.txt", "one")]);
+        hand(&paths, "one", &p);
+        let gone = d.path().join("gone").join("gp");
+        let mut gate = |b: &Batch| gate_with(&gone, b);
+        let fates = train_t(&paths, &repos(&repo), false, &mut gate).unwrap();
+        let Fate::Back(why) = &fates[0].1 else {
+            panic!("sent back: {:?}", fates[0].1);
+        };
+        let gone = gone.display().to_string();
+        assert!(why.contains(&gone), "names the gp file: {why}");
+        assert!(
+            why.contains("tool gate --patch"),
+            "names the command: {why}"
+        );
+        assert!(!why.contains("one's work"), "leaves the message out: {why}");
+        assert!(
+            why.contains("os error 2"),
+            "keeps the system's words: {why}"
+        );
+        let note = row(&paths, "one")["note"].as_str().unwrap().to_owned();
+        assert_eq!(row(&paths, "one")["status"], json!("next"));
+        assert!(note.contains(&gone), "the row's note names it: {note}");
     }
 
     /// A failed just check-web is named by its failed steps.

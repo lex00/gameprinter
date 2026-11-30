@@ -237,7 +237,12 @@ struct Ctx {
 
 /// `Err` with git's own words.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let o = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("git {} in {} didn't run", args.join(" "), dir.display()))?;
     if !o.status.success() {
         bail!(
             "git {}: {}",
