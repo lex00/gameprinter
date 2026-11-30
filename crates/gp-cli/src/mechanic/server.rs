@@ -2111,6 +2111,11 @@ fn pose_bank(run: &Path, theme: &Path, cell: &str) -> Option<u8> {
             }
         }
     }
+    // The pose's own figure decides, its first picture (the body; the
+    // cowboy's sprite-customer-1a): a part it shares with a figure drawn in
+    // another bank (the bartender's tap and legs, owner 2026-11-29: his
+    // pour got a second, garbled bank-3 set on the get-ready screen) doesn't.
+    names.truncate(1);
     names.iter().find_map(|n| {
         art.lines().find_map(|l| {
             let w = l.strip_prefix("pic ")?.split_whitespace().next()?;
