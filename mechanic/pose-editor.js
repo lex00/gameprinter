@@ -193,6 +193,33 @@ function render(v) {
     f.append(i, c);
     refs.append(f);
   }
+  // Other original poses of the same sprite, sent as references too
+  // (@pose_R01): click one to add it, click an added one to take it off.
+  const chosen = new Set(v.pose_refs ?? []);
+  const mine = allPoses.find((x) => x.cell === v.cell);
+  const same = allPoses.filter((x) => x.cell !== v.cell && mine && (x.label || x.slot) === (mine.label || mine.slot));
+  if (same.length) {
+    const row = document.createElement("div");
+    row.style.cssText = "margin:6px 0";
+    row.append("ADD ANOTHER POSE AS A REFERENCE (sent as @pose_CELL; say in the prompt what it is for): ");
+    for (const x of same) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.title = chosen.has(x.cell) ? `${x.cell}: sent as @pose_${x.cell}; click to stop sending it` : `send ${x.cell}'s original as @pose_${x.cell}`;
+      b.style.cssText = `padding:2px;margin:2px;${chosen.has(x.cell) ? "outline:3px solid #ff0" : "opacity:0.6"}`;
+      const i = new Image();
+      i.src = api(`/${encodeURIComponent(x.cell)}/orig.png`);
+      i.style.cssText = "height:64px;image-rendering:pixelated;display:block";
+      b.append(i, x.cell);
+      b.addEventListener("click", async () => {
+        if (chosen.has(x.cell)) chosen.delete(x.cell); else chosen.add(x.cell);
+        const r = await post("refs", { poses: [...chosen] });
+        if (r) render(r);
+      });
+      row.append(b);
+    }
+    refs.append(row);
+  }
   modelBoxes();
   const ol = $("pose-candidates");
   ol.replaceChildren();

@@ -1889,8 +1889,12 @@ fn poses_route(
                     refs.push(t.to_owned());
                 }
             }
+            for p in pose_refs(&run, cell) {
+                refs.push(format!("pose_{p}"));
+            }
             v["refs"] = json!(refs);
         }
+        v["pose_refs"] = json!(pose_refs(&run, cell));
         v["making"] = fs::read_to_string(making_path(&run, cell))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -1923,6 +1927,23 @@ fn poses_route(
             ) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
+            }
+        }
+        ("POST", [cell, "refs"]) => {
+            // Other original poses sent with this pose's calls as references
+            // (owner 2026-11-29: R11 and R12 may need one of his other
+            // original poses to help).
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let poses: Vec<String> = v["poses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(str::to_owned))
+                .filter(|p| p != cell && pose_thumb(&run, p).is_some())
+                .collect();
+            match fs::write(pose_refs_path(&run, cell), json!(poses).to_string()) {
+                Ok(()) => Response::json(&show(cell)),
+                Err(e) => Response::error(500, &e.to_string()),
             }
         }
         ("POST", [cell, "approve"]) => {
@@ -1981,6 +2002,9 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
     match tag {
         "orig" => pose_thumb(run, cell),
         "outline" => fs::read(run.join("pieces").join(format!("{safe}.outline.png"))).ok(),
+        t if t.starts_with("pose_") => {
+            fs::read(gp_mcp::pose::original_path(run, &t["pose_".len()..])).ok()
+        }
         _ => {
             let a = enhance_args(run).ok()?;
             a.face
@@ -1992,6 +2016,20 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
                 .and_then(|(_, f)| fs::read(f).ok())
         }
     }
+}
+
+/// `poses/CELL.refs.json`: the other poses whose originals the pose's
+/// calls send as references (`@pose_R01`).
+fn pose_refs_path(run: &Path, cell: &str) -> PathBuf {
+    run.join("poses")
+        .join(format!("{}.refs.json", gp_mcp::pose::safe(cell)))
+}
+
+fn pose_refs(run: &Path, cell: &str) -> Vec<String> {
+    fs::read_to_string(pose_refs_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// A pose as the theme draws it now (owner 2026-11-29: the editor shows
@@ -2170,6 +2208,30 @@ fn pose_generate(
     }
     pose::set_prompt(run, cell, prompt)?;
     a.only = vec![cell.to_owned()];
+    for p in pose_refs(run, cell) {
+        let f = run
+            .join("poses")
+            .join(gp_mcp::pose::safe(cell))
+            .join(format!("ref-{}.png", gp_mcp::pose::safe(&p)));
+        if let Some(d) = f.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        if let Some(b) = pose_thumb(run, &p)
+            && fs::write(&f, b).is_ok()
+            && let Ok(img) = gp_theme::pix::Rgba::load(&f)
+        {
+            let k = (1024 / img.height.max(1)).max(1);
+            let mut out = gp_theme::pix::Rgba::new(img.width * k, img.height * k);
+            for y in 0..out.height {
+                for x in 0..out.width {
+                    out.set(x, y, img.get(x / k, y / k));
+                }
+            }
+            if fs::write(&f, out.png()).is_ok() {
+                a.with.push(format!("pose_{p}={}", f.display()));
+            }
+        }
+    }
     a.again = true;
     a.yes = true;
     a.no_fit = true;
