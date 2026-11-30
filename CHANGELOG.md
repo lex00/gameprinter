@@ -2,6 +2,32 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.11
+
+`brew install lex00/tap/gp` works again. The archives built since 2026-11-22, 0.1.10's among them, went out without `THIRD-PARTY.md`: the build's `cargo install cargo-about` built no binary (it needed `--features cli`), the build skipped the file with one line in its log, and the formula installed the file by name. The install stopped with "No such file or directory - THIRD-PARTY.md" (lex00/homebrew-tap issue 1). 0.1.11's archives hold the file. A build with no cargo-about now stops, the archive check fails an archive that lacks the file, and the tap's formula installs it only when the archive has it.
+
+The Linux archives start on glibc 2.31, so on Ubuntu 20.04 and later. 0.1.10's needed 2.39: on Homebrew's default image the install passed and `gp` then failed with "GLIBC_2.39 not found". The release now fails a Linux `gp` that asks for a newer glibc, and it tries its formula with `brew install` and `brew test` in Homebrew's own image before the tap is updated.
+
+A `gp` that an agent runs from its own shell is held to the rules `gp_run` applies. Reads and dry runs run as before. A write to your games, a landing, a publish, a paid call or a download is refused with exit 3 and the `gp_run` call to use, whatever flags the agent passes. Your own terminal is unchanged. `just release` and the other release steps refuse an agent's shell too, unless you answered yes to a release ask in the last 30 minutes.
+
+`gp loop train` sets each row the moment its fate is decided and prints the decision as it comes. Stopped with Ctrl-C or `kill`, it leaves the decided rows set, no gate process running and no scratch worktree. A tip that fails the name check holds every row in line and sends none back. After each landing the hand-ins still waiting are tried on the new tip: a stale one goes back to next with the files that changed under it, and one the tip already holds is set done. `gp loop hand-out GAME ROW --replaced-by OTHER` (or `--why WHY`) takes a hand-in off the train.
+
+Rows say what measures them and what they wait on. `gp mechanic propose` takes `--measure-needed` and `--target` and refuses a new row with neither. A park on you names its reason (`--blocker card|iterating|later`), and the runner sends the row back to next once that reason is over. A gate card names the other rows whose cards or hand-ins change the same lines. The runner answers a worker's model gate fix card itself when its dry run scored at least one clip closer to the original and none worse.
+
+`gp loop health` raises fewer false problems. Rows that only wait for a free worker slot are one WAITING line, a failed GitHub check waits while main holds landings that aren't pushed yet, and the trees workers left are a PROBLEM only when over 50 are overdue for cleaning. It reports an open row no worker has held for over 10 minutes, and two servers on one home; `gp serve` refuses to start while another runs for the same home. The tool gate's fmt check before the lock holds only the patch's own files, so your own unformatted edits no longer fail a worker's patch, and a gate that gives up a lock names its holder.
+
+The screen page has a pose editor for a theme's characters (POSES). It opens on the theme's sprites as pictures, a sprite opens its poses, and a pose shows its original, the prompt its next call sends, each result and the references it sends. GENERATE makes that one pose again, APPROVE fits the picked result into the theme and locks it, and UNLOCK opens it again. APPROVE takes a pose's colour bank from the board once `gp theme look sheet` has been run again, and the paste clears the model's soft rim before it shrinks a picture, which leaves far fewer light specks along a sprite's edges.
+
+`gp theme generate --enhance` makes a character's frame for a ported game's theme from a small piece of the original's own frame, with `--silhouette`, `--face`, `--character`, `--box` and `--replay`. `gp theme generate --picture NAME --prompt FILE` makes one picture of a theme's own with no sheet. `--budget` caps what this run spends on top of what the run folder has spent, and every prompt is held to the words file's deny list before any paid call. A sprite can have a picture for one colour bank, `sprite-ENTITY-CODE@BANK`.
+
+`gp theme fit --large` keeps the model's own edges and proportions by default (`--fit model|outline`). It takes `--bank N`, `--only CELLS` and `--dry-run`, copies a fitted picture to every entity that draws the same sprite, and warns when it scales a figure to fill the original's body box. A board screen is built from pieces and is never fitted as one picture.
+
+`gp theme look coverage` plays corpus clips with a theme and lists each stretch where the board still draws a sprite the theme has a picture for. `--shows PICTURE` lists the frames that draw one picture and `--crop` writes its surroundings. `gp theme look cut --piece NAME` writes a stage piece and its `stage_piece` line, and `gp theme look stage` puts a theme folder on `gp serve`'s page. `gp theme look check` refuses a picture that is the game's own and warns of a room's cells no class takes. With `--ship` it adds a ready to ship group, which `gp registry publish` runs for a theme in a game's `themes/` folder.
+
+Rooms and scenery have commands. `gp theme room draft` writes a screen's first `#+ room` block from its cells, a room can name the ROM sets it was drawn on (`sets=`), and `gp theme kit` lists each board screen's pieces. `gp theme scenery GAME THEME --style NAME` takes a theme's backgrounds and items through one flow that goes on from the first step left undone. `gp theme steps start` puts the hand steps of enhancing a sprite on your page as cards, each run on your YES.
+
+Also: `gp game new` keeps the id `gp roms scan` gives the ROM (`--own-id` names your own); `gp model check` refuses inferred evidence above confidence 0 that names no ref; `gp element inputs` and `gp element explain` write a dossier of the element as they run, printed by `gp element dossier`; the tool's tests run with no ROM and no games checkout, whatever the shell has set; the skills' files live in `skills/` at the repo's root.
+
 ## gp 0.1.10
 
 Checks for what had only been tested by hand after 0.1.9.
