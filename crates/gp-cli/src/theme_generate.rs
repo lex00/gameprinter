@@ -809,9 +809,9 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
     // The result's own ground (a model paints its own pale backdrop, not
     // the key) cut away first, so only the figure goes into the cell.
-    let mut img = crate::theme_fit::clear_background(
-        &Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?,
-    );
+    let raw = Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?;
+    let ground = crate::theme_fit::edge_color(&raw);
+    let mut img = crate::theme_fit::clear_background(&raw);
     // The model's magenta left in pockets the flood from the edges doesn't
     // reach (under a hat brim, through a glass: owner 2026-11-29, pink in
     // the figure): a pixel of the key's hue, strong red and blue over a
@@ -822,6 +822,13 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
         if r >= 170 && b >= 140 && u16::from(g) + 60 <= u16::from(r.min(b)) {
             *px = [0, 0, 0, 0];
         }
+    }
+    // The soft edge the model paints between the figure and its ground, a
+    // mix of the two (owner 2026-11-30: white and pink specks along the
+    // sprites' outlines): cleared at the result's own size, before the
+    // shrink picks one of those pixels for a sprite's edge.
+    if let Some(bg) = ground {
+        crate::theme_look_cut::strip_rim(&mut img, bg);
     }
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
     let sy = f64::from(sheet.height) / f64::from(p.grid[1].max(1));

@@ -564,7 +564,7 @@ fn cut(img: &Rgba, key: Option<[u8; 3]>, each: bool) -> Vec<Rgba> {
 /// Clears the object pixels beside the backdrop that are a mix of their
 /// own neighbour's color and the backdrop's (the soft edge a model paints
 /// over a flat backdrop), up to three pixels deep.
-fn strip_rim(img: &mut Rgba, bg: [u8; 3]) {
+pub(crate) fn strip_rim(img: &mut Rgba, bg: [u8; 3]) {
     let solid =
         |img: &Rgba, x: i64, y: i64| x >= 0 && y >= 0 && img.get(x as u32, y as u32)[3] >= 128;
     for _ in 0..3 {
