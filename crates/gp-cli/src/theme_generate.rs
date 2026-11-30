@@ -916,12 +916,67 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
             return Ok(());
         }
     }
-    let (ox, oy) = (rx + (rw_ - iw) / 2, ry + (rh - ih));
-    for yy in 0..ih {
-        for xx in 0..iw {
+    let (mut ox, mut oy) = (i64::from(rx + (rw_ - iw) / 2), i64::from(ry + (rh - ih)));
+    let mut small = small;
+    // A figure the model drew taller or wider than the original's figure
+    // (its box, fit_to) is brought down into that box, at one scale, about
+    // its feet, so none of it hangs past the game's sprites (owner
+    // 2026-11-29: the pour's head was cut flat at the top of his sprite).
+    if same_shape && let Some([fx, fy, fw, fh]) = p.fit_to {
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for yy in 0..small.height {
+            for xx in 0..small.width {
+                if small.get(xx, yy)[3] >= 128 {
+                    x0 = x0.min(xx);
+                    y0 = y0.min(yy);
+                    x1 = x1.max(xx + 1);
+                    y1 = y1.max(yy + 1);
+                }
+            }
+        }
+        if x1 > x0 && y1 > y0 {
+            let (bx0, by0) = (f64::from(fx) * sx, f64::from(fy) * sy);
+            let (bx1, by1) = (bx0 + f64::from(fw) * sx, by0 + f64::from(fh) * sy);
+            // The feet stay where the model stood them.
+            let (ax, ay) = (
+                ox as f64 + f64::from(x0 + x1) / 2.0,
+                (oy as f64 + f64::from(y1)).min(by1),
+            );
+            let mut s: f64 = 1.0;
+            let top = oy as f64 + f64::from(y0);
+            if top < by0 {
+                s = s.min((ay - by0) / (ay - top).max(1.0));
+            }
+            let (left, right) = (ox as f64 + f64::from(x0), ox as f64 + f64::from(x1));
+            if left < bx0 {
+                s = s.min((ax - bx0) / (ax - left).max(1.0));
+            }
+            if right > bx1 {
+                s = s.min((bx1 - ax) / (right - ax).max(1.0));
+            }
+            if s < 0.999 && s > 0.3 {
+                let (nw, nh) = (
+                    ((f64::from(small.width) * s).round() as u32).max(1),
+                    ((f64::from(small.height) * s).round() as u32).max(1),
+                );
+                let fx_in = f64::from(x0 + x1) / 2.0;
+                small = crate::theme_paper::scale_to(&small, nw, nh);
+                ox = (ax - fx_in * s).round() as i64;
+                oy = (ay - f64::from(y1) * s).round() as i64;
+            }
+        }
+    }
+    for yy in 0..small.height {
+        for xx in 0..small.width {
             let c = small.get(xx, yy);
-            if c[3] >= 128 {
-                sheet.set(ox + xx, oy + yy, [c[0], c[1], c[2], 255]);
+            let (tx, ty) = (ox + i64::from(xx), oy + i64::from(yy));
+            if c[3] >= 128
+                && tx >= 0
+                && ty >= 0
+                && (tx as u32) < sheet.width
+                && (ty as u32) < sheet.height
+            {
+                sheet.set(tx as u32, ty as u32, [c[0], c[1], c[2], 255]);
             }
         }
     }
