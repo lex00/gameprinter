@@ -231,6 +231,7 @@ mod theme_where;
 mod theme_words;
 mod tool_gate;
 mod tool_guard;
+mod tool_release;
 mod track;
 mod translate;
 mod trees;
@@ -577,7 +578,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: worker::WorkerCmd,
     },
-    /// Land a patch to the tool itself (the gameprinter repo).
+    /// Land a patch to the tool itself (the gameprinter repo), or release
+    /// it on the person's yes.
     Tool {
         #[command(subcommand)]
         cmd: ToolCmd,
@@ -727,6 +729,13 @@ enum ToolCmd {
     /// holds Moss Hop through the patched gp, and every test), and land it
     /// when it passes (docs/gate.md).
     Gate(tool_gate::ToolGateArgs),
+    /// Release gp on the person's yes: run `just release LABEL` in this
+    /// gameprinter checkout with GP_RELEASE_ASK naming the ask the person
+    /// said yes to (docs/release.md). From an agent it waits for that yes
+    /// as a card on the person's page; on their YES the loop's runner runs
+    /// it. In the person's own shell it is `just release`. Example: gp tool
+    /// release 0.2.0
+    Release(tool_release::ToolReleaseArgs),
 }
 
 #[derive(Subcommand)]
@@ -1565,6 +1574,9 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Tool {
             cmd: ToolCmd::Gate(a),
         } => gate::kept_yes(tool_gate::run(a, &gp_evidence::Paths::from_env()?)),
+        Cmd::Tool {
+            cmd: ToolCmd::Release(a),
+        } => tool_release::run(a),
         Cmd::Itself { cmd } => publish::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Clip { cmd } => clip_score::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Rule { cmd } => rule_refine::run(cmd, &gp_evidence::Paths::from_env()?),

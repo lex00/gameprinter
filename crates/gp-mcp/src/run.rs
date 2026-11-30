@@ -965,7 +965,9 @@ const WROTE_KEYS: &[&str] = &[
 /// The person's yes for a call that needs one: Ok with a note when it may
 /// run (a yes recorded on the page, now used; or, with no page served for
 /// this home, the agent's confirmed_by_person as before), else the refusal.
-/// A refusal with nothing asked yet writes the ask the page shows.
+/// A refusal with nothing asked yet writes the ask the page shows. With
+/// the note comes the ask the yes was given on, when there is one, for
+/// the command's [`asks::ASK_ENV`].
 fn the_yes(
     config: &Config,
     c: &CommandDef,
@@ -974,7 +976,7 @@ fn the_yes(
     ask: policy::Ask,
     row: &policy::Row,
     a: &RunArgs,
-) -> Result<String, Value> {
+) -> Result<(String, Option<String>), Value> {
     let home = &config.home;
     let k = asks::key(path, &built.argv);
     let served = asks::page_served(home);
@@ -1021,10 +1023,11 @@ fn the_yes(
         }
         v
     };
+    let id_of = |v: &Value| v["id"].as_str().map(str::to_owned);
     let by_form = |v: &Value| match form_yes(home, path, v) {
-        FormYes::Yes(note) => Ok(note),
+        FormYes::Yes(note) => Ok((note, id_of(v))),
         FormYes::Refused(words) => Err(refusal(words, Some(v))),
-        FormYes::NoForm(_) if a.confirmed_by_person => Ok(ON_YOUR_WORD.to_owned()),
+        FormYes::NoForm(_) if a.confirmed_by_person => Ok((ON_YOUR_WORD.to_owned(), None)),
         FormYes::NoForm(why) => Err(refusal(
             format!(
                 "gp {path} needs the person's yes first: {}. The form asking them couldn't be shown ({why}), and no page is open for this home (gp serve isn't running), so there is no card: if they say yes to this exact action, call again with confirmed_by_person: true. The ask is kept (ask_id), so if they open the page they can answer it there.",
@@ -1045,10 +1048,13 @@ fn the_yes(
         f => f,
     };
     match found {
-        asks::Found::Yes(v) => Ok(format!(
-            "the person said yes to this on the page (ask {}); that yes is used now, so another run needs another yes{}",
-            v["id"].as_str().unwrap_or(""),
-            said_beside(&v)
+        asks::Found::Yes(v) => Ok((
+            format!(
+                "the person said yes to this on the page (ask {}); that yes is used now, so another run needs another yes{}",
+                v["id"].as_str().unwrap_or(""),
+                said_beside(&v)
+            ),
+            id_of(&v),
         )),
         asks::Found::No(v) => Err(refusal(
             match v["words"].as_str() {
@@ -1072,7 +1078,7 @@ fn the_yes(
         asks::Found::Open(v) if elicit::can_ask() => by_form(&v),
         found if !served && a.confirmed_by_person && !elicit::can_ask() => {
             let _ = found;
-            Ok(ON_YOUR_WORD.to_owned())
+            Ok((ON_YOUR_WORD.to_owned(), None))
         }
         found => {
             // A landing's card names the clip that shows it.
@@ -1597,6 +1603,7 @@ pub fn run_in(
     let row = row_of(c);
     let given = |n: &str| built.given.contains(n);
     let mut yes_note: Option<String> = None;
+    let mut yes_ask: Option<String> = None;
     let decision = policy::decide(&row, &given, &built.values);
     if let Some(r) = loop_check(config, &path, &decision, a.step.as_deref(), &row) {
         return Ok(Reply::refused(r));
@@ -1638,7 +1645,10 @@ pub fn run_in(
             })));
         }
         Decision::NeedsYes(ask) => match the_yes(config, c, &path, &built, ask, &row, &a) {
-            Ok(n) => yes_note = Some(n),
+            Ok((n, id)) => {
+                yes_note = Some(n);
+                yes_ask = id;
+            }
             Err(refused) => return Ok(Reply::refused(refused)),
         },
         _ => {}
@@ -1703,6 +1713,12 @@ pub fn run_in(
     // serve there too: one variable decides everywhere.
     cmd.env("GP_LAYA_URL", format!("http://127.0.0.1:{laya}"));
     cmd.env("GP_SERVE_URL", format!("http://127.0.0.1:{serve}"));
+    // The ask this run is the person's yes to, so a command that hands the
+    // yes on can name it (gp tool release).
+    match &yes_ask {
+        Some(id) => cmd.env(asks::ASK_ENV, id),
+        None => cmd.env_remove(asks::ASK_ENV),
+    };
     match games {
         Some(g) => {
             cmd.env("GP_GAMES_DIR", g).current_dir(g);

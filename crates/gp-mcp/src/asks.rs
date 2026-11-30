@@ -30,6 +30,12 @@ pub const YES_FOR_MS: u64 = 30 * 60 * 1000;
 /// How long a no stops the same command being asked again.
 pub const NO_FOR_MS: u64 = 10 * 60 * 1000;
 
+/// The variable naming the ask a yes's run is for: the loop's runner and
+/// gp_run set it on the gp they run on the person's yes, so a command that
+/// hands the yes on can name it (gp tool release sets GP_RELEASE_ASK from
+/// it for scripts/release/person-only.sh; release-ask-has-no-card).
+pub const ASK_ENV: &str = "GP_ASK";
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -967,6 +973,10 @@ pub fn says(n: &New) -> String {
         }
         "self publish" => "Publish this build of Game Printer for others to install.".to_owned(),
         "tool gate" => "Land a change to Game Printer itself once it passes its checks.".to_owned(),
+        "tool release" => format!(
+            "Release a new version of Game Printer ({}) for everyone who installs it: GitHub builds it, publishes the release and the Homebrew formula, and puts the version on main.",
+            v(&["label"]).unwrap_or("the next patch version")
+        ),
         "dataset grade" => {
             "Read the answer key of a test set, which the work is graded against.".to_owned()
         }

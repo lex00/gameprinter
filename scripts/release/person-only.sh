@@ -13,12 +13,17 @@
 #
 # With one set, it goes on only with the person's go: GP_RELEASE_ASK=ID
 # names an ask in $GP_HOME/work/asks/ID.json (crates/gp-mcp/src/asks.rs)
-# whose command is `release` and that the person answered yes. A yes is
-# fresh for 30 minutes after it was given, as gp_run's are; the first step
-# that finds it takes it (state used, used_ms, used_for), and the same ask
-# then carries the rest of that release for 6 hours, so `just release` can
-# put the version on main once the run it watched has passed. Any other ask,
-# an old yes, a no or an ask with no file is refused.
+# whose command is `tool release` (or `release`) and that the person
+# answered yes. `gp tool release` raises that ask as a card on their page
+# and, on their YES, runs `just release` with GP_RELEASE_ASK set to it
+# (release-ask-has-no-card). A yes is fresh for 30 minutes after it was
+# given, as gp_run's are; the first step that finds it takes it (state
+# used, used_ms, used_for), and the same ask then carries the rest of that
+# release for 6 hours, so `just release` can put the version on main once
+# the run it watched has passed. A yes the loop's runner is running (state
+# running, ran.by runner) carries it the same 6 hours from the run's start,
+# and is left for the runner to end. Any other ask, an old yes, a no or an
+# ask with no file is refused.
 #
 # The yes guards against a careless agent, not a hostile one: a program that
 # can write the home can write a yes (crates/gp-mcp/src/asks.rs).
@@ -63,8 +68,12 @@ except (OSError, ValueError) as e:
     print(f"no ask {ask} in {os.path.dirname(path)} ({e.__class__.__name__})")
     sys.exit(0)
 now = int(time.time() * 1000)
-if v.get("command") != "release":
+ran = v.get("ran") if isinstance(v.get("ran"), dict) else {}
+if v.get("command") not in ("tool release", "release"):
     print(f"ask {ask} is for {v.get('command')!r}, not release")
+elif v.get("state") == "running" and ran.get("by") == "runner":
+    if now - int(ran.get("at_ms") or 0) > CARRIES_MS:
+        print(f"ask {ask} has run for a release for more than 6 hours")
 elif v.get("state") == "yes":
     if now - int(v.get("answered_ms") or 0) > YES_FOR_MS:
         print(f"the yes of ask {ask} was given more than 30 minutes ago")

@@ -114,7 +114,35 @@ fn the_persons_fresh_yes_to_a_release_lets_an_agent_run_it() {
     let o = agent("a-yes");
     assert!(o.status.success(), "{}", says(&o));
 
+    // gp tool release's own ask (release-ask-has-no-card), and the same
+    // while the loop's runner runs it: left running for the runner to end.
+    ask(
+        home,
+        "a-card",
+        json!({"command": "tool release", "state": "yes", "answered_ms": now}),
+    );
+    let o = agent("a-card");
+    assert!(o.status.success(), "{}", says(&o));
+    assert_eq!(read_ask(home, "a-card")["state"], "used");
+    let running = json!({"command": "tool release", "state": "running",
+        "ran": {"by": "runner", "state": "running", "at_ms": now}});
+    ask(home, "a-run", running.clone());
+    let o = agent("a-run");
+    assert!(o.status.success(), "{}", says(&o));
+    assert_eq!(read_ask(home, "a-run"), running, "the runner's to end");
+
     let refused = [
+        (
+            "long-run",
+            json!({"command": "tool release", "state": "running",
+                "ran": {"by": "runner", "state": "running", "at_ms": now - 7 * 3600 * 1000}}),
+            "6 hours",
+        ),
+        (
+            "not-runner",
+            json!({"command": "tool release", "state": "running", "ran": {"at_ms": now}}),
+            "not a yes",
+        ),
         (
             "other",
             json!({"command": "tool gate", "state": "yes", "answered_ms": now}),

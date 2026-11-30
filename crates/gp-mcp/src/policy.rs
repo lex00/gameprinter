@@ -638,6 +638,9 @@ pub const TABLE: &[Row] = &[
     r("testroms fetch", D, DOWNLOAD),
     r("testroms run", D, Rule::Ask(Ask::Download, &["offline"])),
     r("tool gate", D, Rule::Ask(Ask::Publish, DRY_RUN)),
+    // A release of gp (release-ask-has-no-card): the card the person says
+    // yes to, which scripts/release/person-only.sh takes.
+    r("tool release", D, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("trace diff", D, Read),
     r("trace fields", D, Read),
     r("trace frame", D, Read),
@@ -715,6 +718,8 @@ pub const LONG: &[(&str, u64)] = &[
     // The gates (their dry runs and score-only runs are free).
     ("model gate", 3600),
     ("tool gate", 3600),
+    // A release waits for its run on GitHub.
+    ("tool release", 3600),
 ];
 
 /// The seconds a call of `path` runs when it gives no `timeout_s`: its
@@ -1106,6 +1111,7 @@ mod tests {
             "registry submit",
             "self publish",
             "tool gate",
+            "tool release",
             "game attest",
         ] {
             assert_eq!(

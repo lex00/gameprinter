@@ -815,6 +815,59 @@ fn the_persons_yes_comes_as_a_form() {
     finish(c);
 }
 
+/// A release of gp is a card the person says yes to
+/// (release-ask-has-no-card): gp_run raises the ask for gp tool release,
+/// and once it is
+/// answered yes, scripts/release/person-only.sh lets an agent's release go
+/// on with GP_RELEASE_ASK naming it, and takes it. Its dry run runs at once.
+#[test]
+fn a_release_is_a_card_whose_yes_lets_the_release_go_on() {
+    let d = tempfile::tempdir().unwrap();
+    let (home, work) = (d.path().join("home"), d.path().join("work"));
+    let mut c = connect_bare(&home, &work);
+    let call = json!({"command": "tool release", "args": {"label": "0.0.1"}});
+    let (v, err) = c.call("gp_run", call);
+    assert!(err, "{v}");
+    assert_eq!(v["needs"], "publishes", "{v}");
+    let id = v["ask_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{v}"))
+        .to_owned();
+    let card = v["ask"]["says"].as_str().unwrap();
+    assert!(
+        card.starts_with("Release a new version of Game Printer (0.0.1)"),
+        "{v}"
+    );
+
+    let (v, err) = c.call(
+        "gp_run",
+        json!({"command": "tool release", "args": {"label": "0.0.1", "dry-run": true}}),
+    );
+    assert!(!err, "{v}");
+    assert_eq!(v["json"]["would_run"], "just release 0.0.1", "{v}");
+    finish(c);
+
+    let person_only = |id: &str| {
+        Command::new("bash")
+            .arg(repo().join("scripts/release/person-only.sh"))
+            .arg("just release")
+            .current_dir(&home)
+            .env("GP_HOME", &home)
+            .env("GP_CALLER", "agent")
+            .env("GP_RELEASE_ASK", id)
+            .output()
+            .unwrap()
+    };
+    let o = person_only(&id);
+    assert_eq!(o.status.code(), Some(1), "not answered yet");
+    gp_mcp::asks::answer(&home, &id, gp_mcp::asks::Answer::Yes).unwrap();
+    let o = person_only(&id);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = gp_mcp::asks::read(&home, &id).unwrap();
+    assert_eq!(v["state"], "used", "{v}");
+    assert_eq!(v["used_for"], "just release", "{v}");
+}
+
 /// Starts `gp mcp` on Moss Hop's lifted assets and initializes a session.
 fn connect(home: &Path, work: &Path, rom: &Path, lifted: &Path) -> Client {
     let mut child = gp(home)

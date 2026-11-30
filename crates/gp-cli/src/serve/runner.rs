@@ -622,7 +622,10 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                     call
                 }
             };
-            let _one = (!is_gate(&call[..call.len().min(2)].join(" ")))
+            // A release waits up to an hour for its run on GitHub, and
+            // holds no other yes back meanwhile.
+            let words = call[..call.len().min(2)].join(" ");
+            let _one = (!is_gate(&words) && words != "tool release")
                 .then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
             let mut args: Vec<String> = vec!["--json".into()];
             args.extend(call);
@@ -632,7 +635,7 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 .as_str()
                 .is_some_and(|c| c.starts_with("tool "));
             let dir = if tool { &tools } else { &games };
-            if tool && !args.iter().any(|x| x == "--onto") {
+            if a["command"] == json!("tool gate") && !args.iter().any(|x| x == "--onto") {
                 args.push("--onto".into());
                 args.push("main".into());
             }
@@ -653,6 +656,9 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                     .args(&args)
                     .current_dir(dir)
                     .env(crate::gate_hold::LANDING_FROM_ENV, &from)
+                    // The ask it runs on, which gp tool release hands on
+                    // to scripts/release/person-only.sh.
+                    .env(gp_mcp::asks::ASK_ENV, &id)
                     .env("GP_HOME", &home)
                     .env("GP_GAMES_DIR", &games)
                     .env("GP_NO_HINTS", "1")
