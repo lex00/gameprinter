@@ -179,17 +179,30 @@ function render(v) {
   modelBoxes();
   const ol = $("pose-candidates");
   ol.replaceChildren();
-  ol.style.cssText = "list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end";
-  // The original first, at the same height as every candidate.
+  ol.style.cssText = "list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start";
+  // The original first, at the same height as every candidate and in the
+  // same frame: gp pads the piece it sends, centred, to the output's shape,
+  // so a result's figure stands where the original stands in that frame
+  // (owner 2026-11-29: side by side, not lined up).
   if (v.original) {
     const li = document.createElement("li");
+    const frame = document.createElement("div");
+    frame.style.cssText = "height:256px;aspect-ratio:9/16;background:#f0f;display:flex;justify-content:center;align-items:center";
     const img = new Image();
     img.src = api(`/${encodeURIComponent(v.cell)}/original.png`);
-    img.style.cssText = "height:256px;image-rendering:pixelated;display:block";
+    img.style.cssText = "max-height:100%;max-width:100%;image-rendering:pixelated;display:block";
+    frame.append(img);
     const t = document.createElement("span");
     t.textContent = "THE ORIGINAL";
-    li.append(img, t);
+    li.append(frame, t);
     ol.append(li);
+    // The frame takes the shape of the newest result's picture.
+    const last = (v.candidates ?? []).at(-1);
+    if (last) {
+      const probe = new Image();
+      probe.onload = () => { frame.style.aspectRatio = `${probe.naturalWidth}/${probe.naturalHeight}`; };
+      probe.src = api(`/${encodeURIComponent(v.cell)}/${last.sha256}.png`);
+    }
   }
   for (const c of v.candidates ?? []) {
     const li = document.createElement("li");
