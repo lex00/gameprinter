@@ -695,7 +695,18 @@ pointing at the figure in the game:
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
 model, references, recipe, the picked candidate's sha256 and whether it is
-approved. A fit made again from it gives the same picture, and an approved
+approved. A pose of a character names it (`character`) and keeps only its
+own `pose_line`: the character's shared words are kept once in
+`RUN/poses/characters/NAME.toml` (its `template`, with `{description}`
+where its `description` goes, the `look_line` every pose but the look
+anchor sends, the `look` anchor pose and the `outline` choice), and the
+prompt each of its poses sends is those words and its pose line, made
+again on every call, so a new description reaches every pose. The editor
+shows the shared words read-only, edits the pose line per pose and the
+description once for all (`GET`/`POST api/poses/characters/NAME`,
+`POST api/poses/CELL/line` with `{character, pose_line}`), and a whole
+prompt set for such a pose that drops a shared line is refused. A fit made
+again from it gives the same picture, and an approved
 pose is left out of every later round and fit. The MCP tools `pose_show`,
 `pose_generate`, `pose_fit` and `pose_approve` read and write the same
 record. `poseEditor()` in `scripts/web/check-mechanic.mjs` is its check,

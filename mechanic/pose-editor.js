@@ -171,7 +171,16 @@ function render(v) {
     o.hidden = false;
   } else o.hidden = true;
   const p = $("pose-prompt");
-  if (document.activeElement !== p) p.value = v.prompt ?? "";
+  // A character's pose (character-description-in-every-pose): its shared
+  // words are its character's, shown here and not edited per pose; the box
+  // holds its own pose line alone, and the description is changed once for
+  // every pose of the character.
+  const ch = v.character_record;
+  sharedBox(v);
+  if (document.activeElement !== p) p.value = (ch ? v.pose_line : v.prompt) ?? "";
+  p.closest("label").firstChild.textContent = ch
+    ? `THIS POSE'S OWN LINE (the rest is ${ch.name}'s, the same in every pose)`
+    : "THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS";
   // A locked pose's prompt stays selectable and copyable, only not
   // editable (owner 2026-11-29: copy a prompt from a locked one).
   p.disabled = false;
@@ -350,6 +359,48 @@ function render(v) {
   u.hidden = !v.approved;
 }
 
+/** A character's shared words for the pose shown: read-only, and its
+ *  description, saved once for all the character's poses. Hidden for a
+ *  pose of no character. */
+function sharedBox(v) {
+  let box = $("pose-shared");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "pose-shared";
+    const pre = document.createElement("pre");
+    pre.id = "pose-shared-words";
+    pre.style.cssText = "white-space:pre-wrap;opacity:.8;border-left:3px solid #888;padding-left:6px";
+    const d = document.createElement("textarea");
+    d.id = "pose-description";
+    d.rows = 2;
+    d.cols = 80;
+    for (const k of ["keydown", "keyup", "keypress"]) d.addEventListener(k, (ev) => ev.stopPropagation());
+    const save = document.createElement("button");
+    save.type = "button";
+    save.id = "pose-description-save";
+    save.addEventListener("click", async () => {
+      const name = shown?.character_record?.name;
+      if (!name) return;
+      const r = await fetch(api(`/characters/${encodeURIComponent(name)}`), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: $("pose-description").value }),
+      });
+      const w = await r.json().catch(() => ({}));
+      $("pose-making").textContent = r.ok ? `${name}'s description saved: every pose of his sends it` : (w.error ?? `${r.status}`);
+      if (r.ok && open) render(await fetchPose(open));
+    });
+    box.append(pre, d, save);
+    $("pose-prompt").closest("label").before(box);
+  }
+  const ch = v.character_record;
+  box.hidden = !ch;
+  if (!ch) return;
+  $("pose-shared-words").textContent = `${ch.name.toUpperCase()}'S WORDS, SENT BY EVERY POSE OF HIS:\n${v.shared ?? ""}`;
+  const d = $("pose-description");
+  if (document.activeElement !== d) d.value = ch.description ?? "";
+  $("pose-description-save").textContent = `SAVE THE DESCRIPTION FOR ALL ${ch.name.toUpperCase()}'S POSES`;
+}
+
 async function fetchPose(cell) {
   const r = await fetch(api(`/${encodeURIComponent(cell)}`));
   return r.json();
@@ -397,7 +448,10 @@ $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
   const models = ticked();
   if (!models.length) { $("pose-making").textContent = "tick at least one model"; return; }
-  const v = await post("generate", { prompt: $("pose-prompt").value, models });
+  const words = shown?.character_record
+    ? { character: shown.character_record.name, pose_line: $("pose-prompt").value }
+    : { prompt: $("pose-prompt").value };
+  const v = await post("generate", { ...words, models });
   if (v) { render(v); void follow(open); }
 });
 $("pose-approve").addEventListener("click", async () => {

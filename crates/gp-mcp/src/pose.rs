@@ -78,6 +78,198 @@ pub struct Record {
     pub picked: String,
     #[serde(default)]
     pub approved: bool,
+    /// The character the pose draws (`poses/characters/NAME.toml`), whose
+    /// shared words its prompt is made of, with its own pose line after
+    /// them (character-description-in-every-pose).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character: String,
+    /// The pose's own words, the one part of a character's pose edited
+    /// per pose.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pose_line: String,
+}
+
+/// What every pose of one character sends, kept once
+/// (`RUN/poses/characters/NAME.toml`), so no pose describes the
+/// character differently (owner 2026-11-29: a consistency pass that shared
+/// only the template left the description in each pose's own words, and
+/// one pose lost a detail of the face).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Character {
+    #[serde(default)]
+    pub name: String,
+    /// The words every pose sends first; `{description}` where the
+    /// description goes in them, else it goes after them.
+    #[serde(default)]
+    pub template: String,
+    /// The one line that describes the character ("He is ...").
+    #[serde(default)]
+    pub description: String,
+    /// The words each pose that sends `@look` sends after the shared part
+    /// (every pose of the character but its look anchor).
+    #[serde(default)]
+    pub look_line: String,
+    /// The pose whose picked result every other pose sends as `@look`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
+    /// Whether the poses send `@outline` (unset: as the run does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<bool>,
+}
+
+impl Character {
+    /// The template with the description in it.
+    fn head(&self) -> String {
+        let (t, d) = (self.template.trim(), self.description.trim());
+        if t.contains("{description}") {
+            t.replace("{description}", d)
+        } else {
+            [t, d]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    }
+
+    /// Whether pose `cell` sends the look anchor's result as `@look`.
+    pub fn sends_look(&self, cell: &str) -> bool {
+        self.look.as_deref().is_some_and(|l| l != cell)
+    }
+
+    /// The lines every pose `cell` of the character sends, in order.
+    fn shared(&self, cell: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .head()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if self.sends_look(cell) && !self.look_line.trim().is_empty() {
+            out.push(self.look_line.trim().to_owned());
+        }
+        out
+    }
+
+    /// The whole prompt pose `cell` sends: the shared part, then its pose
+    /// line.
+    pub fn prompt(&self, cell: &str, pose_line: &str) -> String {
+        let mut lines = self.shared(cell);
+        if !pose_line.trim().is_empty() {
+            lines.push(pose_line.trim().to_owned());
+        }
+        lines.join("\n")
+    }
+
+    /// The first shared line `prompt` leaves out, when it leaves one out.
+    pub fn dropped(&self, cell: &str, prompt: &str) -> Option<String> {
+        self.shared(cell).into_iter().find(|l| !prompt.contains(l))
+    }
+
+    /// The pose line of a whole prompt that keeps the shared part: its
+    /// lines that aren't shared.
+    fn pose_line_of(&self, cell: &str, prompt: &str) -> String {
+        let shared = self.shared(cell);
+        prompt
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !shared.iter().any(|s| s == l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn character_path(run: &Path, name: &str) -> PathBuf {
+    poses(run)
+        .join("characters")
+        .join(format!("{}.toml", safe(name)))
+}
+
+/// The character's record, when it has one.
+pub fn read_character(run: &Path, name: &str) -> Option<Character> {
+    toml::from_str(&fs::read_to_string(character_path(run, name)).ok()?).ok()
+}
+
+/// Keeps the character's shared words: every pose of it sends them from
+/// its next call on.
+pub fn write_character(run: &Path, c: &Character) -> Result<(), String> {
+    if c.name.trim().is_empty() {
+        return Err("a character needs a name".into());
+    }
+    if c.description.trim().is_empty() {
+        return Err(format!(
+            "{}: an empty description leaves the character undescribed",
+            c.name
+        ));
+    }
+    let f = character_path(run, &c.name);
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let text = toml::to_string(c).map_err(|e| e.to_string())?;
+    fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+/// The characters kept for the run, by name.
+pub fn characters(run: &Path) -> Vec<Character> {
+    let mut out: Vec<Character> = fs::read_dir(poses(run).join("characters"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| toml::from_str(&fs::read_to_string(e.path()).ok()?).ok())
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// The pose's character, when its record names one that is kept.
+pub fn character_of(run: &Path, cell: &str) -> Option<Character> {
+    let r = read(run, cell)?;
+    (!r.character.is_empty())
+        .then(|| read_character(run, &r.character))
+        .flatten()
+}
+
+/// The whole prompt the pose's next call sends: a character's pose made of
+/// its character's shared words and its own pose line, any other its
+/// record's prompt.
+pub fn next_prompt(run: &Path, cell: &str) -> Option<String> {
+    let r = read(run, cell)?;
+    let p = match character_of(run, cell) {
+        Some(c) => c.prompt(cell, &r.pose_line),
+        None => r.prompt,
+    };
+    (!p.trim().is_empty()).then_some(p)
+}
+
+/// Makes the pose one of the character's, with `pose_line` its own words
+/// (the pose editor's pose line). Refused for an approved pose, an unknown
+/// character and an empty pose line.
+pub fn set_pose_line(
+    run: &Path,
+    cell: &str,
+    character: &str,
+    pose_line: &str,
+) -> Result<Record, String> {
+    let c = read_character(run, character)
+        .ok_or_else(|| format!("{cell}: no character {character} is kept"))?;
+    if pose_line.trim().is_empty() {
+        return Err(format!(
+            "{cell}: an empty pose line says nothing of the pose"
+        ));
+    }
+    let mut r = seeded(run, cell);
+    if r.approved {
+        return Err(format!(
+            "{cell} is approved, so locked: no new call is made for it"
+        ));
+    }
+    character.clone_into(&mut r.character);
+    pose_line.trim().clone_into(&mut r.pose_line);
+    r.prompt = c.prompt(cell, &r.pose_line);
+    write(run, &r)?;
+    Ok(r)
 }
 
 /// One result made for a pose.
@@ -245,6 +437,14 @@ pub fn show(run: &Path, cell: &str) -> Value {
         }
     });
     let mut v = serde_json::to_value(&rec).unwrap_or(Value::Null);
+    // A character's pose shows the prompt its next call sends, made of its
+    // character's words now, and those words apart (shown, not edited, per
+    // pose).
+    if let Some(c) = character_of(run, cell) {
+        v["prompt"] = json!(c.prompt(cell, &rec.pose_line));
+        v["shared"] = json!(c.shared(cell).join("\n"));
+        v["character_record"] = json!(c);
+    }
     v["candidates"] = json!(cands);
     // The frame `gp theme generate --enhance` drew for it: its size in
     // game pixels and whether its 4x original is kept.
@@ -271,11 +471,40 @@ pub fn original_path(run: &Path, cell: &str) -> PathBuf {
 /// Sets the whole prompt the pose's next call sends (the pose editor's
 /// GENERATE), keeping the rest of its record (seeded from its last
 /// candidate when it has none). Refused for an approved pose: it is locked.
+/// A character's pose takes a prompt only when it keeps every shared line
+/// of its character, word for word; the lines that aren't shared become its
+/// pose line.
 pub fn set_prompt(run: &Path, cell: &str, prompt: &str) -> Result<Record, String> {
     if prompt.trim().is_empty() {
         return Err(format!("{cell}: an empty prompt sends nothing to draw"));
     }
-    let mut r = read(run, cell).unwrap_or_else(|| {
+    let mut r = seeded(run, cell);
+    if r.approved {
+        return Err(format!(
+            "{cell} is approved, so locked: no new call is made for it"
+        ));
+    }
+    match character_of(run, cell) {
+        Some(c) => {
+            if let Some(l) = c.dropped(cell, prompt) {
+                return Err(format!(
+                    "{cell} is one of {}'s poses, and this prompt drops a line every one of them sends: \"{l}\". Change the pose line only, or the character's own words for all of them",
+                    c.name
+                ));
+            }
+            r.pose_line = c.pose_line_of(cell, prompt);
+            r.prompt = c.prompt(cell, &r.pose_line);
+        }
+        None => prompt.clone_into(&mut r.prompt),
+    }
+    write(run, &r)?;
+    Ok(r)
+}
+
+/// The pose's record, or one seeded from its last candidate's model and
+/// references.
+fn seeded(run: &Path, cell: &str) -> Record {
+    read(run, cell).unwrap_or_else(|| {
         let last = candidates(run, cell).pop();
         Record {
             cell: cell.to_owned(),
@@ -283,15 +512,7 @@ pub fn set_prompt(run: &Path, cell: &str, prompt: &str) -> Result<Record, String
             refs: last.map(|c| c.refs).unwrap_or_default(),
             ..Record::default()
         }
-    });
-    if r.approved {
-        return Err(format!(
-            "{cell} is approved, so locked: no new call is made for it"
-        ));
-    }
-    prompt.clone_into(&mut r.prompt);
-    write(run, &r)?;
-    Ok(r)
+    })
 }
 
 /// Approves the pose with candidate `sha` (default: its last), locking

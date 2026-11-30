@@ -229,14 +229,13 @@ pub struct GenerateArgs {
 }
 
 /// The whole prompt the pose editor set for a whole frame's call (`CELL`,
-/// not a section or a box of it), when its record has one.
+/// not a section or a box of it), when its record has one: a character's
+/// pose's made of its character's words now and its own pose line.
 fn pose_prompt(run: &Path, cell: &str) -> Option<String> {
     if cell.contains('#') {
         return None;
     }
-    gp_mcp::pose::read(run, cell)
-        .map(|r| r.prompt)
-        .filter(|p| !p.trim().is_empty())
+    gp_mcp::pose::next_prompt(run, cell)
 }
 
 /// Where an enhance run keeps its options for the pose editor.
