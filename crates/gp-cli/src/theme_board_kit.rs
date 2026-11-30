@@ -1475,6 +1475,163 @@ screen = "stage"
         }
     }
 
+    /// The row fit-refreshes-its-own-entity-copies's measure: `gp theme
+    /// fit --large` run twice on a board where a second entity draws the
+    /// same code, with a new picture for the cell the second time, leaves
+    /// the second entity's copy the new picture, not the first run's; a
+    /// picture recorded as drawn by hand stays as it is.
+    #[test]
+    fn a_second_fit_refreshes_the_copies_the_first_made() {
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        // Two more entities drawing the player's code: a guest and a
+        // lamp, whose picture the theme drew by hand.
+        let other = |n: &str, k: u8| {
+            format!(
+                "\n\n[entities.{n}]\nrole = \"npc\"\nsize = [16, 16]\nhitbox = {{ x = 0, y = 0, w = 16, h = 16 }}\n\n[entities.{n}.board_sprite]\nslot = \"sprites\"\npicture = {{ number = {k} }}"
+            )
+        };
+        let model = board_model("").replace(
+            "picture = { number = 2 }",
+            &format!(
+                "picture = {{ number = 2 }}{}{}",
+                other("guest", 3),
+                other("lamp", 4)
+            ),
+        );
+        Model::parse(&model).unwrap_or_else(|e| panic!("the model: {e}"));
+        std::fs::write(game.join(gp_model::MODEL_FILE), &model).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+            board_frames: ["entity.player", "entity.guest", "entity.lamp"]
+                .iter()
+                .map(|s| ((*s).to_owned(), vec!["02".to_owned()]))
+                .collect(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme/art")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let red = [200, 0, 0, 255];
+        let mut lamp = gp_theme::pix::Rgba::new(32, 32);
+        lamp.pixels.fill(red);
+        std::fs::write(out.join("theme/art/lamp.png"), lamp.png()).unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(
+            &art_path,
+            "gp-art 1\npic sprite-lamp-02@3 art/lamp.png 32 32 0 0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("theme/made-from.txt"),
+            "gp-made-from 1\nhand sprite-lamp-02@3\n",
+        )
+        .unwrap();
+
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [32, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![SheetCell {
+                    cell: "A01".into(),
+                    slot: "entity.player".into(),
+                    label: "a cell".into(),
+                    frames: vec![0],
+                    frame_names: vec!["02".into()],
+                    rect: [0, 0, 32, 32],
+                    body: [0, 0, 32, 32],
+                    size: [32, 32],
+                    anchor: String::new(),
+                    baseline: 32,
+                    pose: String::new(),
+                    keep: None,
+                    pictures: Vec::new(),
+                    parts: Vec::new(),
+                    mirrored: Vec::new(),
+                }],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // The first fit draws a green body, the second a blue one.
+        for (fit, color) in [("first", [0, 200, 0, 255]), ("second", [0, 0, 200, 255])] {
+            let mut grid = gp_theme::pix::Rgba::new(32, 32);
+            for y in 0..32 {
+                for x in 0..32 {
+                    let body = (4..28).contains(&x) && (4..28).contains(&y);
+                    grid.set(x, y, if body { color } else { [255, 0, 255, 255] });
+                }
+            }
+            std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                crate::theme_fit_large::FitBy::default(),
+                Some(3),
+                &[],
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("the {fit} fit: {e:#}"));
+            let art = std::fs::read_to_string(&art_path).unwrap();
+            let pic_of = |name: &str| {
+                let file = art
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(&format!("pic {name} ")))
+                    .find_map(|l| l.split_whitespace().next())
+                    .unwrap_or_else(|| {
+                        panic!("no pic line for {name} after the {fit} fit:\n{art}")
+                    });
+                gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap()
+            };
+            for name in ["sprite-player-02@3", "sprite-guest-02@3"] {
+                let got = pic_of(name).get(20, 20);
+                assert!(
+                    got[3] >= 128 && got[..3] == color[..3],
+                    "{name} after the {fit} fit is {got:?}, not the {fit} picture {color:?}:\n{art}"
+                );
+            }
+            assert_eq!(
+                pic_of("sprite-lamp-02@3").get(20, 20),
+                red,
+                "the {fit} fit drew over a picture drawn by hand"
+            );
+        }
+    }
+
     /// The row fit-bank-copies-to-scene-entity's measure: `gp theme fit
     /// --large --bank 3` of a cell whose code another entity also draws
     /// writes `NAME@3` for both, though the theme cuts a glass out of the
