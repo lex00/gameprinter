@@ -1855,6 +1855,15 @@ fn enhance_calls(
     // look piece --theme`); only --leave-out leaves a whole picture out.
     drop(theirs);
     let theirs: BTreeSet<String> = leave_out.iter().cloned().collect();
+    // The piece is cut through the theme's cut rules alone: never its own
+    // new pictures (owner 2026-11-29: R02 was sent the enhanced bartender as
+    // its original) nor its props (R07/R08 were sent the theme's glass and
+    // tap, and the model drew the mug back however it was told not to).
+    let piece_theme = match theme {
+        Some(t) => Some(cut_rules_only(t, run)?),
+        None => None,
+    };
+    let theme = piece_theme.as_deref();
     let mut calls = Vec::new();
     let mut said = Vec::new();
     let pieces = run.join("pieces");
@@ -2245,6 +2254,57 @@ fn ratio_size(ratio: &str) -> (u32, u32) {
         .split_once(':')
         .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
         .unwrap_or((1024, 1024))
+}
+
+/// A view of a large-art theme (`DIR/theme/art.txt`) holding only its cut
+/// rules (`#+ recolor`, and those fit switched off as `# fit-cut recolor`),
+/// with its scale and limit, in `RUN/piece-theme`: what `gp theme look piece
+/// --theme` cuts an enhance piece through, so the piece is the game's own
+/// sprites with the theme's cuts made and nothing of the theme drawn in. The
+/// theme's other files are linked, not copied.
+fn cut_rules_only(theme: &Path, run: &Path) -> Result<PathBuf> {
+    let src = theme.join("theme");
+    let art = fs::read_to_string(src.join("art.txt"))
+        .with_context(|| format!("reading {}", src.join("art.txt").display()))?;
+    let kept: Vec<String> = art
+        .lines()
+        .filter_map(|l| {
+            let t = l.trim_start();
+            if let Some(r) = t.strip_prefix("# fit-cut recolor ") {
+                Some(format!("#+ recolor {r}"))
+            } else if t.starts_with("#+ recolor ")
+                || t.starts_with("gp-art ")
+                || t.starts_with("scale ")
+                || t.starts_with("limit ")
+            {
+                Some(t.to_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let out = run.join("piece-theme");
+    let dst = out.join("theme");
+    if out.exists() {
+        fs::remove_dir_all(&out)?;
+    }
+    fs::create_dir_all(&dst)?;
+    for e in fs::read_dir(&src)?.flatten() {
+        let name = e.file_name();
+        if name != "art.txt" {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(e.path(), dst.join(&name))?;
+        }
+    }
+    for e in fs::read_dir(theme)?.flatten() {
+        let name = e.file_name();
+        if name != "theme" {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(e.path(), out.join(&name))?;
+        }
+    }
+    fs::write(dst.join("art.txt"), kept.join("\n") + "\n")?;
+    Ok(out)
 }
 
 /// Scales a piece and its outline up, nearest-neighbour, by the largest
@@ -3354,6 +3414,39 @@ fn paid_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_enhance_piece_is_cut_through_the_themes_cut_rules_only() {
+        let d = tempfile::tempdir().unwrap();
+        let theme = d.path().join("look");
+        fs::create_dir_all(theme.join("theme/art")).unwrap();
+        fs::write(theme.join("theme/look.txt"), "gp-look 1\nart art.txt\n").unwrap();
+        fs::write(
+            theme.join("theme/art.txt"),
+            "gp-art 1\nscale 2\npic sprite-a-01 art/a.png 32 32 0 0\nalso sprite-a-02 art/glass.png 32 32 0 0\n\
+             #+ recolor sprite-a-02 box=1,1,4,4 9=-\n# fit-cut recolor sprite-a-03 box=0,0,2,2 1=-\n",
+        )
+        .unwrap();
+        let run = d.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let out = cut_rules_only(&theme, &run).unwrap();
+        let art = fs::read_to_string(out.join("theme/art.txt")).unwrap();
+        assert!(art.contains("scale 2"));
+        assert!(art.contains("#+ recolor sprite-a-02 box=1,1,4,4 9=-"));
+        assert!(
+            art.contains("#+ recolor sprite-a-03 box=0,0,2,2 1=-"),
+            "a cut fit switched off still cuts the piece"
+        );
+        assert!(
+            !art.contains("pic "),
+            "no new picture of the theme's in the piece"
+        );
+        assert!(
+            !art.contains("also "),
+            "no prop of the theme's in the piece"
+        );
+        assert!(out.join("theme/look.txt").exists());
+    }
 
     /// A sheets folder in `gp-sheets 1`, as gp theme sheet writes one.
     pub(crate) fn write_sheets(d: &Path, hero: &str, picture: &str) {
