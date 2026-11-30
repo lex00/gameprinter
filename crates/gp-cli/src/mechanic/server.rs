@@ -2336,6 +2336,12 @@ fn pose_generate(
         models.to_vec()
     };
     making_set(&run, &cell, true);
+    // gp theme generate keeps the options it ran with as the run's
+    // (poses/enhance.json); a pose's own references must not become every
+    // pose's (owner 2026-11-29: the cowboy's B01 sent the bartender's R01
+    // and R09), so the run's are put back as they were when it ends.
+    let kept_args = crate::theme_generate::enhance_args_path(&run);
+    let kept_text = fs::read(&kept_args).ok();
     std::thread::spawn(move || {
         let mut failed = Vec::new();
         for m in &models {
@@ -2352,6 +2358,9 @@ fn pose_generate(
         } else {
             json!({"state": "failed", "why": failed.join("; "), "at_ms": now_ms()})
         };
+        if let Some(t) = &kept_text {
+            let _ = fs::write(&kept_args, t);
+        }
         let _ = fs::write(making_path(&run, &cell), v.to_string());
         making_set(&run, &cell, false);
     });
