@@ -26,7 +26,9 @@ function say(text) { $("pose-says").textContent = text; }
 /** A pose's picture, for the lists (api/poses/CELL/thumb.png). */
 function thumb(cell, h) {
   const img = new Image();
-  img.src = api(`/${encodeURIComponent(cell)}/thumb.png`);
+  // A new address each time, so a picture approved since shows (owner
+  // 2026-11-29: the approved thumbnail did not update on R01).
+  img.src = `${api(`/${encodeURIComponent(cell)}/thumb.png`)}&t=${Date.now()}`;
   img.alt = cell;
   img.loading = "lazy";
   img.style.cssText = `height:${h}px;image-rendering:pixelated;display:block;margin:0 auto;background:#f0f`;
