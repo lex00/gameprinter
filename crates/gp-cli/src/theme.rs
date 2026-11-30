@@ -235,8 +235,9 @@ pub enum ThemeCmd {
         /// of several drawn with the same codes in other banks), leaving the
         /// plain name's picture and rules to the others. A part the theme
         /// draws partly (`#+ recolor` keeping some pens, a hand on its own
-        /// mug) keeps only the pixels of the pens it keeps, and gets the
-        /// plain name's `also` lines.
+        /// mug) keeps its whole body inside the original's outline, under
+        /// where the theme's prop goes, and gets the plain name's `also`
+        /// lines.
         #[arg(long, requires = "large")]
         bank: Option<u8>,
         /// With --large: fit only these cells (`B01,R03`), leaving every

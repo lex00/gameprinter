@@ -546,40 +546,29 @@ fn body_name(name: &str) -> &str {
     name.split_once('@').map_or(name, |(n, _)| n)
 }
 
-/// A new picture for a sprite the theme draws partly (`#+ recolor`
-/// clearing some of its pens, a guest's hand kept on the theme's own mug):
-/// only its pixels where the original's pen is one the rules keep, so the
-/// new hand takes the old hand's place and the theme's picture shows
-/// around it.
-fn keep_kept_pens(
-    rules: &gp_present::art::ArtRules,
-    name: &str,
-    mut img: Rgba,
-    pens: &[u8],
-    scale: u32,
-) -> Rgba {
+/// Whether the theme draws a figure's part partly: a board sprite it has
+/// `#+ recolor` rules for.
+fn drawn_partly(rules: &gp_present::art::ArtRules, name: &str) -> bool {
+    name.starts_with("sprite-") && rules.recolor.iter().any(|r| r.build == name)
+}
+
+/// A new picture for a figure's part the theme draws partly (`#+ recolor`
+/// clearing some of its pens or a box of them, the theme's own glass, mug
+/// or tap an `also` laid over it): the body as the model drew it wherever
+/// the original sprite has a pixel, the prop's place too, so the theme's
+/// prop goes on top of the body and nothing of the body is cut away under
+/// it (body-under-prop, owner 2026-11-29: in the bartender's chug his torso
+/// disappeared behind the glass). Only where the original is clear is the
+/// picture cleared; with no pens to go by, the picture as it is.
+fn keep_body(img: Rgba, pens: Option<&[u8]>, scale: u32) -> Rgba {
+    let Some(pens) = pens else {
+        return img;
+    };
+    let mut img = img;
     let side = gp_look::board::SPRITE_SIZE[0];
     for (i, pen) in pens.iter().enumerate() {
         let (x, y) = (i as u32 % side, i as u32 / side);
-        // Nothing inside a box the theme cuts the sprite in (its glass: the
-        // pens it keeps there are the original's own logo, owner
-        // 2026-11-29: the bowtie showed through our picture), nor where the
-        // original is clear or the theme clears a pen.
-        let in_box = rules.recolor.iter().filter(|r| r.build == name).any(|r| {
-            r.area.is_some_and(|[x0, y0, x1, y1]| {
-                (u32::from(x0)..=u32::from(x1)).contains(&x)
-                    && (u32::from(y0)..=u32::from(y1)).contains(&y)
-            })
-        });
-        let cleared = *pen == 0
-            || in_box
-            || rules.recolor.iter().filter(|r| r.build == name).any(|r| {
-                r.area.is_none_or(|[x0, y0, x1, y1]| {
-                    (u32::from(x0)..=u32::from(x1)).contains(&x)
-                        && (u32::from(y0)..=u32::from(y1)).contains(&y)
-                }) && r.colors.iter().any(|(n, to)| n == pen && to.is_none())
-            });
-        if cleared {
+        if *pen == 0 {
             for py in y * scale..(y + 1) * scale {
                 for px in x * scale..(x + 1) * scale {
                     if px < img.width && py < img.height {
@@ -967,11 +956,10 @@ pub(crate) fn fit_large(
                     let out_name = banked(&name);
                     // A part the theme draws partly (it clears some pens and
                     // lays its own glass or tap over the rest) gets the new
-                    // picture at the pens kept, the theme's also over it,
-                    // banked or not (owner 2026-11-29: the bartender's
-                    // drinking and pouring poses kept the old arm).
-                    let partial = name.starts_with("sprite-")
-                        && rules.recolor.iter().any(|r| r.build == name);
+                    // picture, the theme's also over it, banked or not
+                    // (owner 2026-11-29: the bartender's drinking and
+                    // pouring poses kept the old arm).
+                    let partial = drawn_partly(&rules, &name);
                     if drawn.contains_key(&out_name)
                         || (rules.pics.iter().any(|p| p.build == out_name)
                             && !fitted_before.contains(&out_name))
@@ -993,25 +981,23 @@ pub(crate) fn fit_large(
                         scale,
                         false,
                     );
-                    let mut img = theme_cut(&rules, &name, img, scale);
-                    if partial {
+                    // The theme's prop is laid over the part, so the part
+                    // keeps its body under it, uncut (body-under-prop).
+                    let img = if partial {
                         if board_art.is_none() {
                             board_art = Some(crate::theme_board::board_art(&tdir, rom, paths)?);
                         }
-                        let pens = pens_of
-                            .entry(name.clone())
-                            .or_insert_with(|| {
-                                let code = name
-                                    .rsplit('-')
-                                    .next()
-                                    .and_then(|c| u16::from_str_radix(c, 16).ok())?;
-                                board_art.as_ref()?.sprite_pens(code)
-                            })
-                            .clone();
-                        if let Some(pens) = pens {
-                            img = keep_kept_pens(&rules, &name, img, &pens, scale);
-                        }
-                    }
+                        let pens = pens_of.entry(name.clone()).or_insert_with(|| {
+                            let code = name
+                                .rsplit('-')
+                                .next()
+                                .and_then(|c| u16::from_str_radix(c, 16).ok())?;
+                            board_art.as_ref()?.sprite_pens(code)
+                        });
+                        keep_body(img, pens.as_deref(), scale)
+                    } else {
+                        theme_cut(&rules, &name, img, scale)
+                    };
                     drawn.insert(
                         out_name.clone(),
                         Drawn {
@@ -1399,6 +1385,69 @@ mod tests {
         for p in out.pixels.iter().filter(|p| p[3] > 0) {
             assert_eq!(*p, [30, 140, 60, 255]);
         }
+    }
+
+    #[test]
+    fn a_part_with_a_prop_box_keeps_its_body_under_the_prop() {
+        // body-under-prop: a made-up hiker's part whose original holds a
+        // lantern in front of its chest. The theme clears the lantern's pens
+        // (9) in a box over the chest, clears every pen in a box at the
+        // handle, and lays its own lantern over the part (`also`).
+        let rules = gp_present::art::ArtRules::read(
+            "gp-art 1\n\
+             #+ recolor sprite-hiker-07 box=8,10,20,24 9=-\n\
+             #+ recolor sprite-hiker-07 box=14,4,24,9 1=- 2=- 3=- 4=- 5=- 6=- 7=- 8=- 9=- 10=- 11=- 12=- 13=- 14=- 15=-\n\
+             also sprite-hiker-07 art/obj/lantern.png 32 32 0 0\n",
+        )
+        .unwrap();
+        assert!(drawn_partly(&rules, "sprite-hiker-07"));
+        assert!(!drawn_partly(&rules, "sprite-hiker-08"));
+        // The original: a body of pen 1 in columns 6 to 25, rows 2 to 31;
+        // the lantern of pen 9 over its chest, columns 10 to 17, rows 12
+        // to 21. Clear everywhere else.
+        let side = gp_look::board::SPRITE_SIZE[0];
+        let mut pens = vec![0u8; (side * side) as usize];
+        for y in 2..32u32 {
+            for x in 6..26u32 {
+                let lantern = (10..18).contains(&x) && (12..22).contains(&y);
+                pens[(y * side + x) as usize] = if lantern { 9 } else { 1 };
+            }
+        }
+        // The new picture at scale 2: the body drawn solid over the whole
+        // sprite, as the model drew it without the lantern.
+        let scale = 2;
+        let body = [120, 80, 40, 255];
+        let mut pic = Rgba::new(side * scale, side * scale);
+        pic.pixels.fill(body);
+        let out = keep_body(pic, Some(&pens), scale);
+        let at = |x: u32, y: u32| out.get(x * scale, y * scale);
+        // Outside every box, the body stays.
+        assert_eq!(at(7, 28), body);
+        assert_eq!(at(24, 3), body);
+        // Inside the box of some pens, the body stays at the pens kept and
+        // where the original held the lantern: no hole in the chest.
+        assert_eq!(at(9, 11), body);
+        assert_eq!(at(13, 16), body);
+        assert_eq!(at(17, 21), body);
+        // Inside the box of every pen, the body stays too: the theme's
+        // lantern goes over it.
+        assert_eq!(at(18, 6), body);
+        // Where the original is clear, the picture is too.
+        assert_eq!(at(2, 16)[3], 0);
+        assert_eq!(at(28, 6)[3], 0);
+        assert_eq!(at(10, 0)[3], 0);
+        // Every pixel of the original's outline is the body, and only those.
+        for y in 0..side {
+            for x in 0..side {
+                let solid = pens[(y * side + x) as usize] != 0;
+                assert_eq!(at(x, y)[3] == 255, solid, "({x}, {y})");
+            }
+        }
+        // With no pens to go by, the picture as it was.
+        let mut pic = Rgba::new(side * scale, side * scale);
+        pic.pixels.fill(body);
+        let kept = keep_body(pic, None, scale);
+        assert!(kept.pixels.iter().all(|p| *p == body));
     }
 
     #[test]
