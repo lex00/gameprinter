@@ -1053,6 +1053,8 @@ fn trial(
     let gate_gp = std::env::current_exe()?;
     // Words alone (Markdown, the site's pages): the prose lint, then land.
     // Nothing is built, so nothing is tested twice and nothing is published.
+    // So a docs-only dry run says nothing of main's code: to see whether
+    // main passes, dry-run a patch that changes a source file.
     if docs_only(&files) {
         lines.push("words only: the prose lint, no build and no checks".into());
         let mut lint = Command::new("just");

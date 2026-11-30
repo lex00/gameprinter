@@ -47,6 +47,8 @@ Build with incremental compilation on: never set `CARGO_INCREMENTAL=0` in a work
 
 While working, run the tests of the crate you change: `cargo test -p <crate>`. A few tests take 10 s or more each (the Tapper harvest, the arcade `game new` and lockstep tests, Moss Hop's static model, validate and author runs). They start with `if gp_arcade::skip_slow_test() { return; }`, so without `GP_SLOW_TESTS=1` they print "skipped: slow test, set GP_SLOW_TESTS=1" and pass. That takes `cargo test -p gp-cli` from 218 s to about 60 s. A new test that takes over about 10 s gets the same first line.
 
+To see whether main itself passes the tool gate (after a merge, before blaming a patch), dry-run a patch that changes a source file, even by a comment: `gp tool gate --patch FILE -m MESSAGE --dry-run`. Its FAIL line then names what is wrong on main. A patch of docs alone runs only the prose lint, so its pass says nothing of the code.
+
 `just check` (through `just test`) and `gp tool gate` run every test, the slow ones included: each slow test in a run of its own beside one run of the rest, about two minutes for the whole workspace. Run `just test` yourself before landing a change to code a slow test covers.
 
 ## Dependencies
