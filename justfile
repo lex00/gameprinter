@@ -228,6 +228,11 @@ test:
     #!/usr/bin/env bash
     set -uo pipefail
     export GP_SLOW_TESTS=1
+    # A test's thread has 2 MB of stack, and building gp's whole command
+    # tree in a dev build takes nearly all of it (within 8 KB on x86_64 on
+    # 2026-11-30, when one test went over on GitHub's profile): 8 MB, so a
+    # few more commands don't fail the tests that build the tree.
+    export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
     unset GP_GAMES_DIR
     export GP_ROM_DIR={{quote(gp_home / "work" / "no-roms")}}
     mkdir -p "$GP_ROM_DIR" || exit
