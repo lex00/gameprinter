@@ -529,9 +529,9 @@ async function oneServer() {
  * CHECK_LAYA_URL (an address where nothing listens, with GP_SERVE_URL one
  * too) shows instead what the page says when no Laya runs. */
 let standInLaya;
-async function gpServe(gamesDir) {
+async function gpServe(gamesDir, extra = {}) {
   standInLaya ??= await fakeDecider();
-  const p = spawn(gp, ["serve", "--port", "0", "--games", gamesDir], { env: { ...env, GP_LAYA_URL: process.env.CHECK_LAYA_URL ?? standInLaya } });
+  const p = spawn(gp, ["serve", "--port", "0", "--games", gamesDir], { env: { ...env, GP_LAYA_URL: process.env.CHECK_LAYA_URL ?? standInLaya, ...extra } });
   servers.push(p);
   const said = stderrTail(p);
   return new Promise((res, rej) => {
@@ -1136,23 +1136,23 @@ async function fakeRunway() {
  * byte for byte. The MCP tools pose_show and pose_approve read and write
  * the same record. */
 async function poseEditor(game) {
-  // Ignored until the pose editor is built: this check is the row's
-  // measure, and the landing that builds the panel takes this return off.
-  console.log("skip the pose editor (row pose-editor: the panel isn't built yet; this check is its measure)");
-  return;
   const theme = "pose-check";
   const dir = join(games, game, "themes", theme);
   gpRun(["theme", "look", "new", game, dir]);
   const runway = await fakeRunway();
   const run = join(home, "work", "theme-runs", game, theme);
   const extra = { RUNWAY_API_KEY: "check" };
-  const base = await gpServe(games);
+  // The run's sheets, which name its poses, as gp theme generate writes
+  // them first (a dry run, which makes no call; its plan's verdict is not
+  // this check's).
+  spawnSync(gp, ["theme", "generate", game, "--style", "riso-site", "--run", run, "--dry-run"], { env: { ...env, ...extra }, encoding: "utf8" });
+  const base = await gpServe(games, extra);
   const api = `${base}mechanic/${game}/api/poses`;
   const list = await (await fetch(`${api}?look=${theme}`)).json();
   const cell = list.poses?.[0]?.cell;
   if (!cell) fail(`api/poses lists no pose of ${theme}: ${JSON.stringify(list).slice(0, 300)}`);
   // The first round, from the command line, as a worker makes it.
-  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes"], extra);
+  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes", "--no-fit"], extra);
   if (runway.calls.length !== 1) fail(`the first round made ${runway.calls.length} calls, not 1`);
   const sent = runway.calls[0].promptText;
 
@@ -1200,11 +1200,25 @@ async function poseEditor(game) {
   for (const k of ["prompt", "model", "refs", "recipe", "picked"]) if (!new RegExp(`^\\[?${k}\\b`, "m").test(toml)) fail(`${cell}.toml has no ${k}: ${toml}`);
   const shown2 = await mcpClient().call("pose_show", { game, theme, cell });
   if (!shown2?.approved || shown2.prompt !== edited) fail(`pose_show doesn't read the approved record: ${JSON.stringify(shown2).slice(0, 300)}`);
-  const drawn = readFileSync(join(dir, "theme", `${cell}.png`));
-  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes", "--again"], extra);
+  // The pictures APPROVE fitted from the pose: made-from.txt's `cell SHEET
+  // CELL NAMES...` line, each name's file from its `pic` line.
+  const pictures = () => {
+    const words = (f) => readFileSync(join(dir, "theme", f), "utf8").split("\n").map((l) => l.trim().split(/\s+/));
+    const from = words("made-from.txt").find((w) => w[0] === "cell" && w[2] === cell);
+    if (!from || from.length < 4) fail(`APPROVE fitted no picture from ${cell} into ${dir} (made-from.txt has no line for it)`);
+    const art = words("art.txt");
+    return from.slice(3).map((n) => {
+      const p = art.find((w) => w[0] === "pic" && w[1] === n);
+      if (!p) fail(`art.txt has no pic line for ${n}, fitted from ${cell}`);
+      return readFileSync(join(dir, "theme", p[2]));
+    });
+  };
+  const drawn = pictures();
+  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes", "--again", "--no-fit"], extra);
   if (runway.calls.length !== 2) fail(`a round after APPROVE made a call for ${cell}`);
-  gpRun(["theme", "fit", game, "--large", "--theme", dir, "--run", run]);
-  if (!readFileSync(join(dir, "theme", `${cell}.png`)).equals(drawn)) fail(`a round or a fit after APPROVE changed ${cell}'s picture`);
+  gpRun(["theme", "fit", game, "--sheets", join(run, "sheets"), "--large", "-o", dir]);
+  const after = pictures();
+  if (after.length !== drawn.length || after.some((b, i) => !b.equals(drawn[i]))) fail(`a round or a fit after APPROVE changed ${cell}'s pictures`);
   ok(`APPROVE wrote ${cell}.toml (prompt, model, refs, recipe, the picked candidate), pose_show reads it, and a later round and fit leave the pose as it is`);
   if (errors.length) fail(`the pose editor threw: ${errors.join("; ")}`);
   await page.close();

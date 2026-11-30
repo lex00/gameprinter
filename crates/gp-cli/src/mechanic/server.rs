@@ -1138,13 +1138,16 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         }
         // The pose editor's records (gp_mcp::pose).
         (_, p) if p == "/api/poses" || p.starts_with("/api/poses/") => Ok(poses_route(
-            &s.paths.home,
+            &s.paths,
             &s.game,
             &req.method,
             &p["/api/poses".len()..],
             req.param("look"),
             &req.body,
         )),
+        ("GET" | "HEAD", "/pose-editor.js") => {
+            page("pose-editor.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/api/themes") => Ok(Response::json(&themes(s))),
         // THEMES's own routes (crate::theme_serve).
         (_, p) if p.starts_with("/api/themes/") && s.rebuild.is_some() => {
@@ -1844,11 +1847,15 @@ fn level_key(file: &Path) -> Option<(u16, std::collections::HashMap<u8, String>)
 /// The pose editor's routes on a theme's run folder (`?look=THEME`;
 /// docs/mechanic-page.md, "The pose editor"): `api/poses` lists the
 /// poses, `api/poses/CELL` gives one with its candidates,
-/// `api/poses/CELL/SHA.png` a candidate's picture, and a POST to
-/// `api/poses/CELL/approve` (`{"sha256": SHA}`, default the last)
-/// approves and locks it.
+/// `api/poses/CELL/SHA.png` a candidate's picture and
+/// `api/poses/CELL/original.png` the original frame at 4x; a POST to
+/// `api/poses/CELL/generate` (`{"prompt": WORDS}`) keeps that whole prompt
+/// as the pose's and makes it again on its own, in the background, as the
+/// run's last enhance run made it (`gp theme generate`, the same ledger),
+/// and a POST to `api/poses/CELL/approve` (`{"sha256": SHA}`, default the
+/// last) puts that candidate into the theme and locks it.
 fn poses_route(
-    home: &Path,
+    paths: &Paths,
     game: &str,
     method: &str,
     rest: &str,
@@ -1859,11 +1866,39 @@ fn poses_route(
     let Some(theme) = look.filter(|t| !t.is_empty()) else {
         return Response::error(400, "say which theme's poses (?look=THEME)");
     };
-    let run = pose::run_dir(home, game, theme);
+    let run = pose::run_dir(&paths.home, game, theme);
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
+    let show = |cell: &str| {
+        let mut v = pose::show(&run, cell);
+        v["making"] = fs::read_to_string(making_path(&run, cell))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        v
+    };
     match (method, parts.as_slice()) {
         ("GET" | "HEAD", [""]) => Response::json(&pose::list(&run)),
-        ("GET" | "HEAD", [cell]) => Response::json(&pose::show(&run, cell)),
+        ("GET" | "HEAD", [cell]) => Response::json(&show(cell)),
+        ("GET" | "HEAD", [cell, "original.png"]) => {
+            match fs::read(pose::original_path(&run, cell)) {
+                Ok(b) => Response::bytes("image/png", b),
+                Err(_) => Response::error(404, &format!("{cell} has no original kept yet")),
+            }
+        }
+        ("POST", [cell, "generate"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match pose_generate(paths, &run, cell, v["prompt"].as_str().unwrap_or("")) {
+                Ok(()) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
+        ("POST", [cell, "approve"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match pose_approve(&run, cell, v["sha256"].as_str()) {
+                Ok(()) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
         ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
             match fs::read(pose::picture(&run, cell, sha)) {
@@ -1871,15 +1906,116 @@ fn poses_route(
                 Err(_) => Response::error(404, &format!("{cell} has no candidate {sha}")),
             }
         }
-        ("POST", [cell, "approve"]) => {
-            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            match pose::approve(&run, cell, v["sha256"].as_str()) {
-                Ok(_) => Response::json(&pose::show(&run, cell)),
-                Err(e) => Response::error(409, &e),
-            }
-        }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `poses/CELL.making.json`: the pose editor's GENERATE for the pose, as
+/// it goes (`making`) and as it ended (`done`, `failed` with why).
+fn making_path(run: &Path, cell: &str) -> PathBuf {
+    run.join("poses")
+        .join(format!("{}.making.json", gp_mcp::pose::safe(cell)))
+}
+
+/// The options the run's last enhance run kept (`RUN/poses/enhance.json`).
+fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, String> {
+    let f = crate::theme_generate::enhance_args_path(run);
+    let t = fs::read_to_string(&f).map_err(|_| {
+        format!(
+            "{} isn't there: make a first round of this theme with gp theme generate --enhance --run {}",
+            f.display(),
+            run.display()
+        )
+    })?;
+    serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// GENERATE: the pose's whole prompt kept in its record, then one call for
+/// it alone, made again (paid again) as the run's last enhance run made
+/// its calls, in a thread of its own; its state in `making_path`.
+fn pose_generate(paths: &Paths, run: &Path, cell: &str, prompt: &str) -> Result<(), String> {
+    use gp_mcp::pose;
+    if pose::approved(run, cell) {
+        return Err(format!(
+            "{cell} is approved, so locked: no new call is made for it"
+        ));
+    }
+    let mut a = enhance_args(run)?;
+    let said = |v: Value| {
+        let _ = fs::write(making_path(run, cell), v.to_string());
+    };
+    if let Ok(t) = fs::read_to_string(making_path(run, cell))
+        && serde_json::from_str::<Value>(&t).is_ok_and(|v| v["state"] == "making")
+    {
+        return Err(format!("{cell} is being made already"));
+    }
+    pose::set_prompt(run, cell, prompt)?;
+    a.only = vec![cell.to_owned()];
+    a.again = true;
+    a.yes = true;
+    a.no_fit = true;
+    said(json!({"state": "making", "at_ms": now_ms()}));
+    let (paths, run, cell) = (paths.clone(), run.to_owned(), cell.to_owned());
+    std::thread::spawn(move || {
+        let r = crate::theme_generate::run(&a, &paths);
+        let v = match r {
+            Ok(o) if o.exit == 0 => json!({"state": "done", "at_ms": now_ms()}),
+            Ok(o) => json!({"state": "failed", "why": o.text, "at_ms": now_ms()}),
+            Err(e) => json!({"state": "failed", "why": format!("{e:#}"), "at_ms": now_ms()}),
+        };
+        let _ = fs::write(making_path(&run, &cell), v.to_string());
+    });
+    Ok(())
+}
+
+/// APPROVE: the candidate (default the pose's last) pasted into its cell
+/// of the run's sheet and fitted into the theme (`gp theme fit --large
+/// --only CELL`, when the run names its theme), then the pose locked.
+fn pose_approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<(), String> {
+    use gp_mcp::pose;
+    let cands = pose::candidates(run, cell);
+    let c = match sha {
+        Some(s) => cands.iter().find(|c| c.sha256 == s),
+        None => cands.last(),
+    }
+    .ok_or_else(|| format!("{cell} has no such candidate"))?;
+    let frame: Value = fs::read_to_string(pose::frame_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    if let Ok(p) = serde_json::from_value::<crate::theme_generate::Paste>(frame["paste"].clone()) {
+        crate::theme_generate::paste(&pose::picture(run, cell, &c.sha256), &p)
+            .map_err(|e| format!("{cell}: pasting the candidate into its sheet: {e:#}"))?;
+        if let Ok(a) = enhance_args(run)
+            && let (Some(theme), Some(sheets)) = (&a.theme, &a.sheets)
+        {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let o = std::process::Command::new(exe)
+                .args(["theme", "fit"])
+                .arg(&a.game)
+                .arg("--sheets")
+                .arg(sheets)
+                .arg("--large")
+                .arg("-o")
+                .arg(theme)
+                .args(["--only", cell])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(format!(
+                    "{cell}: gp theme fit --large didn't fit it, so it isn't approved: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
+            }
+        }
+    }
+    pose::approve(run, cell, Some(&c.sha256)).map(|_| ())
 }
 
 /// THEMES's view: the content packages the person's registry
@@ -2465,6 +2601,55 @@ mod tests {
             404
         );
         assert_eq!(get(&srv, "/api/screen/sprite-runs").0, 400);
+    }
+
+    /// The pose editor's routes (pose-editor): a pose's original at 4x,
+    /// GENERATE refused before the run's first enhance round, APPROVE
+    /// locking the picked candidate, and GENERATE refused once it is locked.
+    #[test]
+    fn the_pose_routes_show_generate_and_approve_a_pose() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        assert_eq!(get(&srv, "/api/poses/R01/original.png?look=chalk").0, 404);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/generate?look=chalk",
+            json!({"prompt": "draw him"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("enhance.json"), "{v}");
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "draw him",
+            refs: vec!["orig".into()],
+        };
+        let c = pose::add_candidate(&run, "R01", &pic, &made).unwrap();
+        fs::write(pose::original_path(&run, "R01"), b"png").unwrap();
+        assert_eq!(
+            get(&srv, "/api/poses/R01/original.png?look=chalk"),
+            (200, "png".into())
+        );
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/approve?look=chalk",
+            json!({"sha256": c.sha256}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["approved"], true);
+        assert_eq!(v["picked"], json!(c.sha256));
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/generate?look=chalk",
+            json!({"prompt": "draw him again"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("locked"), "{v}");
     }
 
     /// A server over a temp home with the session `walk` open and a quest

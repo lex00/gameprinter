@@ -31,8 +31,10 @@ use serde_json::{Value, json};
 use crate::Outcome;
 use crate::theme_runway::{self as rw, Client};
 
-/// The options of `gp theme generate`.
-#[derive(clap::Args, Debug, Clone)]
+/// The options of `gp theme generate`. An enhance run keeps them in its
+/// run folder (`RUN/poses/enhance.json`), so the pose editor's GENERATE
+/// makes one pose again the way the run made it.
+#[derive(clap::Args, Debug, Clone, Serialize, Deserialize)]
 pub struct GenerateArgs {
     /// A template directory, or a template id under ./templates.
     pub game: PathBuf,
@@ -225,6 +227,71 @@ pub struct GenerateArgs {
     pub poll_ms: u64,
 }
 
+/// The whole prompt the pose editor set for a whole frame's call (`CELL`,
+/// not a section or a box of it), when its record has one.
+fn pose_prompt(run: &Path, cell: &str) -> Option<String> {
+    if cell.contains('#') {
+        return None;
+    }
+    gp_mcp::pose::read(run, cell)
+        .map(|r| r.prompt)
+        .filter(|p| !p.trim().is_empty())
+}
+
+/// Where an enhance run keeps its options for the pose editor.
+pub fn enhance_args_path(run: &Path) -> PathBuf {
+    run.join("poses").join("enhance.json")
+}
+
+/// The options the run folder's last enhance run was made with, its
+/// paths made whole, so gp serve can make one pose again from anywhere.
+fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -> Result<()> {
+    let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let mut k = a.clone();
+    k.game = whole(tdir);
+    k.run = Some(whole(run));
+    k.sheets = Some(whole(sheets));
+    k.theme = a.theme.as_deref().map(whole);
+    k.sheet = a.sheet.as_deref().map(whole);
+    k.dry_run = false;
+    k.replay = false;
+    k.part_box = None;
+    let f = enhance_args_path(run);
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(&f, serde_json::to_string_pretty(&k)?)?;
+    Ok(())
+}
+
+/// What the pose editor shows of a frame enhance_calls made: its piece at
+/// 4 pixels a game pixel (`poses/CELL/original.png`, in the run folder,
+/// outside any repo, like the piece itself) and `poses/CELL/frame.json`,
+/// its size in game pixels and where its result is pasted in the sheet.
+fn keep_frame(run: &Path, cell: &str, piece: &Path, k: u32, paste: Option<&Paste>) -> Result<()> {
+    let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+    let k = k.max(1);
+    let (gw, gh) = ((img.width / k).max(1), (img.height / k).max(1));
+    let mut big = Rgba::new(gw * 4, gh * 4);
+    for y in 0..gh * 4 {
+        for x in 0..gw * 4 {
+            let (sx, sy) = (
+                (x * k / 4).min(img.width - 1),
+                (y * k / 4).min(img.height - 1),
+            );
+            big.set(x, y, img.get(sx, sy));
+        }
+    }
+    let d = run.join("poses").join(gp_mcp::pose::safe(cell));
+    fs::create_dir_all(&d)?;
+    fs::write(d.join("original.png"), big.png())?;
+    fs::write(
+        d.join("frame.json"),
+        serde_json::to_string_pretty(&json!({"size": [gw, gh], "paste": paste}))?,
+    )?;
+    Ok(())
+}
+
 /// Where a reference image comes from.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -373,7 +440,7 @@ pub struct Call {
 
 /// Where a single cell's picture goes: its sheet's `out`, at the cell's
 /// `rect` in a grid of `grid` pixels.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Paste {
     pub sheet: PathBuf,
     pub rect: [u32; 4],
@@ -1898,6 +1965,13 @@ fn enhance_calls(
                 ]);
             }
         }
+        // The whole frame as the pose editor shows it, before it is
+        // turned or padded for the model.
+        if part_box.is_none()
+            && let Err(e) = keep_frame(run, &id, &piece, piece_k, call.paste.as_ref())
+        {
+            said.push(format!("{id}: the pose editor's original not kept: {e}"));
+        }
         if rotate != 0 || gray {
             let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
             let mut t = turn(&img, rotate);
@@ -2659,6 +2733,22 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             named.push(d.to_owned());
         }
     }
+    // A pose whose whole prompt the pose editor set (RUN/poses/CELL.toml)
+    // sends that prompt word for word, in place of the one made here.
+    if a.enhance && !a.replay && a.part_box.is_none() {
+        for c in &mut calls {
+            let Some(cell) = c.id.strip_prefix("enhance:") else {
+                continue;
+            };
+            if let Some(r) = pose_prompt(&run, cell) {
+                eprintln!(
+                    "{cell}: the pose editor's own prompt ({})",
+                    gp_mcp::pose::record_path(&run, cell).display()
+                );
+                c.prompt = r;
+            }
+        }
+    }
     // The card's own pictures may go too: they are the maker's.
     let given: Vec<&Path> = manifest.given.values().map(PathBuf::as_path).collect();
     let mut allowed: Vec<&Path> = vec![&sheets, &run];
@@ -2760,6 +2850,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         std::env::var_os(k)
     })?;
     let key = rw::load_key(&paths.home)?;
+    if a.enhance {
+        keep_enhance_args(a, &tdir, &run, &sheets)?;
+    }
     let client = Client::new(&a.api, key);
     let res = paid_run(
         a, &tdir, &run, &sheets, &manifest, calls, ledger, cap, &text, total, &again, &client,

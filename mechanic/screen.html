@@ -32,6 +32,7 @@
       <button type="button" id="record-seal" hidden title="Keeps this recording as a held-out run: sealed, so no worker or agent ever sees it, and scored on the model on the scoreboard (docs/sealed.md). Record a whole level from its start for it">STOP AND SEAL</button>
       <span id="rec-to" title="The quest-log row a recording goes to: RECORD INTO THIS ROW on another row changes it"></span>
       <button type="button" id="follow-on" class="on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
+      <button type="button" id="poses-open" title="The pose editor: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve">POSES</button>
     </div>
   </header>
   <main>
@@ -61,6 +62,25 @@
       <p id="sprite-runs-says"></p>
       <ol id="sprite-runs-list"></ol>
     </div>
+    <!-- The pose editor (pose-editor.js): a theme's poses, one opened with
+         its original, prompt, candidates and result. -->
+    <section id="poses" hidden>
+      <p id="pose-says"></p>
+      <ol id="pose-list"></ol>
+      <div id="pose-panel" hidden>
+        <h3 id="pose-cell"></h3>
+        <figure id="pose-original"><figcaption>THE ORIGINAL, 4X</figcaption><img alt="the original frame at 4x" style="image-rendering: pixelated"></figure>
+        <label>THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS
+          <textarea id="pose-prompt" rows="8" cols="80"></textarea>
+        </label>
+        <p id="pose-refs"></p>
+        <button type="button" id="pose-generate" title="Keep this prompt as the pose's and make it again, alone, through gp theme generate (paid, in the run's ledger)">GENERATE</button>
+        <span id="pose-making" aria-live="polite"></span>
+        <ol id="pose-candidates"></ol>
+        <figure id="pose-result"><figcaption>THE PICKED ONE AT THE GAME'S SIZE</figcaption></figure>
+        <button type="button" id="pose-approve" title="Put the picked candidate into the theme and lock the pose: no later round or fit changes it">APPROVE</button>
+      </div>
+    </section>
     <p id="line" aria-live="polite"></p>
     <p id="keys"></p>
     <!-- The controls' timing (controls.js, gp_controls.wasm): how the page reads the
@@ -167,5 +187,6 @@
     <iframe id="model-frame" title="the model" src="about:blank" tabindex="-1"></iframe>
   </main>
   <script type="module" src="screen.js"></script>
+  <script type="module" src="pose-editor.js"></script>
 </body>
 </html>

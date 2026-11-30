@@ -246,7 +246,52 @@ pub fn show(run: &Path, cell: &str) -> Value {
     });
     let mut v = serde_json::to_value(&rec).unwrap_or(Value::Null);
     v["candidates"] = json!(cands);
+    // The frame `gp theme generate --enhance` drew for it: its size in
+    // game pixels and whether its 4x original is kept.
+    let frame: Value = fs::read_to_string(frame_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    v["size"] = frame["size"].clone();
+    v["original"] = json!(original_path(run, cell).is_file());
     v
+}
+
+/// `poses/CELL/frame.json`: the frame's size in game pixels and where its
+/// result is pasted in the sheet, as `gp theme generate --enhance` wrote.
+pub fn frame_path(run: &Path, cell: &str) -> PathBuf {
+    poses(run).join(safe(cell)).join("frame.json")
+}
+
+/// `poses/CELL/original.png`: the original frame at 4 pixels a game pixel.
+pub fn original_path(run: &Path, cell: &str) -> PathBuf {
+    poses(run).join(safe(cell)).join("original.png")
+}
+
+/// Sets the whole prompt the pose's next call sends (the pose editor's
+/// GENERATE), keeping the rest of its record (seeded from its last
+/// candidate when it has none). Refused for an approved pose: it is locked.
+pub fn set_prompt(run: &Path, cell: &str, prompt: &str) -> Result<Record, String> {
+    if prompt.trim().is_empty() {
+        return Err(format!("{cell}: an empty prompt sends nothing to draw"));
+    }
+    let mut r = read(run, cell).unwrap_or_else(|| {
+        let last = candidates(run, cell).pop();
+        Record {
+            cell: cell.to_owned(),
+            model: last.as_ref().map(|c| c.model.clone()).unwrap_or_default(),
+            refs: last.map(|c| c.refs).unwrap_or_default(),
+            ..Record::default()
+        }
+    });
+    if r.approved {
+        return Err(format!(
+            "{cell} is approved, so locked: no new call is made for it"
+        ));
+    }
+    prompt.clone_into(&mut r.prompt);
+    write(run, &r)?;
+    Ok(r)
 }
 
 /// Approves the pose with candidate `sha` (default: its last), locking
@@ -394,6 +439,29 @@ mod tests {
         assert_eq!(read(&run, "R01").unwrap(), r);
         assert!(approve(&run, "R01", Some("nope")).is_err());
         assert!(approve(&run, "R02", None).is_err());
+        // Locked: no new prompt for it.
+        assert!(set_prompt(&run, "R01", "draw him again").is_err());
+    }
+
+    #[test]
+    fn a_prompt_set_for_a_pose_is_its_next_and_keeps_its_model() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        let a = d.path().join("a.png");
+        fs::write(&a, b"first").unwrap();
+        add_candidate(&run, "R01", &a, &made("draw him")).unwrap();
+        let r = set_prompt(&run, "R01", "draw him, apron white").unwrap();
+        assert_eq!(r.model, "seedream5.5");
+        assert_eq!(show(&run, "R01")["prompt"], "draw him, apron white");
+        assert!(!approved(&run, "R01"));
+        assert!(set_prompt(&run, "R01", "  ").is_err());
+        // The frame generate kept: its size, and the original's picture.
+        fs::create_dir_all(original_path(&run, "R01").parent().unwrap()).unwrap();
+        fs::write(frame_path(&run, "R01"), r#"{"size":[16,24]}"#).unwrap();
+        fs::write(original_path(&run, "R01"), b"png").unwrap();
+        let v = show(&run, "R01");
+        assert_eq!(v["size"], json!([16, 24]));
+        assert_eq!(v["original"], true);
     }
 
     #[test]
