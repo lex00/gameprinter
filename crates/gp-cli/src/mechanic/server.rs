@@ -2066,6 +2066,45 @@ fn making_now(run: &Path, cell: &str) -> bool {
         .is_ok_and(|m| m.iter().any(|(r, c)| r == run && c == cell))
 }
 
+/// The colour bank the theme draws a pose's character in, when it draws it
+/// in one (`pic NAME@N` for one of the cell's game pictures): APPROVE fits
+/// into that bank, so one character of several drawn with the same codes
+/// keeps its own pictures (owner 2026-11-29: the cowboy's approved poses
+/// went under the plain names, drawn for the other guests, and his own
+/// bank-3 pictures stayed old).
+fn pose_bank(run: &Path, theme: &Path, cell: &str) -> Option<u8> {
+    let art = fs::read_to_string(theme.join("theme").join("art.txt"))
+        .or_else(|_| fs::read_to_string(theme.join("art.txt")))
+        .ok()?;
+    let sheets: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
+    let c = sheets["sheets"]
+        .as_array()?
+        .iter()
+        .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+        .find(|c| c["cell"].as_str() == Some(cell))?;
+    let mut names: Vec<String> = c["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["picture"].as_str().map(str::to_owned))
+        .collect();
+    for row in c["pictures"].as_array().into_iter().flatten() {
+        for n in row.as_array().into_iter().flatten() {
+            if let Some(n) = n.as_str() {
+                names.push(n.to_owned());
+            }
+        }
+    }
+    names.iter().find_map(|n| {
+        art.lines().find_map(|l| {
+            let w = l.strip_prefix("pic ")?.split_whitespace().next()?;
+            let (base, bank) = w.split_once('@')?;
+            (base == n).then(|| bank.parse().ok()).flatten()
+        })
+    })
+}
+
 /// `poses/CELL.refs.json`: the other poses whose originals the pose's
 /// calls send as references (`@pose_R01`).
 fn pose_refs_path(run: &Path, cell: &str) -> PathBuf {
@@ -2416,6 +2455,11 @@ fn pose_approve(
                 .arg("-o")
                 .arg(into.unwrap_or(theme))
                 .args(["--only", cell])
+                .args(
+                    pose_bank(run, into.unwrap_or(theme), cell)
+                        .map(|b| vec!["--bank".to_owned(), b.to_string()])
+                        .unwrap_or_default(),
+                )
                 .output()
                 .map_err(|e| e.to_string())?;
             if !o.status.success() {
