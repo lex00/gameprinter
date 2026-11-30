@@ -2826,10 +2826,22 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
         outcomes.iter().all(|o| o.exit == 0),
         json!({"scores": scores, "patches": items.len(), "dry_run": a.dry_run}),
     );
+    // Something landed: the games' hand-ins waiting for the train are
+    // tried on the new tip (stale-hand-ins-go-back-on-landing).
+    let swept = match outcomes.iter().find_map(|o| o.json["landed"].as_str()) {
+        Some(commit) if !a.dry_run && c.copy.is_none() => {
+            crate::loop_train::sweep(&paths.home, &c.repo, &c.onto, "games", commit)
+        }
+        _ => Vec::new(),
+    };
     let outcomes: Vec<Outcome> = outcomes
         .into_iter()
         .map(|mut o| {
             o.json["counts"] = json!({"scores": scores, "patches": items.len()});
+            if !swept.is_empty() && o.json["landed"].is_string() {
+                o.text = format!("{}\n{}", o.text, swept.join("\n"));
+                o.json["hand_ins"] = json!(swept);
+            }
             o
         })
         .collect();

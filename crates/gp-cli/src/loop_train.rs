@@ -1191,6 +1191,336 @@ fn settle(paths: &gp_evidence::Paths, dir: &Path, h: &HandIn, f: &Fate) -> Resul
     Ok(())
 }
 
+/// What a landing's look at one waiting hand-in found ([`sweep`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Swept {
+    /// It still goes on the tip and changes something there.
+    Applies,
+    /// It no longer goes on the tip: why, naming the files and commits.
+    Back(String),
+    /// It goes on the tip and changes nothing: its work is there already.
+    There,
+}
+
+/// Where the last landing's look at each repo's hand-ins is kept:
+/// `{"tools": {"tip", "landed", "at_ms", "applies": [ID]}, "games": ...}`.
+fn tried_file(dir: &Path) -> PathBuf {
+    dir.join("tried.json")
+}
+
+/// The files of hand-in `h` (its patch `text`) that commits on the tip
+/// moved since the tip it was made on, each with the last such commit:
+/// `CLI.md (in a1b2c3d4 "subject")`. Files named in git's words `why`
+/// first; when none is, every moved file of the patch.
+fn moved_files(repo: &Path, h: &HandIn, tip: &str, text: &str, why: &str) -> Vec<String> {
+    let range = if h.tip.is_empty() {
+        None
+    } else {
+        Some(format!("{}..{tip}", h.tip))
+    };
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for f in patch_files(text) {
+        let last = |r: &str| {
+            let (ok, out, _) = git_try(repo, &["log", "-1", "--format=%h %s", r, "--", &f]);
+            let out = out.trim().to_owned();
+            (ok && !out.is_empty()).then_some(out)
+        };
+        let commit = match &range {
+            Some(r) => last(r),
+            None => None,
+        };
+        // A tip of a tree git no longer knows: the file's last commit.
+        let commit = commit.or_else(|| {
+            let known = range.is_some() && git_try(repo, &["cat-file", "-e", &h.tip]).0;
+            if known { None } else { last(tip) }
+        });
+        if let Some(c) = commit {
+            let (hash, subject) = c.split_once(' ').unwrap_or((c.as_str(), ""));
+            let subject: String = subject.chars().take(60).collect();
+            moved.push((f, format!("in {hash} \"{subject}\"")));
+        }
+    }
+    let named: Vec<&(String, String)> = moved.iter().filter(|(f, _)| why.contains(f)).collect();
+    let pick: Vec<&(String, String)> = if named.is_empty() {
+        moved.iter().collect()
+    } else {
+        named
+    };
+    pick.into_iter()
+        .map(|(f, c)| format!("{f} ({c})"))
+        .collect()
+}
+
+/// Tries each of `items` on a fresh scratch worktree `tree` of commit `tip`
+/// of `repo`, with the train's own apply (keep_both and the name check
+/// included): alone on the tip, and, when that fails, on the stack of the
+/// ones before it that went on, as the train stacks them (a hand-in made
+/// on top of others applies only there). What each found, in their order.
+fn try_each(repo: &Path, tree: &Path, tip: &str, items: &[HandIn]) -> Result<Vec<Swept>> {
+    remove_tree(repo, tree);
+    if let Some(p) = tree.parent() {
+        fs::create_dir_all(p)?;
+    }
+    git(
+        repo,
+        &["worktree", "add", "--detach", &tree.to_string_lossy(), tip],
+    )?;
+    let base = snapshot(tree)?;
+    let mut stacked = base.clone();
+    let mut out = Vec::new();
+    for h in items {
+        let mut snap = base.clone();
+        let patch = h.patch.to_string_lossy().into_owned();
+        let alone = apply_one(tree, h, &mut snap);
+        // A patch the tip holds already goes back off it whole (a file it
+        // makes that the tip has fails the 3-way apply).
+        let there = alone.is_err() && git_try(tree, &["apply", "--reverse", "--check", &patch]).0;
+        // The stack goes on as the train's would: from the tip, each
+        // hand-in that goes on it in turn.
+        reset(tree, &stacked);
+        let mut on_stack = stacked.clone();
+        let on_others = !there && apply_one(tree, h, &mut on_stack).is_ok();
+        if on_others {
+            stacked = on_stack;
+        }
+        let found = match alone {
+            Err(_) if there => Swept::There,
+            Err(_) if on_others => Swept::Applies,
+            Err(why) => {
+                let text = fs::read_to_string(&h.patch).unwrap_or_default();
+                let moved = moved_files(repo, h, tip, &text, &why);
+                // apply_one's words are for a stack: here it is alone.
+                let why = why
+                    .replace(" on the patches before it", "")
+                    .replace(" as a patch before it", " as the tip");
+                Swept::Back(if moved.is_empty() || why.starts_with("the name check") {
+                    why
+                } else {
+                    format!(
+                        "{} changed on the tip {} since it was made ({why})",
+                        moved.join(", "),
+                        &tip[..tip.len().min(8)]
+                    )
+                })
+            }
+            Ok(()) if snap == base => Swept::There,
+            Ok(()) => Swept::Applies,
+        };
+        out.push(found);
+    }
+    remove_tree(repo, tree);
+    Ok(out)
+}
+
+/// When something lands on `onto` of `repo` (commit `landed`), each hand-in
+/// waiting for the train in that repo (`which`: "tools" or "games") is
+/// tried alone on the new tip (row stale-hand-ins-go-back-on-landing: on
+/// 2026-11-30, 16 of 40 tools hand-ins no longer applied on main while
+/// their rows read handed in, and two changed nothing). One that no longer
+/// applies goes back to next naming the files and the commits that moved
+/// them, and one that changes nothing is closed as there already; both are
+/// filed under `train/done/`. What still applies is kept in
+/// [`tried_file`] for `gp loop health` ([`health_line`]). While a train
+/// runs (it holds the train's lock, and lands through the gate that calls
+/// this) nothing is tried: the train tries each hand-in itself. The lines
+/// say what was done, for the gate's output.
+pub(crate) fn sweep(
+    home: &Path,
+    repo: &Path,
+    onto: &str,
+    which: &str,
+    landed: &str,
+) -> Vec<String> {
+    // The quest logs are read from the home alone (session::game_dir).
+    let paths = &gp_evidence::Paths {
+        store: home.join("store"),
+        roms: home.join("roms"),
+        home: home.to_path_buf(),
+    };
+    let waiting: Vec<HandIn> = pending(&paths.home)
+        .into_iter()
+        .filter(|h| h.repo == which)
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let dir = train_dir(&paths.home);
+    let Ok(_lock) = lock_train(&dir) else {
+        return vec![format!(
+            "hand-ins: {} wait for the train in {which}; a train is running, so it tries them itself",
+            waiting.len()
+        )];
+    };
+    match sweep_locked(paths, &dir, repo, onto, which, landed) {
+        Ok(l) => l,
+        Err(e) => vec![format!(
+            "hand-ins: the look at the {} waiting in {which} didn't run: {e:#}",
+            waiting.len()
+        )],
+    }
+}
+
+fn sweep_locked(
+    paths: &gp_evidence::Paths,
+    dir: &Path,
+    repo: &Path,
+    onto: &str,
+    which: &str,
+    landed: &str,
+) -> Result<Vec<String>> {
+    // Read again under the lock: a train or a hand-out may have just
+    // filed some away. A hand-in made on a commit `repo` doesn't have was
+    // made in another repo (a gate landing in a copy's own git): it is
+    // left as it is.
+    let waiting: Vec<HandIn> = pending(&paths.home)
+        .into_iter()
+        .filter(|h| h.repo == which)
+        .filter(|h| {
+            h.tip.is_empty()
+                || git_try(repo, &["cat-file", "-e", &format!("{}^{{commit}}", h.tip)]).0
+        })
+        .collect();
+    if waiting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tip = git(repo, &["rev-parse", onto])?;
+    let tree = dir.join(format!("sweep-{which}"));
+    let found = try_each(repo, &tree, &tip, &waiting)?;
+    let short = &landed[..landed.len().min(8)];
+    let (mut back, mut there, mut applies) = (Vec::new(), Vec::new(), Vec::new());
+    for (h, f) in waiting.iter().zip(&found) {
+        let fate = match f {
+            Swept::Applies => {
+                applies.push(h.id.clone());
+                continue;
+            }
+            Swept::Back(why) => {
+                back.push(h.name());
+                Fate::Back(format!("since {short} landed on {onto}: {why}"))
+            }
+            Swept::There => {
+                there.push(h.name());
+                Fate::Landed(String::new())
+            }
+        };
+        settle_swept(paths, dir, h, &fate, short)?;
+    }
+    let mut tried: serde_json::Map<String, Value> = fs::read_to_string(tried_file(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    tried.insert(
+        which.into(),
+        json!({"tip": tip, "landed": landed, "at_ms": gp_mcp::asks::now_ms(), "applies": applies}),
+    );
+    fs::write(tried_file(dir), serde_json::to_string_pretty(&tried)?)?;
+    let mut lines = vec![format!(
+        "hand-ins: {} waited for the train in {which}; {} still apply on {short}",
+        waiting.len(),
+        applies.len()
+    )];
+    if !back.is_empty() {
+        lines.push(format!(
+            "hand-ins sent back to next (they no longer apply): {}",
+            back.join(", ")
+        ));
+    }
+    if !there.is_empty() {
+        lines.push(format!(
+            "hand-ins closed (they change nothing on the tip: their work is there): {}",
+            there.join(", ")
+        ));
+    }
+    Ok(lines)
+}
+
+/// Sets a row as [`sweep`] left it and files its hand-in under
+/// `train/done/`: back to next, or done with its work on the tip already
+/// (`Fate::Landed` with no commit).
+fn settle_swept(
+    paths: &gp_evidence::Paths,
+    dir: &Path,
+    h: &HandIn,
+    f: &Fate,
+    landed: &str,
+) -> Result<()> {
+    let set = set_row(paths, &h.game, &h.row, |o| {
+        o.remove("train");
+        match f {
+            Fate::Back(why) => {
+                o.insert("status".into(), json!("next"));
+                o.insert(
+                    "note".into(),
+                    json!(format!(
+                        "Its hand-in to the train no longer applies {why}. Make the patch again on the tip, test it, and hand it in again."
+                    )),
+                );
+            }
+            _ => {
+                o.insert("status".into(), json!("done"));
+                o.insert(
+                    "note".into(),
+                    json!(format!(
+                        "Closed when {landed} landed: its hand-in changes nothing on the tip, so its work is there already ({}).",
+                        first_line(&h.message)
+                    )),
+                );
+            }
+        }
+    });
+    if let Err(e) = set {
+        eprintln!("gp loop train: {}: {e}", h.name());
+    }
+    let done = dir.join("done");
+    fs::create_dir_all(&done)?;
+    for ext in ["json", "patch"] {
+        let from = dir.join(format!("{}.{ext}", h.id));
+        let _ = fs::rename(&from, done.join(format!("{}.{ext}", h.id)));
+    }
+    Ok(())
+}
+
+/// `gp loop health`'s line for the train: how many hand-ins wait in each
+/// repo, how many of them still applied on the tip when the last landing
+/// tried them ([`sweep`]), and how many no landing has tried since they
+/// came.
+pub(crate) fn health_line(home: &Path) -> String {
+    let waiting = pending(home);
+    if waiting.is_empty() {
+        return "The train: no hand-in waits".into();
+    }
+    let tried: Value = fs::read_to_string(tried_file(&train_dir(home)))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let mut applies = 0;
+    let mut per: Vec<(String, usize)> = Vec::new();
+    for h in &waiting {
+        match per.iter_mut().find(|(r, _)| *r == h.repo) {
+            Some((_, n)) => *n += 1,
+            None => per.push((h.repo.clone(), 1)),
+        }
+        if tried[&h.repo]["applies"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!(h.id)))
+        {
+            applies += 1;
+        }
+    }
+    per.sort();
+    let n = waiting.len();
+    let untried = n - applies;
+    let repos = per
+        .iter()
+        .map(|(r, k)| format!("{k} {r}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (s, verb) = if n == 1 { ("", "waits") } else { ("s", "wait") };
+    format!(
+        "The train: {n} hand-in{s} {verb} ({repos}); {applies} applied on the tip at the last landing, {untried} not tried by one since they came"
+    )
+}
+
 fn last_lines(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join(" / ")
@@ -2397,6 +2727,184 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fates[0].1, Fate::Landed("abc1234".into()));
+    }
+
+    /// A commit on the repo's main with `files`: its hash.
+    fn land_on_main(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
+        for (f, body) in files {
+            fs::write(repo.join(f), body).unwrap();
+        }
+        git(repo, &["add", "-A"]).unwrap();
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+        .unwrap();
+        git(repo, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// Row stale-hand-ins-go-back-on-landing: when something lands, a
+    /// waiting hand-in it clashes with goes back to next naming the file
+    /// and the commit, with no train run; one whose work landed (a line it
+    /// changes, a file it makes) is closed; one that still applies waits,
+    /// as does one that applies only on the hand-ins before it. gp loop
+    /// health counts them.
+    #[test]
+    fn sweep_sends_back_what_a_landing_moved_and_closes_what_it_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let one = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("list.txt", "a\nb\nC\nd\ne\nf\n")],
+        );
+        let two = patch_of(d.path(), &repo, "two", &[("two.txt", "two\n")]);
+        let three = patch_of(
+            d.path(),
+            &repo,
+            "three",
+            &[("list.txt", "a\nb\nc\nd\ne\nF\n")],
+        );
+        let four = patch_of(d.path(), &repo, "four", &[("four.txt", "four\n")]);
+        // Made on top of four's: it applies only after four's, as the
+        // train stacks them.
+        let five = d.path().join("five.patch");
+        fs::write(
+            &five,
+            "diff --git a/four.txt b/four.txt\n--- a/four.txt\n+++ b/four.txt\n@@ -1 +1,2 @@\n four\n+five\n",
+        )
+        .unwrap();
+        let mut q = read_queue(&queue_file(&paths, "rooftop").unwrap());
+        q.push(json!({"mechanic": "five", "status": "next", "repo": "tools", "note": "work"}));
+        write_queue(&queue_file(&paths, "rooftop").unwrap(), &q).unwrap();
+        for (r, p) in [
+            ("one", &one),
+            ("two", &two),
+            ("three", &three),
+            ("four", &four),
+            ("five", &five),
+        ] {
+            hand(&paths, r, p);
+        }
+        assert!(health_line(&paths.home).contains("5 hand-ins wait (5 tools); 0 applied"));
+        let landed = land_on_main(
+            &repo,
+            &[("list.txt", "a\nb\nx\nd\ne\nF\n"), ("two.txt", "two\n")],
+            "moves line c",
+        );
+        let lines = sweep(&paths.home, &repo, "main", "tools", &landed).join("\n");
+        assert!(
+            lines.contains("5 waited for the train in tools; 2 still apply"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("sent back to next (they no longer apply): rooftop/one"),
+            "{lines}"
+        );
+        assert!(lines.contains("rooftop/two, rooftop/three"), "{lines}");
+
+        let r = row(&paths, "one");
+        assert_eq!(r["status"], "next");
+        assert!(r.get("train").is_none());
+        let note = r["note"].as_str().unwrap();
+        assert!(note.contains("list.txt"), "names the file: {note}");
+        assert!(note.contains(&landed[..7]), "names the commit: {note}");
+        assert!(note.contains("moves line c"), "{note}");
+        for r in ["two", "three"] {
+            let r = row(&paths, r);
+            assert_eq!(r["status"], "done");
+            assert!(
+                r["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("changes nothing on the tip")
+            );
+        }
+        assert_eq!(row(&paths, "four")["status"], "in line");
+        assert_eq!(row(&paths, "five")["status"], "in line");
+        let left: Vec<String> = pending(&paths.home).into_iter().map(|h| h.row).collect();
+        assert_eq!(left, ["four", "five"]);
+        let done = train_dir(&paths.home).join("done");
+        assert_eq!(fs::read_dir(&done).unwrap().count(), 6, "three filed away");
+        assert!(!train_dir(&paths.home).join("sweep-tools").exists());
+
+        assert_eq!(
+            health_line(&paths.home),
+            "The train: 2 hand-ins wait (2 tools); 2 applied on the tip at the last landing, 0 not tried by one since they came"
+        );
+        let again = patch_of(
+            d.path(),
+            &repo,
+            "one-again",
+            &[("list.txt", "a\nb\nC\nd\ne\nF\n")],
+        );
+        hand(&paths, "one", &again);
+        assert!(
+            health_line(&paths.home).ends_with("3 hand-ins wait (3 tools); 2 applied on the tip at the last landing, 1 not tried by one since they came"),
+            "{}",
+            health_line(&paths.home)
+        );
+    }
+
+    /// While a train runs it lands through the gate, which calls the
+    /// sweep: the sweep then leaves every hand-in to the train.
+    #[test]
+    fn sweep_leaves_the_hand_ins_to_a_running_train() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("list.txt", "a\nb\nC\nd\ne\nf\n")],
+        );
+        hand(&paths, "one", &p);
+        let landed = land_on_main(&repo, &[("list.txt", "a\nb\nx\nd\ne\nf\n")], "moves c");
+        let held = lock_train(&train_dir(&paths.home)).unwrap();
+        let lines = sweep(&paths.home, &repo, "main", "tools", &landed);
+        assert!(lines[0].contains("a train is running"), "{lines:?}");
+        assert_eq!(row(&paths, "one")["status"], "in line");
+        assert_eq!(pending(&paths.home).len(), 1);
+        drop(held);
+        // A games landing leaves the tools' hand-ins alone.
+        assert!(sweep(&paths.home, &repo, "main", "games", &landed).is_empty());
+        assert_eq!(pending(&paths.home).len(), 1);
+    }
+
+    /// A hand-in made on a commit the landing's repo doesn't have (a gate
+    /// landing in another repo) is left waiting.
+    #[test]
+    fn sweep_leaves_a_hand_in_made_in_another_repo() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("list.txt", "a\nb\nC\nd\ne\nf\n")],
+        );
+        hand(&paths, "one", &p);
+        let h = pending(&paths.home).remove(0);
+        let file = train_dir(&paths.home).join(format!("{}.json", h.id));
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        v["tip"] = json!("0123456789abcdef0123456789abcdef01234567");
+        fs::write(&file, v.to_string()).unwrap();
+        let landed = land_on_main(&repo, &[("list.txt", "a\nb\nx\nd\ne\nf\n")], "moves c");
+        assert!(sweep(&paths.home, &repo, "main", "tools", &landed).is_empty());
+        assert_eq!(row(&paths, "one")["status"], "in line");
+        assert_eq!(pending(&paths.home).len(), 1);
     }
 
     /// Row train-settles-as-it-goes: a train stopped after its first row

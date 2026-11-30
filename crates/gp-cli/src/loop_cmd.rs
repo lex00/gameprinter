@@ -1631,6 +1631,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         Ok(l) => ok(&mut lines, l),
         Err(l) => bad(&mut lines, &mut problems, l),
     }
+    // The hand-ins waiting for the train, and how many still applied on
+    // the tip when the last landing tried them (crate::loop_train::sweep).
+    ok(&mut lines, crate::loop_train::health_line(home));
     // The gates' locks (the model gate's and the tool gate's): who holds
     // each, and a holder that logs no step or names no pid
     // (gate-lock-orphan) is a problem.

@@ -1742,6 +1742,11 @@ fn tries_in(
                         // A landing that names an objection to one of the
                         // loop's steps clears it (crate::wrong).
                         lines.extend(crate::wrong::clear_landed(&c.home, &c.repo, &commit));
+                        // The tools' hand-ins waiting for the train, tried
+                        // on the new tip (stale-hand-ins-go-back-on-landing).
+                        lines.extend(crate::loop_train::sweep(
+                            &c.home, &c.repo, &c.onto, "tools", &commit,
+                        ));
                         if words_only {
                             lines.push(
                                 "words only: nothing built, so gp isn't published again".into(),
