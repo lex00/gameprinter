@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use gp_evidence::Paths;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::mechanic::http::{self, ReadError, Request, Response};
@@ -160,6 +160,9 @@ pub struct ServeOpts {
 
 pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     let ip = loopback_only(&opts.bind)?;
+    if let Some(words) = second_server_words(&paths.home) {
+        bail!("{words}");
+    }
     let ctx = Ctx::new(paths, opts)?;
     clip_agent::set_flag(opts.clip_agent.clone());
     let listener = TcpListener::bind(SocketAddr::new(ip, opts.port))
@@ -199,6 +202,44 @@ pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     let _sessions = crate::session::serve_in_background(paths);
     serve(listener, ctx);
     Ok(Outcome::ok(json!({}), String::new()))
+}
+
+/// Another gp serve that runs for the home (one-serve-per-home): the pid of
+/// a heartbeat (gp_mcp::steps::beat) other than `own`'s whose process has
+/// run since it beat (a pid given again to a newer process isn't it).
+pub(crate) fn other_server(
+    beats: &[Value],
+    own: u64,
+    alive_since: impl Fn(u64, u64) -> bool,
+) -> Option<u64> {
+    beats.iter().find_map(|b| {
+        let pid = b["pid"].as_u64().filter(|&p| p != 0 && p != own)?;
+        alive_since(pid, b["at_ms"].as_u64().unwrap_or(0)).then_some(pid)
+    })
+}
+
+/// Why a gp serve may not start on `home`, naming the one that runs there;
+/// None when none does.
+pub(crate) fn second_server_words(home: &Path) -> Option<String> {
+    let pid = other_server(
+        &crate::trouble::beats(home),
+        u64::from(std::process::id()),
+        gp_mcp::proc::alive_since,
+    )?;
+    let own: Value = std::fs::read(reload::file(home, pid as u32))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
+    Some(second_server_says(pid, own["port"].as_u64(), home))
+}
+
+fn second_server_says(pid: u64, port: Option<u64>, home: &Path) -> String {
+    format!(
+        "gp serve {pid} already runs for this home ({}){}: one gp serve a home, since each has a runner, and two start workers on the same steps and run a YES twice (a second runner once landed a card on a worker's branch). Use its page, or stop it (kill {pid}) before starting another; a server of its own needs a home of its own (GP_HOME).",
+        home.display(),
+        port.map(|p| format!(", on http://127.0.0.1:{p}/"))
+            .unwrap_or_default()
+    )
 }
 
 /// The address to bind: 127.0.0.1, or an error for anything else.
@@ -764,6 +805,10 @@ pub(crate) fn ensure(paths: &Paths, games: Option<&Path>, port: u16) -> Result<(
     if call(port, "GET", "/api", "").is_ok_and(|(s, _)| s == 200) {
         return Ok(());
     }
+    // A gp serve on another port has the home: a second isn't started.
+    if let Some(words) = second_server_words(&paths.home) {
+        bail!("{words}");
+    }
     let dir = paths.home.join("work").join("serve");
     std::fs::create_dir_all(&dir)?;
     let log = std::fs::File::create(dir.join("serve.log"))?;
@@ -792,6 +837,31 @@ pub(crate) fn ensure(paths: &Paths, games: Option<&Path>, port: u16) -> Result<(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// one-serve-per-home: another live server's heartbeat refuses a
+    /// second; this one's own, an ended one's and a pid given again to a
+    /// newer process don't.
+    #[test]
+    fn a_second_server_on_a_home_is_refused() {
+        let beats = [
+            json!({"pid": 10, "at_ms": 1000}),
+            json!({"pid": 11, "at_ms": 2000}),
+            json!({"pid": 12, "at_ms": 3000}),
+        ];
+        // 11 ended; 12's pid now runs a process started after it beat.
+        let alive = |pid: u64, at: u64| pid == 10 || (pid == 12 && at > 5000);
+        assert_eq!(other_server(&beats, 10, alive), None);
+        assert_eq!(other_server(&beats, 99, alive), Some(10));
+        assert_eq!(other_server(&beats[1..], 99, alive), None);
+        let says = second_server_says(10, Some(7796), Path::new("/h"));
+        assert!(
+            says.starts_with(
+                "gp serve 10 already runs for this home (/h), on http://127.0.0.1:7796/"
+            ),
+            "{says}"
+        );
+        assert!(says.contains("kill 10"), "{says}");
+    }
 
     #[test]
     fn patterns_take_their_parts() {

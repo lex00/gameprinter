@@ -99,6 +99,21 @@ pub(crate) const PAGE_SCRIPTS: &[&str] = &[
     "module-worker.js",
 ];
 
+/// The gameprinter checkout the preview is built from and its page
+/// scripts are served from: the person's own, the one `repo` is a
+/// worktree of ([`crate::serve::runner::tools_checkout`]), on its branch,
+/// as `gp theme look play` builds its page from the checkout it runs in.
+/// A published gp's `repo` is the tool gate's tree, whose HEAD each gate
+/// try moves (docs/loop.md, "The train"): built from it, the screen page
+/// played whatever code the last try held. On 2026-11-29 the owner's
+/// theme drew its colour-bank pictures (`NAME@BANK`) and the bartender's
+/// parts on theme look play's page, built from their branch, while the
+/// screen page's board, built from a tree without that branch's board
+/// code, drew the originals (row screen-page-banked-pictures).
+fn source(repo: &Path) -> PathBuf {
+    crate::serve::runner::tools_checkout(repo)
+}
+
 /// What a build is made from, by content: the model, its mapping and
 /// profiles, its ext crate, its module, the lifted assets, the preview's
 /// crates and the build script. Nothing about where or when the files were
@@ -197,7 +212,7 @@ pub(crate) fn status(paths: &Paths, repo: &Path, game: &str, rb: &Rebuild) -> Va
         "model": has_model(rb),
         "built": is_built,
         // Older than the model: still played, while a newer one builds.
-        "stale": is_built && made.trim() != content_key(paths, repo, rb),
+        "stale": is_built && made.trim() != content_key(paths, &source(repo), rb),
         // Which build is played: a page holding another reloads.
         "build": is_built.then(|| made.trim().to_owned()),
         "building": b.and_then(|b| b.started).map(|t| t.elapsed().as_secs_f64()),
@@ -217,7 +232,7 @@ pub(crate) fn refresh(paths: &Paths, repo: &Path, game: &str, rb: &Rebuild, rom:
         return;
     }
     let made = std::fs::read_to_string(cur.join(".key")).unwrap_or_default();
-    if made.trim() != content_key(paths, repo, rb)
+    if made.trim() != content_key(paths, &source(repo), rb)
         && let Err(e) = build(paths, repo, game, rb, rom)
     {
         eprintln!("gp mechanic: couldn't build the rebuild's preview again: {e:#}");
@@ -249,11 +264,11 @@ pub(crate) fn build(
     let pointer = out_dir(paths, game).join("current");
     state.started = Some(std::time::Instant::now());
     state.error = None;
-    let (repo, model, module, key) = (
-        repo.to_path_buf(),
+    let repo = source(repo);
+    let (model, module, key) = (
         rb.game.clone(),
         rb.module_now(),
-        content_key(paths, repo, rb),
+        content_key(paths, &repo, rb),
     );
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
@@ -596,7 +611,11 @@ fn game_folder(game: &str) -> Option<PathBuf> {
 /// made from `game`, then the game folder's own themes, published or not
 /// (`GAME/themes/NAME`, the kit left out), with no server of its own
 /// (docs/mechanic-page.md, the screen).
-fn themes_of(paths: &Paths, game: &str, folder: Option<&Path>) -> Vec<(String, PathBuf)> {
+pub(crate) fn themes_of(
+    paths: &Paths,
+    game: &str,
+    folder: Option<&Path>,
+) -> Vec<(String, PathBuf)> {
     use crate::journeys::{Kind, list, look_dir};
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut add = |id: &str, dir: Option<PathBuf>| {
@@ -731,7 +750,7 @@ pub(crate) fn file_in(
         });
     }
     let f = if PAGE_SCRIPTS.contains(&name) {
-        repo.join("scripts/web/page").join(name)
+        source(repo).join("scripts/web/page").join(name)
     } else {
         built.join(name)
     };
@@ -769,6 +788,114 @@ mod tests {
         assert_eq!(spare(&p, "mosshop").1, "b");
         std::fs::write(out_dir(&p, "mosshop").join("current"), "b").unwrap();
         assert!(current(&p, "mosshop").ends_with("b"));
+    }
+
+    /// Run where gp was built in a worktree of the person's checkout (the
+    /// tool gate's tree, holding another commit than the person's branch),
+    /// the preview is the person's checkout's: its key is that checkout's
+    /// crates, and its page scripts are that checkout's (row
+    /// screen-page-banked-pictures).
+    #[test]
+    fn the_preview_is_built_from_the_persons_checkout_not_a_build_tree() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let write = |root: &Path, rel: &str, text: &str| {
+            let f = root.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        };
+        // The person's checkout, on their branch.
+        let own = d.path().join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        git(&own, &["init", "-q", "-b", "main"]);
+        write(
+            &own,
+            "crates/gp-look/src/board.rs",
+            "// the branch's board\n",
+        );
+        write(
+            &own,
+            "scripts/web/page/preview.js",
+            "// the branch's page\n",
+        );
+        git(&own, &["add", "-A"]);
+        git(&own, &["commit", "-qm", "first"]);
+        // The build tree, a worktree of it holding other code.
+        let tree = d.path().join("tree");
+        git(
+            &own,
+            &["worktree", "add", "-q", "--detach", &tree.to_string_lossy()],
+        );
+        write(
+            &tree,
+            "crates/gp-look/src/board.rs",
+            "// a gate try's board\n",
+        );
+        write(
+            &tree,
+            "scripts/web/page/preview.js",
+            "// a gate try's page\n",
+        );
+
+        let game = d.path().join("games/rooftop");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("model.toml"), "").unwrap();
+        let assets = d.path().join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let rb = Rebuild {
+            game,
+            module: None,
+            follows: false,
+            rom: None,
+            assets: Some(assets),
+        };
+        // A slot built from the person's checkout as it stands.
+        let a = out_dir(&p, "rooftop").join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("gp_web.wasm"), b"").unwrap();
+        std::fs::write(a.join("bundle.json"), b"{}").unwrap();
+        std::fs::write(a.join(".key"), content_key(&p, &own, &rb)).unwrap();
+        std::fs::write(out_dir(&p, "rooftop").join("current"), "a").unwrap();
+        assert_ne!(content_key(&p, &own, &rb), content_key(&p, &tree, &rb));
+
+        let st = status(&p, &tree, "rooftop", &rb);
+        assert_eq!(st["built"], json!(true));
+        assert_eq!(
+            st["stale"],
+            json!(false),
+            "the build tree's crates aren't the preview's"
+        );
+        assert_eq!(
+            file(&p, &tree, "rooftop", "preview.js").unwrap().body,
+            b"// the branch's page\n"
+        );
+        // A change on the person's branch makes it stale.
+        write(
+            &own,
+            "crates/gp-look/src/board.rs",
+            "// the branch's board, changed\n",
+        );
+        assert_eq!(status(&p, &tree, "rooftop", &rb)["stale"], json!(true));
     }
 
     /// The screen offers the game folder's own themes (the kit and a folder

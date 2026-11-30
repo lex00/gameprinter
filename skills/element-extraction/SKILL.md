@@ -38,7 +38,7 @@ Where it says "Not determined", that is the step to do by hand or the tool to fi
 - The answer is a sentence about inputs or branches, not "tune the number". If no input or branch differs, look at timing (which frame the routine runs on, every N frames, before or after the move) and start state (what the start carries).
 - Fixes are general. An input the original reads becomes a mechanic option or mapping row any game can use.
 - Don't ask a person what an element does. Ask only what a person judges by watching ([docs/agents.md](../../../docs/agents.md) and [docs/mechanic-page.md](../../../docs/mechanic-page.md) describe the questions a person answers by watching, on the page's CLIPS tab). If you are about to ask, a step above is missing; note which one.
-- Log the result in the notes log of [docs/research/deterministic-inference.md](../../../docs/research/deterministic-inference.md): the element, the input or branch found, and which step's tool found it or would have.
+- Log the result in the notes log: `gp element inputs` and `gp element explain` append one dated row to `$GP_HOME/work/elements/notes-log.md` for each routine, input or gap a run finds that the dossier hadn't got, with the steps and command that found it. Add a row by hand only for what no tool found (the steps' "by hand" column). The log in [docs/research/deterministic-inference.md](../../../docs/research/deterministic-inference.md) is a snapshot from game-printer.
 
 ## Done
 
@@ -49,11 +49,11 @@ An element, or a level made of elements, is done when every row here holds. The 
 | Its clips score | Each clip that takes one of its branches is at 100% together, or its gap is a step 7 sentence in the dossier. The quest log shows the gate's scores per row (`gp mechanic queue GAME`) |
 | No body drawn as a box | `gp picture GAME --run RUN` (or `--clip ID` for each of the level's clips) reports no `fallback box (no sprite)` group: every kind it adds has a sprite, in the entity or in each state's `set`. The gate refuses a patch that adds a kind with no picture to a game whose kinds all have one ([docs/gate.md](../../../docs/gate.md), the pictures rule); a kind that is never seen is a carrier, `no_slot` and 1 by 1 |
 | The model is canonical | `gp model fmt --check GAME` passes. The canonical form drops comments, so notes go in a `description` or an evidence `note` ([docs/model.md](../../../docs/model.md), "Canonical form") |
-| The notes log has its row | As "Rules" says |
+| The notes log has its row | As "Rules" says; `gp element dossier` lists the routines with no check yet (code before clips) |
 
 ## Output: the element dossier
 
-For each element, write one dossier while you work, in the work folder, not a repo: `$GP_HOME/work/elements/<game>/<element>.md` (`$GP_HOME` is `~/.gameprinter` by default).
+Each element has one dossier in the work folder, not a repo: `$GP_HOME/work/elements/<game>/<element>.md`, its record `<element>.json` beside it (`$GP_HOME` is `~/.gameprinter` by default). `gp element inputs` and `gp element explain` write it as they run: the element is `--element`, else `--entity`, else the measure's kind, else explain's object; pass `--element` when none of those names it. Each clip's run is marked a check (every routine it asked about was in the dossier before, so code came first) or a sample, and the routines no check has run are listed. `gp element dossier --run GAME --element ELEMENT` prints it with those checks ([docs/element.md](../../../docs/element.md), "The element dossier"). The Model section's inputs per component and the Clips' scores are still by hand.
 
 | Section | Content |
 |---|---|

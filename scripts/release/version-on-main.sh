@@ -35,6 +35,8 @@ trap 'exit 2' ERR
 
 label="${1:?usage: scripts/release/version-on-main.sh LABEL|latest}"
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+# The person's to run: refused in an agent's shell (exit 1).
+bash "$repo/scripts/release/person-only.sh" "release-on-main" || exit 1
 slug=lex00/gameprinter
 
 if [ "$label" = latest ]; then

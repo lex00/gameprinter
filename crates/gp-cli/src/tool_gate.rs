@@ -679,6 +679,45 @@ fn tests_target(c: &Cx) -> PathBuf {
     c.target.with_file_name("target-tests")
 }
 
+/// The folder the tests get as their $GP_ROM_DIR, `<gate home>/tool/no-roms`,
+/// made empty if it isn't there; `Err` when something is in it. The tool's
+/// tests run with no ROM and no games checkout (row tests-run-without-roms):
+/// Moss Hop, built from source, is their game.
+fn no_roms_dir(c: &Cx) -> std::result::Result<PathBuf, String> {
+    let dir = c.target.with_file_name("no-roms");
+    fs::create_dir_all(&dir).map_err(|e| format!("making {}: {e}", dir.display()))?;
+    let held: Vec<String> = fs::read_dir(&dir)
+        .map_err(|e| format!("reading {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if !held.is_empty() {
+        return Err(format!(
+            "the tests' empty ROM folder {} holds {}: empty it, since the tool's tests run with no ROM",
+            dir.display(),
+            held.join(", ")
+        ));
+    }
+    Ok(dir)
+}
+
+/// One `cargo test` of the tests lane: the workspace's, in the gate's
+/// profile and the tests' own target folder ([`tests_target`]), with `extra`
+/// after it. No ROM and no games checkout of the caller's reach the tests:
+/// $GP_ROM_DIR is `no_roms` (an empty folder, [`no_roms_dir`]) and
+/// $GP_GAMES_DIR is unset.
+fn tests_cmd(c: &Cx, no_roms: &Path, extra: &[String]) -> Command {
+    let mut cmd = cargo(c);
+    cmd.args(["test", "-q", "--workspace", "--profile", PROFILE])
+        .args(extra)
+        .current_dir(&c.tree)
+        .env("CARGO_TARGET_DIR", tests_target(c))
+        .env_remove("GP_SLOW_TESTS")
+        .env_remove("GP_GAMES_DIR")
+        .env("GP_ROM_DIR", no_roms);
+    cmd
+}
+
 /// The lane of the tests, on their own: the patch can't remove them by
 /// changing the justfile. The workspace's tests in the gate's profile with
 /// the slow ones on (GP_SLOW_TESTS=1), built once, then each slow test in a
@@ -687,16 +726,8 @@ fn tests_target(c: &Cx) -> PathBuf {
 fn tests_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, String> {
     progress("cargo test");
     let since = std::time::SystemTime::now();
-    let target = tests_target(c);
-    let test = |extra: &[String]| {
-        let mut cmd = cargo(c);
-        cmd.args(["test", "-q", "--workspace", "--profile", PROFILE])
-            .args(extra)
-            .current_dir(&c.tree)
-            .env("CARGO_TARGET_DIR", &target)
-            .env_remove("GP_SLOW_TESTS");
-        cmd
-    };
+    let no_roms = no_roms_dir(c)?;
+    let test = |extra: &[String]| tests_cmd(c, &no_roms, extra);
     c.steps.time(
         "test compile",
         || {
@@ -1805,6 +1836,69 @@ mod tests {
         }
     }
 
+    /// The gate's test run gets no ROM and no games checkout of the
+    /// caller's: $GP_GAMES_DIR unset and $GP_ROM_DIR an empty folder of the
+    /// gate's, which the lane refuses once something is in it (row
+    /// tests-run-without-roms).
+    #[test]
+    fn the_gates_tests_run_with_no_roms_and_no_games() {
+        let d = tempfile::tempdir().unwrap();
+        let c = cx(d.path());
+        let empty = no_roms_dir(&c).unwrap();
+        assert_eq!(empty, d.path().join("no-roms"));
+        assert!(fs::read_dir(&empty).unwrap().next().is_none());
+        let cmd = tests_cmd(&c, &empty, &["--no-run".into()]);
+        let envs: std::collections::BTreeMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(Path::new)))
+            .collect();
+        assert_eq!(envs.get("GP_GAMES_DIR"), Some(&None), "{envs:?}");
+        assert_eq!(
+            envs.get("GP_ROM_DIR"),
+            Some(&Some(empty.as_path())),
+            "{envs:?}"
+        );
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(args.first().map(|a| a.as_ref()), Some("test"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--workspace"), "{args:?}");
+
+        fs::write(empty.join("rooftop.nes"), b"not a rom").unwrap();
+        let why = no_roms_dir(&c).unwrap_err();
+        assert!(why.contains("rooftop.nes"), "{why}");
+    }
+
+    /// `just test`, which `just check` runs, unsets GP_GAMES_DIR and points
+    /// GP_ROM_DIR at an empty folder before any cargo test, and fails when
+    /// that folder holds a file (row tests-run-without-roms).
+    #[test]
+    fn just_test_runs_with_no_roms_and_no_games() {
+        let justfile = include_str!("../../../justfile");
+        let recipe: Vec<&str> = justfile
+            .lines()
+            .skip_while(|l| *l != "test:")
+            .skip(1)
+            .take_while(|l| l.starts_with("    ") || l.is_empty())
+            .collect();
+        let at = |needle: &str| {
+            recipe
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("just test has no line with {needle}"))
+        };
+        let first_cargo = at("cargo test");
+        for needle in [
+            "unset GP_GAMES_DIR",
+            "export GP_ROM_DIR=",
+            "ls -A \"$GP_ROM_DIR\"",
+        ] {
+            assert!(
+                at(needle) < first_cargo,
+                "{needle} after the first cargo test"
+            );
+        }
+        assert!(recipe[at("export GP_ROM_DIR=")].contains("no-roms"));
+    }
+
     /// A FAIL line names the tests cargo says failed.
     #[test]
     fn a_patch_of_words_alone_lands_after_the_prose_lint_with_no_build() {
@@ -2368,6 +2462,7 @@ date +%s > '{times}/just.end'
                 "fix.patch",
                 "home",
                 "logs",
+                "no-roms",
                 "passed",
                 "repo",
                 "steps.jsonl",

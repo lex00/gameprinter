@@ -128,7 +128,7 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             frames: 1,
             frame_names: vec!["base".into()],
             timing: format!(
-                "built from pieces while a level's look shows this screen: `#+ room {s}`, its `#+ room_cells` classes of the screen's own cells and the `stage_piece` pieces they lay, never as one picture"
+                "built from pieces while a level's look shows this screen: `#+ room {s}`, its `#+ room_cells` classes of the screen's own cells and the `stage_piece` pieces they lay, never as one picture; `gp theme kit GAME --rom ROM` lists the room's pieces in the local part (`board_pieces`), each with its words in this slot's `[art.pieces]`"
             ),
             colors: colors.into(),
             anchor: "the screen's own cells, as the board lays its tiles".into(),
@@ -635,7 +635,172 @@ pub(crate) fn local_of(
     }
     local.board_figures = figures_of(m, lifted)?;
     local.board_cycles = cycles_of(m, lifted)?;
+    // Each screen's pieces (docs/theme-kit.md, "A room's pieces"), from the
+    // person's own lift.
+    for a in kit.art.iter().filter(|a| a.kind == SCREEN) {
+        let Some(screen) = a.id.strip_prefix("screen.") else {
+            continue;
+        };
+        if let Some(cells) = art.screen_cells(screen) {
+            let pieces = pieces_in(&cells);
+            if !pieces.is_empty() {
+                local.board_pieces.insert(a.id.clone(), pieces);
+            }
+        }
+    }
     Ok(local)
+}
+
+/// Two cells' tiles are of one family when they are in one colour bank and
+/// their codes are fewer than this apart: a board keeps a thing's tiles
+/// together in its tile set, so a counter's, a door's or a sign's cells
+/// are codes near each other and the floor's beside them are others.
+pub(crate) const FAMILY_SPAN: u16 = 16;
+
+/// A piece of a room: a group of a screen's cells, side by side or one
+/// above the other, whose tiles are of one family, drawn as one picture the
+/// way a body's code is. Groups with the same tiles at the same places are
+/// one piece, and so is a group that is another drawn mirrored left to
+/// right (its tiles flipped and its columns the other way round).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Piece {
+    /// Its number in the room, from 1, in the order of its first place
+    /// (rows top to bottom, each left to right): the key of its words in
+    /// `[art.pieces]`.
+    pub piece: String,
+    /// Its size in cells (16 by 16 pixels of the board's picture each).
+    pub size: [u32; 2],
+    /// Each place the room draws it.
+    pub places: Vec<PiecePlace>,
+}
+
+/// A place a room draws a piece: its box in the screen's cells, `[c0, r0,
+/// c1, r1]` (the right and bottom past it), and whether it is drawn there
+/// mirrored left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PiecePlace {
+    pub cells: [u32; 4],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
+}
+
+/// A cell as a piece's shape holds it: its tile, colour bank and flips.
+type ShapeCell = (u16, u8, [bool; 2]);
+
+/// A screen's pieces: every group of neighbouring cells (side by side or
+/// one above the other) whose tiles are of one family ([`FAMILY_SPAN`]),
+/// leaving out the cells whose tile draws one colour only (the room's
+/// ground), each group a place of the piece its shape is.
+pub(crate) fn pieces_in(cells: &gp_present::art::room::Cells) -> Vec<Piece> {
+    let (cols, rows) = (cells.cols, cells.rows);
+    let flat = |c: &gp_present::art::room::Cell| c.colors.windows(2).all(|w| w[0] == w[1]);
+    let at = |x: usize, y: usize| &cells.cells[y * cols + x];
+    let mut group = vec![usize::MAX; cols * rows];
+    let mut out: Vec<(Piece, Vec<Option<ShapeCell>>)> = Vec::new();
+    for start in 0..(cols * rows).min(cells.cells.len()) {
+        if group[start] != usize::MAX || flat(&cells.cells[start]) {
+            continue;
+        }
+        // The group: the cells reached from this one through neighbours of
+        // its family.
+        group[start] = start;
+        let mut todo = vec![start];
+        let mut members = Vec::new();
+        while let Some(i) = todo.pop() {
+            members.push(i);
+            let (x, y) = (i % cols, i / cols);
+            let here = at(x, y);
+            let near = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < cols).then(|| i + 1),
+                (y > 0).then(|| i - cols),
+                (y + 1 < rows).then(|| i + cols),
+            ];
+            for j in near.into_iter().flatten() {
+                let c = &cells.cells[j];
+                if group[j] == usize::MAX
+                    && !flat(c)
+                    && c.bank == here.bank
+                    && c.tile.abs_diff(here.tile) < FAMILY_SPAN
+                {
+                    group[j] = start;
+                    todo.push(j);
+                }
+            }
+        }
+        let x0 = members.iter().map(|i| i % cols).min().unwrap_or(0);
+        let x1 = members.iter().map(|i| i % cols).max().unwrap_or(0) + 1;
+        let y0 = members.iter().map(|i| i / cols).min().unwrap_or(0);
+        let y1 = members.iter().map(|i| i / cols).max().unwrap_or(0) + 1;
+        let (w, h) = (x1 - x0, y1 - y0);
+        let shape: Vec<Option<ShapeCell>> = (0..w * h)
+            .map(|k| {
+                let i = (y0 + k / w) * cols + x0 + k % w;
+                (group[i] == start).then(|| {
+                    let c = &cells.cells[i];
+                    (c.tile, c.bank, c.flip)
+                })
+            })
+            .collect();
+        let mirror: Vec<Option<ShapeCell>> = (0..w * h)
+            .map(|k| shape[(k / w) * w + (w - 1 - k % w)].map(|(t, b, f)| (t, b, [!f[0], f[1]])))
+            .collect();
+        let size = [w as u32, h as u32];
+        let place = |mirrored| PiecePlace {
+            cells: [x0 as u32, y0 as u32, x1 as u32, y1 as u32],
+            mirrored,
+        };
+        if let Some((p, _)) = out.iter_mut().find(|(p, s)| p.size == size && *s == shape) {
+            p.places.push(place(false));
+        } else if let Some((p, _)) = out.iter_mut().find(|(p, s)| p.size == size && *s == mirror) {
+            p.places.push(place(true));
+        } else {
+            let piece = (out.len() + 1).to_string();
+            out.push((
+                Piece {
+                    piece,
+                    size,
+                    places: vec![place(false)],
+                },
+                shape,
+            ));
+        }
+    }
+    out.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The pieces of the local part that the words file gives no words in its
+/// screen's `[art.pieces]`: a line each, for `gp theme kit` to warn of,
+/// since a sheet can't ask for a piece it can't describe.
+pub(crate) fn pieces_without_words(
+    local: &Local,
+    words: Option<&crate::theme_words::Words>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (slot, pieces) in &local.board_pieces {
+        let named = words
+            .and_then(|w| w.art.iter().find(|a| &a.id == slot))
+            .map(|a| &a.pieces);
+        for p in pieces {
+            if named
+                .and_then(|n| n.get(&p.piece))
+                .is_some_and(|t| !t.trim().is_empty())
+            {
+                continue;
+            }
+            let mirrored = p.places.iter().filter(|q| q.mirrored).count();
+            let [c0, r0, ..] = p.places[0].cells;
+            out.push(format!(
+                "{slot} piece {}, {} by {} cells, drawn {} times ({mirrored} mirrored), first at column {c0} row {r0}, has no words: give it a line in that slot's [art.pieces] in words.toml (\"{}\" = \"...\")",
+                p.piece,
+                p.size[0],
+                p.size[1],
+                p.places.len(),
+                p.piece
+            ));
+        }
+    }
+    out
 }
 
 /// One of the board's colour cycles, as the local part lists it: the
@@ -2192,6 +2357,184 @@ screen = "stage"
         assert_eq!((head.width, head.height), (32, 35));
         let rows = green_rows(&head);
         assert!(rows.iter().all(|r| *r == Some((4, 27))), "{rows:?}");
+    }
+
+    /// A made-up screen's cells, row by row: a tile code each, `!` after it
+    /// for a cell the board draws mirrored left to right, `.` for the
+    /// room's ground (a tile of one colour). All in colour bank 0.
+    fn made_up_cells(rows: &[&str]) -> gp_present::art::room::Cells {
+        let grid: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.split_whitespace().collect())
+            .collect();
+        let cells = grid
+            .iter()
+            .flatten()
+            .map(|c| {
+                let ground = *c == ".";
+                gp_present::art::room::Cell {
+                    tile: if ground {
+                        0
+                    } else {
+                        u16::from_str_radix(c.trim_end_matches('!'), 16).unwrap()
+                    },
+                    bank: 0,
+                    prio: 0,
+                    colors: if ground {
+                        vec![[0, 0, 0]; 4]
+                    } else {
+                        vec![[9, 9, 9], [200, 90, 40], [9, 9, 9], [200, 90, 40]]
+                    },
+                    flip: [c.ends_with('!'), false],
+                }
+            })
+            .collect();
+        gp_present::art::room::Cells {
+            cols: grid[0].len(),
+            rows: grid.len(),
+            size: 16,
+            cells,
+        }
+    }
+
+    /// The row kit-room-pieces's measure: a made-up screen of 4 by 3 cells
+    /// with two tile families side by side gives two pieces, each its size
+    /// in cells and its box in the room; a group that is another drawn
+    /// mirrored is that piece placed mirrored; the local part of a lift
+    /// lists each screen's pieces; and the kit warns of a piece the words
+    /// file gives no words in its screen's `[art.pieces]`, holds those words
+    /// to the denied ones and refuses them on a slot that isn't a screen.
+    #[test]
+    fn a_rooms_cells_are_grouped_into_pieces_by_tile_family() {
+        // A counter of four codes near each other (20 to 23) and a tap of
+        // two others (50, 51) beside it, over the room's ground.
+        let pieces = pieces_in(&made_up_cells(&["20 21 50 .", "22 23 51 .", ".  .  .  ."]));
+        #[allow(clippy::type_complexity)]
+        let got: Vec<(&str, [u32; 2], Vec<[u32; 4]>)> = pieces
+            .iter()
+            .map(|p| {
+                (
+                    p.piece.as_str(),
+                    p.size,
+                    p.places.iter().map(|q| q.cells).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("1", [2, 2], vec![[0, 0, 2, 2]]),
+                ("2", [1, 2], vec![[2, 0, 3, 2]]),
+            ]
+        );
+        assert!(pieces.iter().flat_map(|p| &p.places).all(|q| !q.mirrored));
+        // A sign and the same sign the board draws mirrored, apart, and a
+        // third the same way round as the first: one piece, three places.
+        let pieces = pieces_in(&made_up_cells(&["30 31 . 31! 30! . 30 31"]));
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert_eq!(pieces[0].size, [2, 1]);
+        let places: Vec<([u32; 4], bool)> = pieces[0]
+            .places
+            .iter()
+            .map(|q| (q.cells, q.mirrored))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                ([0, 0, 2, 1], false),
+                ([3, 0, 5, 1], true),
+                ([6, 0, 8, 1], false)
+            ]
+        );
+
+        // The local part of a made-up lift whose screen is one tile of two
+        // colours everywhere: one piece, the whole room.
+        let d = tempfile::tempdir().unwrap();
+        board_lift(d.path());
+        let (tw, th) = (32 * 8u32, 32 * 8u32);
+        let mut t = vec![0u8; (tw * th) as usize];
+        for y in 0..8 {
+            for x in 8..16 {
+                t[y * tw as usize + x] = if x < 12 { 5 } else { 3 };
+            }
+        }
+        let mut png_bytes = Vec::new();
+        let mut e = png::Encoder::new(&mut png_bytes, tw, th);
+        e.set_color(png::ColorType::Indexed);
+        e.set_depth(png::BitDepth::Eight);
+        e.set_palette((0..=255u8).flat_map(|i| [i; 3]).collect::<Vec<_>>());
+        let mut wr = e.write_header().unwrap();
+        wr.write_image_data(&t).unwrap();
+        wr.finish().unwrap();
+        std::fs::write(d.path().join("tiles.png"), png_bytes).unwrap();
+        let m = Model::parse(&board_model("")).unwrap();
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        let local = local_of(&m, &kit, &BTreeMap::new(), d.path()).unwrap();
+        let room = local
+            .board_pieces
+            .get("screen.stage")
+            .unwrap_or_else(|| panic!("the local part lists no pieces: {local:?}"));
+        assert_eq!(room.len(), 1, "{room:?}");
+        assert_eq!(room[0].size, [32, 30]);
+        assert_eq!(room[0].places[0].cells, [0, 0, 32, 30]);
+        // The screen's slot points to its pieces in the local part and
+        // their words.
+        let screen = kit.art.iter().find(|a| a.id == "screen.stage").unwrap();
+        assert!(
+            screen.timing.contains("`board_pieces`") && screen.timing.contains("[art.pieces]"),
+            "{screen:?}"
+        );
+
+        // The words: a piece with none is warned of, one with some isn't.
+        let local = Local {
+            board_pieces: [(
+                "screen.stage".to_owned(),
+                pieces_in(&made_up_cells(&["20 21 50 .", "22 23 51 ."])),
+            )]
+            .into(),
+            ..Local::default()
+        };
+        let all = pieces_without_words(&local, None);
+        assert_eq!(all.len(), 2, "{all:?}");
+        let words = |pieces: &str, on: &str| {
+            toml::from_str::<crate::theme_words::Words>(&format!(
+                "format = \"0.1.0\"\ndeny = [\"taxi\"]\n\n[[art]]\nid = \"{on}\"\n\n[art.pieces]\n{pieces}"
+            ))
+            .unwrap()
+        };
+        let w = words("\"1\" = \"a long wooden counter top\"\n", "screen.stage");
+        let left = pieces_without_words(&local, Some(&w));
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(
+            left[0].starts_with("screen.stage piece 2, 1 by 2 cells")
+                && left[0].contains("[art.pieces]"),
+            "{left:?}"
+        );
+        // Piece words keep to the denied words, and only a screen takes
+        // them.
+        let kd = d.path().join("themes").join("kit");
+        std::fs::create_dir_all(&kd).unwrap();
+        let file = |pieces: &str, on: &str| {
+            std::fs::write(
+                kd.join(crate::theme_words::WORDS_FILE),
+                format!("format = \"0.1.0\"\ndeny = [\"taxi\"]\n\n[[art]]\nid = \"{on}\"\n\n[art.pieces]\n{pieces}"),
+            )
+            .unwrap();
+        };
+        file("\"2\" = \"a taxi stand\"\n", "screen.stage");
+        let (_, problems) = crate::theme_kit::kit_with_local(&m, "cab", d.path(), None).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("piece 2") && p.contains("taxi")),
+            "{problems:?}"
+        );
+        file("\"1\" = \"a stand\"\n", "entity.player");
+        let (_, problems) = crate::theme_kit::kit_with_local(&m, "cab", d.path(), None).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("only a board's screen")),
+            "{problems:?}"
+        );
     }
 
     /// The made-up board's model with a figure of three objects: the

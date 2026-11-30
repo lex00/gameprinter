@@ -86,7 +86,7 @@ pub fn refused(
             format!(" ({why})")
         };
         format!(
-            "gp {command}: row {g}/{row} is marked iterating{why}. The person is still trying it, and nothing of it is gated, dry run or card, until they press LAND IT on the row (it then goes to next, to be gated as one patch). Leave the work where it is, say on the row what is ready (gp mechanic say), and park it: gp mechanic queue {g} {row} --status \"in line\" --parked \"iterating, waits for the person's LAND IT\""
+            "gp {command}: row {g}/{row} is marked iterating{why}. The person is still trying it, and nothing of it is gated, dry run or card, until they press LAND IT on the row (it then goes to next, to be gated as one patch). Leave the work where it is, say on the row what is ready (gp mechanic say), and park it: gp mechanic queue {g} {row} --status \"in line\" --parked \"iterating, waits for the person's LAND IT\" --blocker iterating"
         )
     };
     if let Some((g, r)) = step.and_then(|s| step_row(home, s))

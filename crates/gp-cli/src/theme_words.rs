@@ -31,11 +31,11 @@ pub struct Words {
     pub format: String,
     /// Words (or phrases of several words) no prompt-facing text may hold,
     /// matched whole and without case, with an `s` or `es` plural.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub art: Vec<ArtWords>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sound: Vec<SoundWords>,
     /// The words every `gp theme generate --enhance` call is built from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,13 +69,20 @@ pub struct ArtWords {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// One plain phrase a frame, in the kit's frame order.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<String>,
     /// One plain phrase a frame by the frame's name: for an arcade game's
     /// board sprite, whose frames are the picture codes the person's
     /// romset shows (`"4d" = "walking left"`), so no order is fixed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub frames: std::collections::BTreeMap<String, String>,
+    /// For a board screen (`screen.NAME`): one plain phrase a piece of the
+    /// room by its number in the local part's `board_pieces` (`"3" = "a long
+    /// wooden counter top"`), since the pieces are the person's romset's
+    /// and no order is fixed. A piece with none is warned of by
+    /// `gp theme kit`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pieces: std::collections::BTreeMap<String, String>,
     /// The slot's characters, when it draws several (one of a room's
     /// four guests): each its name, as it starts each of its frames'
     /// phrases, and its look. `gp theme sheet` asks for a turnaround of
@@ -133,6 +140,12 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
             a.description.clone_from(d);
         }
         a.cast.clone_from(&aw.cast);
+        if !aw.pieces.is_empty() && a.kind != crate::theme_board_kit::SCREEN {
+            problems.push(format!(
+                "`{}` has `[art.pieces]`, which only a board's screen (`screen.NAME`) takes: its room's pieces",
+                aw.id
+            ));
+        }
         let board_sprite = a.kind == crate::theme_board_kit::SPRITE;
         if board_sprite && !aw.poses.is_empty() {
             problems.push(format!(

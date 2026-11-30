@@ -1763,12 +1763,18 @@ impl BoardArt {
         // draws that picture by it: every other sprite keeps its plain
         // name's picture and rules (owner 2026-11-29: with every banked
         // name indexed, each sprite took a banked picture the theme
-        // hasn't got, and the mugs lost theirs).
-        let banked: std::collections::BTreeSet<&str> = art
-            .rules
-            .pics
-            .iter()
-            .map(|p| p.build.as_str())
+        // hasn't got, and the mugs lost theirs). Every line that draws a
+        // picture names it: `pic`, `timed` and `also`, plain, in a region
+        // (`#+ in`) or on a screen (`#+ on`); a banked name only a recolour
+        // or a `held`/`face` line gives keeps the code's own picture (row
+        // colour-bank-hand-in-on-one-numbering).
+        let r = &art.rules;
+        let banked: std::collections::BTreeSet<&str> = (r.pics.iter().map(|p| p.build.as_str()))
+            .chain(r.timed.iter().map(|t| t.build.as_str()))
+            .chain(r.also.iter().map(|a| a.build.as_str()))
+            .chain(r.region_pics.iter().map(|(_, p)| p.build.as_str()))
+            .chain(r.region_timed.iter().map(|(_, t)| t.build.as_str()))
+            .chain(r.on_screen.iter().map(|o| o.rule.build()))
             .filter(|b| b.contains('@'))
             .collect();
         let index = present
@@ -3390,6 +3396,48 @@ asset = "stage2"
         (spec, art, w)
     }
 
+    /// A banked name (`NAME@BANK`, the flags' low two bits) is drawn in
+    /// its bank from any line that draws a picture, not only `pic`: a
+    /// `timed` line, a screen's `#+ on` line; in another
+    /// bank the code's own picture holds (row
+    /// colour-bank-hand-in-on-one-numbering).
+    #[test]
+    fn a_banked_name_is_drawn_from_every_line_that_draws_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        w.bodies.truncate(1);
+        // The art files a body of `ext` (code << 8 | flags) is drawn by.
+        let drawn = |text: &str, ext: i64| -> Vec<String> {
+            let mut w = w.clone();
+            w.bodies[0].ext[1] = ext;
+            let mut theme = art.theme(text).unwrap();
+            let t = art.themed(&mut theme, &w, &[true], &[u32::MAX]).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(k) => Some(theme.art.files[k as usize].clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let plain = "pic sprite-player-02 plain.png 32 32 0 0\n";
+        for banked in [
+            "timed sprite-player-02@3 0 100000 banked.png 32 32 0 0\n",
+            "#+ on stage pic sprite-player-02@3 banked.png 32 32 0 0\n",
+        ] {
+            let text = format!("gp-art 1\n{plain}{banked}");
+            // Flags 3 and 0x13 (flipped) are bank 3: the banked picture.
+            assert_eq!(drawn(&text, 0x0203), ["banked.png"], "{banked}");
+            assert_eq!(drawn(&text, 0x0213), ["banked.png"], "{banked}");
+            // Flags 2 are bank 2: the code's own.
+            assert_eq!(drawn(&text, 0x0202), ["plain.png"], "{banked}");
+        }
+        // A banked name only a recolour gives keeps the code's own art.
+        let text = format!("gp-art 1\n{plain}#+ recolor sprite-player-02@3 3=-\n");
+        assert_eq!(drawn(&text, 0x0203), ["plain.png"]);
+    }
+
     /// The names a theme may use: the screen by its slot, each sprite
     /// code of the board-drawn entity, each counter's digits and tile.
     #[test]
@@ -3631,6 +3679,55 @@ asset = "stage2"
         w.bodies[0].ext[1] = 0x0202;
         let t = art.themed(&mut theme, &w, &[true], &[u32::MAX]).unwrap();
         assert!(t.picture.recolor.is_empty());
+    }
+
+    /// On a look that clears the screen and writes its colour 0 (a screen
+    /// between lives, its words on one colour), a recolour's nothing shows
+    /// that written colour where no room of the theme's is drawn, never
+    /// black (recolor-none-shows-screen).
+    #[test]
+    fn a_recolors_nothing_shows_a_cleared_screens_written_colour() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, spec, art) = with_looks_and(
+            dir.path(),
+            "[[levels.main.present.board.looks]]\n\
+             when = [{ counter = \"bar\", cmp = \"==\", value = 3 }]\n\
+             clear = true\n\
+             palette_writes = [{ at = 0, slot = \"codes\", column = 2 }]\n\n",
+        );
+        let mut w = World {
+            counters: vec![0; spec.counters.len()],
+            ..Default::default()
+        };
+        w.counters[spec.counters.index_of("bar").unwrap()] = 3;
+        // Picture 3 (all value 2) at (153, 191): the board's (100, 100).
+        w.bodies.push(gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(153),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            ext: [0, 0x0303, 0, 0],
+            ..Default::default()
+        });
+        let screen = art.draw(&w, &[false], &[u32::MAX]).unwrap();
+        // The cleared screen: tile 0 in colour bank 0, colour 0 as written.
+        assert_eq!(at_of(&screen, 100, 100), 0);
+        assert_eq!(screen.palette[0], video::color_9bit(0x77));
+        let v = screen.palette[0];
+        assert_ne!(v, 0, "the written colour is not black");
+        let mut theme = art
+            .theme("gp-art 1\nscale 2\npic sprite-player-02 x.png 32 32 0 0\n#+ recolor sprite-player-03 2=-\n")
+            .unwrap();
+        let t = art.themed(&mut theme, &w, &[true], &[u32::MAX]).unwrap();
+        // No screen of the theme's is drawn: the board's picture is first.
+        assert!(
+            !t.frame
+                .draws
+                .iter()
+                .any(|d| d.of == gp_present::art::Of::Level)
+        );
+        assert_eq!(t.picture.recolor.len(), 32 * 32);
+        let rgb = [(v >> 16) as u8, (v >> 8) as u8, v as u8];
+        assert!(t.picture.recolor.iter().all(|(_, c)| *c == Some(rgb)));
     }
 
     /// A board game's model has no palettes of its own, so its look is

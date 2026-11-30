@@ -320,6 +320,43 @@ pub(crate) fn untaken_json(v: &[Untaken]) -> Value {
         .collect()
 }
 
+/// What `gp theme look check` warns of a screen whose room leaves cells in
+/// no class (`classes`, the room's classified grids): the page lays no
+/// piece on them, so the stage's flat backdrop shows there. How many cells,
+/// and the first tiles (most often first) with their first places; None
+/// when the room's classes take every cell.
+pub(crate) fn unruled_text(screen: &str, cells: &Cells, classes: &[Vec<bool>]) -> Option<String> {
+    let marks: Vec<&[bool]> = classes.iter().map(Vec::as_slice).collect();
+    let v = untaken(cells, &marks);
+    let n: usize = v.iter().map(|u| u.places.len()).sum();
+    if n == 0 {
+        return None;
+    }
+    const TILES: usize = 4;
+    let mut first: Vec<String> = v
+        .iter()
+        .take(TILES)
+        .map(|u| {
+            format!(
+                "{:03x}.{} ({} cells) at {}",
+                u.tile,
+                u.bank,
+                u.places.len(),
+                places_text(&u.places, 3)
+            )
+        })
+        .collect();
+    if v.len() > TILES {
+        first.push(format!("and {} more tiles", v.len() - TILES));
+    }
+    Some(format!(
+        "{n} cell{} of {screen} {} in no class of its room, so the page lays nothing there and the stage's flat backdrop shows: {}. Give them a class (`#+ room_cells`) and a piece, or list them all with `gp theme look cells --screen {screen} --not` and every class of the room",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "is" } else { "are" },
+        first.join("; ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +481,48 @@ mod tests {
         let t = untaken_text(&["bar".into(), "void".into()], &v);
         assert!(t.contains("In none of bar, void"), "{t}");
         assert!(t.contains("0f6.2 (2 cells): r1c1< r1c4"), "{t}");
+    }
+
+    /// check-unruled-cells: the check warns of a screen's cells no class
+    /// of its room takes, with how many and the first places, and says
+    /// nothing of a room whose classes take them all.
+    #[test]
+    fn cells_no_class_of_a_room_takes_are_warned_with_their_count() {
+        let c = room();
+        let bar = class_of(&c, &[0xf4]);
+        let blank = class_of(&c, &[0]);
+        let t = unruled_text("screen_rooftop", &c, &[bar.clone(), blank.clone()]).unwrap();
+        assert!(
+            t.starts_with("5 cells of screen_rooftop are in no class of its room"),
+            "{t}"
+        );
+        assert!(t.contains("flat backdrop"), "{t}");
+        assert!(
+            t.contains("0f6.2 (2 cells) at r1c1< r1c4; 0a0.1 (1 cells) at r0c0"),
+            "{t}"
+        );
+        // One cell left: said once, in the singular.
+        let rest = class_of(&c, &[0xf6, 0xa0, 0xa1]);
+        let caps_and_lamps: Vec<bool> = rest
+            .iter()
+            .zip(&c.cells)
+            .map(|(r, cell)| *r && !(cell.tile == 0xa1 && cell.bank == 3))
+            .collect();
+        let t = unruled_text(
+            "screen_rooftop",
+            &c,
+            &[bar.clone(), blank.clone(), caps_and_lamps],
+        )
+        .unwrap();
+        assert!(
+            t.starts_with("1 cell of screen_rooftop is in no class"),
+            "{t}"
+        );
+        assert!(t.contains("0a1.3 (1 cells) at r2c5"), "{t}");
+        // Every cell taken: nothing to warn of.
+        assert_eq!(
+            unruled_text("screen_rooftop", &c, &[bar, blank, rest]),
+            None
+        );
     }
 }

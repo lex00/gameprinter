@@ -521,9 +521,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
     }
     // A worker's model fix that shows only inside clips, whose dry run
     // passed with nothing measured worse, lands with no question to the
-    // person (cards-must-say-what-changes).
+    // person (cards-must-say-what-changes), and so does one whose dry run
+    // measured the game closer to the original, holding every approved
+    // look (runner-yes-when-closer).
     for a in gp_mcp::asks::all(&home) {
-        if let Some(why) = clips_only_yes(&a, now)
+        if let Some(why) = clips_only_yes(&a, now).or_else(|| closer_yes(&a, now))
             && let Some(id) = a["id"].as_str()
             && gp_mcp::asks::answer(&home, id, gp_mcp::asks::Answer::Yes).is_ok()
         {
@@ -987,6 +989,48 @@ fn clips_only_yes(a: &Value, now: u64) -> Option<String> {
     let at = crate::gate::passed_clean(&gate, Path::new(&patch)).ok()?;
     Some(format!(
         "it changes only what clips show (a game played from power-on is as before), and its dry run passed at {at} with nothing measured worse, so it lands with no question (the owner's rule of 2026-11-22)"
+    ))
+}
+
+/// Why the runner says yes itself to open card `a`, or None: a worker's
+/// model gate (it cites a step) whose patch a dry run passed clean and
+/// scored closer to the original than the tip, no clip worse, every look
+/// the owner approved held (gate::passed_closer). The owner's rule of
+/// 2026-11-29 (runner-yes-when-closer): a fix the gate measures closer is
+/// the session's to answer. A judgment call stays the person's: a card
+/// whose look is a theme's pictures (what they look like is theirs to
+/// say), one that removes or replaces a clip, and one whose dry run
+/// measured nothing closer. The gate that lands it scores it again when
+/// main moved, and fails it as any other.
+fn closer_yes(a: &Value, now: u64) -> Option<String> {
+    if a["command"] != json!("model gate")
+        || !gp_mcp::asks::is_open(a, now)
+        || !a["step"].as_str().is_some_and(|s| !s.trim().is_empty())
+        || arg_values(a, "--look").iter().any(|l| l != "game")
+        || !arg_values(a, "--removes").is_empty()
+        || !arg_values(a, "--replaces").is_empty()
+    {
+        return None;
+    }
+    let patch = arg_values(a, "--patch").into_iter().next()?;
+    let gate = match arg_values(a, "--home").into_iter().next() {
+        Some(h) => PathBuf::from(h),
+        None => crate::gate::gate_home(None).ok()?,
+    };
+    let (at, closer) = crate::gate::passed_closer(&gate, Path::new(&patch)).ok()?;
+    let few: Vec<&str> = closer.iter().take(3).map(String::as_str).collect();
+    let more = match closer.len() {
+        n if n > 3 => format!(" and {} more", n - 3),
+        _ => String::new(),
+    };
+    Some(format!(
+        "its dry run passed at {at} and scored {} closer to the original ({}{more}) with none worse, every look you approved held, so it lands with no question (the owner's rule of 2026-11-29)",
+        if closer.len() == 1 {
+            "1 clip".to_owned()
+        } else {
+            format!("{} clips", closer.len())
+        },
+        few.join(", ")
     ))
 }
 
@@ -1454,6 +1498,7 @@ fn settle_row_by_card_rows(
         // its worker may go on with anything but a gate).
         o.insert("parked_ms".into(), json!(gp_mcp::asks::now_ms()));
         o.insert("parked".into(), json!(KEPT_GOING));
+        o.insert("blocker".into(), json!("iterating"));
         o.remove("waits_on");
         o.remove("waits_since");
         o.insert(
@@ -1469,10 +1514,14 @@ fn settle_row_by_card_rows(
                 o.insert("waits_on".into(), json!(on));
                 o.insert("waits_since".into(), json!(gp_mcp::asks::now_ms()));
                 o.remove("parked");
+                o.remove("blocker");
             }
             None => {
+                // The other card is the row's own: the park is on it, and
+                // ends once it is gone (crate::mechanic::blocker).
                 let why = format!("its card duplicated the card {}", d.other);
                 o.insert("parked".into(), json!(why));
+                o.insert("blocker".into(), json!("card"));
             }
         }
     }
@@ -1592,7 +1641,11 @@ fn wake_waiting(home: &Path, games: Option<&Path>, now: u64) -> Vec<(String, Str
             cards.landed.insert(row, l);
         }
     }
-    crate::mechanic::waits::wake(home, games, &cards)
+    let mut moved = crate::mechanic::waits::wake(home, games, &cards);
+    // A row parked on the person goes on once what it waited on is gone
+    // from their page (no-row-parked-on-owner).
+    moved.extend(crate::mechanic::blocker::wake(home, &cards));
+    moved
 }
 
 /// Moves each game's rows done for an hour, with no live worker and no
@@ -3329,7 +3382,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
             format!("When you ask the person to judge something they can see, give the row the clip that shows it: gp_run mechanic queue with game {game}, mechanic {row}, status \"asking you\", the question as note, clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (the theme it is about, or game). The row and its card then have LOOK AT IT, which sets it up on their screens, the original beside the model, and a look in the game's own pictures (look game) has CONFIRM: their CONFIRM, or a plain yes typed, is locked by gp serve's runner with no worker. When they say yes to such a look in other words, lock it: gp_run mechanic approve with game {game} and mechanic {row} (the clip must be in the corpus), and the model gate then fails a change that draws it further from the original."),
             format!("Land a change with git diff > a patch file in your worktree, then gp_run model gate with game {game}, patch FILE, message \"{game}: WHAT CHANGES. Expect: WHAT THE PERSON SEES. Checked: HOW\", clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (or game) for the clip that shows the change, see \"WHAT THE PERSON WILL SEE CHANGE IN THE GAME\" (one plain sentence, the question their card asks, for someone who hasn't read the code: no clip ids, frame numbers, addresses, file or function names), and clips_only when nothing changes in a game played from power-on (only what a clip that starts in the middle of play shows), and dry_run first; then the same without dry_run puts a card with LOOK AT IT on the person's page and the loop runs it on their YES (a clips_only card whose dry run passed with nothing worse lands with no question to them). Don't wait for it: say in your report that the card is up, and stop. Never run a gate from your shell, and never land onto your own branch."),
             format!("A row with a target (the TARGET line of mechanic show, a measure on the scoreboard) closes itself when gp serve's scoreboard measures it there; you don't set it done, and --status done is refused before. Without one, give it one as you start: gp_run mechanic queue with game {game}, mechanic {row}, target \"LINE sprites at least N of M\" (a line of {game}/scoreboard.toml), or measure_needed \"WHAT WOULD MEASURE IT\" when no line can."),
-            format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change is on a card: --status \"in line\"; the YES lands it and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
+            format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change is on a card: --status \"in line\"; the YES lands it and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
             format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A row about gp itself (its code, the loop, the gates) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
             format!("The person's page shows each row's plain sentence on its card in place of your note: when you set a row's status, give it plain \"ONE SENTENCE A PERSON CAN READ\" too (gp_run mechanic queue with game {game}, mechanic {row} and plain: what it is about or where it stands, with no addresses, row names or ids)."),
         ]);
@@ -4259,7 +4312,7 @@ fn park_stopped_row(home: &Path, rec: &Value) {
             .find(|r| r["mechanic"] == json!(row) && r["status"] != json!("done"))
             && !(r["parked"] == json!(why.as_str()) && r["status"] == json!("in line"))
         {
-            crate::mechanic::park_row(r, &why);
+            crate::mechanic::park_row(r, &why, Some(crate::mechanic::blocker::STOPPED));
         }
         Ok(())
     });
@@ -4501,6 +4554,98 @@ mod tests {
         let mut answered = only.clone();
         answered["state"] = json!("no");
         assert_eq!(clips_only_yes(&answered, now), None, "not open");
+    }
+
+    /// A worker's fix card whose dry run passed clean and scored a clip
+    /// closer to the original than the tip, none worse, gets the gate's
+    /// yes with why (runner-yes-when-closer); one whose dry run scored
+    /// nothing closer, kept no scores or let a regression pass, one looked
+    /// at in a theme's pictures, one that replaces or removes a clip, and
+    /// one raised outside a step keep asking the person.
+    #[test]
+    fn a_fix_its_dry_run_measured_closer_lands_with_no_question() {
+        let d = tempfile::tempdir().unwrap();
+        let gate = d.path().join("gate");
+        let patch = d.path().join("fix.patch");
+        fs::write(&patch, "diff --git a/g/model.toml b/g/model.toml\n").unwrap();
+        let now = 1_000_000;
+        let card = |extra: &[&str], step: &str| {
+            let mut argv = vec![
+                "--patch".to_owned(),
+                patch.to_string_lossy().into_owned(),
+                "--home".to_owned(),
+                gate.to_string_lossy().into_owned(),
+                "--clip".to_owned(),
+                "rooftop.hop.001".to_owned(),
+            ];
+            argv.extend(extra.iter().map(|s| (*s).to_owned()));
+            json!({"id": "ask-1", "command": "model gate", "state": "open", "made_ms": now - 1000,
+                "step": step, "argv": argv})
+        };
+        let fix = card(&["--look", "game"], "s000000000001");
+        let f = crate::gate::pass_by_diff(&gate, &patch).unwrap();
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let kept = |tolerated: Vec<String>| {
+            let p = crate::gate::DryPass {
+                tip: "a".repeat(40),
+                gp: "gp".into(),
+                kit_hash: "k".into(),
+                commit: "b".repeat(40),
+                at: "2026-11-29T12:00:00Z".into(),
+                remeasured: false,
+                tolerated,
+            };
+            fs::write(&f, serde_json::to_vec(&p).unwrap()).unwrap();
+        };
+        let scores = |name: &str, hop: u64, walk: u64| {
+            let clip = |id: &str, t: u64| json!({"id": id, "frames": 100, "frames_together": t});
+            let v = json!({"record": {"predicate": {"clips": [
+                clip("rooftop.hop.001", hop), clip("rooftop.walk.001", walk)]}}});
+            fs::write(
+                f.with_extension(format!("{name}.json")),
+                serde_json::to_vec(&v).unwrap(),
+            )
+            .unwrap();
+        };
+        assert_eq!(closer_yes(&fix, now), None, "no dry run passed");
+        kept(Vec::new());
+        assert_eq!(closer_yes(&fix, now), None, "no scores kept");
+        scores("tip", 40, 90);
+        scores("new", 40, 90);
+        assert_eq!(closer_yes(&fix, now), None, "nothing closer");
+        scores("new", 70, 90);
+        let why = closer_yes(&fix, now).expect("a clip closer, none worse");
+        assert!(
+            why.contains("2026-11-29T12:00:00Z")
+                && why.contains("1 clip closer")
+                && why.contains("rooftop.hop.001")
+                && why.contains("approved"),
+            "{why}"
+        );
+        assert!(
+            closer_yes(&card(&[], "s000000000001"), now).is_some(),
+            "no look named is the game's own"
+        );
+        for (extra, what) in [
+            (&["--look", "chalk"][..], "a theme's look"),
+            (&["--replaces", "rooftop.hop.001"][..], "replaces a clip"),
+            (&["--removes", "rooftop.walk.001"][..], "removes a clip"),
+        ] {
+            assert_eq!(
+                closer_yes(&card(extra, "s000000000001"), now),
+                None,
+                "{what}"
+            );
+        }
+        assert_eq!(closer_yes(&card(&[], ""), now), None, "no step");
+        let mut answered = fix.clone();
+        answered["state"] = json!("no");
+        assert_eq!(closer_yes(&answered, now), None, "not open");
+        kept(vec!["rooftop.walk.001: worse (reason)".into()]);
+        assert_eq!(closer_yes(&fix, now), None, "a regression let pass");
+        kept(Vec::new());
+        scores("new", 70, 80);
+        assert_eq!(closer_yes(&fix, now), None, "a clip scored worse");
     }
 
     fn s(id: &str, who: &str, touches: &[&str]) -> Value {

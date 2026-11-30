@@ -117,6 +117,13 @@ pub struct ArtSlot {
 pub struct Cast {
     pub name: String,
     pub look: String,
+    /// The character's own words for a frame, by its code (`"4d"`, or
+    /// `"4d@1"` for the code in one colour bank): its pose and expression,
+    /// in place of the code's words in `[art.frames]`, which every
+    /// character drawn with that code shares. `gp theme words frame`
+    /// writes them; `gp theme generate --enhance` reads them first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub frames: BTreeMap<String, String>,
 }
 
 impl ArtSlot {
@@ -240,6 +247,12 @@ pub struct Local {
     /// drawn as it flipped, resolved on the person's own lift.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_figures: BTreeMap<String, Vec<crate::theme_board_kit::FigureOf>>,
+    /// Each board screen's pieces, by its slot (`screen.NAME`): its cells
+    /// grouped by neighbouring tile families, each piece's size in cells
+    /// and its places in the room, mirrored or not, from the person's own
+    /// lift (crate::theme_board_kit::pieces_in).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_pieces: BTreeMap<String, Vec<crate::theme_board_kit::Piece>>,
     /// Each sprite frame's solid pixels in the original (its outline, for
     /// `gp theme fit --large --conform`), by art slot id, in frame order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -544,12 +557,16 @@ pub fn kit_with_local(
     problems.extend(crate::theme_words::check(&kit, &w.deny));
     // Pose words for codes this romset didn't show reach no prompt here,
     // but may on another's: they keep to the same words.
+    // A room's piece words reach the piece's prompt, so they keep to them
+    // as well.
     for aw in &w.art {
-        for (f, t) in &aw.frames {
+        let frames = aw.frames.iter().map(|(f, t)| ("frame", f, t));
+        let pieces = aw.pieces.iter().map(|(p, t)| ("piece", p, t));
+        for (what, f, t) in frames.chain(pieces) {
             let d = crate::theme_words::denied(t, &w.deny);
             if !d.is_empty() && !problems.iter().any(|p| p.contains(t.as_str())) {
                 problems.push(format!(
-                    "{} frame {f} holds {}: \"{t}\"",
+                    "{} {what} {f} holds {}: \"{t}\"",
                     aw.id,
                     d.join(", ")
                 ));
@@ -1719,6 +1736,22 @@ pub fn kit(
                 "\nfigures of {slot}: {} poses to draw whole, {mirrored} of them also cut flipped for the other side",
                 figs.len()
             ));
+        }
+        for (slot, pieces) in &local.board_pieces {
+            let places: usize = pieces.iter().map(|p| p.places.len()).sum();
+            let mirrored = pieces
+                .iter()
+                .flat_map(|p| &p.places)
+                .filter(|q| q.mirrored)
+                .count();
+            text.push_str(&format!(
+                "\npieces of {slot}: {} pieces to draw, placed {places} times in the room ({mirrored} of them mirrored)",
+                pieces.len()
+            ));
+        }
+        let words = crate::theme_words::load(&dir)?;
+        for w in crate::theme_board_kit::pieces_without_words(&local, words.as_ref()) {
+            text.push_str(&format!("\nwarning: {w}"));
         }
         for c in &local.board_cycles {
             let steps: Vec<String> = c

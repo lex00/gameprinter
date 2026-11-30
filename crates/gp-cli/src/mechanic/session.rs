@@ -257,6 +257,7 @@ pub(crate) fn answered_row(r: &mut Value, words: &str) {
     );
     o.insert("status".into(), json!("next"));
     o.remove("parked");
+    o.remove("blocker");
 }
 
 /// The mechanic the person has open in the page.

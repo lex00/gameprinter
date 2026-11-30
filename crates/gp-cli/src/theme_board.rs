@@ -836,6 +836,135 @@ fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u3
     }
 }
 
+/// A box of one screen (`[x, y, w, h]` in the board's picture's pixels)
+/// enlarged `scale` times, or the most that fits SMALL_PIECE, each pixel a
+/// square, on flat magenta; with `clear_black`, the screen's black turned
+/// magenta too. The box's scale with it.
+pub(crate) fn cut_box(
+    screen: &Rgba,
+    b: [u32; 4],
+    clear_black: bool,
+    scale: Option<u32>,
+) -> Result<(Rgba, u32)> {
+    let small = crate::theme_generate::SMALL_PIECE;
+    let [x0, y0, w, h] = b;
+    if w == 0 || h == 0 {
+        bail!("the box is empty");
+    }
+    if x0.saturating_add(w) > screen.width || y0.saturating_add(h) > screen.height {
+        bail!(
+            "the box {x0},{y0},{w}x{h} isn't inside the screen ({} by {})",
+            screen.width,
+            screen.height
+        );
+    }
+    let k = scale.unwrap_or_else(|| (small / w.max(h)).max(1));
+    if k == 0 || w * k > small || h * k > small {
+        bail!(
+            "the piece would be {} by {} pixels; a piece is at most {small} a side, never a whole screen (cut a smaller box)",
+            w * k,
+            h * k
+        );
+    }
+    let magenta = [255, 0, 255, 255];
+    let mut img = Rgba::new(w * k, h * k);
+    for y in 0..h {
+        for x in 0..w {
+            let c = screen.get(x0 + x, y0 + y);
+            let c = if c[3] < 128 || (clear_black && c[..3] == [0, 0, 0]) {
+                magenta
+            } else {
+                [c[0], c[1], c[2], 255]
+            };
+            for dy in 0..k {
+                for dx in 0..k {
+                    img.set(x * k + dx, y * k + dy, c);
+                }
+            }
+        }
+    }
+    Ok((img, k))
+}
+
+/// The name a screen box's piece is written as: `piece-SCREEN-X-Y-WxH.png`,
+/// never named like a screen, which `gp theme generate` keeps from a
+/// service.
+pub(crate) fn screen_piece_name(screen: &str, b: [u32; 4]) -> String {
+    let [x, y, w, h] = b;
+    format!("piece-{screen}-{x}-{y}-{w}x{h}.png")
+}
+
+/// `gp theme look piece --screen SLOT --box X,Y,WxH`: a box of a screen
+/// `gp theme look sheet` wrote, as a small piece on flat magenta for `gp
+/// theme generate`, a theme's background or thing redrawn from it. A
+/// picture of the ROM's game: written outside any repo.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_piece(
+    game_arg: &Path,
+    screen: &str,
+    b: [u32; 4],
+    clear_black: bool,
+    scale: Option<u32>,
+    sheet: Option<&Path>,
+    out: Option<&Path>,
+    paths: &Paths,
+) -> Result<Outcome> {
+    if screen.is_empty() || screen.contains(['/', '\\']) || screen.starts_with('.') {
+        bail!(
+            "`{screen}` isn't a screen's slot (the name of a file the sheet wrote, without .png)"
+        );
+    }
+    let sheet = match sheet {
+        Some(s) => s.to_path_buf(),
+        None => {
+            let game_dir = crate::theme_kit::template_dir(game_arg)?;
+            let (model, _) = crate::theme::read_model(&game_dir)?;
+            sheet_dir(&paths.home, &model.model.name)
+        }
+    };
+    let file = sheet.join(format!("{screen}.png"));
+    let pic = Rgba::load(&file).map_err(|e| {
+        anyhow!("{e}; `gp theme look sheet --game GAME` writes each screen the game shows there")
+    })?;
+    let out = out.map_or_else(
+        || sheet.join(screen_piece_name(screen, b)),
+        Path::to_path_buf,
+    );
+    let name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name.starts_with("screen") {
+        bail!(
+            "{} is named like a screen, which `gp theme generate` never sends; name it as a piece ({})",
+            out.display(),
+            screen_piece_name(screen, b)
+        );
+    }
+    if let Some(repo) = in_repo(&existing(&out)) {
+        bail!(
+            "{} is inside the repository {}: a piece is a picture of your ROM's game, which never goes in a repo",
+            out.display(),
+            repo.display()
+        );
+    }
+    let (img, k) = cut_box(&pic, b, clear_black, scale)?;
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(&out, img.png())?;
+    let [x, y, w, h] = b;
+    Ok(Outcome::ok(
+        json!({"out": out, "screen": screen, "box": b, "size": [img.width, img.height], "scale": k}),
+        format!(
+            "wrote {} ({} by {} pixels, {k} times the game's) from {screen} at {x},{y}, {w} by {h}; a picture of your ROM's game, never to commit\n",
+            out.display(),
+            img.width,
+            img.height
+        ),
+    ))
+}
+
 fn rgba_of(p: &gp_look::board::Picture) -> Rgba {
     let mut img = Rgba::new(SCREEN_SIZE[0], SCREEN_SIZE[1]);
     for (i, pen) in p.pens.iter().enumerate() {
@@ -1110,5 +1239,118 @@ high = { slot = "codes", column = 1 }
                 "the {what}'s outline is the body alone"
             );
         }
+    }
+
+    /// A made-up screen 512 by 480: grey everywhere, a black void right of
+    /// x 300, and a two-colour slab at 160,110 (red on top, blue under it)
+    /// 128 by 36.
+    fn made_up_screen() -> Rgba {
+        let mut s = Rgba::new(512, 480);
+        for y in 0..s.height {
+            for x in 0..s.width {
+                let c = if (160..288).contains(&x) && (110..128).contains(&y) {
+                    [200, 30, 30, 255]
+                } else if (160..288).contains(&x) && (128..146).contains(&y) {
+                    [30, 30, 200, 255]
+                } else if x >= 300 {
+                    [0, 0, 0, 255]
+                } else {
+                    [90, 90, 90, 255]
+                };
+                s.set(x, y, c);
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn a_box_of_a_screen_is_cut_into_a_small_piece() {
+        let small = crate::theme_generate::SMALL_PIECE;
+        let screen = made_up_screen();
+        // The slab once its size: every pixel as it was.
+        let (p, k) = cut_box(&screen, [160, 110, 128, 36], false, Some(1)).unwrap();
+        assert_eq!((p.width, p.height, k), (128, 36, 1));
+        assert_eq!(p.get(0, 0), [200, 30, 30, 255]);
+        assert_eq!(p.get(127, 35), [30, 30, 200, 255]);
+        // Left to fit, a box is enlarged to the most that fits a small
+        // piece, each pixel a square.
+        let (p, k) = cut_box(&screen, [280, 120, 40, 30], false, None).unwrap();
+        assert_eq!(k, small / 40);
+        assert_eq!((p.width, p.height), (40 * k, 30 * k));
+        assert!(p.width <= small && p.width + 40 > small);
+        let (p, k) = cut_box(&screen, [280, 120, 40, 30], false, Some(3)).unwrap();
+        assert_eq!((p.width, p.height, k), (120, 90, 3));
+        assert_eq!(p.get(0, 0), [200, 30, 30, 255]);
+        assert_eq!(p.get(23, 0), [200, 30, 30, 255]);
+        assert_eq!(p.get(24, 0), [90, 90, 90, 255]);
+        // The void's black stays, or turns magenta when asked.
+        assert_eq!(p.get(119, 89), [0, 0, 0, 255]);
+        let (p, _) = cut_box(&screen, [280, 120, 40, 30], true, Some(3)).unwrap();
+        assert_eq!(p.get(119, 89), [255, 0, 255, 255]);
+        assert_eq!(p.get(0, 0), [200, 30, 30, 255]);
+        // Never more than a small piece, never outside the screen.
+        assert!(cut_box(&screen, [0, 0, small + 1, 64], false, None).is_err());
+        assert!(cut_box(&screen, [160, 110, 64, 36], false, Some(small / 64 + 1)).is_err());
+        assert!(cut_box(&screen, [500, 470, 20, 20], false, None).is_err());
+        assert!(cut_box(&screen, [0, 0, 0, 8], false, None).is_err());
+
+        // From a sheet's folder: written beside it as a piece, which `gp
+        // theme generate` may send for a game played from its ROM, where
+        // the screen itself is refused.
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let sheet = sheet_dir(&paths.home, "rooftop");
+        fs::create_dir_all(&sheet).unwrap();
+        fs::write(sheet.join("screen_0100.png"), screen.png()).unwrap();
+        let game = home.path().join("no-game");
+        let b = [296, 140, 64, 56];
+        let cut = |slot: &str, black: bool, out: Option<&Path>| {
+            screen_piece(&game, slot, b, black, None, Some(&sheet), out, &paths)
+        };
+        let got = cut("screen_0100", true, None).unwrap();
+        let out = sheet.join("piece-screen_0100-296-140-64x56.png");
+        assert!(out.is_file(), "{}", got.text);
+        let p = Rgba::load(&out).unwrap();
+        let k = small / 64;
+        assert_eq!((p.width, p.height), (64 * k, 56 * k));
+        assert_eq!(p.get(p.width - 1, p.height - 1), [255, 0, 255, 255]);
+        let run = home.path().join("run");
+        let allowed: [&Path; 1] = [&run];
+        let refused = |f: &Path| crate::theme_generate::forbidden(f, &paths, &allowed, true);
+        assert_eq!(refused(&out), None);
+        assert!(refused(&sheet.join("screen_0100.png")).is_some());
+        // An out named like a screen, or inside a repo, is refused.
+        let named = home.path().join("screen-bar.png");
+        assert!(cut("screen_0100", false, Some(&named)).is_err());
+        fs::create_dir_all(home.path().join("repo/.git")).unwrap();
+        let inside = home.path().join("repo/bar.png");
+        assert!(cut("screen_0100", false, Some(&inside)).is_err());
+        assert!(!inside.exists() && !named.exists());
+        // A slot that isn't a file's name, or one the sheet never wrote.
+        assert!(cut("../x", false, None).is_err());
+        assert!(cut("screen_0200", false, None).is_err());
+
+        // The command takes a screen and its box, or pictures and -o.
+        use clap::{CommandFactory, Parser};
+        crate::Cli::command().debug_assert();
+        let parse = |a: &[&str]| {
+            let mut v = vec!["gp", "theme", "look", "piece", "--game", "rooftop"];
+            v.extend_from_slice(a);
+            crate::Cli::try_parse_from(v).is_ok()
+        };
+        let screen_box = ["--screen", "screen_0100", "--box", "160,110,128x36"];
+        assert!(parse(&screen_box));
+        assert!(parse(&[&screen_box[..], &["--clear-black"]].concat()));
+        assert!(parse(&["sprite-walker-4d@0,0", "-o", "/made/up/p.png"]));
+        assert!(!parse(&screen_box[..2]));
+        assert!(!parse(&screen_box[2..]));
+        assert!(!parse(&["--screen", "screen_0100", "--box", "160,110"]));
+        assert!(!parse(&["sprite-walker-4d@0,0"]));
+        let both = [&["sprite-walker-4d@0,0"], &screen_box[..]].concat();
+        assert!(!parse(&both));
     }
 }

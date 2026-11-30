@@ -94,7 +94,10 @@ pub struct GenerateArgs {
     /// A picture of the character itself, sent with each selected call as
     /// `@TAG` (`TAG=FILE`): an approved frame, so every other frame of the
     /// character keeps its face, hair, headwear and clothes. Each
-    /// frame made alone drifts into another figure.
+    /// frame made alone drifts into another figure. A TAG that is a
+    /// character's name in words.toml's `[[art.cast]]` (`_` for a space,
+    /// case aside) also picks that character's own frame words (`gp theme
+    /// words frame --character`) for a cell whose pose names nobody.
     #[arg(long = "character", value_name = "TAG=FILE")]
     pub character: Vec<String>,
     /// A picture of a character's face (its head alone), sent with each
@@ -112,14 +115,17 @@ pub struct GenerateArgs {
     /// --only: a cell, a slot or a sheet) is made by enhancing the
     /// original's own frame. `gp theme look piece` draws the cell's
     /// pictures (a figure's parts at their places) from the romset, and a
-    /// single-cell call on gen4_image_turbo (2 credits) sends only that
-    /// piece, asking for the same figure, pose, silhouette, proportions and
-    /// colors, sharper; the result goes into the cell for `gp theme fit`.
+    /// single-cell call on --enhance-model (seedream5.5 by default, 2
+    /// credits) sends only that piece, asking for the same figure, pose,
+    /// silhouette, proportions and colors, sharper; the result goes into
+    /// the cell for `gp theme fit`. An original game (no roms.toml) is
+    /// refused --enhance: its theme never sends the original.
     #[arg(long)]
     pub enhance: bool,
-    /// With --enhance: the model to redraw each frame on: gpt_image_2 (at
-    /// --quality: 1, 5 or 20 credits), gen4_image (8) or gen4_image_turbo
-    /// (2).
+    /// With --enhance: the model to redraw each frame on: seedream5.5 (the
+    /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
+    /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
+    /// or gemini_image3.1_flash (7).
     #[arg(long, default_value = "seedream5.5", value_parser = ["seedream5.5", "gpt_image_2", "gen4_image", "gen4_image_turbo", "nano_banana_2.1", "gemini_image3.1_flash"])]
     pub enhance_model: String,
     /// With --enhance: the folder `gp theme look sheet` wrote, passed to
@@ -155,7 +161,8 @@ pub struct GenerateArgs {
     /// With --enhance: turn each piece this many degrees clockwise (0, 90,
     /// 180 or 270) before it is sent, and the result back after. Turned,
     /// a figure is read for its shapes and drawn without a third-party
-    /// refusal; 90 by default.
+    /// refusal. 0 by default: Seedream draws the figure unturned (the
+    /// owner, 2026-11-29).
     #[arg(long, default_value_t = 0, value_parser = |v: &str| match v { "0" | "90" | "180" | "270" => Ok(v.parse::<u32>().unwrap_or(0)), _ => Err("0, 90, 180 or 270".to_owned()) })]
     pub rotate: u32,
     /// With --enhance: send each piece in shades of gray (its backdrop
@@ -983,7 +990,12 @@ pub const SMALL_PIECE: u32 = 256;
 /// results go. A theme of a game played from its ROM can't be played or
 /// passed off without that ROM, so a crop of the original helps the model
 /// and takes nothing from anyone (the owner, 2026-11-28).
-fn forbidden(f: &Path, paths: &Paths, allowed: &[&Path], rom_game: bool) -> Option<String> {
+pub(crate) fn forbidden(
+    f: &Path,
+    paths: &Paths,
+    allowed: &[&Path],
+    rom_game: bool,
+) -> Option<String> {
     let real = fs::canonicalize(f).unwrap_or_else(|_| f.to_owned());
     let name = real
         .file_name()
@@ -1832,9 +1844,20 @@ fn enhance_calls(
     part_box: Option<[u32; 4]>,
     add: Option<&str>,
     silhouette: bool,
+    characters: &[String],
 ) -> Result<(Vec<Call>, Vec<String>)> {
     // The game's own template and its slots' lines, from its words file.
     let kit_words = crate::theme_words::load(game).ok().flatten();
+    // The --character tags, which may name the character a cell is of,
+    // for its own frame words.
+    let tags: Vec<String> = characters
+        .iter()
+        .map(|c| {
+            c.split_once('=')
+                .map_or(c.as_str(), |x| x.0)
+                .replace('_', " ")
+        })
+        .collect();
     let template = kit_words
         .as_ref()
         .and_then(|w| w.enhance.as_ref())
@@ -2180,6 +2203,16 @@ fn enhance_calls(
             // The kit's words as they are now, else the sheet's copy; whole
             // (frame words have colons of their own).
             let pose = poses.get(&c.cell).map_or(c.pose.as_str(), String::as_str);
+            // The character's own words for the frame first (`gp theme
+            // words frame --character`), else the cell's.
+            let own = crate::theme_frame_words::enhance_pose(
+                kit_words.as_ref(),
+                &c.slot,
+                c.frame_names.first().map_or("", String::as_str),
+                pose,
+                &tags,
+            );
+            let pose = own.as_deref().unwrap_or(pose);
             let pose = pose.trim_end_matches(", the whole figure in one picture");
             if !pose.is_empty() {
                 if call.prompt.contains("{pose}") {
@@ -2867,6 +2900,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                 .transpose()?,
             a.enhance_add.as_deref(),
             a.silhouette,
+            &a.character,
         )?;
         for l in said {
             eprintln!("{l}");
@@ -3732,6 +3766,65 @@ mod tests {
             ["ref:style-board", "ref:turn-hero", "cell:A01"]
         );
         assert!(select(&m, &["nothing".into()]).is_err());
+    }
+
+    /// Row stale-theme-prose: the help of --enhance, --enhance-model and
+    /// --rotate says what the options do now: the model an enhance call is
+    /// made on is --enhance-model's default, with its credits, and --rotate
+    /// turns nothing unless asked.
+    #[test]
+    fn the_enhance_help_names_the_default_model_and_no_turn() {
+        let cmd = <GenerateArgs as clap::Args>::augment_args(clap::Command::new("generate"));
+        let arg = |id: &str| {
+            cmd.get_arguments()
+                .find(|a| a.get_id() == id)
+                .unwrap_or_else(|| panic!("no --{id}"))
+        };
+        let help = |id: &str| {
+            arg(id)
+                .get_long_help()
+                .or(arg(id).get_help())
+                .map(|h| h.to_string())
+                .unwrap_or_default()
+        };
+        let default = |id: &str| -> Vec<String> {
+            arg(id)
+                .get_default_values()
+                .iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect()
+        };
+        let model = default("enhance_model");
+        assert_eq!(model.len(), 1);
+        let model = &model[0];
+        let credits = rw::credits(model, "auto_1k", None, 1).unwrap();
+        let enhance = help("enhance");
+        assert!(
+            enhance.contains(&format!("{model} by default, {credits} credits")),
+            "--enhance's help doesn't name the model its calls go to: {enhance}"
+        );
+        assert!(
+            !enhance.contains("gen4_image_turbo"),
+            "--enhance's help names a model it isn't made on: {enhance}"
+        );
+        let models = help("enhance_model");
+        assert!(
+            models.contains(&format!("{model} (the default, {credits} credits")),
+            "--enhance-model's help doesn't give its default: {models}"
+        );
+        for m in arg("enhance_model").get_possible_values() {
+            assert!(
+                models.contains(m.get_name()),
+                "--enhance-model's help leaves out {}",
+                m.get_name()
+            );
+        }
+        assert_eq!(default("rotate"), ["0"]);
+        let rotate = help("rotate");
+        assert!(
+            rotate.contains("0 by default") && !rotate.contains("90 by default"),
+            "--rotate's help gives another default: {rotate}"
+        );
     }
 
     #[test]

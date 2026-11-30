@@ -583,10 +583,18 @@ fn keep_pass(
     if !end.remeasured {
         keep_tip_file(c, &end.commit, &end.json, &end.rows);
     }
-    // And by its patch's bytes, for a dry run stacked on it (`--after`).
+    // And by its patch's bytes, for a dry run stacked on it (`--after`),
+    // with the same scores beside it, which the runner reads to see the
+    // patch measured closer (passed_closer).
     if let Some(by) = pass_by_diff(&c.home, &item.patch.diff)
         && let Ok(b) = serde_json::to_vec(&kept)
     {
+        let (by_tip, by_new) = pass_scores(&by);
+        for (from, to) in [(&tip_file, &by_tip), (&new_file, &by_new)] {
+            if fs::copy(from, to).is_err() {
+                let _ = fs::remove_file(to);
+            }
+        }
         let _ = fs::write(by, b);
     }
 }
@@ -687,6 +695,67 @@ pub(crate) fn passed_clean(gate_home: &Path, patch: &Path) -> std::result::Resul
     Ok(kept.at)
 }
 
+/// When a dry run of `patch` passed clean ([`passed_clean`]) and its score
+/// was closer to the original than the tip's (the two kept beside its pass,
+/// [`pass_scores`]), with the clips it brought closer, else why not: what
+/// lets the runner say yes to a fix card itself (runner-yes-when-closer).
+/// Its pass held every look the owner approved too, since a dry run that
+/// draws one further from the original fails.
+pub(crate) fn passed_closer(
+    gate_home: &Path,
+    patch: &Path,
+) -> std::result::Result<(String, Vec<String>), String> {
+    let at = passed_clean(gate_home, patch)?;
+    let f = pass_by_diff(gate_home, patch).ok_or("its patch can't be read")?;
+    let (tip, new) = pass_scores(&f);
+    let read = |p: &Path| {
+        fs::read(p)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| rows_of(&v))
+            .filter(|r| !r.is_empty())
+    };
+    let (Some(tip), Some(new)) = (read(&tip), read(&new)) else {
+        return Err("its dry run kept no scores to compare".into());
+    };
+    if let Some((_, w)) = worse_each(&tip, &new).into_iter().next() {
+        return Err(format!("its dry run scored a clip worse ({w})"));
+    }
+    // Further in any way the gate lets pass (a clip short of its bars
+    // losing frames together) is no fix measured closer either.
+    if let Some(id) = closer_each(&new, &tip).into_iter().next() {
+        return Err(format!("its dry run scored {id} further from the original"));
+    }
+    let closer = closer_each(&tip, &new);
+    if closer.is_empty() {
+        return Err("its dry run scored no clip closer to the original".into());
+    }
+    Ok((at, closer))
+}
+
+/// Every clip `new` holds closer to the original than `base`, by ID: one
+/// that scores now and couldn't before, or that has more frames together
+/// over as many frames or a longer stretch together, and isn't worse
+/// otherwise. A clip only one of them has is never closer.
+pub(crate) fn closer_each(base: &Rows, new: &Rows) -> Vec<String> {
+    let longest = |r: &Row| r.longest.unwrap_or(0);
+    base.iter()
+        .filter_map(|(id, b)| {
+            let (_, n) = new.iter().find(|(i, _)| i == id)?;
+            let closer = match (&b.error, &n.error) {
+                (Some(_), None) => true,
+                (None, None) => {
+                    let together = n.frames == b.frames && n.together > b.together;
+                    let fewer = n.frames == b.frames && n.together < b.together;
+                    (together || longest(n) > longest(b)) && !fewer && longest(n) >= longest(b)
+                }
+                _ => false,
+            };
+            (closer && clip_worse(id, b, n).is_none()).then(|| id.clone())
+        })
+        .collect()
+}
+
 /// The commit a dry run of a patch made on cards `after` (asks' ids, in
 /// the order they were made) is stacked on: the newest of their dry runs'
 /// commits, when every one of them has a pass kept, each sits on the one
@@ -758,7 +827,10 @@ fn reuse_pass(c: &Ctx, item: &Item, tip: &str, lines: &mut Vec<String>) -> Optio
             let _ = fs::remove_file(p);
         }
         if let Some(p) = &by_diff {
-            let _ = fs::remove_file(p);
+            let (t, n) = pass_scores(p);
+            for p in [p, &t, &n] {
+                let _ = fs::remove_file(p);
+            }
         }
     };
     let gp = gp_mark(&this_gp().ok()?);
@@ -3790,6 +3862,19 @@ mod tests {
             ["g.a.001", "g.b.001"]
         );
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), v);
+        // The pass used, the scores kept by the patch's bytes went with it.
+        assert!(passed_closer(&home, &item.patch.diff).is_err());
+        // A pass kept with the tip's score has both by the patch's bytes,
+        // which tell a clip it scored closer (runner-yes-when-closer).
+        let tip_score = d.path().join("tip.json");
+        let t = score(json!([
+            {"id": "g.a.001", "frames": 10, "frames_together": 10},
+            {"id": "g.b.001", "frames": 20, "frames_together": 15},
+        ]));
+        fs::write(&tip_score, serde_json::to_vec(&t).unwrap()).unwrap();
+        keep_pass(&c, &item, &tip, &end, Some(&tip_score), Vec::new());
+        let (_, closer) = passed_closer(&home, &item.patch.diff).expect("closer");
+        assert_eq!(closer, ["g.b.001"]);
         // Another kit makes scores with other code, another game is
         // another score: neither reads it.
         assert!(kept_tip(&ctx("g", "kit2"), &made).is_none());

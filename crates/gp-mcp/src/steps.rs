@@ -267,7 +267,9 @@ pub fn worker_shell_write() -> Option<String> {
 
 /// The runner's heartbeats: each gp serve's runner writes its own,
 /// `runner-PID.json`, every look, so two servers on one home (two ports)
-/// don't write over each other.
+/// don't write over each other. gp serve refuses to start while another's
+/// process runs for the home, and `gp loop health` calls two a problem
+/// (gp-cli serve/mod.rs, `other_server`).
 pub fn beat_file(home: &Path) -> PathBuf {
     loop_dir(home).join(format!("runner-{}.json", std::process::id()))
 }

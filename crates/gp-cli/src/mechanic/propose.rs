@@ -627,6 +627,11 @@ fn settle<'a>(
             if let Some(s) = p.plain.map(str::trim).filter(|s| !s.is_empty()) {
                 r["plain"] = json!(s);
             }
+            // A new row has no card or iterating mark yet: its park waits
+            // on no one (crate::mechanic::blocker).
+            if parked.is_some() {
+                r["blocker"] = json!(super::blocker::LATER);
+            }
             if !p.clips.is_empty() {
                 r["seen_in"] = json!(p.clips);
             }
@@ -1258,6 +1263,8 @@ mod tests {
             "Parked: not a blocker for the first model step. Proposed by the loop: the hint names the wrong genre (from a smoke test)"
         );
         assert_eq!(q[0]["repo"], "tools");
+        // It waits on no one (no-row-parked-on-owner).
+        assert_eq!(q[0]["blocker"], "later");
 
         let mut q = read_queue(&f);
         q[0]["status"] = json!("next");

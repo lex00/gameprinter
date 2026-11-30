@@ -156,7 +156,15 @@ stage_piece door pieces/door.png 40 64
 | `#+ room_scroll PIECE DX EVERY` | Every draw of that piece in the room slides sideways as the game plays: `DX` stage pixels to the right (to the left when negative) every `EVERY` game frames. The piece shows only where its line laid it (a `room_fill`'s cells, a `room_mask`'s pixels, a `room_at` piece's own box) and comes round again at its own width, so clouds laid on a sky's cells, and on the sky's pixels in the cells it shares, drift behind a roof's edge. A piece wider than the screen with one airship painted on it lets the airship leave the screen wholly before it comes back. It counts the game's own frames, so a clip shows the same each time it plays |
 | `#+ room_front C0 R0 C1 R1` | The room drawn again over the bodies in the cells from column C0, row R0 to column C1, row R1, so a wall a body walks or is thrown into hides it there, where the original's own colours would show through |
 
-Cells are 16 board pixels square, so a slanted edge becomes a staircase of cells. A page built before these lines draws the board's own screen there. `gp theme look check` builds every room from your romset as the page does. A room line whose class finds no cell on a screen the game shows is a problem: change the class's tests until it finds the cells you mean. A `pic` or `timed` line that draws a screen as one picture is a problem too. So is a picture that is the game's own: the check holds each picture up to your romset's picture it stands for and refuses one whose pixels are the original's.
+Cells are 16 board pixels square, so a slanted edge becomes a staircase of cells. A page built before these lines draws the board's own screen there. `gp theme look check` builds every room from your romset as the page does. A room line whose class finds no cell on a screen the game shows is a problem: change the class's tests until it finds the cells you mean. A screen with cells none of its room's classes takes gets a warning, with how many and the first tiles and places: the page lays nothing on them, so the stage's flat backdrop shows there. A `pic` or `timed` line that draws a screen as one picture is a problem too. So is a picture that is the game's own: the check holds each picture up to your romset's picture it stands for and refuses one whose pixels are the original's.
+
+To start a room without writing every class by hand, draft it from the screen:
+
+```sh
+gp theme room draft . --game rooftop --screen screen_roof
+```
+
+It prints a room for that screen that covers every cell: the tiles drawn in one plain colour become a `backdrop` with one painting of the whole screen, a group of tiles the screen draws the same way two or more times (a door, a cask) becomes an item placed whole on a tile of its own, and every other tile gets a class and a piece one cell square, with the cell to draw it from. The `stage_piece` lines name the pictures still to draw, at their sizes, under `pieces/SCREEN/`. Add `--write` to put the lines into your art.txt; it won't write a room for a screen one of yours already builds. Masks, front boxes and runs are still yours to add.
 
 To see what your tests match, print a screen's cells:
 
@@ -212,6 +220,7 @@ reads the theme with the page's own rules reader and lists each problem by file 
 - Names: the original's names (the kit's `deny` list) in the package and the look, where players see them.
 - Sound: each role's files, in the order the game plays them. A problem: a file that isn't a 16-bit PCM WAV, is missing, or names a role the game hasn't got, a take put in `sound/roles/`, or a role with takes and no `sound/roles/` file. A warning: an effect with only one file. A note: a sound file in the folder that `look.txt` doesn't list.
 - ROM data: the same check as `gp template served`: no file may hold bytes from the ROM.
+- Ready to ship, with `--ship`: the theme is in its game's folder of the games repo (`GAME/themes/NAME`); `GAME/themes/README.md` has a row for it; `theme/made-from.txt` has a line `made-with TOOL...` naming each AI tool that made any of it (or `made-with none`), and the theme's README or its row names each; and every picture and sound is in Git LFS, with the file itself on disk where an LFS pointer would otherwise be. `gp registry publish` runs this check on a theme in a game's themes/ folder and publishes nothing while it finds a problem.
 
 - On the page: whether the page would offer the theme under Settings, Theme, read by the page's own code. The page names a theme by the part of its package name after the namespace (`turnips` for `lex00/turnips`), which must start with a lowercase letter and hold only lowercase letters, digits, `-` and `_`, and can't be `original`. Its folder is read as the page's ROM reader reads it, over the game's pictures, and a theme the page would leave out is named with why.
 

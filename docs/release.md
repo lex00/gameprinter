@@ -4,6 +4,8 @@ gp is released with chant's release train, as INTENTIUS/choudoufu and behold are
 
 Only the owner starts a release. An agent or a loop worker never runs `just release`, `chant release cut --yes` or `chant release publish`, and never pushes a release tag ([docs/workers.md](workers.md)).
 
+The scripts hold to it: `just release`, `just release-on-main` (`scripts/release/version-on-main.sh`) and `scripts/release/chant.sh`'s `release cut --yes` and `release publish` first run `scripts/release/person-only.sh`, which refuses them in an agent's shell, one where `GP_CALLER`, `AI_AGENT`, `CLAUDECODE`, `GP_STEP` or `GP_WORKER` is set (not empty or 0). The owner's own terminal sets none, so a release from there runs as before. In an agent's shell a step runs only on the person's go: `GP_RELEASE_ASK=ID` naming an ask in `$GP_HOME/work/asks` whose command is `release` and that they answered yes within the last 30 minutes. The first step takes that yes, and the same ask carries the rest of the release for 6 hours, so `just release` can still put the version on main after its run. `just release-plan`, `just release-build`, `just release-check` and `just release-workflow` publish nothing and run for anyone.
+
 ## Starting one
 
 1. Add a section to `CHANGELOG.md` for the version, `## gp 0.1.2` (a date may follow the version), with what changed, and land it on main.

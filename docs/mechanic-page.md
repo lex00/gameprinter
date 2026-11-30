@@ -202,7 +202,15 @@ The rebuild played live is the interpreter preview of the game's model
 (scripts/web/build-preview.sh), built on first use into
 `$GP_HOME/work/mechanic-preview/GAME/` (a few minutes the first time) and
 built again in the background when the model, its mapping, profiles, hooks,
-module or lifted assets, or the preview's crates, change. A game with hooks
+module or lifted assets, or the preview's crates, change. The preview's
+crates, its build script and its page scripts are the person's own
+gameprinter checkout's, on its branch: the one the server's checkout is a
+worktree of (`live::source`), as `gp theme look play` builds its page from
+the checkout it runs in. A published gp's checkout is the tool gate's tree,
+whose HEAD each gate try moves. On 2026-11-29 the screen page, built from
+a tree without the owner's branch's board code, drew a theme's colour-bank
+pictures as the originals while theme look play, built from that branch,
+drew them (row screen-page-banked-pictures). A game with hooks
 plays its module (`--module`, or `$GP_HOME/work/modules/GAME.wasm`). The
 server's pages are cross-origin isolated, since the module runs in a Worker
 with a shared buffer. The game's frame itself (the rebuild's preview, a
@@ -323,6 +331,17 @@ when the game has a `scoreboard.toml`, is its scoreboard: a line for each
 part of the game worked on, with its game state, background and sprites
 matched and how each moved, read from gp serve's `GET
 /api/scoreboard/GAME` every 20 seconds (docs/loop.md, The scoreboard).
+
+A theme folder made elsewhere (a fitted copy, say) goes in the PICTURES
+picker with `gp theme look stage DIR --game GAME`, never by copying folders
+into `$GP_HOME/work/themes/` by hand: it copies the folder's `theme/` there
+under its own package name's last part (or, with `--as-shipped`, under the
+id and package name of the game's shipped theme it stands in for), writes
+the journey that names the game, checks the copy with `gp theme look check`
+before the picker changes, and prints the picker's list as it now is. A
+copy of the person's at that id waits in `$GP_HOME/work/themes/.aside/ID/`
+until `gp theme look stage ID --game GAME --off` takes the staged one off
+and puts it back.
 
 Live, the person plays the original with the keyboard or a gamepad and the
 model follows on the frames the original read the pad on. RECORD (or R)

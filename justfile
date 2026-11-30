@@ -70,12 +70,14 @@ release-check ARCHIVE *ARGS:
 # for the run and, once it has passed, puts the released version on main
 # (just release-on-main), since Claude Code's plugin marketplace reads the
 # plugin from main. A failed run leaves main as it was. The owner's to run:
-# an agent never starts a release.
+# in an agent's shell it is refused unless GP_RELEASE_ASK names the person's
+# yes (scripts/release/person-only.sh).
 #   just release
 #   just release 0.2.0
 release label="auto":
     #!/usr/bin/env bash
     set -euo pipefail
+    bash scripts/release/person-only.sh "just release"
     before="$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
     gh workflow run release.yml --ref main -f label={{quote(label)}}
     run=""
@@ -99,7 +101,7 @@ release label="auto":
 # landings origin/main lacks, the commit goes on local main after them and
 # nothing is pushed. LABEL is the version or latest; a version with no
 # GitHub release is refused. `just release` runs it after a run passes. The
-# owner's to run.
+# owner's to run: refused in an agent's shell as `just release` is.
 #   just release-on-main latest
 #   just release-on-main 0.1.3
 release-on-main label="latest":
@@ -217,11 +219,22 @@ fmt:
 # that lists as no test fails, and so does a run that doesn't add up: each
 # slow run must pass exactly its tests, and the rest must filter out exactly
 # those, so every test runs once. Each run's output is in
-# TARGET/test-runs/; a failed run's is printed.
+# TARGET/test-runs/; a failed run's is printed. The tests run with no ROM and
+# no games checkout (row tests-run-without-roms): GP_GAMES_DIR is unset and
+# GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a shell's own
+# don't reach them; Moss Hop, built from source, is their game. The tool
+# gate's own test run sets the same.
 test:
     #!/usr/bin/env bash
     set -uo pipefail
     export GP_SLOW_TESTS=1
+    unset GP_GAMES_DIR
+    export GP_ROM_DIR={{quote(gp_home / "work" / "no-roms")}}
+    mkdir -p "$GP_ROM_DIR" || exit
+    if [ -n "$(ls -A "$GP_ROM_DIR")" ]; then
+        echo "tests: $GP_ROM_DIR holds files: empty it, since the tool's tests run with no ROM" >&2
+        exit 1
+    fi
     t() { cargo test -q --workspace --profile {{profile}} "$@"; }
     t --no-run || exit
     slow=$(find crates -name '*.rs' -print0 | xargs -0 awk '

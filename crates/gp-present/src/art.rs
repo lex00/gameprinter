@@ -320,7 +320,9 @@ pub enum OnRule {
 }
 
 impl OnRule {
-    fn build(&self) -> &str {
+    /// The picture the rule draws for.
+    #[must_use]
+    pub fn build(&self) -> &str {
         match self {
             OnRule::Pic(p) => &p.build,
             OnRule::Also(a) => &a.build,

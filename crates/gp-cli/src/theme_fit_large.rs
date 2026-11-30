@@ -1667,6 +1667,11 @@ pub(crate) fn fit_large(
     if let Ok(t) = fs::read_to_string(&rec_path) {
         for l in t.lines().skip(1) {
             let w: Vec<&str> = l.split_whitespace().collect();
+            // The tools that made the theme stay as they are.
+            if w.first() == Some(&crate::theme_look::ship::MADE_WITH) {
+                kept.push(w.join(" "));
+                continue;
+            }
             let at = match w.first() {
                 Some(&"cell") => 3,
                 Some(&"picture" | &"fit") => 2,

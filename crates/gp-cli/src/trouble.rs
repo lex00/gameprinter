@@ -311,6 +311,7 @@ fn moved_on(r: &mut Value, at: &[String], now: u64) -> bool {
     if let Some(o) = r.as_object_mut() {
         o.remove("parked");
         o.remove("parked_ms");
+        o.remove("blocker");
     }
     true
 }
@@ -542,7 +543,7 @@ pub(crate) fn restart_words(
 }
 
 /// Every server heartbeat on the home (gp_mcp::steps::beat).
-fn beats(home: &Path) -> Vec<Value> {
+pub(crate) fn beats(home: &Path) -> Vec<Value> {
     fs::read_dir(gp_mcp::steps::loop_dir(home))
         .into_iter()
         .flatten()
@@ -842,7 +843,7 @@ mod tests {
         let f = queue_file(&p, "made-up").unwrap();
         let mut q = read_queue(&f);
         assert_eq!(q[0]["trouble"]["commits"], json!(["aa015082"]));
-        crate::mechanic::park_row(&mut q[0], "a person's look");
+        crate::mechanic::park_row(&mut q[0], "a person's look", Some("later"));
         write_queue(&f, &q).unwrap();
         assert_eq!(t(&red("aa015082"))["moved"], json!(false));
         assert_eq!(read_queue(&f)[0]["status"], "in line");
@@ -854,7 +855,7 @@ mod tests {
         assert!(note.starts_with("Its trouble is now on b32f4590. Proposed"));
 
         let mut q = read_queue(&f);
-        crate::mechanic::park_row(&mut q[0], "again");
+        crate::mechanic::park_row(&mut q[0], "again", Some("later"));
         write_queue(&f, &q).unwrap();
         t(&red("c0ffee12"));
         let q = read_queue(&f);

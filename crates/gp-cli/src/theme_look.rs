@@ -27,8 +27,12 @@ use serde_json::{Value, json};
 use crate::Outcome;
 use crate::theme_kit::{ArtSlot, Kit};
 
+// Ready to ship from the games repo (`check --ship`, gp registry publish).
+pub(crate) mod ship;
+
 mod cells;
 mod sound;
+pub(crate) mod stage;
 
 #[derive(Subcommand)]
 pub enum LookCmd {
@@ -51,7 +55,12 @@ pub enum LookCmd {
     /// game's kit (every slot and pose drawn, nothing named the game lacks),
     /// how each picture sits on its body's box and feet row, names the kit
     /// denies, and ROM data (`gp template served`, when your ROM is here).
-    /// Exits 0 with no problems (warnings allowed), else 1.
+    /// With --ship, also whether it is ready to publish from the games
+    /// repo, as `gp registry publish` holds a theme there to. Exits 0 with
+    /// no problems (warnings allowed), else 1.
+    ///
+    /// Example: gp theme look check rooftop/themes/neon --game rooftop
+    /// --ship
     Check {
         /// The theme's folder (holding package.toml and theme/), or its
         /// theme/ folder.
@@ -63,6 +72,12 @@ pub enum LookCmd {
         /// accepts).
         #[arg(long)]
         rom: Option<PathBuf>,
+        /// Also check it is ready to ship: in GAME/themes/NAME of the games
+        /// checkout, with a row in GAME/themes/README.md, each AI tool its
+        /// made-from.txt names (`made-with TOOL...`, or `made-with none`)
+        /// named in its README, and its pictures and sound in Git LFS.
+        #[arg(long)]
+        ship: bool,
     },
     /// An arcade room's cells as its `#+ room` rules see them: a grid of the
     /// screen's 32 by 30 cells from your own romset, each with its tile code
@@ -172,6 +187,21 @@ pub enum LookCmd {
     /// ~/theme-shots --frames 600-900/30 --strip ~/strip.png --box
     /// 0,96,256,160 --find hero
     Play(Box<crate::theme_play::PlayArgs>),
+    /// Put a theme folder on gp serve's page for a game, so its theme menu
+    /// offers it: a copy under $GP_HOME/work/themes/ID whose journey names
+    /// the game, with the folder's own package name (NAMESPACE/NAME, ID
+    /// its last part) or, with --as-shipped, the package name of the
+    /// game's shipped theme of the same id, which it then stands in for.
+    /// The copy is checked first (gp theme look check; problems stop it
+    /// unless --anyway), a copy of yours at that id is set aside till
+    /// --off, and the menu the page now shows is printed. --off takes the
+    /// staged copy off and puts back what it set aside.
+    ///
+    /// Example: gp theme look stage ~/fitted/neon --game rooftop
+    /// --as-shipped
+    ///
+    /// Example: gp theme look stage neon --game rooftop --off
+    Stage(stage::StageArgs),
     /// For an arcade game drawn by its board's art: the names a theme may
     /// give the board's pictures that the game shows, and a contact sheet
     /// of each entity's sprite codes, from your own romset and the game's
@@ -247,13 +277,32 @@ pub enum LookCmd {
     ///
     /// Example: gp theme look piece --game rooftop sprite-walker-1f@0,0
     /// sprite-walker-24@32,0 -o ~/pieces/walker-step.png
+    ///
+    /// With --screen and --box, a box of one screen the sheet wrote (a
+    /// stretch of a floor, a shelf) instead, for a theme's backgrounds and
+    /// things: a small piece, written by default beside the sheet as
+    /// piece-SCREEN-X-Y-WxH.png.
+    ///
+    /// Example: gp theme look piece --game rooftop --screen screen_0100
+    /// --box 160,110,128x36 --clear-black
     Piece {
         /// The game: its folder, or its name in the games checkout.
         #[arg(long)]
         game: PathBuf,
         /// Each picture and its place in the piece, `PICTURE[@X,Y]`.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "screen", conflicts_with = "screen")]
         parts: Vec<String>,
+        /// A screen `gp theme look sheet` wrote (its slot, the file's name
+        /// without .png): cut --box out of it instead of drawing sprites.
+        #[arg(long, requires = "box_")]
+        screen: Option<String>,
+        /// The box of the screen, `X,Y,WxH` in the board's picture's pixels.
+        #[arg(long = "box", value_parser = parse_box, requires = "screen")]
+        box_: Option<[u32; 4]>,
+        /// Turn the screen's black (the void around a thing) into the
+        /// backdrop's magenta.
+        #[arg(long, requires = "screen")]
+        clear_black: bool,
         /// Your romset of the game (default: one under $GP_ROM_DIR the game
         /// accepts).
         #[arg(long)]
@@ -274,10 +323,27 @@ pub enum LookCmd {
         /// cuts is cut), without the props its `also` lines lay over it.
         #[arg(long)]
         theme: Option<PathBuf>,
-        /// The picture to write.
-        #[arg(long, short)]
-        out: PathBuf,
+        /// The picture to write (with --screen, default: the sheet's
+        /// folder, piece-SCREEN-X-Y-WxH.png).
+        #[arg(long, short, required_unless_present = "screen")]
+        out: Option<PathBuf>,
     },
+}
+
+/// `X,Y,WxH`, as 160,110,128x36.
+fn parse_box(s: &str) -> std::result::Result<[u32; 4], String> {
+    const SAY: &str = "X,Y,WxH, as 160,110,128x36";
+    let mut it = s.splitn(3, ',');
+    let (Some(x), Some(y), Some(wh)) = (it.next(), it.next(), it.next()) else {
+        return Err(SAY.into());
+    };
+    let [w, h] = parse_wxh(wh).map_err(|_| SAY)?;
+    Ok([
+        x.trim().parse().map_err(|_| SAY)?,
+        y.trim().parse().map_err(|_| SAY)?,
+        w,
+        h,
+    ])
 }
 
 fn parse_wxh(s: &str) -> std::result::Result<[u32; 2], String> {
@@ -291,7 +357,12 @@ fn parse_wxh(s: &str) -> std::result::Result<[u32; 2], String> {
 pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         LookCmd::Where(a) => crate::theme_where::run(a, paths),
-        LookCmd::Check { dir, game, rom } => check(dir, game, rom.as_deref(), paths),
+        LookCmd::Check {
+            dir,
+            game,
+            rom,
+            ship,
+        } => check_with(dir, game, rom.as_deref(), paths, *ship),
         LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Cells {
             dir,
@@ -321,6 +392,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             license,
         } => new(dir, game, name, title, license, &paths.home),
         LookCmd::Play(a) => crate::theme_play::run(a, paths),
+        LookCmd::Stage(a) => stage::run(a, paths),
         LookCmd::Sheet { game, rom, out } => {
             crate::theme_board::sheet(game, rom.as_deref(), out.as_deref(), paths)
         }
@@ -329,23 +401,39 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
         LookCmd::Piece {
             game,
             parts,
+            screen,
+            box_,
+            clear_black,
             rom,
             scale,
             sheet,
             least,
             theme,
             out,
-        } => crate::theme_board::piece(
-            game,
-            rom.as_deref(),
-            parts,
-            *scale,
-            sheet.as_deref(),
-            *least,
-            theme.as_deref(),
-            out,
-            paths,
-        ),
+        } => match (screen, box_) {
+            (Some(screen), Some(b)) => crate::theme_board::screen_piece(
+                game,
+                screen,
+                *b,
+                *clear_black,
+                *scale,
+                sheet.as_deref(),
+                out.as_deref(),
+                paths,
+            ),
+            _ => crate::theme_board::piece(
+                game,
+                rom.as_deref(),
+                parts,
+                *scale,
+                sheet.as_deref(),
+                *least,
+                theme.as_deref(),
+                out.as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("name the picture to write with -o"))?,
+                paths,
+            ),
+        },
     }
 }
 
@@ -361,6 +449,7 @@ enum Group {
     Fit,
     Words,
     Rom,
+    Ship,
 }
 
 impl Group {
@@ -373,6 +462,7 @@ impl Group {
             Group::Fit => "Fit (a first pass from the files alone: look at it in the game too)",
             Group::Words => "Names",
             Group::Rom => "ROM data",
+            Group::Ship => "Ready to ship (GAME/themes/NAME in the games repo)",
         }
     }
     fn key(self) -> &'static str {
@@ -384,6 +474,7 @@ impl Group {
             Group::Fit => "fit",
             Group::Words => "names",
             Group::Rom => "rom_data",
+            Group::Ship => "ship",
         }
     }
 }
@@ -442,6 +533,9 @@ impl Report {
         self.found.iter().filter(|f| f.level == l).count()
     }
 }
+
+// `gp theme room draft`: a screen's first room rules from its cells.
+pub(crate) mod room_draft;
 
 // ---------------------------------------------------------------------
 // The theme's folder.
@@ -930,9 +1024,20 @@ pub(crate) fn check(
     rom: Option<&Path>,
     paths: &Paths,
 ) -> Result<Outcome> {
+    check_with(dir, game_arg, rom, paths, false)
+}
+
+/// [`check`], with the ship check (`--ship`, [`ship`]) when `ship`.
+fn check_with(
+    dir: &Path,
+    game_arg: &Path,
+    rom: Option<&Path>,
+    paths: &Paths,
+    ship: bool,
+) -> Result<Outcome> {
     let game = game_of(game_arg)?;
     let built = build(&game, rom, paths);
-    let out = report(dir, &game, built, Some((rom, paths)))?;
+    let out = report_with(dir, &game, built, Some((rom, paths)), ship)?;
     // A theme copy's journey keeps its last check (crate::journeys).
     crate::journeys::note_check(&paths.home, dir, &out.json);
     Ok(out)
@@ -1084,6 +1189,17 @@ fn report(
     game: &Game,
     built: Result<Built, String>,
     rom_check: Option<(Option<&Path>, &Paths)>,
+) -> Result<Outcome> {
+    report_with(dir, game, built, rom_check, false)
+}
+
+/// [`report`], with the ship check when `ship`.
+fn report_with(
+    dir: &Path,
+    game: &Game,
+    built: Result<Built, String>,
+    rom_check: Option<(Option<&Path>, &Paths)>,
+    ship: bool,
 ) -> Result<Outcome> {
     let dir = &dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
     let folder = Folder::of(dir);
@@ -1395,6 +1511,15 @@ fn report(
     // ROM data, as `gp template served` checks it.
     if let Some((rom, paths)) = rom_check {
         rom_data(&folder, game, rom, paths, &mut r);
+    }
+
+    // Ready to ship from the games repo.
+    if ship {
+        let name = pkg.as_ref().and_then(|p| p.name.as_deref());
+        for f in ship::check(&folder.root, &folder.theme, &game.dir, name) {
+            let level = if f.problem { Level::Problem } else { Level::Ok };
+            r.add(Group::Ship, level, f.file.as_deref(), None, f.text);
+        }
     }
 
     Ok(finish(&folder, game, pkg.as_ref(), r))
@@ -1910,8 +2035,9 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
 /// An arcade game's rooms (`#+ room`), built as the page builds them from
 /// the screens in the person's lift: a rule whose class found no cell on
 /// a screen the game shows (every screen of its looks, or with a sheet
-/// those it showed) draws nothing there, and a piece no `stage_piece`
-/// gives is passed over.
+/// those it showed) draws nothing there, a screen's cells no class of its
+/// room takes show the stage's flat backdrop (a warning a screen), and a
+/// piece no `stage_piece` gives is passed over.
 fn room_checks(
     rules: &ArtRules,
     text: &str,
@@ -1942,6 +2068,26 @@ fn room_checks(
             ),
         );
     }
+    // A cell no class of its room takes shows the stage's flat backdrop
+    // (check-unruled-cells): one warning a screen the game shows.
+    for built in theme.rooms.iter().filter(|b| shown(&b.screen)) {
+        let (Some(room), Some(cells)) = (
+            theme.art.rules.rooms.get(built.room),
+            a.screen_cells(&built.screen),
+        ) else {
+            continue;
+        };
+        let classes = gp_present::art::room::classify(room, &cells);
+        if let Some(said) = cells::unruled_text(&built.screen, &cells, &classes) {
+            r.add(
+                Group::Kit,
+                Level::Warning,
+                Some(art_rel),
+                room_line(text, &built.screen),
+                said,
+            );
+        }
+    }
     for room in &rules.rooms {
         for place in &room.places {
             let missing: Vec<&str> = place
@@ -1967,6 +2113,16 @@ fn room_checks(
     for (line, said) in scroll_problems(rules) {
         r.add(Group::Kit, Level::Problem, Some(art_rel), Some(line), said);
     }
+}
+
+/// The art.txt line of the first `#+ room` naming `screen`.
+fn room_line(text: &str, screen: &str) -> Option<usize> {
+    text.lines()
+        .position(|l| {
+            let mut w = l.split_whitespace();
+            w.next() == Some("#+") && w.next() == Some("room") && w.any(|x| x == screen)
+        })
+        .map(|i| i + 1)
 }
 
 /// What is wrong with the `#+ under` lines, each with its line: a piece no
@@ -2591,6 +2747,8 @@ fn made_from(
             }
             // How fit fitted the pictures, no source of its own.
             ["fit", "model" | "outline", ..] => continue,
+            // The tools that made it, for the ship check (ship::made_with).
+            [w, ..] if *w == ship::MADE_WITH => continue,
             ["cell", sheet, cell, names @ ..] if !names.is_empty() => {
                 (names, From::Cell((*sheet).to_owned(), (*cell).to_owned()))
             }
@@ -2599,7 +2757,7 @@ fn made_from(
             }
             ["placed" | "hand", names @ ..] if !names.is_empty() => (names, From::Hand),
             _ => {
-                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...` or `fit model|outline NAME...`");
+                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...`, `fit model|outline NAME...` or `made-with TOOL...`");
                 continue;
             }
         };
@@ -3429,6 +3587,27 @@ fn finish(folder: &Folder, game: &Game, pkg: Option<&Pkg>, r: Report) -> Outcome
 // ---------------------------------------------------------------------
 // A new theme.
 
+/// The rules a new theme's README gives, one line each (row
+/// stale-theme-prose). An original game's theme, which plays with no ROM,
+/// is drawn with nothing of the original, not even traced. A ported game's
+/// (`needs_rom`) plays only from the player's own ROM, so its figures may
+/// be redrawn from small pieces of the original's sprites, as `gp theme
+/// generate --enhance` and `--shape` send them (the owner, 2026-11-28);
+/// its files still hold nothing read from the ROM.
+fn readme_rules(needs_rom: bool, deny: &str) -> String {
+    let stage = "A stage is never a picture here; the rules build it from your pieces over the level picture the player's own ROM gives.";
+    let ai = "If an AI tool made any of it, name the tool here, and make sure its terms let you share the result.";
+    if needs_rom {
+        format!(
+            "- Your own pictures: no character's name or logo from the original. This theme plays only from the player's own ROM, so a figure may be redrawn from a small piece of the original's own sprites (one sprite or figure, never a whole screen or level: `gp theme generate --enhance` or `--shape`); what goes here is the new drawing.\n- Nothing from the ROM in these files: no picture, sound or data read from it. {stage}\n- Sound of your own: no original melody, even played on other instruments.{deny}\n- {ai}\n"
+        )
+    } else {
+        format!(
+            "- Your own art only: no character's likeness, name or logo from the original, and nothing traced. No picture of the original goes to an image model.\n- Nothing from the ROM: no picture, sound or data read from it. {stage}\n- No names from the original.{deny}\n- {ai}\n"
+        )
+    }
+}
+
 fn new(
     dir: &Path,
     game_arg: &Path,
@@ -3561,10 +3740,11 @@ fn new(
             game.deny.join(", ")
         )
     };
+    let rules = readme_rules(game.needs_rom, &deny);
     let game_arg_s = game_arg.display();
     let road = play_road(&folder, &game);
     let readme = format!(
-        "# {title}\n\nA theme for {} on Game Printer: new pictures, drawn by you, for every body, stage and screen. The game plays as it always does; every body keeps its place and its hit box, and only the pictures change. A player picks it under Settings, Theme.\n\n## What's here\n\n- `package.toml` names the package, `{name}`, and its licence ({license}).\n- `theme/look.txt` names the look and its rules file.\n- `theme/art.txt` holds the rules (`gp-art 1`): which of the game's pictures each of yours replaces, and at what size. Each line marked TO DRAW is a picture still to make.\n- `theme/art/` holds your pictures, as PNG, at {scale} times the game's pixel size.\n\n## The rules\n\n- Your own art only: no character's likeness, name or logo from the original, and nothing traced.\n- Nothing from the ROM: no picture, sound or data read from it. A stage is never a picture here; the rules build it from your pieces over the level picture the player's own ROM gives.\n- No names from the original.{deny}\n- If an AI tool made any of it, name the tool here, and make sure its terms let you share the result.\n\n## Check it\n\n```sh\ngp theme look check . --game {game_arg_s}\n```\n\nIt reads the theme the way the page does and lists what is wrong and where, what is still to draw, how each picture sits on its body's box and feet row, names the theme may not use, and whether any file holds data from your ROM. Fix the problems first; warnings are worth a look.\n\n## See it in the game\n\n{}\n\nLook at every stage, every pose at game size, the deaths and the score display.\n\nKeep the pictures in Git LFS (`.gitattributes` does that once you run `git lfs install`).\n",
+        "# {title}\n\nA theme for {} on Game Printer: new pictures, drawn by you, for every body, stage and screen. The game plays as it always does; every body keeps its place and its hit box, and only the pictures change. A player picks it under Settings, Theme.\n\n## What's here\n\n- `package.toml` names the package, `{name}`, and its licence ({license}).\n- `theme/look.txt` names the look and its rules file.\n- `theme/art.txt` holds the rules (`gp-art 1`): which of the game's pictures each of yours replaces, and at what size. Each line marked TO DRAW is a picture still to make.\n- `theme/art/` holds your pictures, as PNG, at {scale} times the game's pixel size.\n\n## The rules\n\n{rules}\n## Check it\n\n```sh\ngp theme look check . --game {game_arg_s}\n```\n\nIt reads the theme the way the page does and lists what is wrong and where, what is still to draw, how each picture sits on its body's box and feet row, names the theme may not use, and whether any file holds data from your ROM. Fix the problems first; warnings are worth a look.\n\n## See it in the game\n\n{}\n\nLook at every stage, every pose at game size, the deaths and the score display.\n\nKeep the pictures in Git LFS (`.gitattributes` does that once you run `git lfs install`).\n",
         game.title,
         road.iter()
             .map(|l| format!("    {l}"))
@@ -4269,6 +4449,63 @@ mod tests {
         }
     }
 
+    /// Row stale-theme-prose: a new theme's README keeps an original
+    /// game's theme from tracing the original or sending it to an image
+    /// model, and tells a ported game's (a roms.toml) that its figures may
+    /// be redrawn from small pieces of the original's sprites, never a whole
+    /// screen, with nothing read from the ROM in its files.
+    #[test]
+    fn a_new_themes_readme_splits_its_rules_by_original_and_ported_game() {
+        let readme = |ported: bool| {
+            let g = tempfile::tempdir().unwrap();
+            game(g.path());
+            if ported {
+                put(g.path(), "roms.toml", b"");
+            }
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("bright");
+            new(
+                &dir,
+                g.path(),
+                "someone/bright",
+                "Bright",
+                "CC0-1.0",
+                Path::new("/no-gp-home"),
+            )
+            .unwrap();
+            fs::read_to_string(dir.join("README.md")).unwrap()
+        };
+        let original = readme(false);
+        assert!(original.contains("nothing traced"), "{original}");
+        assert!(
+            original.contains("No picture of the original goes to an image model"),
+            "{original}"
+        );
+        assert!(
+            original.contains("No names from the original."),
+            "{original}"
+        );
+        let ported = readme(true);
+        for gone in [
+            "nothing traced",
+            "likeness",
+            "No picture of the original goes",
+        ] {
+            assert!(
+                !ported.contains(gone),
+                "a ported game's README says `{gone}`:\n{ported}"
+            );
+        }
+        for want in [
+            "plays only from the player's own ROM",
+            "a small piece of the original's own sprites",
+            "never a whole screen or level",
+            "Nothing from the ROM in these files",
+        ] {
+            assert!(ported.contains(want), "no `{want}` in:\n{ported}");
+        }
+    }
+
     /// `look new` gives a theme a name a registry takes, its look id the
     /// name's last part; a name that breaks the rule is refused in one
     /// sentence offering the fixed name. A copy made before with an `_`
@@ -4790,5 +5027,37 @@ mod tests {
         let rules = read("#+ room_scroll clouds 1 0");
         assert_eq!(rules.skipped.len(), 1, "{:?}", rules.skipped);
         assert!(rules.rooms[0].scrolls.is_empty());
+    }
+
+    /// check-unruled-cells: a screen's cells its room's classes leave out
+    /// are warned of on the `#+ room` line that names the screen.
+    #[test]
+    fn cells_no_class_takes_are_warned_on_the_rooms_line() {
+        use gp_present::art::room::{Cell, Cells};
+        let text = "gp-art 1\nscale 2\nstage 2 0 0 0 0 0 0\nstage_piece p art/p.png 16 16\n#+ room screen_hilltop\n#+ room_cells roof tile=0xf4\n#+ room_fill roof p\n#+ room screen_rooftop screen_ledge\n#+ room_cells all\n#+ room_fill all p\n";
+        let rules = ArtRules::read(text).unwrap();
+        let tile = |tile: u16| Cell {
+            tile,
+            ..Cell::default()
+        };
+        let cells = Cells {
+            cols: 3,
+            rows: 1,
+            size: 16,
+            cells: vec![tile(0xf4), tile(0xa0), tile(0xa0)],
+        };
+        let classes = gp_present::art::room::classify(&rules.rooms[0], &cells);
+        let said = cells::unruled_text("screen_hilltop", &cells, &classes).unwrap();
+        assert!(
+            said.starts_with("2 cells of screen_hilltop are in no class")
+                && said.contains("0a0.0 (2 cells) at r0c1 r0c2"),
+            "{said}"
+        );
+        assert_eq!(room_line(text, "screen_hilltop"), Some(5));
+        assert_eq!(room_line(text, "screen_ledge"), Some(8));
+        assert_eq!(room_line(text, "screen_attic"), None);
+        // A class with no tests takes every cell: nothing to warn of.
+        let classes = gp_present::art::room::classify(&rules.rooms[1], &cells);
+        assert_eq!(cells::unruled_text("screen_ledge", &cells, &classes), None);
     }
 }

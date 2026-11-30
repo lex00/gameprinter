@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 pub(crate) mod archive;
 pub(crate) mod ask_look;
 mod autoplay;
+pub(crate) mod blocker;
 mod demo;
 pub(crate) mod detect;
 mod evidence;
@@ -490,7 +491,7 @@ pub enum MechanicCmd {
         mechanic: Option<String>,
         /// List the archive of finished rows: their notes, facts, session
         /// and landed commit, newest closed first.
-        #[arg(long, conflicts_with_all = ["status", "known", "reads", "opens", "out_of_scope", "in_scope", "repo", "clip", "no_clip", "target", "no_target", "measure_needed", "waits_on", "parked", "no_wait", "plain", "iterating", "no_iterating"])]
+        #[arg(long, conflicts_with_all = ["status", "known", "reads", "opens", "out_of_scope", "in_scope", "repo", "clip", "no_clip", "target", "no_target", "measure_needed", "waits_on", "parked", "blocker", "no_wait", "plain", "iterating", "no_iterating"])]
         archived: bool,
         #[arg(long, requires = "mechanic", value_parser = ["done", "asking you", "agent working", "in line", "next"])]
         status: Option<String>,
@@ -585,9 +586,18 @@ pub enum MechanicCmd {
         /// line", its note becomes "Parked: WHY." before the note it had
         /// (or --note's). A park, with this or --waits-on, isn't a hand fix
         /// of the loop's work, and setting a parked row next isn't either:
-        /// neither files a trouble row. Another status ends the park.
+        /// neither files a trouble row. Another status ends the park. A
+        /// park names what it waits on (--blocker).
         #[arg(long, value_name = "WHY", requires = "status")]
         parked: Option<String>,
+        /// What the park waits on (crate::mechanic::blocker): card (a card
+        /// of the row on the person's page, refused unless it is in play),
+        /// iterating (the person's LAND IT, refused unless the row is
+        /// marked iterating) or later (nothing now, no one). gp serve's
+        /// runner sends a row parked on the person back to next once its
+        /// card or iterating mark is gone.
+        #[arg(long, value_name = "KIND", requires = "parked", conflicts_with = "waits_on", value_parser = ["card", "iterating", "later"])]
+        blocker: Option<String>,
         /// End the row's wait without changing its status.
         #[arg(long, requires = "mechanic")]
         no_wait: bool,
@@ -1239,6 +1249,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             measure_needed,
             waits_on,
             parked,
+            blocker,
             no_wait,
             iterating,
             iterating_on,
@@ -1307,6 +1318,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     measure_needed: measure_needed.as_deref(),
                     waits_on: waits_on.as_deref(),
                     parked: parked.as_deref(),
+                    blocker: blocker.as_deref(),
                     no_wait: *no_wait,
                     iterating: iterating.as_deref(),
                     iterating_on,
@@ -1528,6 +1540,8 @@ struct RowChange<'a> {
     waits_on: Option<&'a str>,
     /// Why the row is parked in line (`--parked`).
     parked: Option<&'a str>,
+    /// What the park waits on (`--blocker`, crate::mechanic::blocker).
+    blocker: Option<&'a str>,
     no_wait: bool,
     /// Why the row is marked iterating (`--iterating`): no worker gates it
     /// (gp_mcp::iterating).
@@ -1563,8 +1577,10 @@ pub(crate) fn unparked_note(r: &Value) -> String {
 
 /// Parks row `r` in line on purpose, as `gp mechanic queue --status "in
 /// line" --parked WHY` does: "Parked: WHY." before its note (an earlier
-/// park's words taken off), `parked` and `parked_ms` set, its worker gone.
-pub(crate) fn park_row(r: &mut Value, why: &str) {
+/// park's words taken off), `parked` and `parked_ms` set, its worker gone,
+/// and what it waits on as `blocker` (crate::mechanic::blocker; None for a
+/// row that waits on another, whose `waits_on` says so).
+pub(crate) fn park_row(r: &mut Value, why: &str, blocker: Option<&str>) {
     let bare = unparked_note(r);
     let Some(o) = r.as_object_mut() else { return };
     let lead = parked_words(why);
@@ -1577,6 +1593,10 @@ pub(crate) fn park_row(r: &mut Value, why: &str) {
     o.insert("note".into(), json!(n));
     o.insert("parked".into(), json!(why.trim()));
     o.insert("parked_ms".into(), json!(gp_mcp::asks::now_ms()));
+    match blocker {
+        Some(b) => o.insert("blocker".into(), json!(b)),
+        None => o.remove("blocker"),
+    };
     o.remove("worker");
 }
 
@@ -1799,6 +1819,22 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             bail!("a parked row says why it waits (--parked WHY)");
         }
     }
+    // A park names what it waits on, and one on the person something their
+    // page shows them (no-row-parked-on-owner).
+    blocker::check_given(c.parked, c.blocker, c.waits_on.is_some())?;
+    if let (Some(k), Some(m)) = (c.blocker, mechanic) {
+        let card = (k == "card")
+            .then(|| crate::serve::runner::row_card(&paths.home, game, m, gp_mcp::asks::now_ms()))
+            .flatten()
+            .map(|(_, s)| s);
+        let iterating = c.iterating.is_some()
+            || read_queue(&f)
+                .iter()
+                .any(|r| r["mechanic"] == json!(m) && r.get("iterating").is_some());
+        if let Some(why) = blocker::refused(k, card, iterating) {
+            bail!("{m}: {why}");
+        }
+    }
     // A wait names a row there is, not the row itself, and parks it.
     let wait = match (c.waits_on, mechanic) {
         (Some(w), Some(m)) => {
@@ -1837,6 +1873,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         if !name_ok(m) {
             bail!("a mechanic name is lower-case letters, digits and dashes: {m}");
         }
+        let measure_required = gp_mcp::steps::settings(&paths.home).runner.measure_required;
         update_queue(&f, |q| {
             if !q.iter().any(|r| r["mechanic"] == json!(m)) {
                 if c.status.is_none() {
@@ -1891,7 +1928,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 // as `parked` so a later park replaces its words; another status,
                 // or a new note, ends it (and takes its words off a kept note).
                 match c.parked.filter(|_| st == "in line") {
-                    Some(why) => park_row(r, why),
+                    Some(why) => park_row(r, why, c.blocker),
                     None if st != "in line" || c.note.is_some() => {
                         if c.note.is_none() {
                             let bare = unparked_note(r);
@@ -1899,6 +1936,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                         }
                         if let Some(o) = r.as_object_mut() {
                             o.remove("parked");
+                            o.remove("blocker");
                         }
                     }
                     None => {}
@@ -2017,6 +2055,19 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             {
                 bail!("{m}: {why}");
             }
+            // A row set next with no measure would sit unrun: the runner
+            // starts no worker on it while measure_required is on
+            // (tools-row-needs-measure). Refused, so whoever sets it gives
+            // it one there and then, not by a hint they may not read.
+            if r["status"] == json!("next")
+                && (c.status == Some("next") || c.no_target)
+                && crate::steps::no_measure(r)
+                && measure_required
+            {
+                bail!(
+                    "{m} can't be next with no measure: the runner starts no worker on a row with neither a target nor words for what would measure it. Give it a target on a line of the scoreboard (--target \"LINE sprites at least N of M\"), or say what would measure it (--measure-needed WORDS)"
+                );
+            }
             if r["status"] != json!("done")
                 && r.get("target").is_none()
                 && r.get("measure_needed").is_none()
@@ -2104,6 +2155,9 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 l.push_str(&format!(
                     "\n    iterating: {w} (no worker gates it until the person presses LAND IT on the row)"
                 ));
+            }
+            if let Some(w) = blocker::words(r) {
+                l.push_str(&format!("\n    {w}"));
             }
             if let Some(t) = r["target_says"].as_str() {
                 l.push_str(&format!("\n    target: {t}"));
@@ -2431,6 +2485,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -2502,6 +2557,7 @@ mod tests {
         let later = RowChange {
             status: Some("next"),
             note: Some("measured again at $00A3"),
+            measure_needed: Some("the duck's frame on its clip"),
             ..plain
         };
         queue(&p, "test-hop", Some("mine"), &later).unwrap();
@@ -2546,6 +2602,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -2576,6 +2633,7 @@ mod tests {
         assert_eq!(row()["iterating_on"], json!(["test-hop/themes/night"]));
         let next = RowChange {
             status: Some("next"),
+            measure_needed: Some("the theme's look locked"),
             ..plain
         };
         queue(&p, "test-hop", Some("theme"), &next).unwrap();
@@ -2619,6 +2677,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -2628,6 +2687,7 @@ mod tests {
         };
         let fix = RowChange {
             status: Some("next"),
+            measure_needed: Some("a test of the fix"),
             ..plain
         };
         let set = |m: &str, c: &RowChange| queue(&p, "test-hop", Some(m), c);
@@ -2698,6 +2758,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -2716,6 +2777,7 @@ mod tests {
         set(&RowChange {
             status: Some("next"),
             note: Some("the duck is 2 frames late"),
+            measure_needed: Some("the duck's frame on its clip"),
             ..plain
         })
         .unwrap();
@@ -2735,9 +2797,23 @@ mod tests {
             };
             assert!(set(&c).is_err(), "{st} {why:?}");
         }
+        // A park names what it waits on, and one on the person needs what
+        // their page shows them: the row has no card, and isn't iterating
+        // (no-row-parked-on-owner).
+        for b in [None, Some("card"), Some("iterating")] {
+            let c = RowChange {
+                status: Some("in line"),
+                parked: Some("waits for the owner to look"),
+                blocker: b,
+                ..plain
+            };
+            assert!(set(&c).is_err(), "{b:?}");
+            assert!(!is_parked(&pic()), "{b:?}");
+        }
         let park = |why: &'static str| RowChange {
             status: Some("in line"),
             parked: Some(why),
+            blocker: Some("later"),
             ..plain
         };
         set(&park("a duplicate of the card for fix.")).unwrap();
@@ -2747,6 +2823,7 @@ mod tests {
             "Parked: a duplicate of the card for fix. the duck is 2 frames late"
         );
         assert_eq!(r["parked"], "a duplicate of the card for fix.");
+        assert_eq!(r["blocker"], "later");
         assert!(is_parked(&r));
         set(&park("game work stops")).unwrap();
         assert_eq!(
@@ -2768,6 +2845,7 @@ mod tests {
         let r = pic();
         assert_eq!(r["note"], "the duck is 2 frames late");
         assert!(r.get("parked").is_none());
+        assert!(r.get("blocker").is_none());
         assert!(!is_parked(&r));
         // A row proposed parked, or waiting on a row, is parked too.
         let proposed = json!({"status": "in line", "note": "Parked: later. x"});
@@ -2823,6 +2901,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -2938,21 +3017,6 @@ mod tests {
             Some("feel"),
             &RowChange {
                 status: Some("next"),
-                ..plain
-            },
-        )
-        .unwrap();
-        assert!(
-            o.json["hint"]
-                .as_str()
-                .unwrap()
-                .contains("--measure-needed")
-        );
-        let o = queue(
-            &p,
-            "test-hop",
-            Some("feel"),
-            &RowChange {
                 measure_needed: Some("a scoreboard line for the jump"),
                 ..plain
             },
@@ -2964,6 +3028,102 @@ mod tests {
             "{}",
             o.text
         );
+    }
+
+    /// tools-row-needs-measure: a row set next with neither a target nor
+    /// words for what would measure it is refused and writes nothing, since
+    /// the runner starts no worker on it; taking a next row's target off
+    /// is refused the same way. A row with words, a row for the train, a
+    /// row parked in line (which keeps the hint), and a home whose runner
+    /// starts every row (measure_required off) are let through.
+    #[test]
+    fn a_row_set_next_with_no_measure_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let none: &[String] = &[];
+        let plain = RowChange {
+            status: None,
+            note: None,
+            plain: None,
+            worker: None,
+            known: none,
+            reads: none,
+            opens: none,
+            out_of_scope: None,
+            in_scope: false,
+            repo: None,
+            clip: None,
+            no_clip: false,
+            target: None,
+            no_target: false,
+            measure_needed: None,
+            waits_on: None,
+            parked: None,
+            blocker: None,
+            no_wait: false,
+            iterating: None,
+            iterating_on: none,
+            no_iterating: false,
+            games: None,
+            under_step: false,
+        };
+        let next = RowChange {
+            status: Some("next"),
+            note: Some("the climb feels slow"),
+            ..plain
+        };
+        let f = queue_file(&p, "rooftop").unwrap();
+        let Err(e) = queue(&p, "rooftop", Some("climb"), &next) else {
+            panic!("a row set next with no measure was taken");
+        };
+        let e = e.to_string();
+        assert!(e.contains("--measure-needed"), "{e}");
+        assert!(e.contains("--target"), "{e}");
+        assert!(read_queue(&f).is_empty(), "nothing is written");
+        // In line, the row is no worker's yet: it keeps the hint.
+        let parked = RowChange {
+            status: Some("in line"),
+            ..next
+        };
+        let o = queue(&p, "rooftop", Some("climb"), &parked).unwrap();
+        assert!(
+            o.json["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--measure-needed")
+        );
+        // With words for what would measure it, next is taken.
+        let words = RowChange {
+            measure_needed: Some("a scoreboard line for the climb"),
+            ..next
+        };
+        queue(&p, "rooftop", Some("climb"), &words).unwrap();
+        assert_eq!(read_queue(&f)[0]["status"], "next");
+        // A next row whose only measure goes is refused.
+        let mut q = read_queue(&f);
+        q[0]["target"] = json!("level 1 sprites at least 1 of 2");
+        q[0].as_object_mut().unwrap().remove("measure_needed");
+        write_queue(&f, &q).unwrap();
+        let untarget = RowChange {
+            no_target: true,
+            ..plain
+        };
+        assert!(queue(&p, "rooftop", Some("climb"), &untarget).is_err());
+        assert!(read_queue(&f)[0]["target"].is_string());
+        // A row for the train has its measure in its work.
+        let train = RowChange {
+            iterating: Some("for the train"),
+            ..next
+        };
+        queue(&p, "rooftop", Some("ledge"), &train).unwrap();
+        // A home whose runner starts every row lets it through.
+        std::fs::create_dir_all(&p.home).unwrap();
+        std::fs::write(
+            p.home.join("loop.toml"),
+            "[runner]\nmeasure_required = false\n",
+        )
+        .unwrap();
+        queue(&p, "rooftop", Some("roof"), &next).unwrap();
     }
 
     /// `--look DIR` names a theme's folder: the row's clip keeps the id
@@ -3039,6 +3199,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -3167,6 +3328,7 @@ mod tests {
         assert!(queue(&p, "test-hop", Some("mug"), &off).is_err());
         let off = RowChange {
             status: Some("next"),
+            measure_needed: Some("the mug's frames on its clip"),
             ..off
         };
         let o = queue(&p, "test-hop", Some("mug"), &off).unwrap();
@@ -3204,6 +3366,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,
@@ -3322,6 +3485,7 @@ mod tests {
             measure_needed: None,
             waits_on: None,
             parked: None,
+            blocker: None,
             no_wait: false,
             iterating: None,
             iterating_on: none,

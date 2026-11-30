@@ -154,7 +154,7 @@ fn park_on(home: &Path, game: &str, row: &str, trouble: &str) -> Result<()> {
         };
         let why =
             format!("its workers failed too many tries; trouble row {trouble} has their endings");
-        crate::mechanic::park_row(r, &why);
+        crate::mechanic::park_row(r, &why, None);
         r["waits_on"] = json!(trouble);
         r["waits_since"] = json!(gp_mcp::asks::now_ms());
         Ok(())

@@ -23,6 +23,18 @@ Names come from the game's `labels.toml` in its folder, or `--labels FILE` (docs
 
 On an arcade romset it reads the main Z80's code instead (below).
 
+## The element dossier
+
+`gp element inputs` and `gp element explain` write the element-extraction skill's dossier as they run (row element-run-dossier). The element is `--element`, else `--entity`, else the measure's kind (`bodies.KIND[n].f`, `entities.KIND[n].f`), else, for explain, the mapping's object at the spot. With none, nothing is written and the output's last line says so; `--no-dossier` writes nothing.
+
+| File | What |
+|---|---|
+| `$GP_HOME/work/elements/GAME/ELEMENT.json` | The record (schema `gp element dossier 1`): every run's assets, routines, inputs, clips and gaps, merged. It holds no dates, so the same runs give the same record, and a run already in it changes nothing |
+| `$GP_HOME/work/elements/GAME/ELEMENT.md` | The skill's six tables, rewritten from the record on each run: Assets (the lockstep's slot, explain's object and pictures), Routines (each role a run saw, its caller, the clip that found it), Inputs (routine, label, role, how), Model (the model's `[entities.ELEMENT.*]` components and params; which inputs they read is step 4, by hand), Clips and Gaps (what the tools said they could not determine), then the checks |
+| `$GP_HOME/work/elements/notes-log.md` | The skill's notes log: one dated row a run that found a routine, an input or a gap the dossier hadn't got, with the steps and command that found it |
+
+Each clip's run is marked for "code before clips": a check when every routine it asked about (the writer of the byte or measure; what drew and moved the thing at the spot) was in the record before, found by an earlier run; a sample when this run found one. The checks name each routine no check has run yet. `gp element dossier --run games/GAME --element ELEMENT` prints the tables (`--json`: the record and `unchecked`).
+
 ## On an arcade game (Z80)
 
 `gp element inputs --run games/tapper --clip ID --frame N --byte ADDR` on an arcade game (port wave 6) slices the byte on the main Z80 (`crates/gp-cli/src/element_z80.rs`). The clip runs from power-on with gp-arcade's instruction trace and access log on over its own frames; on the frame the byte was last written, the slice walks back from the write through the registers the stored value came from, and the instructions that set them, up to 400 instructions. Each memory read on the way is an input, `value` or `index` (it set an address register the write or a later read went through), with its value and whether the frame wrote it first (`frame`) or it came from before (`before`); the conditional jumps run between the first input and the write are listed with the ways they went; the routine is the call or interrupt the write ran in. `--measure`, `--slot` and `--entity` need a lockstep against a model, which isn't run for an arcade game here yet, so `--byte` and `--frame` are required.
@@ -54,4 +66,4 @@ What it says, each part with where it came from (`from` in the JSON, schema `gp 
 
 It takes a few seconds on a clip whose score tape and start are kept; the output ends with how long the original, the code and the model took. `--no-model` leaves out the model's lockstep, the slowest part on a long clip. The first run after a new gp builds the game's module once.
 
-Through MCP it runs freely (`gp_run element explain`, a read). A turn that asks what something is shows in `gp mechanic show` with "asks what this is: answer from" and the call to run.
+Through MCP it runs freely (`gp_run element explain`, a read: it writes only the dossier in the work folder). A turn that asks what something is shows in `gp mechanic show` with "asks what this is: answer from" and the call to run.

@@ -84,7 +84,9 @@ pub enum RegistryCmd {
     /// doesn't offer a new version until gp registry reindex lists it, and
     /// doesn't install one whose namespace isn't granted (gp registry
     /// grant). On a git: target the checkout must be clean; gp pulls
-    /// origin first and commits "Publish NAME@VERSION".
+    /// origin first and commits "Publish NAME@VERSION". A theme in a game's
+    /// themes/ folder (GAME/themes/NAME) is published only when it is ready
+    /// to ship, as `gp theme look check DIR --game GAME --ship` checks it.
     ///
     /// Example: gp registry publish git:$HOME/gp-registry ./stage --name
     /// friend/night --version 0.9.0 --title "Night" --for acme/rooftop
@@ -1245,6 +1247,9 @@ pub fn publish_with(
     template_paths_guard(dir)?;
     let own = own_pictures_guard(dir, &paths.roms, &paths.home)?;
     let exact = crate::publish_rule::arcade_exact_guard(dir, kind)?;
+    // A theme in a game's themes/ folder of the games repo ships only
+    // ready (row theme-ship-check).
+    let shipped = crate::theme_look::ship::publish_guard(dir, name, kind)?;
     let mut o = writing(target, &format!("Publish {name}@{version}"), how, |t| {
         publish_inner(t, dir, (name, version), (kind, title), for_games, key)
     })?;
@@ -1260,6 +1265,11 @@ pub fn publish_with(
         o.text.push('\n');
         o.text.push_str(&line);
         o.json["arcade_exact"] = json!(line);
+    }
+    if let Some(line) = shipped {
+        o.text.push('\n');
+        o.text.push_str(&line);
+        o.json["ship_check"] = json!(line);
     }
     Ok(o)
 }

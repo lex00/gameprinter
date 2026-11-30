@@ -267,6 +267,13 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("theme look check", "check", "the theme"),
     ("theme look new", "start", "a new theme"),
     ("theme look cut", "cut", "a returned picture to size"),
+    ("theme look stage", "place", "the theme on your page"),
+    (
+        "theme steps start",
+        "start",
+        "a sprite's steps as cards on your page",
+    ),
+    ("theme steps run", "run", "a step you said yes to"),
     (
         "theme look take",
         "copy",
@@ -287,6 +294,7 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("theme fit", "fit", "the pictures to the game"),
     ("theme sheet", "write", "the prompts for the pictures"),
     ("theme style", "read", "the theme styles"),
+    ("theme words", "write", "a frame's prompt words"),
     ("theme paint", "paint", "stand-in pictures"),
     ("theme video", "make", "a video with the theme"),
     ("theme list", "list", "the game's themes"),
@@ -634,6 +642,10 @@ mod tests {
         assert_eq!(said("corpus score").doing, "scoring the game's tests");
         assert_eq!(said("theme look check").did, "Checked the theme");
         assert_eq!(said("theme look new").did, "Started a new theme");
+        assert_eq!(
+            said("theme look stage").did,
+            "Placed the theme on your page"
+        );
         // Anything else: the command path, never its help.
         assert_eq!(
             t("corpus reduce", Ended::As("failed".into()), 0),

@@ -125,6 +125,8 @@ pub struct ExplainArgs {
     /// The ROM; by default the one in $GP_ROM_DIR the package names.
     #[arg(long)]
     pub rom: Option<PathBuf>,
+    #[command(flatten)]
+    pub dossier: super::dossier::DossierArgs,
 }
 
 /// A box on the picture, in screen pixels.

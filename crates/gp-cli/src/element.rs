@@ -45,6 +45,10 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 
+/// The element dossier the commands write as they run (row
+/// element-run-dossier).
+#[path = "element_dossier.rs"]
+pub(crate) mod dossier;
 /// `gp element explain` (issue #10), in a file of its own.
 #[path = "element_explain.rs"]
 pub(crate) mod explain;
@@ -59,7 +63,8 @@ pub enum ElementCmd {
     /// The routine that wrote a measure's byte on a clip's first wrong
     /// frame, and every byte and branch condition its value depends on,
     /// each with its label and role: the element-extraction skill's steps
-    /// 2 and 3, from the original's trace. Read-only.
+    /// 2 and 3, from the original's trace. Writes only the element's
+    /// dossier and notes-log row in the work folder.
     Inputs(InputsArgs),
     /// What is at a spot of the screen on one frame of a clip, from
     /// evidence: the sprite or background tile drawn there (its slot or
@@ -67,11 +72,18 @@ pub enum ElementCmd {
     /// is with its values, the routine that drew it and the one that moves
     /// it with every input that code reads, what the model draws there and
     /// whether the two games agree on it, and what the tools could not
-    /// determine. Read-only. Answers a person's "what is this?" from the
-    /// page (docs/element.md, "What is at a spot").
+    /// determine. Writes only the object's dossier and notes-log row in
+    /// the work folder. Answers a person's "what is this?" from the page
+    /// (docs/element.md, "What is at a spot").
     ///
     /// Example: gp element explain --run games/GAME --clip rooftop.walk.001 --frame 120 --at 100,180
     Explain(explain::ExplainArgs),
+    /// An element's dossier, as gp element inputs and explain wrote it
+    /// while they ran ($GP_HOME/work/elements/GAME/ELEMENT.md): its
+    /// assets, routines, inputs, model, clips (each a check chosen from the
+    /// code or a sample) and gaps, and the routines no clip was chosen for
+    /// yet. Read-only.
+    Dossier(dossier::ShowArgs),
 }
 
 #[derive(Args, Clone, Default)]
@@ -130,21 +142,90 @@ pub struct InputsArgs {
     /// The ROM; by default the one in $GP_ROM_DIR the package names.
     #[arg(long)]
     pub rom: Option<PathBuf>,
+    #[command(flatten)]
+    pub dossier: dossier::DossierArgs,
 }
 
 pub(crate) fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         ElementCmd::Inputs(a) => {
-            let v = inputs(paths, a)?;
-            let text = text_of(&v);
+            let mut v = inputs(paths, a)?;
+            let element = a
+                .dossier
+                .element
+                .clone()
+                .or_else(|| a.entity.clone())
+                .or_else(|| v["measure"].as_str().and_then(dossier::kind_of));
+            v["dossier"] = write_dossier(
+                paths,
+                &a.dossier,
+                &a.run,
+                a.model.as_deref(),
+                element,
+                || dossier::from_inputs(&v),
+            )?;
+            let text = format!(
+                "{}\n{}",
+                text_of(&v).trim_end(),
+                dossier::line(&v["dossier"])
+            );
             Ok(Outcome::ok(v, text))
         }
         ElementCmd::Explain(a) => {
-            let v = explain::explain(paths, a)?;
+            let mut v = explain::explain(paths, a)?;
+            let element = a
+                .dossier
+                .element
+                .clone()
+                .or_else(|| v["object"]["entity"].as_str().map(str::to_owned));
+            v["dossier"] = write_dossier(
+                paths,
+                &a.dossier,
+                &a.run,
+                a.model.as_deref(),
+                element,
+                || dossier::from_explain(&v),
+            )?;
+            let text = format!(
+                "{}\n{}",
+                v["words"].as_str().unwrap_or("").trim_end(),
+                dossier::line(&v["dossier"])
+            );
+            Ok(Outcome::ok(v, text))
+        }
+        ElementCmd::Dossier(a) => {
+            let v = dossier::show(paths, a)?;
             let text = v["words"].as_str().unwrap_or("").to_owned();
             Ok(Outcome::ok(v, text))
         }
     }
+}
+
+/// Adds a run to its element's dossier: null when no element is named,
+/// a string saying why when it was asked not to.
+fn write_dossier(
+    paths: &Paths,
+    d: &dossier::DossierArgs,
+    game: &Path,
+    model: Option<&Path>,
+    element: Option<String>,
+    finding: impl FnOnce() -> dossier::Finding,
+) -> Result<Value> {
+    if d.no_dossier {
+        return Ok(json!("--no-dossier"));
+    }
+    let Some(element) = element else {
+        return Ok(Value::Null);
+    };
+    let model_dir = model.unwrap_or(game);
+    dossier::record(
+        &paths.home,
+        game,
+        model_dir,
+        &element,
+        &finding(),
+        &crate::game_new::today(),
+    )
 }
 
 /// A byte to slice.

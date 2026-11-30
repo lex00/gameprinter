@@ -650,6 +650,18 @@ pub const ROWS: &[Row] = &[
         "gp theme look check THEME --game GAME until it reports no problems",
     ),
     r(
+        "theme look stage",
+        &THEME,
+        8,
+        "the theme in the page's menu: a look on the page, then gp theme look stage ID --game GAME --off",
+    ),
+    r(
+        "theme steps start",
+        &THEME,
+        6,
+        "the first step's card on the person's page: each YES runs its step and puts up the next",
+    ),
+    r(
         "theme look cut",
         &THEME,
         7,

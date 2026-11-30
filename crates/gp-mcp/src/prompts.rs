@@ -301,6 +301,76 @@ mod tests {
         );
     }
 
+    /// Row stale-theme-prose: what may go to an image model differs by
+    /// game. An original game's theme sends only our own files; a ported
+    /// game's (played from the player's own ROM) may send a small piece of
+    /// the original's sprites, as `gp theme generate --enhance` does, and
+    /// its characters are enhanced from those pieces with no style board
+    /// first, on the enhance model's default and unturned. The skill and
+    /// docs/theme-kit.md say each by game, not "never" for both.
+    #[test]
+    fn the_theme_prose_splits_what_goes_to_a_model_by_original_and_ported_game() {
+        let skill = body(find("theme-generation").unwrap());
+        let section = |head: &str| -> &'static str {
+            let start = skill.find(head).unwrap_or_else(|| panic!("no {head}"));
+            let rest = &skill[start + head.len()..];
+            &rest[..rest.find("\n## ").unwrap_or(rest.len())]
+        };
+        let sent = section("## The owner's rules")
+            .lines()
+            .find(|l| l.contains("image model"))
+            .expect("the owner's rules say nothing of what goes to an image model");
+        for want in ["original game", "ported game", "small piece", "--enhance"] {
+            assert!(
+                sent.contains(want),
+                "the rule on what is sent lacks `{want}`: {sent}"
+            );
+        }
+        let step6 = section("## 6. ");
+        let para = |key: &str| -> &str {
+            step6
+                .split("\n\n")
+                .find(|p| p.contains(key))
+                .unwrap_or_else(|| panic!("step 6 has no paragraph on {key}:\n{step6}"))
+        };
+        assert!(para("style board").starts_with("Order for an original game"));
+        let ported = para("ported game (one with a `roms.toml`)");
+        for want in [
+            "--enhance",
+            "--character",
+            "seedream5.5 by default",
+            "`--rotate` stays 0",
+        ] {
+            assert!(
+                ported.contains(want),
+                "step 6's ported game lacks `{want}`:\n{ported}"
+            );
+        }
+        for l in step6.lines().filter(|l| l.contains("gen4_image_turbo")) {
+            assert!(
+                l.contains("original game"),
+                "turbo isn't kept to an original game: {l}"
+            );
+        }
+
+        const KIT: &str = include_str!("../../../docs/theme-kit.md");
+        assert!(
+            !KIT.contains("never an image reference for new art"),
+            "docs/theme-kit.md still says the local part is never sent, for every game"
+        );
+        let local = KIT
+            .lines()
+            .find(|l| l.starts_with("| The local part |"))
+            .unwrap();
+        let what_is_sent = &KIT[KIT.find("### What is sent").unwrap()..];
+        let what_is_sent = &what_is_sent[..what_is_sent.find("\n### Tests").unwrap()];
+        for (what, text) in [("the local part", local), ("What is sent", what_is_sent)] {
+            for want in ["original game", "ported game", "256"] {
+                assert!(text.contains(want), "{what} lacks `{want}`: {text}");
+            }
+        }
+    }
+
     /// The audit of what the prompts and the sessions' memory notes ask of
     /// an agent (row skills-memory-audit): a rule only words hold works only
     /// while an agent reads and follows them, so each is held by code, or a

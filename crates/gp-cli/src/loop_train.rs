@@ -243,7 +243,7 @@ pub(crate) fn hand_out(
         let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(row)) else {
             bail!("{game}'s quest log has no row {row}");
         };
-        crate::mechanic::park_row(r, &why);
+        crate::mechanic::park_row(r, &why, None);
         if let Some(o) = r.as_object_mut() {
             o.remove("train");
         }

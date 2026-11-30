@@ -1205,6 +1205,73 @@ fn same_files_on(repo: &std::path::Path, commit: &str, tip: &str) -> Option<Stri
     })
 }
 
+/// Two or more gp serve on one home (one-serve-per-home), as a problem's
+/// words: each has a runner, and two start workers on the same steps and
+/// run a YES twice. `servers` is each live one's pid and port.
+fn servers_problem(servers: &[(u64, Option<u64>)]) -> Option<String> {
+    if servers.len() < 2 {
+        return None;
+    }
+    let each: Vec<String> = servers
+        .iter()
+        .map(|(pid, port)| match port {
+            Some(p) => format!("{pid} on port {p}"),
+            None => pid.to_string(),
+        })
+        .collect();
+    Some(format!(
+        "{} gp serve run for this home ({}): each has a runner, and two start workers on the same steps and run a YES twice (a second runner once landed a card on a worker's branch). Stop all but one (kill PID); gp serve refuses to start beside another.",
+        servers.len(),
+        each.join(", ")
+    ))
+}
+
+/// What is wrong with the games checkout gp serve `pid` serves (`games`,
+/// from its own file), as a problem's words; None when nothing is. A
+/// folder that holds no game, a worker's worktree, or another folder than
+/// `expected` (the checkout this health was pointed at) gives the page the
+/// wrong games and themes: a serve started away from the games checkout
+/// once showed an empty theme menu.
+fn serve_games_problem(
+    pid: u64,
+    games: &std::path::Path,
+    expected: Option<&std::path::Path>,
+    home: &std::path::Path,
+) -> Option<String> {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let fix = expected.map_or_else(
+        || "--games set to the games checkout (or GP_GAMES_DIR)".to_owned(),
+        |e| format!("--games {}", e.display()),
+    );
+    let holds_game = std::fs::read_dir(games).is_ok_and(|rd| {
+        rd.filter_map(Result::ok)
+            .any(|e| e.path().join("roms.toml").is_file())
+    });
+    if !holds_game {
+        return Some(format!(
+            "gp serve {pid} serves the games in {}, which holds no game (no GAME/roms.toml): its page has no games and no themes to pick. Restart it with {fix}.",
+            games.display()
+        ));
+    }
+    let g = canon(games);
+    if g.starts_with(canon(&gp_mcp::steps::loop_dir(home).join("trees"))) {
+        return Some(format!(
+            "gp serve {pid} serves the games in {}, a loop worker's worktree, not the person's games checkout. Restart it with {fix}.",
+            games.display()
+        ));
+    }
+    if let Some(e) = expected
+        && canon(e) != g
+    {
+        return Some(format!(
+            "gp serve {pid} serves the games in {}, not the games checkout {} (--games or GP_GAMES_DIR): its page shows that folder's games and themes. Restart it with {fix}.",
+            games.display(),
+            e.display()
+        ));
+    }
+    None
+}
+
 fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Value {
     use std::fs;
     use std::time::UNIX_EPOCH;
@@ -1227,6 +1294,23 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         .map_or(0, |d| d.as_millis() as u64);
     let dir = gp_mcp::steps::loop_dir(home);
     let mut live = 0;
+    // Each live server's pid and port, and the games checkout it is held
+    // to: the one this health was pointed at (--games, else GP_GAMES_DIR),
+    // unless that is a worker's own worktree (a game step's GP_GAMES_DIR).
+    let mut servers: Vec<(u64, Option<u64>)> = Vec::new();
+    let trees = std::fs::canonicalize(dir.join("trees")).unwrap_or_else(|_| dir.join("trees"));
+    let expected_games = games_dir
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("GP_GAMES_DIR")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .filter(|g| {
+            !std::fs::canonicalize(g)
+                .unwrap_or_else(|_| g.clone())
+                .starts_with(&trees)
+        });
     for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         if !(n.starts_with("runner") && n.ends_with(".json")) {
@@ -1261,6 +1345,17 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Value::Null);
         let started_ms = own["started_ms"].as_u64().unwrap_or(started_ms);
+        servers.push((pid, own["port"].as_u64()));
+        if let Some(g) = own["games"].as_str()
+            && let Some(p) = serve_games_problem(
+                pid,
+                std::path::Path::new(g),
+                expected_games.as_deref(),
+                home,
+            )
+        {
+            bad(&mut lines, &mut problems, p);
+        }
         if age > 30 {
             bad(
                 &mut lines,
@@ -1329,6 +1424,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 lines.extend(under);
             }
         }
+    }
+    if let Some(p) = servers_problem(&servers) {
+        bad(&mut lines, &mut problems, p);
     }
     if live == 0 {
         bad(&mut lines, &mut problems, "No gp serve runs for this home: start one (gp serve --port 7796 --games DIR --clip-agent claude).".into());
@@ -2035,6 +2133,56 @@ fn set_aside(games: &std::path::Path, game: &str, dry_run: bool, day: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// one-serve-per-home: two servers on a home are a problem naming each
+    /// pid and port; one is none.
+    #[test]
+    fn two_servers_on_one_home_are_a_problem() {
+        assert_eq!(servers_problem(&[]), None);
+        assert_eq!(servers_problem(&[(41, Some(7796))]), None);
+        let p = servers_problem(&[(41, Some(7796)), (52, None)]).unwrap();
+        assert!(
+            p.starts_with("2 gp serve run for this home (41 on port 7796, 52)"),
+            "{p}"
+        );
+        assert!(p.contains("Stop all but one"), "{p}");
+    }
+
+    /// one-serve-per-home: a serve's games folder is a problem when it
+    /// holds no game, is a worker's worktree, or isn't the checkout health
+    /// was pointed at; the right checkout is none.
+    #[test]
+    fn a_serve_away_from_the_games_checkout_is_a_problem() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let games = t.path().join("games");
+        let game = |root: &std::path::Path| {
+            std::fs::create_dir_all(root.join("rooftop")).unwrap();
+            std::fs::write(root.join("rooftop/roms.toml"), "").unwrap();
+        };
+        game(&games);
+        assert_eq!(serve_games_problem(7, &games, Some(&games), &home), None);
+        assert_eq!(serve_games_problem(7, &games, None, &home), None);
+
+        let empty = t.path().join("elsewhere");
+        std::fs::create_dir_all(&empty).unwrap();
+        let p = serve_games_problem(7, &empty, Some(&games), &home).unwrap();
+        assert!(p.contains("holds no game"), "{p}");
+        assert!(p.contains(&format!("--games {}", games.display())), "{p}");
+
+        let tree = gp_mcp::steps::loop_dir(&home).join("trees/s1");
+        game(&tree);
+        let p = serve_games_problem(7, &tree, None, &home).unwrap();
+        assert!(p.contains("a loop worker's worktree"), "{p}");
+
+        let other = t.path().join("other");
+        game(&other);
+        let p = serve_games_problem(7, &other, Some(&games), &home).unwrap();
+        assert!(
+            p.contains(&format!("not the games checkout {}", games.display())),
+            "{p}"
+        );
+    }
 
     /// The line under the games checkout's problem names the files, git's
     /// changed ones apart from those it doesn't track, a few of each.

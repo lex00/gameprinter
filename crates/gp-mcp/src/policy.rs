@@ -389,6 +389,7 @@ pub const TABLE: &[Row] = &[
         ),
     ),
     r("theme look sheet", J, Write),
+    r("theme look stage", J, Write),
     r("theme look take", J, Write),
     r("theme look where", J, Write),
     r("theme paint", J, Write),
@@ -399,6 +400,8 @@ pub const TABLE: &[Row] = &[
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme publish", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("theme recheck", O, Rule::Ask(Ask::Publish, DRY_RUN)),
+    r("theme room draft", J, Write),
+    r("theme scenery", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme schema", D, Read),
     r("theme sheet", J, Write),
     r("theme sound accept", J, Rule::Refuse(PERSON_DECIDES_SOUND)),
@@ -406,10 +409,16 @@ pub const TABLE: &[Row] = &[
     r("theme sound propose", J, Read),
     r("theme sound reject", J, Rule::Refuse(PERSON_DECIDES_SOUND)),
     r("theme sound undo", J, Rule::Refuse(PERSON_DECIDES_SOUND)),
+    // A step's YES on the page runs it (theme-enhance-hand-steps-cards);
+    // one called by an agent asks the same yes, and refuses a step whose
+    // own card has none.
+    r("theme steps run", J, Rule::Ask(Ask::Spend, &[])),
+    r("theme steps start", J, Write),
     r("theme style list", J, Read),
     r("theme style new", J, Write),
     r("theme style show", J, Read),
     r("theme video", J, Write),
+    r("theme words frame", J, Write),
     // Research, tests and the workflow's own tools (the lab set).
     r("agent approve", S, Write),
     r("agent attempt", S, Write),
@@ -466,6 +475,7 @@ pub const TABLE: &[Row] = &[
         Rule::AskWith(Ask::Spend, &["key"], Base::Read),
     ),
     r("dataset rom", S, Write),
+    r("element dossier", S, Read),
     r("element explain", S, Read),
     r("element inputs", S, Read),
     r("env", D, Read),

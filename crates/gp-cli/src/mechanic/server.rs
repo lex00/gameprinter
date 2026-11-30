@@ -937,6 +937,7 @@ fn land_it_rows(q: &mut [Value], game: &str, m: &str) -> Result<Value> {
         o.remove("iterating");
         o.remove("iterating_on");
         o.remove("parked");
+        o.remove("blocker");
         o.remove("worker");
         o.insert("status".into(), json!("in line"));
         o.insert("waits_on".into(), json!(format!("{game}/{m}")));
@@ -968,6 +969,7 @@ fn land_it_rows(q: &mut [Value], game: &str, m: &str) -> Result<Value> {
         o.remove("iterating");
         o.remove("iterating_on");
         o.remove("parked");
+        o.remove("blocker");
         o.remove("waits_on");
         o.remove("waits_since");
         o.remove("worker");

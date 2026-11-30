@@ -14,7 +14,8 @@
 //! picker chose last stays chosen.
 //!
 //! Each start writes `work/loop/serve/PID.json` (the process's start, its
-//! build and, while it waits, what for), which `gp loop health` reads: the
+//! build, its port, the games checkout it serves and, while it waits, what
+//! for), which `gp loop health` reads: the
 //! process keeps its pid and start time across the exec, so `ps` alone
 //! can't tell the build it runs. `GP_SERVE_NO_RELOAD=1` keeps a server on
 //! the build it started on.
@@ -195,16 +196,22 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
     // The editor it serves, null when it isn't built (its start line says
     // so), which gp loop health calls a problem.
     let editor = ctx.editor.clone();
-    write(
-        &home,
-        &json!({
+    // Its port, which a second gp serve on the home is told
+    // (one-serve-per-home), and the games checkout it serves, which gp
+    // loop health holds to the person's.
+    let (port, games) = (ctx.port, ctx.games.clone());
+    let own = move |moving: Value| {
+        json!({
             "pid": std::process::id(),
             "started_ms": started_ms,
             "build": exe,
             "editor": editor,
-            "moving": null,
-        }),
-    );
+            "port": port,
+            "games": games,
+            "moving": moving,
+        })
+    };
+    write(&home, &own(Value::Null));
     if std::env::var_os("GP_SERVE_NO_RELOAD").is_some_and(|v| v != "0") || !cfg!(unix) {
         return;
     }
@@ -230,16 +237,7 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 None => "A new gp is published: gp serve is moving onto it now.".into(),
             };
             *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some(words.clone());
-            write(
-                &home,
-                &json!({
-                    "pid": std::process::id(),
-                    "started_ms": started_ms,
-                    "build": exe,
-                    "editor": editor,
-                    "moving": {"to": bin, "says": words},
-                }),
-            );
+            write(&home, &own(json!({"to": bin, "says": words})));
             if still_at_work().is_some() {
                 continue;
             }
@@ -260,10 +258,7 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 seen = now;
                 DRAINING.store(false, Ordering::SeqCst);
                 *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                write(
-                    &home,
-                    &json!({"pid": std::process::id(), "started_ms": started_ms, "build": exe, "editor": editor, "moving": null}),
-                );
+                write(&home, &own(Value::Null));
                 continue;
             }
             // Requests already being answered finish; new ones are told
@@ -296,10 +291,7 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             SEALED.store(false, Ordering::SeqCst);
             DRAINING.store(false, Ordering::SeqCst);
             *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            write(
-                &home,
-                &json!({"pid": std::process::id(), "started_ms": started_ms, "build": exe, "editor": editor, "moving": null}),
-            );
+            write(&home, &own(Value::Null));
         }
     });
 }

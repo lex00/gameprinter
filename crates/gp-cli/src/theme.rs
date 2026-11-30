@@ -259,6 +259,11 @@ pub enum ThemeCmd {
         /// made apart keep one set of colours with their own shading.
         #[arg(long, value_name = "FILE", requires = "large")]
         colors_from: Option<PathBuf>,
+        /// Write nothing: fit into a scratch copy of OUT and say what it
+        /// would change there, the pictures added, replaced and no longer
+        /// named by any rule, and each rule file's lines dropped and added.
+        #[arg(long, conflicts_with = "contact")]
+        dry_run: bool,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -303,6 +308,12 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_look::LookCmd,
     },
+    /// An arcade large-art theme's rooms (`#+ room`, docs/formats/theme.md,
+    /// "Rooms"): draft one screen's rules from its cells on your romset.
+    Room {
+        #[command(subcommand)]
+        cmd: crate::theme_look::room_draft::RoomCmd,
+    },
     /// A new picture for the person's own copy of a large-art theme,
     /// proposed by the agent and accepted or rejected by the person on
     /// their page: propose one (checked first), list the proposals and the
@@ -319,11 +330,24 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_sound::SoundCmd,
     },
+    /// The hand steps of enhancing a sprite of the game's own (look piece,
+    /// generate --enhance, fit --large --conform, look stage), each a card
+    /// on the person's page whose YES runs it and raises the next.
+    Steps {
+        #[command(subcommand)]
+        cmd: crate::theme_steps::StepsCmd,
+    },
     /// Style cards (docs/theme-kit.md, "Style cards"): how a theme looks,
     /// apart from any game.
     Style {
         #[command(subcommand)]
         cmd: crate::theme_style::StyleCmd,
+    },
+    /// A game's prompt words (themes/kit/words.toml, docs/theme-kit.md,
+    /// "Prompt words"): show or set one frame's.
+    Words {
+        #[command(subcommand)]
+        cmd: crate::theme_frame_words::WordsCmd,
     },
     /// Make a theme's art with Runway's API (docs/theme-kit.md, "Generating
     /// with Runway"). It makes the style board and turnarounds on gen4_image
@@ -337,6 +361,17 @@ pub enum ThemeCmd {
     /// `--budget`. The key comes from RUNWAY_API_KEY, the keychain (service
     /// game-printer-runway) or $GP_HOME/secrets/runway (mode 600).
     Generate(crate::theme_generate::GenerateArgs),
+    /// A large-art theme's backgrounds and items for an arcade game drawn by
+    /// its board, step by step: the plan of pieces from the game's board
+    /// names, crops of the screens (a piece, never a screen) and the items'
+    /// own pictures, one call a piece by `gp theme generate` in its run
+    /// folder (the estimate, then the calls with --yes), each result cut into
+    /// the theme, a draft of its rules, `gp theme look check` and `gp theme
+    /// look coverage`, shots beside the original, then the pictures staged
+    /// into the games checkout (--into). Its plan and state are in
+    /// RUN/scenery; each run goes on from the first step not done and stops
+    /// where the person or the plan is needed.
+    Scenery(crate::theme_scenery::SceneryArgs),
     /// Publish a theme version for a game (docs/theme-publishing.md). It
     /// refuses an id a theme the game ships with already has, runs every check
     /// (readability and Style, originality against the game's ROM when it is
@@ -581,6 +616,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             )
         }
         ThemeCmd::Look { cmd } => crate::theme_look::run(cmd, paths),
+        ThemeCmd::Room { cmd } => crate::theme_look::room_draft::run(cmd, paths),
         ThemeCmd::Picture { cmd } => crate::theme_picture::run(cmd, paths),
         ThemeCmd::Sound { cmd } => crate::theme_sound::run(cmd, paths),
         ThemeCmd::Kit {
@@ -598,9 +634,11 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ),
         ThemeCmd::Fit {
             game,
-            sheets: Some(sheets),
+            art,
+            sheets,
             out,
-            large: true,
+            contact,
+            large,
             scale,
             rom,
             fit,
@@ -609,41 +647,43 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             bank,
             only,
             colors_from,
-            ..
-        } => crate::theme_fit_large::fit_large(
-            game,
-            sheets,
-            out,
-            *scale,
-            rom.as_deref(),
-            crate::theme_fit_large::FitBy {
-                way: if *conform {
-                    crate::theme_fit_large::FitWay::Outline
-                } else {
-                    *fit
-                },
-                least: *outline,
-            },
-            *bank,
-            only,
-            colors_from.as_deref(),
-            paths,
-        ),
-        ThemeCmd::Fit {
-            game,
-            art,
-            sheets,
-            out,
-            contact,
-            ..
-        } => crate::theme_fit::fit_cmd(
-            game,
-            art.as_deref(),
-            sheets.as_deref(),
-            out,
-            contact.as_deref(),
-            paths,
-        ),
+            dry_run,
+        } => {
+            let run = |o: &Path| match (sheets, *large) {
+                (Some(sheets), true) => crate::theme_fit_large::fit_large(
+                    game,
+                    sheets,
+                    o,
+                    *scale,
+                    rom.as_deref(),
+                    crate::theme_fit_large::FitBy {
+                        way: if *conform {
+                            crate::theme_fit_large::FitWay::Outline
+                        } else {
+                            *fit
+                        },
+                        least: *outline,
+                    },
+                    *bank,
+                    only,
+                    colors_from.as_deref(),
+                    paths,
+                ),
+                _ => crate::theme_fit::fit_cmd(
+                    game,
+                    art.as_deref(),
+                    sheets.as_deref(),
+                    o,
+                    contact.as_deref(),
+                    paths,
+                ),
+            };
+            if *dry_run {
+                crate::theme_fit_dry::dry_run(out, run)
+            } else {
+                run(out)
+            }
+        }
         ThemeCmd::Sheet {
             game,
             style,
@@ -667,8 +707,11 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
                 crate::theme_sheet::retry_cmd(out, retry)
             }
         }
+        ThemeCmd::Steps { cmd } => crate::theme_steps::run(cmd, paths),
         ThemeCmd::Style { cmd } => crate::theme_style::run(cmd, paths),
+        ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
+        ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
         ThemeCmd::Publish(a) => crate::theme_publish::publish(a, paths, rec),
         ThemeCmd::Recheck(a) => crate::theme_publish::recheck(a, paths, rec),
         ThemeCmd::Fetch {

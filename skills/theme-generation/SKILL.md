@@ -1,6 +1,6 @@
 ---
 name: theme-generation
-description: Make a new theme of your own (art and sound) for any game in Game Printer, in a style the person names ("make me a theme in style X for my ROM of GAME"), as a frame-accurate skin of the original - one new picture for each of the game's pictures, showing the same pose at the same place and box, and every stage or room kept to its layout - through gameprinter's own commands (gp theme kit, gp theme look sheet, gp theme sheet, gp theme fit, gp theme look check and play), with pictures an image model makes from our own words and references (Runway's gen4_image, gen4_image_turbo and gpt_image_2). The theme lives in the game's folder in the games repo (GAME/themes/NAME, pictures in Git LFS); Turnips for Donkey Kong is the pattern. Use it when someone asks for new pictures or sound for a game, a reskin, a new look, or a theme. Never copy or trace the original art or melodies.
+description: Make a new theme of your own (art and sound) for any game in Game Printer, in a style the person names ("make me a theme in style X for my ROM of GAME"), as a frame-accurate skin of the original - one new picture for each of the game's pictures, showing the same pose at the same place and box, and every stage or room kept to its layout - through gameprinter's own commands (gp theme kit, gp theme look sheet, gp theme sheet, gp theme fit, gp theme look check and play), with pictures an image model makes from our own words and references (Runway's seedream5.5, gen4_image, gen4_image_turbo and gpt_image_2), and for a ported game played from the player's own ROM, from small pieces of the original's own sprites too (gp theme generate --enhance). The theme lives in the game's folder in the games repo (GAME/themes/NAME, pictures in Git LFS); Turnips for Donkey Kong is the pattern. Use it when someone asks for new pictures or sound for a game, a reskin, a new look, or a theme. Never put the original's art or melodies in a theme, and never trace them for an original game's theme.
 ---
 
 # Theme generation
@@ -15,9 +15,9 @@ What went wrong when this was skipped (Tapper's Neon Shift, withdrawn 2026-11-16
 
 ## The owner's rules, at every step
 
-- Art and sound of your own only. No character's likeness, name or logo, and no original melody, even played on other instruments.
+- Art and sound of your own only: no character's name or logo, and no original melody, even played on other instruments. An original game's theme takes no character's likeness either. A ported game's theme plays only from the player's own ROM, so its figures may be redrawn from the original's own frames (step 6).
 - Prompts come from the game's kit words (`GAME/themes/kit/words.toml`) and the style the person names. A theme of a ported game plays only from the player's own ROM, so its words file has no `deny` list (the owner, 2026-11-28). Only an original game's theme, which plays with no ROM, keeps one: then check every prompt against it before sending (`gp theme sheet` refuses a denied word in the prompts it writes).
-- Only our own files go to an image model: our earlier outputs, a style board, a cell we approved. Never the original sprites, a screenshot of the game, the lifted assets or anything made from the ROM. The contact sheets and the game's pictures are for you to look at, to write words and measure boxes.
+- What goes to an image model, for an original game: only our own files (our earlier outputs, a style board, a cell we approved), never the original sprites, a screenshot of the game, the lifted assets or anything made from the ROM. For a ported game: those, and a small piece of the original (one sprite or figure, at most 256 pixels a side, from `gp theme look piece`), as `gp theme generate --enhance` and `--shape` send it; never a whole screen or level, a ROM or the kit's `reference.png`, which gp refuses to send (the owner, 2026-11-28). The contact sheets and the game's pictures are for you to look at, to write words and measure boxes.
 - Nothing from the ROM goes into the theme or any repo. A stage or room is never a picture in the theme: rules build it from pieces over what the player's ROM gives.
 - Theme work happens in a folder outside every repo (`WORK`, such as `~/.gameprinter/work/themes/NAME`). The theme ends in `GAME/themes/NAME/` in the games repo (`THEME`), with its pictures and sound in Git LFS. Never a repo of its own.
 
@@ -53,11 +53,16 @@ A skin swaps art for the picture the game draws on each frame, so the game must 
 
 ## 6. Paid art, after the person's yes
 
-Order (the owner's, 2026-11-16): a style board; then the scenery, every stage or room's pieces, built and shown in the game; then the objects (props, pickups, hazards, the HUD's lettering); and the characters last, one approved cell per character, then every cell with the approved cell as its only character reference. The characters are drawn to fit the finished rooms. Test one cell at game size in the game (step 8) before paying for a sheet. See "Paying for calls" below; ~/.gameprinter/notes/clay/RUNWAY-NOTES.md has what each model did in the clay run and its cost. Read it first and add what you learn.
+Order for an original game (the owner's, 2026-11-16): a style board; then the scenery, every stage or room's pieces, built and shown in the game; then the objects (props, pickups, hazards, the HUD's lettering); and the characters last, one approved cell per character, then every cell with the approved cell as its only character reference. The characters are drawn to fit the finished rooms.
+
+For a ported game (one with a `roms.toml`) the characters need no style board: each is enhanced from the original's own frames. `gp theme generate GAME --style NAME --enhance --only CELL --theme THEME` cuts the cell's piece from the player's romset (`gp theme look piece`) and sends it alone on `--enhance-model`, seedream5.5 by default (2 credits), asking for the same figure and pose, sharper; `--rotate` stays 0, since Seedream draws the figure unturned (the owner, 2026-11-29). Once one frame of a character is approved, pass it with `--character TAG=FILE` (or `--face TAG=FILE`, its head alone, for a character whose poses differ a lot) on every other frame, so each keeps its face and clothes. The pose editor on the person's page (POSES) makes, picks and approves one pose at a time.
+
+Test one cell at game size in the game (step 8) before paying for a sheet. See "Paying for calls" below; ~/.gameprinter/notes/clay/RUNWAY-NOTES.md has what each model did in the clay run and its cost. Read it first and add what you learn.
 
 What worked:
 
-- gen4_image_turbo, about 2 credits a cell, with the approved cell as the only character reference, keeps a character on-model. A pose far from the reference goes to gpt_image_2 at medium (5 credits); a grid on gpt_image_2 is 20 at high.
+- On an original game, gen4_image_turbo, about 2 credits a cell, with the approved cell as the only character reference, keeps a character on-model. A pose far from the reference goes to gpt_image_2 at medium (5 credits); a grid on gpt_image_2 is 20 at high.
+- On a ported game, seedream5.5 enhancing the original's piece, sent unpadded at its own shape (auto_1k), keeps the pose and outline best; `--character` from an approved frame keeps the figure from drifting.
 - Turbo ignores "flat magenta background" and paints a backdrop with a floor. A plain pale blue backdrop keys better.
 - Small things read at game size only with chunky shapes and a dark rim. Painterly or photo-real detail turns to mud at 16 to 32 game pixels.
 - Frames made apart differ in proportions; set one scale per character from the widest pose.
