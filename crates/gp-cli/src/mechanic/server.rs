@@ -1870,6 +1870,27 @@ fn poses_route(
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     let show = |cell: &str| {
         let mut v = pose::show(&run, cell);
+        // The pictures the pose's next call sends, as the run's options
+        // say now (owner 2026-11-29: the face was dropped but @server still
+        // showed): @orig, @outline with --silhouette, and each TAG=FILE.
+        if let Ok(a) = enhance_args(&run) {
+            let mut refs = vec!["orig".to_owned()];
+            if a.silhouette {
+                refs.push("outline".to_owned());
+            }
+            for kv in a
+                .face
+                .iter()
+                .chain(&a.character)
+                .chain(&a.shape)
+                .chain(&a.with)
+            {
+                if let Some((t, _)) = kv.split_once('=') {
+                    refs.push(t.to_owned());
+                }
+            }
+            v["refs"] = json!(refs);
+        }
         v["making"] = fs::read_to_string(making_path(&run, cell))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -1958,6 +1979,7 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
                 .iter()
                 .chain(&a.character)
                 .chain(&a.shape)
+                .chain(&a.with)
                 .find_map(|kv| kv.split_once('=').filter(|(t, _)| *t == tag))
                 .and_then(|(_, f)| fs::read(f).ok())
         }
