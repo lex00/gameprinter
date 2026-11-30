@@ -473,8 +473,10 @@ async function arcade() {
  * start opens it on a gp serve already running, and gp mechanic watch
  * opens a session's log at /watch/GAME/TOPIC/. */
 async function oneServer() {
+  await stopServing();
   const p = spawn(gp, ["serve", "--port", "0", "--games", games], { env });
   servers.push(p);
+  serving = p;
   const serveSaid = stderrTail(p);
   const base = await new Promise((res, rej) => {
     let out = "";
@@ -529,10 +531,25 @@ async function oneServer() {
  * CHECK_LAYA_URL (an address where nothing listens, with GP_SERVE_URL one
  * too) shows instead what the page says when no Laya runs. */
 let standInLaya;
+/** The gp serve this run last started for its home. gp serve refuses a
+ * second one on a home (one-serve-per-home), and every part of this run
+ * shares the one home, so each part's server is stopped, and gone, before
+ * the next part starts its own. */
+let serving;
+async function stopServing() {
+  const p = serving;
+  serving = undefined;
+  if (!p || p.exitCode !== null || p.signalCode !== null) return;
+  const gone = new Promise((res) => p.once("exit", res));
+  p.kill();
+  await gone;
+}
 async function gpServe(gamesDir, extra = {}) {
   standInLaya ??= await fakeDecider();
+  await stopServing();
   const p = spawn(gp, ["serve", "--port", "0", "--games", gamesDir], { env: { ...env, GP_LAYA_URL: process.env.CHECK_LAYA_URL ?? standInLaya, ...extra } });
   servers.push(p);
+  serving = p;
   const said = stderrTail(p);
   return new Promise((res, rej) => {
     let out = "";
