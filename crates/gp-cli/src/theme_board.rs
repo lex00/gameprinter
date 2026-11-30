@@ -567,8 +567,8 @@ pub(crate) fn piece(
     paths: &Paths,
 ) -> Result<Outcome> {
     // With a theme, each picture is drawn as the theme draws it in play: a
-    // `pic` line's picture in its place, `#+ recolor` on its pens, and its
-    // `also` pictures over it.
+    // `pic` line's picture in its place and `#+ recolor` on its pens, its
+    // `also` props left out (themed_part).
     let theme_dir = theme.map(|t| {
         if t.join("theme").is_dir() {
             t.join("theme")
@@ -702,76 +702,11 @@ pub(crate) fn piece(
                 .as_ref()
                 .and_then(|d| Rgba::load(&d.join(art_file)).ok())
         };
-        let mut over: Vec<(Rgba, [i64; 2], [i64; 2])> = Vec::new();
-        if let Some(r) = &rules {
-            if let Some(p) = r.pics.iter().find(|p| p.build == *name)
-                && let Some(pic) = load(&p.art.art)
-            {
-                px = vec![[0; 4]; px.len()];
-                over.push((pic, p.art.size, p.art.offset));
-            }
-            if let Some(pens) = art.sprite_pens(*code) {
-                for rc in r.recolor.iter().filter(|rc| rc.build == *name) {
-                    for (i, pen) in pens.iter().enumerate() {
-                        let (x, y) = (i as u32 % side, i as u32 / side);
-                        if let Some([x0, y0, x1, y1]) = rc.area
-                            && (x < u32::from(x0)
-                                || x > u32::from(x1)
-                                || y < u32::from(y0)
-                                || y > u32::from(y1))
-                        {
-                            continue;
-                        }
-                        if let Some((_, to)) = rc.colors.iter().find(|(n, _)| *n == *pen) {
-                            px[i] = match to {
-                                Some([r, g, b]) => [*r, *g, *b, 255],
-                                None => [0; 4],
-                            };
-                        }
-                    }
-                }
-            }
-            for a in r.also.iter().filter(|a| a.build == *name) {
-                if let Some(pic) = load(&a.art.art) {
-                    over.push((pic, a.art.size, a.art.offset));
-                }
-            }
-        }
-        for (i, c) in px.iter().enumerate() {
-            if c[3] == 0 {
-                continue;
-            }
-            let (x, y) = (i as u32 % side, i as u32 / side);
-            for dy in 0..k {
-                for dx in 0..k {
-                    img.set((px0 + x) * k + dx, (py0 + y) * k + dy, *c);
-                }
-            }
-        }
-        // The theme's own pictures over it, at their size and offset in
-        // the game's pixels, shrunk or grown to the piece's scale.
-        for (pic, size, off) in over {
-            let (w2, h2) = ((size[0].max(1) as u32) * k, (size[1].max(1) as u32) * k);
-            let fitted = crate::theme_paper::scale_to(&pic, w2, h2);
-            let (ox, oy) = (
-                i64::from(*px0 * k) + off[0] * i64::from(k),
-                i64::from(*py0 * k) + off[1] * i64::from(k),
-            );
-            for y in 0..h2 {
-                for x in 0..w2 {
-                    let c = fitted.get(x, y);
-                    let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
-                    if c[3] >= 128
-                        && tx >= 0
-                        && ty >= 0
-                        && (tx as u32) < img.width
-                        && (ty as u32) < img.height
-                    {
-                        img.set(tx as u32, ty as u32, [c[0], c[1], c[2], 255]);
-                    }
-                }
-            }
-        }
+        let over = match &rules {
+            Some(r) => themed_part(&mut px, art.sprite_pens(*code).as_deref(), r, name, &load),
+            None => Vec::new(),
+        };
+        paint_part(&mut img, &px, &over, [*px0, *py0], k);
     }
     if let Some(d) = out.parent() {
         fs::create_dir_all(d)?;
@@ -794,6 +729,101 @@ pub(crate) fn piece(
         json!({"out": out, "size": [w * k, h * k], "scale": k, "unseen": unseen}),
         text,
     ))
+}
+
+/// A theme's picture laid over a part of a piece: the picture, its size
+/// and its offset in the game's pixels.
+type Over = (Rgba, [i64; 2], [i64; 2]);
+
+/// One picture of a piece (`px`, a sprite's pixels, with `pens` its colour
+/// numbers) as the theme draws it in play, with its cut rules: a `pic`
+/// line's picture in its place, and `#+ recolor` on its pens (`N=-` cuts
+/// them, in its box when it gives one). Gives the theme's pictures to lay
+/// over the part.
+///
+/// An `also` line's picture is left out (enhance-crop-without-props): it
+/// is a prop the theme lays over the pose in play (a glass, a tap), not
+/// part of the frame the image model redraws. In the piece, it reached the
+/// model in the crop and the outline, and the model drew it back into
+/// the pose although the words said not to.
+fn themed_part(
+    px: &mut [[u8; 4]],
+    pens: Option<&[u8]>,
+    rules: &gp_present::art::ArtRules,
+    name: &str,
+    load: &dyn Fn(&str) -> Option<Rgba>,
+) -> Vec<Over> {
+    let side = SPRITE_SIZE[0];
+    let mut over = Vec::new();
+    if let Some(p) = rules.pics.iter().find(|p| p.build == name)
+        && let Some(pic) = load(&p.art.art)
+    {
+        px.fill([0; 4]);
+        over.push((pic, p.art.size, p.art.offset));
+    }
+    if let Some(pens) = pens {
+        for rc in rules.recolor.iter().filter(|rc| rc.build == name) {
+            for (i, pen) in pens.iter().enumerate().take(px.len()) {
+                let (x, y) = (i as u32 % side, i as u32 / side);
+                if let Some([x0, y0, x1, y1]) = rc.area
+                    && (x < u32::from(x0)
+                        || x > u32::from(x1)
+                        || y < u32::from(y0)
+                        || y > u32::from(y1))
+                {
+                    continue;
+                }
+                if let Some((_, to)) = rc.colors.iter().find(|(n, _)| *n == *pen) {
+                    px[i] = match to {
+                        Some([r, g, b]) => [*r, *g, *b, 255],
+                        None => [0; 4],
+                    };
+                }
+            }
+        }
+    }
+    over
+}
+
+/// A part's pixels into the piece at `at` (the game's pixels), each a `k`
+/// by `k` block, and the theme's pictures over it at their size and
+/// offset, shrunk or grown to the piece's scale.
+fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u32) {
+    let side = SPRITE_SIZE[0];
+    let [px0, py0] = at;
+    for (i, c) in px.iter().enumerate() {
+        if c[3] == 0 {
+            continue;
+        }
+        let (x, y) = (i as u32 % side, i as u32 / side);
+        for dy in 0..k {
+            for dx in 0..k {
+                img.set((px0 + x) * k + dx, (py0 + y) * k + dy, *c);
+            }
+        }
+    }
+    for (pic, size, off) in over {
+        let (w2, h2) = ((size[0].max(1) as u32) * k, (size[1].max(1) as u32) * k);
+        let fitted = crate::theme_paper::scale_to(pic, w2, h2);
+        let (ox, oy) = (
+            i64::from(px0 * k) + off[0] * i64::from(k),
+            i64::from(py0 * k) + off[1] * i64::from(k),
+        );
+        for y in 0..h2 {
+            for x in 0..w2 {
+                let c = fitted.get(x, y);
+                let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
+                if c[3] >= 128
+                    && tx >= 0
+                    && ty >= 0
+                    && (tx as u32) < img.width
+                    && (ty as u32) < img.height
+                {
+                    img.set(tx as u32, ty as u32, [c[0], c[1], c[2], 255]);
+                }
+            }
+        }
+    }
 }
 
 fn rgba_of(p: &gp_look::board::Picture) -> Rgba {
@@ -1011,5 +1041,64 @@ high = { slot = "codes", column = 1 }
                 .filter(|r| r.starts_with(d.path().canonicalize().unwrap())),
             None
         );
+    }
+
+    #[test]
+    fn a_piece_and_its_outline_hold_none_of_a_themes_also_prop() {
+        // enhance-crop-without-props: a made-up hiker whose pose holds a
+        // lantern (pen 9) beside its body (pen 1). The theme cuts the
+        // lantern in a box over the right of the picture and lays its own
+        // lantern there in play (`also`).
+        let rules = gp_present::art::ArtRules::read(
+            "gp-art 1\n\
+             #+ recolor sprite-hiker-07 box=18,10,31,22 9=-\n\
+             also sprite-hiker-07 art/obj/lantern.png 8 8 20 12\n",
+        )
+        .unwrap();
+        let side = SPRITE_SIZE[0];
+        let (body, lamp, theirs) = ([200, 0, 0, 255], [250, 250, 0, 255], [0, 255, 0, 255]);
+        let mut pens = vec![0u8; (side * side) as usize];
+        let mut px = vec![[0u8; 4]; pens.len()];
+        let mut bodies = 0;
+        for y in 0..side {
+            for x in 0..side {
+                let i = (y * side + x) as usize;
+                if (6..20).contains(&x) && (2..32).contains(&y) {
+                    (pens[i], px[i]) = (1, body);
+                    bodies += 1;
+                } else if (20..28).contains(&x) && (12..20).contains(&y) {
+                    (pens[i], px[i]) = (9, lamp);
+                }
+            }
+        }
+        let mut lantern = Rgba::new(8, 8);
+        lantern.pixels.fill(theirs);
+        let load = |f: &str| (f == "art/obj/lantern.png").then(|| lantern.clone());
+        let over = themed_part(&mut px, Some(&pens), &rules, "sprite-hiker-07", &load);
+        let k = 2;
+        let mut img = Rgba::new(side * k, side * k);
+        img.pixels.fill([255, 0, 255, 255]);
+        paint_part(&mut img, &px, &over, [0, 0], k);
+        // The whole piece, and the part of it a --box over the cut sends.
+        let part = crate::theme_sheet::crop(&img, [18 * k, 10 * k, 14 * k, 13 * k]);
+        for (what, piece, solid) in [
+            ("piece", &img, bodies * k * k),
+            ("box", &part, 2 * 13 * k * k),
+        ] {
+            assert!(
+                piece.pixels.iter().all(|p| *p != theirs && *p != lamp),
+                "the {what} holds the prop's pixels"
+            );
+            let outline = crate::theme_generate::outline_of(piece, false);
+            let black = outline
+                .pixels
+                .iter()
+                .filter(|p| **p == [0, 0, 0, 255])
+                .count();
+            assert_eq!(
+                black as u32, solid,
+                "the {what}'s outline is the body alone"
+            );
+        }
     }
 }

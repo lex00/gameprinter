@@ -98,10 +98,11 @@ pub struct GenerateArgs {
     /// `gp theme look piece` (default: its own).
     #[arg(long, value_name = "DIR")]
     pub sheet: Option<PathBuf>,
-    /// With --enhance: the theme folder the pictures go into. A part of a
-    /// figure its art.txt already draws (the theme's own glass or hand) is
-    /// left out of the piece sent, so the model draws the figure without
-    /// it, where the theme's picture goes.
+    /// With --enhance: the theme folder the pictures go into. The piece
+    /// sent draws each part as the theme does in play, with its cuts
+    /// (`#+ recolor N=-`), and without the props its `also` lines lay over
+    /// the pose (the theme's own glass or tap), so the model draws the
+    /// figure without them, where the theme's pictures go.
     #[arg(long, value_name = "DIR")]
     pub theme: Option<PathBuf>,
     /// With --enhance: pictures of a figure left out of the piece sent
@@ -1753,6 +1754,20 @@ impl Runner<'_> {
 
 /// The calls `--only` selects, with the references they need and
 /// haven't got.
+/// A piece's `@outline`: its figure in flat black on white, the same size
+/// (the backdrop is magenta, or white when the piece was sent in gray).
+pub(crate) fn outline_of(img: &Rgba, gray: bool) -> Rgba {
+    let mut sil = img.clone();
+    for p in &mut sil.pixels {
+        *p = if p[3] >= 128 && p[..3] != [255, 0, 255] && !(gray && p[..3] == [255, 255, 255]) {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
+    }
+    sil
+}
+
 /// The calls of `--enhance`: for each cell `only` names (a cell, or every
 /// cell of a slot or sheet), its piece of the original drawn by `gp theme
 /// look piece` into RUN/pieces, and a gen4_image_turbo call sending only
@@ -1836,8 +1851,8 @@ fn enhance_calls(
         }
     }
     // With --theme the piece shows each picture as the theme draws it in
-    // play (`gp theme look piece --theme`), so nothing is left out for it;
-    // only --leave-out leaves a picture out.
+    // play, its cut rules kept and its `also` props left out (`gp theme
+    // look piece --theme`); only --leave-out leaves a whole picture out.
     drop(theirs);
     let theirs: BTreeSet<String> = leave_out.iter().cloned().collect();
     let mut calls = Vec::new();
@@ -2062,18 +2077,7 @@ fn enhance_calls(
         // outline as a flat black shape on white, the same size.
         let outline = pieces.join(format!("{}.outline.png", safe(&tag)));
         if let Ok(img) = Rgba::load(&piece) {
-            let mut sil = img.clone();
-            for p in &mut sil.pixels {
-                *p = if p[3] >= 128
-                    && p[..3] != [255, 0, 255]
-                    && !(gray && p[..3] == [255, 255, 255])
-                {
-                    [0, 0, 0, 255]
-                } else {
-                    [255, 255, 255, 255]
-                };
-            }
-            fs::write(&outline, sil.png())?;
+            fs::write(&outline, outline_of(&img, gray).png())?;
         }
         // The piece and its outline at the output's own size, each pixel a
         // block of whole pixels, so Runway never enlarges a small sprite

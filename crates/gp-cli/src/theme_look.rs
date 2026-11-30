@@ -258,8 +258,8 @@ pub enum LookCmd {
         #[arg(long, value_parser = parse_wxh)]
         least: Option<[u32; 2]>,
         /// A large-art theme folder: draw each picture as the theme draws
-        /// it in play (its `pic`, `#+ recolor` and `also` lines), so the
-        /// piece shows the theme's own glass in the hand, say.
+        /// it in play (its `pic` and `#+ recolor` lines, so what the theme
+        /// cuts is cut), without the props its `also` lines lay over it.
         #[arg(long)]
         theme: Option<PathBuf>,
         /// The picture to write.
