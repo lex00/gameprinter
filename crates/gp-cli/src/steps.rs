@@ -151,6 +151,23 @@ pub(crate) const TOOL_ROW_CLI: &str = ", gp tool gate --patch FILE";
 /// nothing to raise that card with (docs/agents.md).
 pub(crate) const HEALTH_ROW_CLI: &str = ", gp loop set-aside GAME";
 
+/// What a game row whose work is a paid gp theme generate runs besides
+/// ([`makes_pictures`]): the call itself. A step's `*` covers no spend, so
+/// without it gp_run refused even the call that would put the spend on
+/// the page as a YES card, and the row couldn't start (row
+/// row-step-asks-to-spend).
+pub(crate) const THEME_ROW_CLI: &str = ", gp theme generate GAME";
+
+/// Whether a row's work is gp theme generate: its note, its measure (a
+/// target or the words for what would measure it) or where it came from
+/// names the command.
+pub(crate) fn makes_pictures(r: &Value) -> bool {
+    ["note", "measure_needed", "target", "from"]
+        .iter()
+        .filter_map(|k| r[*k].as_str())
+        .any(|w| w.contains("gp theme generate"))
+}
+
 /// The game's scoreboard lines as a row's claim reads them: each line's
 /// name, lower case as targets are read, and the corpus clip it measures.
 pub(crate) fn board_lines(game_dir: &Path) -> Vec<(String, String)> {
@@ -530,6 +547,11 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             } else {
                 cli
             };
+            let cli = if makes_pictures(&r) {
+                format!("{cli}{}", THEME_ROW_CLI.replace("GAME", g))
+            } else {
+                cli
+            };
             let mut commands = commands_of(&cli);
             commands.push("*".into());
             // The note is in the key: a row reopened with new words is a new
@@ -790,6 +812,59 @@ mod tests {
                 .ends_with(", gp loop set-aside g"),
             "{s}"
         );
+    }
+
+    /// A game row whose work is a paid gp theme generate (its note, its
+    /// measure or where it came from names the command) has theme generate
+    /// of its game among its step's commands, so gp_run of a paid call
+    /// citing it is put on the page as a YES card, not refused for its step
+    /// (row row-step-asks-to-spend). A row that doesn't name it gets the
+    /// refusal still: a step's `*` covers no spend.
+    #[test]
+    fn a_theme_rows_step_can_ask_to_spend_on_theme_generate() {
+        use gp_mcp::policy::{Ask, Decision, Steps, decide_step};
+        let t = tempfile::tempdir().unwrap();
+        let p = crate::test_paths(&t.path().join("home"));
+        let games = t.path().join("games");
+        std::fs::create_dir_all(games.join("g")).unwrap();
+        std::fs::write(games.join("g").join("package.toml"), "").unwrap();
+        let q = json!([
+            {"mechanic": "by-note", "status": "next", "note": "Next: three paid gp theme generate --picture calls."},
+            {"mechanic": "by-measure", "status": "next", "measure_needed": "each frame drawn with a picture generated through gp theme generate"},
+            {"mechanic": "by-from", "status": "next", "measure_needed": "the look", "from": "step s000000000000: gp theme generate g --style dusk --dry-run"},
+            {"mechanic": "plain", "status": "next", "note": "a sprite's timing", "measure_needed": "line sprites"},
+        ]);
+        let f = crate::mechanic::session::queue_file(&p, "g").unwrap();
+        crate::mechanic::session::write_queue(&f, q.as_array().unwrap()).unwrap();
+        let steps = row_steps(&p, Some(&games));
+        let spend = |row: &str| {
+            let s = steps
+                .iter()
+                .find(|s| s["touches"][0] == json!(format!("row:g/{row}")))
+                .unwrap();
+            let st = Steps {
+                cited: s["id"].as_str(),
+                open: &steps,
+                held: &[],
+                halted: None,
+                bound: None,
+            };
+            let d = decide_step(Decision::NeedsYes(Ask::Spend), "theme generate", &st);
+            (s.clone(), !matches!(d, Decision::Refused(_)))
+        };
+        for row in ["by-note", "by-measure", "by-from"] {
+            let (s, asks) = spend(row);
+            assert!(asks, "{row}: {s}");
+            assert!(
+                s["how"]["cli"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(", gp theme generate g"),
+                "{s}"
+            );
+        }
+        let (s, asks) = spend("plain");
+        assert!(!asks, "a row that names no theme generate: {s}");
     }
 
     /// A row a session takes by hand ("agent working" with a worker that

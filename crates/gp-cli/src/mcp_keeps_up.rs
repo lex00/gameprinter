@@ -325,10 +325,11 @@ mod tests {
     #[test]
     fn a_rows_step_runs_commands_gp_has() {
         let cli = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             crate::steps::ROW_CLI,
             crate::steps::TOOL_ROW_CLI,
-            crate::steps::HEALTH_ROW_CLI
+            crate::steps::HEALTH_ROW_CLI,
+            crate::steps::THEME_ROW_CLI
         );
         assert_eq!(unknown_commands(&cli), Vec::<String>::new(), "{cli}");
         let named = cli.matches("gp ").count();
