@@ -153,6 +153,51 @@ pub(crate) struct Conformed {
 /// original's outline (`shape`) as it is, moved and cut nowhere: its solid
 /// pixels shared with the outline over those in either, picture pixel by
 /// picture pixel. None when the shape isn't the picture's size.
+/// A picture slid by up to two game pixels each way, in whole picture
+/// pixels, to where its solid pixels best cover the original's outline;
+/// unmoved unless that covers it better.
+pub(crate) fn align_shift(
+    pic: &Rgba,
+    shape: &crate::theme_geometry::Shape,
+    size: [u32; 2],
+    scale: u32,
+) -> Rgba {
+    let Some(here) = outline_match(pic, shape, size, scale) else {
+        return pic.clone();
+    };
+    let reach = 2 * i64::from(scale.max(1));
+    let moved = |dx: i64, dy: i64| {
+        let mut out = Rgba::new(pic.width, pic.height);
+        for y in 0..pic.height {
+            for x in 0..pic.width {
+                let (sx, sy) = (i64::from(x) - dx, i64::from(y) - dy);
+                if sx >= 0 && sy >= 0 && sx < i64::from(pic.width) && sy < i64::from(pic.height) {
+                    out.set(x, y, pic.get(sx as u32, sy as u32));
+                }
+            }
+        }
+        out
+    };
+    let mut best = (here + 0.01, 0i64, 0i64);
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            if let Some(v) = outline_match(&moved(dx, dy), shape, size, scale)
+                && v > best.0
+            {
+                best = (v, dx, dy);
+            }
+        }
+    }
+    if (best.1, best.2) == (0, 0) {
+        pic.clone()
+    } else {
+        moved(best.1, best.2)
+    }
+}
+
 pub(crate) fn outline_match(
     pic: &Rgba,
     shape: &crate::theme_geometry::Shape,
@@ -716,6 +761,16 @@ impl Fits {
     ) -> Rgba {
         let (img, share) = match by.way {
             FitWay::Model => {
+                // Slid by whole picture pixels (no scaling, no reshaping) to
+                // where it best covers the original sprite's outline, so a
+                // sprite several poses share (the bartender's standing legs)
+                // sits where the original's does and every top meets it at
+                // the waist, as in the arcade (owner 2026-11-29: R14-R16's
+                // tops missed the shared legs).
+                let pic = match shape {
+                    Some(sh) => align_shift(&pic, sh, size, scale),
+                    None => pic,
+                };
                 let share = shape.and_then(|s| outline_match(&pic, s, size, scale));
                 (pic, share)
             }
@@ -1547,6 +1602,38 @@ pub(crate) fn fit_large(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_off_by_a_game_pixel_is_slid_onto_the_originals_outline() {
+        // An 8 by 8 sprite whose original is a 4 by 4 block at (2, 2), at
+        // scale 2; the new picture's block drawn one game pixel to the right.
+        let shape: crate::theme_geometry::Shape = (0..8)
+            .map(|y| {
+                (0..8)
+                    .map(|x| {
+                        if (2..6).contains(&x) && (2..6).contains(&y) {
+                            '#'
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut pic = Rgba::new(16, 16);
+        for y in 4..12 {
+            for x in 6..14 {
+                pic.set(x, y, [200, 40, 40, 255]);
+            }
+        }
+        let before = outline_match(&pic, &shape, [8, 8], 2).unwrap();
+        let after = align_shift(&pic, &shape, [8, 8], 2);
+        assert!(before < 0.99);
+        assert_eq!(outline_match(&after, &shape, [8, 8], 2), Some(1.0));
+        assert_eq!(after.get(4, 4), [200, 40, 40, 255]);
+        // A picture already on its outline stays as it is.
+        assert_eq!(align_shift(&after, &shape, [8, 8], 2).pixels, after.pixels);
+    }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {
         let mut img = Rgba::new(w, h);
