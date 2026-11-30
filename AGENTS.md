@@ -18,13 +18,13 @@ gp's MCP server starts as a local command: the full path to `gp` (agent apps don
 
 ## The prompts and skills
 
-The server gives every agent the plugin's words as MCP prompts, also served as resources: `port` (what `/gp:port` says: start or go on with a port, one step at a time, with the game or ROM as `target`), `porter` (the brief for one step, to hand to a subagent or follow yourself) and one per skill. Read the skill before the work it covers. They are plain Markdown in `.claude/skills/` too:
+The server gives every agent the plugin's words as MCP prompts, also served as resources: `port` (what `/gp:port` says: start or go on with a port, one step at a time, with the game or ROM as `target`), `porter` (the brief for one step, to hand to a subagent or follow yourself) and one per skill. Read the skill before the work it covers. They are plain Markdown in `skills/` too (`.claude/skills` and `plugin/skills` link to it; edit a skill there, docs/plugin.md):
 
 | Skill | Prompt and resource | When |
 |---|---|---|
-| `.claude/skills/element-extraction/SKILL.md` | `element-extraction`, `gp://skills/element-extraction` | Adding or fixing an element or a mechanic, or a clip that differs on one |
-| `.claude/skills/level-design/SKILL.md` | `level-design`, `gp://skills/level-design` | A new stage from a game's level kit |
-| `.claude/skills/theme-generation/SKILL.md` | `theme-generation`, `gp://skills/theme-generation` | A new theme (art and sound) for a game |
+| `skills/element-extraction/SKILL.md` | `element-extraction`, `gp://skills/element-extraction` | Adding or fixing an element or a mechanic, or a clip that differs on one |
+| `skills/level-design/SKILL.md` | `level-design`, `gp://skills/level-design` | A new stage from a game's level kit |
+| `skills/theme-generation/SKILL.md` | `theme-generation`, `gp://skills/theme-generation` | A new theme (art and sound) for a game |
 
 ## The rules
 

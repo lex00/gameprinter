@@ -5779,6 +5779,42 @@ mod tests {
         );
     }
 
+    /// A worker may edit a skill (the row loop-workers-cant-edit-skills).
+    /// In don't-ask mode Claude Code refuses an edit under `.claude` even
+    /// with the worktree's Edit rule (tried on 2026-11-29: an Edit of
+    /// .claude/skills/level-design/SKILL.md refused, the same file as
+    /// plugin/skills/level-design/SKILL.md allowed), so each skill's file
+    /// lives outside `.claude`, in the worktree's skills/, and
+    /// `.claude/skills` is a link to it.
+    #[test]
+    fn a_worker_may_edit_the_skills() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let setup = rig(t.path(), "true\n");
+        let mcp = files_dir(&setup.home, "s0000000000d2").join("mcp.json");
+        let a = claude_args(&setup, &repo, &mcp);
+        let edit = format!("Edit(/{}/**)", repo.display());
+        assert!(a.contains(&edit), "{edit}");
+        let skills = std::fs::read_dir(repo.join(".claude/skills")).unwrap();
+        let mut n = 0;
+        for s in skills.flatten() {
+            let file = s.path().join("SKILL.md").canonicalize().unwrap();
+            let inside = file
+                .strip_prefix(&repo)
+                .unwrap_or_else(|_| panic!("{}: not in the worktree", file.display()));
+            assert!(
+                !inside.components().any(|c| c.as_os_str() == ".claude"),
+                "{}: a worker can't edit a file under .claude",
+                inside.display()
+            );
+            n += 1;
+        }
+        assert!(n > 0, "no skills in .claude/skills");
+    }
+
     /// Issue 48: a worker's process has a cleared environment with a named
     /// list given back, and its cargo stays off the network.
     #[test]

@@ -17,7 +17,7 @@ The repo root's `.claude-plugin/marketplace.json` is the marketplace; it lists t
 |---|---|---|
 | The MCP server | `plugin/.claude-plugin/plugin.json`'s `mcpServers` | `gp mcp`, named `gp` (docs/mcp.md). Claude Code names a plugin's tools `mcp__plugin_gp_gp__NAME`; the tools are the same |
 | The launcher | `plugin/bin/gp` | Finds gp, since agent apps don't read the shell's PATH: `$GP_PLUGIN_GP`, gp on PATH, `~/.gameprinter/bin/gp`, `~/.local/bin/gp`, then Homebrew's |
-| The skills | `plugin/skills` | A link to `.claude/skills`: element-extraction, level-design and theme-generation |
+| The skills | `plugin/skills` | A link to the repo's `skills/`: element-extraction, level-design and theme-generation, each a `SKILL.md`. `skills/` is their one copy, and `.claude/skills` is a link to it too, so Claude Code in the repo finds them as project skills. A skill is edited in `skills/`, since a loop worker in don't-ask mode is refused an edit under `.claude` (row loop-workers-cant-edit-skills); being words for agents, they may name a game, so the folder is outside the ones `scripts/check/no-game-names.sh` reads |
 | The porter | `plugin/agents/porter.md` | A subagent that does one step of a port the loop's way: code first, writes through `gp_run`, landings through the gates, questions only with a clip |
 | `/gp:port` | `plugin/commands/port.md` | Starts or continues a port: `next`, then the step handed to the porter |
 | The hooks | `plugin/hooks/hooks.json` | `gp loop hook EVENT`, below |
@@ -34,4 +34,4 @@ Each hook runs `gp loop hook EVENT` (crates/gp-cli/src/loop_hook.rs), which read
 
 ## The loop's workers
 
-The runner starts its workers with a setup of its own (crates/gp-cli/src/serve/runner.rs: gp's MCP server with the worker's step, tools scoped to its worktree) and in a worktree of gameprinter or the games repo, so they read the same skills from `.claude/skills` without the plugin.
+The runner starts its workers with a setup of its own (crates/gp-cli/src/serve/runner.rs: gp's MCP server with the worker's step, tools scoped to its worktree) and in a worktree of gameprinter or the games repo, so they read the same skills from `.claude/skills` without the plugin. A worker whose row changes a skill edits `skills/NAME/SKILL.md` and lands it with `gp tool gate`; its Edit rule (the worktree) covers that path and not the same file named through `.claude`.

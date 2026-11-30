@@ -34,7 +34,7 @@ Read `level-kit.md` top to bottom. Note:
 | Worked example | A stage explained against these rules |
 | Open | What nobody knows yet: don't rely on it |
 
-If the game has no kit (a new game), read the game's code for each data slot first (.claude/skills/element-extraction/SKILL.md) and write what you find into `GAME/level-kit/rules.toml`, with its source, in the shape docs/level-kit.md gives.
+If the game has no kit (a new game), read the game's code for each data slot first (skills/element-extraction/SKILL.md) and write what you find into `GAME/level-kit/rules.toml`, with its source, in the shape docs/level-kit.md gives.
 
 ## The commands, on a person's copy
 
