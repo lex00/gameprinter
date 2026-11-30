@@ -2,8 +2,9 @@
 # Checks a release archive the way a person runs it (docs/release.md, "The
 # check of the built archive"): unpacks it into an empty folder and, in an
 # empty HOME and GP_HOME with the checkout gp was built from hidden, runs
-# the archive must hold LICENSE, README.txt and THIRD-PARTY.md, then
-# gp --version (which must say VERSION, when given), gp self check
+# the archive must hold LICENSE, README.txt and THIRD-PARTY.md, a Linux gp
+# must need no glibc above scripts/release/glibc-floor
+# (scripts/release/check-glibc.sh), then gp --version (which must say VERSION, when given), gp self check
 # --as-installed --strict (no --strict for Windows) and gp game kit:
 #   bash scripts/release/check-archive.sh ARCHIVE [--version VERSION] [--move-checkout]
 #
@@ -85,6 +86,16 @@ for f in LICENSE README.txt THIRD-PARTY.md; do
     exit 1
   fi
 done
+# A Linux gp starts on the oldest glibc the install page names
+# (scripts/release/glibc-floor): 0.1.10's needed 2.39, and Homebrew's 22.04
+# image installed it and couldn't run it (linux-archives-run-on-older-glibc).
+case "$archive" in
+  *linux-gnu*)
+    glibc=0
+    bash "$repo/scripts/release/check-glibc.sh" "$gp" || glibc=$?
+    if [ "$glibc" != 0 ]; then exit "$glibc"; fi
+    ;;
+esac
 cd "$tmp"
 export HOME="$tmp/empty-home" GP_HOME="$tmp/empty-home/.gameprinter" GP_HIDE_BUILT_SOURCE=1
 

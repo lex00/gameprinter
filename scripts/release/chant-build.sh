@@ -7,7 +7,9 @@
 # scripts/release/build.sh, then checks the archive as a person would run it
 # (scripts/release/check-archive.sh: gp --version, gp self check and gp game
 # kit in an empty home, with the checkout moved out of reach; an Intel Mac
-# archive under Rosetta; docs/release.md):
+# archive under Rosetta; a Linux gp held to the glibc floor), and for
+# x86_64 Linux installs the Homebrew formula from it in Homebrew's image
+# with brew test (scripts/release/check-formula.sh; docs/release.md):
 #   CHANT_RELEASE_LABEL=0.1.2 scripts/release/chant-build.sh TARGET
 #
 # chant sets CHANT_RELEASE_LABEL in the job. It publishes nothing. At the
@@ -100,6 +102,21 @@ if [ "${RUNNER_OS:-}" = Linux ]; then
   # sandboxed module build fails at "setting up uid map".
   sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
   lap "install zip and bubblewrap"
+  # The Linux gp is built against the oldest glibc the install page names
+  # (scripts/release/glibc-floor), not the runner's: 0.1.10's, built here
+  # on Ubuntu 24.04, needed glibc 2.39 and failed to start on Homebrew's
+  # 22.04 image (linux-archives-run-on-older-glibc). build.sh builds it
+  # with cargo zigbuild, which links with zig against that glibc's symbols;
+  # zig comes from PyPI's ziglang in a venv of its own, whose python3
+  # cargo-zigbuild runs (python3 -m ziglang).
+  python3 -m venv "$tmp/zig-venv"
+  "$tmp/zig-venv/bin/pip" install -q ziglang==0.13.0
+  export PATH="$tmp/zig-venv/bin:$PATH"
+  cargo install --locked cargo-zigbuild --version 0.19.8
+  command -v cargo-zigbuild > /dev/null || { echo "chant-build: cargo install left no cargo-zigbuild on PATH" >&2; exit 2; }
+  GP_RELEASE_GLIBC="$(tr -d '[:space:]' < scripts/release/glibc-floor)"
+  export GP_RELEASE_GLIBC
+  lap "install zig and cargo-zigbuild (glibc $GP_RELEASE_GLIBC)"
 fi
 
 (cd editor && npm ci --silent --no-audit --no-fund && npm run --silent build)
@@ -137,5 +154,22 @@ lap "check the archive"
 if [ "$status" != 0 ]; then
   echo "chant-build: the built gp failed its check away from its source" >&2
   exit "$status"
+fi
+
+# The formula as the tap will have it, installed from this archive in a
+# clean container of Homebrew's image (Ubuntu 22.04) with brew test: the
+# tap's formula failed on a missing THIRD-PARTY.md for nine releases, and
+# 0.1.10's gp installed there and couldn't start, with no install tried
+# (homebrew-tap issue 1, linux-archives-run-on-older-glibc). The amd64
+# job runs it, the Linux Homebrew supports first; the arm64 archive, built
+# the same way, is held to the same glibc floor by check-archive.sh.
+if [ "$target" = x86_64-unknown-linux-gnu ]; then
+  status=0
+  bash scripts/release/check-formula.sh "dist/gp-$target.$ext" "$version" || status=$?
+  lap "install the formula in Homebrew's image (brew test)"
+  if [ "$status" != 0 ]; then
+    echo "chant-build: the Homebrew formula failed to install or test from dist/gp-$target.$ext" >&2
+    exit "$status"
+  fi
 fi
 echo "chant-build: dist/gp-$target.$ext"

@@ -56,7 +56,7 @@ A [release](https://github.com/lex00/gameprinter/releases) has an archive for ea
 
 Windows has no archive yet. Releases since 0.1.2 leave it out, because the release tool can't yet read its settings from a Windows path; when it can, `gp-x86_64-pc-windows-msvc.zip` joins the table.
 
-The first two releases, from before these names, have only the Apple silicon Mac archive, named `gp-VERSION-COMMIT-aarch64-apple-darwin.tar.gz` with its own `.sha256` file; for one of those on another machine, [build it from source](#build-it-from-source). The Linux builds are made on Ubuntu 24.04 and may not start on an older Linux (one with a glibc before 2.39). Run `uname -m` to see which Linux build you need: it prints `x86_64` or `aarch64`.
+The first two releases, from before these names, have only the Apple silicon Mac archive, named `gp-VERSION-COMMIT-aarch64-apple-darwin.tar.gz` with its own `.sha256` file; for one of those on another machine, [build it from source](#build-it-from-source). The Linux builds start on a Linux with glibc 2.31 or later, such as Ubuntu 20.04 or Debian 11 and any newer one, though the releases up to 0.1.10 were made on Ubuntu 24.04 and need glibc 2.39. Run `uname -m` to see which Linux build you need: it prints `x86_64` or `aarch64`.
 
 ### With Homebrew
 

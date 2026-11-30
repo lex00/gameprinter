@@ -37,7 +37,9 @@
 # built (just editor). Needs cargo with the wasm32-unknown-unknown target
 # and TARGET, zip (or 7z or PowerShell, on Windows), and cargo-about for the
 # third-party notices (cargo install --locked cargo-about --version 0.9.2
-# --features cli): without it the build stops.
+# --features cli): without it the build stops. GP_RELEASE_GLIBC=2.31 builds
+# a Linux gp against that glibc with cargo zigbuild, which then must be
+# installed with zig (the release sets it; below).
 #
 # Exit codes: 0 built, 2 couldn't build.
 
@@ -160,11 +162,30 @@ kit="$out/kit"
 (cd "$kit" && zip_here "$stage/module-kit.zip" .)
 lap "make the module kit"
 
-# The binary.
+# The binary. A Linux gp built against this machine's glibc needs that
+# glibc or newer: 0.1.10's, built on Ubuntu 24.04, wouldn't start on 22.04
+# (linux-archives-run-on-older-glibc). With GP_RELEASE_GLIBC set (the
+# release's build job sets scripts/release/glibc-floor), a *-linux-gnu gp is
+# built with cargo zigbuild against that glibc's symbols, TARGET.GLIBC; the
+# binary lands where cargo build puts it.
+build=(cargo build)
+build_target="$target"
+case "$target" in
+  *-linux-gnu)
+    if [ -n "${GP_RELEASE_GLIBC:-}" ]; then
+      if ! command -v cargo-zigbuild > /dev/null; then
+        echo "release: GP_RELEASE_GLIBC=$GP_RELEASE_GLIBC needs cargo-zigbuild and zig (scripts/release/chant-build.sh installs both)" >&2
+        exit 2
+      fi
+      build=(cargo zigbuild)
+      build_target="$target.$GP_RELEASE_GLIBC"
+    fi
+    ;;
+esac
 GP_BUNDLE_DIR="$stage" GP_RELEASE_COMMIT="$commit" \
-  cargo build -q --locked --release -p gp-cli --features bundle --target "$target"
+  "${build[@]}" -q --locked --release -p gp-cli --features bundle --target "$build_target"
 bin="${CARGO_TARGET_DIR:-$repo/target}/$target/release/gp$exe"
-lap "build gp ($target, release, carrying $(du -sh "$stage" | cut -f1))"
+lap "build gp ($build_target, release, carrying $(du -sh "$stage" | cut -f1))"
 
 dist="$out/$name"
 mkdir -p "$dist"
