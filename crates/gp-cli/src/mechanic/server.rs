@@ -1899,6 +1899,12 @@ fn poses_route(
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
+        // A GENERATE this server isn't running any more (gp serve restarted
+        // under it) is no longer being made (owner 2026-11-29: R16 and S01
+        // looked stuck after a publish restarted gp serve).
+        if v["making"]["state"] == "making" && !making_now(&run, cell) {
+            v["making"] = json!({"state": "failed", "why": "gp serve restarted while it was being made: its call may have finished at Runway; GENERATE again, or ask the agent to pick it up from the ledger without paying again"});
+        }
         v
     };
     match (method, parts.as_slice()) {
@@ -2016,6 +2022,24 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
                 .and_then(|(_, f)| fs::read(f).ok())
         }
     }
+}
+
+/// The poses this server is making now, by run folder and cell.
+static MAKING: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn making_set(run: &Path, cell: &str, on: bool) {
+    if let Ok(mut m) = MAKING.lock() {
+        m.retain(|(r, c)| !(r == run && c == cell));
+        if on {
+            m.push((run.to_owned(), cell.to_owned()));
+        }
+    }
+}
+
+fn making_now(run: &Path, cell: &str) -> bool {
+    MAKING
+        .lock()
+        .is_ok_and(|m| m.iter().any(|(r, c)| r == run && c == cell))
 }
 
 /// `poses/CELL.refs.json`: the other poses whose originals the pose's
@@ -2245,6 +2269,7 @@ fn pose_generate(
     } else {
         models.to_vec()
     };
+    making_set(&run, &cell, true);
     std::thread::spawn(move || {
         let mut failed = Vec::new();
         for m in &models {
@@ -2262,6 +2287,7 @@ fn pose_generate(
             json!({"state": "failed", "why": failed.join("; "), "at_ms": now_ms()})
         };
         let _ = fs::write(making_path(&run, &cell), v.to_string());
+        making_set(&run, &cell, false);
     });
     Ok(())
 }
