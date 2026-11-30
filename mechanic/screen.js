@@ -3509,7 +3509,10 @@ window.addEventListener("keydown", (e) => {
     if (e.code === "Escape") e.target.blur();
     return;
   }
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
+  // Typing in any box (a field, a list, a text box such as the pose
+  // editor's prompt) keeps its keys; owner 2026-11-29: typing in the
+  // prompt box lost the game's keys.
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) {
     if (e.code !== "Escape") return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
