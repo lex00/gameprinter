@@ -395,6 +395,8 @@ pub(crate) struct Batch<'a> {
     pub group: &'a Group,
     /// The repo the gate lands in.
     pub repo: &'a Path,
+    /// The branch it lands on, whose tip the stack was made on.
+    pub branch: &'a str,
     pub patch: &'a Path,
     pub message: &'a str,
     pub removes_test: &'a [String],
@@ -517,6 +519,8 @@ fn say(line: &str) {
 /// A stack on a scratch worktree of the tip.
 struct Stack {
     tree: PathBuf,
+    /// The branch the gate lands the stack on ([`tip_of`]).
+    branch: String,
     tip: String,
     kept: Vec<HandIn>,
     /// The tree (git write-tree) after each of `kept` went on, in order.
@@ -695,10 +699,25 @@ fn apply_one(tree: &Path, h: &HandIn, snap: &mut String) -> std::result::Result<
 /// a detached worktree whose HEAD each gate run moves to the commit it
 /// tried. Stacked on that HEAD, a retry after a failed gate found the
 /// stack in it already and handed the gate an empty patch (row
-/// train-stack-patch-comes-out-empty).
-fn tip_of(repo: &Path) -> Result<String> {
+/// train-stack-patch-comes-out-empty). For the tools, main is the home's
+/// in-progress branch while one is set, as the tool gate lands there
+/// (crate::in_progress::onto): stacked on main, a hand-in made on the
+/// branch didn't go on and was sent back (row
+/// train-stacks-on-the-in-progress-branch). A branch the gate hasn't made
+/// yet is made from main, so its tip is main's. The branch and its tip.
+fn tip_of(home: &Path, group: &Group, repo: &Path) -> Result<(String, String)> {
     let onto = crate::gate::onto_branch(None, repo, false)?;
-    git(repo, &["rev-parse", &onto])
+    let branch = match group {
+        Group::Tools => crate::in_progress::lands_on(home, &onto),
+        Group::Game(_) => onto.clone(),
+    };
+    let from = if crate::in_progress::has_branch(repo, &branch) {
+        &branch
+    } else {
+        &onto
+    };
+    let tip = git(repo, &["rev-parse", from])?;
+    Ok((branch, tip))
 }
 
 /// The name check ([`names_check`]) on the tip `repo`'s gate lands on, once
@@ -707,9 +726,9 @@ fn tip_of(repo: &Path) -> Result<String> {
 /// whole tree after each patch, so a tip that fails it sent every patch
 /// back for a line none of them wrote (row
 /// train-base-fails-the-name-check).
-fn tip_fails_names(repo: &Path, tree: &Path) -> Result<Option<String>> {
+fn tip_fails_names(home: &Path, group: &Group, repo: &Path, tree: &Path) -> Result<Option<String>> {
     remove_tree(repo, tree);
-    let tip = tip_of(repo)?;
+    let (_, tip) = tip_of(home, group, repo)?;
     if let Some(p) = tree.parent() {
         fs::create_dir_all(p)?;
     }
@@ -729,9 +748,9 @@ fn tip_fails_names(repo: &Path, tree: &Path) -> Result<Option<String>> {
 
 /// Stacks `items` in order on a fresh scratch worktree `tree` of the tip
 /// `repo`'s gate lands on ([`tip_of`]).
-fn stack(repo: &Path, tree: &Path, items: &[HandIn]) -> Result<Stack> {
+fn stack(home: &Path, group: &Group, repo: &Path, tree: &Path, items: &[HandIn]) -> Result<Stack> {
     remove_tree(repo, tree);
-    let tip = tip_of(repo)?;
+    let (branch, tip) = tip_of(home, group, repo)?;
     if let Some(p) = tree.parent() {
         fs::create_dir_all(p)?;
     }
@@ -742,6 +761,7 @@ fn stack(repo: &Path, tree: &Path, items: &[HandIn]) -> Result<Stack> {
     let mut snap = snapshot(tree)?;
     let mut s = Stack {
         tree: tree.to_path_buf(),
+        branch,
         tip,
         kept: Vec::new(),
         snaps: Vec::new(),
@@ -860,7 +880,7 @@ fn gate_items(
     checks: &mut Checks,
     led: &mut Ledger,
 ) -> Result<(Stack, Option<std::result::Result<String, String>>)> {
-    let mut s = stack(repo, tree, items)?;
+    let mut s = stack(&led.paths.home, group, repo, tree, items)?;
     if !dry_run {
         for (h, why) in s.dropped.drain(..) {
             led.fate(h, Fate::Back(why))?;
@@ -877,6 +897,7 @@ fn gate_items(
     let b = Batch {
         group,
         repo,
+        branch: &s.branch,
         patch: &file,
         message: &message,
         removes_test: &removes,
@@ -1170,7 +1191,7 @@ fn compile_pass(
     checks: &mut Checks,
     led: &mut Ledger,
 ) -> Result<Vec<(HandIn, String)>> {
-    let s = stack(repo, tree, items)?;
+    let s = stack(&led.paths.home, &Group::Tools, repo, tree, items)?;
     if s.kept.is_empty() || !changes_rust(&s.kept) {
         return Ok(Vec::new());
     }
@@ -1311,11 +1332,11 @@ fn group_on(
     led: &mut Ledger,
 ) -> Result<()> {
     let mut todo = items.to_vec();
-    if let Some(why) = tip_fails_names(repo, tree)? {
+    if let Some(why) = tip_fails_names(&led.paths.home, group, repo, tree)? {
         return hold(led, &mut todo, why);
     }
     if dry_run {
-        let mut s = stack(repo, tree, &todo)?;
+        let mut s = stack(&led.paths.home, group, repo, tree, &todo)?;
         for (h, why) in s.dropped.drain(..) {
             led.fate(h, Fate::Back(why))?;
         }
@@ -1766,6 +1787,16 @@ pub(crate) fn sweep(
     if waiting.is_empty() {
         return Vec::new();
     }
+    // While the home has an in-progress branch the tools' hand-ins go on
+    // it ([`tip_of`]): a landing on another branch moves nothing under
+    // them (row train-stacks-on-the-in-progress-branch).
+    let train_on = crate::in_progress::lands_on(&paths.home, crate::in_progress::MAIN);
+    if which == "tools" && train_on != crate::in_progress::MAIN && onto != train_on {
+        return vec![format!(
+            "hand-ins: {} wait for the train on the in-progress branch {train_on}; a landing on {onto} doesn't move them",
+            waiting.len()
+        )];
+    }
     let dir = train_dir(&paths.home);
     let Ok(_lock) = lock_train(&dir) else {
         return vec![format!(
@@ -2133,9 +2164,9 @@ fn gate_with(gp: &Path, b: &Batch, stop: &AtomicBool) -> std::result::Result<Str
     if b.dry_run {
         return Ok("passed".into());
     }
-    // The branch it landed on, not the gate tree's HEAD (see tip_of).
-    let branch = crate::gate::onto_branch(None, b.repo, false).unwrap_or_else(|_| "HEAD".into());
-    git(b.repo, &["rev-parse", "--short", &branch]).map_err(|e| format!("{e:#}"))
+    // The branch it landed on, not the gate tree's HEAD (see tip_of): the
+    // in-progress branch, while one is set, for the tools.
+    git(b.repo, &["rev-parse", "--short", b.branch]).map_err(|e| format!("{e:#}"))
 }
 
 /// `just check-web` on the scratch worktree `tree`, with the train's own
@@ -3346,6 +3377,80 @@ mod tests {
         // A games landing leaves the tools' hand-ins alone.
         assert!(sweep(&paths.home, &repo, "main", "games", &landed).is_empty());
         assert_eq!(pending(&paths.home).len(), 1);
+    }
+
+    /// Row train-stacks-on-the-in-progress-branch: while the home has an
+    /// in-progress branch ahead of main, a tools hand-in made on it (a line
+    /// only the branch holds) goes on the branch's tip and lands through
+    /// the train, not back for a clash with main; a landing on another
+    /// branch leaves it waiting, and one on the branch tries it there.
+    #[test]
+    fn a_hand_in_made_on_the_in_progress_branch_lands_through_the_train() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let main = git(&repo, &["rev-parse", "main"]).unwrap();
+        git(&repo, &["branch", "batch", "main"]).unwrap();
+        git(&repo, &["branch", "other", "main"]).unwrap();
+        let on_batch = d.path().join("wt-batch");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                &on_batch.to_string_lossy(),
+                "batch",
+            ],
+        )
+        .unwrap();
+        let ahead = land_on_main(&on_batch, &[("list.txt", "a\nb\nC\nd\ne\nf\n")], "C");
+        crate::in_progress::set(&paths.home, "batch").unwrap();
+        // The hand-in is made in a worker tree of the branch.
+        let wt = d.path().join("wt-one");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "batch",
+            ],
+        )
+        .unwrap();
+        fs::write(wt.join("list.txt"), "a\nb\nC2\nd\ne\nf\n").unwrap();
+        let p = wt.join("work.patch");
+        fs::write(&p, format!("{}\n", git(&wt, &["diff"]).unwrap())).unwrap();
+        hand(&paths, "one", &p);
+
+        // A landing on another branch moves nothing under it.
+        let lines = sweep(&paths.home, &repo, "other", "tools", &main);
+        assert!(
+            lines[0].contains("wait for the train on the in-progress branch batch"),
+            "{lines:?}"
+        );
+        assert_eq!(row(&paths, "one")["status"], "in line");
+        // A landing on the branch tries it there: it applies.
+        let lines = sweep(&paths.home, &repo, "batch", "tools", &ahead);
+        assert!(lines[0].contains("1 still apply"), "{lines:?}");
+        assert_eq!(pending(&paths.home).len(), 1);
+
+        let mut seen = Vec::new();
+        let mut gate = |b: &Batch| {
+            let diff = fs::read_to_string(b.patch).unwrap();
+            seen.push((b.branch.to_owned(), diff.contains("+C2")));
+            Ok("c0ffee1".to_owned())
+        };
+        let fates = train_t(&paths, &repos(&repo), false, &mut gate).unwrap();
+        assert_eq!(
+            fates[0].1,
+            Fate::Landed("c0ffee1".into()),
+            "it lands, not back for a clash with main"
+        );
+        assert_eq!(seen, [("batch".to_owned(), true)], "gated on batch");
+        assert_eq!(row(&paths, "one")["status"], "done");
+        assert_eq!(git(&repo, &["rev-parse", "main"]).unwrap(), main);
     }
 
     /// A hand-in made on a commit the landing's repo doesn't have (a gate

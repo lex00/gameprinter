@@ -59,16 +59,26 @@ pub(crate) fn set(home: &Path, name: &str) -> Result<()> {
 /// branch when `onto` is main and one is set, made from main's tip when the
 /// repo has none yet; else `onto`.
 pub(crate) fn onto(home: &Path, repo: &Path, onto: &str) -> Result<String> {
-    let Some(b) = branch(home).filter(|_| onto == MAIN) else {
-        return Ok(onto.to_owned());
-    };
+    let b = lands_on(home, onto);
+    if b == onto {
+        return Ok(b);
+    }
     if !has_branch(repo, &b) {
         git(repo, &["branch", &b, MAIN])?;
     }
     Ok(b)
 }
 
-fn has_branch(repo: &Path, b: &str) -> bool {
+/// The branch a landing meant for `onto` goes on, as [`onto`] picks it,
+/// without making it: gp loop train stacks the tools' hand-ins on its tip
+/// (row train-stacks-on-the-in-progress-branch).
+pub(crate) fn lands_on(home: &Path, onto: &str) -> String {
+    branch(home)
+        .filter(|_| onto == MAIN)
+        .unwrap_or_else(|| onto.to_owned())
+}
+
+pub(crate) fn has_branch(repo: &Path, b: &str) -> bool {
     git(
         repo,
         &[
