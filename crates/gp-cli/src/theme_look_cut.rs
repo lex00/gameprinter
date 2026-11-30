@@ -13,18 +13,27 @@
 //! | Mirror, lean | `--flip` mirrors it; `--lean K` moves each row K pixels a row right of the row below it (negative: left), the bottom row kept |
 //! | Shrink | One scale both ways to fit the size, standing on the bottom, centered. Fit's area averaging ([`crate::theme_fit_large::footprint`]): a pixel is solid when half its area is the object and takes the mean of the object's pixels only. Lone pixels dropped |
 //! | Record | `placed NAME...` in theme/made-from.txt of the theme OUT is in |
+//! | Piece | With `--piece NAME`: the stage piece's file and its `stage_piece` line in art.txt, sized by `--size`, by `--class SCREEN:CLASS`'s largest group box of cells ([`group_size`]), or by the line (row cut-writes-stage-piece) |
+//!
+//! `--dry-run` says what it would write and writes nothing.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
+use gp_evidence::Paths;
+use gp_present::art::ArtRules;
+use gp_present::art::room::{self, Cells};
 use gp_theme::pix::Rgba;
 use serde_json::json;
 
 use crate::Outcome;
+
+/// The theme's rules, in its theme/ folder.
+const ART_FILE: &str = "art.txt";
 use crate::theme_fit::{clear_background, drop_lone, edge_color, near_color, opaque_box};
 use crate::theme_fit_large::{MADE_FROM, MADE_FROM_FORMAT, footprint};
 
@@ -34,11 +43,14 @@ pub struct CutArgs {
     pub image: PathBuf,
     /// The picture to write (PNG). With --each, the N-th object goes to
     /// STEM-N.png beside it, or to NAME.png when --for names each object.
-    pub out: PathBuf,
+    /// With --piece it may be left out: the file the piece's `stage_piece`
+    /// line names, else theme/pieces/NAME.png.
+    pub out: Option<PathBuf>,
     /// The picture's size, WxH: the object is shrunk at one scale both
-    /// ways to fit it, standing on its bottom, centered.
+    /// ways to fit it, standing on its bottom, centered. With --piece it
+    /// may be left out: --class's size, else the piece's line's W H.
     #[arg(long, value_name = "WxH")]
-    pub size: String,
+    pub size: Option<String>,
     /// The backdrop's color (RRGGBB, #RRGGBB, white or magenta): every
     /// pixel near it is cleared, inside the object too. Without it the
     /// backdrop is found as gp theme fit finds it (alpha, magenta, or a
@@ -71,10 +83,71 @@ pub struct CutArgs {
     /// art.txt). Out of any theme, nothing is recorded.
     #[arg(long, value_name = "DIR")]
     pub theme: Option<PathBuf>,
+    /// A stage piece of the theme, by name: the cut is that piece's
+    /// picture, and its `stage_piece NAME FILE W H` line in theme/art.txt
+    /// is set to the file and size (added after the last `stage_piece`
+    /// line, else after the `stage` line). Nothing goes in made-from.txt:
+    /// the line is the piece's record.
+    #[arg(long, value_name = "NAME")]
+    pub piece: Option<String>,
+    /// SCREEN:CLASS, with --piece: the piece's size is the box of that
+    /// class's largest group of cells on that screen, as the theme's `#+
+    /// room` rules sort your own lift's cells (`gp theme look cells`
+    /// shows them), in stage pixels: cells times a cell's board pixels
+    /// times the `stage` line's scale. Needs --game.
+    #[arg(long, value_name = "SCREEN:CLASS")]
+    pub class: Option<String>,
+    /// The game, for --class: its folder, or its name in the games
+    /// checkout.
+    #[arg(long)]
+    pub game: Option<PathBuf>,
+    /// Your ROM of the game, for --class (default: one under $GP_ROM_DIR
+    /// the game accepts).
+    #[arg(long)]
+    pub rom: Option<PathBuf>,
+    /// Say what would be written (each file, its size, the art.txt line)
+    /// and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
-pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
-    let size = parse_size(&a.size)?;
+/// What `--piece` writes: the piece's file and its `stage_piece` line.
+struct PiecePlan {
+    name: String,
+    size: [u32; 2],
+    /// The piece's file.
+    file: PathBuf,
+    /// Its `stage_piece` line, and art.txt with it set.
+    line: String,
+    art: PathBuf,
+    text: String,
+    /// Where the size came from, in words.
+    from: String,
+}
+
+pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
+    let theme = match &a.theme {
+        Some(t) if t.join("theme").is_dir() => Some(t.join("theme")),
+        Some(t) => Some(t.clone()),
+        None => a.out.as_deref().and_then(theme_above),
+    };
+    if a.class.is_some() && a.piece.is_none() {
+        bail!("--class SCREEN:CLASS sizes a stage piece: give --piece NAME too");
+    }
+    let piece = match &a.piece {
+        Some(name) => Some(piece_plan(a, name, theme.as_deref(), paths)?),
+        None => None,
+    };
+    let size = match (&piece, &a.size) {
+        (Some(p), _) => p.size,
+        (None, Some(s)) => parse_size(s)?,
+        (None, None) => bail!("give --size WxH, or --piece NAME (sized by its line or --class)"),
+    };
+    let out = match (&piece, &a.out) {
+        (Some(p), _) => p.file.clone(),
+        (None, Some(o)) => o.clone(),
+        (None, None) => bail!("give the picture to write (OUT), or --piece NAME"),
+    };
     let key = a.key.as_deref().map(parse_color).transpose()?;
     let img = Rgba::load(&a.image).map_err(anyhow::Error::msg)?;
     let parts = cut(&img, key, a.each);
@@ -91,9 +164,8 @@ pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
             a.for_names.len()
         );
     }
-    let dir = a.out.parent().map(Path::to_owned).unwrap_or_default();
-    let stem = a
-        .out
+    let dir = out.parent().map(Path::to_owned).unwrap_or_default();
+    let stem = out
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "cut".into());
@@ -109,14 +181,16 @@ pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
         }
         let small = shrink(&part, size);
         let file = match (a.each, a.for_names.get(i)) {
-            (false, _) => a.out.clone(),
+            (false, _) => out.clone(),
             (true, Some(n)) => dir.join(format!("{n}.png")),
             (true, None) => dir.join(format!("{stem}-{}.png", i + 1)),
         };
-        if !dir.as_os_str().is_empty() {
-            fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        if !a.dry_run {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+            }
+            fs::write(&file, small.png()).with_context(|| format!("writing {}", file.display()))?;
         }
-        fs::write(&file, small.png()).with_context(|| format!("writing {}", file.display()))?;
         names.push(a.for_names.get(i).cloned().unwrap_or_else(|| {
             file.file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -124,13 +198,13 @@ pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
         }));
         written.push(file);
     }
-    let theme = match &a.theme {
-        Some(t) if t.join("theme").is_dir() => Some(t.join("theme")),
-        Some(t) => Some(t.clone()),
-        None => theme_above(&a.out),
-    };
     let mut msg = format!(
-        "cut {} to {}x{}: {}",
+        "{} {} to {}x{}: {}",
+        if a.dry_run {
+            "dry run, nothing written: would cut"
+        } else {
+            "cut"
+        },
         a.image.display(),
         size[0],
         size[1],
@@ -140,7 +214,34 @@ pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    if let Some(p) = &piece {
+        if !a.dry_run {
+            fs::write(&p.art, &p.text).with_context(|| format!("writing {}", p.art.display()))?;
+        }
+        let _ = write!(
+            msg,
+            "\nits size from {}\n`{}` in {}",
+            p.from,
+            p.line,
+            p.art.display()
+        );
+        return Ok(Outcome::ok(
+            json!({
+                "written": if a.dry_run { json!([]) } else { json!(written) },
+                "would_write": if a.dry_run { json!(written) } else { json!([]) },
+                "dry_run": a.dry_run,
+                "size": size,
+                "piece": {"name": p.name, "line": p.line, "art": p.art, "from": p.from},
+                "made_from": null,
+            }),
+            msg,
+        ));
+    }
     let record = match &theme {
+        Some(_) if a.dry_run => {
+            let _ = write!(msg, "\nwould add `placed {}`", names.join(" "));
+            None
+        }
         Some(t) => {
             add_placed(t, &names)?;
             let _ = write!(
@@ -155,15 +256,237 @@ pub(crate) fn cut_cmd(a: &CutArgs) -> Result<Outcome> {
             let _ = write!(
                 msg,
                 "\nnothing recorded: {} is in no theme folder (none above it holds art.txt; give --theme)",
-                a.out.display()
+                out.display()
             );
             None
         }
     };
+    let (written, would): (Vec<PathBuf>, Vec<PathBuf>) = if a.dry_run {
+        (Vec::new(), written)
+    } else {
+        (written, Vec::new())
+    };
     Ok(Outcome::ok(
-        json!({ "written": written, "names": names, "size": size, "made_from": record }),
+        json!({
+            "written": written,
+            "would_write": would,
+            "dry_run": a.dry_run,
+            "names": names,
+            "size": size,
+            "made_from": record,
+        }),
         msg,
     ))
+}
+
+/// The piece `name`'s file, size and `stage_piece` line in the theme's
+/// art.txt, from --out, --size, --class and the line it has.
+fn piece_plan(a: &CutArgs, name: &str, theme: Option<&Path>, paths: &Paths) -> Result<PiecePlan> {
+    if a.each {
+        bail!("--piece {name} cuts one picture; --each is for a sheet of several");
+    }
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        bail!("--piece {name}: a piece's name is lowercase letters, digits, - and _");
+    }
+    let theme = theme.ok_or_else(|| {
+        anyhow!("--piece {name}: give --theme DIR, the theme whose art.txt has the stage")
+    })?;
+    let art = theme.join(ART_FILE);
+    let text =
+        fs::read_to_string(&art).with_context(|| format!("--piece {name}: {}", art.display()))?;
+    let rules = ArtRules::read(&text).map_err(|e| anyhow!("{}: {e}", art.display()))?;
+    let stage = rules.stage.as_ref().ok_or_else(|| {
+        anyhow!(
+            "{}: no `stage` line, and a stage piece is drawn at the stage's scale: add `stage SCALE R G B R G B` first",
+            art.display()
+        )
+    })?;
+    let had = stage.pieces.iter().find(|(n, ..)| n == name);
+    let rel = match (&a.out, had) {
+        (Some(o), _) => inside_theme(theme, o)?,
+        (None, Some((_, f, _))) => f.clone(),
+        (None, None) => format!("pieces/{name}.png"),
+    };
+    let (size, from) = match (&a.size, &a.class, had) {
+        (Some(_), Some(_), _) => bail!("give --size or --class, not both"),
+        (Some(s), None, _) => (parse_size(s)?, "--size".to_owned()),
+        (None, Some(spec), _) => {
+            let (screen, class) = spec
+                .split_once(':')
+                .filter(|(s, c)| !s.is_empty() && !c.is_empty())
+                .ok_or_else(|| anyhow!("--class {spec}: give it as SCREEN:CLASS"))?;
+            let game = a.game.as_deref().ok_or_else(|| {
+                anyhow!("--class {spec}: give --game GAME, the game whose screen it is")
+            })?;
+            let (cells, set) =
+                crate::theme_look::screen_cells(game, screen, a.rom.as_deref(), paths)?;
+            group_size(&rules, &cells, set.as_deref(), screen, class, stage.scale)?
+        }
+        (None, None, Some((_, _, s))) => (
+            [
+                u32::try_from(s[0]).unwrap_or(1).max(1),
+                u32::try_from(s[1]).unwrap_or(1).max(1),
+            ],
+            "its stage_piece line".to_owned(),
+        ),
+        (None, None, None) => bail!(
+            "--piece {name}: {} has no `stage_piece {name}` line to take a size from; give --size WxH or --class SCREEN:CLASS",
+            art.display()
+        ),
+    };
+    let line = format!("stage_piece {name} {rel} {} {}", size[0], size[1]);
+    let new = set_piece_line(&text, name, &line);
+    ArtRules::read(&new).map_err(|e| anyhow!("{} with `{line}`: {e}", art.display()))?;
+    Ok(PiecePlan {
+        name: name.to_owned(),
+        size,
+        file: theme.join(&rel),
+        line,
+        art,
+        text: new,
+        from,
+    })
+}
+
+/// The box of class `class`'s largest group of cells (the first of the
+/// largest) on `screen`, by the theme's room rules for it, in stage
+/// pixels at `scale`, and where it is in words.
+fn group_size(
+    rules: &ArtRules,
+    cells: &Cells,
+    set: Option<&str>,
+    screen: &str,
+    class: &str,
+    scale: i64,
+) -> Result<([u32; 2], String)> {
+    let rr = rules
+        .rooms
+        .iter()
+        .find(|r| r.holds_set(set) && r.screens.iter().any(|s| s == screen))
+        .ok_or_else(|| {
+            anyhow!("--class {screen}:{class}: no `#+ room` line of the theme names {screen} for this lift, so it has no classes")
+        })?;
+    let k = rr
+        .classes
+        .iter()
+        .position(|c| c.name == class)
+        .ok_or_else(|| {
+            let names: Vec<&str> = rr.classes.iter().map(|c| c.name.as_str()).collect();
+            anyhow!(
+                "--class {screen}:{class}: the room of {screen} has no class {class}; its classes are {}",
+                names.join(", ")
+            )
+        })?;
+    let grid = &room::classify(rr, cells)[k];
+    let boxes = room::groups(grid, cells.cols, cells.rows);
+    let area = |b: &[usize; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+    let Some(b) = boxes
+        .iter()
+        .fold(None, |best: Option<&[usize; 4]>, b| match best {
+            Some(x) if area(x) >= area(b) => Some(x),
+            _ => Some(b),
+        })
+    else {
+        bail!("--class {screen}:{class}: the class takes no cell of {screen}");
+    };
+    let side = cells.size * scale;
+    let (cw, ch) = (b[2] - b[0], b[3] - b[1]);
+    let px = |n: usize| u32::try_from(n as i64 * side).unwrap_or(u32::MAX).max(1);
+    let mut from = format!(
+        "the box of {class}'s largest group on {screen}: {cw} by {ch} cells from column {}, row {}, a cell {side} stage pixels",
+        b[0], b[1]
+    );
+    if boxes.len() > 1 {
+        let others: Vec<String> = boxes
+            .iter()
+            .filter(|x| !std::ptr::eq(*x, b))
+            .map(|x| format!("{}x{}", x[2] - x[0], x[3] - x[1]))
+            .collect();
+        let _ = write!(from, "; its other groups are {} cells", others.join(", "));
+    }
+    Ok(([px(cw), px(ch)], from))
+}
+
+/// `text` (an art.txt) with `line` in place of piece `name`'s
+/// `stage_piece` line, or after the last `stage_piece` line, or after the
+/// `stage` line.
+fn set_piece_line(text: &str, name: &str, line: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let first = |l: &str| l.split_whitespace().next().map(str::to_owned);
+    let own = lines.iter().position(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        w.first() == Some(&"stage_piece") && w.get(1) == Some(&name)
+    });
+    match own {
+        Some(i) => lines[i] = line.to_owned(),
+        None => {
+            let after = lines
+                .iter()
+                .rposition(|l| first(l).as_deref() == Some("stage_piece"))
+                .or_else(|| {
+                    lines
+                        .iter()
+                        .position(|l| first(l).as_deref() == Some("stage"))
+                });
+            let at = after.map_or(lines.len(), |i| i + 1);
+            lines.insert(at, line.to_owned());
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// `out`'s path inside the theme/ folder `theme`, with `/` between its
+/// parts; refused outside it.
+fn inside_theme(theme: &Path, out: &Path) -> Result<String> {
+    let t = whole(theme);
+    let o = whole(out);
+    let rel = o.strip_prefix(&t).map_err(|_| {
+        anyhow!(
+            "{} isn't inside the theme's {}: a stage piece's file is under theme/",
+            out.display(),
+            theme.display()
+        )
+    })?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts.is_empty() {
+        bail!(
+            "{}: name the piece's file, as pieces/NAME.png",
+            out.display()
+        );
+    }
+    Ok(parts.join("/"))
+}
+
+/// A path made whole: its longest existing part canonical, the rest
+/// joined on.
+fn whole(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(c) = fs::canonicalize(at) {
+            return rest.iter().rev().fold(c, |acc: PathBuf, n| acc.join(n));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(n)) => {
+                rest.push(n.to_owned());
+                at = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+            }
+            _ => return p.to_owned(),
+        }
+    }
 }
 
 /// `WxH`.
@@ -542,6 +865,7 @@ mod tests {
         let theme = d.path().join("theme");
         fs::create_dir_all(theme.join("art")).unwrap();
         fs::write(theme.join("art.txt"), "gp-art 1\n").unwrap();
+        let paths = no_paths(d.path());
         // White, found by the flood from the edge; magenta, as fit's key
         // color; and a tan backdrop named with --key.
         for (bg, key, pocket_clear) in [
@@ -554,16 +878,21 @@ mod tests {
             let out = theme.join("art/sprite-mug-4d.png");
             let a = CutArgs {
                 image: src,
-                out: out.clone(),
-                size: "20x12".into(),
+                out: Some(out.clone()),
+                size: Some("20x12".into()),
                 key: key.map(str::to_owned),
                 flip: false,
                 lean: 0.0,
                 each: false,
                 for_names: Vec::new(),
                 theme: None,
+                piece: None,
+                class: None,
+                game: None,
+                rom: None,
+                dry_run: false,
             };
-            cut_cmd(&a).unwrap();
+            cut_cmd(&a, &paths).unwrap();
             let img = Rgba::load(&out).unwrap();
             assert_eq!((img.width, img.height), (20, 12), "{bg:?}");
             // The object at the asked size: the soft edge gone, so the
@@ -589,16 +918,21 @@ mod tests {
         let src = d.path().join("returned.png");
         let a = CutArgs {
             image: src,
-            out: d.path().join("loose/cut.png"),
-            size: "10x6".into(),
+            out: Some(d.path().join("loose/cut.png")),
+            size: Some("10x6".into()),
             key: None,
             flip: false,
             lean: 0.0,
             each: false,
             for_names: Vec::new(),
             theme: None,
+            piece: None,
+            class: None,
+            game: None,
+            rom: None,
+            dry_run: false,
         };
-        let o = cut_cmd(&a).unwrap();
+        let o = cut_cmd(&a, &paths).unwrap();
         assert!(o.json["made_from"].is_null(), "{}", o.json);
         assert!(d.path().join("loose/cut.png").is_file());
     }
@@ -631,18 +965,24 @@ mod tests {
         img.set(60, 55, [0, 0, 0, 255]);
         let src = d.path().join("sheet.png");
         fs::write(&src, img.png()).unwrap();
+        let paths = no_paths(d.path());
         let a = CutArgs {
             image: src,
-            out: theme.join("art/x.png"),
-            size: "6x6".into(),
+            out: Some(theme.join("art/x.png")),
+            size: Some("6x6".into()),
             key: None,
             flip: false,
             lean: 0.0,
             each: true,
             for_names: vec!["sprite-mug".into(), "sprite-glass".into()],
             theme: None,
+            piece: None,
+            class: None,
+            game: None,
+            rom: None,
+            dry_run: false,
         };
-        cut_cmd(&a).unwrap();
+        cut_cmd(&a, &paths).unwrap();
         let mug = Rgba::load(&theme.join("art/sprite-mug.png")).unwrap();
         let glass = Rgba::load(&theme.join("art/sprite-glass.png")).unwrap();
         assert_eq!(mug.get(3, 3), [200, 0, 0, 255]);
@@ -657,7 +997,172 @@ mod tests {
             for_names: vec!["one".into()],
             ..a
         };
-        assert!(cut_cmd(&a).is_err());
+        assert!(cut_cmd(&a, &paths).is_err());
+    }
+
+    /// A theme folder whose art.txt has a stage at scale 2, a `plank`
+    /// piece and a room of `screen_bar` with a `shelf` class (tile 5).
+    fn stage_theme(d: &Path) -> PathBuf {
+        let theme = d.join("theme");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(
+            theme.join(ART_FILE),
+            "gp-art 1\nscale 2\nstage 2 40 30 60 20 16 30\nstage_piece plank pieces/plank.png 64 32\n#+ room screen_bar\n#+ room_cells shelf tile=5\n#+ room_box shelf plank\n",
+        )
+        .unwrap();
+        theme
+    }
+
+    fn no_paths(d: &Path) -> Paths {
+        Paths {
+            home: d.join("home"),
+            roms: d.join("roms"),
+            ..Paths::from_env().unwrap()
+        }
+    }
+
+    fn piece_args(src: PathBuf, theme: &Path, piece: &str) -> CutArgs {
+        CutArgs {
+            image: src,
+            out: None,
+            size: None,
+            key: None,
+            flip: false,
+            lean: 0.0,
+            each: false,
+            for_names: Vec::new(),
+            theme: Some(theme.to_owned()),
+            piece: Some(piece.into()),
+            class: None,
+            game: None,
+            rom: None,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn a_class_sizes_its_piece_by_its_largest_group_box_in_stage_pixels() {
+        let d = tempfile::tempdir().unwrap();
+        let theme = stage_theme(d.path());
+        let text = fs::read_to_string(theme.join(ART_FILE)).unwrap();
+        let rules = ArtRules::read(&text).unwrap();
+        // 8 by 4 cells of 16 board pixels: tile 5 in a group 3 wide and
+        // 2 tall at column 1, row 1, and a lone cell at column 6, row 0.
+        let mut cells = Cells {
+            cols: 8,
+            rows: 4,
+            size: 16,
+            cells: vec![gp_present::art::room::Cell::default(); 32],
+        };
+        for (c, r) in [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2), (6, 0)] {
+            cells.cells[r * 8 + c].tile = 5;
+        }
+        let (size, from) = group_size(&rules, &cells, None, "screen_bar", "shelf", 2).unwrap();
+        // 3 by 2 cells of 16 board pixels at the stage's scale 2.
+        assert_eq!(size, [96, 64], "{from}");
+        assert!(from.contains("1x1"), "{from}");
+        // A class the room hasn't got, and a screen no room names.
+        let e = group_size(&rules, &cells, None, "screen_bar", "door", 2).unwrap_err();
+        assert!(e.to_string().contains("its classes are shelf"), "{e}");
+        assert!(group_size(&rules, &cells, None, "screen_yard", "shelf", 2).is_err());
+        // A class that takes no cell.
+        for c in &mut cells.cells {
+            c.tile = 0;
+        }
+        assert!(group_size(&rules, &cells, None, "screen_bar", "shelf", 2).is_err());
+    }
+
+    #[test]
+    fn a_piece_cut_says_what_it_would_write_then_writes_the_piece_and_its_line() {
+        let d = tempfile::tempdir().unwrap();
+        let theme = stage_theme(d.path());
+        let paths = no_paths(d.path());
+        let src = d.path().join("returned.png");
+        fs::write(&src, returned([255, 255, 255]).png()).unwrap();
+        let before = fs::read_to_string(theme.join(ART_FILE)).unwrap();
+        // A new piece, sized by --size, in a dry run: nothing written.
+        let a = CutArgs {
+            size: Some("40x24".into()),
+            dry_run: true,
+            ..piece_args(src.clone(), &theme, "shelf")
+        };
+        let o = cut_cmd(&a, &paths).unwrap();
+        assert!(!theme.join("pieces/shelf.png").exists());
+        assert_eq!(fs::read_to_string(theme.join(ART_FILE)).unwrap(), before);
+        assert_eq!(
+            o.json["piece"]["line"],
+            "stage_piece shelf pieces/shelf.png 40 24"
+        );
+        assert_eq!(o.json["written"], json!([]));
+        assert_eq!(
+            o.json["would_write"][0],
+            json!(theme.join("pieces/shelf.png"))
+        );
+        // Then for real: the piece's file at that size, its line after
+        // the last stage_piece line, and nothing in made-from.txt.
+        let a = CutArgs {
+            dry_run: false,
+            ..a
+        };
+        cut_cmd(&a, &paths).unwrap();
+        let img = Rgba::load(&theme.join("pieces/shelf.png")).unwrap();
+        assert_eq!((img.width, img.height), (40, 24));
+        let art = fs::read_to_string(theme.join(ART_FILE)).unwrap();
+        assert!(
+            art.contains(
+                "stage_piece plank pieces/plank.png 64 32\nstage_piece shelf pieces/shelf.png 40 24\n#+ room screen_bar\n"
+            ),
+            "{art}"
+        );
+        assert!(!theme.join(MADE_FROM).exists());
+        // A piece with a line and no size keeps its line's size and file.
+        cut_cmd(&piece_args(src.clone(), &theme, "plank"), &paths).unwrap();
+        let img = Rgba::load(&theme.join("pieces/plank.png")).unwrap();
+        assert_eq!((img.width, img.height), (64, 32));
+        assert_eq!(fs::read_to_string(theme.join(ART_FILE)).unwrap(), art);
+        // A new size for it is set on its own line, its file kept.
+        let a = CutArgs {
+            size: Some("32x16".into()),
+            ..piece_args(src.clone(), &theme, "plank")
+        };
+        cut_cmd(&a, &paths).unwrap();
+        let art = fs::read_to_string(theme.join(ART_FILE)).unwrap();
+        assert!(
+            art.contains("stage_piece plank pieces/plank.png 32 16\n"),
+            "{art}"
+        );
+        assert_eq!(art.matches("stage_piece plank").count(), 1, "{art}");
+        // Refused: a new piece with nothing to size it; --class with no
+        // --piece or no --game; --size and --class both; an OUT outside
+        // the theme.
+        assert!(cut_cmd(&piece_args(src.clone(), &theme, "sign"), &paths).is_err());
+        let a = CutArgs {
+            piece: None,
+            out: Some(theme.join("art/x.png")),
+            class: Some("screen_bar:shelf".into()),
+            ..piece_args(src.clone(), &theme, "x")
+        };
+        assert!(cut_cmd(&a, &paths).is_err());
+        let a = CutArgs {
+            class: Some("screen_bar:shelf".into()),
+            ..piece_args(src.clone(), &theme, "shelf")
+        };
+        let Err(e) = cut_cmd(&a, &paths) else {
+            panic!("--class with no --game was cut");
+        };
+        assert!(e.to_string().contains("--game"), "{e}");
+        let a = CutArgs {
+            size: Some("8x8".into()),
+            class: Some("screen_bar:shelf".into()),
+            ..piece_args(src.clone(), &theme, "shelf")
+        };
+        assert!(cut_cmd(&a, &paths).is_err());
+        let a = CutArgs {
+            out: Some(d.path().join("elsewhere/shelf.png")),
+            size: Some("8x8".into()),
+            ..piece_args(src, &theme, "shelf")
+        };
+        assert!(cut_cmd(&a, &paths).is_err());
     }
 
     #[test]

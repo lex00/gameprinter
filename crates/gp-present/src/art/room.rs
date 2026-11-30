@@ -749,7 +749,8 @@ pub fn classify(r: &RoomRules, cells: &Cells) -> Vec<Vec<bool>> {
 
 /// The boxes `[c0, r0, c1, r1)` of the grid's groups (cells side by side or
 /// one above the other), in the order their first cell is met row by row.
-fn groups(grid: &[bool], cols: usize, rows: usize) -> Vec<[usize; 4]> {
+#[must_use]
+pub fn groups(grid: &[bool], cols: usize, rows: usize) -> Vec<[usize; 4]> {
     let mut seen = vec![false; grid.len()];
     let mut out = Vec::new();
     for start in 0..grid.len().min(cols * rows) {

@@ -221,10 +221,15 @@ pub enum LookCmd {
     /// area averaging (a pixel is solid when half its area is the object,
     /// and takes the mean of the object's pixels only). With --each, each
     /// object of a sheet in turn. Adds `placed NAME` to the theme's
-    /// theme/made-from.txt.
+    /// theme/made-from.txt. With --piece it is a stage piece: its file and
+    /// its `stage_piece` line in art.txt, sized by --size, by --class's
+    /// group of cells, or by the line. --dry-run writes nothing.
     ///
     /// Example: gp theme look cut returned.png
     /// ~/my-theme/theme/art/sprite-mug-4d.png --size 32x32
+    ///
+    /// Example: gp theme look cut returned.png --piece counter --theme
+    /// ~/my-theme --class screen_bar:counter --game rooftop --dry-run
     Cut(crate::theme_look_cut::CutArgs),
     /// For an arcade game drawn by its board's art: one sprite, or a
     /// figure's parts at their places, from your own romset as a small
@@ -313,7 +318,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             crate::theme_board::sheet(game, rom.as_deref(), out.as_deref(), paths)
         }
         LookCmd::Take { copy, into, only } => crate::theme_take::take(copy, into, only),
-        LookCmd::Cut(a) => crate::theme_look_cut::cut_cmd(a),
+        LookCmd::Cut(a) => crate::theme_look_cut::cut_cmd(a, paths),
         LookCmd::Piece {
             game,
             parts,
@@ -933,16 +938,14 @@ struct Asked<'a> {
     not: &'a [String],
 }
 
-/// `gp theme look cells`: a screen's cells and the classes the theme's
-/// room rules put them in.
-fn cells(
-    dir: &Path,
+/// An arcade screen's cells from the player's own lift of the game, and
+/// the lift's romset (for a room's `sets=`).
+pub(crate) fn screen_cells(
     game_arg: &Path,
     screen: &str,
     rom: Option<&Path>,
-    asked: &Asked,
     paths: &Paths,
-) -> Result<Outcome> {
+) -> Result<(gp_present::art::room::Cells, Option<String>)> {
     let game = game_of(game_arg)?;
     let built = build(&game, rom, paths).map_err(|e| anyhow!(e))?;
     let a = built.board_art.as_ref().ok_or_else(|| {
@@ -954,13 +957,27 @@ fn cells(
     let cells = a
         .screen_cells(screen)
         .ok_or_else(|| anyhow!("{} shows no screen {screen}", game.title))?;
+    Ok((cells, a.set().map(str::to_owned)))
+}
+
+/// `gp theme look cells`: a screen's cells and the classes the theme's
+/// room rules put them in.
+fn cells(
+    dir: &Path,
+    game_arg: &Path,
+    screen: &str,
+    rom: Option<&Path>,
+    asked: &Asked,
+    paths: &Paths,
+) -> Result<Outcome> {
+    let (cells, set) = screen_cells(game_arg, screen, rom, paths)?;
     let folder = Folder::of(dir);
     let text = fs::read_to_string(folder.theme.join(ART_FILE_DEFAULT)).unwrap_or_default();
     let rules = ArtRules::read(&text).map_err(|e| anyhow!("{}: {e}", ART_FILE_DEFAULT))?;
     let room = rules
         .rooms
         .iter()
-        .find(|r| r.holds_set(a.set()) && r.screens.iter().any(|s| s == screen));
+        .find(|r| r.holds_set(set.as_deref()) && r.screens.iter().any(|s| s == screen));
     let classes = room.map(|r| gp_present::art::room::classify(r, &cells));
     let mut text = format!(
         "{screen}: {} by {} cells of {} board pixels; each cell is TILE.BANK then its class{}\n",
