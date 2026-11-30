@@ -4,9 +4,12 @@
 //! the handed-in patches in the order they came on a scratch worktree of the
 //! tip, drops any that does not apply (its row goes back to next with why),
 //! runs the checks that fail fast, and gates the stack once: one tool gate
-//! for the tools' patches, one model gate for each game's. A failing stack
-//! is tried once more, then split in halves to find the patch at fault,
-//! whose row goes back to next with the gate's words while the rest land.
+//! for the tools' patches, one model gate for each game's. Before each
+//! tool gate a compile pass (cargo clippy, the gate's flags) places each
+//! error on the patch that wrote its line and sends those rows back. A
+//! failing stack is tried once more, then split in halves to find the
+//! patch at fault, whose row goes back to next with the gate's words; the
+//! leading part a dry run passed lands, and the rest is gated again.
 //!
 //! The hand-ins are kept under `$GP_HOME/work/loop/train/`, one
 //! `ID.json` and `ID.patch` each, the ID starting with the time so the
@@ -407,10 +410,32 @@ pub(crate) type Gate<'a> = dyn FnMut(&Batch) -> std::result::Result<String, Stri
 /// `just check-web` on a stack's scratch worktree: Err with its words.
 pub(crate) type WebCheck<'a> = dyn FnMut(&Path) -> std::result::Result<(), String> + 'a;
 
-/// What the train runs on a stack: the gate, and `just check-web` after
-/// the tool gate's dry pass when the tools' patches change the page
-/// (unless `check_web` is off: `--no-check-web`).
+/// One error of the compile pass: its file (from the tree's top), line and
+/// words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Spot {
+    pub file: String,
+    pub line: u32,
+    pub words: String,
+}
+
+/// A compile pass that failed: the errors it gave by file and line (none
+/// when it said none), and its last words.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CompileFailure {
+    pub spots: Vec<Spot>,
+    pub words: String,
+}
+
+/// The compile pass on a stack's scratch worktree ([`real_compile`]).
+pub(crate) type CompileCheck<'a> = dyn FnMut(&Path) -> std::result::Result<(), CompileFailure> + 'a;
+
+/// What the train runs on a stack: the compile pass before each tool gate
+/// of a stack that changes Rust, the gate, and `just check-web` after the
+/// tool gate's dry pass when the tools' patches change the page (unless
+/// `check_web` is off: `--no-check-web`).
 pub(crate) struct Checks<'a> {
+    pub compile: &'a mut CompileCheck<'a>,
     pub gate: &'a mut Gate<'a>,
     pub web: &'a mut WebCheck<'a>,
     pub check_web: bool,
@@ -494,6 +519,8 @@ struct Stack {
     tree: PathBuf,
     tip: String,
     kept: Vec<HandIn>,
+    /// The tree (git write-tree) after each of `kept` went on, in order.
+    snaps: Vec<String>,
     dropped: Vec<(HandIn, String)>,
 }
 
@@ -717,11 +744,15 @@ fn stack(repo: &Path, tree: &Path, items: &[HandIn]) -> Result<Stack> {
         tree: tree.to_path_buf(),
         tip,
         kept: Vec::new(),
+        snaps: Vec::new(),
         dropped: Vec::new(),
     };
     for h in items {
         match apply_one(tree, h, &mut snap) {
-            Ok(()) => s.kept.push(h.clone()),
+            Ok(()) => {
+                s.kept.push(h.clone());
+                s.snaps.push(snap.clone());
+            }
             Err(why) => s.dropped.push((h.clone(), why)),
         }
     }
@@ -814,7 +845,9 @@ fn removes_of(items: &[HandIn]) -> Vec<String> {
 /// The gate's answer is None when the stack's patch is empty: no gate is
 /// called then. Unless `dry_run`, the rows whose patches don't go on are
 /// sent back in `led` before the gate starts, so a train stopped in its
-/// gate has set them.
+/// gate has set them. A `proved` stack, which a dry run (and its
+/// check-web) just passed on this tip, is landed by the gate alone: the
+/// gate lands the tree its dry run passed without checking it again.
 #[allow(clippy::too_many_arguments)]
 fn gate_items(
     dir: &Path,
@@ -823,6 +856,7 @@ fn gate_items(
     tree: &Path,
     items: &[HandIn],
     dry_run: bool,
+    proved: bool,
     checks: &mut Checks,
     led: &mut Ledger,
 ) -> Result<(Stack, Option<std::result::Result<String, String>>)> {
@@ -849,7 +883,7 @@ fn gate_items(
         rows: s.kept.iter().map(HandIn::name).collect(),
         dry_run,
     };
-    let page = if *group == Group::Tools {
+    let page = if *group == Group::Tools && !proved {
         page_files(&s.kept)
     } else {
         Vec::new()
@@ -887,6 +921,304 @@ fn gate_items(
     Ok((s, Some(r)))
 }
 
+/// The compile pass's command, as the train's lines name it.
+const COMPILE: &str = "cargo clippy --workspace --all-targets -- -D warnings";
+
+/// Whether a stack's patches change Rust (a .rs file or a Cargo file): only
+/// such a stack gets the compile pass.
+fn changes_rust(items: &[HandIn]) -> bool {
+    items.iter().any(|h| {
+        patch_files(&fs::read_to_string(&h.patch).unwrap_or_default())
+            .iter()
+            .any(|f| {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                f.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock"
+            })
+    })
+}
+
+/// The errors of `cargo clippy --message-format=short` in `said`, by file
+/// and line: `FILE:LINE:COL: error...` lines, a file under `tree` named
+/// from its top.
+fn compile_spots(said: &str, tree: &Path) -> Vec<Spot> {
+    let top = format!("{}/", tree.to_string_lossy().trim_end_matches('/'));
+    let mut out: Vec<Spot> = Vec::new();
+    for l in said.lines().map(str::trim) {
+        let mut parts = l.splitn(4, ':');
+        let (Some(file), Some(line), Some(col), Some(rest)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(line), true) = (line.parse::<u32>(), col.parse::<u32>().is_ok()) else {
+            continue;
+        };
+        let rest = rest.trim();
+        if !rest.starts_with("error") {
+            continue;
+        }
+        let spot = Spot {
+            file: file.strip_prefix(&top).unwrap_or(file).to_owned(),
+            line,
+            words: rest.to_owned(),
+        };
+        if !out.contains(&spot) {
+            out.push(spot);
+        }
+    }
+    out
+}
+
+/// The compile pass the train runs: the gate's clippy (`just check`'s
+/// flags, in the gate's profile) on the stack's scratch worktree, in the
+/// train's own target folder under `dir` (kept from one train to the next,
+/// so it stays built), its whole output in `dir/compile.log`. A tree with
+/// no Cargo.toml passes. Ended when `stop` goes up.
+pub(crate) fn real_compile(
+    home: &Path,
+    dir: &Path,
+    tree: &Path,
+    stop: &AtomicBool,
+) -> std::result::Result<(), CompileFailure> {
+    if !tree.join("Cargo.toml").is_file() {
+        return Ok(());
+    }
+    let locked = home.join("bin/locked/cargo");
+    let cargo = match std::env::var_os("GP_CARGO") {
+        Some(p) => PathBuf::from(p),
+        None if locked.is_file() => locked,
+        None => PathBuf::from("cargo"),
+    };
+    say(&format!("the compile pass ({COMPILE})"));
+    let o = output_until(
+        Command::new(&cargo)
+            .args(["clippy", "-q", "--workspace", "--all-targets", "--profile"])
+            .arg(crate::tool_gate::PROFILE)
+            .args(["--message-format=short", "--", "-D", "warnings"])
+            .current_dir(tree)
+            .env("CARGO_TARGET_DIR", dir.join("target-compile"))
+            .env_remove("GP_STEP")
+            .env_remove("GP_WORKER"),
+        stop,
+    )
+    .map_err(|e| CompileFailure {
+        spots: Vec::new(),
+        words: format!("{} didn't run: {e}", cargo.display()),
+    })?
+    .ok_or_else(|| CompileFailure {
+        spots: Vec::new(),
+        words: "the compile pass was ended: the train was stopped".into(),
+    })?;
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = fs::write(dir.join("compile.log"), &said);
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(CompileFailure {
+        spots: compile_spots(&said, tree),
+        words: last_lines(&said, 4),
+    })
+}
+
+/// The stack's patches as commits, one a row, each on the one before and
+/// the first on the tip (objects only: no branch moves), so that blame
+/// names the row that wrote a line.
+fn row_commits(s: &Stack) -> Result<Vec<String>> {
+    let mut parent = s.tip.clone();
+    let mut out = Vec::new();
+    for (h, snap) in s.kept.iter().zip(&s.snaps) {
+        let c = git(
+            &s.tree,
+            &[
+                "-c",
+                "user.name=gp loop train",
+                "-c",
+                "user.email=train@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit-tree",
+                snap,
+                "-p",
+                &parent,
+                "-m",
+                &h.name(),
+            ],
+        )?;
+        out.push(c.clone());
+        parent = c;
+    }
+    Ok(out)
+}
+
+/// The names an error's words give in backquotes (`foo`, `a::b::Foo`), each
+/// as its last path part.
+fn named(words: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in words.split('`').skip(1).step_by(2) {
+        let last = n.rsplit("::").next().unwrap_or(n);
+        let id: String = last
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if id.len() > 1 && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Whether `line` has `name` as a whole word.
+fn has_word(line: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(i, _)| {
+        !line[..i].chars().next_back().is_some_and(word)
+            && !line[i + name.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// Which of the stack's patches each error is at: the row whose commit
+/// ([`row_commits`]) blame gives its line; for a line of the tip, the one
+/// row whose patch took out or changed a line naming what the error names
+/// (a function it renamed, a field it took away). Each row's index in
+/// `s.kept` with its errors, in the stack's order, and the errors placed
+/// on no row.
+fn place(s: &Stack, spots: &[Spot]) -> (Vec<(usize, Vec<Spot>)>, Vec<Spot>) {
+    let commits = row_commits(s).unwrap_or_default();
+    let removed: Vec<Vec<String>> = s
+        .kept
+        .iter()
+        .map(|h| {
+            fs::read_to_string(&h.patch)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with('-') && !l.starts_with("---"))
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect();
+    let mut placed: Vec<(usize, Vec<Spot>)> = Vec::new();
+    let mut nowhere = Vec::new();
+    for spot in spots {
+        let by_blame = commits.last().and_then(|head| {
+            let (ok, out, _) = git_try(
+                &s.tree,
+                &[
+                    "blame",
+                    "--porcelain",
+                    "-L",
+                    &format!("{0},{0}", spot.line),
+                    head,
+                    "--",
+                    &spot.file,
+                ],
+            );
+            let sha = out.split_whitespace().next().filter(|_| ok)?;
+            commits.iter().position(|c| c == sha)
+        });
+        let at = by_blame.or_else(|| {
+            let names = named(&spot.words);
+            let rows: Vec<usize> = (0..s.kept.len())
+                .filter(|&i| {
+                    removed[i]
+                        .iter()
+                        .any(|l| names.iter().any(|n| has_word(l, n)))
+                })
+                .collect();
+            (rows.len() == 1).then(|| rows[0])
+        });
+        match at {
+            Some(i) => match placed.iter_mut().find(|(j, _)| *j == i) {
+                Some((_, v)) => v.push(spot.clone()),
+                None => placed.push((i, vec![spot.clone()])),
+            },
+            None => nowhere.push(spot.clone()),
+        }
+    }
+    placed.sort_by_key(|(i, _)| *i);
+    (placed, nowhere)
+}
+
+/// Up to three errors, and how many more.
+fn some_spots(spots: &[Spot]) -> String {
+    let mut s = spots
+        .iter()
+        .take(3)
+        .map(|p| format!("{}:{}: {}", p.file, p.line, p.words))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if spots.len() > 3 {
+        s.push_str(&format!(" and {} more", spots.len() - 3));
+    }
+    s
+}
+
+/// The compile pass on `items` stacked on `repo`'s tip, before a full tool
+/// gate (row train-compile-pass-and-lands-proved: a train ran 3 hours of
+/// full gates on halves of a stack that didn't compile and landed
+/// nothing): the rows its errors are placed on ([`place`]), each with its
+/// errors' words, to go back to next. None placed when the stack changes
+/// no Rust, compiles, or fails with no error placed on a row: the gate
+/// and its halves find that one.
+fn compile_pass(
+    repo: &Path,
+    tree: &Path,
+    items: &[HandIn],
+    checks: &mut Checks,
+    led: &mut Ledger,
+) -> Result<Vec<(HandIn, String)>> {
+    let s = stack(repo, tree, items)?;
+    if s.kept.is_empty() || !changes_rust(&s.kept) {
+        return Ok(Vec::new());
+    }
+    let Err(fail) = (checks.compile)(&s.tree) else {
+        return Ok(Vec::new());
+    };
+    if checks.stopped() {
+        return Ok(Vec::new());
+    }
+    let (placed, nowhere) = place(&s, &fail.spots);
+    if placed.is_empty() {
+        led.say(format!(
+            "the compile pass ({COMPILE}) failed on the stack, on no row's line ({}): the gate finds the patch at fault",
+            if nowhere.is_empty() {
+                fail.words.clone()
+            } else {
+                some_spots(&nowhere)
+            }
+        ));
+        return Ok(Vec::new());
+    }
+    let back: Vec<(HandIn, String)> = placed
+        .into_iter()
+        .map(|(i, spots)| {
+            (
+                s.kept[i].clone(),
+                format!(
+                    "it doesn't compile on the stack ({COMPILE}): {}",
+                    some_spots(&spots)
+                ),
+            )
+        })
+        .collect();
+    led.say(format!(
+        "the compile pass ({COMPILE}) sent back {}{}",
+        back.iter()
+            .map(|(h, _)| h.name())
+            .collect::<Vec<_>>()
+            .join(", "),
+        if nowhere.is_empty() {
+            String::new()
+        } else {
+            format!("; on no row's line: {}", some_spots(&nowhere))
+        }
+    ));
+    Ok(back)
+}
+
 /// Holds every row of `todo` in line with `why`: its hand-in stays for the
 /// next train.
 fn hold(led: &mut Ledger, todo: &mut Vec<HandIn>, why: String) -> Result<()> {
@@ -898,6 +1230,55 @@ fn hold(led: &mut Ledger, todo: &mut Vec<HandIn>, why: String) -> Result<()> {
         led.fate(h, Fate::Held(why.clone()))?;
     }
     Ok(())
+}
+
+/// Lands `proved`, the leading part of a stack a dry run just passed on
+/// this tip, with the gate alone (its pass is kept, so it isn't checked
+/// again): its rows land, or are held in line with why when that landing
+/// fails, is stopped or its patch comes out empty.
+fn land_proved(
+    dir: &Path,
+    group: &Group,
+    repo: &Path,
+    tree: &Path,
+    proved: &mut Vec<HandIn>,
+    checks: &mut Checks,
+    led: &mut Ledger,
+) -> Result<()> {
+    let (s, landed) = gate_items(dir, group, repo, tree, proved, false, true, checks, led)?;
+    let names = s
+        .kept
+        .iter()
+        .map(HandIn::name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let empty = landed.is_none().then(|| empty_words(group, &s));
+    let mut kept = s.kept;
+    proved.clear();
+    if checks.stopped() {
+        return hold(led, &mut kept, STOPPED.to_owned());
+    }
+    match landed {
+        Some(Ok(c)) => {
+            led.say(format!(
+                "{} passed a dry run of {names}, before the patch at fault: landed in {c}",
+                group.words()
+            ));
+            for h in kept {
+                led.fate(h, Fate::Landed(c.clone()))?;
+            }
+            Ok(())
+        }
+        Some(Err(w)) => hold(
+            led,
+            &mut kept,
+            format!(
+                "{} passed a dry run of {names} but failed to land it: {w}",
+                group.words()
+            ),
+        ),
+        None => hold(led, &mut kept, empty.unwrap_or_default()),
+    }
 }
 
 /// The train for one gate's hand-ins: each row's fate, in their order, put
@@ -972,7 +1353,25 @@ fn group_on(
         if checks.stopped() {
             return hold(led, &mut todo, stop_words());
         }
-        let (s, r) = gate_items(dir, group, repo, tree, &todo, false, checks, led)?;
+        // One compile pass a round, before any full gate: the rows its
+        // errors are placed on go back, and the rest is stacked again.
+        if *group == Group::Tools {
+            let back = compile_pass(repo, tree, &todo, checks, led)?;
+            if checks.stopped() {
+                return hold(led, &mut todo, stop_words());
+            }
+            if !back.is_empty() {
+                for (h, why) in back {
+                    todo.retain(|t| t.id != h.id);
+                    led.fate(h, Fate::Back(why))?;
+                }
+                if todo.is_empty() {
+                    return Ok(());
+                }
+                continue;
+            }
+        }
+        let (s, r) = gate_items(dir, group, repo, tree, &todo, false, false, checks, led)?;
         let empty = r.is_none().then(|| empty_words(group, &s));
         todo = s.kept;
         if todo.is_empty() {
@@ -996,7 +1395,7 @@ fn group_on(
         // A failure is tried once more, as a flaky check may pass.
         if r.is_err() && !tried_again {
             tried_again = true;
-            let (s, again) = gate_items(dir, group, repo, tree, &todo, false, checks, led)?;
+            let (s, again) = gate_items(dir, group, repo, tree, &todo, false, false, checks, led)?;
             if checks.stopped() {
                 return hold(led, &mut todo, stop_words());
             }
@@ -1024,8 +1423,17 @@ fn group_on(
                 let (mut good, mut end, mut why) = (0, todo.len(), words);
                 while end - good > 1 {
                     let mid = good + (end - good) / 2;
-                    let (s, half) =
-                        gate_items(dir, group, repo, tree, &todo[..mid], true, checks, led)?;
+                    let (s, half) = gate_items(
+                        dir,
+                        group,
+                        repo,
+                        tree,
+                        &todo[..mid],
+                        true,
+                        false,
+                        checks,
+                        led,
+                    )?;
                     if checks.stopped() {
                         return hold(led, &mut todo, stop_words());
                     }
@@ -1040,7 +1448,21 @@ fn group_on(
                         }
                     }
                 }
+                let mut rest = todo.split_off(good + 1);
                 led.fate(todo.remove(good), Fate::Back(why))?;
+                // todo[..good] passed a dry run on this tip: it lands now,
+                // its pass kept by the gate, and is not gated again with
+                // the rest.
+                if !todo.is_empty() {
+                    land_proved(dir, group, repo, tree, &mut todo, checks, led)?;
+                }
+                if checks.stopped() {
+                    return hold(led, &mut rest, stop_words());
+                }
+                todo = rest;
+                if todo.is_empty() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -1812,6 +2234,7 @@ pub(crate) fn run_train(
     }
     let mut web = |tree: &Path| real_check_web(&dir, tree, &STOP);
     let mut gate = |b: &Batch| real_gate(b, &STOP);
+    let mut compile = |tree: &Path| real_compile(&paths.home, &dir, tree, &STOP);
     let Trained {
         fates,
         said,
@@ -1821,6 +2244,7 @@ pub(crate) fn run_train(
         &repos,
         dry_run,
         &mut Checks {
+            compile: &mut compile,
             gate: &mut gate,
             web: &mut web,
             check_web,
@@ -1979,12 +2403,18 @@ mod tests {
             repos,
             dry_run,
             &mut Checks {
+                compile: &mut compiles,
                 gate,
                 web: &mut web,
                 check_web: true,
                 stop: &NO_STOP,
             },
         )
+    }
+
+    /// A compile pass that passes.
+    fn compiles(_: &Path) -> std::result::Result<(), CompileFailure> {
+        Ok(())
     }
 
     /// The page's paths are the ones GitHub's check-web runs on, push and
@@ -2102,6 +2532,7 @@ mod tests {
             &repos(&repo),
             true,
             &mut Checks {
+                compile: &mut compiles,
                 gate: &mut gate_ok,
                 web: &mut web,
                 check_web: true,
@@ -2123,6 +2554,7 @@ mod tests {
             &repos(&repo),
             true,
             &mut Checks {
+                compile: &mut compiles,
                 gate: &mut gate_ok,
                 web: &mut web_ok,
                 check_web: false,
@@ -2159,6 +2591,7 @@ mod tests {
             &repos(&repo),
             false,
             &mut Checks {
+                compile: &mut compiles,
                 gate: &mut gate,
                 web: &mut web,
                 check_web: true,
@@ -2179,10 +2612,18 @@ mod tests {
             ]
         );
         // The halves run as dry runs; a half without two runs no check-web.
-        assert!(calls.contains(&"gate 1 dry=true".to_owned()), "{calls:?}");
-        // The rest, no page patch among them, land in one gate with no
-        // check-web.
-        assert_eq!(calls.last().map(String::as_str), Some("gate 2 dry=false"));
+        // One, which a dry run passed before two, lands by the gate alone;
+        // three, after two, lands in a gate of its own, with no check-web.
+        assert_eq!(
+            calls[4..],
+            [
+                "gate 1 dry=true",
+                "gate 2 dry=true",
+                "web two=true",
+                "gate 1 dry=false",
+                "gate 1 dry=false"
+            ]
+        );
         assert!(!calls.iter().any(|c| c == "web two=false"), "{calls:?}");
         let two = &fates.iter().find(|(h, _)| h.row == "two").unwrap().1;
         assert!(
@@ -2217,6 +2658,7 @@ mod tests {
             &repos(&repo),
             false,
             &mut Checks {
+                compile: &mut compiles,
                 gate: &mut gate,
                 web: &mut web,
                 check_web: true,
@@ -2251,6 +2693,7 @@ mod tests {
             &repos(&repo),
             false,
             &mut Checks {
+                compile: &mut compiles,
                 gate: &mut gate,
                 web: &mut web_never,
                 check_web: false,
@@ -2546,7 +2989,7 @@ mod tests {
 
     /// A stack the gate fails is tried once more, then split in halves to
     /// find the patch at fault: its row goes back to next with the gate's
-    /// words, and the rest land in one gate.
+    /// words, and the rest land.
     #[test]
     fn a_failing_patch_is_found_by_halves_and_the_rest_land() {
         let d = tempfile::tempdir().unwrap();
@@ -2565,10 +3008,19 @@ mod tests {
             }
         })
         .unwrap();
-        // The whole stack twice, its halves as dry runs, then the rest.
-        assert_eq!(calls[..2], [(4, false), (4, false)]);
-        assert!(calls[2..calls.len() - 1].iter().all(|(_, dry)| *dry));
-        assert_eq!(calls.last(), Some(&(3, false)));
+        // The whole stack twice, its halves as dry runs, then one and two
+        // (which a dry run passed) land, and four after three.
+        assert_eq!(
+            calls,
+            [
+                (4, false),
+                (4, false),
+                (2, true),
+                (3, true),
+                (2, false),
+                (1, false)
+            ]
+        );
         let three = &fates.iter().find(|(h, _)| h.row == "three").unwrap().1;
         assert_eq!(three, &Fate::Back("FAIL test: three broke it".into()));
         for r in ["one", "two", "four"] {
@@ -2957,6 +3409,7 @@ mod tests {
                 &repos(&repo),
                 false,
                 &mut Checks {
+                    compile: &mut compiles,
                     gate: &mut gate,
                     web: &mut web,
                     check_web: true,
@@ -3001,5 +3454,266 @@ mod tests {
         assert!(!train_dir(&paths.home).join("stack-tools").exists());
         let trees = git(&repo, &["worktree", "list", "--porcelain"]).unwrap();
         assert!(!trees.contains("stack-tools"), "{trees}");
+    }
+
+    /// The train with compile pass `compile` and `gate`, check-web passing.
+    fn train_compiled(
+        paths: &gp_evidence::Paths,
+        repo: &Path,
+        compile: &mut CompileCheck,
+        gate: &mut Gate,
+    ) -> Trained {
+        let mut web = |_: &Path| Ok(());
+        train(
+            paths,
+            &repos(repo),
+            false,
+            &mut Checks {
+                compile,
+                gate,
+                web: &mut web,
+                check_web: true,
+                stop: &NO_STOP,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Row train-compile-pass-and-lands-proved: a stack of five tools
+    /// patches, two of which don't compile, gets one compile pass a round
+    /// before any full gate. Two's error is on a line its own patch wrote
+    /// (blame); four's is on a line of the tip that calls a function four
+    /// renamed, so it is four's. Both go back with their errors, the next
+    /// round compiles, and the other three land in one full gate.
+    #[test]
+    fn a_stack_that_doesnt_compile_sends_back_its_rows_and_gates_the_rest_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        fs::write(
+            repo.join("lib.rs"),
+            "fn helper() {}\nfn main() { helper(); }\n",
+        )
+        .unwrap();
+        commit_all(&repo, "a tip with a helper");
+        for (r, f, body) in [
+            ("one", "one.rs", "fn one() {}\n"),
+            ("two", "two.rs", "fn two() {}\nBROKEN\n"),
+            ("three", "three.txt", "three\n"),
+            ("four", "lib.rs", "fn other() {}\nfn main() { helper(); }\n"),
+        ] {
+            let p = patch_of(d.path(), &repo, r, &[(f, body)]);
+            hand(&paths, r, &p);
+        }
+        let mut rounds = 0;
+        let mut compile = |tree: &Path| {
+            rounds += 1;
+            let mut spots = Vec::new();
+            if fs::read_to_string(tree.join("two.rs")).is_ok_and(|t| t.contains("BROKEN")) {
+                spots.push(Spot {
+                    file: "two.rs".into(),
+                    line: 2,
+                    words: "error: expected item, found `BROKEN`".into(),
+                });
+            }
+            if !fs::read_to_string(tree.join("lib.rs"))
+                .unwrap()
+                .contains("fn helper")
+            {
+                spots.push(Spot {
+                    file: "lib.rs".into(),
+                    line: 2,
+                    words: "error[E0425]: cannot find function `helper` in this scope".into(),
+                });
+            }
+            if spots.is_empty() {
+                Ok(())
+            } else {
+                Err(CompileFailure {
+                    spots,
+                    words: "error: could not compile".into(),
+                })
+            }
+        };
+        let mut gates: Vec<(Vec<String>, bool)> = Vec::new();
+        let t = train_compiled(&paths, &repo, &mut compile, &mut |b: &Batch| {
+            gates.push((b.rows.clone(), b.dry_run));
+            Ok("5afe123".into())
+        });
+        assert_eq!(rounds, 2, "one compile pass a round");
+        assert_eq!(
+            gates,
+            [(
+                vec!["rooftop/one".to_owned(), "rooftop/three".to_owned()],
+                false
+            )],
+            "one full gate for the rest"
+        );
+        let fate = |r: &str| t.fates.iter().find(|(h, _)| h.row == r).unwrap().1.clone();
+        assert!(
+            matches!(fate("two"), Fate::Back(w) if w.contains("doesn't compile on the stack") && w.contains("two.rs:2: error: expected item")),
+            "{:?}",
+            fate("two")
+        );
+        assert!(
+            matches!(fate("four"), Fate::Back(w) if w.contains("lib.rs:2: error[E0425]: cannot find function `helper`")),
+            "{:?}",
+            fate("four")
+        );
+        for r in ["one", "three"] {
+            assert_eq!(fate(r), Fate::Landed("5afe123".into()));
+        }
+        assert_eq!(row(&paths, "two")["status"], "next");
+        assert_eq!(row(&paths, "four")["status"], "next");
+        assert!(
+            t.said
+                .iter()
+                .any(|l| l.contains("compile pass")
+                    && l.contains("sent back rooftop/two, rooftop/four")),
+            "{:?}",
+            t.said
+        );
+    }
+
+    /// A compile error on no row's line (nor naming what a row took out)
+    /// sends no row back: the full gate and its halves find the patch at
+    /// fault. A stack that changes no Rust gets no compile pass.
+    #[test]
+    fn a_compile_error_on_no_rows_line_is_left_to_the_gate() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("one.rs", "fn one() {}\n")]);
+        hand(&paths, "one", &p);
+        let mut compile = |_: &Path| {
+            Err(CompileFailure {
+                spots: vec![Spot {
+                    file: "/elsewhere/dep.rs".into(),
+                    line: 3,
+                    words: "error: in a dependency".into(),
+                }],
+                words: String::new(),
+            })
+        };
+        let mut gates = 0;
+        let t = train_compiled(&paths, &repo, &mut compile, &mut |_: &Batch| {
+            gates += 1;
+            Err("FAIL (clippy)".into())
+        });
+        assert_eq!(gates, 2, "the stack, and once more");
+        assert_eq!(t.fates[0].1, Fate::Back("FAIL (clippy)".into()));
+        assert!(
+            t.said.iter().any(|l| l.contains("on no row's line")),
+            "{:?}",
+            t.said
+        );
+
+        let p = patch_of(d.path(), &repo, "two", &[("two.txt", "two\n")]);
+        hand(&paths, "two", &p);
+        let mut never = |_: &Path| -> std::result::Result<(), CompileFailure> {
+            panic!("a compile pass on a stack with no Rust")
+        };
+        let t = train_compiled(&paths, &repo, &mut never, &mut |_: &Batch| {
+            Ok("abc1234".into())
+        });
+        assert_eq!(t.fates[0].1, Fate::Landed("abc1234".into()));
+    }
+
+    /// clippy's short lines give the compile pass its errors' files and
+    /// lines, a path in the tree named from its top; warnings, notes and
+    /// lines with no place are not errors on a line.
+    #[test]
+    fn the_compile_pass_reads_its_errors_places() {
+        let tree = Path::new("/t/stack-tools");
+        let said = "crates/a/src/x.rs:12:5: error: unused variable: `y`\n\
+            /t/stack-tools/crates/b/src/z.rs:3:1: error[E0425]: cannot find value `q` in this scope\n\
+            crates/a/src/x.rs:9:1: warning: something\n\
+            error: could not compile `a` (lib) due to 2 previous errors\n\
+            crates/a/src/x.rs:12:5: error: unused variable: `y`\n";
+        let spots = compile_spots(said, tree);
+        assert_eq!(
+            spots,
+            [
+                Spot {
+                    file: "crates/a/src/x.rs".into(),
+                    line: 12,
+                    words: "error: unused variable: `y`".into()
+                },
+                Spot {
+                    file: "crates/b/src/z.rs".into(),
+                    line: 3,
+                    words: "error[E0425]: cannot find value `q` in this scope".into()
+                },
+            ]
+        );
+        assert_eq!(
+            named("error[E0599]: no method named `go` found for struct `a::Thing`"),
+            ["go", "Thing"]
+        );
+        assert!(has_word("-fn helper() {}", "helper"));
+        assert!(!has_word("-fn helpers() {}", "helper"));
+    }
+
+    /// Row train-compile-pass-and-lands-proved: when the halves find the
+    /// patch at fault, the leading part a dry run passed before it lands
+    /// with the very patch that dry run passed (the gate keeps that pass,
+    /// so it isn't checked again), and only the rest after the fault is
+    /// gated again.
+    #[test]
+    fn a_leading_part_a_dry_run_proved_lands_and_is_not_gated_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        for r in ["one", "two", "three", "four"] {
+            let p = patch_of(d.path(), &repo, r, &[(&format!("{r}.txt"), r)]);
+            hand(&paths, r, &p);
+        }
+        let mut calls: Vec<(Vec<String>, bool, String)> = Vec::new();
+        let t = train_said(&paths, &repos(&repo), false, &mut |b: &Batch| {
+            calls.push((
+                b.rows.iter().map(|r| r.replace("rooftop/", "")).collect(),
+                b.dry_run,
+                fs::read_to_string(b.patch).unwrap(),
+            ));
+            if b.rows.iter().any(|r| r == "rooftop/three") {
+                Err("FAIL test: three broke it".into())
+            } else if b.dry_run {
+                Ok("passed".into())
+            } else {
+                Ok(format!("land{}", calls.len()))
+            }
+        })
+        .unwrap();
+        let shape: Vec<(Vec<&str>, bool)> = calls
+            .iter()
+            .map(|(r, dry, _)| (r.iter().map(String::as_str).collect(), *dry))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (vec!["one", "two", "three", "four"], false),
+                (vec!["one", "two", "three", "four"], false),
+                (vec!["one", "two"], true),
+                (vec!["one", "two", "three"], true),
+                (vec!["one", "two"], false),
+                (vec!["four"], false),
+            ]
+        );
+        assert_eq!(
+            calls[4].2, calls[2].2,
+            "it lands the patch its dry run passed"
+        );
+        let fate = |r: &str| t.fates.iter().find(|(h, _)| h.row == r).unwrap().1.clone();
+        assert_eq!(fate("one"), Fate::Landed("land5".into()));
+        assert_eq!(fate("two"), Fate::Landed("land5".into()));
+        assert_eq!(
+            fate("three"),
+            Fate::Back("FAIL test: three broke it".into())
+        );
+        assert_eq!(fate("four"), Fate::Landed("land6".into()));
+        assert!(
+            t.said
+                .iter()
+                .any(|l| l.contains("passed a dry run of rooftop/one, rooftop/two")),
+            "{:?}",
+            t.said
+        );
     }
 }

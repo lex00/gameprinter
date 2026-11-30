@@ -23,8 +23,9 @@ use crate::Outcome;
 use crate::gate::{self, Failed, Patch, git};
 use crate::publish;
 
-/// The profile the gate builds and publishes.
-const PROFILE: &str = "fastdev";
+/// The profile the gate builds and publishes (and the train's compile
+/// pass checks in).
+pub(crate) const PROFILE: &str = "fastdev";
 const TIP_TRIES: usize = 5;
 
 #[derive(Args)]
