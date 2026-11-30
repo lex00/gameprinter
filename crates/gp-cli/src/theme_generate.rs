@@ -856,9 +856,19 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
             sheet.set(rx + xx, ry + yy, [255, 0, 255, 255]);
         }
     }
+    // A result in the piece's own shape (sent unpadded, at the model's auto
+    // size) lines up with the piece point for point, the figure where the
+    // model stood it on @orig and @outline: the whole frame onto the
+    // piece's place, keeping that placement (owner 2026-11-29: centring the
+    // figure's box moved the bartender's back and head out of his sprites on
+    // the get-ready screen).
+    let (cw0, ch0) = (Rgba::load(cell).ok().map(|i| (i.width, i.height))).unwrap_or((0, 0));
+    let same_shape = ch0 > 0
+        && h > 0
+        && ((f64::from(cw0) / f64::from(ch0)) / (f64::from(w) / f64::from(h)) - 1.0).abs() < 0.03;
     // The result's figure (its solid pixels' box) onto the original's
     // figure's place, when the piece said where that is.
-    if let Some([fx, fy, fw, fh]) = p.fit_to {
+    if let Some([fx, fy, fw, fh]) = p.fit_to.filter(|_| !same_shape) {
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
         for yy in 0..img.height {
             for xx in 0..img.width {
