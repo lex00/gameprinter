@@ -1155,11 +1155,12 @@ pub(crate) fn docs_only(files: &str) -> bool {
 /// The checks that need no lock and no gate tree: the patch applies to the
 /// branch's tip (through a scratch index, so no working tree is touched),
 /// and the files the patch changes pass `cargo fmt --all --check` in the
-/// caller's own tree when it is the tree the patch was cut from (it has
-/// changes and holds the patch: the patch applies to it in reverse). Other
-/// files the caller's checkout has changed are not the patch's, so a
-/// worker's patch run from the person's checkout isn't failed on their
-/// edits (row tool-gate-fmt-checks-the-owners-tree). The phase and why of
+/// tree the patch was cut from: the patch file's own checkout or the
+/// caller's, whichever holds each of those files as the patch makes it on
+/// the tip; with neither, it isn't checked here. Other files that tree has
+/// changed are not the patch's, so a worker's patch run from the person's
+/// checkout isn't failed on their edits (row
+/// tool-gate-fmt-checks-the-owners-tree). The phase and why of
 /// the first that fails. A check that can't run isn't a failure: the gate's
 /// own steps check both again.
 fn before_the_lock(
@@ -1168,7 +1169,14 @@ fn before_the_lock(
     onto: &str,
     patch: &Path,
 ) -> std::result::Result<(), (&'static str, String)> {
-    let index = std::env::temp_dir().join(format!("gp-tool-gate-{}.index", std::process::id()));
+    // A scratch index of each call's own: two calls in one process (the
+    // tests' threads) don't share it.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let index = std::env::temp_dir().join(format!(
+        "gp-tool-gate-{}-{}.index",
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
     let with_index = |args: &[&str]| {
         Command::new("git")
             .current_dir(repo)
@@ -1176,11 +1184,19 @@ fn before_the_lock(
             .args(args)
             .output()
     };
+    let patch = cwd.join(patch);
     let read = with_index(&["read-tree", onto]);
     let applies = match (read, patch.to_str()) {
         (Ok(r), Some(p)) if r.status.success() => {
             with_index(&["apply", "--cached", "--check", "--3way", p]).ok()
         }
+        _ => None,
+    };
+    // What the patch makes of each file it changes on the tip: the blob
+    // the scratch index holds once the patch is applied to it, or None for
+    // a file it deletes.
+    let made: Option<Vec<(String, Option<String>)>> = match (&applies, patch.to_str()) {
+        (Some(o), Some(p)) if o.status.success() => made_by(with_index, p),
         _ => None,
     };
     let _ = fs::remove_file(&index);
@@ -1196,38 +1212,29 @@ fn before_the_lock(
             ),
         ));
     }
-    let dirty = Command::new("git")
-        .current_dir(repo)
-        .args(["status", "--porcelain", "--untracked-files=no"])
-        .output()
-        .ok()
-        .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
-    let Some(p) = patch.to_str() else {
+    let Some(made) = made else {
         return Ok(());
     };
-    let in_repo = |args: &[&str]| {
-        Command::new("git")
-            .current_dir(repo)
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-    };
-    let holds_patch = || in_repo(&["apply", "--reverse", "--check", p]).is_some();
-    if !(dirty && repo.join("Cargo.toml").is_file() && cwd.starts_with(repo) && holds_patch()) {
+    // The tree the patch was cut from: the checkout the patch file is in
+    // (a worker's worktree), else the caller's, and only one whose every
+    // file the patch changes is what the patch makes of it. A checkout
+    // with edits of its own in those files isn't it, so the person's
+    // unformatted edit doesn't fail a worker's formatted patch (row
+    // tool-gate-fmt-precheck-reads-the-persons-checkout).
+    let patch_tree = patch
+        .parent()
+        .and_then(|d| git(d, &["rev-parse", "--show-toplevel"]).ok())
+        .map(PathBuf::from);
+    let Some(tree) = [patch_tree, Some(repo.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .find(|t| holds_what_was_made(t, &made))
+    else {
         return Ok(());
-    }
-    // The paths the patch changes, as `git apply --numstat` gives them:
-    // added, deleted, then the path, tab-separated.
-    let Some(numstat) = in_repo(&["apply", "--numstat", p]) else {
-        return Ok(());
     };
-    let ours: Vec<String> = String::from_utf8_lossy(&numstat.stdout)
-        .lines()
-        .filter_map(|l| l.splitn(3, '\t').nth(2).map(str::to_owned))
-        .collect();
+    let ours: Vec<String> = made.into_iter().map(|(f, _)| f).collect();
     let Ok(o) = Command::new("cargo")
-        .current_dir(repo)
+        .current_dir(&tree)
         .args(["fmt", "--all", "--check"])
         .output()
     else {
@@ -1241,7 +1248,7 @@ fn before_the_lock(
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    let theirs: Vec<String> = fmt_files(repo, &all)
+    let theirs: Vec<String> = fmt_files(&tree, &all)
         .into_iter()
         .filter(|f| ours.contains(f))
         .collect();
@@ -1255,6 +1262,50 @@ fn before_the_lock(
             theirs.join(", ")
         ),
     ))
+}
+
+/// Each path the patch changes, as `git apply --numstat` gives them (added,
+/// deleted, then the path, tab-separated), with the blob it has in an index
+/// the patch was applied to by `with_index` (None: the patch deletes it).
+/// None when either can't be read.
+fn made_by(
+    with_index: impl Fn(&[&str]) -> std::io::Result<std::process::Output>,
+    patch: &str,
+) -> Option<Vec<(String, Option<String>)>> {
+    let ok = |args: &[&str]| {
+        with_index(args)
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    ok(&["apply", "--cached", "--3way", patch])?;
+    let files: Vec<String> = ok(&["apply", "--numstat", patch])?
+        .lines()
+        .filter_map(|l| l.splitn(3, '\t').nth(2).map(str::to_owned))
+        .collect();
+    let mut args = vec!["ls-files", "--stage", "--"];
+    args.extend(files.iter().map(String::as_str));
+    // `MODE BLOB STAGE\tPATH`, a line for each file the index holds.
+    let staged = ok(&args)?;
+    let blob = |f: &str| {
+        staged.lines().find_map(|l| {
+            let (meta, path) = l.split_once('\t')?;
+            (path == f).then(|| meta.split(' ').nth(1).map(str::to_owned))?
+        })
+    };
+    Some(files.iter().map(|f| (f.clone(), blob(f))).collect())
+}
+
+/// Whether `tree` is a Cargo workspace whose every file in `made` is what
+/// the patch makes of it: the blob given, or no file where it deletes one.
+fn holds_what_was_made(tree: &Path, made: &[(String, Option<String>)]) -> bool {
+    if !tree.join("Cargo.toml").is_file() {
+        return false;
+    }
+    made.iter().all(|(f, blob)| match blob {
+        None => !tree.join(f).exists(),
+        Some(b) => git(tree, &["hash-object", "--", f]).is_ok_and(|h| h == *b),
+    })
 }
 
 /// The outcome of a patch refused before the lock: a FAIL of `phase`, as
@@ -2981,5 +3032,79 @@ date +%s > '{times}/just.end'
             fs::read_to_string(repo.join("src/other.rs")).unwrap(),
             theirs
         );
+    }
+
+    /// The fmt check before the lock reads the tree the patch was cut
+    /// from: a formatted patch cut in a worker's worktree passes while the
+    /// calling checkout holds it with an unformatted edit of its own in the
+    /// same file, and an unformatted patch cut there is refused while the
+    /// calling checkout is clean (row
+    /// tool-gate-fmt-precheck-reads-the-persons-checkout).
+    #[test]
+    fn the_fmt_check_reads_the_tree_the_patch_was_cut_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let run_in = |at: &Path, args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(at)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t.invalid")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t.invalid")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"hilltop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        let lib = "pub fn a() {}\n\npub fn b() {}\n\npub fn c() {}\n\npub fn d() {}\n";
+        fs::write(repo.join("src/lib.rs"), lib).unwrap();
+        run_in(&repo, &["init", "-q", "-b", "main"]);
+        run_in(&repo, &["add", "-A"]);
+        run_in(&repo, &["commit", "-q", "-m", "one"]);
+        let repo = PathBuf::from(run_in(&repo, &["rev-parse", "--show-toplevel"]).trim());
+        let tree = dir.path().join("tree");
+        run_in(
+            &repo,
+            &["worktree", "add", "-q", "-b", "w", tree.to_str().unwrap()],
+        );
+        let tree = PathBuf::from(run_in(&tree, &["rev-parse", "--show-toplevel"]).trim());
+        // The worker's formatted change, left in its worktree with the patch
+        // beside it, as `git diff > FILE` leaves them.
+        let good_lib = lib.replace("pub fn a() {}", "pub fn a() -> u8 {\n    1\n}");
+        fs::write(tree.join("src/lib.rs"), &good_lib).unwrap();
+        let good = tree.join("good.patch");
+        fs::write(&good, run_in(&tree, &["diff"])).unwrap();
+        // The person's checkout holds that change and, in the same file, an
+        // unformatted edit of their own, far enough off to be its own hunk.
+        fs::write(
+            repo.join("src/lib.rs"),
+            good_lib.replace("pub fn d() {}", "pub   fn d( ) {   }"),
+        )
+        .unwrap();
+        assert_eq!(
+            before_the_lock(&repo, &repo, "main", &good),
+            Ok(()),
+            "the person's unformatted edit beside the patch"
+        );
+        // An unformatted patch cut in the worktree is refused, the person's
+        // checkout clean.
+        run_in(&repo, &["checkout", "-q", "--", "."]);
+        fs::write(
+            tree.join("src/lib.rs"),
+            lib.replace("pub fn a() {}", "pub   fn a( ) {   }"),
+        )
+        .unwrap();
+        let bad = tree.join("bad.patch");
+        fs::write(&bad, run_in(&tree, &["diff"])).unwrap();
+        let (phase, why) = before_the_lock(&repo, &repo, "main", &bad).unwrap_err();
+        assert_eq!(phase, "fmt");
+        assert!(why.contains("src/lib.rs"), "{why}");
     }
 }
