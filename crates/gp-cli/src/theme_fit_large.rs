@@ -541,7 +541,8 @@ fn keep_kept_pens(
         // original is clear or the theme clears a pen.
         let in_box = rules.recolor.iter().filter(|r| r.build == name).any(|r| {
             r.area.is_some_and(|[x0, y0, x1, y1]| {
-                (u32::from(x0)..=u32::from(x1)).contains(&x) && (u32::from(y0)..=u32::from(y1)).contains(&y)
+                (u32::from(x0)..=u32::from(x1)).contains(&x)
+                    && (u32::from(y0)..=u32::from(y1)).contains(&y)
             })
         });
         let cleared = *pen == 0

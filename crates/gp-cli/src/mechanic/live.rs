@@ -644,20 +644,23 @@ fn themes_of(paths: &Paths, game: &str, folder: Option<&Path>) -> Vec<(String, P
 pub(crate) fn theme_times(paths: &Paths, game: &str) -> Vec<(String, u64)> {
     own_themes(paths, game)
         .into_iter()
-        .map(|(id, dir)| {
-            let mut files = Vec::new();
-            crate::files::walk_lenient(&dir, &mut files);
-            let newest = files
-                .iter()
-                .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
-                .chain(std::fs::metadata(&dir).ok().and_then(|m| m.modified().ok()))
-                .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .max()
-                .unwrap_or(0);
-            (id, newest)
-        })
+        .map(|(id, dir)| (id, newest_ms(&dir)))
         .collect()
+}
+
+/// The time, in ms since 1970, the newest file under `dir` (or `dir`
+/// itself) was written; 0 when none can be read.
+fn newest_ms(dir: &Path) -> u64 {
+    let mut files = Vec::new();
+    crate::files::walk_lenient(dir, &mut files);
+    files
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
+        .chain(std::fs::metadata(dir).ok().and_then(|m| m.modified().ok()))
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .max()
+        .unwrap_or(0)
 }
 
 pub(crate) fn file(paths: &Paths, repo: &Path, game: &str, name: &str) -> Result<Response> {
@@ -697,8 +700,16 @@ pub(crate) fn file_in(
             serde_json::to_vec(&v).unwrap_or_default(),
         ));
     }
+    // Each theme with its stamp, its newest file's time (as /api/screen
+    // gives it): the page asks for a theme's files with `?v=STAMP`, so a
+    // picture written again under the same name is a new address and is
+    // drawn new on the next load, whatever the browser kept
+    // (theme-files-never-stale).
     if name == "themes/index.json" {
-        let list: Vec<Value> = own.iter().map(|(id, _)| json!({ "id": id })).collect();
+        let list: Vec<Value> = own
+            .iter()
+            .map(|(id, dir)| json!({ "id": id, "stamp": newest_ms(dir) }))
+            .collect();
         return Ok(Response::game_file(
             "application/json",
             serde_json::to_vec(&json!({ "themes": list })).unwrap_or_default(),
@@ -801,6 +812,77 @@ mod tests {
         assert_eq!(ids(&found), ["last-call", "neon"]);
         assert_eq!(found[0].1, work.join("theme"));
         assert_eq!(found[1].1, other.join("theme"));
+    }
+
+    /// A theme's picture written again under the same name
+    /// (theme-files-never-stale): themes/index.json gives the theme a new
+    /// stamp, the page's `?v=STAMP` on the file is a new address, and the
+    /// file at it is the new picture, never one a browser kept.
+    #[test]
+    fn a_theme_file_written_again_under_its_name_gets_a_new_stamp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let repo = d.path().join("repo");
+        let night = d.path().join("elsewhere/night");
+        std::fs::create_dir_all(night.join("theme")).unwrap();
+        std::fs::write(night.join("theme/look.txt"), "gp-look 1\nid night\n").unwrap();
+        let pic = night.join("theme/sprite-hero_part-02.png");
+        let at = |secs: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        // The picture written at `secs`, the rest of the theme long before.
+        let write = |bytes: &[u8], secs: u64| {
+            std::fs::write(&pic, bytes).unwrap();
+            for (f, t) in [
+                (night.join("theme/look.txt"), 1_000),
+                (night.join("theme"), 1_000),
+                (pic.clone(), secs),
+            ] {
+                std::fs::File::open(&f)
+                    .unwrap()
+                    .set_modified(at(t))
+                    .unwrap();
+            }
+        };
+        let q = super::super::session::queue_file(&p, "rooftop").unwrap();
+        std::fs::create_dir_all(q.parent().unwrap()).unwrap();
+        std::fs::write(
+            &q,
+            serde_json::to_vec(&json!([
+                {"mechanic": "a", "clip": {"n": 1, "look": "night", "look_dir": night}},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let stamp = || {
+            let r = file(&p, &repo, "rooftop", "themes/index.json").unwrap();
+            let v: Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(v["themes"][0]["id"], "night", "{v}");
+            v["themes"][0]["stamp"].as_u64().unwrap()
+        };
+        write(b"old picture", 2_000);
+        let before = stamp();
+        assert_eq!(before, 2_000_000);
+        write(b"new picture", 3_000);
+        let after = stamp();
+        assert_eq!(after, 3_000_000);
+        assert_ne!(
+            before, after,
+            "the same stamp: the page would ask the old address"
+        );
+        // The page's address for the file, its stamp a query, is the file
+        // as it is now (the server reads the path alone).
+        let got = file(&p, &repo, "rooftop", "themes/night/sprite-hero_part-02.png").unwrap();
+        assert_eq!(got.status, 200);
+        assert_eq!(got.body, b"new picture");
+        // And the page asks for it with that stamp, so no copy kept under
+        // the old address is drawn.
+        let js = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/preview.js"),
+        )
+        .unwrap();
+        assert!(
+            js.contains("look.src = (f) => `themes/${id}/${f}${v}`;"),
+            "preview.js asks for a theme's files without their stamp"
+        );
     }
 
     #[test]

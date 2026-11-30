@@ -600,8 +600,13 @@ was shown to the owner through `gp theme look play --background` on a port
 of its own ("you shouldn't need to be giving me a separate preview server
 like that, the web page should handle this"). The server finds every theme
 folder again on each request (`rebuild/themes/index.json` and its files,
-`api/screen`'s file times), so an edit shows on the next load, and the
-screen adds a theme the server offers since it opened to PICTURES, opening
+`api/screen`'s file times), so an edit shows on the next load. Each theme
+in `rebuild/themes/index.json` carries its `stamp`, its newest file's time,
+and the page asks for the theme's files with `?v=STAMP` and the build's with
+`cache: "no-store"`: a picture written again under the same name (a refit)
+is a new address, never a copy the browser kept (2026-11-29: the owner's
+browser kept drawing a refit's old picture while a fresh one drew the new).
+The screen adds a theme the server offers since it opened to PICTURES, opening
 the model's page again when one is picked that it didn't list.
 
 A model gate's card plays its own change. Its LOOK AT IT, and the LOOK AT

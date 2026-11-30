@@ -694,8 +694,10 @@ function parseFrames(s) {
 const HERE = new URLSearchParams(location.search).get("files") === "here";
 const stored = (() => {
   if (HERE) {
-    // A map's `get`, by fetch: the bytes, or undefined when the file isn't there.
-    return Promise.resolve({ get: (name) => fetch(name).then((r) => (r.ok ? r.arrayBuffer().then((b) => new Uint8Array(b)) : undefined)) });
+    // A map's `get`, by fetch: the bytes, or undefined when the file isn't
+    // there. Never from the browser's cache: the build and its themes are
+    // written again under the same names (theme-files-never-stale).
+    return Promise.resolve({ get: (name) => fetch(name, { cache: "no-store" }).then((r) => (r.ok ? r.arrayBuffer().then((b) => new Uint8Array(b)) : undefined)) });
   }
   const m = /^idb:(.+)$/.exec(new URLSearchParams(location.search).get("files") ?? "");
   if (m) {
@@ -742,7 +744,8 @@ const blobs = new Map();
 async function image(src) {
   let blob = blobs.get(src);
   if (!blob && !src.startsWith("blob:")) {
-    const b = await (await stored).get(src);
+    // By its name alone where the files are stored; fetched as asked.
+    const b = await (await stored).get(HERE ? src : src.split("?")[0]);
     if (!b) throw new Error(`${src}: not stored`);
     blob = new Blob([b], { type: "image/png" });
   }
@@ -1198,11 +1201,15 @@ async function findLooks(cfg, catalogue) {
   const found = [];
   if (cfg.looks) {
     const index = await load("themes/index.json").then((r) => (r.ok ? r.json() : { themes: [] })).catch(() => ({ themes: [] }));
-    for (const { id } of index.themes ?? []) {
-      const text = await load(`themes/${id}/look.txt`).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+    for (const { id, stamp } of index.themes ?? []) {
+      // gp serve gives each theme its newest file's time: a file written
+      // again under the same name is then a new address, never a copy the
+      // browser kept (theme-files-never-stale).
+      const v = stamp === undefined ? "" : `?v=${encodeURIComponent(stamp)}`;
+      const text = await load(`themes/${id}/look.txt${v}`).then((r) => (r.ok ? r.text() : null)).catch(() => null);
       if (!text || !text.startsWith("gp-look 1")) continue;
       const look = parseLook(id, text);
-      look.src = (f) => `themes/${id}/${f}`;
+      look.src = (f) => `themes/${id}/${f}${v}`;
       found.push(look);
     }
   }
