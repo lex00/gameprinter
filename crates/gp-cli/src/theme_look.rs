@@ -1067,7 +1067,11 @@ fn cells(
 }
 
 /// The check on a theme folder with the game's build (or why there is
-/// none); the ROM-data check runs with `rom_check`.
+/// none); the ROM-data check runs with `rom_check`. The tests check
+/// through it; once `check` takes the ship check's flag (row
+/// theme-ship-check) it calls a wider entry and only the tests call this,
+/// so it is allowed to go unused outside them (row ship-check-report-unused).
+#[allow(dead_code)]
 fn report(
     dir: &Path,
     game: &Game,
