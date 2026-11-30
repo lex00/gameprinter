@@ -24,6 +24,8 @@
 //! stays so. A row parked in line goes back to next when the commits its
 //! trouble names change (a newer push failing the same way), and a health
 //! row whose problem two checks a minute apart no longer print is set done.
+//! A row whose patch is handed in to the train stays in line through both,
+//! its count still counted, until the train lands it or sends it back.
 //! docs/loop.md, "The loop files its own trouble".
 
 use std::collections::HashMap;
@@ -221,7 +223,13 @@ fn file_rows(
         let count = r["trouble"]["count"].as_u64().unwrap_or(1) + 1;
         r["trouble"]["count"] = json!(count);
         r["trouble"]["last_ms"] = json!(now);
-        let back = r["status"] == json!("done") && r["scope"] != json!("out");
+        let done = r["status"] == json!("done") && r["scope"] != json!("out");
+        let waits = handed_in(&paths.home, r);
+        if done && waits {
+            // Its patch is on the train: it waits there, not for a worker.
+            r["status"] = json!("in line");
+        }
+        let back = done && !waits;
         if back {
             r["status"] = json!("next");
             r["trouble"]["came_back"] = json!(now);
@@ -253,6 +261,20 @@ fn file_rows(
         },
     }));
     Ok(json!({"row": row, "added": true, "count": 1, "came_back": false}))
+}
+
+/// Whether row `r` has a hand-in still on the train: its `train.id` with
+/// both files under crate::loop_train::train_dir. Such a row stays in line
+/// until the train lands it or sends it back, whatever its trouble does
+/// (row trouble-row-handed-in-reopened-by-its-trouble: a handed-in row was
+/// set done when its problem went and next when it came back, and the
+/// runner started a worker with nothing to build).
+fn handed_in(home: &Path, r: &Value) -> bool {
+    let Some(id) = r["train"]["id"].as_str() else {
+        return false;
+    };
+    let dir = crate::loop_train::train_dir(home);
+    dir.join(format!("{id}.json")).is_file() && dir.join(format!("{id}.patch")).is_file()
 }
 
 /// A parked row of the trouble whose commits changed goes back to next,
@@ -429,7 +451,8 @@ pub(crate) fn health_seen(
 /// is of, printed or held back: one missed by two checks a minute or more
 /// apart is set done, its problem gone (2026-11-26: trouble rows stayed
 /// open after their checks said OK). A row a worker is on waits for it to
-/// end, and a GitHub row waits while GitHub can't be read. Says the rows
+/// end, a row handed in to the train waits for the train, and a GitHub row
+/// waits while GitHub can't be read. Says the rows
 /// missed so far, each with the first check that missed it.
 fn settle_gone(
     paths: &Paths,
@@ -463,6 +486,7 @@ fn settle_gone(
             if r["trouble"]["kind"] != json!("health")
                 || status == "done"
                 || status.contains("working")
+                || handed_in(&paths.home, r)
                 || (had.starts_with("github s ") && held.is_none())
                 || keys.iter().any(|k| of_cause(r, k, &names))
             {
@@ -881,6 +905,69 @@ mod tests {
         health_seen(&p, g, none, Some(none), 500_000);
         health_seen(&p, g, none, Some(none), 600_000);
         assert_eq!(read_queue(&f)[1]["status"], "done");
+    }
+
+    /// A health row handed in to the train stays in line while its hand-in
+    /// is there: its problem gone two checks doesn't set it done, and back
+    /// again doesn't set it next, though its count goes on. A row already
+    /// set done with its hand-in pending goes back in line, not next. Once
+    /// the train has it, the problem gone settles it as before (row
+    /// trouble-row-handed-in-reopened-by-its-trouble).
+    #[test]
+    fn a_handed_in_row_waits_for_its_train() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = "made-up";
+        let lock = "gate.lock is held by process 12 with no step logged".to_owned();
+        let none: &[String] = &[];
+        let one = std::slice::from_ref(&lock);
+        health_seen(&p, g, one, Some(none), 0);
+        assert_eq!(health_seen(&p, g, one, Some(none), 61_000).len(), 1);
+        let f = queue_file(&p, g).unwrap();
+        let row = read_queue(&f)[0]["mechanic"].as_str().unwrap().to_owned();
+        // Handed in: its files on the train, the row in line.
+        let id = format!("0000000070000-{g}-{row}");
+        let dir = crate::loop_train::train_dir(&p.home);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{id}.patch")), "diff\n").unwrap();
+        let mut q = read_queue(&f);
+        q[0]["status"] = json!("in line");
+        q[0]["train"] = json!({"id": id, "at_ms": 70_000});
+        write_queue(&f, &q).unwrap();
+
+        health_seen(&p, g, none, Some(none), 120_000);
+        health_seen(&p, g, none, Some(none), 200_000);
+        let q = read_queue(&f);
+        assert_eq!(q[0]["status"], "in line", "gone, it waits for the train");
+        assert!(q[0]["trouble"].get("gone_ms").is_none());
+
+        let t = Trouble {
+            game: g,
+            kind: Kind::Health,
+            what: &lock,
+            from: "gp loop health",
+        };
+        let back = file(&p, &t, 300_000).unwrap();
+        assert_eq!(back["came_back"], json!(false));
+        let q = read_queue(&f);
+        assert_eq!(q[0]["status"], "in line", "back, it still waits");
+        assert_eq!(q[0]["trouble"]["count"], 2);
+        assert_eq!(q[0]["trouble"]["last_ms"], 300_000);
+
+        // Set done before this was so, its hand-in pending: back in line.
+        let mut q = read_queue(&f);
+        q[0]["status"] = json!("done");
+        write_queue(&f, &q).unwrap();
+        file(&p, &t, 400_000).unwrap();
+        assert_eq!(read_queue(&f)[0]["status"], "in line");
+
+        // The train took it (its files gone): gone two checks, it is done.
+        fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+        fs::remove_file(dir.join(format!("{id}.patch"))).unwrap();
+        health_seen(&p, g, none, Some(none), 500_000);
+        health_seen(&p, g, none, Some(none), 600_000);
+        assert_eq!(read_queue(&f)[0]["status"], "done");
     }
 
     /// A start after a server that stopped within the hour is a restart; a
