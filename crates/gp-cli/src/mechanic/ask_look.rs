@@ -3,7 +3,8 @@
 //! model. The ask (`$GP_HOME/work/asks/ID.json`, a `gp model gate` refused
 //! for want of the person's yes) names its patch (`--patch FILE`); the
 //! game's folder in the games checkout is copied as the checkout's HEAD
-//! holds it (its local changes left out), the patch applied to the copy,
+//! holds it (its local changes left out), the patches of the cards it
+//! stands on (`--after`) that haven't landed applied first, its own patch,
 //! the copy's module built from its hook code, its pictures lifted by its
 //! asset map, and the preview built from it as [`super::live`] builds
 //! main's. The screen loads it (`rebuild-ask/ID/index.html`) and starts it
@@ -452,6 +453,7 @@ pub(crate) fn build(
     if let Some(why) = outside(&String::from_utf8_lossy(&text), game) {
         bail!("{why}");
     }
+    let below = below(paths, game, &after_of(&v))?;
     {
         let mut all = BUILDS.lock().expect("builds");
         if all.values().any(|b| b.started.is_some()) {
@@ -472,7 +474,7 @@ pub(crate) fn build(
     std::thread::spawn(move || {
         let near = near.as_deref();
         let r = make(
-            &paths, &repo, &game, &main_game, near, rom_id, &rom, &d, &text,
+            &paths, &repo, &game, &main_game, near, &below, rom_id, &rom, &d, &text,
         );
         let mut all = BUILDS.lock().expect("builds");
         let b = all.entry(id).or_default();
@@ -523,9 +525,16 @@ fn apply(
 
 /// The game's folder as the card's patch (file `patch`) would leave it,
 /// made in `tree` (`TREE/GAME`) as a look makes it: main's files as the
-/// games checkout's HEAD holds them, with the patch applied. `gp model gate
-/// --card-check` builds this before a card is shown.
-pub(crate) fn patched(tree: &Path, game: &str, main_game: &Path, patch: &Path) -> Result<PathBuf> {
+/// games checkout's HEAD holds them, the patches of the cards it stands on
+/// (`below`, from [`below`]) applied in turn, then the patch. `gp model
+/// gate --card-check` builds this before a card is shown.
+pub(crate) fn patched(
+    tree: &Path,
+    game: &str,
+    main_game: &Path,
+    below: &[(String, PathBuf)],
+    patch: &Path,
+) -> Result<PathBuf> {
     let text = std::fs::read(patch)
         .with_context(|| format!("reading the card's patch {}", patch.display()))?;
     if let Some(why) = outside(&String::from_utf8_lossy(&text), game) {
@@ -533,8 +542,76 @@ pub(crate) fn patched(tree: &Path, game: &str, main_game: &Path, patch: &Path) -
     }
     let copy = tree.join(game);
     copy_committed(main_game, &copy)?;
+    apply_below(tree, game, main_game, below)?;
     apply(tree, game, main_game, patch.parent(), patch)?;
     Ok(copy)
+}
+
+/// The values of the ask's `--after` (the cards its patch stands on), in
+/// the order given.
+fn after_of(v: &Value) -> Vec<String> {
+    let Some(argv) = v["argv"].as_array() else {
+        return Vec::new();
+    };
+    argv.windows(2)
+        .filter(|w| w[0] == "--after")
+        .filter_map(|w| w[1].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The patches of the cards `after` (asks' ids, in the order they were
+/// made) that a card's patch stands on and that haven't landed, by card:
+/// what its look applies before its own patch
+/// (card-check-ignores-after-cards: the card check applied a patch made on
+/// a pending card to main alone, and refused the card its stacked dry run
+/// had passed). A card that landed is in main already. A card's patch is
+/// read where its ask names it, or as its own look kept it once the
+/// worker's tree that wrote it went.
+pub(crate) fn below(paths: &Paths, game: &str, after: &[String]) -> Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for id in after {
+        let Some(v) = ask(paths, id) else {
+            bail!("card {id} that the patch stands on isn't on file");
+        };
+        if (v["state"] == json!("used") && v["ran"]["state"] != json!("failed"))
+            || v["ran"]["state"] == json!("landed")
+        {
+            continue;
+        }
+        let p = patch_of(&v, game)
+            .map_err(|e| anyhow::anyhow!("card {id} that the patch stands on: {e}"))?;
+        let kept = dir(paths, game, id).join("ask.patch");
+        if p.is_file() {
+            out.push((id.clone(), p));
+        } else if kept.is_file() {
+            out.push((id.clone(), kept));
+        } else {
+            bail!(
+                "card {id} that the patch stands on: its patch {} is gone",
+                p.display()
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The patches `below` applied in turn to the copy of `game` in `tree`.
+fn apply_below(
+    tree: &Path,
+    game: &str,
+    main_game: &Path,
+    below: &[(String, PathBuf)],
+) -> Result<()> {
+    for (id, p) in below {
+        let text = std::fs::read(p)
+            .with_context(|| format!("reading the patch of card {id} it stands on"))?;
+        if let Some(why) = outside(&String::from_utf8_lossy(&text), game) {
+            bail!("card {id} it stands on: {why}");
+        }
+        apply(tree, game, main_game, p.parent(), p)
+            .with_context(|| format!("card {id} it stands on"))?;
+    }
+    Ok(())
 }
 
 /// git apply's complaint in a line: how many files the patch didn't fit and
@@ -564,8 +641,9 @@ fn apply_trouble(stderr: &str) -> String {
     }
 }
 
-/// The look made: the game copied, the patch applied, the module built,
-/// the pictures lifted, the preview built.
+/// The look made: the game copied, the patches of the cards it stands on
+/// (`below`) and its own applied, the module built, the pictures lifted,
+/// the preview built.
 #[allow(clippy::too_many_arguments)]
 fn make(
     paths: &Paths,
@@ -573,6 +651,7 @@ fn make(
     game: &str,
     main_game: &Path,
     near: Option<&Path>,
+    below: &[(String, PathBuf)],
     rom_id: Option<(std::sync::Arc<Vec<u8>>, String)>,
     rom: &[u8],
     d: &Path,
@@ -586,6 +665,7 @@ fn make(
     }
     let copy = tree.join(game);
     copy_committed(main_game, &copy)?;
+    apply_below(&tree, game, main_game, below)?;
     apply(&tree, game, main_game, near, &d.join("ask.patch"))?;
     let module = crate::module::built_for(&paths.home, &copy)
         .context("building the changed model's module")?

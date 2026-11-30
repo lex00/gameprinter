@@ -13,8 +13,9 @@
 //!   on an arcade board, an NES log on the NES);
 //! - frames: the frames asked are inside the clip's own frames;
 //! - model: the patch applies to the game as the games checkout's HEAD
-//!   holds it, as the look copies it, model.toml parses, and the module
-//!   builds from the hook code.
+//!   holds it with the patches of the cards it stands on (`--after`) that
+//!   haven't landed applied first, as the look copies it, model.toml
+//!   parses, and the module builds from the hook code.
 
 use std::path::Path;
 
@@ -112,13 +113,22 @@ fn frames_outside(frames: &str, len: usize) -> Option<String> {
 }
 
 /// Why the model as `patch` would leave the game in `game_dir` doesn't
-/// build, made in a folder under `$GP_HOME/work/card-check`, or None.
-fn model_trouble(paths: &Paths, game_dir: &Path, game: &str, patch: &Path) -> Option<String> {
+/// build, made in a folder under `$GP_HOME/work/card-check` on the patches
+/// of the cards `after` that haven't landed, as the card's look makes it,
+/// or None.
+fn model_trouble(
+    paths: &Paths,
+    game_dir: &Path,
+    game: &str,
+    after: &[String],
+    patch: &Path,
+) -> Option<String> {
     let made = || -> Result<()> {
         let work = paths.home.join("work").join("card-check");
         std::fs::create_dir_all(&work)?;
         let tree = tempfile::tempdir_in(&work)?;
-        let copy = crate::mechanic::ask_look::patched(tree.path(), game, game_dir, patch)?;
+        let below = crate::mechanic::ask_look::below(paths, game, after)?;
+        let copy = crate::mechanic::ask_look::patched(tree.path(), game, game_dir, &below, patch)?;
         let model = copy.join("model.toml");
         if model.is_file() {
             gp_model::Model::parse(&std::fs::read_to_string(&model)?)
@@ -138,6 +148,7 @@ pub(crate) fn checks(
     rom: &[u8],
     clip: &str,
     frames: &str,
+    after: &[String],
     patch: &Path,
 ) -> Vec<(&'static str, Option<String>)> {
     let game = game_dir
@@ -160,7 +171,7 @@ pub(crate) fn checks(
     vec![
         ("clip", clip_why),
         ("frames", frames_why),
-        ("model", model_trouble(paths, game_dir, &game, patch)),
+        ("model", model_trouble(paths, game_dir, &game, after, patch)),
     ]
 }
 
@@ -177,7 +188,7 @@ pub(crate) fn run(a: &crate::gate::GateArgs, paths: &Paths) -> Result<Outcome> {
         );
     };
     let rom = crate::clip_score::rom_of(paths, &game_dir, None)?;
-    let done = checks(paths, &game_dir, &rom, clip, frames, patch);
+    let done = checks(paths, &game_dir, &rom, clip, frames, &a.after, patch);
     let failed: Vec<String> = done
         .iter()
         .filter_map(|(k, w)| w.as_ref().map(|w| format!("{k}: {w}")))
@@ -246,6 +257,60 @@ mod tests {
         assert!(why.contains("hilltopb") && why.contains(set), "{why}");
         let own = InputLog::new_arcade(set, "CSRLDUT");
         assert_eq!(wont_play(&zip, "g", &own), None);
+    }
+
+    /// A patch made on top of a card not landed yet (`--after CARD`)
+    /// applies only on CARD's patch: the model check applies CARD's first
+    /// and passes, fails without it as before, skips a card that landed,
+    /// and names a card that isn't on file (card-check-ignores-after-cards).
+    #[test]
+    fn a_card_on_cards_not_landed_is_checked_on_them() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let p = crate::test_paths(&home);
+        let game = d.path().join("games/hilltop");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("rules.txt"), "one\n").unwrap();
+        let diff = |from: &str, to: &str| {
+            format!(
+                "diff --git a/hilltop/rules.txt b/hilltop/rules.txt\n--- a/hilltop/rules.txt\n+++ b/hilltop/rules.txt\n@@ -1 +1 @@\n-{from}\n+{to}\n"
+            )
+        };
+        let worker = d.path().join("worker");
+        std::fs::create_dir_all(&worker).unwrap();
+        let (under, over) = (worker.join("under.patch"), worker.join("over.patch"));
+        std::fs::write(&under, diff("one", "two")).unwrap();
+        std::fs::write(&over, diff("two", "three")).unwrap();
+        let card = "1796000000000-abcdef12";
+        let asks = home.join("work/asks");
+        std::fs::create_dir_all(&asks).unwrap();
+        let mut ask = json!({
+            "id": card, "command": "model gate", "game": "hilltop", "state": "open",
+            "argv": ["--patch", under.to_str().unwrap(), "--message", "m", "hilltop"],
+        });
+        let write = |v: &serde_json::Value| {
+            std::fs::write(asks.join(format!("{card}.json")), v.to_string()).unwrap();
+        };
+        write(&ask);
+        let after = vec![card.to_owned()];
+        assert_eq!(model_trouble(&p, &game, "hilltop", &after, &over), None);
+        let why = model_trouble(&p, &game, "hilltop", &[], &over).unwrap();
+        assert!(why.contains("differs from what the patch expects"), "{why}");
+        // The look's own copy is built the same way.
+        let tree = tempfile::tempdir().unwrap();
+        let below = crate::mechanic::ask_look::below(&p, "hilltop", &after).unwrap();
+        let copy = crate::mechanic::ask_look::patched(tree.path(), "hilltop", &game, &below, &over)
+            .unwrap();
+        let rules = std::fs::read_to_string(copy.join("rules.txt")).unwrap();
+        assert_eq!(rules, "three\n");
+        // A card that landed is in main already: its patch isn't applied
+        // again, so here (main without it) the patch doesn't fit.
+        ask["state"] = json!("used");
+        write(&ask);
+        assert!(model_trouble(&p, &game, "hilltop", &after, &over).is_some());
+        let gone = vec!["1796000000001-00000000".to_owned()];
+        let why = model_trouble(&p, &game, "hilltop", &gone, &over).unwrap();
+        assert!(why.contains("1796000000001-00000000"), "{why}");
     }
 
     /// A bare clip number names no row here, and a row clip that isn't
