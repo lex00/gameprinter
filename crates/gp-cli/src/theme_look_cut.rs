@@ -473,7 +473,7 @@ fn add_placed(theme: &Path, names: &[String]) -> Result<()> {
             let w: Vec<&str> = l.split_whitespace().collect();
             let at = match w.first() {
                 Some(&"cell") => 3,
-                Some(&"picture") => 2,
+                Some(&"picture" | &"fit") => 2,
                 Some(&"placed" | &"hand") => 1,
                 _ => {
                     let _ = writeln!(text, "{l}");

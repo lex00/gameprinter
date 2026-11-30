@@ -217,18 +217,25 @@ pub enum ThemeCmd {
         /// $GP_ROM_DIR the game accepts).
         #[arg(long, requires = "large")]
         rom: Option<PathBuf>,
-        /// With --large: bring each picture to the original's outline in
-        /// its frame (from the kit's local part): the figure moved and
-        /// scaled to sit best on it, only its pixels inside kept, and each
-        /// inside pixel it left empty filled from its nearest color. A
-        /// picture that matched the outline under --outline is listed to
-        /// make again.
-        #[arg(long, requires = "large")]
+        /// With --large: how each picture is fitted, written for each in
+        /// theme/made-from.txt (`fit WAY NAME...`). model (the default):
+        /// the figure as the image model drew it, its own edge and
+        /// proportions, at one scale to the original's height, standing on
+        /// its feet row; its match with the original's outline is measured
+        /// only. outline: brought to the original's outline in its frame
+        /// (from the kit's local part), moved and scaled to sit best on it,
+        /// only its pixels inside kept, each inside pixel it left empty
+        /// filled, its edge repainted and darkened.
+        #[arg(long, value_enum, requires = "large", default_value_t = crate::theme_fit_large::FitWay::Model)]
+        fit: crate::theme_fit_large::FitWay,
+        /// With --large: the same as --fit outline.
+        #[arg(long, requires = "large", conflicts_with = "fit")]
         conform: bool,
-        /// With --conform: the least share of the outline a fitted figure
-        /// must match (its pixels shared with the outline over those in
-        /// either), 0 to 1.
-        #[arg(long, requires = "conform", default_value_t = 0.8)]
+        /// With --large: the least share of the original's outline a
+        /// fitted figure must match (its pixels shared with the outline
+        /// over those in either), 0 to 1. A picture under it is listed to
+        /// make again.
+        #[arg(long, requires = "large", default_value_t = 0.8)]
         outline: f64,
         /// With --large: write every board sprite fitted now under its
         /// name in this colour bank, sprite-ENTITY-CODE@BANK (one character
@@ -596,6 +603,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             large: true,
             scale,
             rom,
+            fit,
             conform,
             outline,
             bank,
@@ -608,7 +616,14 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             out,
             *scale,
             rom.as_deref(),
-            (*conform).then_some(*outline),
+            crate::theme_fit_large::FitBy {
+                way: if *conform {
+                    crate::theme_fit_large::FitWay::Outline
+                } else {
+                    *fit
+                },
+                least: *outline,
+            },
             *bank,
             only,
             colors_from.as_deref(),

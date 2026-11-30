@@ -2561,6 +2561,8 @@ fn made_from(
                 sheets_line = Some((*p).to_owned());
                 continue;
             }
+            // How fit fitted the pictures, no source of its own.
+            ["fit", "model" | "outline", ..] => continue,
             ["cell", sheet, cell, names @ ..] if !names.is_empty() => {
                 (names, From::Cell((*sheet).to_owned(), (*cell).to_owned()))
             }
@@ -2569,7 +2571,7 @@ fn made_from(
             }
             ["placed" | "hand", names @ ..] if !names.is_empty() => (names, From::Hand),
             _ => {
-                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...` or `placed NAME...`");
+                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...` or `fit model|outline NAME...`");
                 continue;
             }
         };

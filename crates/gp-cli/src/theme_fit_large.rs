@@ -41,13 +41,56 @@ struct Drawn {
     size: [u32; 2],
 }
 
+/// How `gp theme fit --large` fits a picture (`--fit`), written for each
+/// in made-from.txt as `fit WAY NAME...`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum FitWay {
+    /// The figure as the image model drew it, its own edge pixels and
+    /// proportions, placed by [`place`]; its match with the original's
+    /// outline only measured (owner 2026-11-29: the outline cut gave black
+    /// edges and stretching).
+    #[default]
+    Model,
+    /// Brought to the original's outline by [`conform`].
+    Outline,
+}
+
+impl FitWay {
+    /// Its word, in made-from.txt and the JSON.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            FitWay::Model => "model",
+            FitWay::Outline => "outline",
+        }
+    }
+}
+
+/// How a fit fits its pictures, and the least share of the original's
+/// outline a picture must match not to be listed to make again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FitBy {
+    pub way: FitWay,
+    pub least: f64,
+}
+
+impl Default for FitBy {
+    fn default() -> Self {
+        FitBy {
+            way: FitWay::Model,
+            least: 0.8,
+        }
+    }
+}
+
 /// A cell's figure placed for one frame: the picture `size` game pixels at
-/// `scale`, the figure moved and scaled so its box fills the original's
-/// `body` (game pixels, `[x0, y0, x1, y1]`) and stands on its bottom,
-/// centered on its middle, at one scale both ways. Without a body the
-/// figure keeps its place against the cell's box. `src` is the cell's
-/// inside with its backdrop cleared; `box_at` the box's top left in it and
-/// `sheet_scale` its pixels per game pixel.
+/// `scale`, the figure moved and scaled so its box is the original's
+/// `body`'s height (game pixels, `[x0, y0, x1, y1]`) and stands on its
+/// bottom, centered on its middle, at one scale both ways, so it keeps the
+/// width to height the model drew (row fit-model-edge: an even scale at the
+/// original's height). Without a body the figure keeps its place against
+/// the cell's box. `src` is the cell's inside with its backdrop cleared;
+/// `box_at` the box's top left in it and `sheet_scale` its pixels per game
+/// pixel.
 pub(crate) fn place(
     src: &Rgba,
     box_at: [f64; 2],
@@ -67,8 +110,8 @@ pub(crate) fn place(
     // Game pixel of the figure to game pixel of the picture: x' = ox + k x.
     let (k, ox, oy) = match body {
         Some(b) if b[2] > b[0] && b[3] > b[1] => {
-            let (gw, gh) = ((g[2] - g[0]).max(1e-6), (g[3] - g[1]).max(1e-6));
-            let k = ((b[2] - b[0]) as f64 / gw).min((b[3] - b[1]) as f64 / gh);
+            let gh = (g[3] - g[1]).max(1e-6);
+            let k = (b[3] - b[1]) as f64 / gh;
             let cx = (b[0] + b[2]) as f64 / 2.0;
             (k, cx - k * (g[0] + g[2]) / 2.0, b[3] as f64 - k * g[3])
         }
@@ -101,6 +144,41 @@ pub(crate) fn place(
 pub(crate) struct Conformed {
     pub img: Rgba,
     pub outline: f64,
+}
+
+/// How well a placed picture (`size` game pixels at `scale`) matches the
+/// original's outline (`shape`) as it is, moved and cut nowhere: its solid
+/// pixels shared with the outline over those in either, picture pixel by
+/// picture pixel. None when the shape isn't the picture's size.
+pub(crate) fn outline_match(
+    pic: &Rgba,
+    shape: &crate::theme_geometry::Shape,
+    size: [u32; 2],
+    scale: u32,
+) -> Option<f64> {
+    use crate::theme_geometry::shape_at;
+    let scale = scale.max(1);
+    if shape.len() != size[1] as usize
+        || shape.iter().any(|r| r.len() != size[0] as usize)
+        || (pic.width, pic.height) != (size[0] * scale, size[1] * scale)
+    {
+        return None;
+    }
+    let s = i64::from(scale);
+    let (mut both, mut either) = (0u32, 0u32);
+    for y in 0..pic.height {
+        for x in 0..pic.width {
+            let a = pic.get(x, y)[3] >= 128;
+            let o = shape_at(shape, i64::from(x) / s, i64::from(y) / s);
+            both += u32::from(a && o);
+            either += u32::from(a || o);
+        }
+    }
+    Some(if either == 0 {
+        0.0
+    } else {
+        f64::from(both) / f64::from(either)
+    })
 }
 
 /// The figure of a placed picture (`size` game pixels at `scale`) brought
@@ -582,23 +660,27 @@ fn keep_body(img: Rgba, pens: Option<&[u8]>, scale: u32) -> Rgba {
     img
 }
 
-/// What `--conform` did over a fit: the pictures brought to their outline,
-/// those under the least match (to make again) with their match, and
-/// those whose outline the local kit doesn't hold.
+/// What a fit did with the original's outlines: the pictures brought to
+/// theirs (`--fit outline`), each picture's match with its outline (as
+/// fitted, before any cut), those under the least match (to make again)
+/// with their match, and those whose outline the local kit doesn't hold.
 #[derive(Default)]
 struct Fits {
     conformed: usize,
+    scores: BTreeMap<String, f64>,
     again: Vec<(String, f64)>,
     unknown: Vec<String>,
 }
 
 impl Fits {
-    /// The picture brought to its outline when `least` asks for it and the
-    /// outline is known; the picture as it was otherwise.
+    /// The picture fitted `by`'s way: with `--fit model` as it is, its
+    /// outline match measured when the outline is known; with `--fit
+    /// outline` brought to its outline when that is known, as it was
+    /// otherwise.
     #[allow(clippy::too_many_arguments)]
-    fn conform(
+    fn fit(
         &mut self,
-        least: Option<f64>,
+        by: FitBy,
         pic: Rgba,
         shape: Option<&crate::theme_geometry::Shape>,
         name: &str,
@@ -606,18 +688,29 @@ impl Fits {
         scale: u32,
         search: bool,
     ) -> Rgba {
-        let Some(least) = least else {
-            return pic;
+        let (img, share) = match by.way {
+            FitWay::Model => {
+                let share = shape.and_then(|s| outline_match(&pic, s, size, scale));
+                (pic, share)
+            }
+            FitWay::Outline => match shape.and_then(|s| conform(&pic, s, size, scale, search)) {
+                Some(c) => {
+                    self.conformed += 1;
+                    (c.img, Some(c.outline))
+                }
+                None => (pic, None),
+            },
         };
-        let Some(c) = shape.and_then(|s| conform(&pic, s, size, scale, search)) else {
-            self.unknown.push(name.to_owned());
-            return pic;
-        };
-        self.conformed += 1;
-        if c.outline < least {
-            self.again.push((name.to_owned(), c.outline));
+        match share {
+            Some(v) => {
+                self.scores.insert(name.to_owned(), v);
+                if v < by.least {
+                    self.again.push((name.to_owned(), v));
+                }
+            }
+            None => self.unknown.push(name.to_owned()),
         }
-        c.img
+        img
     }
 }
 
@@ -862,7 +955,7 @@ pub(crate) fn fit_large(
     out: &Path,
     scale_arg: Option<u32>,
     rom: Option<&Path>,
-    conform_to: Option<f64>,
+    by: FitBy,
     bank: Option<u8>,
     only: &[String],
     colors_from: Option<&Path>,
@@ -1015,10 +1108,11 @@ pub(crate) fn fit_large(
                         continue;
                     }
                     // A part stays where the figure put it, beside the
-                    // others: cut to its outline, never moved.
+                    // others: with --fit outline cut to its outline, never
+                    // moved.
                     let shape = local.as_ref().and_then(|l| l.board_shapes.get(&name));
-                    let img = fits.conform(
-                        conform_to,
+                    let img = fits.fit(
+                        by,
                         img,
                         shape,
                         &name,
@@ -1096,7 +1190,7 @@ pub(crate) fn fit_large(
                     Some((r, rb)) => match_colors(&pic, r, *rb),
                     None => pic,
                 };
-                let pic = fits.conform(conform_to, pic, shape, name, size, scale, true);
+                let pic = fits.fit(by, pic, shape, name, size, scale, true);
                 let pic = theme_cut(&rules, name, pic, scale);
                 drawn.insert(banked(name), Drawn { img: pic, size });
                 let _ = write!(line, " {}", banked(name));
@@ -1291,7 +1385,7 @@ pub(crate) fn fit_large(
             let w: Vec<&str> = l.split_whitespace().collect();
             let at = match w.first() {
                 Some(&"cell") => 3,
-                Some(&"picture") => 2,
+                Some(&"picture" | &"fit") => 2,
                 Some(&"placed" | &"hand") => 1,
                 _ => continue,
             };
@@ -1308,8 +1402,15 @@ pub(crate) fn fit_large(
     }
     let sheets_abs = fs::canonicalize(sheets.join(crate::theme_sheet::SHEETS_FILE))
         .unwrap_or_else(|_| sheets.join(crate::theme_sheet::SHEETS_FILE));
+    // How each picture drawn now was fitted (the way chosen per pose, with
+    // --only for some cells).
+    record.push(format!(
+        "fit {} {}",
+        by.way.word(),
+        drawn.keys().cloned().collect::<Vec<_>>().join(" ")
+    ));
     let mut rec = format!(
-        "{MADE_FROM_FORMAT}\n# Where each picture of this theme came from (`gp theme look check` reads it): a cell of\n# the sheets `gp theme sheet` wrote, and the game pictures it was fitted to by\n# `gp theme fit --large`; `placed NAME...` for a picture made for those another way.\nsheets {}\n",
+        "{MADE_FROM_FORMAT}\n# Where each picture of this theme came from (`gp theme look check` reads it): a cell of\n# the sheets `gp theme sheet` wrote, and the game pictures it was fitted to by\n# `gp theme fit --large`; `placed NAME...` for a picture made for those another way;\n# `fit model|outline NAME...` how fit fitted each (--fit).\nsheets {}\n",
         home_form(&sheets_abs, &paths.home)
     );
     let mut seen_lines = BTreeSet::new();
@@ -1339,35 +1440,44 @@ pub(crate) fn fit_large(
             }
         );
     }
-    if let Some(least) = conform_to {
+    match by.way {
+        FitWay::Model => {
+            let _ = write!(
+                msg,
+                "\nfitted as the model drew them (--fit model), {} measured against the original's outline",
+                fits.scores.len()
+            );
+        }
+        FitWay::Outline => {
+            let _ = write!(
+                msg,
+                "\n{} pictures brought to the original's outline (--fit outline)",
+                fits.conformed
+            );
+        }
+    }
+    if !fits.unknown.is_empty() {
         let _ = write!(
             msg,
-            "\n{} pictures brought to the original's outline",
-            fits.conformed
+            "; {} kept as fitted, with no outline in the local kit for them (run `gp theme kit {}` again): {}",
+            fits.unknown.len(),
+            tdir.display(),
+            fits.unknown.join(", ")
         );
-        if !fits.unknown.is_empty() {
-            let _ = write!(
-                msg,
-                "; {} kept as fitted, with no outline in the local kit for them (run `gp theme kit {}` again): {}",
-                fits.unknown.len(),
-                tdir.display(),
-                fits.unknown.join(", ")
-            );
-        }
-        if !fits.again.is_empty() {
-            let list: Vec<String> = fits
-                .again
-                .iter()
-                .map(|(n, v)| format!("{n} {:.0}%", v * 100.0))
-                .collect();
-            let _ = write!(
-                msg,
-                "\n{} matched the outline under {:.0}% as fitted; make them again: {}",
-                fits.again.len(),
-                least * 100.0,
-                list.join(", ")
-            );
-        }
+    }
+    if !fits.again.is_empty() {
+        let list: Vec<String> = fits
+            .again
+            .iter()
+            .map(|(n, v)| format!("{n} {:.0}%", v * 100.0))
+            .collect();
+        let _ = write!(
+            msg,
+            "\n{} matched the outline under {:.0}% as fitted; make them again: {}",
+            fits.again.len(),
+            by.least * 100.0,
+            list.join(", ")
+        );
     }
     let _ = write!(
         msg,
@@ -1383,6 +1493,7 @@ pub(crate) fn fit_large(
     Ok(Outcome::ok(
         json!({
             "theme": out, "scale": scale, "fitted": n, "missing": missing,
+            "fit": by.way.word(), "outline": fits.scores,
             "conformed": fits.conformed, "make_again": again, "no_outline": fits.unknown,
         }),
         msg,
@@ -1421,15 +1532,82 @@ mod tests {
         assert_eq!((out.width, out.height), (64, 64));
         let b = opaque_box(&out).unwrap();
         // The figure (15 by 25 game pixels as drawn) at one scale both
-        // ways: its width fills the body's 10 (20 at scale 2), it stands on
-        // the body's bottom (row 28, 56) and is 16.7 tall (33 at scale 2).
+        // ways: its height is the body's 20 (40 at scale 2), it stands on
+        // the body's bottom (row 28, 56), and is 12 wide (24 at scale 2)
+        // about the body's middle (16, 32).
         assert_eq!(b[3], 56, "{b:?}");
-        assert!(b[0].abs_diff(22) <= 1 && b[2].abs_diff(42) <= 1, "{b:?}");
-        assert!(b[1].abs_diff(23) <= 1, "{b:?}");
+        assert!(b[0].abs_diff(20) <= 1 && b[2].abs_diff(44) <= 1, "{b:?}");
+        assert!(b[1].abs_diff(16) <= 1, "{b:?}");
         // No key color and no backdrop mixed into an edge.
         for p in out.pixels.iter().filter(|p| p[3] > 0) {
             assert_eq!(*p, [30, 140, 60, 255]);
         }
+    }
+
+    #[test]
+    fn a_figure_fitted_model_first_keeps_its_edge_and_proportions() {
+        // A made-up 32 by 32 picture whose original body is 10 by 20 at
+        // (11, 8); the model drew the figure 15 by 15 game pixels (120 by
+        // 120 cell pixels at 8 a game pixel), green with a blue edge one
+        // game pixel wide: wider for its height than the original (row
+        // fit-model-edge).
+        let (green, blue) = ([30, 140, 60, 255], [20, 30, 200, 255]);
+        let mut cell = figure(300, 300, [255, 0, 255, 255], blue, (40, 60), (120, 120));
+        for y in 68..172 {
+            for x in 48..152 {
+                cell.set(x, y, green);
+            }
+        }
+        let cell = clear_background(&cell);
+        let out = place(&cell, [10.0, 10.0], 8.0, [32, 32], 2, Some([11, 8, 21, 28])).unwrap();
+        let b = opaque_box(&out).unwrap();
+        // It stands on the original's feet row (28, 56 at scale 2) at the
+        // original's height (20 game pixels, 40), centered on its middle.
+        assert_eq!(b[3], 56, "{b:?}");
+        assert!((b[3] - b[1]).abs_diff(40) <= 1, "{b:?}");
+        assert!((b[0] + b[2]).abs_diff(64) <= 1, "{b:?}");
+        // At one scale both ways: as wide as it is tall, as the model drew it.
+        assert!((b[2] - b[0]).abs_diff(b[3] - b[1]) <= 1, "{b:?}");
+        // Its own edge: the outermost pixels are the model's blue, inside it
+        // its green, and nothing darkened or repainted.
+        let mid = (b[1] + b[3]) / 2;
+        assert_eq!(out.get(b[0], mid), blue);
+        assert_eq!(out.get(b[2] - 1, mid), blue);
+        assert_eq!(out.get((b[0] + b[2]) / 2, b[1]), blue);
+        assert_eq!(out.get((b[0] + b[2]) / 2, mid), green);
+        // A pixel across the two is their mean, never darker than both.
+        for p in out.pixels.iter().filter(|p| p[3] > 0) {
+            assert!(
+                (0..3).all(|c| p[c] >= green[c].min(blue[c]) && p[c] <= green[c].max(blue[c])),
+                "{p:?}"
+            );
+        }
+        // Fitted model-first (the default), the picture is the one placed,
+        // pixel for pixel, and its match with the original's outline (the
+        // body as a box) is measured only, under the least listed to make
+        // again.
+        let mut tones = vec![0u8; 32 * 32];
+        for y in 8..28 {
+            for x in 11..21 {
+                tones[y * 32 + x] = 1;
+            }
+        }
+        let shape = crate::theme_geometry::shape_of(&tones, 32).unwrap();
+        let mut fits = Fits::default();
+        let kept = fits.fit(
+            FitBy::default(),
+            out.clone(),
+            Some(&shape),
+            "sprite-rooftop-01",
+            [32, 32],
+            2,
+            true,
+        );
+        assert_eq!(kept.pixels, out.pixels);
+        let share = fits.scores["sprite-rooftop-01"];
+        assert!((share - 0.5).abs() < 0.05, "{share}");
+        assert_eq!(fits.again.len(), 1);
+        assert_eq!(fits.conformed, 0);
     }
 
     #[test]
@@ -1570,8 +1748,11 @@ mod tests {
         let p = conform(&pole, &shape, [16, 16], 2, true).unwrap();
         assert!(p.outline < 0.8, "{}", p.outline);
         let mut fits = Fits::default();
-        let _ = fits.conform(
-            Some(0.8),
+        let _ = fits.fit(
+            FitBy {
+                way: FitWay::Outline,
+                least: 0.8,
+            },
             pole,
             Some(&shape),
             "sprite-hilltop-01",
