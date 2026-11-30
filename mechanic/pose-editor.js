@@ -200,18 +200,23 @@ function render(v) {
   const chosen = new Set(v.pose_refs ?? []);
   const mine = allPoses.find((x) => x.cell === v.cell);
   const same = allPoses.filter((x) => x.cell !== v.cell && mine && (x.label || x.slot) === (mine.label || mine.slot));
+  $("pose-more-refs")?.remove();
   if (same.length) {
     const row = document.createElement("div");
-    row.style.cssText = "margin:6px 0";
-    row.append("ADD ANOTHER POSE AS A REFERENCE (sent as @pose_CELL; say in the prompt what it is for): ");
+    row.id = "pose-more-refs";
+    row.style.cssText = "display:block;margin:10px 0;padding:8px;border:1px solid #666";
+    const h = document.createElement("div");
+    h.textContent = "ADD ANOTHER ORIGINAL POSE AS A REFERENCE: click one to send it too (as @pose_CELL; say in the prompt what it is for), click again to stop";
+    h.style.marginBottom = "6px";
+    row.append(h);
     for (const x of same) {
       const b = document.createElement("button");
       b.type = "button";
       b.title = chosen.has(x.cell) ? `${x.cell}: sent as @pose_${x.cell}; click to stop sending it` : `send ${x.cell}'s original as @pose_${x.cell}`;
-      b.style.cssText = `padding:2px;margin:2px;${chosen.has(x.cell) ? "outline:3px solid #ff0" : "opacity:0.6"}`;
+      b.style.cssText = `padding:3px;margin:3px;vertical-align:top;${chosen.has(x.cell) ? "outline:4px solid #ff0" : ""}`;
       const i = new Image();
       i.src = api(`/${encodeURIComponent(x.cell)}/orig.png`);
-      i.style.cssText = "height:64px;image-rendering:pixelated;display:block";
+      i.style.cssText = "height:96px;image-rendering:pixelated;display:block";
       b.append(i, x.cell);
       b.addEventListener("click", async () => {
         if (chosen.has(x.cell)) chosen.delete(x.cell); else chosen.add(x.cell);
@@ -220,7 +225,7 @@ function render(v) {
       });
       row.append(b);
     }
-    refs.append(row);
+    refs.after(row);
   }
   modelBoxes();
   const ol = $("pose-candidates");
