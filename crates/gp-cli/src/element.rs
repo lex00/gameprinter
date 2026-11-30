@@ -1519,6 +1519,53 @@ size = 16
 mod tests {
     use super::*;
 
+    /// The element-extraction skill says gp element writes the dossier and
+    /// the notes log as it runs, as docs/element.md's "The element dossier"
+    /// does (row element-skill-says-dossier-is-written).
+    #[test]
+    #[ignore = "row element-skill-says-dossier-is-written: until the skill's Output names --no-dossier, ELEMENT.json and notes-log.md"]
+    fn the_element_skill_says_gp_element_writes_the_dossier() {
+        let skill = include_str!("../../../.claude/skills/element-extraction/SKILL.md");
+        let section = |name: &str| {
+            let start = skill
+                .find(&format!("\n## {name}"))
+                .unwrap_or_else(|| panic!("the skill has no section {name}"));
+            let rest = &skill[start + 1..];
+            let end = rest[3..].find("\n## ").map_or(rest.len(), |e| e + 3);
+            rest[..end].to_owned()
+        };
+        let rules = section("Rules");
+        let done = section("Done");
+        let output = section("Output");
+        assert!(
+            rules.contains("notes-log.md") && rules.contains("gp element"),
+            "Rules: the notes log is written by gp element"
+        );
+        assert!(
+            rules.contains("sample") && rules.contains("check"),
+            "Rules: gp element marks each clip a check or a sample"
+        );
+        assert!(
+            done.contains("gp element dossier"),
+            "Done: a row for gp element dossier naming no routine without a check"
+        );
+        for word in [
+            "gp element inputs",
+            "gp element explain",
+            "--element",
+            "--entity",
+            "--no-dossier",
+            "ELEMENT.json",
+            "notes-log.md",
+        ] {
+            assert!(output.contains(word), "Output says nothing of {word}");
+        }
+        assert!(
+            !output.contains("write one dossier while you work"),
+            "Output still has the agent write the dossier by hand"
+        );
+    }
+
     #[test]
     fn names_bytes_by_the_label_at_or_just_below() {
         let n = sample_names();
