@@ -233,6 +233,42 @@ mod tests {
         assert_eq!(list()["prompts"].as_array().unwrap().len(), SOURCES.len());
     }
 
+    /// Row theme-skill-deny-only-made-here: a ported game's words file has no
+    /// deny list (gp refuses one), so the theme skill gives one only to an
+    /// original game, in its owner's rules and in step 4.
+    #[test]
+    fn the_theme_skill_keeps_a_deny_list_only_for_an_original_game() {
+        let skill = body(find("theme-generation").unwrap());
+        let section = |head: &str| -> &'static str {
+            let start = skill.find(head).unwrap_or_else(|| panic!("no {head}"));
+            let rest = &skill[start + head.len()..];
+            &rest[..rest.find("\n## ").unwrap_or(rest.len())]
+        };
+        fn deny_lines(text: &str) -> Vec<&str> {
+            text.lines().filter(|l| l.contains("deny")).collect()
+        }
+        for l in deny_lines(skill) {
+            assert!(
+                l.contains("original game"),
+                "a line on the deny list doesn't keep it to an original game: {l}"
+            );
+        }
+        let rules = deny_lines(section("## The owner's rules"));
+        assert!(
+            rules
+                .iter()
+                .any(|l| l.contains("ported game") && l.contains("no `deny` list")),
+            "the owner's rules don't say a ported game's words file has no deny list: {rules:?}"
+        );
+        let step4 = deny_lines(section("## 4. "));
+        assert!(
+            step4
+                .iter()
+                .any(|l| l.contains("original game") && l.contains("ported game's has none")),
+            "step 4 doesn't keep the deny list to an original game: {step4:?}"
+        );
+    }
+
     /// The audit of what the prompts and the sessions' memory notes ask of
     /// an agent (row skills-memory-audit): a rule only words hold works only
     /// while an agent reads and follows them, so each is held by code, or a
