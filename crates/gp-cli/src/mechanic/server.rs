@@ -1899,6 +1899,10 @@ fn poses_route(
                 Err(e) => Response::error(409, &e),
             }
         }
+        ("GET" | "HEAD", [cell, "thumb.png"]) => match pose_thumb(&run, cell) {
+            Some(b) => Response::bytes("image/png", b),
+            None => Response::error(404, &format!("{cell} has no picture yet")),
+        },
         ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
             match fs::read(pose::picture(&run, cell, sha)) {
@@ -1908,6 +1912,48 @@ fn poses_route(
         }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+/// A pose's picture for the editor's lists (owner 2026-11-29: a sprite
+/// editor shows its sprites as pictures): the original kept at 4x
+/// (`poses/CELL/original.png`), else the piece an enhance run cut for it
+/// (`RUN/pieces/CELL.png`), else the cell's own place on its sheet
+/// (`RUN/sheets/sheets.json`'s rect on the sheet's image).
+fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
+    let safe = gp_mcp::pose::safe(cell);
+    for f in [
+        gp_mcp::pose::original_path(run, cell),
+        run.join("pieces").join(format!("{safe}.png")),
+    ] {
+        if let Ok(b) = fs::read(&f) {
+            return Some(b);
+        }
+    }
+    let sheets: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
+    for s in sheets["sheets"].as_array()? {
+        for c in s["cells"].as_array().into_iter().flatten() {
+            if c["cell"].as_str() != Some(cell) {
+                continue;
+            }
+            let r: Vec<u32> = c["rect"]
+                .as_array()?
+                .iter()
+                .filter_map(|n| n.as_u64().map(|n| n as u32))
+                .collect();
+            let [x, y, w, h] = r[..] else { return None };
+            let img =
+                gp_theme::pix::Rgba::load(&run.join("sheets").join(s["image"].as_str()?)).ok()?;
+            let mut out = gp_theme::pix::Rgba::new(w, h);
+            for j in 0..h.min(img.height.saturating_sub(y)) {
+                for i in 0..w.min(img.width.saturating_sub(x)) {
+                    out.set(i, j, img.get(x + i, y + j));
+                }
+            }
+            return Some(out.png());
+        }
+    }
+    None
 }
 
 fn now_ms() -> u64 {

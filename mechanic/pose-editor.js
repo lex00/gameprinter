@@ -23,25 +23,71 @@ let open = null, picked = null, shown = null;
 
 function say(text) { $("pose-says").textContent = text; }
 
+/** A pose's picture, for the lists (api/poses/CELL/thumb.png). */
+function thumb(cell, h) {
+  const img = new Image();
+  img.src = api(`/${encodeURIComponent(cell)}/thumb.png`);
+  img.alt = cell;
+  img.loading = "lazy";
+  img.style.cssText = `height:${h}px;image-rendering:pixelated;display:block;margin:0 auto;background:#f0f`;
+  img.onerror = () => { img.style.visibility = "hidden"; };
+  return img;
+}
+
+function card(pic, text, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.style.cssText = "display:inline-flex;flex-direction:column;align-items:center;gap:4px;margin:4px;padding:6px;min-width:96px;vertical-align:top";
+  const t = document.createElement("span");
+  t.textContent = text;
+  b.append(pic, t);
+  b.addEventListener("click", onClick);
+  const li = document.createElement("li");
+  li.style.display = "inline-block";
+  li.append(b);
+  return li;
+}
+
+let allPoses = [];
+
+/** The theme's sprites, one picture each: its figures and objects by
+ *  their label, the one most worked on first. */
 async function list() {
   const ul = $("pose-list");
   ul.replaceChildren();
-  if (!theme()) { say("Pick a theme (THEMES, or ?look=THEME) to see its poses."); return; }
+  ul.style.cssText = "list-style:none;padding:0";
+  $("pose-panel").hidden = true;
+  if (!theme()) { say("Pick a theme (THEMES, or ?look=THEME) to see its sprites."); return; }
   const r = await fetch(api());
   const v = await r.json().catch(() => ({}));
   if (!r.ok) { say(v.error ?? `api/poses: ${r.status}`); return; }
-  const poses = v.poses ?? [];
-  say(poses.length ? `${poses.length} poses of ${theme()}` : `${theme()} has no poses yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`);
-  for (const p of poses) {
-    const li = document.createElement("li");
-    const b = document.createElement("button");
-    b.type = "button";
-    b.dataset.cell = p.cell;
-    b.textContent = `${p.cell}${p.label ? ` ${p.label}` : ""}${p.approved ? " (approved)" : ""} · ${p.candidates}`;
-    b.title = `${p.slot ?? ""}: ${p.candidates} candidate(s)`;
-    b.addEventListener("click", () => void openPose(p.cell));
-    li.append(b);
-    ul.append(li);
+  allPoses = v.poses ?? [];
+  if (!allPoses.length) { say(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`); return; }
+  const groups = new Map();
+  for (const p of allPoses) {
+    const k = p.label || p.slot || "other";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  }
+  const worked = (ps) => ps.reduce((n, p) => n + (p.candidates ?? 0), 0);
+  const order = [...groups].sort((a, b) => worked(b[1]) - worked(a[1]) || a[1].length - b[1].length);
+  say(`${theme()}: ${groups.size} sprites. Pick one to see its poses.`);
+  for (const [label, ps] of order) {
+    const first = ps.find((p) => p.candidates) ?? ps[0];
+    const done = ps.filter((p) => p.approved).length;
+    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps)));
+  }
+}
+
+/** One sprite's poses, a picture each. */
+function poses(label, ps) {
+  const ul = $("pose-list");
+  ul.replaceChildren();
+  $("pose-panel").hidden = true;
+  say(`${label}: ${ps.length} poses. Pick one to edit it.`);
+  ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list()));
+  for (const p of ps) {
+    ul.append(card(thumb(p.cell, 128), `${p.cell}${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell)));
   }
 }
 
