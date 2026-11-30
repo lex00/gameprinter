@@ -1991,22 +1991,34 @@ fn enhance_calls(
         }
         let (w, h) = png_size(&piece).unwrap_or((1, 1));
         let want = f64::from(w) / f64::from(h.max(1));
-        let ratio = rw::ratios(model)
-            .iter()
-            .min_by(|a, b| {
-                let r = |s: &str| {
-                    let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
-                    x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
-                };
-                (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
-            })
-            .copied()
-            .unwrap_or("1024:1024");
+        // A model that sizes its picture to the reference's own shape
+        // (Seedream's auto_1k) gets the piece as it is, unpadded, as
+        // Runway's own page asks for it (owner 2026-11-29: R02 from the
+        // editor came back a cartoon where the same model on Runway's page
+        // gave pixel art; the editor padded the 1:2 crop to 800:1424).
+        let auto = rw::ratios(model).contains(&"auto_1k");
+        let ratio = if auto {
+            "auto_1k"
+        } else {
+            rw::ratios(model)
+                .iter()
+                .min_by(|a, b| {
+                    let r = |s: &str| {
+                        let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
+                        x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
+                    };
+                    (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
+                })
+                .copied()
+                .unwrap_or("1024:1024")
+        };
         // The piece padded with its backdrop to the output's own shape,
         // centred, so the picture sent and the picture made line up point
         // for point and "the same size as @orig" is the same pixels (owner
         // 2026-11-29: a 1:2 crop made into 2:3 came back a smaller figure).
-        if let Ok(img) = Rgba::load(&piece) {
+        if !ratio.starts_with("auto")
+            && let Ok(img) = Rgba::load(&piece)
+        {
             let (rw_, rh_) = ratio
                 .split_once(':')
                 .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
