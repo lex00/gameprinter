@@ -200,6 +200,8 @@ fn every_tool_takes_an_object() {
             "watch_point",
             "view_now",
             "screen_show",
+            "pose_show",
+            "pose_approve",
             "gp_commands",
             "gp_run"
         ]

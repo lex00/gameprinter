@@ -167,6 +167,7 @@ pub struct Said {
 /// A verb's forms: as asked, done and going on.
 const VERBS: &[(&str, &str, &str)] = &[
     ("add", "Added", "adding"),
+    ("approve", "Approved", "approving"),
     ("build", "Built", "building"),
     ("change", "Changed", "changing"),
     ("check", "Checked", "checking"),
@@ -256,6 +257,8 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("mechanic video", "make", "a clip's video"),
     ("view_now", "look", "at your page"),
     ("screen_show", "show", "you something on the screen"),
+    ("pose_show", "read", "a pose of the theme"),
+    ("pose_approve", "approve", "a pose of the theme"),
     ("mechanic screen", "show", "you something on the screen"),
     // Themes.
     ("theme generate", "make", "the theme's pictures"),

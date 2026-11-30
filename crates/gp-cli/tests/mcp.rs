@@ -332,6 +332,8 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
             "watch_point",
             "view_now",
             "screen_show",
+            "pose_show",
+            "pose_approve",
             "gp_commands",
             "gp_run"
         ]

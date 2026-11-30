@@ -37,6 +37,7 @@ pub mod next_step;
 pub mod page_headers;
 pub mod place;
 pub mod policy;
+pub mod pose;
 pub mod proc;
 pub mod progressive;
 pub mod prompts;

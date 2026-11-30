@@ -1053,6 +1053,16 @@ pub(crate) fn fit_large(
             if !only.is_empty() && !only.iter().any(|o| o == &c.cell) {
                 continue;
             }
+            // A pose approved in the pose editor (its record in the run
+            // folder the sheets are in, gp_mcp::pose) is locked: its
+            // pictures stay as they are.
+            if sheets
+                .parent()
+                .is_some_and(|run| gp_mcp::pose::approved(run, &c.cell))
+            {
+                record.push(format!("locked {} (approved pose)", c.cell));
+                continue;
+            }
             // A figure's pose drawn whole: placed by its parts' bodies,
             // then cut at their seams, each picture once.
             if !c.parts.is_empty() {

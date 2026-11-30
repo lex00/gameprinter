@@ -1767,6 +1767,13 @@ fn enhance_calls(
     let mut said = Vec::new();
     let pieces = run.join("pieces");
     for id in cells {
+        // A pose approved in the pose editor is locked (gp_mcp::pose).
+        if gp_mcp::pose::approved(run, &id) {
+            said.push(format!(
+                "{id}: approved in the pose editor, so locked: no call for it"
+            ));
+            continue;
+        }
         let Some(mut call) = m.cell_call(&id, 0) else {
             continue;
         };
@@ -2955,7 +2962,23 @@ fn paid_run(
             if !c.out.is_file() {
                 continue;
             }
-            if let Some((share, ok)) = outline_match(piece, &c.out, a.outline) {
+            let matched = outline_match(piece, &c.out, a.outline);
+            // A whole frame this run made is one more candidate of its pose
+            // (gp_mcp::pose), kept apart, so a later round overwrites none.
+            let cell = c.id.trim_start_matches("enhance:");
+            if !cell.contains('#') && first.done.iter().any(|d| d == &c.id) {
+                let made = gp_mcp::pose::Made {
+                    model: &c.model,
+                    credits: c.credits,
+                    outline: matched.map(|m| m.0),
+                    prompt: &c.prompt,
+                    refs: c.refs.iter().map(|(t, _)| t.clone()).collect(),
+                };
+                if let Err(e) = gp_mcp::pose::add_candidate(run, cell, &c.out, &made) {
+                    runner.say(format!("{}: not kept as a candidate: {e}", c.id));
+                }
+            }
+            if let Some((share, ok)) = matched {
                 runner.say(format!(
                     "{}: outline {:.0}% of the original's{}",
                     c.id,

@@ -1136,6 +1136,15 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/sprite-card.js") => {
             page("sprite-card.js", "text/javascript; charset=utf-8")
         }
+        // The pose editor's records (gp_mcp::pose).
+        (_, p) if p == "/api/poses" || p.starts_with("/api/poses/") => Ok(poses_route(
+            &s.paths.home,
+            &s.game,
+            &req.method,
+            &p["/api/poses".len()..],
+            req.param("look"),
+            &req.body,
+        )),
         ("GET" | "HEAD", "/api/themes") => Ok(Response::json(&themes(s))),
         // THEMES's own routes (crate::theme_serve).
         (_, p) if p.starts_with("/api/themes/") && s.rebuild.is_some() => {
@@ -1830,6 +1839,47 @@ fn level_key(file: &Path) -> Option<(u16, std::collections::HashMap<u8, String>)
         names.insert(v, name.to_owned());
     }
     Some((addr, names))
+}
+
+/// The pose editor's routes on a theme's run folder (`?look=THEME`;
+/// docs/mechanic-page.md, "The pose editor"): `api/poses` lists the
+/// poses, `api/poses/CELL` gives one with its candidates,
+/// `api/poses/CELL/SHA.png` a candidate's picture, and a POST to
+/// `api/poses/CELL/approve` (`{"sha256": SHA}`, default the last)
+/// approves and locks it.
+fn poses_route(
+    home: &Path,
+    game: &str,
+    method: &str,
+    rest: &str,
+    look: Option<&str>,
+    body: &[u8],
+) -> Response {
+    use gp_mcp::pose;
+    let Some(theme) = look.filter(|t| !t.is_empty()) else {
+        return Response::error(400, "say which theme's poses (?look=THEME)");
+    };
+    let run = pose::run_dir(home, game, theme);
+    let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
+    match (method, parts.as_slice()) {
+        ("GET" | "HEAD", [""]) => Response::json(&pose::list(&run)),
+        ("GET" | "HEAD", [cell]) => Response::json(&pose::show(&run, cell)),
+        ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {
+            let sha = file.trim_end_matches(".png");
+            match fs::read(pose::picture(&run, cell, sha)) {
+                Ok(b) => Response::bytes("image/png", b),
+                Err(_) => Response::error(404, &format!("{cell} has no candidate {sha}")),
+            }
+        }
+        ("POST", [cell, "approve"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match pose::approve(&run, cell, v["sha256"].as_str()) {
+                Ok(_) => Response::json(&pose::show(&run, cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
+        _ => Response::error(404, "no such pose route"),
+    }
 }
 
 /// THEMES's view: the content packages the person's registry

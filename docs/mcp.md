@@ -39,6 +39,7 @@ Many tools run `gp` as a child process; every command they need is in gameprinte
 | build_publish | scripts/web/build-preview.sh |
 | view_now | the watch session's `inputs.ndjson`, which the watch page of `gp mechanic watch` or `gp mechanic start` writes as the person looks and points |
 | screen_show | gp-mcp itself (`gp_mcp::screen`); the game's screen page on gp serve reads what it writes. `gp mechanic screen` is its twin |
+| pose_show, pose_approve | gp-mcp itself (`gp_mcp::pose`); gp serve's `api/poses` routes, `gp theme generate` and `gp theme fit --large` read and write the same records |
 
 tests/mcp.rs (game-printer's, end to end over stdio) runs eleven tests, none ignored: an agent forks Moss Hop, edits it, previews, validates and puts it back; refines a wrong walk speed back from the baselines; replaces and edits the player sprite; brings a pixel editor's save back through assets_export and assets_edit import (gp_run refuses `gp assets open`, which opens an editor on the person's screen); lists and runs any command through gp_run; follows a watch session into bank 1; and builds Moss Hop's preview. Each builds Moss Hop with cc65 and uses made-up bytes only. The default run takes about 25 s; the watch session (about 70 s) and the preview build (about 20 s with gp_web.wasm already built, minutes from cold) run only with GP_SLOW_TESTS=1, as `just test`'s slow lane sets it.
 
@@ -151,6 +152,8 @@ The server's instructions tell the agent to call `next` at the start of every co
 | | `watch_point` | Built: the sprites under a box at a frame and the routine that wrote each | `gp watch point` | Yes, besides the point it logs |
 | | `view_now` | Built: what the person's watch page shows and the last point | The session's `inputs.ndjson` | Yes |
 | | `screen_show` | Built: sets what the game's screen shows (a clip at a frame or live play, the game's own pictures or a theme, side by side, on top at a transparency, the difference or the model alone) and reads back what it shows, the person's own choice included ([the screen](mechanic-page.md#the-screen)) | `$GP_HOME/work/serve/GAME/screen-ask.json` and `screen-shown.json` | No: it writes the ask |
+| | `pose_show` | Built: one pose of a theme `gp theme generate --enhance` makes, as the pose editor shows it: its record (prompt, model, references, recipe, picked candidate, approved) and every candidate with its round, model, credits and outline score ([the pose editor](mechanic-page.md#the-pose-editor-not-built-yet)) | `$GP_HOME/work/theme-runs/GAME/THEME/poses/` | Yes |
+| | `pose_approve` | Built: approves a pose with one of its candidates and locks it, so no later round or fit changes it | `RUN/poses/CELL.toml` | No: it writes the record |
 | | `gp_commands` | Built: every gp command by group, with its road and rule; one command's help and the JSON Schema of its arguments; a search of the help ([every command](#every-command)) | `gp self commands` | Yes |
 | | `gp_run` | Built: runs any gp command by its words, with arguments as JSON, under the rules below ([every command](#every-command)) | the gp serving MCP | No |
 

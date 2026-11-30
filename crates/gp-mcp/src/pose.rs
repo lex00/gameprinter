@@ -1,0 +1,419 @@
+//! The pose editor's record (docs/mechanic-page.md, "The pose editor"):
+//! for a theme whose figures `gp theme generate --enhance` makes from an
+//! arcade game's own frames, each pose (a cell of the theme's sheet) keeps
+//! in the run folder (`$GP_HOME/work/theme-runs/GAME/THEME`):
+//!
+//! - `poses/CELL.candidates.jsonl`: every result a call made for it, one
+//!   line each (its sha256, round, model, credits, outline score, the
+//!   prompt sent and the references' tags), its picture kept as
+//!   `poses/CELL/SHA.png`, so a later round never overwrites one;
+//! - `poses/CELL.toml`: the pose's record (its prompt, model, references,
+//!   recipe, the picked candidate's sha256 and whether it is approved).
+//!
+//! An approved pose is locked: `gp theme generate` makes no call for it and
+//! `gp theme fit --large` leaves its pictures as they are. gp serve's
+//! `api/poses` routes and the MCP tools `pose_show` and `pose_approve` read
+//! and write the same files.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Config, Reply};
+
+/// How a picked candidate becomes the game's pictures, as settings gp
+/// applies the same way every time. No brush and no hand cleanup: the
+/// point is a picture made in one go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recipe {
+    /// Where the figure goes: `height` is one even scale that makes it
+    /// the original's height.
+    pub placement: String,
+    /// The figure's edge: `model` keeps the model's own.
+    pub edge: String,
+    /// Boxes of the figure the theme draws itself (its glass, its tap),
+    /// cut out of the picture: `X,Y,W,H` in the game's pixels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<String>,
+    /// The original's pens kept where a box is cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pens: Vec<u8>,
+    /// Game pictures left out of the figure (a prop the theme draws).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leave_out: Vec<String>,
+}
+
+impl Default for Recipe {
+    fn default() -> Self {
+        Recipe {
+            placement: "height".into(),
+            edge: "model".into(),
+            cut: Vec::new(),
+            pens: Vec::new(),
+            leave_out: Vec::new(),
+        }
+    }
+}
+
+/// A pose's record, `RUN/poses/CELL.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub cell: String,
+    /// The whole prompt the pose's next call sends.
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub model: String,
+    /// The references' tags (orig, outline, face).
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub recipe: Recipe,
+    /// The picked candidate's sha256.
+    #[serde(default)]
+    pub picked: String,
+    #[serde(default)]
+    pub approved: bool,
+}
+
+/// One result made for a pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub sha256: String,
+    /// 1 for the pose's first result, and one more for each after.
+    pub round: u32,
+    pub model: String,
+    pub credits: u32,
+    /// The share of the original's outline it keeps (0 to 1), when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<f64>,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// When it was made, in ms since the epoch.
+    #[serde(default)]
+    pub made_ms: u64,
+}
+
+/// A name safe as a file's: letters, digits, `.`, `-` and `_`, the rest
+/// `_` (a cell's id as `gp theme generate` writes it).
+pub fn safe(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A theme's run folder: `$GP_HOME/work/theme-runs/GAME/THEME`.
+pub fn run_dir(home: &Path, game: &str, theme: &str) -> PathBuf {
+    home.join("work")
+        .join("theme-runs")
+        .join(safe(game))
+        .join(safe(theme))
+}
+
+fn poses(run: &Path) -> PathBuf {
+    run.join("poses")
+}
+
+pub fn record_path(run: &Path, cell: &str) -> PathBuf {
+    poses(run).join(format!("{}.toml", safe(cell)))
+}
+
+fn candidates_path(run: &Path, cell: &str) -> PathBuf {
+    poses(run).join(format!("{}.candidates.jsonl", safe(cell)))
+}
+
+/// A candidate's picture.
+pub fn picture(run: &Path, cell: &str, sha: &str) -> PathBuf {
+    poses(run)
+        .join(safe(cell))
+        .join(format!("{}.png", safe(sha)))
+}
+
+/// The pose's record, when it has one.
+pub fn read(run: &Path, cell: &str) -> Option<Record> {
+    toml::from_str(&fs::read_to_string(record_path(run, cell)).ok()?).ok()
+}
+
+pub fn write(run: &Path, r: &Record) -> Result<(), String> {
+    let f = record_path(run, &r.cell);
+    fs::create_dir_all(poses(run)).map_err(|e| format!("{}: {e}", poses(run).display()))?;
+    let text = toml::to_string(r).map_err(|e| e.to_string())?;
+    fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+/// Whether the pose is approved, so locked.
+pub fn approved(run: &Path, cell: &str) -> bool {
+    read(run, cell).is_some_and(|r| r.approved)
+}
+
+/// Every result made for the pose, oldest first.
+pub fn candidates(run: &Path, cell: &str) -> Vec<Candidate> {
+    fs::read_to_string(candidates_path(run, cell))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What a call sent for a pose, kept with its result.
+pub struct Made<'a> {
+    pub model: &'a str,
+    pub credits: u32,
+    pub outline: Option<f64>,
+    pub prompt: &'a str,
+    pub refs: Vec<String>,
+}
+
+/// Keeps a result made for the pose as a candidate: its picture as
+/// `poses/CELL/SHA.png` and a line in its candidates. The same picture
+/// kept again is the candidate it already is.
+pub fn add_candidate(
+    run: &Path,
+    cell: &str,
+    result: &Path,
+    made: &Made,
+) -> Result<Candidate, String> {
+    let bytes = fs::read(result).map_err(|e| format!("reading {}: {e}", result.display()))?;
+    let sha = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let have = candidates(run, cell);
+    if let Some(c) = have.iter().find(|c| c.sha256 == sha) {
+        return Ok(c.clone());
+    }
+    let pic = picture(run, cell, &sha);
+    if let Some(d) = pic.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    fs::write(&pic, &bytes).map_err(|e| format!("writing {}: {e}", pic.display()))?;
+    let c = Candidate {
+        sha256: sha,
+        round: have.iter().map(|c| c.round).max().unwrap_or(0) + 1,
+        model: made.model.to_owned(),
+        credits: made.credits,
+        outline: made.outline,
+        prompt: made.prompt.to_owned(),
+        refs: made.refs.clone(),
+        made_ms: now_ms(),
+    };
+    let f = candidates_path(run, cell);
+    let mut out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&f)
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    let line = serde_json::to_string(&c).map_err(|e| e.to_string())?;
+    writeln!(out, "{line}").map_err(|e| format!("writing {}: {e}", f.display()))?;
+    Ok(c)
+}
+
+/// The pose as the panel shows it: its record, or one seeded from its
+/// last candidate (the prompt its call sent, its model and references),
+/// with every candidate.
+pub fn show(run: &Path, cell: &str) -> Value {
+    let cands = candidates(run, cell);
+    let rec = read(run, cell).unwrap_or_else(|| {
+        let last = cands.last();
+        Record {
+            cell: cell.to_owned(),
+            prompt: last.map(|c| c.prompt.clone()).unwrap_or_default(),
+            model: last.map(|c| c.model.clone()).unwrap_or_default(),
+            refs: last.map(|c| c.refs.clone()).unwrap_or_default(),
+            ..Record::default()
+        }
+    });
+    let mut v = serde_json::to_value(&rec).unwrap_or(Value::Null);
+    v["candidates"] = json!(cands);
+    v
+}
+
+/// Approves the pose with candidate `sha` (default: its last), locking
+/// it: its record takes the candidate's prompt, model and references when
+/// the record has none, the candidate as picked, and approved. Refused
+/// when the pose has no such candidate.
+pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, String> {
+    let cands = candidates(run, cell);
+    let c = match sha {
+        Some(s) => cands.iter().find(|c| c.sha256 == s),
+        None => cands.last(),
+    }
+    .ok_or_else(|| match sha {
+        Some(s) => format!("{cell} has no candidate {s}"),
+        None => format!("{cell} has no candidate to approve: make one first"),
+    })?;
+    let mut r = read(run, cell).unwrap_or_else(|| Record {
+        cell: cell.to_owned(),
+        ..Record::default()
+    });
+    if r.prompt.is_empty() {
+        r.prompt.clone_from(&c.prompt);
+    }
+    if r.model.is_empty() {
+        r.model.clone_from(&c.model);
+    }
+    if r.refs.is_empty() {
+        r.refs.clone_from(&c.refs);
+    }
+    r.picked.clone_from(&c.sha256);
+    r.approved = true;
+    write(run, &r)?;
+    Ok(r)
+}
+
+/// The cells of the run's sheets (`RUN/sheets/sheets.json`), each with
+/// its slot and label, whether it is approved and how many candidates it
+/// has.
+pub fn list(run: &Path) -> Value {
+    let sheets: Value = fs::read_to_string(run.join("sheets").join("sheets.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for s in sheets["sheets"].as_array().into_iter().flatten() {
+        for c in s["cells"].as_array().into_iter().flatten() {
+            let Some(cell) = c["cell"].as_str() else {
+                continue;
+            };
+            out.push(json!({
+                "cell": cell,
+                "slot": c["slot"],
+                "label": c["label"],
+                "approved": approved(run, cell),
+                "candidates": candidates(run, cell).len(),
+            }));
+        }
+    }
+    json!({ "run": run, "poses": out })
+}
+
+/// `pose_show`'s and `pose_approve`'s arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PoseArgs {
+    /// The game, by its folder's name in the games checkout.
+    pub game: String,
+    /// The theme, by its name (its run folder is
+    /// $GP_HOME/work/theme-runs/GAME/THEME).
+    pub theme: String,
+    /// The pose: a cell of the theme's sheet (R01).
+    pub cell: String,
+    /// pose_approve: the candidate to approve, by its sha256 (default:
+    /// the pose's last).
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// The MCP tool `pose_show`.
+pub fn show_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
+    let run = run_dir(&config.home, &a.game, &a.theme);
+    Ok(Reply::ok(show(&run, &a.cell)))
+}
+
+/// The MCP tool `pose_approve`.
+pub fn approve_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
+    let run = run_dir(&config.home, &a.game, &a.theme);
+    approve(&run, &a.cell, a.sha256.as_deref())?;
+    Ok(Reply::ok(show(&run, &a.cell)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made(prompt: &str) -> Made<'_> {
+        Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: Some(0.9),
+            prompt,
+            refs: vec!["orig".into(), "outline".into()],
+        }
+    }
+
+    #[test]
+    fn a_pose_keeps_each_result_and_approving_locks_it() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        let (a, b) = (d.path().join("a.png"), d.path().join("b.png"));
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        let one = add_candidate(&run, "R01", &a, &made("draw him")).unwrap();
+        // The same picture again is the same candidate.
+        assert_eq!(
+            add_candidate(&run, "R01", &a, &made("draw him")).unwrap(),
+            one
+        );
+        let two = add_candidate(&run, "R01", &b, &made("draw him, apron white")).unwrap();
+        assert_eq!((one.round, two.round), (1, 2));
+        assert_eq!(
+            fs::read(picture(&run, "R01", &one.sha256)).unwrap(),
+            b"first"
+        );
+        // Before a record, the pose shows its last call's prompt.
+        let v = show(&run, "R01");
+        assert_eq!(v["prompt"], "draw him, apron white");
+        assert_eq!(v["candidates"].as_array().unwrap().len(), 2);
+        assert!(!approved(&run, "R01"));
+
+        let r = approve(&run, "R01", Some(&one.sha256)).unwrap();
+        assert!(r.approved && approved(&run, "R01"));
+        assert_eq!(r.picked, one.sha256);
+        assert_eq!(r.recipe, Recipe::default());
+        let text = fs::read_to_string(record_path(&run, "R01")).unwrap();
+        for k in [
+            "prompt",
+            "model",
+            "refs",
+            "recipe",
+            "picked",
+            "approved = true",
+        ] {
+            assert!(text.contains(k), "{k} in {text}");
+        }
+        assert_eq!(read(&run, "R01").unwrap(), r);
+        assert!(approve(&run, "R01", Some("nope")).is_err());
+        assert!(approve(&run, "R02", None).is_err());
+    }
+
+    #[test]
+    fn the_list_is_the_run_sheets_cells() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[{"cell":"R01","slot":"entity.player","label":"run"},{"cell":"S01","slot":"entity.player"}]}]}"#,
+        )
+        .unwrap();
+        let v = list(&run);
+        let cells: Vec<&str> = v["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["cell"].as_str().unwrap())
+            .collect();
+        assert_eq!(cells, ["R01", "S01"]);
+        assert_eq!(v["poses"][0]["approved"], false);
+    }
+}

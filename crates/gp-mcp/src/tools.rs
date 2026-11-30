@@ -340,6 +340,24 @@ pub fn list() -> Vec<ToolDef> {
             idempotent: true,
         },
         ToolDef {
+            name: "pose_show",
+            title: "Show one pose of a generated theme",
+            description: "One pose (a cell of the theme's sheet, R01) of a theme whose figures gp theme generate --enhance makes from an arcade game's own frames, as the pose editor on the screen page shows it (docs/mechanic-page.md, \"The pose editor\"): its record from $GP_HOME/work/theme-runs/GAME/THEME/poses/CELL.toml (the whole prompt its next call sends, the model, the references' tags, the recipe, the picked candidate's sha256 and approved), or one seeded from its last result when it has none, and every candidate made for it with its round, model, credits and outline score. Reads only.",
+            input_schema: schema::<crate::pose::PoseArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
+            name: "pose_approve",
+            title: "Approve one pose of a generated theme",
+            description: "Approves a pose (a cell of the theme's sheet) with one of its candidates (sha256, default its last): writes its record, RUN/poses/CELL.toml, with that candidate picked and approved = true, and gives the pose as pose_show does. An approved pose is locked: gp theme generate makes no call for it and gp theme fit --large leaves its pictures as they are. Approve only what the person approved.",
+            input_schema: schema::<crate::pose::PoseArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
             name: "gp_commands",
             title: "List every gp command",
             description: "Every command of the gp this server runs, read from gp's own command tree, so the list is always current. With no arguments: the groups of commands with what each is for, how many commands each holds, its road (journey first; developer and off-target tools last and marked, so don't steer the person to them), and the rules gp_run applies. With path set to a group (corpus) it lists that group's commands with their rules; with a command (corpus score) it gives the command's whole help, its rule in words, and the JSON Schema of the args gp_run takes for it. find searches the commands' help for words. The named tools are the short road for common steps; use this to reach everything else.",
@@ -529,6 +547,8 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         "watch_point" => with(args, |a| crate::watch::point(config, a)),
         "view_now" => with(args, |a| crate::watch::view_now(config, a)),
         "screen_show" => with(args, |a| crate::screen::show(config, a)),
+        "pose_show" => with(args, |a| crate::pose::show_tool(config, a)),
+        "pose_approve" => with(args, |a| crate::pose::approve_tool(config, a)),
 
         "moments" => with(args, |a| crate::moments::moments(config, a)),
         "gp_commands" => with(args, |a| crate::run::commands(config, a)),
