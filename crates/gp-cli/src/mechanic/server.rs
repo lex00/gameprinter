@@ -1874,21 +1874,25 @@ fn poses_route(
         // say now (owner 2026-11-29: the face was dropped but @server still
         // showed): @orig, @outline with --silhouette, and each TAG=FILE.
         if let Ok(a) = enhance_args(&run) {
+            let mine = pose_settings(&run, cell);
             let mut refs = vec!["orig".to_owned()];
-            if a.silhouette {
+            if mine.outline.unwrap_or(a.silhouette) {
                 refs.push("outline".to_owned());
             }
-            for kv in a
+            let run_tags: Vec<String> = a
                 .face
                 .iter()
                 .chain(&a.character)
                 .chain(&a.shape)
                 .chain(&a.with)
-            {
-                if let Some((t, _)) = kv.split_once('=') {
-                    refs.push(t.to_owned());
-                }
+                .filter_map(|kv| kv.split_once('=').map(|(t, _)| t.to_owned()))
+                .collect();
+            if mine.run_refs {
+                refs.extend(run_tags.iter().cloned());
             }
+            v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
+            v["run_refs_on"] = json!(mine.run_refs);
+            v["run_tags"] = json!(run_tags);
             for p in pose_refs(&run, cell) {
                 refs.push(format!("pose_{p}"));
             }
@@ -1940,14 +1944,19 @@ fn poses_route(
             // (owner 2026-11-29: R11 and R12 may need one of his other
             // original poses to help).
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let poses: Vec<String> = v["poses"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p.as_str().map(str::to_owned))
-                .filter(|p| p != cell && pose_thumb(&run, p).is_some())
-                .collect();
-            match fs::write(pose_refs_path(&run, cell), json!(poses).to_string()) {
+            let had = pose_settings(&run, cell);
+            let poses: Vec<String> = match v["poses"].as_array() {
+                Some(a) => a
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .filter(|p| p != cell && pose_thumb(&run, p).is_some())
+                    .collect(),
+                None => had.poses,
+            };
+            let outline = v["outline"].as_bool().or(had.outline);
+            let run_refs = v["run_refs"].as_bool().unwrap_or(had.run_refs);
+            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs});
+            match fs::write(pose_refs_path(&run, cell), keep.to_string()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(500, &e.to_string()),
             }
@@ -2064,11 +2073,45 @@ fn pose_refs_path(run: &Path, cell: &str) -> PathBuf {
         .join(format!("{}.refs.json", gp_mcp::pose::safe(cell)))
 }
 
-fn pose_refs(run: &Path, cell: &str) -> Vec<String> {
-    fs::read_to_string(pose_refs_path(run, cell))
+/// A pose's own references (owner 2026-11-29: the references sent should
+/// be individualized per pose): whether its @outline goes, whether the
+/// run's own pictures (--face, --character, --shape, --ref) go, and the
+/// other poses whose originals go. Unset, the outline follows the run and
+/// the run's pictures stay home.
+#[derive(Default)]
+struct PoseRefs {
+    poses: Vec<String>,
+    outline: Option<bool>,
+    run_refs: bool,
+}
+
+fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
+    let v: Value = fs::read_to_string(pose_refs_path(run, cell))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or(Value::Null);
+    let list = |x: &Value| -> Vec<String> {
+        x.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    if v.is_array() {
+        return PoseRefs {
+            poses: list(&v),
+            ..PoseRefs::default()
+        };
+    }
+    PoseRefs {
+        poses: list(&v["poses"]),
+        outline: v["outline"].as_bool(),
+        run_refs: v["run_refs"].as_bool().unwrap_or(false),
+    }
+}
+
+fn pose_refs(run: &Path, cell: &str) -> Vec<String> {
+    pose_settings(run, cell).poses
 }
 
 /// A pose as the theme draws it now (owner 2026-11-29: the editor shows
@@ -2247,7 +2290,15 @@ fn pose_generate(
     }
     pose::set_prompt(run, cell, prompt)?;
     a.only = vec![cell.to_owned()];
-    for p in pose_refs(run, cell) {
+    let mine = pose_settings(run, cell);
+    a.silhouette = mine.outline.unwrap_or(a.silhouette);
+    if !mine.run_refs {
+        a.face.clear();
+        a.character.clear();
+        a.shape.clear();
+        a.with.clear();
+    }
+    for p in mine.poses {
         let f = run
             .join("poses")
             .join(gp_mcp::pose::safe(cell))

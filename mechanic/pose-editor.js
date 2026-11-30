@@ -200,6 +200,30 @@ function render(v) {
   const chosen = new Set(v.pose_refs ?? []);
   const mine = allPoses.find((x) => x.cell === v.cell);
   const same = allPoses.filter((x) => x.cell !== v.cell && mine && (x.label || x.slot) === (mine.label || mine.slot));
+  // This pose's own references: each pose keeps its own (owner
+  // 2026-11-29: the references sent should be individualized per pose).
+  $("pose-ref-opts")?.remove();
+  const opts = document.createElement("div");
+  opts.id = "pose-ref-opts";
+  opts.style.cssText = "display:block;margin:8px 0";
+  const box = (label, on, key) => {
+    const l = document.createElement("label");
+    l.style.marginRight = "16px";
+    const c = document.createElement("input");
+    c.type = "checkbox";
+    c.checked = !!on;
+    c.disabled = !!v.approved;
+    c.addEventListener("change", async () => {
+      const r = await post("refs", { [key]: c.checked });
+      if (r) render(r);
+    });
+    l.append(c, ` ${label}`);
+    opts.append(l);
+  };
+  opts.append("THIS POSE SENDS: @orig always; ");
+  box("@outline (its silhouette)", v.outline_on, "outline");
+  if ((v.run_tags ?? []).length) box(`the run's pictures (${v.run_tags.map((t) => "@" + t).join(", ")})`, v.run_refs_on, "run_refs");
+  refs.after(opts);
   $("pose-more-refs")?.remove();
   if (same.length) {
     const row = document.createElement("div");
@@ -225,7 +249,7 @@ function render(v) {
       });
       row.append(b);
     }
-    refs.after(row);
+    opts.after(row);
   }
   modelBoxes();
   const ol = $("pose-candidates");
