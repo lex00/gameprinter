@@ -443,6 +443,16 @@ pub(crate) fn sheet(
             let _ = writeln!(toml_text, "\"{n}\" = [{level}, {flags}]");
         }
     }
+    // Every colour bank each sprite showed in (flags & 3): a code drawn in
+    // one is one figure's, fitted plain; a code several figures share in
+    // their own banks is fitted under NAME@BANK (row
+    // approve-bank-from-the-board).
+    toml_text.push_str("\n[banks]\n");
+    for (n, counts) in &often {
+        let banks: std::collections::BTreeSet<u8> = counts.keys().map(|(_, f)| f & 3).collect();
+        let list: Vec<String> = banks.iter().map(u8::to_string).collect();
+        let _ = writeln!(toml_text, "\"{n}\" = [{}]", list.join(", "));
+    }
     fs::write(out.join(SEEN_FILE), toml_text)?;
     let mut written = vec![SEEN_FILE.to_owned()];
     for (s, img) in &screens {

@@ -691,6 +691,14 @@ pointing at the figure in the game:
 - The result at the game's size on the screen, played beside the original,
   with the pixels outside the original's outline and those short of it
   marked. APPROVE locks the pose and puts its picture on the page.
+  Its colour bank comes from the board: `gp theme look sheet`'s
+  names.toml lists in `[banks]` every bank the game showed each sprite
+  in. A pose whose body is shown in one bank (one figure's code) is
+  fitted plain, for every bank, and APPROVE drops the pose's `NAME@K`
+  lines, files and made-from names left from an earlier banked fit; a
+  body several figures share in their own banks is fitted under the
+  theme's `pic NAME@K` bank. A sheet made before `[banks]` leaves the
+  theme's line to decide.
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,

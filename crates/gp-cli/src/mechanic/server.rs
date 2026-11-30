@@ -34,6 +34,7 @@
 //! | `GET /api/rebuild/status`, `/api/rebuild/profiles`, `POST /api/rebuild/build`, `/api/rebuild/start`, `GET /rebuild/*` | The rebuild played live ([`super::live`]) |
 //! | `GET /api/rebuild/status?ask=ID`, `POST /api/rebuild/build` and `/api/rebuild/start` with `ask`, `GET /rebuild-ask/ID/*` | A gate card's look: the model as the card's patch would leave it ([`super::ask_look`]) |
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -2065,7 +2066,16 @@ fn poses_route(
                 .into_iter()
                 .find(|(id, _)| id == theme)
                 .and_then(|(_, d)| d.parent().map(Path::to_path_buf));
-            match pose_approve(&run, cell, v["sha256"].as_str(), into.as_deref()) {
+            // The board's colour banks, from the sheet `gp theme look
+            // sheet` wrote for the game (row approve-bank-from-the-board).
+            let banks = board_banks(&crate::theme_board::sheet_dir(&paths.home, game));
+            match pose_approve(
+                &run,
+                cell,
+                v["sha256"].as_str(),
+                into.as_deref(),
+                banks.as_ref(),
+            ) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -2153,17 +2163,66 @@ fn making_now(run: &Path, cell: &str) -> bool {
 /// keeps its own pictures (owner 2026-11-29: the cowboy's approved poses
 /// went under the plain names, drawn for the other guests, and his own
 /// bank-3 pictures stayed old).
-fn pose_bank(run: &Path, theme: &Path, cell: &str) -> Option<u8> {
-    let art = fs::read_to_string(theme.join("theme").join("art.txt"))
-        .or_else(|_| fs::read_to_string(theme.join("art.txt")))
-        .ok()?;
-    let sheets: Value =
-        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
-    let c = sheets["sheets"]
-        .as_array()?
-        .iter()
+///
+/// The board says first (row approve-bank-from-the-board: a mistaken bank-3
+/// approval left the bartender's NAME@3 lines, and every later APPROVE
+/// fitted him under them): `banks` is each sprite picture's colour banks
+/// as the game showed them ([`board_banks`]). A picture shown in one bank
+/// is one figure's, fitted plain for every bank; one shown in several
+/// takes the theme's `pic NAME@K` bank when K is one of them. With no word
+/// from the board on the picture, the theme's line alone, as before.
+fn pose_bank(
+    run: &Path,
+    theme: &Path,
+    cell: &str,
+    banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
+) -> Option<u8> {
+    let art = fs::read_to_string(art_dir(theme).join("art.txt")).ok()?;
+    // The pose's own figure decides, its first picture (the body; the
+    // cowboy's sprite-customer-1a): a part it shares with a figure drawn in
+    // another bank (the bartender's tap and legs, owner 2026-11-29: his
+    // pour got a second, garbled bank-3 set on the get-ready screen) doesn't.
+    let n = pose_pictures(run, cell).into_iter().next()?;
+    let shown = banks.and_then(|b| b.get(&n));
+    if shown.is_some_and(|k| k.len() <= 1) {
+        return None;
+    }
+    art.lines().find_map(|l| {
+        let w = l.strip_prefix("pic ")?.split_whitespace().next()?;
+        let (base, bank) = w.split_once('@')?;
+        let bank: u8 = bank.parse().ok()?;
+        (base == n && shown.is_none_or(|k| k.contains(&bank))).then_some(bank)
+    })
+}
+
+/// The folder of a theme's art.txt: THEME/theme, or THEME itself.
+fn art_dir(theme: &Path) -> PathBuf {
+    let t = theme.join("theme");
+    if t.join("art.txt").is_file() {
+        t
+    } else {
+        theme.to_owned()
+    }
+}
+
+/// A pose's game pictures, as the run's sheets name them: its figure's
+/// parts (the first its body), then its grid's pictures.
+fn pose_pictures(run: &Path, cell: &str) -> Vec<String> {
+    let Some(sheets) = fs::read_to_string(run.join("sheets/sheets.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(c) = sheets["sheets"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .flat_map(|s| s["cells"].as_array().into_iter().flatten())
-        .find(|c| c["cell"].as_str() == Some(cell))?;
+        .find(|c| c["cell"].as_str() == Some(cell))
+    else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = c["parts"]
         .as_array()
         .into_iter()
@@ -2177,18 +2236,132 @@ fn pose_bank(run: &Path, theme: &Path, cell: &str) -> Option<u8> {
             }
         }
     }
-    // The pose's own figure decides, its first picture (the body; the
-    // cowboy's sprite-customer-1a): a part it shares with a figure drawn in
-    // another bank (the bartender's tap and legs, owner 2026-11-29: his
-    // pour got a second, garbled bank-3 set on the get-ready screen) doesn't.
-    names.truncate(1);
-    names.iter().find_map(|n| {
-        art.lines().find_map(|l| {
-            let w = l.strip_prefix("pic ")?.split_whitespace().next()?;
-            let (base, bank) = w.split_once('@')?;
-            (base == n).then(|| bank.parse().ok()).flatten()
-        })
-    })
+    names
+}
+
+/// The colour banks the game showed each sprite picture in, from `gp theme
+/// look sheet`'s names.toml in `sheet`: its `[banks]` table, and any
+/// `NAME@K` it counted. None when it says nothing of banks (a sheet made
+/// before either).
+fn board_banks(sheet: &Path) -> Option<BTreeMap<String, BTreeSet<u8>>> {
+    let t: toml::Table = fs::read_to_string(sheet.join(crate::theme_board::SEEN_FILE))
+        .ok()?
+        .parse()
+        .ok()?;
+    let mut out: BTreeMap<String, BTreeSet<u8>> = BTreeMap::new();
+    for (n, v) in t
+        .get("banks")
+        .and_then(|b| b.as_table())
+        .into_iter()
+        .flatten()
+    {
+        for k in v.as_array().into_iter().flatten() {
+            if let Some(k) = k.as_integer().and_then(|k| u8::try_from(k).ok()) {
+                out.entry(n.clone()).or_default().insert(k);
+            }
+        }
+    }
+    for n in t
+        .get("seen")
+        .and_then(|s| s.as_table())
+        .into_iter()
+        .flatten()
+        .map(|(n, _)| n)
+    {
+        if let Some((base, k)) = n.split_once('@')
+            && let Ok(k) = k.parse()
+        {
+            out.entry(base.to_owned()).or_default().insert(k);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// After a plain fit, the banked pictures it no longer writes: each
+/// `NAME@K` of the pose's pictures the board shows in one bank only, its
+/// `pic` and `also` lines in art.txt, its file where no other line names
+/// it, and its names in made-from.txt (row approve-bank-from-the-board).
+/// The names dropped.
+fn drop_stale_banks(
+    run: &Path,
+    theme: &Path,
+    cell: &str,
+    banks: &BTreeMap<String, BTreeSet<u8>>,
+) -> Result<Vec<String>, String> {
+    let dir = art_dir(theme);
+    let art_path = dir.join("art.txt");
+    let Ok(art) = fs::read_to_string(&art_path) else {
+        return Ok(Vec::new());
+    };
+    let plain: BTreeSet<String> = pose_pictures(run, cell)
+        .into_iter()
+        .filter(|n| banks.get(n).is_some_and(|k| k.len() <= 1))
+        .collect();
+    let stale = |w: &str| {
+        w.split_once('@')
+            .is_some_and(|(base, k)| plain.contains(base) && k.parse::<u8>().is_ok())
+    };
+    let mut dropped: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut text = String::new();
+    for l in art.lines() {
+        let t = l.trim_start();
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if matches!(words.first(), Some(&("pic" | "also")))
+            && words.get(1).is_some_and(|w| stale(w))
+        {
+            if words[0] == "pic" {
+                dropped.push(words[1].to_owned());
+                if let Some(f) = words.get(2) {
+                    files.push((*f).to_owned());
+                }
+            }
+            continue;
+        }
+        text.push_str(l);
+        text.push('\n');
+    }
+    if dropped.is_empty() {
+        return Ok(dropped);
+    }
+    fs::write(&art_path, &text).map_err(|e| format!("{}: {e}", art_path.display()))?;
+    for f in files {
+        if !text.split_whitespace().any(|w| w == f) {
+            let _ = fs::remove_file(dir.join(&f));
+        }
+    }
+    let rec = dir.join(crate::theme_fit_large::MADE_FROM);
+    if let Ok(t) = fs::read_to_string(&rec) {
+        let mut out = String::new();
+        for l in t.lines() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let at = match w.first() {
+                Some(&"cell") => 3,
+                Some(&"picture" | &"fit") => 2,
+                Some(&"placed" | &"hand") => 1,
+                _ => {
+                    out.push_str(l);
+                    out.push('\n');
+                    continue;
+                }
+            };
+            let rest: Vec<&str> = w
+                .iter()
+                .skip(at)
+                .copied()
+                .filter(|n| !dropped.iter().any(|d| d == n))
+                .collect();
+            if !rest.is_empty() {
+                out.push_str(&format!(
+                    "{} {}\n",
+                    w[..at.min(w.len())].join(" "),
+                    rest.join(" ")
+                ));
+            }
+        }
+        fs::write(&rec, out).map_err(|e| format!("{}: {e}", rec.display()))?;
+    }
+    Ok(dropped)
 }
 
 /// The game pictures this pose shares with other poses, each with the pose
@@ -2571,11 +2744,15 @@ fn pose_generate(
 /// APPROVE: the candidate (default the pose's last) pasted into its cell
 /// of the run's sheet and fitted into the theme (`gp theme fit --large
 /// --only CELL`, when the run names its theme), then the pose locked.
+/// `banks` is the board's word on each picture's colour banks
+/// ([`board_banks`]): the fit's bank comes from it, and a plain fit drops
+/// the pose's banked pictures it no longer writes.
 fn pose_approve(
     run: &Path,
     cell: &str,
     sha: Option<&str>,
     into: Option<&Path>,
+    banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
 ) -> Result<(), String> {
     use gp_mcp::pose;
     let cands = pose::candidates(run, cell);
@@ -2595,6 +2772,8 @@ fn pose_approve(
             && let (Some(theme), Some(sheets)) = (&a.theme, &a.sheets)
         {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let out = into.unwrap_or(theme);
+            let bank = pose_bank(run, out, cell, banks);
             let o = std::process::Command::new(exe)
                 .args(["theme", "fit"])
                 .arg(&a.game)
@@ -2602,11 +2781,10 @@ fn pose_approve(
                 .arg(sheets)
                 .arg("--large")
                 .arg("-o")
-                .arg(into.unwrap_or(theme))
+                .arg(out)
                 .args(["--only", cell])
                 .args(
-                    pose_bank(run, into.unwrap_or(theme), cell)
-                        .map(|b| vec!["--bank".to_owned(), b.to_string()])
+                    bank.map(|b| vec!["--bank".to_owned(), b.to_string()])
                         .unwrap_or_default(),
                 )
                 .output()
@@ -2616,6 +2794,11 @@ fn pose_approve(
                     "{cell}: gp theme fit --large didn't fit it, so it isn't approved: {}",
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
+            }
+            if bank.is_none()
+                && let Some(b) = banks
+            {
+                drop_stale_banks(run, out, cell, b)?;
             }
         }
     }
@@ -2933,6 +3116,148 @@ fn post_clip(s: &Server, v: &Value) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A run whose sheets hold the hero's pose R15 (body 42, legs 24) and a
+    /// guest's X01 (body 1a), and a theme with banked lines for both, as a
+    /// mistaken bank-3 approval of the hero left it.
+    fn banked_run_and_theme() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        std::fs::create_dir_all(run.join("sheets")).unwrap();
+        std::fs::write(
+            run.join("sheets/sheets.json"),
+            super::json!({"sheets": [{"cells": [
+                {"cell": "R15", "parts": [{"picture": "sprite-hero-42"}, {"picture": "sprite-hero_legs-24"}]},
+                {"cell": "X01", "parts": [{"picture": "sprite-guest-1a"}]},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let theme = d.path().join("rooftop-night");
+        let art = theme.join("theme/art");
+        std::fs::create_dir_all(&art).unwrap();
+        for f in [
+            "sprite-hero-42.png",
+            "sprite-hero-42-bank3.png",
+            "sprite-hero_legs-24-bank3.png",
+            "sprite-guest-1a-bank3.png",
+            "mug.png",
+        ] {
+            std::fs::write(art.join(f), b"png").unwrap();
+        }
+        std::fs::write(
+            theme.join("theme/art.txt"),
+            "gp-art 1\nscale 2\n\
+             pic sprite-hero-42 art/sprite-hero-42.png 32 32 0 0\n\
+             pic sprite-hero-42@3 art/sprite-hero-42-bank3.png 32 32 0 0\n\
+             also sprite-hero-42@3 art/mug.png 8 8 4 4\n\
+             also sprite-hero-42 art/mug.png 8 8 4 4\n\
+             pic sprite-hero_legs-24@3 art/sprite-hero_legs-24-bank3.png 32 32 0 0\n\
+             pic sprite-guest-1a@3 art/sprite-guest-1a-bank3.png 32 32 0 0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            theme.join("theme/made-from.txt"),
+            "gp-made-from 1\nsheets ~/sheets\n\
+             cell s1 R15 sprite-hero-42@3 sprite-hero_legs-24@3\n\
+             cell s1 X01 sprite-guest-1a@3\n\
+             fit model sprite-hero-42 sprite-hero-42@3\n",
+        )
+        .unwrap();
+        (d, run, theme)
+    }
+
+    /// The board's banks: the hero's codes in bank 3 alone, the guest's
+    /// body in three banks (other guests drawn with the same code).
+    fn rooftop_banks() -> std::collections::BTreeMap<String, std::collections::BTreeSet<u8>> {
+        [
+            ("sprite-hero-42", vec![3]),
+            ("sprite-hero_legs-24", vec![3]),
+            ("sprite-guest-1a", vec![0, 1, 3]),
+        ]
+        .into_iter()
+        .map(|(n, k)| (n.to_owned(), k.into_iter().collect()))
+        .collect()
+    }
+
+    /// The row approve-bank-from-the-board's measure: approving a pose
+    /// whose code the board shows for one figure (in one colour bank) is
+    /// fitted plain, though the theme has a NAME@K line for it, and the
+    /// banked lines, files and record it no longer writes go; the plain
+    /// picture and everything else stay.
+    #[test]
+    fn approve_bank_one_figure_is_fitted_plain_and_its_banked_lines_go() {
+        let (_d, run, theme) = banked_run_and_theme();
+        let banks = rooftop_banks();
+        assert_eq!(super::pose_bank(&run, &theme, "R15", None), Some(3));
+        assert_eq!(super::pose_bank(&run, &theme, "R15", Some(&banks)), None);
+        let dropped = super::drop_stale_banks(&run, &theme, "R15", &banks).unwrap();
+        assert_eq!(dropped, ["sprite-hero-42@3", "sprite-hero_legs-24@3"]);
+        let art = std::fs::read_to_string(theme.join("theme/art.txt")).unwrap();
+        assert!(!art.contains("sprite-hero-42@3"), "{art}");
+        assert!(!art.contains("sprite-hero_legs-24@3"), "{art}");
+        for kept in [
+            "pic sprite-hero-42 art/sprite-hero-42.png",
+            "also sprite-hero-42 art/mug.png",
+            "pic sprite-guest-1a@3",
+        ] {
+            assert!(art.contains(kept), "{kept}: {art}");
+        }
+        let art_dir = theme.join("theme/art");
+        assert!(!art_dir.join("sprite-hero-42-bank3.png").exists());
+        assert!(!art_dir.join("sprite-hero_legs-24-bank3.png").exists());
+        for f in ["sprite-hero-42.png", "mug.png", "sprite-guest-1a-bank3.png"] {
+            assert!(art_dir.join(f).exists(), "{f}");
+        }
+        let rec = std::fs::read_to_string(theme.join("theme/made-from.txt")).unwrap();
+        assert!(!rec.contains("R15"), "{rec}");
+        assert!(rec.contains("cell s1 X01 sprite-guest-1a@3\n"), "{rec}");
+        assert!(rec.contains("fit model sprite-hero-42\n"), "{rec}");
+        assert!(rec.contains("sheets ~/sheets\n"), "{rec}");
+    }
+
+    /// A pose whose code several guests share, each in its own colour bank,
+    /// is fitted in its NAME@K bank and keeps its banked lines; a bank the
+    /// board never shows the code in isn't taken.
+    #[test]
+    fn approve_bank_a_code_shared_across_banks_keeps_its_bank() {
+        let (_d, run, theme) = banked_run_and_theme();
+        let banks = rooftop_banks();
+        assert_eq!(super::pose_bank(&run, &theme, "X01", Some(&banks)), Some(3));
+        assert!(
+            super::drop_stale_banks(&run, &theme, "X01", &banks)
+                .unwrap()
+                .is_empty()
+        );
+        let mut elsewhere = banks.clone();
+        elsewhere.insert("sprite-guest-1a".to_owned(), [0, 1].into());
+        assert_eq!(
+            super::pose_bank(&run, &theme, "X01", Some(&elsewhere)),
+            None
+        );
+    }
+
+    /// The board's banks come from the sheet's names.toml: its `[banks]`
+    /// table and any NAME@K it counted; a sheet with neither says nothing.
+    #[test]
+    fn approve_bank_reads_the_sheets_banks() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(crate::theme_board::SEEN_FILE);
+        std::fs::write(
+            &f,
+            "[seen]\n\"sprite-hero-42\" = 9\n\"sprite-guest-1a@1\" = 2\n\n[first]\n\"sprite-hero-42\" = [0, 19]\n\n[banks]\n\"sprite-hero-42\" = [3]\n\"sprite-guest-1a\" = [0, 3]\n",
+        )
+        .unwrap();
+        let b = super::board_banks(d.path()).unwrap();
+        assert_eq!(b["sprite-hero-42"], [3].into());
+        assert_eq!(b["sprite-guest-1a"], [0, 1, 3].into());
+        std::fs::write(
+            &f,
+            "[seen]\n\"sprite-hero-42\" = 9\n[first]\n\"sprite-hero-42\" = [0, 19]\n",
+        )
+        .unwrap();
+        assert!(super::board_banks(d.path()).is_none());
+    }
 
     /// A row's name is the person's first four words, lower case.
     #[test]
