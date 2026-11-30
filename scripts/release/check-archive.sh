@@ -2,6 +2,7 @@
 # Checks a release archive the way a person runs it (docs/release.md, "The
 # check of the built archive"): unpacks it into an empty folder and, in an
 # empty HOME and GP_HOME with the checkout gp was built from hidden, runs
+# the archive must hold LICENSE, README.txt and THIRD-PARTY.md, then
 # gp --version (which must say VERSION, when given), gp self check
 # --as-installed --strict (no --strict for Windows) and gp game kit:
 #   bash scripts/release/check-archive.sh ARCHIVE [--version VERSION] [--move-checkout]
@@ -75,6 +76,15 @@ case "$gp" in
     fi
     ;;
 esac
+# The files the archive is said to hold beside gp (docs/release.md, the
+# site's install page) and the Homebrew formula installs: brew fails on a
+# missing one (homebrew-tap issue 1).
+for f in LICENSE README.txt THIRD-PARTY.md; do
+  if [ ! -s "$(dirname "$gp")/$f" ]; then
+    echo "check-archive: $archive has no $f" >&2
+    exit 1
+  fi
+done
 cd "$tmp"
 export HOME="$tmp/empty-home" GP_HOME="$tmp/empty-home/.gameprinter" GP_HIDE_BUILT_SOURCE=1
 

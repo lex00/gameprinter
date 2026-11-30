@@ -83,7 +83,12 @@ rustup toolchain install
 rustup show
 rustup target add wasm32-unknown-unknown "$target"
 lap "set up Rust"
-cargo install --locked cargo-about --version 0.9.2
+# --features cli: without it cargo builds the library, installs no binary
+# ("bin cargo-about requires the features: cli") and still exits 0, so
+# every archive up to 0.1.10 went out with no THIRD-PARTY.md
+# (homebrew-tap issue 1).
+cargo install --locked cargo-about --version 0.9.2 --features cli
+command -v cargo-about > /dev/null || { echo "chant-build: cargo install left no cargo-about on PATH" >&2; exit 2; }
 lap "build cargo-about"
 if [ "${RUNNER_OS:-}" = Linux ]; then
   sudo apt-get -o Acquire::Retries=5 update -qq

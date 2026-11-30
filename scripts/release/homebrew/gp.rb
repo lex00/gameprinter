@@ -28,7 +28,10 @@ class Gp < Formula
 
   def install
     bin.install "gp"
-    doc.install "README.txt", "THIRD-PARTY.md"
+    doc.install "README.txt"
+    # The archives up to 0.1.10 went out without this file (homebrew-tap
+    # issue 1); scripts/release/check-archive.sh now refuses one without it.
+    doc.install "THIRD-PARTY.md" if File.exist?("THIRD-PARTY.md")
   end
 
   test do

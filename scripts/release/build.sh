@@ -35,8 +35,9 @@
 #
 # It publishes nothing: no tag, no upload, no push. The editor must be
 # built (just editor). Needs cargo with the wasm32-unknown-unknown target
-# and TARGET, zip (or 7z or PowerShell, on Windows), and cargo-about for the third-party notices (skipped with a note
-# when it isn't installed).
+# and TARGET, zip (or 7z or PowerShell, on Windows), and cargo-about for the
+# third-party notices (cargo install --locked cargo-about --version 0.9.2
+# --features cli): without it the build stops.
 #
 # Exit codes: 0 built, 2 couldn't build.
 
@@ -169,13 +170,18 @@ dist="$out/$name"
 mkdir -p "$dist"
 cp "$bin" "$dist/gp$exe"
 cp "$repo/LICENSE" "$dist/LICENSE"
-if command -v cargo-about > /dev/null; then
-  (cd "$repo" && cargo about generate --locked --offline --fail \
-    -c scripts/release/about.toml -m crates/gp-cli/Cargo.toml --target "$target" \
-    scripts/release/about.hbs -o "$dist/THIRD-PARTY.md")
-else
-  echo "release: cargo-about isn't installed, so THIRD-PARTY.md is missing" >&2
+# The crates' licences go with every archive, and the Homebrew formula
+# installs the file: an archive without it is no release (homebrew-tap
+# issue 1: every build's cargo-about install had made no binary, this step
+# said so in one line and went on, and brew failed on the missing file).
+if ! command -v cargo-about > /dev/null; then
+  echo "release: cargo-about isn't installed, so THIRD-PARTY.md can't be written: cargo install --locked cargo-about --version 0.9.2 --features cli" >&2
+  exit 2
 fi
+(cd "$repo" && cargo about generate --locked --offline --fail \
+  -c scripts/release/about.toml -m crates/gp-cli/Cargo.toml --target "$target" \
+  scripts/release/about.hbs -o "$dist/THIRD-PARTY.md")
+[ -s "$dist/THIRD-PARTY.md" ] || { echo "release: cargo about wrote no THIRD-PARTY.md" >&2; exit 2; }
 cat > "$dist/README.txt" <<EOF
 gp $version ($commit) for $target, the Game Printer tool.
 
@@ -188,7 +194,7 @@ gp is Apache-2.0 (LICENSE). The crates it is built from are listed with
 their licences in THIRD-PARTY.md.
 EOF
 chmod 755 "$dist" "$dist/gp$exe"
-chmod 644 "$dist/LICENSE" "$dist/README.txt" "$dist"/THIRD-PARTY.md 2> /dev/null || true
+chmod 644 "$dist/LICENSE" "$dist/README.txt" "$dist/THIRD-PARTY.md"
 # A .zip for Windows, which opens one itself; a .tar.gz elsewhere. Either
 # holds the one folder gp-VERSION-COMMIT-TARGET/.
 if [ -n "$exe" ]; then
