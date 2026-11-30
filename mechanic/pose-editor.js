@@ -165,6 +165,22 @@ function render(v) {
   shown = v;
   $("pose-panel").hidden = false;
   $("pose-cell").textContent = `${v.cell}${v.approved ? ": APPROVED, locked" : ""}`;
+  // A game picture several poses share is one pose's: the first in the
+  // sheet, the only pose whose APPROVE draws it; APPROVE of another leaves
+  // it (row shared-picture-has-one-pose).
+  $("pose-shared-pictures")?.remove();
+  if ((v.shared_pictures ?? []).length) {
+    const s = document.createElement("div");
+    s.id = "pose-shared-pictures";
+    s.style.cssText = "display:block;margin:6px 0";
+    s.textContent = "SHARED PICTURES: " + v.shared_pictures.map((x) => {
+      const others = x.poses.filter((c) => c !== x.owner).join(", ");
+      return x.owner === v.cell
+        ? `${x.picture} is this pose's (also in ${others})`
+        : `${x.picture} is ${x.owner}'s (this pose's APPROVE leaves it${x.owner_approved ? "" : `; ${x.owner} isn't approved yet`})`;
+    }).join("; ");
+    $("pose-cell").after(s);
+  }
   const o = $("pose-original").querySelector("img");
   if (v.original) {
     o.src = `${api(`/${encodeURIComponent(v.cell)}/original.png`)}&t=${Date.now()}`;

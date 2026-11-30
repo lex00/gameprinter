@@ -1110,6 +1110,26 @@ fn body_of(local: Option<&Local>, slot: &ArtSlot, name: &str, frame: usize) -> O
     l.bodies.get(&slot.id)?.get(frame).copied().flatten()
 }
 
+/// Each game picture two or more figure poses draw as a part, with those
+/// poses in the sheets' order: the first is its owner, the only pose whose
+/// fit writes it (row shared-picture-has-one-pose: a pour picture shared by
+/// five poses was the last approved pose's). The pose editor shows it.
+pub(crate) fn picture_owners(
+    cells: &[&crate::theme_sheet::SheetCell],
+) -> BTreeMap<String, Vec<String>> {
+    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in cells {
+        for p in &c.parts {
+            let v = by.entry(p.picture.clone()).or_default();
+            if !v.contains(&c.cell) {
+                v.push(c.cell.clone());
+            }
+        }
+    }
+    by.retain(|_, v| v.len() > 1);
+    by
+}
+
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn fit_large(
@@ -1206,16 +1226,19 @@ pub(crate) fn fit_large(
     // five tops) is its first pose's, in the sheets' order: only that pose's
     // fit writes it, so fitting another never changes it (owner 2026-11-29:
     // approving other poses rewrote the pour's legs).
-    let mut owner: BTreeMap<String, String> = BTreeMap::new();
-    for s in &manifest.sheets {
-        for c in &s.cells {
-            for p in &c.parts {
-                owner
-                    .entry(p.picture.clone())
-                    .or_insert_with(|| c.cell.clone());
-            }
-        }
-    }
+    let owner: BTreeMap<String, String> = picture_owners(
+        &manifest
+            .sheets
+            .iter()
+            .flat_map(|s| &s.cells)
+            .collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .map(|(name, poses)| (name, poses[0].clone()))
+    .collect();
+    // A pose whose every picture another pose owns fits nothing, and is
+    // still approved (row shared-picture-has-one-pose).
+    let mut kept_shared = 0usize;
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -1286,6 +1309,7 @@ pub(crate) fn fit_large(
                 } in cut_figure_past(&pic, scale, PAST, &c.parts, &c.mirrored)
                 {
                     if owner.get(&name).is_some_and(|o| *o != c.cell) {
+                        kept_shared += 1;
                         record.push(format!(
                             "kept {name} ({}'s; {} shares it)",
                             owner[&name], c.cell
@@ -1456,7 +1480,7 @@ pub(crate) fn fit_large(
         };
         missing.push(format!("{} ({})", p.id, built_not_drawn(&m, slot)));
     }
-    if drawn.is_empty() {
+    if drawn.is_empty() && kept_shared == 0 {
         bail!(
             "nothing to fit: no filled grid in {} (each sheet's `out`){}",
             sheets.display(),

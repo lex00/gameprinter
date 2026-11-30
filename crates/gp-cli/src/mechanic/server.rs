@@ -1903,6 +1903,7 @@ fn poses_route(
             v["refs"] = json!(refs);
         }
         v["pose_refs"] = json!(pose_refs(&run, cell));
+        v["shared_pictures"] = json!(pose_shared(&run, cell));
         v["making"] = fs::read_to_string(making_path(&run, cell))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -2188,6 +2189,30 @@ fn pose_bank(run: &Path, theme: &Path, cell: &str) -> Option<u8> {
             (base == n).then(|| bank.parse().ok()).flatten()
         })
     })
+}
+
+/// The game pictures this pose shares with other poses, each with the pose
+/// that owns it (the first in the sheets, the only pose whose APPROVE draws
+/// it), whether the owner is approved yet, and every pose drawing it (row
+/// shared-picture-has-one-pose).
+fn pose_shared(run: &Path, cell: &str) -> Vec<Value> {
+    let Ok(m) = crate::theme_sheet::Manifest::load(&run.join("sheets")) else {
+        return Vec::new();
+    };
+    let cells: Vec<_> = m.sheets.iter().flat_map(|s| &s.cells).collect();
+    crate::theme_fit_large::picture_owners(&cells)
+        .into_iter()
+        .filter(|(_, v)| v.iter().any(|c| c == cell))
+        .map(|(picture, poses)| {
+            let owner = poses[0].clone();
+            json!({
+                "picture": picture,
+                "owner": owner,
+                "owner_approved": gp_mcp::pose::approved(run, &owner),
+                "poses": poses,
+            })
+        })
+        .collect()
 }
 
 /// `poses/CELL.refs.json`: the other poses whose originals the pose's
@@ -3229,6 +3254,59 @@ mod tests {
         );
         assert_eq!(st, 409, "{v}");
         assert!(v.to_string().contains("locked"), "{v}");
+    }
+
+    /// The row shared-picture-has-one-pose: a pose shows each game picture
+    /// it shares with other poses and the pose that owns it, the first in
+    /// the sheet.
+    #[test]
+    fn a_pose_shows_who_owns_its_shared_pictures() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        let cell = |id: &str, pics: &[&str]| {
+            json!({
+                "cell": id, "slot": "entity.cook", "label": "a pose", "frames": [],
+                "frame_names": [], "rect": [0, 0, 32, 32], "body": [0, 0, 32, 32],
+                "size": [32, 32], "anchor": "", "baseline": 32, "pose": "",
+                "parts": pics.iter().map(|p| json!({"picture": p, "at": [0, 0]})).collect::<Vec<_>>(),
+            })
+        };
+        let sheets = json!({
+            "format": crate::theme_sheet::SHEETS_FORMAT, "game": "mosshop", "style": null,
+            "key": "#FF00FF", "refs": [], "pictures": [], "code": [],
+            "sheets": [{
+                "id": "sheet-01", "image": "grid.png", "size": [96, 32], "scale": 1,
+                "model": "m", "prompts": {}, "out": "grid.png", "refs": [],
+                "cells": [
+                    cell("R01", &["sprite-cook-0f", "sprite-cook-10"]),
+                    cell("R02", &["sprite-cook-0f", "sprite-cook-11"]),
+                    cell("R03", &["sprite-cook-12"]),
+                ],
+            }],
+        });
+        fs::write(run.join("sheets/sheets.json"), sheets.to_string()).unwrap();
+        pose::write(
+            &run,
+            &pose::Record {
+                cell: "R01".into(),
+                approved: true,
+                ..pose::Record::default()
+            },
+        )
+        .unwrap();
+        let (st, b) = get(&srv, "/api/poses/R02?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(
+            v["shared_pictures"],
+            json!([{"picture": "sprite-cook-0f", "owner": "R01", "owner_approved": true, "poses": ["R01", "R02"]}])
+        );
+        let (_, b) = get(&srv, "/api/poses/R03?look=chalk");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["shared_pictures"], json!([]));
     }
 
     /// A character's poses (character-description-in-every-pose): two poses

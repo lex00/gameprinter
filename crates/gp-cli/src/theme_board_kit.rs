@@ -1689,6 +1689,143 @@ screen = "stage"
         );
     }
 
+    /// The row shared-picture-has-one-pose's measure: two poses whose
+    /// figures share a game picture, each approved as the pose editor does
+    /// (fit --only that pose, then its record approved), in either order:
+    /// the picture is the first pose's, its owner, and the pose editor's
+    /// list of shared pictures names it so.
+    #[test]
+    fn a_shared_picture_stays_its_owning_poses() {
+        use crate::theme_board_kit::FigurePart;
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let (green, blue) = ([0, 200, 0, 255], [0, 0, 200, 255]);
+        for order in [["A01", "A02"], ["A02", "A01"]] {
+            let d = tempfile::tempdir().unwrap();
+            let game = d.path().join("cab");
+            std::fs::create_dir_all(&game).unwrap();
+            std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+            let home = d.path().join("home");
+            let paths = crate::test_paths(&home);
+            let ldir = crate::theme_kit::local_dir(&paths, "cab");
+            std::fs::create_dir_all(&ldir).unwrap();
+            let local = Local {
+                board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+                board_frames: [("entity.player".to_owned(), vec!["02".to_owned()])].into(),
+                ..Local::default()
+            };
+            std::fs::write(
+                ldir.join("local.json"),
+                serde_json::to_string(&local).unwrap(),
+            )
+            .unwrap();
+            let out = d.path().join("theme-out");
+            std::fs::create_dir_all(out.join("theme")).unwrap();
+            std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+            let art_path = out.join("theme/art.txt");
+            std::fs::write(&art_path, "gp-art 1\n").unwrap();
+            // The run's sheet: A01 green, A02 blue, each a figure of the
+            // one shared picture.
+            let run = d.path().join("run");
+            let sheets = run.join("sheets");
+            std::fs::create_dir_all(&sheets).unwrap();
+            let mut grid = gp_theme::pix::Rgba::new(64, 32);
+            for y in 0..32 {
+                for x in 0..64 {
+                    let c = match x {
+                        4..28 if (4..28).contains(&y) => green,
+                        36..60 if (4..28).contains(&y) => blue,
+                        _ => [255, 0, 255, 255],
+                    };
+                    grid.set(x, y, c);
+                }
+            }
+            std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+            let cell = |id: &str, x: u32| SheetCell {
+                cell: id.into(),
+                slot: "entity.player".into(),
+                label: "a pose".into(),
+                frames: vec![0],
+                frame_names: vec!["02".into()],
+                rect: [x, 0, 32, 32],
+                body: [x, 0, 32, 32],
+                size: [32, 32],
+                anchor: String::new(),
+                baseline: 32,
+                pose: String::new(),
+                keep: None,
+                pictures: Vec::new(),
+                parts: vec![FigurePart {
+                    picture: "sprite-player-02".into(),
+                    at: [0, 0],
+                }],
+                mirrored: Vec::new(),
+            };
+            let manifest = Manifest {
+                format: SHEETS_FORMAT.into(),
+                game: "cab".into(),
+                style: None,
+                key: "#FF00FF".into(),
+                refs: Vec::new(),
+                sheets: vec![Sheet {
+                    id: "sheet-01".into(),
+                    image: "grid.png".into(),
+                    size: [64, 32],
+                    scale: 1,
+                    model: "gen4_image".into(),
+                    prompts: BTreeMap::new(),
+                    out: "grid.png".into(),
+                    refs: Vec::new(),
+                    cells: vec![cell("A01", 0), cell("A02", 32)],
+                }],
+                pictures: Vec::new(),
+                code: Vec::new(),
+            };
+            std::fs::write(
+                sheets.join(SHEETS_FILE),
+                serde_json::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            for pose in order {
+                crate::theme_fit_large::fit_large(
+                    &game,
+                    &sheets,
+                    &out,
+                    Some(1),
+                    None,
+                    crate::theme_fit_large::FitBy::default(),
+                    None,
+                    &[pose.to_owned()],
+                    None,
+                    &paths,
+                )
+                .unwrap_or_else(|e| panic!("approving {pose} after {order:?}: {e:#}"));
+                gp_mcp::pose::write(
+                    &run,
+                    &gp_mcp::pose::Record {
+                        cell: pose.into(),
+                        approved: true,
+                        ..gp_mcp::pose::Record::default()
+                    },
+                )
+                .unwrap();
+            }
+            let art = std::fs::read_to_string(&art_path).unwrap();
+            let pic = banked_pic(&art, &out, "sprite-player-02");
+            assert_eq!(
+                pic.get(16, 16),
+                green,
+                "approved {order:?}: the shared picture isn't A01's:\n{art}"
+            );
+            let owners = crate::theme_fit_large::picture_owners(
+                &manifest.sheets[0].cells.iter().collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                owners.get("sprite-player-02").map(Vec::as_slice),
+                Some(&["A01".to_owned(), "A02".to_owned()][..])
+            );
+        }
+    }
+
     /// A banked fit's picture of `name`, by its `pic` line in `art`.
     fn banked_pic(art: &str, out: &Path, name: &str) -> gp_theme::pix::Rgba {
         let file = art
