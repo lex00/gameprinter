@@ -4460,6 +4460,9 @@ mod tests {
             let g = tempfile::tempdir().unwrap();
             game(g.path());
             if ported {
+                // A ported game's words file keeps no deny list: one is
+                // refused (readme-test-against-ported-deny).
+                put(g.path(), "themes/kit/words.toml", b"format = \"0.1.0\"\n");
                 put(g.path(), "roms.toml", b"");
             }
             let t = tempfile::tempdir().unwrap();
