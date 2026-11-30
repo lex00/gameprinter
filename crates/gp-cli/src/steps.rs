@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use clap::CommandFactory;
 use serde_json::{Value, json};
@@ -41,12 +42,26 @@ pub(crate) fn id_of(journey: &str, subject: Option<&str>, s: &Step, facts: &Valu
     format!("s{}", &h[..12])
 }
 
+/// gp's command tree, built once, on a deep thread. Building it takes about
+/// 2 MB of stack in a debug build, which is all a thread from
+/// `std::thread::spawn` or a test has: once the tree had grown,
+/// journeys::tests::copies_are_found_where_the_tools_make_them, which gets
+/// here a few calls down, overflowed its stack.
+fn root() -> &'static clap::Command {
+    static ROOT: OnceLock<clap::Command> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        crate::deep_thread::spawn(crate::Cli::command)
+            .join()
+            .expect("building gp's command tree")
+    })
+}
+
 /// The gp commands a step's command line runs: each `gp` in it followed
 /// by the longest path of words that is one of gp's commands with no
 /// subcommands of its own. "gp mechanic show GAME ROW, then gp mechanic
 /// say ..." runs `mechanic show` and `mechanic say`.
 pub(crate) fn commands_of(cli: &str) -> Vec<String> {
-    let root = crate::Cli::command();
+    let root = root();
     let words: Vec<&str> = cli
         .split_whitespace()
         .map(|w| w.trim_end_matches([',', '.', ';', ':']))
@@ -56,7 +71,7 @@ pub(crate) fn commands_of(cli: &str) -> Vec<String> {
         if *w != "gp" {
             continue;
         }
-        let mut at = &root;
+        let mut at = root;
         let mut path: Vec<&str> = Vec::new();
         for x in &words[i + 1..] {
             match at.find_subcommand(x) {

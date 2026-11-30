@@ -108,7 +108,10 @@ if [ "${RUNNER_OS:-}" = Linux ]; then
   # 22.04 image (linux-archives-run-on-older-glibc). build.sh builds it
   # with cargo zigbuild, which links with zig against that glibc's symbols;
   # zig comes from PyPI's ziglang in a venv of its own, whose python3
-  # cargo-zigbuild runs (python3 -m ziglang).
+  # cargo-zigbuild runs (python3 -m ziglang). python3-venv: Ubuntu's
+  # python3 makes no venv without it, and nothing here says the runner's
+  # image keeps it.
+  sudo apt-get -o Acquire::Retries=5 install -y -qq python3-venv
   python3 -m venv "$tmp/zig-venv"
   "$tmp/zig-venv/bin/pip" install -q ziglang==0.13.0
   export PATH="$tmp/zig-venv/bin:$PATH"
