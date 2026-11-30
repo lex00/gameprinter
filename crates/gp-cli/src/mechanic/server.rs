@@ -1952,6 +1952,21 @@ fn poses_route(
                 Err(e) => Response::error(500, &e.to_string()),
             }
         }
+        ("POST", [cell, "unlock"]) => {
+            // An approved pose opened again to be redone (owner 2026-11-29:
+            // how can i redo one that is already approved); its history and
+            // the theme's picture stay until another is approved.
+            match pose::read(&run, cell) {
+                Some(mut r) if r.approved => {
+                    r.approved = false;
+                    match pose::write(&run, &r) {
+                        Ok(()) => Response::json(&show(cell)),
+                        Err(e) => Response::error(500, &e),
+                    }
+                }
+                _ => Response::json(&show(cell)),
+            }
+        }
         ("POST", [cell, "approve"]) => {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             // Approved into the theme the page shows (?look), not the theme

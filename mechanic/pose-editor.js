@@ -274,6 +274,22 @@ function render(v) {
   $("pose-making").textContent = m?.state === "making" ? "MAKING..." : m?.state === "failed" ? `the last GENERATE failed: ${m.why ?? ""}` : "";
   $("pose-generate").disabled = !!v.approved || m?.state === "making";
   $("pose-approve").disabled = !!v.approved || !(v.candidates ?? []).length;
+  // UNLOCK opens an approved pose again, to redo it.
+  let u = $("pose-unlock");
+  if (!u) {
+    u = document.createElement("button");
+    u.type = "button";
+    u.id = "pose-unlock";
+    u.textContent = "UNLOCK";
+    u.title = "Open this approved pose again to redo it: its history and its picture in the theme stay until you approve another";
+    u.addEventListener("click", async () => {
+      if (!open) return;
+      const r = await post("unlock", {});
+      if (r) render(r);
+    });
+    $("pose-approve").after(u);
+  }
+  u.hidden = !v.approved;
 }
 
 async function fetchPose(cell) {
