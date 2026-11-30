@@ -2417,6 +2417,11 @@ pub(crate) enum Standing {
     AtWork,
     /// The runner's next look starts a worker on it.
     Starts,
+    /// It waits its turn: every one of the runner's worker slots (this
+    /// many) is taken, and a look starts it once one frees. Not a fault,
+    /// so gp loop health says it waits and calls it no problem (a problem
+    /// there files a trouble row, which only waits for a slot itself).
+    Queued(usize),
     /// The runner starts no worker on it now: why, in words.
     Not(String),
 }
@@ -2566,7 +2571,8 @@ pub(crate) fn standing(
         } else if let Some(w) = crate::steps::waits_for(s, &live_steps) {
             w
         } else if live_n + starting.len() >= max {
-            format!("the runner's {max} worker slot(s) are full")
+            *st = Some(Standing::Queued(max));
+            continue;
         } else {
             "another open row of this look holds what it claims".into()
         };

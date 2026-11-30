@@ -1586,6 +1586,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     for p in &unheld.problems {
         bad(&mut lines, &mut problems, p.clone());
     }
+    if let Some(l) = queued_line(&unheld) {
+        lines.push(l);
+    }
     let at_work = workers.iter().filter(|w| gp_mcp::steps::holds(w)).count();
     if at_work > 0 {
         ok(&mut lines, format!("{at_work} worker(s) at work"));
@@ -1674,6 +1677,9 @@ pub(crate) fn runner_takes(
             "won't take it: the runner is off (gp loop set --runner on)".to_owned()
         }
         Some(Standing::Starts) => "takes it on its next look".to_owned(),
+        Some(Standing::Queued(max)) => {
+            format!("takes it once a worker slot frees: the runner's {max} are full")
+        }
         Some(Standing::Not(why)) => format!("won't take it now: {why}"),
         None => "won't take it: its step isn't the agent's".to_owned(),
     };
@@ -1691,6 +1697,10 @@ pub(crate) struct Unheld {
     pub open: Vec<String>,
     /// A problem line for each of them unheld past [`OPEN_UNHELD_MS`].
     pub problems: Vec<String>,
+    /// Those of them that wait only for a worker slot, as GAME/ROW, and the
+    /// runner's slots: no problem, however long they have waited.
+    pub queued: Vec<String>,
+    pub slots: usize,
 }
 
 /// The open quest-log items of `open` (crate::loop_cmd::steps_json's) and
@@ -1743,6 +1753,12 @@ pub(crate) fn open_unheld(
         let since = s["since_ms"].as_u64().unwrap_or(0).max(ended);
         let unheld = now.saturating_sub(since);
         out.open.push(name.clone());
+        // Waiting its turn for a slot is the runner at work, not a fault.
+        if let Standing::Queued(max) = st {
+            out.queued.push(name);
+            out.slots = max;
+            continue;
+        }
         if unheld <= OPEN_UNHELD_MS {
             continue;
         }
@@ -1766,6 +1782,20 @@ pub(crate) fn open_unheld(
         ));
     }
     out
+}
+
+/// gp loop health's line for the open items that wait only for a worker
+/// slot ([`Unheld::queued`]), None when none does. It is no PROBLEM, so
+/// the trouble finder files no row for it.
+fn queued_line(u: &Unheld) -> Option<String> {
+    (!u.queued.is_empty()).then(|| {
+        format!(
+            "WAITING  {} row(s) wait for a worker slot, the runner's {} being full (gp loop set --max-workers N for more): {}",
+            u.queued.len(),
+            u.slots,
+            u.queued.join(", ")
+        )
+    })
 }
 
 /// gp loop health's count of the open rows with no target (`no_target`),
@@ -2551,5 +2581,47 @@ mod tests {
         assert!(held.open.is_empty() && held.problems.is_empty(), "{held:?}");
         // Nothing open: nothing.
         assert!(look(&[], &[]).open.is_empty());
+    }
+
+    /// A row the runner passes over only because every worker slot is
+    /// taken waits its turn: health lists it on a WAITING line and calls
+    /// it no problem however long it has waited, so the trouble finder
+    /// files no row (which would only wait for a slot too).
+    #[test]
+    fn a_row_waiting_for_a_full_runner_is_no_problem() {
+        let now = 50 * 3_600_000u64;
+        let step = |id: &str, row: &str| {
+            json!({"id": id, "journey": "quest log", "who": "agent",
+                "subject": "hilltop", "says": "Work on it.", "touches": [format!("row:hilltop/{row}")],
+                "status": "next", "since_ms": now - 17 * 60_000, "no_measure": false,
+                "iterating": "for the train"})
+        };
+        let r = gp_mcp::steps::Runner {
+            on: true,
+            max_workers: 1,
+            fail_tries: 0,
+            ..gp_mcp::steps::Runner::default()
+        };
+        let busy = step("s0000000000b1", "at-work");
+        let live = [json!({"step": busy, "state": "working", "pid": std::process::id()})];
+        let waits = step("s0000000000b2", "waits");
+        let u = open_unheld(&[busy, waits], &live, &r, || None, Vec::new, now);
+        assert_eq!(u.open, ["hilltop/waits"]);
+        assert!(u.problems.is_empty(), "{:?}", u.problems);
+        assert_eq!(u.queued, ["hilltop/waits"]);
+        let l = queued_line(&u).unwrap();
+        assert!(
+            l.starts_with("WAITING  1 row(s) wait for a worker slot, the runner's 1 being full")
+                && l.ends_with(": hilltop/waits"),
+            "{l}"
+        );
+        // A free slot: the runner starts it, and nothing waits.
+        let two = gp_mcp::steps::Runner {
+            max_workers: 2,
+            ..r.clone()
+        };
+        let waits = step("s0000000000b2", "waits");
+        let u = open_unheld(&[waits], &live, &two, || None, Vec::new, now);
+        assert!(u.queued.is_empty() && queued_line(&u).is_none(), "{u:?}");
     }
 }
