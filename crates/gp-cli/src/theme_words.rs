@@ -49,7 +49,10 @@ pub struct Words {
 #[serde(deny_unknown_fields)]
 pub struct EnhanceWords {
     /// The words sent with each frame; `{pose}` is the frame's own words
-    /// (else they follow as "Pose and expression, as in @orig: ...").
+    /// (else they follow as "Pose and expression, as in @orig: ..."), and
+    /// `{grid}` the fixed pixel grid gp works out from the piece sent, the
+    /// output's size and the theme's scale: the picture's size in art
+    /// pixels and how many output pixels each is (enhance-pixel-grid).
     pub template: String,
 }
 

@@ -1719,6 +1719,7 @@ fn enhance_calls(
             .and_then(|a| a.enhance.clone())
     };
     let words = words.or(template.as_deref());
+    let theme_px = theme_scale(theme);
     // The pictures the theme already draws, by name (`pic NAME ...`).
     let theirs: BTreeSet<String> = theme
         .and_then(|t| {
@@ -1843,6 +1844,11 @@ fn enhance_calls(
             ));
             continue;
         }
+        // The piece's pixels to a game pixel, for the grid ({grid}).
+        let piece_k = png_size(&piece).map_or(1, |(w, _)| {
+            let size = if c.size == [0, 0] { [32, 32] } else { c.size };
+            (w / size[0].max(1)).max(1)
+        });
         // Only the box of the figure, when one is asked for.
         if let Some([x, y, w, h]) = part_box {
             let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
@@ -2025,6 +2031,19 @@ fn enhance_calls(
         if let Some(l) = add {
             call.prompt.push_str(&format!(" {}", l.trim()));
         }
+        // The fixed pixel grid, where the words ask for it (owner
+        // 2026-11-29): the piece as sent, the output's size and the
+        // theme's scale say how many art pixels the picture is and how
+        // many output pixels each is.
+        if call.prompt.contains("{grid}") {
+            let grid = pixel_grid(
+                png_size(&piece).unwrap_or((1, 1)),
+                piece_k,
+                ratio_size(ratio),
+                theme_px,
+            );
+            call.prompt = call.prompt.replace("{grid}", &grid.words());
+        }
         if let Some(d) = call.out.parent() {
             call.out = d.join(format!("{}.enhanced.png", safe(&tag)));
         }
@@ -2044,6 +2063,72 @@ fn enhance_calls(
         }
     }
     Ok((calls, said))
+}
+
+/// The fixed pixel grid an enhanced frame is drawn on (enhance-pixel-grid):
+/// the picture sent, `piece` pixels at `k` a game pixel, made into `out`
+/// pixels, for a theme drawing `scale` of its pixels a game pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PixelGrid {
+    /// The picture in the theme's pixels, across and down.
+    pub cells: [u32; 2],
+    /// Output pixels to a theme pixel.
+    pub px: f64,
+    /// Theme pixels to a game pixel.
+    pub scale: u32,
+}
+
+/// The grid of a piece `piece` pixels big at `k` pixels a game pixel, made
+/// into a picture `out` pixels big, for a theme of `scale`.
+pub(crate) fn pixel_grid(piece: (u32, u32), k: u32, out: (u32, u32), scale: u32) -> PixelGrid {
+    let (k, scale) = (k.max(1), scale.max(1));
+    let cells = [
+        ((piece.0 * scale + k / 2) / k).max(1),
+        ((piece.1 * scale + k / 2) / k).max(1),
+    ];
+    PixelGrid {
+        cells,
+        px: f64::from(out.0) / f64::from(cells[0]),
+        scale,
+    }
+}
+
+impl PixelGrid {
+    /// The words `{grid}` stands for in the enhance template.
+    pub(crate) fn words(&self) -> String {
+        let px = format!("{:.2}", self.px);
+        let px = px.trim_end_matches('0').trim_end_matches('.');
+        let s = self.scale;
+        format!(
+            "Draw on a fixed pixel grid aligned with @orig's pixels: the picture is {} by {} art pixels, each a square of {px} by {px} output pixels, and each pixel of @orig's art is {s} by {s} art pixels. Every art pixel is one flat colour, with no detail, edge or shading finer than one art pixel.",
+            self.cells[0], self.cells[1]
+        )
+    }
+}
+
+/// The theme's scale: its art.txt's `scale N` line (theme/art.txt, or
+/// art.txt in the folder given), 1 when it has none.
+pub(crate) fn theme_scale(theme: Option<&Path>) -> u32 {
+    theme
+        .and_then(|t| {
+            fs::read_to_string(t.join("theme").join("art.txt"))
+                .or_else(|_| fs::read_to_string(t.join("art.txt")))
+                .ok()
+        })
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.trim().strip_prefix("scale ")?.trim().parse::<u32>().ok())
+        })
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// The output's size in pixels from a ratio (`1024:1536`).
+fn ratio_size(ratio: &str) -> (u32, u32) {
+    ratio
+        .split_once(':')
+        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+        .unwrap_or((1024, 1024))
 }
 
 /// A section of a piece: its box in the piece, with its overlap, and the

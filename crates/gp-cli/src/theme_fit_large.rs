@@ -9,8 +9,9 @@
 //! The keying is fit's own ([`crate::theme_fit::clear_background`]: alpha,
 //! the key color, or a flood from the edges) and so is the scaling: a pixel
 //! of the picture is solid when half its area is figure, and takes the
-//! mean color of the figure's pixels in it only, so no backdrop color
-//! reaches an edge. No glow or rim is added.
+//! figure's colour that covers most of it ([`main_colour`]), so no
+//! backdrop colour reaches an edge and a picture drawn on the theme's
+//! pixel grid isn't blurred. No glow or rim is added.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -84,7 +85,7 @@ pub(crate) fn place(
         for x in 0..w {
             let gx0 = (f64::from(x) / s - ox) / k;
             let sx0 = box_at[0] + gx0 * sheet_scale;
-            if let Some(p) = footprint(src, sx0, sy0, step) {
+            if let Some(p) = main_colour(src, sx0, sy0, step) {
                 out.set(x, y, p);
             }
         }
@@ -706,6 +707,50 @@ pub(crate) fn footprint(src: &Rgba, x0: f64, y0: f64, step: f64) -> Option<[u8; 
         (sum[0] / cover).round() as u8,
         (sum[1] / cover).round() as u8,
         (sum[2] / cover).round() as u8,
+        255,
+    ])
+}
+
+/// The main colour of a square of a picture `step` pixels wide from (x0,
+/// y0): solid when half the square is figure, as [`footprint`], and
+/// coloured by the figure's colour that covers most of it (colours in the
+/// same step of 8 on every channel counted as one, their mean), so a
+/// picture drawn on the theme's pixel grid comes back pixel for pixel, its
+/// edges' neighbours not blended in (enhance-pixel-grid).
+pub(crate) fn main_colour(src: &Rgba, x0: f64, y0: f64, step: f64) -> Option<[u8; 4]> {
+    let (x1, y1) = (x0 + step, y0 + step);
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= f64::from(src.width) || y0 >= f64::from(src.height) {
+        return None;
+    }
+    let mut bins: BTreeMap<[u8; 3], (f64, [f64; 3])> = BTreeMap::new();
+    let (mut cover, mut area) = (0f64, 0f64);
+    let ys = y0.floor().max(0.0) as u32..(y1.ceil() as u32).min(src.height);
+    for sy in ys {
+        let hy = (y1.min(f64::from(sy + 1)) - y0.max(f64::from(sy))).max(0.0);
+        let xs = x0.floor().max(0.0) as u32..(x1.ceil() as u32).min(src.width);
+        for sx in xs {
+            let wx = (x1.min(f64::from(sx + 1)) - x0.max(f64::from(sx))).max(0.0);
+            let a = wx * hy;
+            area += a;
+            let p = src.get(sx, sy);
+            if p[3] >= 128 && a > 0.0 {
+                cover += a;
+                let b = bins.entry([p[0] >> 3, p[1] >> 3, p[2] >> 3]).or_default();
+                b.0 += a;
+                for (s, v) in b.1.iter_mut().zip(p) {
+                    *s += a * f64::from(v);
+                }
+            }
+        }
+    }
+    if area <= 0.0 || cover * 2.0 < step * step {
+        return None;
+    }
+    let (w, sum) = bins.values().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some([
+        (sum[0] / w).round() as u8,
+        (sum[1] / w).round() as u8,
+        (sum[2] / w).round() as u8,
         255,
     ])
 }
@@ -1557,6 +1602,80 @@ mod tests {
         }
         assert_eq!(footprint(&src, 0.0, 0.0, 4.0), Some([200, 0, 0, 255]));
         assert_eq!(footprint(&src, 4.0, 0.0, 4.0), None);
+    }
+
+    #[test]
+    fn a_picture_drawn_on_the_enhance_grid_comes_back_from_fit_pixel_for_pixel() {
+        use crate::theme_generate::{pixel_grid, theme_scale};
+        // A theme of scale 2, a piece of 30 by 45 game pixels sent at 4
+        // pixels each, made into 1024 by 1536.
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir_all(t.path().join("theme")).unwrap();
+        fs::write(
+            t.path().join("theme").join("art.txt"),
+            "gp-art 1\nscale 2\n",
+        )
+        .unwrap();
+        let scale = theme_scale(Some(t.path()));
+        assert_eq!(scale, 2);
+        assert_eq!(theme_scale(None), 1);
+        let grid = pixel_grid((120, 180), 4, (1024, 1536), scale);
+        assert_eq!(grid.cells, [60, 90]);
+        let prompt = "@orig is rooftop's art. {grid}".replace("{grid}", &grid.words());
+        assert!(
+            prompt.contains("60 by 90 art pixels")
+                && prompt.contains("17.07 by 17.07 output pixels")
+                && prompt.contains("2 by 2 art pixels"),
+            "{prompt}"
+        );
+        // The art: 3 by 3 blocks of colours far apart, some clear.
+        let colour = |x: u32, y: u32| {
+            let (bx, by) = (x / 3, y / 3);
+            if (bx + by) % 5 == 0 {
+                [0, 0, 0, 0]
+            } else {
+                [
+                    (bx * 40 % 256) as u8,
+                    (by * 25 % 256) as u8,
+                    ((bx + by) * 60 % 256) as u8,
+                    255,
+                ]
+            }
+        };
+        // Drawn exactly on the grid, each art pixel 17.07 output pixels, so
+        // its edges fall inside output pixels.
+        let mut pic = Rgba::new(1024, 1536);
+        for y in 0..pic.height {
+            for x in 0..pic.width {
+                let (cx, cy) = (
+                    (f64::from(x) / grid.px) as u32,
+                    (f64::from(y) / grid.px) as u32,
+                );
+                pic.set(x, y, colour(cx.min(59), cy.min(89)));
+            }
+        }
+        let got = place(
+            &pic,
+            [0.0, 0.0],
+            grid.px * f64::from(scale),
+            [30, 45],
+            scale,
+            None,
+        )
+        .unwrap();
+        assert_eq!((got.width, got.height), (60, 90));
+        let wrong: Vec<_> = (0..90)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .filter(|&(x, y)| got.get(x, y) != colour(x, y))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of 5400 pixels differ, first {:?}: {:?} for {:?}",
+            wrong.len(),
+            wrong[0],
+            got.get(wrong[0].0, wrong[0].1),
+            colour(wrong[0].0, wrong[0].1)
+        );
     }
 
     #[test]
