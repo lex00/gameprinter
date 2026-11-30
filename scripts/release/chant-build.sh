@@ -115,7 +115,10 @@ if [ "${RUNNER_OS:-}" = Linux ]; then
   python3 -m venv "$tmp/zig-venv"
   "$tmp/zig-venv/bin/pip" install -q ziglang==0.13.0
   export PATH="$tmp/zig-venv/bin:$PATH"
-  cargo install --locked cargo-zigbuild --version 0.19.8
+  # 0.24.1: from 0.23 it drops rustc's -Wl,--fix-cortex-a53-843419, which
+  # zig's linker refuses ("unsupported linker arg"); with 0.19.8 gp 0.1.11's
+  # first run failed its aarch64 build there (run 46530525272).
+  cargo install --locked cargo-zigbuild --version 0.24.1
   command -v cargo-zigbuild > /dev/null || { echo "chant-build: cargo install left no cargo-zigbuild on PATH" >&2; exit 2; }
   GP_RELEASE_GLIBC="$(tr -d '[:space:]' < scripts/release/glibc-floor)"
   export GP_RELEASE_GLIBC
