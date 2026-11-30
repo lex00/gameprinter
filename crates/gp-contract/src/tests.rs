@@ -73,19 +73,19 @@ y = 176
 
 [evidence.entities]
 source = "inferred"
-confidence = 50
+confidence = 0
 
 [evidence.levels]
 source = "inferred"
-confidence = 50
+confidence = 0
 
 [evidence.assets]
 source = "inferred"
-confidence = 50
+confidence = 0
 
 [evidence.input]
 source = "inferred"
-confidence = 50
+confidence = 0
 "#;
 
 const CONTRACT: &str = r#"

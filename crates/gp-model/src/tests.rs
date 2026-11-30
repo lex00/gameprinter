@@ -102,6 +102,7 @@ refs = [{ at = "notes.txt:1" }]
 [evidence.entities]
 source = "inferred"
 confidence = 60
+refs = [{ at = "rom:hero_move.jump" }]
 
 [evidence."entities.hero.jump.gravity"]
 source = "stated"
@@ -471,6 +472,26 @@ fn validation_finds_broken_references() {
     // Two players.
     let p = problems(&edit("entity = \"blob\"", "entity = \"hero\""));
     assert!(has(&p, "one player spawn, has 2"), "{p:?}");
+}
+
+/// Row inferred-evidence-names-its-code: a guess with any confidence cites
+/// the code it was read from; a guess at confidence 0 is a placeholder and
+/// needs none.
+#[test]
+fn inferred_evidence_names_its_code() {
+    let ref_line = "refs = [{ at = \"rom:hero_move.jump\" }]\n";
+    let p = problems(&edit(ref_line, ""));
+    assert!(
+        has(
+            &p,
+            "evidence.\"entities\": inferred evidence at confidence 60 names no ref"
+        ),
+        "{p:?}"
+    );
+    assert_eq!(p.len(), 1, "{p:?}");
+    let placeholder = edit(&format!("confidence = 60\n{ref_line}"), "confidence = 0\n");
+    assert_eq!(problems(&placeholder), Vec::<String>::new());
+    assert_eq!(problems(SMALL), Vec::<String>::new());
 }
 
 #[test]
@@ -862,22 +883,22 @@ change = [{ on = "enemy.stomped", by = 100 }]
 
 [evidence.assets]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.entities]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.levels]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.input]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.cameras]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.rules]
 source = "inferred"
-confidence = 50
+confidence = 0
 [evidence.counters]
 source = "stated"
 confidence = 100

@@ -975,7 +975,7 @@ fn model_toml(
         s += "\n[present.screen]\nsize = [512, 480]\n";
     }
     if device == Device::Arcade {
-        s += "\n[evidence.\"present.screen\"]\nsource = \"inferred\"\nconfidence = 90\nnote = \"From the board, not this game: MAME 0.276's mcr.cpp: Midway MCR's screen is 512 by 480 at 30 frames a second, and gp-arcade's frames match MAME's\"\n";
+        s += "\n[evidence.\"present.screen\"]\nsource = \"inferred\"\nconfidence = 90\nnote = \"From the board, not this game: MAME 0.276's mcr.cpp: Midway MCR's screen is 512 by 480 at 30 frames a second, and gp-arcade's frames match MAME's\"\nrefs = [{ at = \"mame-0.276:mcr.cpp\" }]\n";
     }
     for part in ["input", "entities.player", "levels.main"] {
         let _ = write!(

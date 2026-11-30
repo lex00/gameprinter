@@ -1035,7 +1035,7 @@ The evidence table is keyed by [model path](formats/model-path.md). An entry cov
 |---|---|
 | `source` | `observed` (measured by the pipeline from recordings), `inferred` (proposed by an agent) or `stated` (said by a person, in words or in the game's own source) |
 | `confidence` | A percentage, 0 to 100 |
-| `refs` | What supports it. Observed and stated evidence needs at least one |
+| `refs` | What supports it. Observed and stated evidence needs at least one, and so does inferred evidence above confidence 0: a guess that claims any confidence names the code it was read from (by routine and label, as the element-extraction skill asks). Inferred evidence at confidence 0 is a placeholder, such as `gp game new`'s, and needs none |
 | `refs.at` | `path:line` for a file in the repo or package (the path has a `/` or a `.` in it), or any other reference, such as `recording:68fdf735` |
 | `refs.quote` | Optional: text that line must contain |
 | `refs.in` | Optional: a pinned download the file is in, as `<name>@<revision>`, for sources that can't be in the repo, such as a commercial game's disassembly. `at` is then a path within the download |

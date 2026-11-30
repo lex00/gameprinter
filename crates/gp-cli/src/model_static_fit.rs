@@ -74,6 +74,9 @@ fn placeholder(section: &str, field: &str, console: Console) -> Option<(Toml, u8
     }
 }
 
+/// Where the one placeholder with confidence, the NES's screen, is from.
+const CONSOLE_SCREEN_REF: &str = "nesdev-wiki:PPU_rendering";
+
 /// The NES's frame rate, the console's (as `gp game new` writes it).
 const NES_FRAME_RATE: &str = "39375000/655171";
 /// `gp game new`'s arcade placeholder: a board's rate isn't in its code.
@@ -220,6 +223,14 @@ pub(crate) fn fit(
             ev.insert("source".into(), Toml::String("inferred".into()));
             ev.insert("confidence".into(), Toml::Integer(confidence.into()));
             ev.insert("note".into(), Toml::String(note.into()));
+            // A value with confidence names where it is from, as gp model
+            // check asks of inferred evidence (row
+            // inferred-evidence-names-its-code): the console's, not the code's.
+            if confidence > 0 {
+                let mut r = Table::new();
+                r.insert("at".into(), Toml::String(CONSOLE_SCREEN_REF.into()));
+                ev.insert("refs".into(), Toml::Array(vec![Toml::Table(r)]));
+            }
             evidence.insert(at.clone(), Toml::Table(ev));
             doc.insert("evidence".into(), Toml::Table(evidence.clone()));
             placed.push(LeftOut {
@@ -776,6 +787,18 @@ value = 1
             assert!(paths.contains(&p), "{p} not left out: {paths:?}");
         }
         assert!(left.iter().all(|l| !l.why.is_empty()));
+        // The console's screen is a placeholder with confidence: it names
+        // where it is from (row inferred-evidence-names-its-code).
+        let screen = &m.evidence["cameras.main.size"];
+        assert_eq!(
+            (screen.confidence, screen.refs[0].at.as_str()),
+            (90, CONSOLE_SCREEN_REF)
+        );
+        let refused: Vec<_> = gp_model::validate::validate(&m)
+            .into_iter()
+            .filter(|p| p.path.starts_with("evidence."))
+            .collect();
+        assert_eq!(refused, Vec::new(), "{text}");
     }
 
     #[test]

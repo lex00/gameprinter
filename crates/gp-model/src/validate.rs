@@ -3716,6 +3716,18 @@ fn check_evidence(model: &Model, c: &mut Checker) {
                 format!("{} evidence needs at least one ref", ev.source.name()),
             );
         }
+        // A guess that claims any confidence names the code it was read
+        // from (row inferred-evidence-names-its-code); one with none is a
+        // placeholder.
+        if ev.source == Source::Inferred && ev.confidence > 0 && ev.refs.is_empty() {
+            c.add(
+                &at,
+                format!(
+                    "inferred evidence at confidence {} names no ref: cite the code it was read from (a routine and label), or give it confidence 0",
+                    ev.confidence
+                ),
+            );
+        }
     }
     for (fact, by) in evidence_for(model) {
         if by.is_none() {
