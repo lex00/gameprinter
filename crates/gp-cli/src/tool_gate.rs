@@ -338,6 +338,19 @@ fn fmt(c: &Cx) -> std::result::Result<(), String> {
 /// in the tree), then its last lines `tail`, so one dry run says all a
 /// worker must format.
 fn fmt_why(tree: &Path, all: &str, tail: &str) -> String {
+    let files = fmt_files(tree, all);
+    if files.is_empty() {
+        return tail.to_owned();
+    }
+    format!(
+        "cargo fmt would change {}: run cargo fmt --all in your worktree and make the patch again\n{tail}",
+        files.join(", ")
+    )
+}
+
+/// The files rustfmt would change, from the `Diff in FILE at line N:` lines
+/// of its whole output `all`, as paths in the tree where they are in it.
+fn fmt_files(tree: &Path, all: &str) -> Vec<String> {
     let real = fs::canonicalize(tree).unwrap_or_else(|_| tree.to_owned());
     let mut files: Vec<String> = Vec::new();
     for l in all.lines() {
@@ -360,13 +373,7 @@ fn fmt_why(tree: &Path, all: &str, tail: &str) -> String {
             files.push(shown);
         }
     }
-    if files.is_empty() {
-        return tail.to_owned();
-    }
-    format!(
-        "cargo fmt would change {}: run cargo fmt --all in your worktree and make the patch again\n{tail}",
-        files.join(", ")
-    )
+    files
 }
 
 /// Where the gate keeps the trees a dry run passed: `<gate home>/tool/passed`,
@@ -1147,8 +1154,12 @@ pub(crate) fn docs_only(files: &str) -> bool {
 
 /// The checks that need no lock and no gate tree: the patch applies to the
 /// branch's tip (through a scratch index, so no working tree is touched),
-/// and the caller's own tree passes `cargo fmt --all --check` when it is
-/// the tree the patch was cut from (it has changes). The phase and why of
+/// and the files the patch changes pass `cargo fmt --all --check` in the
+/// caller's own tree when it is the tree the patch was cut from (it has
+/// changes and holds the patch: the patch applies to it in reverse). Other
+/// files the caller's checkout has changed are not the patch's, so a
+/// worker's patch run from the person's checkout isn't failed on their
+/// edits (row tool-gate-fmt-checks-the-owners-tree). The phase and why of
 /// the first that fails. A check that can't run isn't a failure: the gate's
 /// own steps check both again.
 fn before_the_lock(
@@ -1191,21 +1202,59 @@ fn before_the_lock(
         .output()
         .ok()
         .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
-    if dirty && repo.join("Cargo.toml").is_file() && cwd.starts_with(repo) {
-        let o = Command::new("cargo")
+    let Some(p) = patch.to_str() else {
+        return Ok(());
+    };
+    let in_repo = |args: &[&str]| {
+        Command::new("git")
             .current_dir(repo)
-            .args(["fmt", "--all", "--check"])
-            .output();
-        if let Ok(o) = o
-            && !o.status.success()
-        {
-            return Err((
-                "fmt",
-                "cargo fmt would change files in this tree (checked before waiting for the lock): run cargo fmt --all here and make the patch again".to_owned(),
-            ));
-        }
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    let holds_patch = || in_repo(&["apply", "--reverse", "--check", p]).is_some();
+    if !(dirty && repo.join("Cargo.toml").is_file() && cwd.starts_with(repo) && holds_patch()) {
+        return Ok(());
     }
-    Ok(())
+    // The paths the patch changes, as `git apply --numstat` gives them:
+    // added, deleted, then the path, tab-separated.
+    let Some(numstat) = in_repo(&["apply", "--numstat", p]) else {
+        return Ok(());
+    };
+    let ours: Vec<String> = String::from_utf8_lossy(&numstat.stdout)
+        .lines()
+        .filter_map(|l| l.splitn(3, '\t').nth(2).map(str::to_owned))
+        .collect();
+    let Ok(o) = Command::new("cargo")
+        .current_dir(repo)
+        .args(["fmt", "--all", "--check"])
+        .output()
+    else {
+        return Ok(());
+    };
+    if o.status.success() {
+        return Ok(());
+    }
+    let all = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let theirs: Vec<String> = fmt_files(repo, &all)
+        .into_iter()
+        .filter(|f| ours.contains(f))
+        .collect();
+    if theirs.is_empty() {
+        return Ok(());
+    }
+    Err((
+        "fmt",
+        format!(
+            "cargo fmt would change {} (checked before waiting for the lock): run cargo fmt --all in your worktree and make the patch again",
+            theirs.join(", ")
+        ),
+    ))
 }
 
 /// The outcome of a patch refused before the lock: a FAIL of `phase`, as
@@ -2857,6 +2906,80 @@ date +%s > '{times}/just.end'
             run(&["status", "--porcelain", "--untracked-files=no"]),
             "",
             "nothing is touched"
+        );
+    }
+
+    /// The fmt check before the lock is of the patch's own files: a
+    /// formatted patch passes while the caller's checkout holds unformatted
+    /// edits it doesn't carry, whether the checkout holds the patch too or
+    /// not; a patch with an unformatted file of its own is refused, naming it.
+    #[test]
+    fn before_the_lock_passes_a_formatted_patch_beside_the_callers_unformatted_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let run = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t.invalid")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t.invalid")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(repo.join("src/lib.rs"), "mod other;\n\npub fn a() {}\n").unwrap();
+        fs::write(repo.join("src/other.rs"), "pub fn b() {}\n").unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "one"]);
+        let repo = PathBuf::from(run(&["rev-parse", "--show-toplevel"]).trim());
+        let cut = |name: &str, lib: &str| {
+            fs::write(repo.join("src/lib.rs"), lib).unwrap();
+            let patch = dir.path().join(name);
+            fs::write(&patch, run(&["diff"])).unwrap();
+            run(&["checkout", "-q", "--", "."]);
+            patch
+        };
+        let good = cut(
+            "good.patch",
+            "mod other;\n\npub fn a() {}\n\npub fn c() {}\n",
+        );
+        let bad = cut(
+            "bad.patch",
+            "mod other;\n\npub fn a() {}\npub   fn c( ) {   }\n",
+        );
+        // The person's own edit, unformatted, in a file no patch touches.
+        let theirs = "pub   fn b( ) {   }\n";
+        fs::write(repo.join("src/other.rs"), theirs).unwrap();
+        assert_eq!(
+            before_the_lock(&repo, &repo, "main", &good),
+            Ok(()),
+            "a checkout without the patch"
+        );
+        run(&["apply", good.to_str().unwrap()]);
+        assert_eq!(
+            before_the_lock(&repo, &repo, "main", &good),
+            Ok(()),
+            "a checkout holding the patch and edits of its own"
+        );
+        run(&["checkout", "-q", "--", "src/lib.rs"]);
+        run(&["apply", bad.to_str().unwrap()]);
+        let (phase, why) = before_the_lock(&repo, &repo, "main", &bad).unwrap_err();
+        assert_eq!(phase, "fmt");
+        assert!(why.contains("src/lib.rs"), "{why}");
+        assert!(!why.contains("src/other.rs"), "{why}");
+        assert_eq!(
+            fs::read_to_string(repo.join("src/other.rs")).unwrap(),
+            theirs
         );
     }
 }

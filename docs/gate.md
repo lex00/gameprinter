@@ -251,4 +251,4 @@ A pass is kept by the kit's hash, not by the gp that ran it, so a tool landing d
 
 ## Before the lock
 
-`gp tool gate` checks two things before it waits for its lock: that the patch applies to the branch's tip, and that the caller's tree passes `cargo fmt --all --check` when it has changes. Either failing is a FAIL at once, with `before_the_lock` in its JSON. A detached checkout lands on `main` when no `--onto` is given.
+`gp tool gate` checks two things before it waits for its lock: that the patch applies to the branch's tip, and, when the caller's tree has changes and holds the patch (it applies there in reverse, so it was cut from that tree), that `cargo fmt --all --check` there would change none of the files the patch changes. Other files the caller's checkout has changed aren't the patch's and don't fail it, so a worker's patch run from the person's checkout isn't failed on their uncommitted edits. Either failing is a FAIL at once, with `before_the_lock` in its JSON. A detached checkout lands on `main` when no `--onto` is given.
