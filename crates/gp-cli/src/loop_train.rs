@@ -611,6 +611,32 @@ fn tip_of(repo: &Path) -> Result<String> {
     git(repo, &["rev-parse", &onto])
 }
 
+/// The name check ([`names_check`]) on the tip `repo`'s gate lands on, once
+/// before any patch goes on, on a fresh scratch worktree `tree` it removes
+/// after: Some with why when the tip fails it itself. The check runs on the
+/// whole tree after each patch, so a tip that fails it sent every patch
+/// back for a line none of them wrote (row
+/// train-base-fails-the-name-check).
+fn tip_fails_names(repo: &Path, tree: &Path) -> Result<Option<String>> {
+    remove_tree(repo, tree);
+    let tip = tip_of(repo)?;
+    if let Some(p) = tree.parent() {
+        fs::create_dir_all(p)?;
+    }
+    git(
+        repo,
+        &["worktree", "add", "--detach", &tree.to_string_lossy(), &tip],
+    )?;
+    let r = names_check(tree);
+    remove_tree(repo, tree);
+    Ok(r.err().map(|why| {
+        format!(
+            "the tip {} fails the name check before any patch goes on, so no row is sent back for it ({why}); fix the tip",
+            &tip[..tip.len().min(8)]
+        )
+    }))
+}
+
 /// Stacks `items` in order on a fresh scratch worktree `tree` of the tip
 /// `repo`'s gate lands on ([`tip_of`]).
 fn stack(repo: &Path, tree: &Path, items: &[HandIn]) -> Result<Stack> {
@@ -816,6 +842,10 @@ fn run_group(
     let tree = dir.join(format!("stack-{}", group.slug()));
     let mut fates: Vec<(HandIn, Fate)> = Vec::new();
     let mut todo = items.to_vec();
+    if let Some(why) = tip_fails_names(repo, &tree)? {
+        hold(&mut fates, said, &mut todo, why);
+        return Ok(fates);
+    }
     if dry_run {
         let mut s = stack(repo, &tree, &todo)?;
         for (h, why) in s.dropped.drain(..) {
@@ -1764,6 +1794,63 @@ mod tests {
         assert!(
             two["note"].as_str().unwrap().contains("doesn't apply"),
             "{two}"
+        );
+    }
+
+    /// Row train-base-fails-the-name-check: a tip that fails the name check
+    /// itself holds every row in line, dry run or not, and the train says
+    /// the tip fails once; no gate is called and no row goes back. Once the
+    /// tip passes, a patch that adds a name still goes back.
+    #[test]
+    fn a_tip_that_fails_the_name_check_sends_no_row_back() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let check = repo.join("scripts/check/no-game-names.sh");
+        fs::create_dir_all(check.parent().unwrap()).unwrap();
+        fs::write(
+            &check,
+            "#!/bin/bash\ncd \"$(dirname \"$0\")/../..\"\nif git grep --untracked -nI hilltop -- '*.txt'; then echo 'no-game-names: names hilltop' >&2; exit 1; fi\n",
+        )
+        .unwrap();
+        fs::write(repo.join("base.txt"), "hilltop\n").unwrap();
+        commit_all(&repo, "a base that names hilltop");
+        let one = patch_of(d.path(), &repo, "one", &[("one.txt", "one")]);
+        let two = patch_of(d.path(), &repo, "two", &[("two.txt", "hilltop again")]);
+        hand(&paths, "one", &one);
+        hand(&paths, "two", &two);
+
+        for dry in [true, false] {
+            let mut calls = 0;
+            let t = train_said(&paths, &repos(&repo), dry, &mut |_: &Batch| {
+                calls += 1;
+                Ok("x".into())
+            })
+            .unwrap();
+            assert_eq!(calls, 0, "no gate is called on a tip that fails");
+            assert_eq!(t.fates.len(), 2);
+            for (h, f) in &t.fates {
+                assert!(
+                    matches!(f, Fate::Held(w) if w.contains("fails the name check before any patch")),
+                    "{}: {f:?}",
+                    h.row
+                );
+            }
+            assert_eq!(t.said.len(), 1, "{:?}", t.said);
+            assert!(t.said[0].contains("base.txt:1:hilltop"), "{:?}", t.said);
+            for r in ["one", "two"] {
+                assert_eq!(row(&paths, r)["status"], "in line");
+            }
+            assert_eq!(pending(&paths.home).len(), 2);
+        }
+
+        fs::remove_file(repo.join("base.txt")).unwrap();
+        commit_all(&repo, "the base names no game");
+        let fates = train_t(&paths, &repos(&repo), true, &mut |_: &Batch| Ok("x".into())).unwrap();
+        assert_eq!(fates[0].1, Fate::WouldGate("the tool gate".into()));
+        assert!(
+            matches!(&fates[1].1, Fate::Back(w) if w.contains("two.txt:1:hilltop")),
+            "{:?}",
+            fates[1].1
         );
     }
 
