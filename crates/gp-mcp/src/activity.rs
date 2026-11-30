@@ -191,6 +191,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("play", "Played", "playing"),
     ("propose", "Proposed", "proposing"),
     ("publish", "Published", "publishing"),
+    ("put", "Put", "putting"),
     ("read", "Read", "reading"),
     ("refine", "Refined", "refining"),
     ("run", "Ran", "running"),
@@ -587,6 +588,16 @@ mod tests {
         assert_eq!(changes(home, Some("rooftop")), 2);
         assert_eq!(changes(home, Some("tp")), 1);
         assert_eq!(cut("one two three four", 9), "one two...");
+    }
+
+    /// A phrase may say "put" (a theme's stage put on the page), so the verb
+    /// has its forms (stage-activity-verb-put).
+    #[test]
+    fn a_put_reads_put_and_putting() {
+        assert_eq!(
+            VERBS.iter().find(|v| v.0 == "put").copied(),
+            Some(("put", "Put", "putting"))
+        );
     }
 
     #[test]
