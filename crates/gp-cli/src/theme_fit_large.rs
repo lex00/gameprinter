@@ -430,6 +430,32 @@ pub(crate) fn conform(
     Some(Conformed { img, outline })
 }
 
+/// What starts a note in art.txt for a `#+ recolor` line a fit took off a
+/// sprite it drew (`# fit-cut recolor NAME ...`): no page reads it, so the
+/// page draws the fitted picture, and the next fit cuts its new picture
+/// by it as it did the first (row fit-keeps-cut-rules).
+const FIT_CUT: &str = "# fit-cut ";
+
+/// The rules a fit works by: the theme's art.txt as the page reads it, and
+/// each `recolor` an earlier fit kept as a note (`FIT_CUT`) that isn't a
+/// line of its own there.
+pub(crate) fn fit_rules(old: &str) -> Result<gp_present::art::ArtRules, String> {
+    let mut rules = gp_present::art::ArtRules::read(old)?;
+    let kept: String = old
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(FIT_CUT))
+        .map(|rest| format!("{} {rest}\n", gp_present::art::ADDED))
+        .collect();
+    let kept =
+        gp_present::art::ArtRules::read(&format!("{}\n{kept}", gp_present::art::ART_HEADER))?;
+    for rc in kept.recolor {
+        if !rules.recolor.contains(&rc) {
+            rules.recolor.push(rc);
+        }
+    }
+    Ok(rules)
+}
+
 /// A new picture for a sprite the theme cuts (`#+ recolor NAME box=...`
 /// clearing every pen in a box: the original's glass cut out of a guest,
 /// where the theme lays its own glass and the game draws the drink inside
@@ -864,8 +890,7 @@ pub(crate) fn fit_large(
     }
     let art_path = theme.join("art.txt");
     let old = fs::read_to_string(&art_path).unwrap_or_else(|_| "gp-art 1\n".into());
-    let rules = gp_present::art::ArtRules::read(&old)
-        .map_err(|e| anyhow::anyhow!("{}: {e}", art_path.display()))?;
+    let rules = fit_rules(&old).map_err(|e| anyhow::anyhow!("{}: {e}", art_path.display()))?;
     let has_scale = old.lines().any(|l| l.trim_start().starts_with("scale "));
     let scale = scale_arg
         .or_else(|| has_scale.then_some(rules.scale))
@@ -1163,13 +1188,19 @@ pub(crate) fn fit_large(
         }
         // A recolored sprite is drawn as the board draws it, so the page
         // would show the original in place of our picture: its recolor
-        // lines go (our picture already holds the same cut, theme_cut).
+        // lines go (our picture already holds the same cut, theme_cut),
+        // each kept as a note the next fit reads its cut from again (row
+        // fit-keeps-cut-rules: a refit lost the glass and tap cuts).
         if let Some(rest) = t.strip_prefix("#+ recolor ")
             && rest
                 .split_whitespace()
                 .next()
                 .is_some_and(|b| drawn.contains_key(b))
         {
+            let note = format!("{FIT_CUT}recolor {}", rest.trim_end());
+            if !old.lines().any(|o| o.trim() == note) && !text.lines().any(|o| o == note) {
+                let _ = writeln!(text, "{note}");
+            }
             continue;
         }
         if t.starts_with("scale ") {

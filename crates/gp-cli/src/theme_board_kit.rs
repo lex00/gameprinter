@@ -1336,6 +1336,145 @@ screen = "stage"
         );
     }
 
+    /// The row fit-keeps-cut-rules's measure: fitting twice over the same
+    /// theme leaves every recolor line the theme had before the first fit
+    /// (as the fit reads them), and the second fit's picture is cut by
+    /// them as the first's was, with no `#+ recolor` left for the page to
+    /// draw the original by.
+    #[test]
+    fn a_second_fit_keeps_the_cut_rules_of_the_first() {
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        // The theme cuts a glass out of the player: every pen in a box.
+        let clear: Vec<String> = (1..16).map(|p| format!("{p}=-")).collect();
+        let cut = format!(
+            "#+ recolor sprite-player-02 box=12,12,17,17 {}",
+            clear.join(" ")
+        );
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(&art_path, format!("gp-art 1\n{cut}\n")).unwrap();
+        let before = crate::theme_fit_large::fit_rules(&format!("gp-art 1\n{cut}\n"))
+            .unwrap()
+            .recolor;
+        assert_eq!(before.len(), 1);
+
+        // One cell, a green body on the key.
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut grid = gp_theme::pix::Rgba::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                let body = (4..28).contains(&x) && (4..28).contains(&y);
+                grid.set(
+                    x,
+                    y,
+                    if body {
+                        [0, 200, 0, 255]
+                    } else {
+                        [255, 0, 255, 255]
+                    },
+                );
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [32, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![SheetCell {
+                    cell: "A01".into(),
+                    slot: "entity.player".into(),
+                    label: "a cell".into(),
+                    frames: vec![0],
+                    frame_names: vec!["02".into()],
+                    rect: [0, 0, 32, 32],
+                    body: [0, 0, 32, 32],
+                    size: [32, 32],
+                    anchor: String::new(),
+                    baseline: 32,
+                    pose: String::new(),
+                    keep: None,
+                    pictures: Vec::new(),
+                    parts: Vec::new(),
+                    mirrored: Vec::new(),
+                }],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        for fit in ["first", "second"] {
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                None,
+                None,
+                &[],
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("the {fit} fit: {e:#}"));
+            let art = std::fs::read_to_string(&art_path).unwrap();
+            let rules = crate::theme_fit_large::fit_rules(&art).unwrap();
+            for rc in &before {
+                assert!(
+                    rules.recolor.contains(rc),
+                    "the {fit} fit lost {rc:?}:\n{art}"
+                );
+            }
+            assert!(
+                !art.lines().any(|l| l.starts_with("#+ recolor")),
+                "the page would draw the original after the {fit} fit:\n{art}"
+            );
+            let file = art
+                .lines()
+                .filter_map(|l| l.strip_prefix("pic sprite-player-02 "))
+                .find_map(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("no pic line after the {fit} fit:\n{art}"));
+            let pic = gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap();
+            assert_eq!(pic.get(14, 14)[3], 0, "the {fit} fit's glass isn't cut");
+            assert!(pic.get(20, 20)[3] >= 128, "the {fit} fit drew no body");
+        }
+    }
+
     /// The made-up board's model with a figure of three objects: the
     /// body's legs (a code and the one beside it, a room a row of
     /// `lights`), a head over them and a tray beside them (one row only,
