@@ -275,6 +275,15 @@ pub enum LoopCmd {
         /// newest published gp (crate::port_run).
         #[arg(long, value_name = "GAME")]
         move_on: Option<String>,
+        /// The branch of gameprinter work is in progress on; "" for none.
+        /// While it is set the tool gate lands what is meant for main
+        /// there (made from main at its first landing), tools workers'
+        /// trees start from it, its builds are the published gp and the
+        /// page's, and gp loop train fast-forwards main to it once no tools
+        /// hand-in waits, then clears it. gp loop health calls a landing
+        /// on main meanwhile a problem.
+        #[arg(long, value_name = "BRANCH")]
+        in_progress: Option<String>,
     },
     /// Mark an open step wrong, with why: the loop halts (next emits no
     /// steps, gp_run runs none, the runner starts no worker) until a change
@@ -428,6 +437,14 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
         }
     );
     let limits = format!("{limits}\n{}", limits_text(&s.runner));
+    let limits = if s.in_progress.trim().is_empty() {
+        format!("{limits}\nin progress: no branch; the tool gate lands on main")
+    } else {
+        format!(
+            "{limits}\nin progress: {}; the tool gate lands there and gp loop train merges it into main once nothing is in flight",
+            s.in_progress.trim()
+        )
+    };
     format!(
         "steps required by gp_run: {}\nquest-log items of: {}{}\nrunner: {}, at most {} workers, model {}, effort {}{}{limits}",
         w(s.steps_required),
@@ -780,8 +797,12 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             hold,
             go_on,
             move_on,
+            in_progress,
         } => {
             let home = &paths.home;
+            if let Some(b) = in_progress {
+                crate::in_progress::set(home, b)?;
+            }
             let was = gp_mcp::steps::settings(home);
             let held = new_hold(&was.hold, hold.as_deref(), go_on.as_deref())
                 .map_err(anyhow::Error::msg)?;
@@ -1634,6 +1655,14 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // The hand-ins waiting for the train, and how many still applied on
     // the tip when the last landing tried them (crate::loop_train::sweep).
     ok(&mut lines, crate::loop_train::health_line(home));
+    // The in-progress branch of gameprinter, and a landing on main while
+    // it is set (crate::in_progress).
+    let tool_repo = crate::repo::built().filter(|r| r.join(".git").exists());
+    match crate::in_progress::health_line(home, tool_repo.as_deref()) {
+        Some(Ok(l)) => ok(&mut lines, l),
+        Some(Err(l)) => bad(&mut lines, &mut problems, l),
+        None => {}
+    }
     // The gates' locks (the model gate's and the tool gate's): who holds
     // each, and a holder that logs no step or names no pid
     // (gate-lock-orphan) is a problem.

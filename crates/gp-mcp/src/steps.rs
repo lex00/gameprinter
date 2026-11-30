@@ -36,6 +36,12 @@ pub struct Settings {
     /// their gaps and no trouble is filed for their rows, while their tool
     /// rows go on. `gp loop set --hold` sets it, `--go-on` lifts it.
     pub hold: Vec<String>,
+    /// The home's in-progress branch of gameprinter (`gp loop set
+    /// --in-progress`), empty for none: while it is set the tool gate lands
+    /// what is meant for main there, its builds are the published gp, and
+    /// gp loop train fast-forwards main to it once nothing is in flight
+    /// (crates/gp-cli/src/in_progress.rs).
+    pub in_progress: String,
 }
 
 impl Settings {
@@ -594,6 +600,7 @@ mod tests {
             },
             games: vec!["rooftop".into()],
             hold: vec!["hilltop".into()],
+            in_progress: "batch".into(),
         };
         save(&home, &s).unwrap();
         assert_eq!(settings(&home), s);

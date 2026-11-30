@@ -1363,6 +1363,10 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let repo = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?);
     let onto = gate::onto_branch(a.onto.as_deref(), &repo, false)?;
+    // A landing meant for main (--onto main, as workers give it, or a
+    // checkout of main) goes to the home's in-progress branch while one is
+    // set; gp loop train merges it into main (crate::in_progress).
+    let onto = crate::in_progress::onto(&paths.home, &repo, &onto)?;
     let home = gate::gate_home(a.home.as_deref())?;
     // The tool gate's own lock and queue: a model gate lands in the games
     // checkout, holds gate.lock and runs beside this one (gate_hold::Lane).

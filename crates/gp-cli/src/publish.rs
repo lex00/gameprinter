@@ -192,6 +192,8 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
 /// holds nothing back: a history rebased under the link (a release's
 /// version commit on origin/main, local main's landings put after it)
 /// leaves it on a commit main no longer has, and the link moves off it.
+/// While the home has an in-progress branch, a build landed on another
+/// branch never takes the link (crate::in_progress::holds_link).
 pub(crate) fn publish(
     home: &Path,
     binary: &Path,
@@ -218,6 +220,15 @@ pub(crate) fn publish(
     fs::rename(&tmp, &dest)?;
 
     let link = bin.join("gp");
+    // While a branch is in progress its builds hold the link: a build
+    // landed on main (or any other branch) is published beside it only
+    // (crate::in_progress).
+    if let Some(why) = crate::in_progress::holds_link(home, onto) {
+        let line = format!("published {short} at {}; {why}", dest.display());
+        lines.push(line.clone());
+        prune(&bin, &link);
+        return Ok(line);
+    }
     let held = fs::read_link(&link).ok().and_then(|p| commit_of(&p));
     // A linked commit the repo doesn't know, or one `onto` doesn't hold (a
     // rebased history), doesn't block.

@@ -2283,6 +2283,19 @@ pub(crate) fn run_train(
             "stopped by a signal: the gate it ran is ended and its scratch worktree removed; the rows it decided are set, the rest held in line with their hand-ins for the next train".into(),
         );
     }
+    // The in-progress branch is merged into main once no tools hand-in
+    // waits for a train (crate::in_progress).
+    if !dry_run
+        && !stopped
+        && let Some(tools) = repos.tools.as_deref()
+    {
+        let in_flight: Vec<String> = self::pending(&paths.home)
+            .iter()
+            .filter(|h| h.repo == "tools")
+            .map(|h| format!("{}/{}", h.game, h.row))
+            .collect();
+        lines.extend(crate::in_progress::merge(&paths.home, tools, &in_flight));
+    }
     let mut out = Outcome::ok(
         json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped}),
         format!("{head}\n{}", lines.join("\n")),

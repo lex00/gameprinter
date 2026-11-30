@@ -2954,8 +2954,9 @@ fn left_of(report: &str) -> String {
         .join(" ")
 }
 
-/// The worker's worktree, made from main the first time, with whether its
-/// branch was made from main just now (so its pending patches go on it).
+/// The worker's worktree, made from main (a tools step's from the
+/// in-progress branch while one is set) the first time, with whether its
+/// branch was made just now (so its pending patches go on it).
 fn worktree(setup: &Setup, id: &str, games: bool) -> anyhow::Result<(PathBuf, String, bool)> {
     // A game's step works in the games checkout (in_games); any other
     // step in the repo the agent works on.
@@ -2983,10 +2984,18 @@ fn worktree(setup: &Setup, id: &str, games: bool) -> anyhow::Result<(PathBuf, St
         ],
     )
     .is_ok();
+    // A tools step's tree starts from the home's in-progress branch while
+    // one is set, so the worker builds on the landings main doesn't have
+    // yet (crate::in_progress).
+    let from = if games {
+        crate::in_progress::MAIN.to_owned()
+    } else {
+        crate::in_progress::onto(&setup.home, repo, crate::in_progress::MAIN)?
+    };
     if has_branch {
         super::work::git_ok(repo, &["worktree", "add", "-q", &p, &branch])?;
     } else {
-        super::work::git_ok(repo, &["worktree", "add", "-q", "-b", &branch, &p, "main"])?;
+        super::work::git_ok(repo, &["worktree", "add", "-q", "-b", &branch, &p, &from])?;
     }
     Ok((path, branch, !has_branch))
 }

@@ -83,6 +83,7 @@ mod hints;
 mod hook_closure;
 mod host;
 mod hosted;
+mod in_progress;
 mod interp;
 mod interp_args;
 mod interp_draws;
