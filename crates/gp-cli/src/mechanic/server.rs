@@ -1887,7 +1887,19 @@ fn poses_route(
         }
         ("POST", [cell, "generate"]) => {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            match pose_generate(paths, &run, cell, v["prompt"].as_str().unwrap_or("")) {
+            let models: Vec<String> = v["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::to_owned))
+                .collect();
+            match pose_generate(
+                paths,
+                &run,
+                cell,
+                v["prompt"].as_str().unwrap_or(""),
+                &models,
+            ) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -1899,7 +1911,24 @@ fn poses_route(
                 Err(e) => Response::error(409, &e),
             }
         }
-        ("GET" | "HEAD", [cell, "thumb.png"]) => match pose_thumb(&run, cell) {
+        ("GET" | "HEAD", [cell, "thumb.png"]) => {
+            let theme_dir = super::live::own_themes(paths, game)
+                .into_iter()
+                .find(|(id, _)| id == theme)
+                .map(|(_, d)| d);
+            match theme_dir
+                .and_then(|d| pose_now(&run, &d, cell))
+                .or_else(|| pose_thumb(&run, cell))
+            {
+                Some(b) => Response::bytes("image/png", b),
+                None => Response::error(404, &format!("{cell} has no picture yet")),
+            }
+        }
+        ("GET" | "HEAD", [cell, "ref", tag]) => match pose_ref(&run, cell, tag) {
+            Some(b) => Response::bytes("image/png", b),
+            None => Response::error(404, &format!("{cell} sends no picture @{tag}")),
+        },
+        ("GET" | "HEAD", [cell, "orig.png"]) => match pose_thumb(&run, cell) {
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} has no picture yet")),
         },
@@ -1912,6 +1941,108 @@ fn poses_route(
         }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+/// A reference picture a pose's call sends, by its tag (owner
+/// 2026-11-29: the prompt names a character reference; show it): @orig the
+/// original, @outline its silhouette, and each TAG=FILE the run's last
+/// enhance run gave (--face, --character, --shape).
+fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
+    let safe = gp_mcp::pose::safe(cell);
+    match tag {
+        "orig" => pose_thumb(run, cell),
+        "outline" => fs::read(run.join("pieces").join(format!("{safe}.outline.png"))).ok(),
+        _ => {
+            let a = enhance_args(run).ok()?;
+            a.face
+                .iter()
+                .chain(&a.character)
+                .chain(&a.shape)
+                .find_map(|kv| kv.split_once('=').filter(|(t, _)| *t == tag))
+                .and_then(|(_, f)| fs::read(f).ok())
+        }
+    }
+}
+
+/// A pose as the theme draws it now (owner 2026-11-29: the editor shows
+/// the new sprites, not only the old): the cell's parts (`sheets.json`,
+/// each game picture at its place in game pixels) drawn from the theme's
+/// own pictures (`art.txt` `pic` lines, at its `scale`), a colour bank's
+/// picture (`NAME@N`) where the theme has no plain one. None when the
+/// theme draws none of its parts.
+fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
+    use gp_theme::pix::Rgba;
+    let art = fs::read_to_string(theme_dir.join("art.txt")).ok()?;
+    let mut scale = 1u32;
+    let mut pics: std::collections::HashMap<String, (String, i64, i64)> =
+        std::collections::HashMap::new();
+    for l in art.lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.as_slice() {
+            ["scale", k, ..] => scale = k.parse().unwrap_or(1).max(1),
+            ["pic", name, file, _, _, dx, dy, ..] => {
+                pics.insert(
+                    (*name).to_owned(),
+                    (
+                        (*file).to_owned(),
+                        dx.parse().unwrap_or(0),
+                        dy.parse().unwrap_or(0),
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    let sheets: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
+    let c = sheets["sheets"]
+        .as_array()?
+        .iter()
+        .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+        .find(|c| c["cell"].as_str() == Some(cell))?;
+    let size: Vec<u32> = c["size"]
+        .as_array()?
+        .iter()
+        .filter_map(|n| n.as_u64().map(|n| n as u32))
+        .collect();
+    let [w, h] = size[..] else { return None };
+    let mut out = Rgba::new(w * scale, h * scale);
+    let mut drew = false;
+    for p in c["parts"].as_array().into_iter().flatten() {
+        let Some(name) = p["picture"].as_str() else {
+            continue;
+        };
+        let found = pics
+            .get(name)
+            .or_else(|| (0..4).find_map(|b| pics.get(&format!("{name}@{b}"))));
+        let Some((file, dx, dy)) = found else {
+            continue;
+        };
+        let Ok(img) = Rgba::load(&theme_dir.join(file)) else {
+            continue;
+        };
+        let at = |k: &str| p["at"][if k == "x" { 0 } else { 1 }].as_i64().unwrap_or(0);
+        let (ox, oy) = (
+            (at("x") + dx) * i64::from(scale),
+            (at("y") + dy) * i64::from(scale),
+        );
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let px = img.get(x, y);
+                let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
+                if px[3] >= 128
+                    && tx >= 0
+                    && ty >= 0
+                    && (tx as u32) < out.width
+                    && (ty as u32) < out.height
+                {
+                    out.set(tx as u32, ty as u32, px);
+                }
+            }
+        }
+        drew = true;
+    }
+    drew.then(|| out.png())
 }
 
 /// A pose's picture for the editor's lists (owner 2026-11-29: a sprite
@@ -1985,7 +2116,13 @@ fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, Strin
 /// GENERATE: the pose's whole prompt kept in its record, then one call for
 /// it alone, made again (paid again) as the run's last enhance run made
 /// its calls, in a thread of its own; its state in `making_path`.
-fn pose_generate(paths: &Paths, run: &Path, cell: &str, prompt: &str) -> Result<(), String> {
+fn pose_generate(
+    paths: &Paths,
+    run: &Path,
+    cell: &str,
+    prompt: &str,
+    models: &[String],
+) -> Result<(), String> {
     use gp_mcp::pose;
     if pose::approved(run, cell) {
         return Err(format!(
@@ -2008,12 +2145,29 @@ fn pose_generate(paths: &Paths, run: &Path, cell: &str, prompt: &str) -> Result<
     a.no_fit = true;
     said(json!({"state": "making", "at_ms": now_ms()}));
     let (paths, run, cell) = (paths.clone(), run.to_owned(), cell.to_owned());
+    // One call for each model ticked (owner 2026-11-29: side by side with
+    // different models), one after another, each its own candidate; none
+    // ticked is the run's own model.
+    let models: Vec<String> = if models.is_empty() {
+        vec![a.enhance_model.clone()]
+    } else {
+        models.to_vec()
+    };
     std::thread::spawn(move || {
-        let r = crate::theme_generate::run(&a, &paths);
-        let v = match r {
-            Ok(o) if o.exit == 0 => json!({"state": "done", "at_ms": now_ms()}),
-            Ok(o) => json!({"state": "failed", "why": o.text, "at_ms": now_ms()}),
-            Err(e) => json!({"state": "failed", "why": format!("{e:#}"), "at_ms": now_ms()}),
+        let mut failed = Vec::new();
+        for m in &models {
+            let mut a = a.clone();
+            a.enhance_model.clone_from(m);
+            match crate::theme_generate::run(&a, &paths) {
+                Ok(o) if o.exit == 0 => {}
+                Ok(o) => failed.push(format!("{m}: {}", o.text)),
+                Err(e) => failed.push(format!("{m}: {e:#}")),
+            }
+        }
+        let v = if failed.is_empty() {
+            json!({"state": "done", "at_ms": now_ms()})
+        } else {
+            json!({"state": "failed", "why": failed.join("; "), "at_ms": now_ms()})
         };
         let _ = fs::write(making_path(&run, &cell), v.to_string());
     });

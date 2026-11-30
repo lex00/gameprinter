@@ -569,7 +569,7 @@ pub(crate) fn opened(paths: &Paths, rb: &Rebuild, rom: &[u8]) -> Result<Opened> 
 /// it by with the folder its look.txt is in, found again on every request
 /// so a theme's edit shows on the next load ([`themes_of`] with the game's
 /// folder).
-fn own_themes(paths: &Paths, game: &str) -> Vec<(String, PathBuf)> {
+pub(crate) fn own_themes(paths: &Paths, game: &str) -> Vec<(String, PathBuf)> {
     themes_of(paths, game, game_folder(game).as_deref())
 }
 

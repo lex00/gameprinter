@@ -87,9 +87,41 @@ function poses(label, ps) {
   say(`${label}: ${ps.length} poses. Pick one to edit it.`);
   ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list()));
   for (const p of ps) {
-    ul.append(card(thumb(p.cell, 128), `${p.cell}${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell)));
+    const pair = document.createElement("span");
+    pair.style.cssText = "display:flex;gap:6px";
+    const o = new Image();
+    o.src = api(`/${encodeURIComponent(p.cell)}/orig.png`);
+    o.alt = `${p.cell} original`;
+    o.loading = "lazy";
+    o.style.cssText = "height:128px;image-rendering:pixelated;background:#f0f";
+    o.onerror = () => { o.style.visibility = "hidden"; };
+    pair.append(o, thumb(p.cell, 128));
+    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell)));
   }
 }
+
+/** The models GENERATE can send a pose to; each ticked makes its own
+ *  candidate, side by side. */
+const MODELS = ["gpt_image_2", "nano_banana_2.1", "seedream5.5", "gemini_image3.1_flash", "gen4_image", "gen4_image_turbo"];
+function modelBoxes() {
+  let box = $("pose-models");
+  if (box) return box;
+  box = document.createElement("span");
+  box.id = "pose-models";
+  for (const m of MODELS) {
+    const l = document.createElement("label");
+    l.style.marginRight = "10px";
+    const c = document.createElement("input");
+    c.type = "checkbox";
+    c.value = m;
+    c.checked = m === "gpt_image_2";
+    l.append(c, ` ${m}`);
+    box.append(l);
+  }
+  $("pose-generate").before(box);
+  return box;
+}
+const ticked = () => [...modelBoxes().querySelectorAll("input:checked")].map((c) => c.value);
 
 /** The picked candidate drawn at the game's size, standing on the bottom. */
 function drawResult(v) {
@@ -129,9 +161,36 @@ function render(v) {
   const p = $("pose-prompt");
   if (document.activeElement !== p) p.value = v.prompt ?? "";
   p.disabled = !!v.approved;
-  $("pose-refs").textContent = `model ${v.model || "?"}, references ${(v.refs ?? []).join(", ") || "none"}`;
+  // The pictures the call sends, each by its tag, as the prompt names them.
+  const refs = $("pose-refs");
+  refs.replaceChildren(`REFERENCES SENT: `);
+  for (const t of v.refs ?? []) {
+    const f = document.createElement("figure");
+    f.style.cssText = "display:inline-block;margin:0 10px 0 0;text-align:center";
+    const i = new Image();
+    i.src = api(`/${encodeURIComponent(v.cell)}/ref/${encodeURIComponent(t)}`);
+    i.alt = `@${t}`;
+    i.style.cssText = "height:160px;image-rendering:pixelated;display:block";
+    const c = document.createElement("figcaption");
+    c.textContent = `@${t}`;
+    f.append(i, c);
+    refs.append(f);
+  }
+  modelBoxes();
   const ol = $("pose-candidates");
   ol.replaceChildren();
+  ol.style.cssText = "list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end";
+  // The original first, at the same height as every candidate.
+  if (v.original) {
+    const li = document.createElement("li");
+    const img = new Image();
+    img.src = api(`/${encodeURIComponent(v.cell)}/original.png`);
+    img.style.cssText = "height:256px;image-rendering:pixelated;display:block";
+    const t = document.createElement("span");
+    t.textContent = "THE ORIGINAL";
+    li.append(img, t);
+    ol.append(li);
+  }
   for (const c of v.candidates ?? []) {
     const li = document.createElement("li");
     li.dataset.sha = c.sha256;
@@ -144,8 +203,11 @@ function render(v) {
     const img = new Image();
     img.src = api(`/${encodeURIComponent(v.cell)}/${c.sha256}.png`);
     img.alt = `round ${c.round}`;
+    img.style.cssText = "height:256px;display:block";
+    li.style.cssText = "cursor:pointer;max-width:200px;font-size:12px";
+    li.style.outline = c.sha256 === (picked ?? v.picked) ? "3px solid #ff0" : "";
     const t = document.createElement("span");
-    t.textContent = `round ${c.round} · ${c.model} · ${c.credits} credits · outline ${c.outline == null ? "-" : `${Math.round(c.outline * 100)}%`}`;
+    t.textContent = `${c.model} · round ${c.round} · ${c.credits} cr · outline ${c.outline == null ? "-" : `${Math.round(c.outline * 100)}%`}`;
     li.append(img, t);
     li.addEventListener("click", () => { picked = c.sha256; render(shown); });
     ol.append(li);
@@ -188,6 +250,13 @@ async function post(what, body) {
   return v;
 }
 
+// Keys typed in the prompt are the prompt's, not the game's controls
+// (owner 2026-11-29: typing in the prompt box was broken; screen.js reads
+// every key on the window).
+for (const k of ["keydown", "keyup", "keypress"]) {
+  $("pose-prompt").addEventListener(k, (ev) => ev.stopPropagation());
+}
+
 $("poses-open").addEventListener("click", () => {
   const s = $("poses");
   s.hidden = !s.hidden;
@@ -195,7 +264,9 @@ $("poses-open").addEventListener("click", () => {
 });
 $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
-  const v = await post("generate", { prompt: $("pose-prompt").value });
+  const models = ticked();
+  if (!models.length) { $("pose-making").textContent = "tick at least one model"; return; }
+  const v = await post("generate", { prompt: $("pose-prompt").value, models });
   if (v) { render(v); void follow(open); }
 });
 $("pose-approve").addEventListener("click", async () => {
