@@ -160,7 +160,24 @@ function render(v) {
   } else o.hidden = true;
   const p = $("pose-prompt");
   if (document.activeElement !== p) p.value = v.prompt ?? "";
-  p.disabled = !!v.approved;
+  // A locked pose's prompt stays selectable and copyable, only not
+  // editable (owner 2026-11-29: copy a prompt from a locked one).
+  p.disabled = false;
+  p.readOnly = !!v.approved;
+  if (!$("pose-copy")) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "pose-copy";
+    b.textContent = "COPY PROMPT";
+    b.title = "Copy this pose's whole prompt, to paste into another pose";
+    b.addEventListener("click", async () => {
+      const t = $("pose-prompt").value;
+      try { await navigator.clipboard.writeText(t); }
+      catch { $("pose-prompt").select(); document.execCommand("copy"); }
+      $("pose-making").textContent = "prompt copied";
+    });
+    $("pose-generate").before(b);
+  }
   // The pictures the call sends, each by its tag, as the prompt names them.
   const refs = $("pose-refs");
   refs.replaceChildren(`REFERENCES SENT: `);
