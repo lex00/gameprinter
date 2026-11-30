@@ -664,6 +664,45 @@ runs now and which wait (RUNNING NOW, 1 OF 3; WAITS, 2 OF 3), and one it
 finished says LANDED, DONE or FAILED with its last line, then leaves a
 minute later.
 
+### The pose editor (not built yet)
+
+For a theme whose figures are made by `gp theme generate --enhance` from
+an arcade game's own frames, one panel per pose (a cell of the theme's
+sheet), opened from a POSES list (`#poses-open`, `#pose-list`) or by
+pointing at the figure in the game:
+
+- The original: the frame the pose stands for, cut out and drawn 4x, its
+  outline, the pose played over every game frame it stands for, and the
+  map of the game's sprites it covers with the theme's cut boxes (the
+  glass, the tap) drawn on.
+- The prompt: the whole prompt the pose's next call sends, seeded from the
+  game's shared template and editable for this pose alone, with the
+  references it sends (the original's piece, its outline, the face), the
+  model, the tries and the credits it would take. GENERATE runs
+  `gp theme generate --enhance --only CELL` with that prompt, in the
+  theme's run folder, so the call is in the same ledger.
+- The candidates: every result with its round, model, credits and outline
+  score; the person picks one.
+- The recipe: how the picked candidate becomes the game's picture, as
+  settings gp applies the same way every time (one even scale at the
+  original's height; the model's own edge unless another is chosen; the
+  prop boxes and pens to cut; a prop left out of the figure). No brush and
+  no hand cleanup: the point is a picture made in one go.
+- The result at the game's size on the screen, played beside the original,
+  with the pixels outside the original's outline and those short of it
+  marked. APPROVE locks the pose and puts its picture on the page.
+
+Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
+`gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
+model, references, recipe, the picked candidate's sha256 and whether it is
+approved. A fit made again from it gives the same picture, and an approved
+pose is left out of every later round and fit. The MCP tools `pose_show`,
+`pose_generate`, `pose_fit` and `pose_approve` read and write the same
+record. `poseEditor()` in `scripts/web/check-mechanic.mjs` is its check,
+on the arcade game the games repo's check passes, against a stand-in for
+Runway's API; it prints a skip line until the panel is built (row
+pose-editor).
+
 ## Routes
 
 | Route | What |

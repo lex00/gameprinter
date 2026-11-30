@@ -438,6 +438,7 @@ async function arcade() {
   if (!arcadeRom || !arcadeWasm || !arcadeGame) {
     await older("the arcade run", why);
     await older("the ROM set picker", `the screen page has no ROM set picker: it plays the set gp serve names, in its title; ${why}`);
+    console.log(`none the pose editor: it enhances an arcade game's own frames; ${why}`);
     return;
   }
   const game = arcadeGame.split("/").pop(), mech = "walk";
@@ -464,6 +465,7 @@ async function arcade() {
   await older("the ROM set picker", title.includes(" ON ")
     ? `the screen page has no ROM set picker: it plays the set gp serve names, in its title (${title})`
     : `the screen page has no ROM set picker, and its title names no set: ${title}`);
+  await poseEditor(game);
 }
 
 /** One server: gp serve hosts the screen page at /mechanic/GAME/ (its
@@ -1082,6 +1084,129 @@ async function besideTheOriginal() {
   await shot(page, "beside-original-360", false);
   ok("at 360 px the pair, its words and BEFORE and NEXT fit the window");
   if (errors.length) fail(`BESIDE THE ORIGINAL threw: ${errors.join("; ")}`);
+  await page.close();
+}
+
+/** A stand-in for Runway's API on a free port, as gp theme generate
+ * talks to it: POST /v1/text_to_image takes a task (its body kept in
+ * `calls`), GET /v1/tasks/ID says it SUCCEEDED with one picture, a disc
+ * made here, and GET /v1/organization gives a balance. Its address and
+ * the calls it took. */
+async function fakeRunway() {
+  const calls = [];
+  const srv = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => {
+      const addr = `http://127.0.0.1:${srv.address().port}`;
+      const send = (st, v, type = "application/json") => {
+        const b = type === "application/json" ? Buffer.from(JSON.stringify(v)) : v;
+        res.writeHead(st, { "Content-Type": type, "Content-Length": b.length, Connection: "close" });
+        res.end(b);
+      };
+      const task = req.url.match(/^\/v1\/tasks\/(t\d+)/), out = req.url.match(/^\/out\/t(\d+)\.png/);
+      if (req.method === "POST" && req.url.startsWith("/v1/text_to_image")) {
+        calls.push(JSON.parse(body));
+        send(200, { id: `t${calls.length}` });
+      } else if (task) send(200, { id: task[1], status: "SUCCEEDED", output: [`${addr}/out/${task[1]}.png`] });
+      else if (out) send(200, discPng(96, 128, [40 * Number(out[1]) % 256, 120, 200]), "image/png");
+      else if (req.url.startsWith("/v1/organization")) send(200, { creditBalance: 10000 });
+      else send(404, { error: req.url });
+    });
+  });
+  servers.push({ kill: () => srv.close() });
+  const addr = await new Promise((r) => srv.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${srv.address().port}`)));
+  return { addr, calls };
+}
+
+/** The pose editor (row pose-editor; docs/mechanic-page.md, "The pose
+ * editor"), on the arcade game arcade() made, in a made-up theme whose
+ * pictures come from gp theme generate --enhance against a stand-in for
+ * Runway's API, so nothing is paid. POSES lists the theme's poses; one
+ * opened shows its original (a 4x crop of the frame it stands for), the
+ * whole prompt its next call sends (editable), each candidate with its
+ * round, model, credits and outline score, and the picked one fitted at
+ * the game's own size beside the original. The prompt edited and
+ * GENERATE pressed runs gp theme generate for that pose alone (one call
+ * to the API, sending the edited prompt, in the run's ledger), and its
+ * result is a new candidate. APPROVE writes the pose's record
+ * (RUN/poses/CELL.toml: prompt, model, refs, recipe, the picked
+ * candidate's sha256, approved) and locks it: a later round of gp theme
+ * generate makes no call for it, and gp theme fit draws it the same,
+ * byte for byte. The MCP tools pose_show and pose_approve read and write
+ * the same record. */
+async function poseEditor(game) {
+  // Ignored until the pose editor is built: this check is the row's
+  // measure, and the landing that builds the panel takes this return off.
+  console.log("skip the pose editor (row pose-editor: the panel isn't built yet; this check is its measure)");
+  return;
+  const theme = "pose-check";
+  const dir = join(games, game, "themes", theme);
+  gpRun(["theme", "look", "new", game, dir]);
+  const runway = await fakeRunway();
+  const run = join(home, "work", "theme-runs", game, theme);
+  const extra = { RUNWAY_API_KEY: "check" };
+  const base = await gpServe(games);
+  const api = `${base}mechanic/${game}/api/poses`;
+  const list = await (await fetch(`${api}?look=${theme}`)).json();
+  const cell = list.poses?.[0]?.cell;
+  if (!cell) fail(`api/poses lists no pose of ${theme}: ${JSON.stringify(list).slice(0, 300)}`);
+  // The first round, from the command line, as a worker makes it.
+  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes"], extra);
+  if (runway.calls.length !== 1) fail(`the first round made ${runway.calls.length} calls, not 1`);
+  const sent = runway.calls[0].promptText;
+
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto(`${base}mechanic/${game}/?look=${theme}`);
+  await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
+  await page.click("#poses-open");
+  await until(`${cell} in the pose list`, () => page.isVisible(`#pose-list [data-cell="${cell}"]`));
+  await page.click(`#pose-list [data-cell="${cell}"]`);
+  const shown = await until(`${cell}'s panel`, () => page.evaluate(() => {
+    const o = document.querySelector("#pose-panel #pose-original img");
+    const r = document.querySelector("#pose-panel #pose-result canvas");
+    const c = [...document.querySelectorAll("#pose-panel #pose-candidates [data-sha]")];
+    if (!o?.complete || !o.naturalWidth || !r || !c.length) return null;
+    return {
+      orig: [o.naturalWidth, o.naturalHeight], prompt: document.querySelector("#pose-prompt")?.value ?? "",
+      result: [r.width, r.height], frame: (r.dataset.size ?? "").split("x").map(Number),
+      cands: c.map((e) => ({ round: e.dataset.round, model: e.dataset.model, credits: e.dataset.credits, outline: e.dataset.outline, sha: e.dataset.sha })),
+    };
+  }), 30000);
+  if (shown.prompt !== sent) fail(`the panel's prompt isn't the one its call sent:\n${shown.prompt}\n---\n${sent}`);
+  if (shown.result[0] !== shown.frame[0] || shown.result[1] !== shown.frame[1]) fail(`the result isn't drawn at the game's size: ${JSON.stringify(shown)}`);
+  if (shown.orig[0] !== 4 * shown.frame[0]) fail(`the original isn't a 4x crop: ${JSON.stringify(shown)}`);
+  for (const c of shown.cands) if (!c.round || !c.model || !c.credits || !(Number(c.outline) >= 0)) fail(`a candidate lacks its round, model, credits or outline: ${JSON.stringify(c)}`);
+  ok(`a pose opened shows its original at 4x, the whole prompt its call sent, ${shown.cands.length} candidate(s) with round, model, credits and outline, and the result at the game's size (${shown.frame.join("x")})`);
+  await shot(page, "pose-editor");
+
+  const edited = `${shown.prompt} Keep the apron white.`;
+  await page.fill("#pose-prompt", edited);
+  await page.click("#pose-generate");
+  await until("the new candidate", () => page.evaluate((n) => document.querySelectorAll("#pose-panel #pose-candidates [data-sha]").length > n, shown.cands.length), 120000);
+  if (runway.calls.length !== 2) fail(`GENERATE made ${runway.calls.length - 1} calls, not 1 (for ${cell} alone)`);
+  if (runway.calls[1].promptText !== edited) fail(`GENERATE didn't send the edited prompt: ${runway.calls[1].promptText}`);
+  const ledger = readFileSync(join(run, "ledger.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  if (ledger.filter((e) => String(e.call).includes(cell) && e.event === "downloaded").length < 2) fail(`GENERATE's call isn't in the run's ledger: ${ledger.slice(-3).map((e) => JSON.stringify(e)).join(" ")}`);
+  ok(`the prompt edited and GENERATE pressed ran gp theme generate for ${cell} alone, with the edited prompt, in the run's ledger, and its result is a new candidate`);
+
+  await page.click("#pose-panel #pose-candidates [data-sha]:last-child");
+  await page.click("#pose-approve");
+  const rec = join(run, "poses", `${cell}.toml`);
+  await until(`${rec} approved`, () => existsSync(rec) && /^approved = true$/m.test(readFileSync(rec, "utf8")));
+  const toml = readFileSync(rec, "utf8");
+  for (const k of ["prompt", "model", "refs", "recipe", "picked"]) if (!new RegExp(`^\\[?${k}\\b`, "m").test(toml)) fail(`${cell}.toml has no ${k}: ${toml}`);
+  const shown2 = await mcpClient().call("pose_show", { game, theme, cell });
+  if (!shown2?.approved || shown2.prompt !== edited) fail(`pose_show doesn't read the approved record: ${JSON.stringify(shown2).slice(0, 300)}`);
+  const drawn = readFileSync(join(dir, "theme", `${cell}.png`));
+  gpRun(["theme", "generate", game, "--style", "riso-site", "--enhance", "--only", cell, "--theme", dir, "--run", run, "--api", runway.addr, "--yes", "--again"], extra);
+  if (runway.calls.length !== 2) fail(`a round after APPROVE made a call for ${cell}`);
+  gpRun(["theme", "fit", game, "--large", "--theme", dir, "--run", run]);
+  if (!readFileSync(join(dir, "theme", `${cell}.png`)).equals(drawn)) fail(`a round or a fit after APPROVE changed ${cell}'s picture`);
+  ok(`APPROVE wrote ${cell}.toml (prompt, model, refs, recipe, the picked candidate), pose_show reads it, and a later round and fit leave the pose as it is`);
+  if (errors.length) fail(`the pose editor threw: ${errors.join("; ")}`);
   await page.close();
 }
 
