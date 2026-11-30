@@ -431,6 +431,8 @@ gp theme generate GAME --style NAME --only turn-hero,A07   # some refs, sheets, 
 | Fit, check | `gp theme fit GAME --sheets DIR -o RUN/theme --contact RUN/contact.png`, then `gp theme check GAME --theme RUN/theme --original` |
 | Retries | For each slot the check refuses, each of its cells on `gen4_image_turbo` (2 credits, the sheet's refs) pasted into its sheet's `out` at its `rect`, and a refused picture made again; then fit and check again, up to `--retries` rounds (default 2). What is still refused after that is for a person to pick |
 
+A picture of the theme's own that isn't one of the kit's cells (an effect bigger than the board's sprite, or with more frames than the board has codes) is one call: `gp theme generate GAME --style NAME --picture SPLASH --prompt FILE --ratio 128:32 [--model gpt_image_2] [--ref TAG=FILE]`. It sends FILE's words at the model's ratio nearest `--ratio` (default 1:1) on `--model` (default `gen4_image`), with only the pictures `--ref`, `--shape`, `--character`, `--face` and `--swap` name: no style board, turnaround or sheet, and no sheets.json is read or written. The result is `RUN/free/SPLASH.png`, not fitted or checked; the theme cuts it into its pictures.
+
 `--no-fit` stops after the downloads. `--concurrency` (default 2) is the tasks in flight at once: Runway's first tier runs 1 or 2 a model group, and more wait on its side as THROTTLED, which costs nothing.
 
 ### The key

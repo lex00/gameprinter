@@ -48,6 +48,32 @@ pub struct GenerateArgs {
     /// are added.
     #[arg(long, value_delimiter = ',')]
     pub only: Vec<String>,
+    /// One picture of the theme's own in place of the kit's cells: an
+    /// effect bigger than the board's sprite, or with more frames than the
+    /// board has codes (a strip of a glass breaking), made as one call with
+    /// --prompt's words, at --ratio, on --model, sent with only the
+    /// pictures --ref, --shape, --character, --face and --swap name (no
+    /// style board, turnaround or sheet, and no sheets.json read). Its
+    /// result is RUN/free/NAME.png, not fitted or checked: the theme cuts
+    /// it into its pictures (generate-free-picture).
+    #[arg(long, value_name = "NAME", requires = "prompt", conflicts_with_all = ["only", "enhance"])]
+    #[serde(default)]
+    pub picture: Option<String>,
+    /// With --picture: the file holding the words sent.
+    #[arg(long, value_name = "FILE", requires = "picture")]
+    #[serde(default)]
+    pub prompt: Option<PathBuf>,
+    /// With --picture: the picture's width to height (`128:32` for a strip
+    /// of four 32-pixel frames, default 1:1); the model's own ratio nearest
+    /// it is asked for.
+    #[arg(long, value_name = "W:H", requires = "picture")]
+    #[serde(default)]
+    pub ratio: Option<String>,
+    /// With --picture: the model it is made on (default gen4_image;
+    /// gpt_image_2 at --quality).
+    #[arg(long, requires = "picture", value_parser = ["gen4_image", "gen4_image_turbo", "gpt_image_2", "seedream5.5", "nano_banana_2.1", "gemini_image3.1_flash"])]
+    #[serde(default)]
+    pub model: Option<String>,
     /// A picture of your own sent with each selected call as `@TAG`
     /// (`TAG=FILE`, repeated): a line in its prompt asks the model to
     /// match its drawing style, outlines, shading and colors. A theme's
@@ -2537,6 +2563,52 @@ fn chrono_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// `--picture NAME`: one call of the theme's own, its words from --prompt,
+/// on --model at the model's ratio nearest --ratio, with no reference of
+/// the kit's (the pictures the person names are added after, as to any
+/// call). Its result goes to `RUN/free/NAME.png`.
+fn free_call(a: &GenerateArgs, name: &str, run: &Path) -> Result<Call> {
+    let file = a
+        .prompt
+        .as_deref()
+        .ok_or_else(|| anyhow!("--picture {name} takes --prompt FILE: the words sent"))?;
+    let prompt = fs::read_to_string(file)
+        .with_context(|| format!("reading --prompt {}", file.display()))?
+        .trim()
+        .to_owned();
+    let model = a.model.clone().unwrap_or_else(|| "gen4_image".into());
+    let want = a.ratio.as_deref().unwrap_or("1:1");
+    let ratio = if rw::ratios(&model).contains(&want) {
+        want.to_owned()
+    } else {
+        let wh: Vec<u32> = want
+            .split(':')
+            .filter_map(|n| n.trim().parse().ok())
+            .collect();
+        match wh[..] {
+            [w, h] if w > 0 && h > 0 => rw::nearest_ratio(&model, w, h),
+            _ => bail!("--ratio {want}: give the picture's width to height, W:H"),
+        }
+    };
+    let quality = (model == "gpt_image_2").then(|| a.quality.clone());
+    let credits = rw::credits(&model, &ratio, quality.as_deref(), 1)?;
+    Ok(Call {
+        id: format!("free:{name}"),
+        kind: "free".into(),
+        quality,
+        background: None,
+        prompt,
+        refs: Vec::new(),
+        out: run.join("free").join(format!("{}.png", safe(name))),
+        paste: None,
+        credits,
+        slots: Vec::new(),
+        cells: Vec::new(),
+        model,
+        ratio,
+    })
+}
+
 fn select(m: &Manifest, only: &[String]) -> Result<Vec<Call>> {
     if only.is_empty() {
         return Ok(m.calls.clone());
@@ -2696,8 +2768,15 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             .join(safe(&a.style))
     });
     fs::create_dir_all(&run)?;
+    let free = a
+        .picture
+        .as_deref()
+        .map(|n| free_call(a, n, &run))
+        .transpose()?;
     let sheets = match &a.sheets {
         Some(d) => d.clone(),
+        // A free picture reads no sheets.
+        None if free.is_some() => run.clone(),
         None => {
             let d = run.join("sheets");
             if !d.join("sheets.json").is_file() {
@@ -2720,7 +2799,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         }
     };
     // A guide made from the ROM goes to a service only when asked for.
-    if !a.rom_guides {
+    if !a.rom_guides && free.is_none() {
         let v: Value = serde_json::from_str(&fs::read_to_string(sheets.join("sheets.json"))?)?;
         let rom: Vec<String> = v["pictures"]
             .as_array()
@@ -2736,9 +2815,15 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             );
         }
     }
-    let manifest = Manifest::read(&sheets, &a.quality)?;
+    let manifest = if free.is_some() {
+        Manifest::default()
+    } else {
+        Manifest::read(&sheets, &a.quality)?
+    };
     let rom_game = tdir.join("roms.toml").is_file();
-    let mut calls = if a.enhance {
+    let mut calls = if let Some(c) = free {
+        vec![c]
+    } else if a.enhance {
         if !rom_game {
             bail!(
                 "--enhance redraws the original's own frames, so it is for a game played from the player's ROM (one with a roms.toml)"
@@ -3304,7 +3389,8 @@ fn paid_run(
     }
     let mut rounds = Vec::new();
     let mut post = json!(null);
-    if !a.no_fit && first.stopped.is_none() {
+    // A free picture is the theme's to cut: no kit to fit it into.
+    if !a.no_fit && a.picture.is_none() && first.stopped.is_none() {
         let theme = run.join("theme");
         for round in 0..=a.retries {
             let mut fit = gp()?;
@@ -3786,6 +3872,133 @@ mod tests {
         assert!(e.contains("nothing was sent") && e.contains("zorp"), "{e}");
         let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap_or_default();
         assert!(ledger.trim().is_empty(), "no call in the ledger: {ledger}");
+    }
+
+    /// generate-free-picture: --picture makes one call of the theme's own,
+    /// its words, size and model as given and only the references named,
+    /// with no style board, sheet or sheets.json, so an effect bigger than
+    /// the board's sprite can be made through gp.
+    #[test]
+    fn a_free_picture_is_one_call_with_its_refs_and_size() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let game = tempfile::tempdir().unwrap();
+        fs::write(
+            game.path().join("template.toml"),
+            "[template]\nid = \"rooftop\"\n",
+        )
+        .unwrap();
+        let mine = tempfile::tempdir().unwrap();
+        let words = mine.path().join("splash.txt");
+        fs::write(&words, "A splash of water in four frames, left to right.\n").unwrap();
+        for f in ["can.png", "keeper.png"] {
+            fs::write(mine.path().join(f), Rgba::new(64, 64).png()).unwrap();
+        }
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let run_dir = home.path().join("run");
+        let arg = |p: &Path| p.to_str().unwrap().to_owned();
+        let parse = |extra: &[String]| {
+            let mut v: Vec<String> = [
+                "gp",
+                game.path().to_str().unwrap(),
+                "--style",
+                "paper",
+                "--run",
+                run_dir.to_str().unwrap(),
+                "--dry-run",
+                "--api",
+                "http://127.0.0.1:9",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            v.extend(extra.iter().cloned());
+            <Cli as clap::Parser>::try_parse_from(v).map(|c| c.a)
+        };
+        let a = parse(&[
+            "--picture".into(),
+            "splash".into(),
+            "--prompt".into(),
+            arg(&words),
+            "--ratio".into(),
+            "128:32".into(),
+            "--ref".into(),
+            format!("can={}", arg(&mine.path().join("can.png"))),
+            "--character".into(),
+            format!("keeper={}", arg(&mine.path().join("keeper.png"))),
+        ])
+        .unwrap();
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let calls = o.json["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "one call, no style board: {}", o.json);
+        let c = &calls[0];
+        assert_eq!(c["id"], "free:splash");
+        assert_eq!(c["model"], "gen4_image");
+        assert_eq!(c["ratio"], rw::nearest_ratio("gen4_image", 128, 32));
+        let tags: Vec<&str> = c["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["tag"].as_str())
+            .collect();
+        assert_eq!(tags, ["can", "keeper"]);
+        assert!(c["prompt_chars"].as_u64().unwrap() < 1000, "{c}");
+        assert_eq!(
+            c["out"].as_str().unwrap(),
+            run_dir.join("free/splash.png").to_str().unwrap()
+        );
+        assert!(
+            !run_dir.join("sheets").exists(),
+            "no sheets written for a free picture"
+        );
+
+        // Another model, at one of its own ratios.
+        let a = parse(&[
+            "--picture".into(),
+            "splash".into(),
+            "--prompt".into(),
+            arg(&words),
+            "--ratio".into(),
+            "1920:1088".into(),
+            "--model".into(),
+            "gpt_image_2".into(),
+            "--quality".into(),
+            "low".into(),
+        ])
+        .unwrap();
+        let o = run(&a, &paths).unwrap();
+        let c = &o.json["calls"][0];
+        assert_eq!(
+            (
+                c["model"].as_str(),
+                c["ratio"].as_str(),
+                c["quality"].as_str()
+            ),
+            (Some("gpt_image_2"), Some("1920:1088"), Some("low"))
+        );
+        assert_eq!(c["references"], json!([]));
+
+        // A free picture needs its words, and isn't a kit's cell.
+        assert!(parse(&["--picture".into(), "splash".into()]).is_err());
+        assert!(
+            parse(&[
+                "--picture".into(),
+                "splash".into(),
+                "--prompt".into(),
+                arg(&words),
+                "--only".into(),
+                "A01".into(),
+            ])
+            .is_err()
+        );
     }
 
     #[test]
