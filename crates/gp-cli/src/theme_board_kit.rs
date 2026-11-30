@@ -1481,6 +1481,76 @@ screen = "stage"
     /// first only; the other entity's picture keeps the body there.
     #[test]
     fn a_banked_fit_is_drawn_for_every_entity_showing_its_code() {
+        let (_d, art, out) = banked_guest_fit("", None);
+        let pic_of = |name: &str| banked_pic(&art, &out, name);
+        let player = pic_of("sprite-player-02@3");
+        let guest = pic_of("sprite-guest-02@3");
+        assert_eq!(player.get(14, 14)[3], 0, "the player's glass isn't cut");
+        assert!(
+            guest.get(14, 14)[3] >= 128,
+            "the guest lost his body where the player's glass is cut"
+        );
+        assert!(guest.get(20, 20)[3] >= 128, "the guest has no body");
+        assert!(
+            !art.lines().any(|l| l.starts_with("pic sprite-guest-02 ")),
+            "the guest's plain picture was drawn over:\n{art}"
+        );
+    }
+
+    /// The row fit-bank-copies-to-scene-entity, reopened: the other
+    /// entity's `NAME@3` drawn before, as a copy (placed by an earlier fit,
+    /// or a `pic` line with no record), is drawn again by the next fit; one
+    /// drawn from its own cell stays.
+    #[test]
+    fn a_banked_fit_draws_again_the_copies_an_earlier_one_made() {
+        let old = "pic sprite-guest-02@3 art/old.png 32 32 0 0\n";
+        for record in [
+            Some("gp-made-from 1\nplaced sprite-guest-02@3\n"),
+            Some("gp-made-from 1\ncell sheet-01 A01 sprite-player-02\n"),
+        ] {
+            let (_d, art, out) = banked_guest_fit(old, record);
+            let guest = banked_pic(&art, &out, "sprite-guest-02@3");
+            assert!(
+                guest.get(20, 20)[3] >= 128,
+                "the guest kept his old picture ({record:?}):\n{art}"
+            );
+            assert_eq!(
+                art.lines()
+                    .filter(|l| l.starts_with("pic sprite-guest-02@3 "))
+                    .count(),
+                1,
+                "{art}"
+            );
+        }
+        let (_d, art, _) = banked_guest_fit(
+            old,
+            Some("gp-made-from 1\ncell sheet-02 G01 sprite-guest-02@3\n"),
+        );
+        assert!(
+            art.lines().any(|l| l == old.trim_end()),
+            "the guest's own picture was drawn over:\n{art}"
+        );
+    }
+
+    /// A banked fit's picture of `name`, by its `pic` line in `art`.
+    fn banked_pic(art: &str, out: &Path, name: &str) -> gp_theme::pix::Rgba {
+        let file = art
+            .lines()
+            .filter_map(|l| l.strip_prefix(&format!("pic {name} ")))
+            .find_map(|l| l.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no pic line for {name}:\n{art}"));
+        gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap()
+    }
+
+    /// `gp theme fit --large --bank 3` of the player's cell 02, on a board
+    /// whose guest draws the same code, the theme cutting a glass out of
+    /// the player only; `before` is more of the theme's art.txt, `record`
+    /// its made-from.txt. Gives the folder, the art.txt fit wrote and the
+    /// theme's folder.
+    fn banked_guest_fit(
+        before: &str,
+        record: Option<&str>,
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("cab");
@@ -1520,11 +1590,21 @@ screen = "stage"
         std::fs::write(
             &art_path,
             format!(
-                "gp-art 1\n#+ recolor sprite-player-02 box=12,12,17,17 {}\n",
+                "gp-art 1\n#+ recolor sprite-player-02 box=12,12,17,17 {}\n{before}",
                 clear.join(" ")
             ),
         )
         .unwrap();
+        // An old picture, blank, for a `pic` line of `before`.
+        std::fs::create_dir_all(out.join("theme/art")).unwrap();
+        std::fs::write(
+            out.join("theme/art/old.png"),
+            gp_theme::pix::Rgba::new(32, 32).png(),
+        )
+        .unwrap();
+        if let Some(r) = record {
+            std::fs::write(out.join("theme").join("made-from.txt"), r).unwrap();
+        }
 
         let sheets = d.path().join("sheets");
         std::fs::create_dir_all(&sheets).unwrap();
@@ -1600,26 +1680,7 @@ screen = "stage"
         )
         .unwrap_or_else(|e| panic!("the fit: {e:#}"));
         let art = std::fs::read_to_string(&art_path).unwrap();
-        let pic_of = |name: &str| {
-            let file = art
-                .lines()
-                .filter_map(|l| l.strip_prefix(&format!("pic {name} ")))
-                .find_map(|l| l.split_whitespace().next())
-                .unwrap_or_else(|| panic!("no pic line for {name}:\n{art}"));
-            gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap()
-        };
-        let player = pic_of("sprite-player-02@3");
-        let guest = pic_of("sprite-guest-02@3");
-        assert_eq!(player.get(14, 14)[3], 0, "the player's glass isn't cut");
-        assert!(
-            guest.get(14, 14)[3] >= 128,
-            "the guest lost his body where the player's glass is cut"
-        );
-        assert!(guest.get(20, 20)[3] >= 128, "the guest has no body");
-        assert!(
-            !art.lines().any(|l| l.starts_with("pic sprite-guest-02 ")),
-            "the guest's plain picture was drawn over:\n{art}"
-        );
+        (d, art, out)
     }
 
     /// The made-up board's model with a figure of three objects: the

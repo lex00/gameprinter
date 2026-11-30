@@ -628,6 +628,29 @@ fn body_name(name: &str) -> &str {
     name.split_once('@').map_or(name, |(n, _)| n)
 }
 
+/// The theme's pictures drawn for their own name, which a fit of another
+/// entity's cell never draws over: those `made-from.txt` names under a
+/// `cell`, `picture` or `hand` line. A `placed` one, or one with a `pic`
+/// line and no record, is a copy. With no record at all every `pic` line
+/// is the theme's own.
+fn own_pictures(theme: &Path, rules: &gp_present::art::ArtRules) -> BTreeSet<String> {
+    let Ok(t) = fs::read_to_string(theme.join(MADE_FROM)) else {
+        return rules.pics.iter().map(|p| p.build.clone()).collect();
+    };
+    let mut own = BTreeSet::new();
+    for l in t.lines().skip(1) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let at = match w.first() {
+            Some(&"cell") => 3,
+            Some(&"picture") => 2,
+            Some(&"hand") => 1,
+            _ => continue,
+        };
+        own.extend(w.iter().skip(at).map(|n| (*n).to_owned()));
+    }
+    own
+}
+
 /// Whether the theme draws a figure's part partly: a board sprite it has
 /// `#+ recolor` rules for.
 fn drawn_partly(rules: &gp_present::art::ArtRules, name: &str) -> bool {
@@ -1249,6 +1272,7 @@ pub(crate) fn fit_large(
     // there): each sprite picture drawn now is drawn under every other
     // entity whose frames show its code, unless the theme draws that name.
     if let Some(l) = local.as_ref() {
+        let own = own_pictures(&theme, &rules);
         let mut more: Vec<(String, Drawn)> = Vec::new();
         for (name, d) in &drawn {
             let Some(rest) = name.strip_prefix("sprite-") else {
@@ -1286,7 +1310,12 @@ pub(crate) fn fit_large(
                     Some(k) => format!("{plain}@{k}"),
                     None => plain.clone(),
                 };
-                if drawn.contains_key(&n) || rules.pics.iter().any(|p| p.build == n) {
+                // A copy made before (placed by an earlier fit, or by hand
+                // with no record) is drawn again from this fit, so the
+                // other entity never keeps an old pose (row
+                // fit-bank-copies-to-scene-entity: after a second approval
+                // the scenes' guest still drew the first).
+                if drawn.contains_key(&n) || own.contains(&n) {
                     continue;
                 }
                 more.push((
