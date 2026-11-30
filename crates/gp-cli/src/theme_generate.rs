@@ -77,7 +77,9 @@ pub struct GenerateArgs {
     /// A picture of your own sent with each selected call as `@TAG`
     /// (`TAG=FILE`, repeated): a line in its prompt asks the model to
     /// match its drawing style, outlines, shading and colors. A theme's
-    /// finished pieces, say.
+    /// finished pieces, say. With --only it goes with the calls --only
+    /// names, not the references they pull in (so with --shape,
+    /// --character, --face and --swap).
     #[arg(long = "ref", value_name = "TAG=FILE")]
     pub with: Vec<String>,
     /// A picture sent with each selected call as `@TAG` (`TAG=FILE`,
@@ -2609,6 +2611,14 @@ fn free_call(a: &GenerateArgs, name: &str, run: &Path) -> Result<Call> {
     })
 }
 
+/// Whether `--only` names this call itself (its id, its id without the
+/// kind, or one of its slots), not only a call it needs.
+fn named(c: &Call, only: &[String]) -> bool {
+    let bare = c.id.split_once(':').map_or(c.id.as_str(), |x| x.1);
+    only.iter()
+        .any(|o| c.id == *o || bare == o || c.slots.contains(o))
+}
+
 fn select(m: &Manifest, only: &[String]) -> Result<Vec<Call>> {
     if only.is_empty() {
         return Ok(m.calls.clone());
@@ -2618,8 +2628,7 @@ fn select(m: &Manifest, only: &[String]) -> Result<Vec<Call>> {
     for o in only {
         let mut hit = false;
         for c in &m.calls {
-            let bare = c.id.split_once(':').map_or(c.id.as_str(), |x| x.1);
-            if c.id == *o || bare == o || c.slots.contains(o) {
+            if named(c, std::slice::from_ref(o)) {
                 picked.insert(c.id.clone());
                 hit = true;
             }
@@ -2872,7 +2881,13 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     } else {
         select(&manifest, &a.only)?
     };
-    // Pictures the person names go with every selected call.
+    // Pictures the person names go with every call --only names, and not
+    // with the references it pulls in (a style board's prompt would run
+    // past its model's limit); with no --only, with every call.
+    let gets: Vec<bool> = calls
+        .iter()
+        .map(|c| a.only.is_empty() || a.enhance || named(c, &a.only))
+        .collect();
     let mut named: Vec<PathBuf> = Vec::new();
     let asks = a
         .with
@@ -2934,7 +2949,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             fs::write(&out, flat.png())?;
             file = out;
         }
-        for c in &mut calls {
+        for (c, _) in calls.iter_mut().zip(&gets).filter(|x| *x.1) {
             c.refs.push((tag.clone(), Source::File(file.clone())));
             c.prompt.push_str(&format!(
                 "\nWhere @orig shows a {what}, draw the {what} in @{tag} in its place instead, preserving its look and feel carefully.\n"
@@ -2949,7 +2964,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             bail!("{flag} takes TAG=FILE, not `{w}`");
         };
         let file = PathBuf::from(file);
-        for c in &mut calls {
+        for (c, _) in calls.iter_mut().zip(&gets).filter(|x| *x.1) {
             c.refs.push((tag.to_owned(), Source::File(file.clone())));
             let tail = match flag {
                 "--shape" => ", and draw it new in the style above, not copied",
@@ -3999,6 +4014,53 @@ mod tests {
             ])
             .is_err()
         );
+
+        // A picture named with --only CELL goes with the cell's call alone,
+        // not with the style board and turnaround it pulls in.
+        let sheets = tempfile::tempdir().unwrap();
+        write_sheets(
+            sheets.path(),
+            "A hero turnaround in @style_board.",
+            "A stage in @style_board on @guide.",
+        );
+        let a = parse(&[
+            "--sheets".into(),
+            arg(sheets.path()),
+            "--only".into(),
+            "A01".into(),
+            "--ref".into(),
+            format!("can={}", arg(&mine.path().join("can.png"))),
+        ])
+        .unwrap();
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let by: Vec<(String, Vec<String>, u64)> = o.json["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_owned(),
+                    c["references"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|r| r["tag"].as_str().map(str::to_owned))
+                        .collect(),
+                    c["prompt_chars"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        let ids: Vec<&str> = by.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(ids, ["ref:style-board", "ref:turn-hero", "cell:A01"]);
+        assert_eq!(
+            by[0].2,
+            "A style board of folded paper.".len() as u64,
+            "the style board's prompt is as sheets.json gives it"
+        );
+        assert!(!by[0].1.contains(&"can".to_owned()), "{by:?}");
+        assert!(!by[1].1.contains(&"can".to_owned()), "{by:?}");
+        assert!(by[2].1.contains(&"can".to_owned()), "{by:?}");
     }
 
     #[test]
