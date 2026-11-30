@@ -345,6 +345,8 @@ pub fn list(run: &Path) -> Value {
                 "cell": cell,
                 "slot": c["slot"],
                 "label": c["label"],
+                "pose": c["pose"],
+                "sheet": s["id"],
                 "approved": approved(run, cell),
                 "candidates": candidates(run, cell).len(),
             }));
