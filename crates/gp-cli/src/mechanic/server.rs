@@ -1890,6 +1890,10 @@ fn poses_route(
             if mine.run_refs {
                 refs.extend(run_tags.iter().cloned());
             }
+            if let Some(l) = &mine.look {
+                refs.push("look".to_owned());
+                v["look"] = json!(l);
+            }
             v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
             v["run_refs_on"] = json!(mine.run_refs);
             v["run_tags"] = json!(run_tags);
@@ -1955,7 +1959,16 @@ fn poses_route(
             };
             let outline = v["outline"].as_bool().or(had.outline);
             let run_refs = v["run_refs"].as_bool().unwrap_or(had.run_refs);
-            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs});
+            let look = if v.get("look").is_some() {
+                v["look"]
+                    .as_str()
+                    .filter(|l| *l != *cell && picked_picture(&run, l).is_some())
+                    .map(str::to_owned)
+            } else {
+                had.look
+            };
+            let keep =
+                json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look});
             match fs::write(pose_refs_path(&run, cell), keep.to_string()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(500, &e.to_string()),
@@ -2032,9 +2045,11 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
     match tag {
         "orig" => pose_thumb(run, cell),
         "outline" => fs::read(run.join("pieces").join(format!("{safe}.outline.png"))).ok(),
-        t if t.starts_with("pose_") => {
-            fs::read(gp_mcp::pose::original_path(run, &t["pose_".len()..])).ok()
-        }
+        t if t.starts_with("pose_") => pose_thumb(run, &t["pose_".len()..]),
+        "look" => pose_settings(run, cell)
+            .look
+            .and_then(|l| picked_picture(run, &l))
+            .and_then(|f| fs::read(f).ok()),
         _ => {
             let a = enhance_args(run).ok()?;
             a.face
@@ -2122,6 +2137,10 @@ struct PoseRefs {
     poses: Vec<String>,
     outline: Option<bool>,
     run_refs: bool,
+    /// Another pose whose picked result goes as `@look`, for one rendering
+    /// and lighting across a character's poses (owner 2026-11-29: the
+    /// cowboy's poses had inconsistent lighting).
+    look: Option<String>,
 }
 
 fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
@@ -2146,7 +2165,18 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
         poses: list(&v["poses"]),
         outline: v["outline"].as_bool(),
         run_refs: v["run_refs"].as_bool().unwrap_or(false),
+        look: v["look"].as_str().map(str::to_owned),
     }
+}
+
+/// A pose's picked result (its record's picked candidate, else its last).
+fn picked_picture(run: &Path, cell: &str) -> Option<PathBuf> {
+    let sha = gp_mcp::pose::read(run, cell)
+        .map(|r| r.picked)
+        .filter(|p| !p.is_empty())
+        .or_else(|| gp_mcp::pose::candidates(run, cell).pop().map(|c| c.sha256))?;
+    let f = gp_mcp::pose::picture(run, cell, &sha);
+    f.is_file().then_some(f)
 }
 
 fn pose_refs(run: &Path, cell: &str) -> Vec<String> {
@@ -2349,6 +2379,9 @@ fn pose_generate(
         a.character.clear();
         a.shape.clear();
         a.with.clear();
+    }
+    if let Some(f) = mine.look.as_deref().and_then(|l| picked_picture(run, l)) {
+        a.with.push(format!("look={}", f.display()));
     }
     for p in mine.poses {
         let f = run

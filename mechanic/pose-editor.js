@@ -234,6 +234,23 @@ function render(v) {
   box("@outline (its silhouette)", v.outline_on, "outline");
   if ((v.run_tags ?? []).length) box(`the run's pictures (${v.run_tags.map((t) => "@" + t).join(", ")})`, v.run_refs_on, "run_refs");
   refs.after(opts);
+  // MATCH THE LOOK OF: another pose's picked result sent as @look.
+  const lookable = allPoses.filter((x) => x.cell !== v.cell && mine && x.group === mine.group && (x.candidates ?? 0) > 0);
+  if (lookable.length) {
+    const l = document.createElement("label");
+    l.style.marginLeft = "16px";
+    const sel = document.createElement("select");
+    sel.disabled = !!v.approved;
+    sel.append(new Option("none", ""));
+    for (const x of lookable) sel.append(new Option(`${x.cell}${x.approved ? " (approved)" : ""}`, x.cell));
+    sel.value = v.look ?? "";
+    sel.addEventListener("change", async () => {
+      const r = await post("refs", { look: sel.value || null });
+      if (r) render(r);
+    });
+    l.append("MATCH THE LOOK OF (its picked result goes as @look): ", sel);
+    opts.append(l);
+  }
   $("pose-more-refs")?.remove();
   if (same.length) {
     const row = document.createElement("div");
