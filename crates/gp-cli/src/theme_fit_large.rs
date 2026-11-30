@@ -1239,6 +1239,10 @@ pub(crate) fn fit_large(
     // A pose whose every picture another pose owns fits nothing, and is
     // still approved (row shared-picture-has-one-pose).
     let mut kept_shared = 0usize;
+    // Figures fit by scaling to the original's body box (owner 2026-11-30:
+    // that suits a flat object or a sign, and cut a character's head once
+    // the model left a prop out): named in the report.
+    let mut scaled: Vec<String> = Vec::new();
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -1294,6 +1298,9 @@ pub(crate) fn fit_large(
                 } else {
                     f64::from(s.scale)
                 };
+                if body.is_some() {
+                    scaled.push(c.cell.clone());
+                }
                 let Some(pic) = place(&src, box_at, per, c.size, scale, body, PAST) else {
                     missing.push(format!("{} {} (nothing drawn in it)", s.id, c.cell));
                     continue;
@@ -1756,6 +1763,15 @@ pub(crate) fn fit_large(
             list.join(", ")
         );
     }
+    if !scaled.is_empty() {
+        let _ = write!(
+            msg,
+            "\nwarning: {} figure{} scaled to fill the original's box, props included ({}). That suits a flat object or a sign. A character drawn without a prop the original holds comes out too big and is cut at its sprites' edges: make a character's poses with `gp theme generate --enhance` (the pose editor), which fit keeps where the model drew them.",
+            scaled.len(),
+            if scaled.len() == 1 { "" } else { "s" },
+            scaled.join(", ")
+        );
+    }
     let _ = write!(
         msg,
         "\nNext: `gp theme look check {} --game {}`",
@@ -1772,6 +1788,7 @@ pub(crate) fn fit_large(
             "theme": out, "scale": scale, "fitted": n, "missing": missing,
             "fit": by.way.word(), "outline": fits.scores,
             "conformed": fits.conformed, "make_again": again, "no_outline": fits.unknown,
+            "scaled_to_box": scaled,
         }),
         msg,
     ))
