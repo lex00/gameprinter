@@ -276,6 +276,24 @@ fn check_ancestor(pid: u32, up: &[(u32, String)]) -> bool {
         .any(|(p, c)| *p == pid && c.rsplit('/').next() == Some("just"))
 }
 
+/// Whether a GitHub Actions job started this gp: `GITHUB_ACTIONS` is
+/// `true` and the runner's job process (`Runner.Worker`) is one of this
+/// process's ancestors. Its gp calls are the workflow's own lines, pushed
+/// through a gate, not an agent's choice, even on a self-hosted runner whose
+/// service inherited an agent's variables
+/// (trouble-github-s-check-of-games-fails-on-main-at-a15b1a). The variable
+/// alone counts for nothing, so setting it in a shell passes nothing off.
+pub fn in_actions_job() -> bool {
+    actions_job(std::env::var("GITHUB_ACTIONS").ok().as_deref(), ancestors())
+}
+
+fn actions_job(github_actions: Option<&str>, up: &[String]) -> bool {
+    github_actions == Some("true")
+        && up
+            .iter()
+            .any(|c| c.rsplit(['/', '\\']).next() == Some("Runner.Worker"))
+}
+
 /// A worker's own write from its shell, not through gp_run: refused, so
 /// the step and the person's yes hold for it (a gate run from a shell asks
 /// no one). None when this gp may go on.
@@ -585,6 +603,35 @@ mod tests {
         assert!(!check_ancestor(30, &[]));
         // A program whose name only ends in just isn't one.
         assert!(!check_ancestor(5, &[(5, "/usr/bin/adjust".to_owned())]));
+    }
+
+    /// A gp a GitHub Actions job started is the workflow's own line: the
+    /// self-hosted runner's job inherits the agent's variables, and its
+    /// `gp game kit -o $RUNNER_TEMP/kit` was refused as an agent's write
+    /// (trouble-github-s-check-of-games-fails-on-main-at-a15b1a).
+    #[test]
+    fn a_gp_a_github_actions_job_started_is_the_workflows_own() {
+        let job: Vec<String> = [
+            "/opt/homebrew/bin/bash",
+            "/Users/someone/actions-runner/bin/Runner.Worker",
+            "/Users/someone/actions-runner/bin/Runner.Listener",
+            "/sbin/launchd",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert!(actions_job(Some("true"), &job));
+        // The variable with no runner above, or the runner with no variable.
+        let shell: Vec<String> = ["/bin/zsh", "claude", "/sbin/launchd"]
+            .map(String::from)
+            .to_vec();
+        assert!(!actions_job(Some("true"), &shell));
+        assert!(!actions_job(None, &job));
+        assert!(!actions_job(Some("false"), &job));
+        // A program whose name only ends in the runner's isn't it.
+        assert!(!actions_job(
+            Some("true"),
+            &["/tmp/MyRunner.Worker".to_owned()]
+        ));
     }
 
     #[test]

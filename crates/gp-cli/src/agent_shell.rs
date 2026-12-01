@@ -13,8 +13,10 @@
 //! A gp a gp started (gp_run's own commands, a gate's checks, gp serve's
 //! children) was decided where it was started, a test's home (in the temp
 //! folder) is a test's, and a gp `just check` or `just check-web` started
-//! (gp_mcp::steps::in_check) is the recipe's own line, so none is checked
-//! here. A write given the flag that makes it write nothing (`--check`,
+//! (gp_mcp::steps::in_check) is the recipe's own line, and so is one a
+//! GitHub Actions job started (gp_mcp::steps::in_actions_job: a
+//! self-hosted runner's job inherits an agent's variables), so none is
+//! checked here. A write given the flag that makes it write nothing (`--check`,
 //! `--dry-run`: gp_mcp::policy::READS_WITH) is decided as a read
 //! (read-only-flags-are-decided-as-reads).
 
@@ -139,7 +141,11 @@ pub(crate) fn check(cmd: &Command, m: &ArgMatches, name: &str) -> Option<String>
         return None;
     }
     // Only now the costlier checks: the process table and the home.
-    if gp_mcp::steps::test_home() || gp_mcp::steps::inside() || gp_mcp::steps::in_check() {
+    if gp_mcp::steps::test_home()
+        || gp_mcp::steps::inside()
+        || gp_mcp::steps::in_check()
+        || gp_mcp::steps::in_actions_job()
+    {
         return None;
     }
     let steps_required = gp_evidence::Paths::from_env()
