@@ -778,9 +778,21 @@ pub struct Scene {
     /// there down (core `present.screens_from_line`): a console whose
     /// picture is turned off partway down the frame.
     pub off_from: Option<(i64, [u8; 3])>,
+    /// By body: the figure it is drawn as part of, where one figure is
+    /// several bodies (a board's body with more sprites, each its own
+    /// draw): the bodies of one figure share the number. A body past the
+    /// end is a figure of its own, numbered as itself. A large-art look's
+    /// `#+ with` rule asks what the other bodies of a figure show.
+    pub figure: Vec<usize>,
 }
 
 impl Scene {
+    /// The figure body `i` is part of ([`Scene::figure`]).
+    #[must_use]
+    pub fn figure_of(&self, i: usize) -> usize {
+        self.figure.get(i).copied().unwrap_or(i)
+    }
+
     /// The order a frame paints its bodies in, the last on top: those
     /// behind the level, then those the game draws into the name table
     /// (background tiles, under every sprite), then the rest, then those in

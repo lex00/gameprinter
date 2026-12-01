@@ -77,6 +77,16 @@
 //!   rule that holds (its timed ones that hold, then its picture), and its
 //!   `on` `also` pictures are drawn in place of its plain ones; on any
 //!   other screen the plain rules hold, as before.
+//! - `#+ with PICTURE... pic ...`, `#+ with PICTURE... timed ...` and `#+
+//!   with PICTURE... also ...`: a `pic`, `timed` or `also` rule that holds
+//!   only while the figure the body is part of shows one of those pictures
+//!   (the body itself, or another body of the figure, [`Scene::figure`]):
+//!   a part many figures share, a hand every guest draws beside his own
+//!   body, drawn as one figure's picture only in that figure. Its `with`
+//!   rules come first (its timed ones that hold, then its picture), then
+//!   the `in`, `on` and plain ones, and its `with` `also` pictures that hold
+//!   are drawn in place of its others. A figure showing none of them draws
+//!   the part by its other rules, the game's own picture where it has none.
 //! - `#+ under ENTITY DX DY PIECE:FRAMES...`, after the `stage` line: a
 //!   stage piece drawn under every body of that entity (a board's body
 //!   whose picture is named `sprite-ENTITY-CODE`), whatever its pose: a
@@ -261,6 +271,9 @@ pub struct ArtRules {
     /// `#+ on SCREEN... pic|timed|also ...`: rules that hold only on those
     /// screens.
     pub on_screen: Vec<OnScreen>,
+    /// `#+ with PICTURE... pic|timed|also ...`: rules that hold only while
+    /// another part of the same figure shows one of those pictures.
+    pub with_figure: Vec<WithFigure>,
     /// `#+ under ENTITY DX DY PIECE:FRAMES...`: stage pieces drawn under an
     /// entity's bodies.
     pub under: Vec<Under>,
@@ -296,11 +309,23 @@ impl Default for ArtRules {
             region_pics: Vec::new(),
             region_timed: Vec::new(),
             on_screen: Vec::new(),
+            with_figure: Vec::new(),
             under: Vec::new(),
             rooms: Vec::new(),
             skipped: Vec::new(),
         }
     }
+}
+
+/// `#+ with PICTURE... RULE`: a `pic`, `timed` or `also` rule that holds
+/// only while the figure the body is part of ([`crate::Scene::figure`])
+/// shows one of `pictures` (the body itself, or another of its bodies): a
+/// part many figures share (a hand every guest draws beside his own body)
+/// drawn as one figure's picture only in that figure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithFigure {
+    pub pictures: Vec<String>,
+    pub rule: OnRule,
 }
 
 /// `#+ on SCREEN... RULE`: a `pic`, `timed` or `also` rule that holds only
@@ -598,6 +623,25 @@ impl ArtRules {
                     rule,
                 });
             }
+            ["with", rest @ ..] => {
+                let k = rest
+                    .iter()
+                    .position(|x| matches!(*x, "pic" | "timed" | "also"))
+                    .filter(|k| *k > 0)
+                    .ok_or(())?;
+                let (pictures, line) = rest.split_at(k);
+                let mut one = ArtRules::default();
+                one.rule(line)?;
+                let rule = match line[0] {
+                    "pic" => OnRule::Pic(one.pics.pop().ok_or(())?),
+                    "timed" => OnRule::Timed(one.timed.pop().ok_or(())?),
+                    _ => OnRule::Also(one.also.pop().ok_or(())?),
+                };
+                self.with_figure.push(WithFigure {
+                    pictures: names(pictures),
+                    rule,
+                });
+            }
             _ => return Err(()),
         }
         Ok(())
@@ -818,6 +862,13 @@ impl ArtRules {
             }
             named.extend(o.screens.iter().map(String::as_str));
         }
+        for o in &self.with_figure {
+            named.push(o.rule.build());
+            if let OnRule::Timed(Timed { after: Some(a), .. }) = &o.rule {
+                named.push(a);
+            }
+            named.extend(o.pictures.iter().map(String::as_str));
+        }
         for u in &self.under {
             named.extend(u.screens.iter().map(String::as_str));
         }
@@ -865,6 +916,7 @@ impl ArtRules {
         // number fell to the first file's, and that picture was drawn.
         self.also.iter().for_each(|a| add(&a.art.art));
         self.on_screen.iter().for_each(|o| add(o.rule.art()));
+        self.with_figure.iter().for_each(|o| add(o.rule.art()));
         out
     }
 }
@@ -993,6 +1045,12 @@ pub struct Art {
     on_screen: Vec<Vec<(Vec<u32>, InRegion)>>,
     /// By the build's picture: its `#+ on` `also` pictures, likewise.
     on_also: Vec<Vec<(Vec<u32>, AlsoAt)>>,
+    /// By the build's picture: its `#+ with` `pic` and `timed` rules, each
+    /// with the pictures (by number) one of which its figure must show, in
+    /// the order given.
+    with_figure: Vec<Vec<(Vec<u32>, InRegion)>>,
+    /// By the build's picture: its `#+ with` `also` pictures, likewise.
+    with_also: Vec<Vec<(Vec<u32>, AlsoAt)>>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
 }
@@ -1169,6 +1227,20 @@ impl Art {
                 scale: st.scale.max(1),
             });
         }
+        // An `#+ on` or `#+ with` rule's `pic` or `timed` rule resolved.
+        let held = |rule: &OnRule| match rule {
+            OnRule::Pic(a) => Some(InRegion::Pic(placed(&a.art))),
+            OnRule::Also(_) => None,
+            OnRule::Timed(t) => Some(InRegion::Timed(TimedAt {
+                from: t.from,
+                to: t.to,
+                every: t.every,
+                after: t.after.as_ref().map(|a| pic(a).unwrap_or(u32::MAX)),
+                wait: t.wait,
+                hide: t.hide,
+                art: placed(&t.art),
+            })),
+        };
         let mut on_screen = vec![Vec::new(); n];
         let mut on_also = vec![Vec::new(); n];
         for o in &rules.on_screen {
@@ -1176,24 +1248,25 @@ impl Art {
                 continue;
             };
             let on = screens_of(&o.screens);
-            match &o.rule {
-                OnRule::Pic(a) => on_screen[i as usize].push((on, InRegion::Pic(placed(&a.art)))),
-                OnRule::Also(a) => on_also[i as usize].push((on, also_at(a))),
-                OnRule::Timed(t) => {
-                    let after = t.after.as_ref().map(|a| pic(a).unwrap_or(u32::MAX));
-                    on_screen[i as usize].push((
-                        on,
-                        InRegion::Timed(TimedAt {
-                            from: t.from,
-                            to: t.to,
-                            every: t.every,
-                            after,
-                            wait: t.wait,
-                            hide: t.hide,
-                            art: placed(&t.art),
-                        }),
-                    ));
-                }
+            match (&o.rule, held(&o.rule)) {
+                (OnRule::Also(a), _) => on_also[i as usize].push((on, also_at(a))),
+                (_, Some(r)) => on_screen[i as usize].push((on, r)),
+                (_, None) => {}
+            }
+        }
+        // A `#+ with` rule's pictures the build hasn't got match no body;
+        // one with none of them never holds.
+        let mut with_figure = vec![Vec::new(); n];
+        let mut with_also = vec![Vec::new(); n];
+        for o in &rules.with_figure {
+            let Some(i) = pic(o.rule.build()) else {
+                continue;
+            };
+            let with: Vec<u32> = o.pictures.iter().filter_map(|b| pic(b)).collect();
+            match (&o.rule, held(&o.rule)) {
+                (OnRule::Also(a), _) => with_also[i as usize].push((with, also_at(a))),
+                (_, Some(r)) => with_figure[i as usize].push((with, r)),
+                (_, None) => {}
             }
         }
         let mut hud_layers = vec![false; n];
@@ -1241,6 +1314,8 @@ impl Art {
             regions,
             on_screen,
             on_also,
+            with_figure,
+            with_also,
             under,
             rules,
         })
@@ -1297,9 +1372,21 @@ impl Art {
     }
 
     /// The `also` pictures of build picture `pic` on level `level`: its
-    /// `#+ on` ones for that screen when it has any, else its plain ones,
-    /// whatever frames each is drawn on.
-    fn also_on(&self, pic: u32, level: Option<u32>) -> Vec<AlsoAt> {
+    /// `#+ with` ones whose figure shows one of their pictures (`shows`)
+    /// when any does, else its `#+ on` ones for that screen when it has
+    /// any, else its plain ones, whatever frames each is drawn on.
+    fn also_on(&self, pic: u32, level: Option<u32>, shows: &dyn Fn(&[u32]) -> bool) -> Vec<AlsoAt> {
+        let with: Vec<AlsoAt> = self
+            .with_also
+            .get(pic as usize)
+            .into_iter()
+            .flatten()
+            .filter(|(with, _)| shows(with))
+            .map(|(_, a)| *a)
+            .collect();
+        if !with.is_empty() {
+            return with;
+        }
         let on: Vec<AlsoAt> = self
             .on_also
             .get(pic as usize)
@@ -1342,6 +1429,16 @@ impl Art {
 
     fn is(v: &[bool], pic: u32) -> bool {
         v.get(pic as usize).copied().unwrap_or(false)
+    }
+
+    /// Whether the figure body `i` of scene `s` is part of shows one of
+    /// the pictures `pics` this frame: on that body or on another of the
+    /// figure's ([`Scene::figure`]).
+    fn figure_shows(s: &Scene, i: usize, pics: &[u32]) -> bool {
+        let f = s.figure_of(i);
+        s.bodies.iter().enumerate().any(|(j, b)| {
+            b.is_some_and(|d| pics.contains(&d.pic)) && (j == i || s.figure_of(j) == f)
+        })
     }
 
     /// The build's level pictures the look builds a stage over, by number:
@@ -1818,16 +1915,19 @@ impl Painter {
         a.map_or(0, |a| self.clock - a.since)
     }
 
-    /// The picture body `i` shows this frame, `d` on level `level`: in a
-    /// region, the first of its `#+ in` rules there that holds (a timed
-    /// one that holds now, or a picture); else a timed one, or its own.
-    fn shown(&self, art: &Art, i: usize, d: &Draw, level: Option<u32>) -> (Option<Placed>, bool) {
-        let pic = d.pic;
+    /// The picture body `i` of scene `s` shows this frame, `d`: while its
+    /// figure shows one of a `#+ with` rule's pictures, the first such rule
+    /// that holds (a timed one that holds now, or a picture); else in a
+    /// region, the first of its `#+ in` rules there that holds; else on its
+    /// screen, its `#+ on` rules likewise; else a timed one, or its own.
+    fn shown(&self, art: &Art, s: &Scene, i: usize, d: &Draw) -> (Option<Placed>, bool) {
+        let (pic, level) = (d.pic, s.level);
         let base = art.pics.get(pic as usize).copied().flatten();
         let timed = art.timed.get(pic as usize).filter(|r| !r.is_empty());
         let here = art.in_region.get(pic as usize).filter(|r| !r.is_empty());
         let on = art.on_screen.get(pic as usize).filter(|r| !r.is_empty());
-        if timed.is_none() && here.is_none() && on.is_none() {
+        let with = art.with_figure.get(pic as usize).filter(|r| !r.is_empty());
+        if timed.is_none() && here.is_none() && on.is_none() && with.is_none() {
             return (base, false);
         }
         let a = self.ages.get(i).filter(|a| a.pic == Some(pic));
@@ -1844,6 +1944,16 @@ impl Painter {
             };
             g >= r.from && g < r.to
         };
+        for (pics, rule) in with.into_iter().flatten() {
+            if !Art::figure_shows(s, i, pics) {
+                continue;
+            }
+            match rule {
+                InRegion::Timed(r) if holds(r) => return (Some(r.art), r.hide),
+                InRegion::Pic(a) => return (Some(*a), false),
+                InRegion::Timed(_) => {}
+            }
+        }
         for (k, rule) in here.into_iter().flatten() {
             if !art.in_region(*k, d, level) {
                 continue;
@@ -1930,7 +2040,7 @@ impl Painter {
         let mut hold = None;
         for (i, b) in s.bodies.iter().enumerate() {
             if let Some(d) = b
-                && self.shown(art, i, d, s.level).1
+                && self.shown(art, s, i, d).1
             {
                 hold = Some([d.x, d.y]);
             }
@@ -1956,7 +2066,7 @@ impl Painter {
             {
                 return;
             }
-            let (mut src, _) = self.shown(art, i, d, s.level);
+            let (mut src, _) = self.shown(art, s, i, d);
             let mut flip_x = d.flip_x;
             if let Some((n, when, other)) = &art.near
                 && Art::is(when, d.pic)
@@ -1991,7 +2101,8 @@ impl Painter {
             let (ax, ay, alpha) = (d.x + ox, d.y + oy, a.alpha);
             out.draws.push(a);
             let age = self.age(i, d.pic);
-            for r in &art.also_on(d.pic, s.level) {
+            let shows = |pics: &[u32]| Art::figure_shows(s, i, pics);
+            for r in &art.also_on(d.pic, s.level, &shows) {
                 // Its frames, counted as a `timed` rule counts its own.
                 let g = if r.every > 0 {
                     self.clock % r.every

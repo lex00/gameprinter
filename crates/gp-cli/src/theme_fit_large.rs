@@ -1239,6 +1239,48 @@ pub(crate) fn picture_owners(
     by
 }
 
+/// A cast member: its slot and its place in the slot's `cast`.
+pub(crate) type Member = Option<(String, usize)>;
+
+/// The figure parts several cast members draw (a hand every guest draws
+/// beside his own body): by the part's picture, by the member of the cells
+/// listing it (`member`, the kit's cast member its pose words are of), the
+/// member's other parts in those cells, less any part shared too. Those
+/// are the pictures a `#+ with` line names, so the part's picture one
+/// member's cell gives holds only in that member's figure, and every other
+/// figure keeps its own (row pic-for-a-shared-part-by-its-figure). A part
+/// of one member's figures alone, or of cells of no member, isn't listed.
+pub(crate) fn shared_parts(
+    cells: &[&SheetCell],
+    member: &dyn Fn(&SheetCell) -> Member,
+) -> BTreeMap<String, BTreeMap<Member, BTreeSet<String>>> {
+    let mut by: BTreeMap<String, BTreeMap<Member, BTreeSet<String>>> = BTreeMap::new();
+    for c in cells {
+        let m = member(c);
+        for p in &c.parts {
+            let beside = by
+                .entry(p.picture.clone())
+                .or_default()
+                .entry(m.clone())
+                .or_default();
+            beside.extend(
+                c.parts
+                    .iter()
+                    .filter(|o| o.picture != p.picture)
+                    .map(|o| o.picture.clone()),
+            );
+        }
+    }
+    by.retain(|_, m| m.len() > 1 && m.keys().any(Option::is_some));
+    let shared: BTreeSet<String> = by.keys().cloned().collect();
+    for m in by.values_mut() {
+        for beside in m.values_mut() {
+            beside.retain(|n| !shared.contains(n));
+        }
+    }
+    by
+}
+
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn fit_large(
@@ -1352,6 +1394,21 @@ pub(crate) fn fit_large(
     // that suits a flat object or a sign, and cut a character's head once
     // the model left a prop out): named in the report.
     let mut scaled: Vec<String> = Vec::new();
+    let member_of = |c: &SheetCell| -> Member {
+        let slot = kit.art.iter().find(|a| a.id == c.slot)?;
+        Some((slot.id.clone(), slot.member_of(&c.pose)?))
+    };
+    let shared = shared_parts(
+        &manifest
+            .sheets
+            .iter()
+            .flat_map(|s| &s.cells)
+            .collect::<Vec<_>>(),
+        &member_of,
+    );
+    // By a fitted picture of a part several cast members share: the
+    // pictures its `#+ with` line names, the cell's member's own parts.
+    let mut with_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -1523,6 +1580,12 @@ pub(crate) fn fit_large(
                     let (img, top, bottom) = grow_part(&img, &loose, scale);
                     let (whole, _, _) = grow_part(&whole, &loose, scale);
                     let [sw, sh] = gp_look::board::SPRITE_SIZE;
+                    if let Some(beside) = shared.get(&name).and_then(|m| m.get(&member_of(c)))
+                        && !beside.is_empty()
+                    {
+                        with_of
+                            .insert(out_name.clone(), beside.iter().map(|b| banked(b)).collect());
+                    }
                     drawn.insert(
                         out_name.clone(),
                         Drawn {
@@ -1736,6 +1799,17 @@ pub(crate) fn fit_large(
         {
             continue;
         }
+        // A shared part's `#+ with` lines an earlier fit wrote: written
+        // again below for a part fitted now.
+        if let Some(rest) = t.strip_prefix("#+ with ") {
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            let rule = w.iter().position(|x| matches!(*x, "pic" | "also"));
+            if let Some(k) = rule
+                && w.get(k + 1).is_some_and(|b| with_of.contains_key(*b))
+            {
+                continue;
+            }
+        }
         // A recolored sprite is drawn as the board draws it, so the page
         // would show the original in place of our picture: its recolor
         // lines go (our picture already holds the same cut, theme_cut),
@@ -1776,9 +1850,14 @@ pub(crate) fn fit_large(
             .map_or("the sheets", |_| "the sheets' cells")
     );
     for (name, d) in &drawn {
+        // A part several cast members share holds only in the figure of
+        // the member it was drawn for: the others keep their own.
+        let with = with_of
+            .get(name)
+            .map_or_else(String::new, |w| format!("#+ with {} ", w.join(" ")));
         let _ = writeln!(
             text,
-            "pic {name} {} {} {} {} {}",
+            "{with}pic {name} {} {} {} {} {}",
             files[name], d.size[0], d.size[1], d.offset[0], d.offset[1]
         );
         // A banked part keeps what the theme lays over the plain one (its
@@ -1789,9 +1868,9 @@ pub(crate) fn fit_large(
                 if let Some(rest) = t.strip_prefix("also ")
                     && let Some((b, more)) = rest.split_once(char::is_whitespace)
                     && b == plain
-                    && !text.contains(&format!("also {name} {more}"))
+                    && !text.contains(&format!("{with}also {name} {more}"))
                 {
-                    let _ = writeln!(text, "also {name} {more}");
+                    let _ = writeln!(text, "{with}also {name} {more}");
                 }
             }
         }
@@ -1964,6 +2043,70 @@ pub(crate) fn fit_large(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A part two cast members' figures share (a hand, 22, beside the
+    /// rider's bodies 1a and 1b and the miner's 30) is listed with each
+    /// member's own parts beside it, another shared part (a second hand,
+    /// 23) left out; a part of one member's figures alone (1a), and one of
+    /// cells of no member only, isn't (row
+    /// pic-for-a-shared-part-by-its-figure).
+    #[test]
+    fn a_part_two_cast_members_share_is_named_with_each_ones_own_parts() {
+        let cell = |id: &str, pose: &str, parts: &[&str]| SheetCell {
+            cell: id.into(),
+            slot: "entity.guest".into(),
+            label: "a pose".into(),
+            frames: Vec::new(),
+            frame_names: Vec::new(),
+            rect: [0, 0, 32, 32],
+            body: [0, 0, 32, 32],
+            size: [32, 32],
+            anchor: String::new(),
+            baseline: 32,
+            pose: pose.into(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: parts
+                .iter()
+                .map(|p| crate::theme_board_kit::FigurePart {
+                    picture: format!("sprite-guest-{p}"),
+                    at: [0, 0],
+                    flip: false,
+                })
+                .collect(),
+            mirrored: Vec::new(),
+        };
+        let cells = [
+            cell("A01", "rider standing", &["1a", "22", "23"]),
+            cell("A02", "rider drinking", &["1b", "22"]),
+            cell("A03", "miner standing", &["30", "22", "23"]),
+            cell("A04", "a door", &["40", "41"]),
+            cell("A05", "a door open", &["40", "42"]),
+        ];
+        let member = |c: &SheetCell| -> Member {
+            ["rider", "miner"]
+                .iter()
+                .position(|m| c.pose.starts_with(m))
+                .map(|k| (c.slot.clone(), k))
+        };
+        let shared = shared_parts(&cells.iter().collect::<Vec<_>>(), &member);
+        assert_eq!(
+            shared.keys().collect::<Vec<_>>(),
+            ["sprite-guest-22", "sprite-guest-23"]
+        );
+        let beside = |part: &str, k: usize| -> Vec<String> {
+            shared[part][&Some(("entity.guest".to_owned(), k))]
+                .iter()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            beside("sprite-guest-22", 0),
+            ["sprite-guest-1a", "sprite-guest-1b"]
+        );
+        assert_eq!(beside("sprite-guest-22", 1), ["sprite-guest-30"]);
+        assert_eq!(beside("sprite-guest-23", 0), ["sprite-guest-1a"]);
+    }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {
         let mut img = Rgba::new(w, h);

@@ -701,6 +701,69 @@ fn a_rule_on_a_screen_holds_there_and_the_plain_one_elsewhere() {
     }
 }
 
+/// `#+ with PICTURE... pic|also ...`: a part two figures share (ball.png
+/// beside hero.png in one, beside foe.png in the other) is the look's
+/// picture, with its `also`, only in the figure that shows hero.png; the
+/// other figure's part is the build's own, as is the part of a body that
+/// is a figure alone. A `with` naming a picture the build hasn't got never
+/// holds, and the name is passed over (row
+/// pic-for-a-shared-part-by-its-figure).
+#[test]
+fn a_with_rule_holds_only_while_its_figure_draws_one_of_its_pictures() {
+    let p = present();
+    let text = "gp-art 1\nscale 2\n\
+        pic hero.png a/hero.png 16 16 0 0\n\
+        #+ with hero.png bug.png pic ball.png a/hand.png 16 16 0 -2\n\
+        #+ with hero.png also ball.png a/mug.png 8 8 2 0\n\
+        #+ with nope.png pic foe.png a/x.png 16 16 0 0\n\
+        #+ with pic ball.png a/y.png 16 16 0 0\n";
+    let r = ArtRules::read(text).unwrap();
+    assert_eq!(r.with_figure.len(), 3);
+    assert_eq!(r.with_figure[0].pictures, ["hero.png", "bug.png"]);
+    // A `with` naming no picture is passed over.
+    assert_eq!(r.skipped.iter().map(|x| x.0).collect::<Vec<_>>(), [7]);
+    assert_eq!(
+        r.passed_over(&["hero.png", "ball.png", "foe.png", "bug.png"]),
+        ["nope.png"]
+    );
+    let a = Art::new(r, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    // Bodies 0 and 1 one figure (hero and its ball), 2 and 3 another (foe
+    // and its ball).
+    let scene = |figure: Vec<usize>| Scene {
+        level: Some(0),
+        bodies: vec![
+            draw(1, 40, 100),
+            draw(5, 56, 100),
+            draw(2, 140, 100),
+            draw(5, 156, 100),
+        ],
+        figure,
+        ..Scene::default()
+    };
+    let out = Painter::new().frame(&a, &p, &framed(scene(vec![0, 0, 2, 2])), 224);
+    assert_eq!(
+        arts(&out),
+        [
+            (file("a/hero.png"), 40, 92),
+            (file("a/hand.png"), 56, 90),
+            (file("a/mug.png"), 58, 92),
+        ]
+    );
+    let own: Vec<(u32, usize)> = out
+        .draws
+        .iter()
+        .filter_map(|d| match (d.src, d.of) {
+            (Src::Own(pic), Of::Body(i)) => Some((pic, i)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(own, [(2, 2), (5, 3)], "the other figure is the build's");
+    // Each body a figure of its own: no ball shows hero.png with it.
+    let alone = Painter::new().frame(&a, &p, &framed(scene(Vec::new())), 224);
+    assert_eq!(arts(&alone), [(file("a/hero.png"), 40, 92)]);
+}
+
 /// An `also` picture is drawn with a body while it shows its build, over
 /// the body and turned with it; another pose draws none. It is a file of
 /// its own: a `pic` before it doesn't take its place.

@@ -1779,6 +1779,7 @@ impl BoardArt {
             .chain(r.region_pics.iter().map(|(_, p)| p.build.as_str()))
             .chain(r.region_timed.iter().map(|(_, t)| t.build.as_str()))
             .chain(r.on_screen.iter().map(|o| o.rule.build()))
+            .chain(r.with_figure.iter().map(|o| o.rule.build()))
             .filter(|b| b.contains('@'))
             .collect();
         let index = present
@@ -2101,9 +2102,13 @@ impl BoardArt {
             .filter(|st| theme.art.rules.pics.iter().any(|p| p.build == *st))
             .or(full.screen.as_deref())
             .and_then(pic);
-        for (_, _, d, o) in &more {
+        // Each of a body's other sprites is a figure with the body, so a
+        // `#+ with` rule of a part every guest shares holds by the guest.
+        let mut figure: Vec<usize> = (0..n).collect();
+        for (b, _, d, o) in &more {
             bodies.push(Some(*d));
             order.push(*o);
+            figure.push(*b);
         }
         let all = bodies.len();
         let scene = gp_present::Scene {
@@ -2114,6 +2119,7 @@ impl BoardArt {
             name_table: vec![false; all],
             bodies,
             rank: order,
+            figure,
             ..gp_present::Scene::default()
         };
         let one_on = theme.last.is_some_and(|l| l + 1 == w.frame);
@@ -4851,5 +4857,78 @@ asset = "stage2"
             first.picture.drawn[0].rect
         );
         assert_eq!(second.kept, [false]);
+    }
+
+    /// Two bodies each drawing their own sprite (2 or 3) beside a sprite
+    /// they share (1): with `pic sprite-player-02` and `#+ with
+    /// sprite-player-02 pic sprite-player-01`, the body showing 2 is all
+    /// the theme's, both its pictures, and the body showing 3 all the
+    /// board's, its 1 and 3, so neither is drawn in part (what `gp theme
+    /// look coverage` reads from `kept`). A plain `pic sprite-player-01`
+    /// gives both bodies the theme's 1 (row
+    /// pic-for-a-shared-part-by-its-figure).
+    #[test]
+    fn a_shared_part_is_the_themes_only_in_the_figures_its_with_line_names() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let text = MODEL.replace(
+            "flags = { word = 1 }\n",
+            "flags = { word = 1 }\n\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\nflags = { number = 3 }\n",
+        );
+        let model = Model::parse(&text).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let mut w = World::default();
+        for (x, own) in [(53, 0x0203), (150, 0x0303)] {
+            w.bodies.push(gp_sim::world::Body {
+                x: gp_sim::Fx::from_int(x),
+                y: gp_sim::Fx::from_int(191),
+                alive: true,
+                // Its own sprite picture 2 or 3, its other sprite 1.
+                ext: [0, own, 1, 0],
+                ..Default::default()
+            });
+        }
+        let kept = |rules: &str| {
+            let mut theme = art.theme(&format!("gp-art 1\nscale 2\n{rules}")).unwrap();
+            let t = art
+                .themed(&mut theme, &w, &[true, true], &[u32::MAX; 2])
+                .unwrap();
+            let arts = t
+                .frame
+                .draws
+                .iter()
+                .filter(|d| matches!(d.src, gp_present::art::Src::Art(_)))
+                .count();
+            let mut v: Vec<(usize, u16, bool)> = t
+                .picture
+                .drawn
+                .iter()
+                .zip(&t.kept)
+                .map(|(d, k)| (d.body, d.code, *k))
+                .collect();
+            v.sort_unstable();
+            (v, arts)
+        };
+        let own = "pic sprite-player-02 a.png 32 32 0 0\n";
+        assert_eq!(
+            kept(&format!(
+                "{own}#+ with sprite-player-02 pic sprite-player-01 h.png 32 32 0 0\n"
+            )),
+            (
+                vec![(0, 1, false), (0, 2, false), (1, 1, true), (1, 3, true)],
+                2
+            ),
+            "the shared part is the theme's only beside 2"
+        );
+        assert_eq!(
+            kept(&format!("{own}pic sprite-player-01 h.png 32 32 0 0\n")),
+            (
+                vec![(0, 1, false), (0, 2, false), (1, 1, false), (1, 3, true)],
+                3
+            ),
+            "a plain line gives every body the theme's 1"
+        );
     }
 }
