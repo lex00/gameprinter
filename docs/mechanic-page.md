@@ -648,7 +648,9 @@ A gate card's look (`rebuild-ask/ID/themes/...`) offers the same themes,
 but a theme the card's patch changes comes from the card's own tree, the
 game's folder with the patch applied: on 2026-12-01 the owner watched a card
 that added a theme's pictures after the page's copy had been staged again
-from main, and saw main's sprite in place of the card's.
+from main, and saw main's sprite in place of the card's. A card that stands
+on others (`--after`) draws from its tree the themes their patches change
+too, since its tree has them applied.
 
 A model gate's card plays its own change. Its LOOK AT IT, and the LOOK AT
 IT of a row that borrows the card's clip, set the clip up beside the model
