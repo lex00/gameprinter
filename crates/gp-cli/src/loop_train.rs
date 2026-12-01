@@ -201,9 +201,15 @@ pub(crate) fn hand_in(
     // The hand-in this one replaces is kept, under replaced/: on
     // 2026-12-01 a 642 byte second hand-in replaced a row's 29 KB patch,
     // which was deleted (GitHub issue 85).
+    // While a train is landing, the row's earlier hand-in is left where
+    // it is: the train holds its files by path, and moving them made its
+    // next restack fail with "can't open patch" and set the row to next
+    // (GitHub issue 85). The train settles the earlier one; this one
+    // waits in line for the next train.
+    let train_runs = landing(&paths.home);
     for old in waiting
         .into_iter()
-        .filter(|h| h.game == game && h.row == row)
+        .filter(|h| !train_runs && h.game == game && h.row == row)
     {
         let kept = dir.join("replaced");
         fs::create_dir_all(&kept)?;
@@ -1678,6 +1684,23 @@ fn lock_train(dir: &Path, what: &str) -> Result<fs::File> {
         tries += 1;
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // A train that lands waits for a holder that lands nothing: a dry run
+    // (the runner makes one for the train's card), a landing's sweep or a
+    // hand-out, each over in seconds to a few minutes. It used to give up
+    // after a second, which cost the train its yes (GitHub issue 85). Two
+    // landing trains still never run together.
+    if tries == 20 && what == LANDING {
+        let holder = || fs::read_to_string(&file).unwrap_or_default();
+        let mut waited = Duration::ZERO;
+        while !holder().starts_with(LANDING) && waited < LANDING_WAITS {
+            if f.try_lock().is_ok() {
+                tries = 0;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            waited += Duration::from_millis(250);
+        }
+    }
     if tries == 20 {
         bail!(
             "another gp loop train is running on {} (it holds {}): this one did nothing; run it again once that one ends",
@@ -1693,6 +1716,10 @@ fn lock_train(dir: &Path, what: &str) -> Result<fs::File> {
 
 /// What the lock says while a train that lands holds it ([`lock_train`]).
 const LANDING: &str = "landing";
+
+/// How long a landing train waits for a dry run, a sweep or a hand-out
+/// that holds the lock.
+const LANDING_WAITS: Duration = Duration::from_secs(600);
 
 /// Whether a `gp loop train` that lands (not a dry run, not a landing's
 /// sweep) is running on `home` now. gp serve's runner starts no worker on
@@ -1716,15 +1743,41 @@ pub(crate) fn landing(home: &Path) -> bool {
 /// set to match (unless `dry_run`) as its fate is decided. Stopped
 /// (`checks.stop`), it ends the gate it ran, removes its scratch worktree
 /// and holds the rows it hadn't decided in line with their hand-ins.
+#[cfg(test)]
 pub(crate) fn train(
     paths: &gp_evidence::Paths,
     repos: &Repos,
     dry_run: bool,
     checks: &mut Checks,
 ) -> Result<Trained> {
+    train_only(paths, repos, dry_run, checks, None)
+}
+
+/// Why a hand-in the train's card didn't list stays in line.
+const AFTER_THE_CARD: &str = "it was handed in after this train's card was made, so the yes doesn't cover it: it stays in line for the next train";
+
+/// [`train`] over the hand-ins named in `only` (their ids), when given:
+/// the ones its card listed (`gp loop train --only ID`). A hand-in that
+/// came after the card is held in line for the next train, so a yes covers
+/// what the person was shown and nothing else (GitHub issue 85: a card
+/// answered hours later ran whatever was in the folder by then).
+pub(crate) fn train_only(
+    paths: &gp_evidence::Paths,
+    repos: &Repos,
+    dry_run: bool,
+    checks: &mut Checks,
+    only: Option<&[String]>,
+) -> Result<Trained> {
     let dir = train_dir(&paths.home);
     let _lock = lock_train(&dir, if dry_run { "dry run" } else { LANDING })?;
     let mut all = pending(&paths.home);
+    let mut late: Vec<HandIn> = Vec::new();
+    if let Some(only) = only {
+        let (listed, rest): (Vec<HandIn>, Vec<HandIn>) =
+            all.into_iter().partition(|h| only.contains(&h.id));
+        all = listed;
+        late = rest;
+    }
     for h in &mut all {
         h.batch = crate::loop_batch::of_rows(&paths.home, &[(h.game.clone(), h.row.clone())]).pop();
     }
@@ -1735,6 +1788,7 @@ pub(crate) fn train(
         fates: Vec::new(),
         said: Vec::new(),
     };
+    hold(&mut led, &mut late, AFTER_THE_CARD.to_owned())?;
     // A batch is gated once it is built: its hand-ins wait in line while a
     // worker of it is live (row batch-rows-hand-in).
     let mut batches: Vec<String> = all.iter().filter_map(|h| h.batch.clone()).collect();
@@ -2051,23 +2105,28 @@ fn sweep_locked(
     let tree = dir.join(format!("sweep-{which}"));
     let found = try_each(repo, &tree, &tip, &waiting)?;
     let short = &landed[..landed.len().min(8)];
-    let (mut back, mut there, mut applies) = (Vec::new(), Vec::new(), Vec::new());
+    // The sweep moves no row to next (the owner, 2026-12-01; GitHub issue
+    // 85): a hand-in that no longer applies stays in line, marked stale
+    // with why for gp loop health and the train's dry run, and only a
+    // train sends its row back. On 2026-12-01 a stack landed as one commit
+    // and the sweep sent six rows back whose work was in that commit.
+    let (mut stale, mut there, mut applies) = (Vec::new(), Vec::new(), Vec::new());
+    let mut stale_why = serde_json::Map::new();
     for (h, f) in waiting.iter().zip(&found) {
-        let fate = match f {
-            Swept::Applies => {
-                applies.push(h.id.clone());
-                continue;
-            }
+        match f {
+            Swept::Applies => applies.push(h.id.clone()),
             Swept::Back(why) => {
-                back.push(h.name());
-                Fate::Back(format!("since {short} landed on {onto}: {why}"))
+                stale.push(h.name());
+                stale_why.insert(
+                    h.id.clone(),
+                    json!(format!("since {short} landed on {onto}: {why}")),
+                );
             }
             Swept::There => {
                 there.push(h.name());
-                Fate::Landed(String::new())
+                settle_swept(paths, dir, h, short)?;
             }
-        };
-        settle_swept(paths, dir, h, &fate, short)?;
+        }
     }
     let mut tried: serde_json::Map<String, Value> = fs::read_to_string(tried_file(dir))
         .ok()
@@ -2075,7 +2134,7 @@ fn sweep_locked(
         .unwrap_or_default();
     tried.insert(
         which.into(),
-        json!({"tip": tip, "landed": landed, "at_ms": gp_mcp::asks::now_ms(), "applies": applies}),
+        json!({"tip": tip, "landed": landed, "at_ms": gp_mcp::asks::now_ms(), "applies": applies, "stale": stale_why}),
     );
     fs::write(tried_file(dir), serde_json::to_string_pretty(&tried)?)?;
     let mut lines = vec![format!(
@@ -2083,10 +2142,10 @@ fn sweep_locked(
         waiting.len(),
         applies.len()
     )];
-    if !back.is_empty() {
+    if !stale.is_empty() {
         lines.push(format!(
-            "hand-ins sent back to next (they no longer apply): {}",
-            back.join(", ")
+            "hand-ins that no longer apply on {short} (left in line, stale: the train sends such a row back, or its patch is handed in again): {}",
+            stale.join(", ")
         ));
     }
     if !there.is_empty() {
@@ -2101,36 +2160,18 @@ fn sweep_locked(
 /// Sets a row as [`sweep`] left it and files its hand-in under
 /// `train/done/`: back to next, or done with its work on the tip already
 /// (`Fate::Landed` with no commit).
-fn settle_swept(
-    paths: &gp_evidence::Paths,
-    dir: &Path,
-    h: &HandIn,
-    f: &Fate,
-    landed: &str,
-) -> Result<()> {
+fn settle_swept(paths: &gp_evidence::Paths, dir: &Path, h: &HandIn, landed: &str) -> Result<()> {
     let set = set_row(paths, &h.game, &h.row, |o| {
         o.remove("train");
-        match f {
-            Fate::Back(why) => {
-                o.insert("status".into(), json!("next"));
-                o.insert(
-                    "note".into(),
-                    json!(format!(
-                        "Its hand-in to the train no longer applies {why}. Make the patch again on the tip, test it, and hand it in again."
-                    )),
-                );
-            }
-            _ => {
-                o.insert("status".into(), json!("done"));
-                o.insert(
-                    "note".into(),
-                    json!(format!(
-                        "Closed when {landed} landed: its hand-in changes nothing on the tip, so its work is there already ({}).",
-                        first_line(&h.message)
-                    )),
-                );
-            }
-        }
+        o.insert("status".into(), json!("done"));
+        o.insert("commit".into(), json!(landed));
+        o.insert(
+            "note".into(),
+            json!(format!(
+                "Closed when {landed} landed: its hand-in changes nothing on the tip, so its work is there already ({}).",
+                first_line(&h.message)
+            )),
+        );
     });
     if let Err(e) = set {
         eprintln!("gp loop train: {}: {e}", h.name());
@@ -2180,8 +2221,21 @@ pub(crate) fn health_line(home: &Path) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let (s, verb) = if n == 1 { ("", "waits") } else { ("s", "wait") };
+    let stale = waiting
+        .iter()
+        .filter(|h| tried[&h.repo]["stale"].get(&h.id).is_some())
+        .count();
+    let untried = untried - stale;
+    let stale_words = if stale == 0 {
+        String::new()
+    } else {
+        format!(
+            ", {stale} no longer {} on it (stale: gp loop train --dry-run says why)",
+            if stale == 1 { "applies" } else { "apply" }
+        )
+    };
     format!(
-        "The train: {n} hand-in{s} {verb} ({repos}); {applies} applied on the tip at the last landing, {untried} not tried by one since they came"
+        "The train: {n} hand-in{s} {verb} ({repos}); {applies} applied on the tip at the last landing{stale_words}, {untried} not tried by one since they came"
     )
 }
 
@@ -2453,6 +2507,7 @@ pub(crate) fn run_train(
     repo: Option<&Path>,
     dry_run: bool,
     check_web: bool,
+    only: &[String],
 ) -> Result<Outcome> {
     let tools = repo
         .map(Path::to_path_buf)
@@ -2484,7 +2539,7 @@ pub(crate) fn run_train(
         fates,
         said,
         stopped,
-    } = train(
+    } = train_only(
         paths,
         &repos,
         dry_run,
@@ -2495,6 +2550,7 @@ pub(crate) fn run_train(
             check_web,
             stop: &STOP,
         },
+        (!only.is_empty()).then_some(only),
     )?;
     let mut lines: Vec<String> = fates.iter().map(|(h, f)| fate_line(h, f)).collect();
     lines.extend(said.iter().cloned());
@@ -3412,6 +3468,52 @@ mod tests {
         assert!(t["note"].as_str().unwrap().contains("three broke it"));
     }
 
+    /// GitHub issue 85: a train runs only the hand-ins its card listed.
+    /// One that came after the card is held in line for the next train,
+    /// with its row untouched, and the listed ones land.
+    #[test]
+    fn a_hand_in_that_came_after_the_card_waits_for_the_next_train() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        for r in ["one", "two"] {
+            let p = patch_of(d.path(), &repo, r, &[(&format!("{r}.txt"), r)]);
+            hand(&paths, r, &p);
+        }
+        // The card is made now: it lists one and two.
+        let listed: Vec<String> = pending(&paths.home).into_iter().map(|h| h.id).collect();
+        let p = patch_of(d.path(), &repo, "three", &[("three.txt", "three")]);
+        hand(&paths, "three", &p);
+        let mut rows_gated: Vec<String> = Vec::new();
+        let mut web = |_: &Path| Ok(());
+        let t = train_only(
+            &paths,
+            &repos(&repo),
+            false,
+            &mut Checks {
+                compile: &mut compiles,
+                gate: &mut |b: &Batch| {
+                    rows_gated.extend(b.rows.iter().cloned());
+                    Ok("1a2b3c4".into())
+                },
+                web: &mut web,
+                check_web: true,
+                stop: &NO_STOP,
+            },
+            Some(&listed),
+        )
+        .unwrap();
+        assert_eq!(rows_gated, ["rooftop/one", "rooftop/two"]);
+        let three = &t.fates.iter().find(|(h, _)| h.row == "three").unwrap().1;
+        assert!(
+            matches!(three, Fate::Held(w) if w.contains("after this train's card")),
+            "{three:?}"
+        );
+        assert_eq!(row(&paths, "one")["status"], "done");
+        assert_eq!(row(&paths, "three")["status"], "in line");
+        let left: Vec<String> = pending(&paths.home).into_iter().map(|h| h.row).collect();
+        assert_eq!(left, ["three"]);
+    }
+
     /// A gate that fails for a cause outside the patches (here the batch
     /// refusal of 2026-12-01) sends no row back and is not split in
     /// halves: one gate call, and every row stays in line with its
@@ -3454,6 +3556,56 @@ mod tests {
         assert!(outside_the_patch(
             "FAIL (preflight): just check needs node on PATH"
         ));
+    }
+
+    /// GitHub issue 85: a landing train waits for a dry run that holds
+    /// the lock and then takes it; it is still refused at once while
+    /// another landing train holds it.
+    #[test]
+    fn a_landing_train_waits_for_a_dry_run() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = train_dir(d.path());
+        let dry = lock_train(&dir, "dry run").unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1800));
+            drop(dry);
+        });
+        let began = std::time::Instant::now();
+        let got = lock_train(&dir, LANDING);
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert!(began.elapsed() >= Duration::from_millis(1500), "it waited");
+        t.join().unwrap();
+        // Another landing train: refused within a second or so.
+        let began = std::time::Instant::now();
+        let e = lock_train(&dir, LANDING).unwrap_err();
+        assert!(format!("{e:#}").contains("another gp loop train is running"));
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    /// GitHub issue 85: a hand-in made while a train is landing leaves the
+    /// row's earlier hand-in, which the train holds, where it is.
+    #[test]
+    fn a_hand_in_during_a_train_leaves_the_trains_patches() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("one.txt", "one")]);
+        hand(&paths, "one", &p);
+        let first = pending(&paths.home)[0].clone();
+        let held = lock_train(&train_dir(&paths.home), LANDING).unwrap();
+        hand(&paths, "one", &p);
+        assert!(first.patch.is_file(), "the train's patch is where it was");
+        let on = pending(&paths.home);
+        assert_eq!(on.len(), 2, "both wait: the train settles the first");
+        assert!(!train_dir(&paths.home).join("replaced").exists());
+        drop(held);
+        // With no train landing, a new hand-in replaces as before.
+        let mut tries = 0;
+        while landing(&paths.home) && tries < 40 {
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        hand(&paths, "one", &p);
+        assert_eq!(pending(&paths.home).len(), 1);
     }
 
     /// A landing train's lock says so, and a dry run's or a sweep's
@@ -3661,7 +3813,7 @@ mod tests {
     /// as does one that applies only on the hand-ins before it. gp loop
     /// health counts them.
     #[test]
-    fn sweep_sends_back_what_a_landing_moved_and_closes_what_it_holds() {
+    fn a_landing_that_moved_a_hand_ins_lines_sends_no_row_back() {
         let d = tempfile::tempdir().unwrap();
         let (paths, repo) = rig(d.path());
         let one = patch_of(
@@ -3710,21 +3862,35 @@ mod tests {
             "{lines}"
         );
         assert!(
-            lines.contains("sent back to next (they no longer apply): rooftop/one"),
+            lines.contains("left in line, stale") && lines.contains("): rooftop/one"),
             "{lines}"
         );
+        assert!(!lines.contains("sent back"), "{lines}");
         assert!(lines.contains("rooftop/two, rooftop/three"), "{lines}");
 
+        // The sweep moves no row to next: one's hand-in no longer applies,
+        // and it stays in line with its hand-in, marked stale with why.
         let r = row(&paths, "one");
-        assert_eq!(r["status"], "next");
-        assert!(r.get("train").is_none());
-        let note = r["note"].as_str().unwrap();
-        assert!(note.contains("list.txt"), "names the file: {note}");
-        assert!(note.contains(&landed[..7]), "names the commit: {note}");
-        assert!(note.contains("moves line c"), "{note}");
+        assert_eq!(r["status"], "in line");
+        assert!(r.get("train").is_some());
+        let tried: Value =
+            serde_json::from_str(&fs::read_to_string(tried_file(&train_dir(&paths.home))).unwrap())
+                .unwrap();
+        let why = tried["tools"]["stale"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        assert!(why.contains("list.txt"), "names the file: {why}");
+        assert!(why.contains(&landed[..7]), "names the commit: {why}");
+        assert!(why.contains("moves line c"), "{why}");
         for r in ["two", "three"] {
             let r = row(&paths, r);
             assert_eq!(r["status"], "done");
+            assert_eq!(r["commit"], json!(&landed[..8]));
             assert!(
                 r["note"]
                     .as_str()
@@ -3735,14 +3901,14 @@ mod tests {
         assert_eq!(row(&paths, "four")["status"], "in line");
         assert_eq!(row(&paths, "five")["status"], "in line");
         let left: Vec<String> = pending(&paths.home).into_iter().map(|h| h.row).collect();
-        assert_eq!(left, ["four", "five"]);
+        assert_eq!(left, ["one", "four", "five"]);
         let done = train_dir(&paths.home).join("done");
-        assert_eq!(fs::read_dir(&done).unwrap().count(), 6, "three filed away");
+        assert_eq!(fs::read_dir(&done).unwrap().count(), 4, "two filed away");
         assert!(!train_dir(&paths.home).join("sweep-tools").exists());
 
         assert_eq!(
             health_line(&paths.home),
-            "The train: 2 hand-ins wait (2 tools); 2 applied on the tip at the last landing, 0 not tried by one since they came"
+            "The train: 3 hand-ins wait (3 tools); 2 applied on the tip at the last landing, 1 no longer applies on it (stale: gp loop train --dry-run says why), 0 not tried by one since they came"
         );
         let again = patch_of(
             d.path(),

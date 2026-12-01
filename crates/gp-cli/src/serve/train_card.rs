@@ -267,7 +267,13 @@ pub(crate) fn raise(
         }
         return Ok(None);
     };
-    let argv = vec!["--repo".to_owned(), tools.to_string_lossy().into_owned()];
+    // The train the yes runs takes these hand-ins and no other: one that
+    // comes after the card waits for the next train (GitHub issue 85).
+    let mut argv = vec!["--repo".to_owned(), tools.to_string_lossy().into_owned()];
+    for id in ids {
+        argv.push("--only".to_owned());
+        argv.push(id.clone());
+    }
     // A card's id is the millisecond it was made in and its command's key,
     // and both cards have one key: the new card is made in a later
     // millisecond than the one it replaces, or the two would be one file
@@ -537,7 +543,17 @@ mod tests {
         let c1 = raise(home, tools, &a, &dry(), None).unwrap().unwrap();
         let v = asks::read(home, &c1).unwrap();
         assert_eq!(v["command"], json!("loop train"));
-        assert_eq!(v["argv"], json!(["--repo", "/made/up/gameprinter"]));
+        assert_eq!(
+            v["argv"],
+            json!([
+                "--repo",
+                "/made/up/gameprinter",
+                "--only",
+                "h1",
+                "--only",
+                "h2"
+            ])
+        );
         assert_eq!(v["state"], json!("open"));
         assert_eq!(v["train"]["hand_ins"], json!(["h1", "h2"]));
         assert!(v["says"].as_str().unwrap().starts_with("Run the train: 3"));

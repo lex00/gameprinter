@@ -180,6 +180,11 @@ pub enum LoopCmd {
         /// gp was built from).
         #[arg(long)]
         repo: Option<std::path::PathBuf>,
+        /// Only these hand-ins, by id (repeatable): the ones the train's
+        /// card listed. A hand-in that came after the card stays in line
+        /// for the next train.
+        #[arg(long)]
+        only: Vec<String>,
     },
     /// Set aside the games checkout's local changes under GAME/ (the files
     /// gp loop health names under its problem), so a landing there can go
@@ -774,7 +779,8 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             dry_run,
             no_check_web,
             repo,
-        } => crate::loop_train::run_train(paths, repo.as_deref(), *dry_run, !*no_check_web),
+            only,
+        } => crate::loop_train::run_train(paths, repo.as_deref(), *dry_run, !*no_check_web, only),
         LoopCmd::Steps => {
             let v = steps_json(paths, None);
             let text = steps_text(&v);
