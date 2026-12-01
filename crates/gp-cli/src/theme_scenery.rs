@@ -161,7 +161,7 @@ pub(crate) trait Gp {
     fn run(&mut self, args: &[String]) -> Result<(bool, String)>;
 }
 
-struct RealGp;
+pub(crate) struct RealGp;
 
 impl Gp for RealGp {
     fn run(&mut self, args: &[String]) -> Result<(bool, String)> {

@@ -171,14 +171,19 @@ pub struct Pass {
 pub struct CharacterArgs {
     /// A template directory, or a template id under ./templates.
     pub game: PathBuf,
-    /// The cast plan (cast.toml).
+    /// The cast plan (cast.toml). Without it, each character named goes
+    /// through the character flow (docs/theme-kit.md, "A character, step
+    /// by step").
     #[arg(long)]
-    pub plan: PathBuf,
-    /// The characters and items to make, by name in the plan.
+    pub plan: Option<PathBuf>,
+    /// The characters (and, with --plan, items) to make, by name in the
+    /// plan or the words file's `[[art.cast]]`.
     #[arg(required = true)]
     pub names: Vec<String>,
     #[command(flatten)]
     pub pass: Pass,
+    #[command(flatten)]
+    pub flow: crate::theme_character::FlowArgs,
 }
 
 /// `gp theme cast`.
@@ -186,15 +191,31 @@ pub struct CharacterArgs {
 pub struct CastArgs {
     /// A template directory, or a template id under ./templates.
     pub game: PathBuf,
-    /// The cast plan (cast.toml).
+    /// The cast plan (cast.toml). Without it, every cast member the sheets'
+    /// cells name goes through the character flow in turn.
     #[arg(long)]
-    pub plan: PathBuf,
-    /// Only these kinds (repeatable); the order stays scenery, items,
-    /// characters.
+    pub plan: Option<PathBuf>,
+    /// With --plan: only these kinds (repeatable); the order stays
+    /// scenery, items, characters.
     #[arg(long, value_enum)]
     pub kind: Vec<Kind>,
     #[command(flatten)]
     pub pass: Pass,
+    #[command(flatten)]
+    pub flow: crate::theme_character::FlowArgs,
+}
+
+/// The flow's options are refused with a plan, which names its own.
+fn plan_only(flow: &crate::theme_character::FlowArgs) -> Result<()> {
+    let given = flow.given();
+    if !given.is_empty() {
+        bail!(
+            "{} {} the character flow's, without --plan: a plan names its own folders",
+            given.join(", "),
+            if given.len() == 1 { "is" } else { "are" }
+        );
+    }
+    Ok(())
 }
 
 /// One entry's run of `gp theme generate`.
@@ -398,9 +419,14 @@ fn go(steps: Vec<Step>, paths: &Paths) -> Result<Outcome> {
     })
 }
 
-/// `gp theme character GAME --plan FILE NAME...`.
+/// `gp theme character GAME --plan FILE NAME...`, or without a plan the
+/// character flow for each NAME.
 pub fn character(a: &CharacterArgs, paths: &Paths) -> Result<Outcome> {
-    let (plan, base) = plan_at(&a.plan)?;
+    let Some(file) = &a.plan else {
+        return crate::theme_character::run(&a.game, &a.names, &a.flow, &a.pass, paths);
+    };
+    plan_only(&a.flow)?;
+    let (plan, base) = plan_at(file)?;
     if let Some((_, e)) = plan
         .entries()
         .find(|(k, e)| *k == Kind::Scenery && a.names.contains(&e.name))
@@ -413,9 +439,17 @@ pub fn character(a: &CharacterArgs, paths: &Paths) -> Result<Outcome> {
     go(steps(&plan, &base, &a.game, &a.names, &[], &a.pass)?, paths)
 }
 
-/// `gp theme cast GAME --plan FILE`.
+/// `gp theme cast GAME --plan FILE`, or without a plan the character flow
+/// for each cast member.
 pub fn cast(a: &CastArgs, paths: &Paths) -> Result<Outcome> {
-    let (plan, base) = plan_at(&a.plan)?;
+    let Some(file) = &a.plan else {
+        if !a.kind.is_empty() {
+            bail!("--kind is the plan's: without --plan the cast is its characters");
+        }
+        return crate::theme_character::run(&a.game, &[], &a.flow, &a.pass, paths);
+    };
+    plan_only(&a.flow)?;
+    let (plan, base) = plan_at(file)?;
     go(steps(&plan, &base, &a.game, &[], &a.kind, &a.pass)?, paths)
 }
 

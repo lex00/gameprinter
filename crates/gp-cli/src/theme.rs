@@ -400,19 +400,28 @@ pub enum ThemeCmd {
     /// Example: gp theme approve rooftop --character walker A07 --run
     /// ~/work/rooftop-chars/run --sheets ~/work/rooftop-chars/sheets
     Approve(crate::theme_approve::ApproveArgs),
-    /// Make the named characters and items of a cast plan (cast.toml,
-    /// docs/theme-kit.md, "Casting"), each as one run of `gp theme generate
-    /// --enhance` over its cells, in the cast's order. A character not yet
-    /// approved has only its first cell made; once the plan names that
-    /// picture (`approved`), every other cell is made with it as the only
-    /// character reference.
+    /// Take each named character from the original's frames to the page,
+    /// one resumable step at a time: the original's piece, its reference
+    /// made alone and approved by the person, its other frames with that
+    /// reference, the fit with its frame checks, the frames they fail made
+    /// again within --budget, the check, the coverage, and the theme on the
+    /// page for the person to judge (docs/theme-kit.md, "A character, step
+    /// by step"). Its state is RUN/characters/NAME/state.json; each run goes
+    /// on from the first step not done. With --plan it makes the named
+    /// characters and items of a cast plan instead (cast.toml, "Casting"),
+    /// each one run of `gp theme generate --enhance` over its cells.
+    ///
+    /// Example: gp theme character rooftop roofer --theme ~/my-theme
+    /// --style chalk --yes --budget 200
     Character(crate::theme_cast::CharacterArgs),
-    /// Make every entry of a cast plan (cast.toml, docs/theme-kit.md,
-    /// "Casting") in the owner's order: the scenery (each room's pieces),
-    /// then the items, then the characters, each one run of `gp theme
-    /// generate --enhance` sharing the plan's run folder, ledger and
-    /// budget. It stops at the first entry that fails. `--dry-run` prints
-    /// every step's calls and credits.
+    /// Take every cast member the sheets' cells name through `gp theme
+    /// character`'s flow in turn, each stopping only where the person
+    /// decides. With --plan it makes every entry of a cast plan instead
+    /// (cast.toml, docs/theme-kit.md, "Casting") in the owner's order: the
+    /// scenery (each room's pieces), then the items, then the characters,
+    /// each one run of `gp theme generate --enhance` sharing the plan's run
+    /// folder, ledger and budget, stopping at the first that fails.
+    /// `--dry-run` goes no further than each step's estimate.
     Cast(crate::theme_cast::CastArgs),
     /// Publish a theme version for a game (docs/theme-publishing.md). It
     /// refuses an id a theme the game ships with already has, runs every check

@@ -612,6 +612,28 @@ leave_out = ["sprite-runner-23"]
 
 An entry also takes `shape`, `box`, `rotate`, `slices`, `gray`, `model` and `words`, as `gp theme generate` does. `gp theme cast` runs every entry, or those of `--kind`, scenery then items then characters, each kind in the plan's order, and stops at the first that fails. `gp theme character` runs the characters and items it names, in the same order; a room's pieces are the cast's. A character without `approved` has only its first cell made, and the command says to approve it and name it in the plan; the next run makes the rest with it as their only character reference, and the ledger keeps the first from being paid twice. `approved` and `first` are refused on an item or a room's piece, which keep the theme's look by `ref`. `--dry-run`, `--yes`, `--budget` and `--again` go to every step. The fit is `gp theme fit` afterwards, as for any run.
 
+### A character, step by step
+
+Without `--plan`, `gp theme character GAME NAME... --theme DIR --style NAME` takes each character from the original's frames to the page as one flow over the commands above, and `gp theme cast GAME --theme DIR --style NAME` does the same for every cast member the sheets' cells name (`member`), one after another. The owner asked for it on 2026-11-29: a higher-level flow wrapping the others, so the order of the steps lives in gp and not in a skill or an agent's memory. A character's cells are those whose `member` is its name, or, in sheets written before cells named their member, those whose pose words start with it. The code is `crates/gp-cli/src/theme_character.rs`.
+
+```sh
+gp theme cast GAME --theme ~/my-theme --style chalk --dry-run           # each member to its first estimate
+gp theme character GAME roofer --theme ~/my-theme --style chalk --yes --budget 200
+gp theme approve GAME --character roofer A01 --style chalk               # the person's pick, then run again
+```
+
+| Step | What it does | Where it stops |
+|---|---|---|
+| piece | `gp theme look piece` of the first cell's first game picture into the character's work folder, `original.png`, so the person sees what the reference stands for | |
+| reference | The first cell alone, by `gp theme generate --enhance --no-fit`: its dry run first, then the call with `--yes` | At the estimate without `--yes`; then until `approved/NAME.png` is there (`gp theme approve --character`, its cell or a picture of the person's own) |
+| frames | Every other cell, by `gp theme generate --enhance`, which sends the approved picture and the character's frame words with each | At the estimate without `--yes`, and where generate's budget stops it |
+| fit | `gp theme fit --large --conform --character NAME` (`--bank` passed on), whose frame checks put each failing picture on the sheets' make-again list | |
+| reruns | The character's cells on the make-again list made again (`--again --only`, with `--budget`) and fitted again, up to `--rounds` times (default 2) | At a rerun's estimate without `--yes`, at the budget, and with the cells still failing after the rounds, with why, for the person to pick |
+| check, coverage | `gp theme look check` and `gp theme look coverage` | While either finds something to fix |
+| stage | `gp theme look stage`: the theme on the page's theme menu | Once, for the person to judge the character there; the next run counts it judged |
+
+The state is `RUN/characters/NAME/state.json` (RUN is generate's run folder, `$GP_HOME/work/theme-runs/GAME/STYLE` unless `--run`; the sheets are `RUN/sheets` unless `--sheets`). Each run starts at the first step not done, or at `--from STEP`, which does that step and every later one again. One member that stops doesn't stop the next. The plan's `--again` and `--kind` are refused without a plan, and the flow's `--theme`, `--style`, `--sheets`, `--run`, `--rom`, `--from` and `--bank` with one. Tests: `theme_character::tests::a_character_goes_from_its_original_to_the_page_one_resumable_step_at_a_time` (two cast members of a made-up game and a stand-in image model: the steps in order, each reference's approval stop and the run that goes on from the state file, a frame with the key colour left made again within the budget, and coverage clean for both) and `a_frame_that_keeps_failing_is_left_to_the_person_and_the_budget_holds`.
+
 ### Tests
 
 game-printer's `crates/gp-cli/tests/theme_generate.rs`, not carried here, ran gp against a mock of the API on 127.0.0.1: a run in order with each result downloaded, a refunded failure made again and a safety refusal not, rate limits, a run killed with a task in flight and continued with no second request, the budget's stop and its continuation, a paid run with no terminal and no `--yes`, and a wrong key that shows in no output and a right one in no file. No test calls Runway.
