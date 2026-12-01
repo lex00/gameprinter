@@ -683,16 +683,17 @@ fn newest_ms(dir: &Path) -> u64 {
 }
 
 pub(crate) fn file(paths: &Paths, repo: &Path, game: &str, name: &str) -> Result<Response> {
-    file_in(paths, repo, game, &current(paths, game), name)
+    let own = own_themes(paths, game);
+    file_in(repo, &current(paths, game), &own, name)
 }
 
 /// A file of the preview built into `built` ([`file`] for main's, a gate
-/// card's look for one built from its patch, [`super::ask_look`]).
+/// card's look for one built from its patch, [`super::ask_look`]), its
+/// looks drawn from the theme folders `own` (by id).
 pub(crate) fn file_in(
-    paths: &Paths,
     repo: &Path,
-    game: &str,
     built: &Path,
+    own: &[(String, PathBuf)],
     name: &str,
 ) -> Result<Response> {
     if name.is_empty()
@@ -707,7 +708,6 @@ pub(crate) fn file_in(
     // The person's own themes for this game (their theme copies, made
     // from it), offered as the preview's looks: the side by side shows the
     // rebuilt game in a theme being made beside the original.
-    let own = own_themes(paths, game);
     if name == "preview.json" && !own.is_empty() {
         let Ok(b) = std::fs::read(built.join(name)) else {
             return Ok(Response::error(404, "not in the preview: build it first"));

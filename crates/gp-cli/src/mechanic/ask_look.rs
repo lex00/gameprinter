@@ -734,8 +734,34 @@ pub(crate) fn file(paths: &Paths, repo: &Path, game: &str, rest: &str) -> Result
     let Some((id, name)) = rest.split_once('/').filter(|(id, _)| id_ok(id)) else {
         return Ok(Response::error(404, "not found"));
     };
-    let built = dir(paths, game, id).join("build");
-    super::live::file_in(paths, repo, game, &built, name)
+    let d = dir(paths, game, id);
+    let own = themes(paths, game, &d);
+    super::live::file_in(repo, &d.join("build"), &own, name)
+}
+
+/// The looks of the card's look in `d`: the page's
+/// ([`super::live::own_themes`]), with each theme the card's patch changes
+/// drawn from the card's tree (`d/tree/GAME/themes/ID`), not from the
+/// copy the page has staged (card-look-draws-staged-theme-not-the-card: a
+/// card adding a theme's `pic` lines, watched after the staged copy was
+/// staged again from main, drew main's picture in place of the card's).
+fn themes(paths: &Paths, game: &str, d: &Path) -> Vec<(String, PathBuf)> {
+    let mut own = super::live::own_themes(paths, game);
+    let patch = std::fs::read_to_string(d.join("ask.patch")).unwrap_or_default();
+    let tree = d.join("tree").join(game).join("themes");
+    for id in crate::theme_look::restage::touched(&patch).into_keys() {
+        if !super::name_ok(&id) || id == "game" {
+            continue;
+        }
+        let Some(look) = crate::journeys::look_dir(&tree.join(&id)) else {
+            continue;
+        };
+        match own.iter_mut().find(|(i, _)| *i == id) {
+            Some(t) => t.1 = look,
+            None => own.push((id, look)),
+        }
+    }
+    own
 }
 
 /// Builds the look of one open gate card of `game` with a clip whose look
@@ -992,6 +1018,72 @@ mod tests {
         std::fs::write(look.join("ask.patch"), b"two").unwrap();
         assert!(!is_built(&look));
         assert_eq!(status(&p, "hilltop", "1-abc")["built"], json!(false));
+    }
+
+    /// The row card-look-draws-staged-theme-not-the-card's measure: a card
+    /// whose patch adds a picture and its `pic` line to a theme, with the
+    /// page's staged copy of that theme as main has it (staged again from
+    /// main), has its look draw the theme from the card's tree: the look's
+    /// art.txt has the new line and the picture is the card's, while main's
+    /// screen still draws the staged copy.
+    #[test]
+    fn a_cards_look_draws_the_theme_from_its_own_tree() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let repo = d.path().join("repo");
+        let art = "gp-art 1\npic hero art/hero.png 16 16 0 0\n";
+        let theme = |root: &Path| {
+            let t = root.join("theme");
+            std::fs::create_dir_all(t.join("art")).unwrap();
+            std::fs::write(t.join("look.txt"), "gp-look 1\nid neon\nart art.txt\n").unwrap();
+            std::fs::write(t.join("art.txt"), art).unwrap();
+            std::fs::write(t.join("art/hero.png"), b"hero").unwrap();
+        };
+        // Main's theme, and the page's copy staged from it.
+        let main_game = d.path().join("games/rooftop");
+        std::fs::create_dir_all(&main_game).unwrap();
+        std::fs::write(main_game.join("model.toml"), "").unwrap();
+        theme(&main_game.join("themes/neon"));
+        let staged = crate::journeys::themes_root(&p.home).join("neon");
+        theme(&staged);
+        let q = super::super::session::queue_file(&p, "rooftop").unwrap();
+        std::fs::create_dir_all(q.parent().unwrap()).unwrap();
+        std::fs::write(
+            &q,
+            serde_json::to_vec(&json!([
+                {"mechanic": "a", "clip": {"n": 1, "look": "neon", "look_dir": staged}},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        // The card: the cook's picture and its pic line.
+        let patch = "diff --git a/rooftop/themes/neon/theme/art.txt b/rooftop/themes/neon/theme/art.txt\n--- a/rooftop/themes/neon/theme/art.txt\n+++ b/rooftop/themes/neon/theme/art.txt\n@@ -1,2 +1,3 @@\n gp-art 1\n pic hero art/hero.png 16 16 0 0\n+pic cook art/cook.png 16 16 0 0\ndiff --git a/rooftop/themes/neon/theme/art/cook.png b/rooftop/themes/neon/theme/art/cook.png\nnew file mode 100644\n--- /dev/null\n+++ b/rooftop/themes/neon/theme/art/cook.png\n@@ -0,0 +1 @@\n+the card's cook\n";
+        let look = dir(&p, "rooftop", "1-abc");
+        std::fs::create_dir_all(&look).unwrap();
+        std::fs::write(look.join("ask.patch"), patch).unwrap();
+        patched(
+            &look.join("tree"),
+            "rooftop",
+            &main_game,
+            &[],
+            &look.join("ask.patch"),
+        )
+        .unwrap();
+        let get = |n: &str| file(&p, &repo, "rooftop", n).unwrap();
+        let text = |n: &str| String::from_utf8(get(n).body).unwrap();
+        assert_eq!(
+            text("1-abc/themes/neon/art.txt"),
+            format!("{art}pic cook art/cook.png 16 16 0 0\n")
+        );
+        let cook = get("1-abc/themes/neon/art/cook.png");
+        assert_eq!(cook.status, 200);
+        assert_eq!(cook.body, b"the card's cook\n");
+        let index: Value = serde_json::from_str(&text("1-abc/themes/index.json")).unwrap();
+        assert_eq!(index["themes"].as_array().unwrap().len(), 1, "{index}");
+        // Main's screen draws the copy the page staged.
+        let main = |n: &str| super::super::live::file(&p, &repo, "rooftop", n).unwrap();
+        assert_eq!(main("themes/neon/art.txt").body, art.as_bytes());
+        assert_eq!(main("themes/neon/art/cook.png").status, 404);
     }
 
     #[test]

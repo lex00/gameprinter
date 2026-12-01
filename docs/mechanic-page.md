@@ -644,6 +644,11 @@ is a new address, never a copy the browser kept (2026-11-29: the owner's
 browser kept drawing a refit's old picture while a fresh one drew the new).
 The screen adds a theme the server offers since it opened to PICTURES, opening
 the model's page again when one is picked that it didn't list.
+A gate card's look (`rebuild-ask/ID/themes/...`) offers the same themes,
+but a theme the card's patch changes comes from the card's own tree, the
+game's folder with the patch applied: on 2026-12-01 the owner watched a card
+that added a theme's pictures after the page's copy had been staged again
+from main, and saw main's sprite in place of the card's.
 
 A model gate's card plays its own change. Its LOOK AT IT, and the LOOK AT
 IT of a row that borrows the card's clip, set the clip up beside the model
