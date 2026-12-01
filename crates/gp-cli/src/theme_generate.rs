@@ -2903,6 +2903,20 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             );
         }
     }
+    // An enhance run's figure cells take the kit's parts as they are now,
+    // keeping their names (row pose-run-cells-take-the-kits-parts): the
+    // original each call is sent is cut from them.
+    if a.enhance && free.is_none() && pieces.is_none() {
+        let cells = crate::theme_sheet::refresh_run_parts(&tdir, paths, &sheets, &run, !a.dry_run)?;
+        if !cells.is_empty() {
+            eprintln!(
+                "{} {} cells' parts from the kit as it is now: {}",
+                if a.dry_run { "would take" } else { "took" },
+                cells.len(),
+                cells.join(", ")
+            );
+        }
+    }
     let manifest = if free.is_some() || pieces.is_some() {
         Manifest::default()
     } else {

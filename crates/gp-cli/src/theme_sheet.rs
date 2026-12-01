@@ -118,6 +118,19 @@ pub(crate) fn parts_body(local: Option<&Local>, parts: &[FigurePart]) -> Option<
         })
 }
 
+/// A keep box in a figure's pixels, `[x0, y0, x1, y1]`, as the cell's
+/// dashed box in the grid, `[x, y, w, h]`: from the cell's body box's top
+/// left at `scale` grid pixels a game pixel.
+fn keep_in_grid(k: [i64; 4], at: [u32; 2], scale: u32) -> [u32; 4] {
+    let s = i64::from(scale);
+    [
+        (i64::from(at[0]) + k[0] * s).max(0) as u32,
+        (i64::from(at[1]) + k[1] * s).max(0) as u32,
+        ((k[2] - k[0]) * s).max(1) as u32,
+        ((k[3] - k[1]) * s).max(1) as u32,
+    ]
+}
+
 /// `sheets.json`: everything a runner needs to make the pictures, and
 /// everything `gp theme fit --sheets` needs to read them back. Paths are
 /// relative to the manifest's folder.
@@ -895,6 +908,134 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
     out
 }
 
+/// A figure's parts as one pose, flips left out: its pictures and their
+/// places, sorted.
+fn pose_key(parts: &[FigurePart]) -> Vec<(&str, [u32; 2])> {
+    let mut k: Vec<(&str, [u32; 2])> = parts.iter().map(|p| (p.picture.as_str(), p.at)).collect();
+    k.sort_unstable();
+    k
+}
+
+/// A figure's parts' pictures, sorted.
+fn pictures_key(parts: &[FigurePart]) -> Vec<&str> {
+    let mut k: Vec<&str> = parts.iter().map(|p| p.picture.as_str()).collect();
+    k.sort_unstable();
+    k
+}
+
+/// The kit's figure a run's cell draws: of its slot, the one whose parts
+/// are the cell's pictures at the cell's places, else the only one whose
+/// parts are the cell's pictures.
+fn kit_figure<'a>(local: &'a Local, c: &SheetCell) -> Option<&'a FigureOf> {
+    let figs = local.board_figures.get(&c.slot)?;
+    let key = pose_key(&c.parts);
+    if let Some(f) = figs.iter().find(|f| pose_key(&f.parts) == key) {
+        return Some(f);
+    }
+    let pics = pictures_key(&c.parts);
+    let mut same = figs.iter().filter(|f| pictures_key(&f.parts) == pics);
+    match (same.next(), same.next()) {
+        (Some(f), None) => Some(f),
+        _ => None,
+    }
+}
+
+/// Brings a run's figure cells to the kit's figures as they are now (row
+/// pose-run-cells-take-the-kits-parts): a cell whose pose (its slot and
+/// its parts' pictures) the kit still has, of the same size, takes the
+/// kit's parts, mirrored parts and keep box in the run's `sheets.json`
+/// under its own name, so a part the kit has since learnt is drawn
+/// flipped reaches the cell's original and fit. Writing the sheets again
+/// would name the cells afresh and orphan the poses made for them. With
+/// `write`, the sheets are written and each changed cell's kept original
+/// (`poses/CELL/original.png`) and piece (`pieces/CELL.png` and its
+/// outline) are dropped, so the next call cuts them again from the new
+/// parts; its pose record and results stay. The cells changed, in order.
+pub(crate) fn refresh_parts(
+    sheets: &Path,
+    run: &Path,
+    local: &Local,
+    write: bool,
+) -> Result<Vec<String>> {
+    let man = Manifest::load(sheets)?;
+    let mut changed: Vec<(usize, usize, &FigureOf, Option<[u32; 4]>)> = Vec::new();
+    for (si, s) in man.sheets.iter().enumerate() {
+        for (ci, c) in s.cells.iter().enumerate() {
+            if c.parts.is_empty() {
+                continue;
+            }
+            let Some(f) = kit_figure(local, c) else {
+                continue;
+            };
+            if f.size != c.size || (f.parts == c.parts && f.mirrored == c.mirrored) {
+                continue;
+            }
+            let keep = parts_body(Some(local), &f.parts)
+                .map(|k| keep_in_grid(k, [c.body[0], c.body[1]], s.scale));
+            changed.push((si, ci, f, keep));
+        }
+    }
+    let names: Vec<String> = changed
+        .iter()
+        .map(|(si, ci, _, _)| man.sheets[*si].cells[*ci].cell.clone())
+        .collect();
+    if !write || changed.is_empty() {
+        return Ok(names);
+    }
+    // The file as it is, but for the changed cells' parts and keep boxes.
+    let f = sheets.join(SHEETS_FILE);
+    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f)?)?;
+    for (si, ci, fig, keep) in &changed {
+        let Some(cell) = v["sheets"][*si]["cells"][*ci].as_object_mut() else {
+            bail!("{}: sheet {si} cell {ci} is not a cell", f.display());
+        };
+        cell.insert("parts".into(), serde_json::to_value(&fig.parts)?);
+        if fig.mirrored.is_empty() {
+            cell.remove("mirrored");
+        } else {
+            cell.insert("mirrored".into(), serde_json::to_value(&fig.mirrored)?);
+        }
+        match keep {
+            Some(k) => cell.insert("keep".into(), json!(k)),
+            None => cell.remove("keep"),
+        };
+    }
+    fs::write(&f, serde_json::to_string_pretty(&v)?)?;
+    for name in &names {
+        let safe = gp_mcp::pose::safe(name);
+        for old in [
+            gp_mcp::pose::original_path(run, name),
+            run.join("pieces").join(format!("{safe}.png")),
+            run.join("pieces").join(format!("{safe}.outline.png")),
+        ] {
+            if old.is_file() {
+                fs::remove_file(&old).with_context(|| format!("removing {}", old.display()))?;
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// [`refresh_parts`] from the game's local kit (`local.json`); nothing
+/// without one.
+pub(crate) fn refresh_run_parts(
+    tdir: &Path,
+    paths: &Paths,
+    sheets: &Path,
+    run: &Path,
+    write: bool,
+) -> Result<Vec<String>> {
+    let (id, _, _) = crate::theme_kit::manifest(tdir);
+    let Some(local) =
+        fs::read_to_string(crate::theme_kit::local_dir(paths, &id).join("local.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Local>(&t).ok())
+    else {
+        return Ok(Vec::new());
+    };
+    refresh_parts(sheets, run, &local, write)
+}
+
 /// Each board picture's words from the kit (`[art.frames]`), by picture
 /// name; a picture with only its code for words has none.
 fn picture_words(m: &gp_model::Model, kit: &crate::theme_kit::Kit) -> BTreeMap<String, String> {
@@ -1422,15 +1563,7 @@ pub fn sheet_cmd(
                 Some(f) => figure_keep(local.as_ref(), f),
                 None => keep_box(local.as_ref(), &a.id, &p.frames),
             };
-            let keep = kept.map(|k| {
-                let s = i64::from(lay.scale);
-                [
-                    (i64::from(bx) + k[0] * s).max(0) as u32,
-                    (i64::from(by) + k[1] * s).max(0) as u32,
-                    ((k[2] - k[0]) * s).max(1) as u32,
-                    ((k[3] - k[1]) * s).max(1) as u32,
-                ]
-            });
+            let keep = kept.map(|k| keep_in_grid(k, [bx, by], lay.scale));
             // The stand-in figure fills the keep box when there is one.
             draw_figure(&mut img, a, &pose, keep.unwrap_or([bx, by, bw, bh]));
             if let Some(r) = keep {
@@ -1831,6 +1964,174 @@ mod tests {
             [0, 0, 64, 64],
         );
         assert!(img.pixels.contains(&FIGURE));
+    }
+
+    /// Row pose-run-cells-take-the-kits-parts: a run made before the kit
+    /// learnt that a face's right half is its left half drawn flipped keeps
+    /// its cells' names, and the changed cell takes the flip, its keep box
+    /// and a fresh original on the next call.
+    #[test]
+    fn a_runs_cells_take_the_kits_new_parts_keeping_their_names() {
+        let part = |p: &str, x: u32, flip: bool| FigurePart {
+            picture: p.into(),
+            at: [x, 0],
+            flip,
+        };
+        let cell = |name: &str, parts: Vec<FigurePart>| SheetCell {
+            cell: name.into(),
+            slot: "entity.miner".into(),
+            label: "miner".into(),
+            frames: Vec::new(),
+            frame_names: Vec::new(),
+            rect: [0, 0, 300, 200],
+            body: [10, 20, 256, 128],
+            size: [64, 32],
+            anchor: String::new(),
+            baseline: 148,
+            pose: "standing".into(),
+            keep: Some([10, 20, 256, 128]),
+            pictures: Vec::new(),
+            parts,
+            mirrored: Vec::new(),
+        };
+        let face = vec![
+            part("sprite-miner-10", 0, false),
+            part("sprite-miner-10", 32, false),
+        ];
+        let wave = vec![
+            part("sprite-miner-11", 0, false),
+            part("sprite-miner-12", 32, false),
+        ];
+        let mut lamp = cell("A03", Vec::new());
+        lamp.slot = "entity.lamp".into();
+        lamp.frames = vec![0];
+        lamp.frame_names = vec!["0".into()];
+        let man = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "hilltop".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "sheet-01.png".into(),
+                size: [600, 400],
+                scale: 4,
+                model: "gpt_image_2".into(),
+                prompts: BTreeMap::new(),
+                out: "sheet-01.out.png".into(),
+                refs: Vec::new(),
+                cells: vec![cell("A01", face.clone()), cell("A02", wave.clone()), lamp],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        let run = tempfile::tempdir().unwrap();
+        let sheets = run.path().join("sheets");
+        fs::create_dir_all(&sheets).unwrap();
+        fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string_pretty(&man).unwrap(),
+        )
+        .unwrap();
+        let kept = |cell: &str, f: &str| -> std::path::PathBuf {
+            let p = match f {
+                "original" => gp_mcp::pose::original_path(run.path(), cell),
+                "record" => gp_mcp::pose::record_path(run.path(), cell),
+                _ => run.path().join("pieces").join(format!("{cell}.png")),
+            };
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            p
+        };
+        for c in ["A01", "A02"] {
+            for f in ["original", "record", "piece"] {
+                fs::write(kept(c, f), b"kept").unwrap();
+            }
+        }
+        // The kit now: the face's right half is its left half flipped, and
+        // its body there is the left half's mirrored.
+        let local = Local {
+            board_figures: [(
+                "entity.miner".to_owned(),
+                vec![
+                    FigureOf {
+                        pose: "standing".into(),
+                        group: String::new(),
+                        size: [64, 32],
+                        parts: vec![
+                            part("sprite-miner-10", 0, false),
+                            part("sprite-miner-10", 32, true),
+                        ],
+                        mirrored: Vec::new(),
+                    },
+                    FigureOf {
+                        pose: "waving".into(),
+                        group: String::new(),
+                        size: [64, 32],
+                        parts: wave.clone(),
+                        mirrored: Vec::new(),
+                    },
+                ],
+            )]
+            .into(),
+            board_bodies: [
+                ("sprite-miner-10".to_owned(), [8, 0, 32, 32]),
+                ("sprite-miner-11".to_owned(), [0, 0, 32, 32]),
+                ("sprite-miner-12".to_owned(), [0, 0, 32, 32]),
+            ]
+            .into(),
+            ..Local::default()
+        };
+        // A dry look names the cell and changes nothing.
+        let before = fs::read_to_string(sheets.join(SHEETS_FILE)).unwrap();
+        assert_eq!(
+            refresh_parts(&sheets, run.path(), &local, false).unwrap(),
+            ["A01"]
+        );
+        assert_eq!(
+            fs::read_to_string(sheets.join(SHEETS_FILE)).unwrap(),
+            before
+        );
+        assert!(kept("A01", "original").is_file());
+
+        assert_eq!(
+            refresh_parts(&sheets, run.path(), &local, true).unwrap(),
+            ["A01"]
+        );
+        let after = Manifest::load(&sheets).unwrap();
+        let cells = &after.sheets[0].cells;
+        let names: Vec<&str> = cells.iter().map(|c| c.cell.as_str()).collect();
+        assert_eq!(names, ["A01", "A02", "A03"]);
+        assert_eq!(
+            cells[0].parts,
+            [
+                part("sprite-miner-10", 0, false),
+                part("sprite-miner-10", 32, true)
+            ]
+        );
+        // The flipped half's body is [0, 0, 24, 32] at x 32: the whole
+        // figure keeps [8, 0, 56, 32], at 4 grid pixels a pixel from the
+        // body box's top left.
+        assert_eq!(cells[0].keep, Some([10 + 8 * 4, 20, 48 * 4, 32 * 4]));
+        assert_eq!(cells[1].parts, wave);
+        assert_eq!(cells[1].keep, Some([10, 20, 256, 128]));
+        assert_eq!(cells[2].frames, [0]);
+        assert_eq!(cells[0].rect, man.sheets[0].cells[0].rect);
+        assert_eq!(cells[0].body, man.sheets[0].cells[0].body);
+        // The changed cell's original and piece are made again; its pose
+        // record, and the other cell's kept files, stay.
+        assert!(!kept("A01", "original").exists());
+        assert!(!kept("A01", "piece").exists());
+        assert!(kept("A01", "record").is_file());
+        for f in ["original", "record", "piece"] {
+            assert!(kept("A02", f).is_file(), "A02's {f}");
+        }
+        // Once taken, nothing more to take.
+        assert!(
+            refresh_parts(&sheets, run.path(), &local, true)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

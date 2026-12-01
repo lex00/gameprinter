@@ -699,7 +699,12 @@ pointing at the figure in the game:
   references it sends (the original's piece, its outline, the face), the
   model, the tries and the credits it would take. GENERATE runs
   `gp theme generate --enhance --only CELL` with that prompt, in the
-  theme's run folder, so the call is in the same ledger.
+  theme's run folder, so the call is in the same ledger. Each enhance
+  call first brings the run's figure cells to the kit's figures as they
+  are now (a part the kit has since learnt is drawn flipped, its keep
+  box), matched by slot and parts' pictures so every cell keeps its name
+  and its pose record; a changed cell's kept original and piece are cut
+  again from the new parts.
 - The candidates: every result with its round, model, credits and outline
   score; the person picks one.
 - The recipe: how the picked candidate becomes the game's picture, as
