@@ -1375,6 +1375,17 @@ fn holds_what_was_made(tree: &Path, made: &[(String, Option<String>)]) -> bool {
     })
 }
 
+/// What a step after the landing says when it failed: one line for the
+/// PASS, naming the step, the error and that the patch is landed all the
+/// same. None when it went through.
+fn after_landing<T>(r: Result<T>, doing: &str) -> Option<String> {
+    r.err().map(|e| {
+        format!(
+            "landed, but {doing} failed: {e:#}. The patch is on the branch; run `just publish` in the checkout to publish this build"
+        )
+    })
+}
+
 /// The outcome of a patch refused before the lock: a FAIL of `phase`, as
 /// the gate's own step would give it.
 fn fail_before_the_lock(a: &ToolGateArgs, phase: &str, why: &str) -> Outcome {
@@ -1805,23 +1816,38 @@ fn tries_in(
                                 lines.join("\n"),
                             ));
                         }
-                        c.steps.time(
-                            "publish",
-                            || {
-                                publish::publish(
-                                    &c.home,
-                                    &built_gp(c),
-                                    &commit,
-                                    &c.repo,
-                                    &c.tree,
-                                    Some(&c.onto),
-                                    &mut lines,
-                                )
-                            },
-                            Result::is_ok,
-                        )?;
-                        c.steps
-                            .time("players", || players(c, &mut lines), Result::is_ok)?;
+                        // The patch is on the branch now. What follows
+                        // (publishing the built gp, building the page's
+                        // players) can fail, and that failure is a line on
+                        // the PASS, never the gate's FAIL: a FAIL here made
+                        // a train try a landed stack again, find it empty,
+                        // and hold rows whose work was on main (GitHub
+                        // issue 85).
+                        let after = after_landing(
+                            c.steps.time(
+                                "publish",
+                                || {
+                                    publish::publish(
+                                        &c.home,
+                                        &built_gp(c),
+                                        &commit,
+                                        &c.repo,
+                                        &c.tree,
+                                        Some(&c.onto),
+                                        &mut lines,
+                                    )
+                                },
+                                Result::is_ok,
+                            ),
+                            "publishing the built gp",
+                        );
+                        lines.extend(after);
+                        let after = after_landing(
+                            c.steps
+                                .time("players", || players(c, &mut lines), Result::is_ok),
+                            "building the page's players",
+                        );
+                        lines.extend(after);
                         // `landed` names the commit on main, as the model
                         // gate's does: a card's run reads it to say landed,
                         // not passed (gp_mcp::asks::outcome), and the row's
@@ -1869,6 +1895,29 @@ fn fail(f: Failed, mut lines: Vec<String>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that fails after the landing is a line on the PASS: the
+    /// patch is on the branch whatever publishing did.
+    #[test]
+    fn a_publish_error_after_the_landing_is_still_a_pass() {
+        assert_eq!(
+            after_landing(Ok::<(), anyhow::Error>(()), "publishing the built gp"),
+            None
+        );
+        let line = after_landing(
+            Err::<(), anyhow::Error>(anyhow::anyhow!("no space left on device")),
+            "publishing the built gp",
+        )
+        .unwrap();
+        assert!(
+            line.starts_with("landed, but publishing the built gp failed"),
+            "{line}"
+        );
+        assert!(line.contains("no space left on device"), "{line}");
+        assert!(line.contains("just publish"), "{line}");
+        assert!(!line.contains("FAIL"), "{line}");
+    }
+
     use std::collections::BTreeSet;
     use std::io::Write as _;
     use std::time::{Duration, SystemTime};

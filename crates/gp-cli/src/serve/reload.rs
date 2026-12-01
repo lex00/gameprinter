@@ -185,6 +185,14 @@ fn still_at_work() -> Option<String> {
     if building {
         parts.push("the preview's build ends".into());
     }
+    let making = crate::mechanic::server::making_count();
+    if making > 0 {
+        parts.push(format!(
+            "{} {}",
+            n(making, "pose's GENERATE", "poses' GENERATEs"),
+            if making == 1 { "ends" } else { "end" }
+        ));
+    }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
@@ -346,5 +354,20 @@ mod tests {
         CLOSING.store(false, Ordering::SeqCst);
         drop(a);
         assert_eq!(ANSWERING.load(Ordering::SeqCst), before);
+    }
+
+    /// A pose's GENERATE this server is making holds the move onto a newly
+    /// published gp: the move would end its thread with the task paid for
+    /// and its picture never downloaded (GitHub issue 85: a pose's call
+    /// was cut off this way on 2026-12-01).
+    #[test]
+    fn a_generate_in_flight_holds_the_move() {
+        let run = std::path::Path::new("/made/up/run-held-move");
+        crate::mechanic::server::making_set(run, "P1", true);
+        let w = still_at_work().unwrap_or_default();
+        assert!(w.contains("GENERATE"), "{w}");
+        crate::mechanic::server::making_set(run, "P1", false);
+        let w = still_at_work().unwrap_or_default();
+        assert!(!w.contains("1 pose's GENERATE"), "{w}");
     }
 }

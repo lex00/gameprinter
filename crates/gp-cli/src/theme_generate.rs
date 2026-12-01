@@ -1374,6 +1374,13 @@ fn state_of(l: &Ledger, key: &str, out: &Path) -> (State, u32) {
     (last, next)
 }
 
+/// Whether --again makes a call in state `st` again: every state but a
+/// live task, which is picked up as it is (it was submitted and paid for,
+/// and never ended or downloaded: the run was cut off under it).
+fn made_again(again: bool, st: &State) -> bool {
+    again && !matches!(st, State::Live(..))
+}
+
 /// How a scheduling pass ended.
 #[derive(Debug, Default, Serialize)]
 pub struct Pass {
@@ -3189,17 +3196,21 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         errs.extend(denied_prompts(&manifest, &calls, &deny));
     }
     let ledger = Ledger::open(&run.join("ledger.jsonl"))?;
-    let again: BTreeSet<String> = if a.again {
-        calls.iter().map(|c| c.id.clone()).collect()
-    } else {
-        BTreeSet::new()
-    };
+    // --again makes a finished or failed call again. One whose task was
+    // submitted and never ended or downloaded (the run was cut off under
+    // it: gp serve moved onto a new build mid-call) is not made again: its
+    // task is picked up and nothing more is paid (GitHub issue 85: a pose
+    // cut off this way was paid for twice on 2026-12-01).
+    let mut again: BTreeSet<String> = BTreeSet::new();
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
     let mut marked = Vec::new();
     for c in &calls {
         let k = format!("{}@{}", c.id, c.hash(&keys));
         let (st, _) = state_of(&ledger, &k, &c.out);
         keys.insert(c.id.clone(), k);
+        if made_again(a.again, &st) {
+            again.insert(c.id.clone());
+        }
         let done =
             !again.contains(&c.id) && matches!(st, State::Done | State::Live(..) | State::Final(_));
         marked.push((c.clone(), done));
@@ -4324,6 +4335,40 @@ mod tests {
         assert!(!by[0].1.contains(&"can".to_owned()), "{by:?}");
         assert!(!by[1].1.contains(&"can".to_owned()), "{by:?}");
         assert!(by[2].1.contains(&"can".to_owned()), "{by:?}");
+    }
+
+    #[test]
+    fn a_call_cut_off_mid_task_is_picked_up_and_not_paid_again() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        let out = t.path().join("out.png");
+        let mut l = Ledger::open(&f).unwrap();
+        let e = |event: &str, attempt: u32| Entry {
+            event: event.into(),
+            call: "enhance:P1".into(),
+            key: "enhance:P1@k".into(),
+            attempt,
+            credits_est: 2,
+            ..Default::default()
+        };
+        // Submitted with its task known, then nothing: the server that
+        // made the call restarted under it.
+        l.write(e("submitting", 0)).unwrap();
+        l.write(Entry {
+            task: Some("t0".into()),
+            ..e("submitted", 0)
+        })
+        .unwrap();
+        let l = Ledger::open(&f).unwrap();
+        let (st, _) = state_of(&l, "enhance:P1@k", &out);
+        assert_eq!(st, State::Live("t0".into(), 0));
+        assert!(!made_again(true, &st), "--again picks its task up");
+        assert_eq!(l.spent(), 2, "paid once");
+        // A finished call is made again when asked, and a failed one.
+        assert!(made_again(true, &State::Done));
+        assert!(made_again(true, &State::Failed(1)));
+        assert!(made_again(true, &State::New));
+        assert!(!made_again(false, &State::Done));
     }
 
     #[test]

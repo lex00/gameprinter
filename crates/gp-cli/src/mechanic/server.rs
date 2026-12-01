@@ -2159,7 +2159,15 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
 /// The poses this server is making now, by run folder and cell.
 static MAKING: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
 
-fn making_set(run: &Path, cell: &str, on: bool) {
+/// How many poses this server is making now: gp serve doesn't move onto a
+/// newly published gp while one is (serve/reload.rs), since the move ends
+/// the call's thread with its task at the image service paid for and its
+/// picture never downloaded.
+pub(crate) fn making_count() -> usize {
+    MAKING.lock().map_or(0, |m| m.len())
+}
+
+pub(crate) fn making_set(run: &Path, cell: &str, on: bool) {
     if let Ok(mut m) = MAKING.lock() {
         m.retain(|(r, c)| !(r == run && c == cell));
         if on {
@@ -2712,10 +2720,18 @@ fn pose_generate(
     let said = |v: Value| {
         let _ = fs::write(making_path(run, cell), v.to_string());
     };
-    if let Ok(t) = fs::read_to_string(making_path(run, cell))
-        && serde_json::from_str::<Value>(&t).is_ok_and(|v| v["state"] == "making")
-    {
+    // A "making" marker this server isn't running was left by a gp serve
+    // that restarted under its call: it is stale, and this GENERATE takes
+    // its place (on 2026-12-01 such a marker refused every later GENERATE
+    // of the pose until it was edited by hand: GitHub issue 85).
+    if making_now(run, cell) {
         return Err(format!("{cell} is being made already"));
+    }
+    if crate::serve::reload::draining() {
+        return Err(
+            "gp serve is moving onto a newly published gp: GENERATE again in a moment, so the call isn't cut off"
+                .into(),
+        );
     }
     match words {
         Words::Prompt(p) => pose::set_prompt(run, cell, p)?,

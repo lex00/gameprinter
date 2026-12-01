@@ -396,9 +396,46 @@ fn point_at(bin: &Path, _link: &Path, short: &str) -> Result<()> {
     Ok(())
 }
 
-/// Keeps the newest [`KEEP`] builds, the linked one and the ones a game's
-/// port run is on (crate::port_run), which its workers still start on.
+/// The command line of every process on this machine (`ps -axo command=`),
+/// for [`prune`]: empty when ps can't be run, and then no build is known
+/// to be running.
+fn running_commands() -> Vec<String> {
+    std::process::Command::new("ps")
+        .args(["-axo", "command="])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a process in `running` was started as the build file `build`:
+/// its command line begins with the file's path.
+fn runs(running: &[String], build: &Path) -> bool {
+    let path = build.to_string_lossy();
+    running.iter().any(|c| {
+        c.strip_prefix(path.as_ref())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
+}
+
+/// Keeps the newest [`KEEP`] builds, the linked one, the ones a game's
+/// port run is on (crate::port_run), which its workers still start on, and
+/// any a process is running now.
 fn prune(bin: &Path, link: &Path) {
+    prune_but(bin, link, &running_commands());
+}
+
+/// [`prune`] with the machine's running command lines given. A build a
+/// live process runs is kept however old: a train keeps the gp it started
+/// on for every gate of its run, and the ninth publish during one train
+/// removed that file from under it (GitHub issue 85).
+fn prune_but(bin: &Path, link: &Path, running: &[String]) {
     let mut keep = bin
         .parent()
         .map(crate::port_run::builds)
@@ -423,7 +460,7 @@ fn prune(bin: &Path, link: &Path) {
         .collect();
     builds.sort();
     for (_, p) in builds.iter().rev().skip(KEEP) {
-        if p.file_name().is_none_or(|n| !keep.contains(n)) {
+        if p.file_name().is_none_or(|n| !keep.contains(n)) && !runs(running, p) {
             let _ = fs::remove_file(p);
         }
     }
@@ -592,6 +629,45 @@ mod tests {
         assert!(run_on.is_file(), "the port run's stays");
         assert!(bin.join(format!("gp-{:012}", 11)).is_file());
         assert!(!bin.join(format!("gp-{:012}", 1)).exists());
+    }
+
+    /// A build a live process runs is kept however old (a train's gp, a
+    /// gp serve that hasn't moved yet); one nothing runs goes as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_a_running_train_started_on_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for i in 0..12 {
+            let p = bin.join(format!("gp-{i:012}"));
+            fs::write(&p, b"x").unwrap();
+            let t =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + i as u64);
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        let link = bin.join("gp");
+        std::os::unix::fs::symlink(format!("gp-{:012}", 11), &link).unwrap();
+        let old = bin.join(format!("gp-{:012}", 1));
+        let other = bin.join(format!("gp-{:012}", 2));
+        let running = vec![
+            format!("{} --json loop train --repo /made/up", old.display()),
+            // Another file whose name only starts the same isn't it.
+            format!("{}0 serve", other.display()),
+            "/usr/bin/some other thing".to_owned(),
+        ];
+        assert!(runs(&running, &old));
+        assert!(!runs(&running, &other));
+        prune_but(&bin, &link, &running);
+        assert!(old.is_file(), "the train's build stays");
+        assert!(!other.exists(), "one nothing runs goes");
+        assert!(!bin.join(format!("gp-{:012}", 0)).exists());
+        assert!(bin.join(format!("gp-{:012}", 11)).is_file());
     }
 
     /// A tree with the editor's sources and no editor/dist (the tool
