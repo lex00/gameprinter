@@ -1420,13 +1420,8 @@ fn settle_row_by_card_rows(
     if r["status"] == json!("done") && !of_card {
         return Ok(true);
     }
-    let said = a["ran"]["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .rfind(|l| !l.trim().is_empty() && !l.starts_with("(ran in "))
-        .map(str::trim);
+    let said = gp_mcp::asks::ran_why(a);
+    let said = said.as_deref().map(str::trim);
     let why = said.unwrap_or("no reason given");
     // What the person wrote beside their answer, kept in the note (it is in
     // the row's talk too, POST /api/asks/ID).

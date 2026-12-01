@@ -1022,22 +1022,14 @@ fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
     {
         return None;
     }
-    let why = a["ran"]["lines"]
-        .as_array()
-        .and_then(|l| {
-            l.iter()
-                .rev()
-                .filter_map(Value::as_str)
-                .find(|l| !l.starts_with("(ran in"))
-        })
-        .unwrap_or("");
+    let why = gp_mcp::asks::ran_why(a).unwrap_or_default();
     if why.starts_with(crate::gate::FELL_WITH) {
         return None;
     }
     Some(format!(
         "Card {} failed in the last hour: {}",
         a["id"].as_str().unwrap_or(""),
-        crate::next::cut(why, 160)
+        crate::next::cut(&why, 160)
     ))
 }
 
@@ -2667,6 +2659,14 @@ mod tests {
         assert_eq!(failed_card_problem(&failed, now + 3_600_000), None);
         let landed = json!({"id": "c2", "ran": {"state": "landed", "done_ms": now}});
         assert_eq!(failed_card_problem(&landed, now), None);
+        // A command that printed JSON: its why is read out of the JSON,
+        // not its closing `}` (trouble-card-failed-in-the-last-hour-283280).
+        let json_tail = json!({"id": "c3", "ran": {"state": "failed", "done_ms": now - 1000,
+            "lines": ["  \"rows\": [", "    \"the train was stopped\"", "  ]", "}", "(ran in /g)"]}});
+        assert_eq!(
+            failed_card_problem(&json_tail, now).as_deref(),
+            Some("Card c3 failed in the last hour: the train was stopped")
+        );
     }
 
     /// Row trouble-card-failed-in-the-last-hour-it-stands-534e39: a card

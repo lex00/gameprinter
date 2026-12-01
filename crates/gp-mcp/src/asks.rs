@@ -655,6 +655,50 @@ pub fn set_ran(home: &Path, id: &str, state: &str, lines: &[String]) -> Result<(
     })
 }
 
+/// Why a card's run came to what it did: the last line of its `ran.lines`
+/// that says something, skipping blanks and the runner's `(ran in DIR)`.
+/// A command run with --json ends its output in JSON, so the last lines
+/// are its tail (`}`, `],`, `"stopped": true`): a line of brackets alone or
+/// a key with no text is passed over, and a JSON string, alone or as a
+/// key's value, is read as its text (row
+/// trouble-card-failed-in-the-last-hour-283280: health said a stopped
+/// train's card failed with `}`).
+pub fn ran_why(a: &Value) -> Option<String> {
+    a["ran"]["lines"]
+        .as_array()?
+        .iter()
+        .rev()
+        .filter_map(Value::as_str)
+        .filter(|l| !l.starts_with("(ran in "))
+        .find_map(why_of_line)
+}
+
+/// A line's words for [`ran_why`], or None when it says nothing.
+fn why_of_line(l: &str) -> Option<String> {
+    let t = l.trim();
+    if t.chars().all(|c| "{}[],".contains(c) || c.is_whitespace()) {
+        return None;
+    }
+    let bare = t.strip_suffix(',').unwrap_or(t);
+    match serde_json::from_str::<Value>(bare) {
+        Ok(Value::String(s)) => return Some(s).filter(|s| !s.trim().is_empty()),
+        Ok(_) => return None,
+        Err(_) => {}
+    }
+    // `"key": value`, a line of a JSON object.
+    if bare.starts_with('"')
+        && let Ok(Value::Object(o)) = serde_json::from_str::<Value>(&format!("{{{bare}}}"))
+    {
+        return o
+            .values()
+            .next()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .filter(|s| !s.trim().is_empty());
+    }
+    Some(t.to_owned())
+}
+
 /// Closes an open gate card whose change is on main already (`why`, with
 /// the commit that has its message when one does): state `used`, `ran`
 /// {by: "main", state: "landed", lines: [why]} and `landed`, so its row
@@ -1522,6 +1566,44 @@ mod tests {
         assert!(a["ran"]["lines"][0].as_str().unwrap().starts_with(DIED));
         // Once ended, it isn't ended again.
         assert!(end_dead_runs(home, |id| id == "c-3").is_empty());
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-283280: a card whose
+    /// command printed JSON failed with `}` as its why. Its last words are
+    /// read out of the JSON's tail; a plain line is kept as it is.
+    #[test]
+    fn a_runs_why_is_read_out_of_its_json_tail() {
+        let ran = |lines: Value| json!({"ran": {"state": "failed", "lines": lines}});
+        let tail = ran(json!([
+            "    \"FAIL (batch): still being built\",",
+            "    \"the train was stopped before it decided this row\"",
+            "  ],",
+            "  \"stopped\": true",
+            "}",
+            "(ran in /g)"
+        ]));
+        assert_eq!(
+            ran_why(&tail).as_deref(),
+            Some("the train was stopped before it decided this row")
+        );
+        let keyed = ran(json!([
+            "{",
+            "  \"error\": \"no \\\"rooftop\\\" here\",",
+            "  \"ok\": false",
+            "}"
+        ]));
+        assert_eq!(ran_why(&keyed).as_deref(), Some("no \"rooftop\" here"));
+        let plain = ran(json!([
+            "FAIL (patch): it conflicts in x.rs",
+            "",
+            "(ran in /g)"
+        ]));
+        assert_eq!(
+            ran_why(&plain).as_deref(),
+            Some("FAIL (patch): it conflicts in x.rs")
+        );
+        assert_eq!(ran_why(&ran(json!(["}", "(ran in /g)"]))), None);
+        assert_eq!(ran_why(&json!({})), None);
     }
 
     /// A card's read, change and write goes through its lock: two threads
