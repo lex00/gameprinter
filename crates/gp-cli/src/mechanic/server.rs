@@ -2082,14 +2082,30 @@ fn poses_route(
             // The board's colour banks, from the sheet `gp theme look
             // sheet` wrote for the game (row approve-bank-from-the-board).
             let banks = board_banks(&crate::theme_board::sheet_dir(&paths.home, game));
+            // The game's folder in the games checkout, where the approval's
+            // card brings it (row approve-writes-into-the-repo-theme).
+            let game_dir = crate::theme_template::games_root()
+                .map(|r| r.join(game))
+                .filter(|d| d.is_dir() && super::name_ok(game));
+            let repo = game_dir.as_deref().map(|d| RepoTheme {
+                home: &paths.home,
+                game,
+                game_dir: d,
+                theme,
+            });
             match pose_approve(
                 &run,
                 cell,
                 v["sha256"].as_str(),
                 into.as_deref(),
                 banks.as_ref(),
+                repo.as_ref(),
             ) {
-                Ok(()) => Response::json(&show(cell)),
+                Ok(card) => {
+                    let mut v = show(cell);
+                    v["repo_card"] = card;
+                    Response::json(&v)
+                }
                 Err(e) => Response::error(409, &e),
             }
         }
@@ -2792,14 +2808,19 @@ fn pose_generate(
 /// --only CELL`, when the run names its theme), then the pose locked.
 /// `banks` is the board's word on each picture's colour banks
 /// ([`board_banks`]): the fit's bank comes from it, and a plain fit drops
-/// the pose's banked pictures it no longer writes.
+/// the pose's banked pictures it no longer writes. With `repo`, what the
+/// fit wrote also goes on a model gate card for the games repo's theme
+/// ([`super::approve_card`]): the card's `{ask, patch, files, after}`, null
+/// when nothing was fitted or the repo has it all, or `{error}` when no
+/// card could be made (the approval stands in the copy either way).
 fn pose_approve(
     run: &Path,
     cell: &str,
     sha: Option<&str>,
     into: Option<&Path>,
     banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
-) -> Result<(), String> {
+    repo: Option<&RepoTheme>,
+) -> Result<Value, String> {
     use gp_mcp::pose;
     let cands = pose::candidates(run, cell);
     let c = match sha {
@@ -2811,6 +2832,7 @@ fn pose_approve(
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
+    let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
     if let Ok(p) = serde_json::from_value::<crate::theme_generate::Paste>(frame["paste"].clone()) {
         crate::theme_generate::paste(&pose::picture(run, cell, &c.sha256), &p)
             .map_err(|e| format!("{cell}: pasting the candidate into its sheet: {e:#}"))?;
@@ -2820,6 +2842,7 @@ fn pose_approve(
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let out = into.unwrap_or(theme);
             let bank = pose_bank(run, out, cell, banks);
+            let before = super::approve_card::Before::of(out);
             let o = std::process::Command::new(exe)
                 .args(["theme", "fit"])
                 .arg(&a.game)
@@ -2846,9 +2869,34 @@ fn pose_approve(
             {
                 drop_stale_banks(run, out, cell, b)?;
             }
+            fitted = Some((out.to_path_buf(), before));
         }
     }
-    pose::approve(run, cell, Some(&c.sha256)).map(|_| ())
+    pose::approve(run, cell, Some(&c.sha256))?;
+    let (Some((copy, before)), Some(r)) = (fitted, repo) else {
+        return Ok(Value::Null);
+    };
+    let a = super::approve_card::Approval {
+        home: r.home,
+        game: r.game,
+        game_dir: r.game_dir,
+        theme: r.theme,
+        copy: &copy,
+        before: &before,
+        run,
+        cell,
+        sha: &c.sha256,
+    };
+    Ok(super::approve_card::raise(&a).unwrap_or_else(|e| json!({"error": format!("{e:#}")})))
+}
+
+/// Where an approval's card brings it: the games checkout's folder of the
+/// game and the theme's id there.
+struct RepoTheme<'a> {
+    home: &'a Path,
+    game: &'a str,
+    game_dir: &'a Path,
+    theme: &'a str,
 }
 
 /// THEMES's view: the content packages the person's registry

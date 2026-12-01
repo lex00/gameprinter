@@ -45,6 +45,7 @@ use gp_evidence::Paths;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) mod approve_card;
 pub(crate) mod archive;
 pub(crate) mod ask_look;
 mod autoplay;

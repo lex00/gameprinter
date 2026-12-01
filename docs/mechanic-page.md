@@ -718,6 +718,19 @@ pointing at the figure in the game:
   body several figures share in their own banks is fitted under the
   theme's `pic NAME@K` bank. A sheet made before `[banks]` leaves the
   theme's line to decide.
+  APPROVE fits into the page's copy of the theme (`$GP_HOME/work/themes/NAME`),
+  which no landing reads, so when the games checkout has `GAME/themes/NAME`
+  it also raises a model gate card for it (crates/gp-cli/src/mechanic/approve_card.rs):
+  its patch, made on a worktree of the games tip with the approval cards
+  still waiting applied first (and named as `--after`), brings each file
+  the fit wrote, changed or took away under `theme/` whole, the `art.txt`
+  and `made-from.txt` lines the fit changed (the repo's other lines kept),
+  and the pose's record (`poses/CELL.toml`, its candidates, refs,
+  frame.json and the picked picture, no picture of the original's) into
+  `GAME/themes/NAME-src/pose-run/`. The patch is kept in
+  `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
+  the card as `repo_card` (`{error}` when none could be made). The
+  approval lands in the repo on the person's YES on that card.
   A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off.
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
