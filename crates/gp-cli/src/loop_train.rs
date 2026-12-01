@@ -1745,6 +1745,11 @@ fn try_each(repo: &Path, tree: &Path, tip: &str, items: &[HandIn]) -> Result<Vec
     let mut stacked = base.clone();
     let mut out = Vec::new();
     for h in items {
+        // Alone is on the tip itself: the tree holds the stack (or the
+        // last hand-in's own try) until it is put back (row
+        // train-sweep-tries-each-alone-on-the-tip: a hand-in that went on
+        // main cleanly was sent back for the lines of the one before it).
+        reset(tree, &base);
         let mut snap = base.clone();
         let patch = h.patch.to_string_lossy().into_owned();
         let alone = apply_one(tree, h, &mut snap);
@@ -3451,6 +3456,34 @@ mod tests {
             "{}",
             health_line(&paths.home)
         );
+    }
+
+    /// Row train-sweep-tries-each-alone-on-the-tip: two hand-ins that
+    /// change the same line, each made on the tip, both apply alone on it;
+    /// the second isn't tried on the first and sent back for its lines.
+    #[test]
+    fn the_sweep_tries_each_hand_in_alone_on_the_tip() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let one = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("list.txt", "a\nb\nC\nd\ne\nf\n")],
+        );
+        let two = patch_of(
+            d.path(),
+            &repo,
+            "two",
+            &[("list.txt", "a\nb\nX\nd\ne\nf\n")],
+        );
+        hand(&paths, "one", &one);
+        hand(&paths, "two", &two);
+        let tip = git(&repo, &["rev-parse", "main"]).unwrap();
+        let items = pending(&paths.home);
+        assert_eq!(items.len(), 2);
+        let found = try_each(&repo, &d.path().join("sweep"), &tip, &items).unwrap();
+        assert_eq!(found, [Swept::Applies, Swept::Applies]);
     }
 
     /// While a train runs it lands through the gate, which calls the
