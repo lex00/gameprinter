@@ -100,6 +100,12 @@
 //!   is drawn after the room and its `room_react` pieces and before the
 //!   bodies ([`Art::under_draws`]). `#+ on SCREEN... under ...` holds only
 //!   on those screens; a plain line holds on every screen.
+//! - `#+ show_through LOWER... under UPPER...`: a board game's pictures
+//!   (by their names) where the board's sprite of an `UPPER` picture,
+//!   drawn over a sprite of a `LOWER` one, is see-through: there the
+//!   board shows the lower sprite through the upper one (a can's top
+//!   between a man's hands), so the theme draws its `LOWER` picture again
+//!   over its `UPPER` one, cut to those pixels ([`ShowThrough`]).
 //! - `#+ room SCREEN...`, `#+ room_cells`, `#+ room_fill`, `#+ room_run`,
 //!   `#+ room_box`, `#+ room_at`, `#+ room_react` and `#+ room_scroll`: an
 //!   arcade game's screens built from the stage's pieces on the cells of the screen the player's lift gives
@@ -277,6 +283,10 @@ pub struct ArtRules {
     /// `#+ under ENTITY DX DY PIECE:FRAMES...`: stage pieces drawn under an
     /// entity's bodies.
     pub under: Vec<Under>,
+    /// `#+ show_through LOWER... under UPPER...`: a board game's LOWER
+    /// pictures drawn again over its UPPER ones where the board's UPPER
+    /// sprite is see-through over the LOWER sprite.
+    pub show_through: Vec<ShowThrough>,
     /// `#+ room SCREEN...` and the lines after it: screens built from the
     /// stage's pieces ([`room`]).
     pub rooms: Vec<RoomRules>,
@@ -311,10 +321,23 @@ impl Default for ArtRules {
             on_screen: Vec::new(),
             with_figure: Vec::new(),
             under: Vec::new(),
+            show_through: Vec::new(),
             rooms: Vec::new(),
             skipped: Vec::new(),
         }
     }
+}
+
+/// `#+ show_through LOWER... under UPPER...`: where a board game's sprite
+/// of an `upper` picture lies over a sprite of a `lower` one drawn before
+/// it, and the board's upper sprite is see-through there (the original's
+/// own hole, a can's top between a man's hands), the theme's picture for
+/// the lower one is drawn again over the theme's upper picture, cut to
+/// those pixels: what the board shows through, the theme shows too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShowThrough {
+    pub lower: Vec<String>,
+    pub upper: Vec<String>,
 }
 
 /// `#+ with PICTURE... RULE`: a `pic`, `timed` or `also` rule that holds
@@ -590,6 +613,17 @@ impl ArtRules {
             ["under", ..] => {
                 let u = self.under_line(&[], w, line)?;
                 self.under.push(u);
+            }
+            ["show_through", rest @ ..] => {
+                let k = rest.iter().position(|x| *x == "under").ok_or(())?;
+                let (lower, upper) = (&rest[..k], &rest[k + 1..]);
+                if lower.is_empty() || upper.is_empty() {
+                    return Err(());
+                }
+                self.show_through.push(ShowThrough {
+                    lower: names(lower),
+                    upper: names(upper),
+                });
             }
             // The plain rule, on a line a reader from before its ranges
             // passes over where it would refuse the whole file.
@@ -871,6 +905,9 @@ impl ArtRules {
         }
         for u in &self.under {
             named.extend(u.screens.iter().map(String::as_str));
+        }
+        for s in &self.show_through {
+            named.extend(s.lower.iter().chain(&s.upper).map(String::as_str));
         }
         let mut seen = std::collections::BTreeSet::new();
         named.retain(|n| seen.insert(*n));

@@ -1856,6 +1856,139 @@ impl BoardArt {
         })
     }
 
+    /// `#+ show_through LOWER... under UPPER...` on a themed frame's
+    /// `draws`: for each sprite of `full` a rule names as lower, under a
+    /// sprite it names as upper in a later entry (drawn over it, so the
+    /// theme paints the upper one's picture after), both drawn by the
+    /// theme (`scene_of`, the scene's body each is), the lower one's
+    /// picture is drawn again right after the upper one's, cut to each
+    /// box of screen pixels where the board shows the lower sprite through
+    /// the upper one ([`BoardArt::see_through`]). Row
+    /// bonus-can-top-hidden-behind-the-bartender: the board's man was
+    /// drawn over the can, its top showing through his sprite's hole; his
+    /// new picture had none, and hid it.
+    fn show_through(
+        &self,
+        rules: &[gp_present::art::ShowThrough],
+        full: &Picture,
+        scene_of: &[Option<usize>],
+        draws: &mut Vec<gp_present::art::ArtDraw>,
+    ) {
+        use gp_present::art::{ART_SUB, Of, Src};
+        if rules.is_empty() {
+            return;
+        }
+        let named = |d: &Drawn, list: &[String]| {
+            let e = &self.kind_names[d.kind];
+            let (banked, plain) = (
+                banked_sprite_name(e, d.code, d.flags),
+                sprite_name(e, d.code),
+            );
+            list.iter().any(|x| *x == banked || *x == plain)
+        };
+        let art_of = |draws: &[gp_present::art::ArtDraw], s: usize| {
+            draws
+                .iter()
+                .position(|a| a.of == Of::Body(s) && matches!(a.src, Src::Art(_)))
+        };
+        let u = ART_SUB;
+        let mut again: Vec<(usize, Vec<gp_present::art::ArtDraw>)> = Vec::new();
+        for (lk, lo) in full.drawn.iter().enumerate() {
+            let Some(ls) = scene_of.get(lk).copied().flatten() else {
+                continue;
+            };
+            for (uk, up) in full.drawn.iter().enumerate() {
+                let Some(us) = scene_of.get(uk).copied().flatten() else {
+                    continue;
+                };
+                if up.entry <= lo.entry
+                    || !rules
+                        .iter()
+                        .any(|r| named(lo, &r.lower) && named(up, &r.upper))
+                {
+                    continue;
+                }
+                let (Some(li), Some(ui)) = (art_of(draws, ls), art_of(draws, us)) else {
+                    continue;
+                };
+                let cuts: Vec<_> = self
+                    .see_through(lo, up)
+                    .into_iter()
+                    .filter_map(|[x, y, w, h]| {
+                        let mut a = draws[li].clone();
+                        let [mut x0, mut y0, mut x1, mut y1] =
+                            [x * u, y * u, (x + w) * u, (y + h) * u];
+                        if let Some([cx, cy, cw, ch]) = a.clip {
+                            (x0, y0) = (x0.max(cx), y0.max(cy));
+                            (x1, y1) = (x1.min(cx + cw), y1.min(cy + ch));
+                        }
+                        a.clip = Some([x0, y0, x1 - x0, y1 - y0]);
+                        (x1 > x0 && y1 > y0).then_some(a)
+                    })
+                    .collect();
+                if !cuts.is_empty() {
+                    again.push((ui + 1, cuts));
+                }
+            }
+        }
+        // From the last place back, so each place still stands.
+        again.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (at, cuts) in again {
+            draws.splice(at..at, cuts);
+        }
+    }
+
+    /// Where the board shows sprite `lo` through sprite `up`, drawn over
+    /// it: the screen pixels where `up`'s sprite is see-through (colour
+    /// number 0, which claims nothing) and `lo`'s draws (a colour number
+    /// with any of its low three bits, as `gp_arcade::video::draw` has
+    /// it), as boxes `[x, y, w, h]`, each row's runs merged down with the
+    /// same run in the rows after it.
+    fn see_through(&self, lo: &Drawn, up: &Drawn) -> Vec<[i64; 4]> {
+        let pen = |d: &Drawn, x: i64, y: i64| -> Option<u8> {
+            let (sx, sy) = (x - d.rect[0], y - d.rect[1]);
+            if !(0..32).contains(&sx) || !(0..32).contains(&sy) {
+                return None;
+            }
+            let sprite = self.gfx.sprites.get(usize::from(d.code))?;
+            let tx = if d.flags & 0x10 != 0 { 31 - sx } else { sx };
+            let ty = if d.flags & 0x20 != 0 { 31 - sy } else { sy };
+            sprite.get((ty * 32 + tx) as usize).copied()
+        };
+        let shows =
+            |x: i64, y: i64| pen(up, x, y) == Some(0) && pen(lo, x, y).is_some_and(|v| v & 7 != 0);
+        let (x0, x1) = (
+            lo.rect[0].max(up.rect[0]),
+            (lo.rect[0] + 32).min(up.rect[0] + 32),
+        );
+        let (y0, y1) = (
+            lo.rect[1].max(up.rect[1]),
+            (lo.rect[1] + 32).min(up.rect[1] + 32),
+        );
+        let mut boxes: Vec<[i64; 4]> = Vec::new();
+        for y in y0..y1 {
+            let mut x = x0;
+            while x < x1 {
+                if !shows(x, y) {
+                    x += 1;
+                    continue;
+                }
+                let from = x;
+                while x < x1 && shows(x, y) {
+                    x += 1;
+                }
+                match boxes
+                    .iter_mut()
+                    .find(|b| b[0] == from && b[2] == x - from && b[1] + b[3] == y)
+                {
+                    Some(b) => b[3] += 1,
+                    None => boxes.push([from, y, x - from, 1]),
+                }
+            }
+        }
+        boxes
+    }
+
     /// The pixels `#+ recolor` gives its colours: of each sprite the board
     /// draws whose name a rule gives, each pixel of a colour number the
     /// rule names that the board drew from that sprite (its pen there).
@@ -2014,7 +2147,11 @@ impl BoardArt {
         // where each of its sprites is drawn.
         let mut names_of: Vec<Vec<String>> = vec![Vec::new(); n];
         let mut boxes: Vec<Vec<[i64; 2]>> = vec![Vec::new(); n];
-        for d in &full.drawn {
+        // By sprite of `full.drawn`: the scene's body the painter draws it
+        // as, when the theme draws it (`#+ show_through` finds its draw).
+        let mut scene_of: Vec<Option<usize>> = vec![None; full.drawn.len()];
+        let mut chosen_at: Vec<Option<usize>> = vec![None; n];
+        for (k, d) in full.drawn.iter().enumerate() {
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
             }
@@ -2029,9 +2166,13 @@ impl BoardArt {
                 names_of[d.body].push(named);
                 if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body])
                 {
+                    if let Some(j) = chosen_at[d.body] {
+                        scene_of[j] = Some(n + more.len());
+                    }
                     more.push((d.body, prev_part, *prev, order[d.body]));
                 }
                 chosen[d.body] = Some(d.extra);
+                chosen_at[d.body] = Some(k);
                 *b = Some(gp_present::Draw {
                     pic: p,
                     x: d.rect[0],
@@ -2042,6 +2183,11 @@ impl BoardArt {
                 // A later entry is drawn over an earlier one: the scene's
                 // paint order puts the lower rank last.
                 order[d.body] = (ENTRIES - d.entry) as u32;
+            }
+        }
+        for (b, at) in chosen_at.iter().enumerate() {
+            if let Some(k) = at {
+                scene_of[*k] = Some(b);
             }
         }
         // Every counter cell by its name; one the names lack is drawn by
@@ -2319,6 +2465,7 @@ impl BoardArt {
         if let Some(under) = under {
             draws.splice(board_at..board_at, under);
         }
+        self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
         let mut picture = if omit.screen
             || omit.bodies.iter().any(|b| *b)
             || omit.cells.iter().any(|c| *c)
@@ -4907,6 +5054,75 @@ asset = "stage2"
             first.picture.drawn[0].rect
         );
         assert_eq!(second.kept, [false]);
+    }
+
+    /// A body showing sprite 1 (its left half a mask, its right half
+    /// see-through) over one showing sprite 2 (solid), both themed: with
+    /// `#+ show_through sprite-player-02 under sprite-player-01`, the
+    /// theme's 2 is drawn again after the theme's 1, cut to the half of
+    /// the box where the board shows 2 through 1, the right half, or the
+    /// left with 1 mirrored; never where the mask is, nor when 2 is drawn
+    /// over 1, nor without the rule (row
+    /// bonus-can-top-hidden-behind-the-bartender).
+    #[test]
+    fn a_lower_sprite_shows_through_where_the_boards_upper_one_is_see_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        // Both at (53, 191), drawn at (100, 100): 2 first, 1 over it.
+        w.bodies[1].x = w.bodies[0].x;
+        w.bodies[1].ext[1] = 0x0103;
+        let pics =
+            "pic sprite-player-02 can.png 32 32 0 0\npic sprite-player-01 man.png 32 32 0 0\n";
+        let rule = "#+ show_through sprite-player-02 under sprite-player-01\n";
+        let drawn = |w: &World, rules: &str, rank: &[u32]| -> Vec<(String, Option<[i64; 4]>)> {
+            let mut theme = art.theme(&format!("gp-art 1\n{pics}{rules}")).unwrap();
+            let t = art.themed(&mut theme, w, &[true, true], rank).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(k) => {
+                        Some((theme.art.files[k as usize].clone(), d.clip))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let u = gp_present::art::ART_SUB;
+        let s = |f: &str| f.to_owned();
+        let right = Some([116 * u, 100 * u, 16 * u, 32 * u]);
+        assert_eq!(
+            drawn(&w, rule, &[u32::MAX; 2]),
+            [
+                (s("can.png"), None),
+                (s("man.png"), None),
+                (s("can.png"), right)
+            ],
+            "the can again, over the man, where the board's man is see-through"
+        );
+        assert_eq!(
+            drawn(&w, "", &[u32::MAX; 2]),
+            [(s("can.png"), None), (s("man.png"), None)],
+            "without the rule, as before"
+        );
+        // The man first (entry 0), the can over him: nothing to show.
+        assert_eq!(
+            drawn(&w, rule, &[1, 0]),
+            [(s("man.png"), None), (s("can.png"), None)],
+            "a lower sprite drawn over the upper one isn't drawn again"
+        );
+        // The man mirrored: his see-through half is the left.
+        let mut flipped = w.clone();
+        flipped.bodies[1].ext[1] = 0x0113;
+        let left = Some([100 * u, 100 * u, 16 * u, 32 * u]);
+        assert_eq!(
+            drawn(&flipped, rule, &[u32::MAX; 2]),
+            [
+                (s("can.png"), None),
+                (s("man.png"), None),
+                (s("can.png"), left)
+            ],
+        );
     }
 
     /// Two bodies each drawing their own sprite (2 or 3) beside a sprite
