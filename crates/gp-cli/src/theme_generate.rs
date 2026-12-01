@@ -1976,7 +1976,7 @@ fn enhance_calls(
             c.parts
                 .iter()
                 .filter(|p| !theirs.contains(&p.picture))
-                .map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1]))
+                .map(crate::theme_board_kit::FigurePart::piece_arg)
                 .collect()
         };
 
@@ -3410,7 +3410,7 @@ fn paid_run(
                     } else {
                         m.parts
                             .iter()
-                            .map(|p| format!("{}@{},{}", p.picture, p.at[0], p.at[1]))
+                            .map(crate::theme_board_kit::FigurePart::piece_arg)
                             .collect()
                     }
                 })

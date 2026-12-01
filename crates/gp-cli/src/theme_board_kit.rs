@@ -331,11 +331,56 @@ pub(crate) fn poses_of(
 
 /// A part of a figure's pose, as the local part lists it: the picture it
 /// is (`sprite-ENTITY-CODE`) and its top left in the figure's picture, in
-/// the board's picture's pixels.
+/// the board's picture's pixels, and whether the board draws it flipped
+/// left to right there (row figure-part-drawn-mirrored).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FigurePart {
     pub picture: String,
     pub at: [u32; 2],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
+}
+
+impl FigurePart {
+    /// The part as `gp theme look piece` takes it: `PICTURE@X,Y`, with
+    /// `,flipped` for a part the board draws flipped.
+    pub(crate) fn piece_arg(&self) -> String {
+        format!(
+            "{}@{},{}{}",
+            self.picture,
+            self.at[0],
+            self.at[1],
+            if self.flip { ",flipped" } else { "" }
+        )
+    }
+}
+
+/// The figures of a model two of whose parts are one pose of one entity,
+/// neither flipped: a line each, for `gp theme look check`. A board draws
+/// a symmetric face as one sprite and the same sprite flipped beside it;
+/// listed with no flip, the figure's original shows two left halves.
+pub(crate) fn twin_parts_unflipped(m: &Model) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, e) in &m.entities {
+        let Some(b) = &e.core.board_sprite else {
+            continue;
+        };
+        for (i, f) in b.figures.iter().enumerate() {
+            let mut seen: Vec<(&str, &str)> = Vec::new();
+            for p in f.parts.iter().filter(|p| !p.flip) {
+                let key = (p.entity.as_deref().unwrap_or(name), p.pose.as_str());
+                if seen.contains(&key) {
+                    out.push(format!(
+                        "entities.{name}.board_sprite.figures[{i}] (`{}`) has pose `{}` of `{}` as two parts, neither flipped: if the board draws one of them flipped (one symmetric picture, as a face), give that part flip = true, or its original shows two left halves",
+                        f.name, key.1, key.0
+                    ));
+                    break;
+                }
+                seen.push(key);
+            }
+        }
+    }
+    out
 }
 
 /// One pose of a figure drawn as several board sprites (feature
@@ -374,8 +419,9 @@ fn table<'a>(
 type Instances = Vec<((Option<u32>, usize), FigureOf)>;
 
 /// A part of a figure's pose on the tables: its entity, its codes by row,
-/// whether its pose is of one row only, and its place.
-type PartCodes<'a> = (&'a str, BTreeMap<u32, Vec<u16>>, bool, [i32; 2]);
+/// whether its pose is of one row only, its place and whether it is drawn
+/// flipped.
+type PartCodes<'a> = (&'a str, BTreeMap<u32, Vec<u16>>, bool, [i32; 2], bool);
 
 /// A figure's pose resolved on the tables: each of its instances (a row of
 /// its parts' tables and a toggled code), keyed by row and toggle, with
@@ -407,7 +453,7 @@ fn figure_instances(
         if pose.row.is_none() && group_by.is_none() {
             group_by = Some(pose);
         }
-        parts.push((entity, by_row, pose.row.is_some(), p.at));
+        parts.push((entity, by_row, pose.row.is_some(), p.at, p.flip));
     }
     let rows: Vec<Option<u32>> = if parts.iter().all(|p| p.2) {
         vec![None]
@@ -447,6 +493,7 @@ fn figure_instances(
                 .map(|(p, l)| FigurePart {
                     picture: gp_look::board::sprite_name(p.0, l[k.min(l.len() - 1)]),
                     at: [(p.3[0] - x0) as u32, (p.3[1] - y0) as u32],
+                    flip: p.4,
                 })
                 .collect();
             out.push((
@@ -1922,6 +1969,7 @@ screen = "stage"
                 parts: vec![FigurePart {
                     picture: "sprite-player-02".into(),
                     at: [0, 0],
+                    flip: false,
                 }],
                 mirrored: Vec::new(),
             };
@@ -2158,7 +2206,26 @@ screen = "stage"
         fill: &dyn Fn(u32, u32) -> bool,
         enhanced: bool,
     ) -> (tempfile::TempDir, String, std::path::PathBuf) {
-        use crate::theme_board_kit::FigurePart;
+        let parts: Vec<FigurePart> = parts
+            .iter()
+            .map(|(n, at)| FigurePart {
+                picture: (*n).to_owned(),
+                at: *at,
+                flip: false,
+            })
+            .collect();
+        figure_fit_parts(&parts, size, grid, body, fill, enhanced)
+    }
+
+    /// [`figure_fit`] of parts that may be drawn flipped.
+    fn figure_fit_parts(
+        parts: &[FigurePart],
+        size: [u32; 2],
+        grid: [u32; 2],
+        body: [u32; 4],
+        fill: &dyn Fn(u32, u32) -> bool,
+        enhanced: bool,
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("cab");
@@ -2171,7 +2238,7 @@ screen = "stage"
         let local = Local {
             board_bodies: parts
                 .iter()
-                .map(|(n, _)| ((*n).to_owned(), [0, 0, 32, 32]))
+                .map(|p| (p.picture.clone(), [0, 0, 32, 32]))
                 .collect(),
             ..Local::default()
         };
@@ -2232,13 +2299,7 @@ screen = "stage"
                     pose: String::new(),
                     keep: None,
                     pictures: Vec::new(),
-                    parts: parts
-                        .iter()
-                        .map(|(n, at)| FigurePart {
-                            picture: (*n).to_owned(),
-                            at: *at,
-                        })
-                        .collect(),
+                    parts: parts.to_vec(),
                     mirrored: Vec::new(),
                 }],
             }],
@@ -2357,6 +2418,80 @@ screen = "stage"
         assert_eq!((head.width, head.height), (32, 35));
         let rows = green_rows(&head);
         assert!(rows.iter().all(|r| *r == Some((4, 27))), "{rows:?}");
+    }
+
+    /// The row figure-part-drawn-mirrored's measure: a made-up board draws
+    /// one sprite twice side by side, the second flipped left to right (a
+    /// symmetric face). The piece is one symmetric figure, its parts listed
+    /// the flipped one first, and fit writes that sprite once, from the
+    /// unflipped half: the left half's mark (columns 0 to 11) where it is,
+    /// not the right half's (columns 52 to 63, at 20 to 31 of its box) cut
+    /// as it is. The piece's arguments say which part is drawn flipped.
+    #[test]
+    fn a_figure_part_drawn_mirrored_is_one_picture_cut_from_its_unflipped_half() {
+        let part = |x: u32, flip: bool| FigurePart {
+            picture: "sprite-player-02".into(),
+            at: [x, 0],
+            flip,
+        };
+        let parts = [part(32, true), part(0, false)];
+        assert_eq!(
+            parts.iter().map(FigurePart::piece_arg).collect::<Vec<_>>(),
+            ["sprite-player-02@32,0,flipped", "sprite-player-02@0,0"]
+        );
+        let (_d, art, out) = figure_fit_parts(
+            &parts,
+            [64, 32],
+            [72, 40],
+            [4, 4, 64, 32],
+            &|x, y| (4..36).contains(&y) && ((4..16).contains(&x) || (56..68).contains(&x)),
+            false,
+        );
+        let lines: Vec<&str> = art
+            .lines()
+            .filter(|l| l.starts_with("pic sprite-player-02 "))
+            .collect();
+        assert_eq!(
+            lines,
+            ["pic sprite-player-02 art/sprite-player-02.png 32 32 0 0"],
+            "{art}"
+        );
+        let face = banked_pic(&art, &out, "sprite-player-02");
+        let rows = green_rows(&face);
+        assert_eq!(rows.len(), 32);
+        assert!(
+            rows.iter().all(|r| *r == Some((0, 11))),
+            "every row of the face is the left half's: {rows:?}"
+        );
+        // Cut from a flipped part alone, the picture is flipped back.
+        let mut pic = gp_theme::pix::Rgba::new(64, 32);
+        for y in 0..32 {
+            for x in 52..60 {
+                pic.set(x, y, [0, 200, 0, 255]);
+            }
+        }
+        let cut = crate::theme_fit_large::cut_figure(&pic, 1, &[part(32, true)], &[]);
+        assert_eq!(cut.len(), 1);
+        assert!(green_rows(&cut[0].1).iter().all(|r| *r == Some((4, 11))));
+    }
+
+    /// A model whose figure has one pose as two parts, neither flipped, is
+    /// named by `gp theme look check`; with the second flipped it isn't.
+    #[test]
+    fn a_figure_of_one_picture_twice_unflipped_is_named() {
+        let model = |flip: &str| {
+            let text = board_model("").replace(
+                "picture = { number = 2 }",
+                &format!(
+                    "picture = {{ number = 2 }}\nposes = [{{ name = \"face\", rows = \"lights\" }}]\nfigures = [{{ name = \"facing\", parts = [{{ pose = \"face\" }}, {{ pose = \"face\", at = [32, 0]{flip} }}] }}]"
+                ),
+            );
+            Model::parse(&text).unwrap_or_else(|e| panic!("{e}:\n{text}"))
+        };
+        let named = twin_parts_unflipped(&model(""));
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(named[0].contains("`facing`") && named[0].contains("flip = true"));
+        assert!(twin_parts_unflipped(&model(", flip = true")).is_empty());
     }
 
     /// A made-up screen's cells, row by row: a tile code each, `!` after it
@@ -2598,6 +2733,7 @@ poses = [{ name = "tray", rows = "lights", column = 4, row = 1 }]"#,
         let part = |p: &str, x: u32, y: u32| FigurePart {
             picture: p.to_owned(),
             at: [x, y],
+            flip: false,
         };
         // `lights` rows: [8, 33, 63, 4, 33, ...] and [16, 48, 21, 0, 9, ...].
         let first = &figs[0];

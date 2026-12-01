@@ -369,6 +369,10 @@
             "null"
           ]
         },
+        "flip": {
+          "description": "The board draws this part flipped left to right (a symmetric face\ndrawn as one sprite and the same sprite flipped beside it): a theme\nkit draws it so in the figure, and cuts it back flipped.",
+          "type": "boolean"
+        },
         "pose": {
           "description": "One of that entity's `poses`, by name.",
           "type": "string"

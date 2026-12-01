@@ -607,7 +607,7 @@ pub(crate) fn piece(
             repo.display()
         );
     }
-    let mut placed: Vec<(u16, u32, u32, String)> = Vec::new();
+    let mut placed: Vec<(u16, u32, u32, String, bool)> = Vec::new();
     for p in parts {
         let (name, at) = p.split_once('@').unwrap_or((p.as_str(), "0,0"));
         let code = name
@@ -615,11 +615,17 @@ pub(crate) fn piece(
             .and_then(|(_, c)| u16::from_str_radix(c, 16).ok())
             .filter(|_| name.starts_with("sprite-"))
             .ok_or_else(|| anyhow!("`{name}` isn't a board sprite's name (sprite-ENTITY-CODE)"))?;
+        // `X,Y` or `X,Y,flipped` for a part the board draws flipped left to
+        // right (row figure-part-drawn-mirrored).
+        let (at, flip) = match at.strip_suffix(",flipped") {
+            Some(a) => (a, true),
+            None => (at, false),
+        };
         let (x, y) = at
             .split_once(',')
             .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
-            .ok_or_else(|| anyhow!("`{p}`: the place after @ is X,Y"))?;
-        placed.push((code, x, y, name.to_owned()));
+            .ok_or_else(|| anyhow!("`{p}`: the place after @ is X,Y (or X,Y,flipped)"))?;
+        placed.push((code, x, y, name.to_owned(), flip));
     }
     if placed.is_empty() {
         bail!("name at least one picture");
@@ -629,13 +635,13 @@ pub(crate) fn piece(
     // keeps the whole figure's size, so the rest stay at their places.
     let w = placed
         .iter()
-        .map(|(_, x, _, _)| x + side)
+        .map(|(_, x, _, _, _)| x + side)
         .max()
         .unwrap_or(side)
         .max(least.map_or(0, |l| l[0]));
     let h = placed
         .iter()
-        .map(|(_, _, y, _)| y + side)
+        .map(|(_, _, y, _, _)| y + side)
         .max()
         .unwrap_or(side)
         .max(least.map_or(0, |l| l[1]));
@@ -696,7 +702,7 @@ pub(crate) fn piece(
         }
     }
     let mut unseen = Vec::new();
-    for (code, px0, py0, name) in &placed {
+    for (code, px0, py0, name, flip) in &placed {
         let (level, flags) = match first.get(name) {
             Some(f) => *f,
             None => {
@@ -716,7 +722,7 @@ pub(crate) fn piece(
             Some(r) => themed_part(&mut px, art.sprite_pens(*code).as_deref(), r, name, &load),
             None => Vec::new(),
         };
-        paint_part(&mut img, &px, &over, [*px0, *py0], k);
+        paint_part(&mut img, &px, &over, [*px0, *py0], k, *flip);
     }
     if let Some(d) = out.parent() {
         fs::create_dir_all(d)?;
@@ -797,8 +803,9 @@ fn themed_part(
 
 /// A part's pixels into the piece at `at` (the game's pixels), each a `k`
 /// by `k` block, and the theme's pictures over it at their size and
-/// offset, shrunk or grown to the piece's scale.
-fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u32) {
+/// offset, shrunk or grown to the piece's scale; with `flip`, all of it
+/// flipped left to right in the sprite's box, as the board draws it.
+fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u32, flip: bool) {
     let side = SPRITE_SIZE[0];
     let [px0, py0] = at;
     for (i, c) in px.iter().enumerate() {
@@ -806,6 +813,7 @@ fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u3
             continue;
         }
         let (x, y) = (i as u32 % side, i as u32 / side);
+        let x = if flip { side - 1 - x } else { x };
         for dy in 0..k {
             for dx in 0..k {
                 img.set((px0 + x) * k + dx, (py0 + y) * k + dy, *c);
@@ -815,13 +823,18 @@ fn paint_part(img: &mut Rgba, px: &[[u8; 4]], over: &[Over], at: [u32; 2], k: u3
     for (pic, size, off) in over {
         let (w2, h2) = ((size[0].max(1) as u32) * k, (size[1].max(1) as u32) * k);
         let fitted = crate::theme_paper::scale_to(pic, w2, h2);
+        let left = if flip {
+            i64::from(side) - off[0] - size[0].max(1)
+        } else {
+            off[0]
+        };
         let (ox, oy) = (
-            i64::from(px0 * k) + off[0] * i64::from(k),
+            i64::from(px0 * k) + left * i64::from(k),
             i64::from(py0 * k) + off[1] * i64::from(k),
         );
         for y in 0..h2 {
             for x in 0..w2 {
-                let c = fitted.get(x, y);
+                let c = fitted.get(if flip { w2 - 1 - x } else { x }, y);
                 let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
                 if c[3] >= 128
                     && tx >= 0
@@ -1060,6 +1073,22 @@ fn contact_sheet(
 mod tests {
     use super::*;
 
+    /// A part the board draws flipped (row figure-part-drawn-mirrored) is
+    /// painted into the piece flipped in its sprite's box: a sprite's
+    /// pixel at its left edge lands at the box's right edge.
+    #[test]
+    fn a_flipped_part_is_painted_flipped_in_its_box() {
+        let side = SPRITE_SIZE[0];
+        let mut px = vec![[0u8; 4]; (side * side) as usize];
+        px[(3 * side) as usize] = [0, 200, 0, 255];
+        for (flip, want) in [(false, 32), (true, 63)] {
+            let mut img = Rgba::new(64, 32);
+            paint_part(&mut img, &px, &[], [32, 0], 1, flip);
+            let at: Vec<u32> = (0..64).filter(|&x| img.get(x, 3)[3] > 0).collect();
+            assert_eq!(at, [want], "flip {flip}");
+        }
+    }
+
     /// A made-up arcade model: one board-drawn entity, two screens (the
     /// level's and a look's), a score drawn as digits and lives as a tile.
     const MODEL: &str = r#"
@@ -1217,7 +1246,7 @@ high = { slot = "codes", column = 1 }
         let k = 2;
         let mut img = Rgba::new(side * k, side * k);
         img.pixels.fill([255, 0, 255, 255]);
-        paint_part(&mut img, &px, &over, [0, 0], k);
+        paint_part(&mut img, &px, &over, [0, 0], k, false);
         // The whole piece, and the part of it a --box over the cut sends.
         let part = crate::theme_sheet::crop(&img, [18 * k, 10 * k, 14 * k, 13 * k]);
         for (what, piece, solid) in [

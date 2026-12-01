@@ -289,7 +289,9 @@ pub enum LookCmd {
         /// The game: its folder, or its name in the games checkout.
         #[arg(long)]
         game: PathBuf,
-        /// Each picture and its place in the piece, `PICTURE[@X,Y]`.
+        /// Each picture and its place in the piece, `PICTURE[@X,Y]`, or
+        /// `PICTURE@X,Y,flipped` for a part the board draws flipped left
+        /// to right.
         #[arg(required_unless_present = "screen", conflicts_with = "screen")]
         parts: Vec<String>,
         /// A screen `gp theme look sheet` wrote (its slot, the file's name
@@ -1463,6 +1465,14 @@ fn report_with(
 
     // Whether the page would offer it, by the page's own rules.
     offered(&folder, pkg.as_ref(), game, built.as_ref().ok(), &mut r);
+
+    // A figure whose two parts are one picture, neither flipped: its
+    // original shows two left halves (row figure-part-drawn-mirrored).
+    if let Ok((m, _)) = crate::theme::read_model(&game.dir) {
+        for w in crate::theme_board_kit::twin_parts_unflipped(&m) {
+            r.add(Group::Kit, Level::Warning, None, None, w);
+        }
+    }
 
     // Coverage against the kit, then the fit.
     let ruled = rules.as_ref().map(ruled_names).unwrap_or_default();

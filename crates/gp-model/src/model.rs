@@ -1050,6 +1050,11 @@ pub struct BoardFigurePart {
     /// picture's pixels (a sprite's picture is 32 by 32).
     #[serde(default, skip_serializing_if = "is_zero_pair")]
     pub at: [i32; 2],
+    /// The board draws this part flipped left to right (a symmetric face
+    /// drawn as one sprite and the same sprite flipped beside it): a theme
+    /// kit draws it so in the figure, and cuts it back flipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
 }
 
 /// One pose of a board-drawn body (feature `sprite.board.poses`): its

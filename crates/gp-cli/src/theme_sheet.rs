@@ -91,13 +91,20 @@ fn figure_keep(local: Option<&Local>, f: &FigureOf) -> Option<[i64; 4]> {
     parts_body(local, &f.parts)
 }
 
-/// The union of the original's bodies of some parts, each at its place.
+/// The union of the original's bodies of some parts, each at its place
+/// (a part drawn flipped, its body flipped).
 pub(crate) fn parts_body(local: Option<&Local>, parts: &[FigurePart]) -> Option<[i64; 4]> {
     let bodies = &local?.board_bodies;
+    let side = i64::from(gp_look::board::SPRITE_SIZE[0]);
     parts
         .iter()
         .filter_map(|p| {
             let b = bodies.get(&p.picture)?;
+            let b = if p.flip {
+                [side - b[2], b[1], side - b[0], b[3]]
+            } else {
+                *b
+            };
             let (x, y) = (i64::from(p.at[0]), i64::from(p.at[1]));
             Some([b[0] + x, b[1] + y, b[2] + x, b[3] + y])
         })

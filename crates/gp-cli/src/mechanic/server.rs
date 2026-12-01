@@ -2534,13 +2534,22 @@ fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
             continue;
         };
         let at = |k: &str| p["at"][if k == "x" { 0 } else { 1 }].as_i64().unwrap_or(0);
+        // A part the board draws flipped is drawn flipped in its sprite's
+        // box (row figure-part-drawn-mirrored).
+        let flip = p["flip"].as_bool().unwrap_or(false);
+        let side = i64::from(gp_look::board::SPRITE_SIZE[0]);
+        let x0 = if flip {
+            side - dx - i64::from(img.width / scale.max(1))
+        } else {
+            *dx
+        };
         let (ox, oy) = (
-            (at("x") + dx) * i64::from(scale),
+            (at("x") + x0) * i64::from(scale),
             (at("y") + dy) * i64::from(scale),
         );
         for y in 0..img.height {
             for x in 0..img.width {
-                let px = img.get(x, y);
+                let px = img.get(if flip { img.width - 1 - x } else { x }, y);
                 let (tx, ty) = (ox + i64::from(x), oy + i64::from(y));
                 if px[3] >= 128
                     && tx >= 0

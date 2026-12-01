@@ -871,7 +871,13 @@ pub(crate) fn cut_figure_past(
                 }
             }
         }
-        for (i, p) in list.iter().enumerate() {
+        // A picture that is a part drawn flipped and a part drawn as it is
+        // (a symmetric face: one sprite and the same flipped beside it) is
+        // cut from the part drawn as it is (row figure-part-drawn-mirrored).
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|&i| list[i].flip);
+        for i in order {
+            let p = &list[i];
             if out.iter().any(|q| q.name == p.picture) {
                 continue;
             }
@@ -880,14 +886,22 @@ pub(crate) fn cut_figure_past(
             for y in 0..sh {
                 for x in 0..sw {
                     if x0 + x < from.width && y0 + y < from.height {
-                        piece.set(x, y, from.get(x0 + x, y0 + y));
+                        // A part the board draws flipped is cut back flipped.
+                        let tx = if p.flip { sw - 1 - x } else { x };
+                        piece.set(tx, y, from.get(x0 + x, y0 + y));
                     }
+                }
+            }
+            let mut loose = std::mem::take(&mut loose[i]);
+            if p.flip {
+                for l in &mut loose {
+                    l.0 = i64::from(sw) - 1 - l.0;
                 }
             }
             out.push(FigurePiece {
                 name: p.picture.clone(),
                 core: piece,
-                loose: std::mem::take(&mut loose[i]),
+                loose,
             });
         }
     }
@@ -1307,8 +1321,17 @@ pub(crate) fn fit_large(
                 };
                 let mut line = format!("cell {} {}", s.id, c.cell);
                 let fig_size = c.size;
-                let part_at: BTreeMap<String, [u32; 2]> =
-                    c.parts.iter().map(|p| (p.picture.clone(), p.at)).collect();
+                // Each picture's place: the part it is cut from, the one the
+                // board draws unflipped first.
+                let mut part_at: BTreeMap<String, [u32; 2]> = BTreeMap::new();
+                for p in c
+                    .parts
+                    .iter()
+                    .filter(|p| !p.flip)
+                    .chain(c.parts.iter().filter(|p| p.flip))
+                {
+                    part_at.entry(p.picture.clone()).or_insert(p.at);
+                }
                 for FigurePiece {
                     name,
                     core: img,
