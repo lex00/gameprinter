@@ -748,7 +748,7 @@ pointing at the figure in the game:
   `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
   the card as `repo_card` (`{error}` when none could be made). The
   approval lands in the repo on the person's YES on that card.
-  A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off.
+  A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off. A pose can send other pictures of the run's own the same way, `{"extra": ["grip=hand-on-can.png"]}`: each `TAG=NAME.png` in `refs` goes with its calls as `@TAG`, for the pose's prompt to speak of (a close look at a hand on the thing it holds, which the pose's own sprites don't show).
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,

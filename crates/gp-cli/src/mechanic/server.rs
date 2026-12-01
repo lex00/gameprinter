@@ -1901,6 +1901,10 @@ fn poses_route(
                 refs.push("face".to_owned());
                 v["face"] = json!(f);
             }
+            for (tag, _) in mine.extra.iter().filter_map(|e| extra_file(&run, e)) {
+                refs.push(tag);
+            }
+            v["extra"] = json!(mine.extra);
             v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
             v["run_refs_on"] = json!(mine.run_refs);
             v["run_tags"] = json!(run_tags);
@@ -2048,7 +2052,15 @@ fn poses_route(
             } else {
                 had.face
             };
-            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look, "face": face});
+            let extra: Vec<String> = match v["extra"].as_array() {
+                Some(a) => a
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .filter(|p| extra_file(&run, p).is_some())
+                    .collect(),
+                None => had.extra,
+            };
+            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look, "face": face, "extra": extra});
             match fs::write(pose_refs_path(&run, cell), keep.to_string()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(500, &e.to_string()),
@@ -2447,6 +2459,12 @@ struct PoseRefs {
     /// the bartender, made with only his small whole-figure pose as
     /// `@look`, "doesn't look like the other sprites").
     face: Option<String>,
+    /// Other pictures of the run's own sent with this pose's calls, each
+    /// `TAG=NAME.png` from the run's `refs` folder, as `@TAG` (owner
+    /// 2026-11-30: four rounds of a hand described in words never held a
+    /// can the model was not shown; "ok try that approach", of sending the
+    /// frame's own close look at the hand on the can).
+    extra: Vec<String>,
 }
 
 fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
@@ -2473,6 +2491,7 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
             run_refs: v["run_refs"].as_bool().unwrap_or(false),
             look: v["look"].as_str().map(str::to_owned),
             face: v["face"].as_str().map(str::to_owned),
+            extra: list(&v["extra"]),
         }
     };
     // A character's pose sends its character's look anchor and outline
@@ -2496,6 +2515,18 @@ fn face_file(run: &Path, name: &str) -> Option<PathBuf> {
         && !name.starts_with('.');
     let f = run.join("refs").join(name);
     (plain && f.is_file()).then_some(f)
+}
+
+/// A pose's extra picture `TAG=NAME.png`: its tag (lower-case letters, and
+/// none of the tags the editor sends itself) and its file in the run's
+/// `refs` folder, when both are sound.
+fn extra_file(run: &Path, setting: &str) -> Option<(String, PathBuf)> {
+    let (tag, name) = setting.split_once('=')?;
+    let word = !tag.is_empty()
+        && tag.chars().all(|c| c.is_ascii_lowercase())
+        && !["orig", "outline", "look", "face"].contains(&tag);
+    let f = face_file(run, name)?;
+    word.then(|| (tag.to_owned(), f))
 }
 
 fn picked_picture(run: &Path, cell: &str) -> Option<PathBuf> {
@@ -2733,6 +2764,9 @@ fn pose_generate(
     }
     if let Some(f) = mine.face.as_deref().and_then(|f| face_file(run, f)) {
         a.face.push(format!("face={}", f.display()));
+    }
+    for (tag, f) in mine.extra.iter().filter_map(|e| extra_file(run, e)) {
+        a.with.push(format!("{tag}={}", f.display()));
     }
     for p in mine.poses {
         let f = run
