@@ -133,6 +133,7 @@ fn set_row(
 /// [`train_dir`] with the row, its repo, the tip it was made on and the
 /// time, and sets the row in line, handed in. A row handed in again
 /// replaces its earlier patch and goes to the end of the order.
+#[cfg(test)]
 pub(crate) fn hand_in(
     paths: &gp_evidence::Paths,
     game: &str,
@@ -140,6 +141,60 @@ pub(crate) fn hand_in(
     patch: &Path,
     message: &str,
     removes_test: &[String],
+) -> Result<Value> {
+    hand_in_checked(paths, game, row, patch, message, removes_test, &mut |_| {
+        Ok(())
+    })
+}
+
+/// The compile check `gp loop hand-in` runs on the worker's tree: the
+/// train's own clippy, `cargo clippy --workspace --all-targets -- -D
+/// warnings`, as the worker's brief has it run first, so the tree's own
+/// target folder is already built for it. A tree with no Cargo.toml
+/// passes.
+pub(crate) fn hand_in_compile(tree: &Path) -> std::result::Result<(), CompileFailure> {
+    if !tree.join("Cargo.toml").is_file() {
+        return Ok(());
+    }
+    let o = Command::new(std::env::var_os("GP_CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["clippy", "-q", "--workspace", "--all-targets"])
+        .args(["--message-format=short", "--", "-D", "warnings"])
+        .current_dir(tree)
+        .env_remove("GP_STEP")
+        .env_remove("GP_WORKER")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| CompileFailure {
+            spots: Vec::new(),
+            words: format!("cargo clippy didn't run: {e}"),
+        })?;
+    if o.status.success() {
+        return Ok(());
+    }
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    Err(CompileFailure {
+        spots: compile_spots(&said, tree),
+        words: last_lines(&said, 4),
+    })
+}
+
+/// [`hand_in`] with the compile check given (`compile`, run on the patch's
+/// worktree): a tools patch that changes Rust and fails it is refused with
+/// the lints' files and lines, and nothing is handed in. On 2026-12-01
+/// three of 30 hand-ins failed the train's clippy only after the owner's
+/// yes (GitHub issue 85; the owner: hand-in runs clippy and refuses).
+pub(crate) fn hand_in_checked(
+    paths: &gp_evidence::Paths,
+    game: &str,
+    row: &str,
+    patch: &Path,
+    message: &str,
+    removes_test: &[String],
+    compile: &mut CompileCheck,
 ) -> Result<Value> {
     let qf = queue_file(paths, game)?;
     let q = read_queue(&qf);
@@ -197,6 +252,32 @@ pub(crate) fn hand_in(
                 }
             );
         }
+    }
+    // The train's first check, here: a tools patch that changes Rust is
+    // compiled with clippy in the tree it was made in.
+    let rust = patch_files(&text).iter().any(|f| {
+        let name = f.rsplit('/').next().unwrap_or(f);
+        f.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock"
+    });
+    if repo == "tools"
+        && rust
+        && let Some(tree) = tree.as_ref().filter(|_| !tip.is_empty())
+        && let Err(f) = compile(tree)
+    {
+        let what = if f.spots.is_empty() {
+            f.words.clone()
+        } else {
+            f.spots
+                .iter()
+                .take(8)
+                .map(|p| format!("{}:{}: {}", p.file, p.line, p.words))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        bail!(
+            "the patch doesn't pass the train's first check (cargo clippy --workspace --all-targets -- -D warnings, run in {}): {what}. Fix these, run that clippy yourself until it is clean, make the patch again and hand it in. Nothing was handed in",
+            tree.display()
+        );
     }
     // The hand-in this one replaces is kept, under replaced/: on
     // 2026-12-01 a 642 byte second hand-in replaced a row's 29 KB patch,
@@ -3201,6 +3282,62 @@ mod tests {
         assert!(kept.join(format!("{first}.patch")).is_file());
         assert!(kept.join(format!("{first}.json")).is_file());
         assert!(hand_in(&paths, "rooftop", "nope", &p, "m", &[]).is_err());
+    }
+
+    /// GitHub issue 85: a tools hand-in that changes Rust is compiled
+    /// with clippy before it is taken. One that fails is refused with the
+    /// lint's file and line and nothing is handed in; one that passes, a
+    /// patch with no Rust in it, and a game's patch are taken.
+    #[test]
+    fn a_hand_in_that_fails_clippy_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("src/one.rs", "fn one() {}\n")]);
+        let mut ran = 0;
+        let mut lint = |_: &Path| {
+            ran += 1;
+            Err(CompileFailure {
+                spots: vec![Spot {
+                    file: "src/one.rs".into(),
+                    line: 1,
+                    words: "error: function `one` is never used".into(),
+                }],
+                words: String::new(),
+            })
+        };
+        let e = hand_in_checked(&paths, "rooftop", "one", &p, "one's work", &[], &mut lint)
+            .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("src/one.rs:1: error: function `one` is never used"),
+            "{e}"
+        );
+        assert!(e.contains("Nothing was handed in"), "{e}");
+        assert_eq!(ran, 1);
+        assert!(pending(&paths.home).is_empty());
+        assert_eq!(row(&paths, "one")["status"], "next");
+        // Clean, it is taken.
+        hand_in_checked(&paths, "rooftop", "one", &p, "one's work", &[], &mut |_| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pending(&paths.home).len(), 1);
+        // A patch with no Rust in it is not compiled at all.
+        let words = patch_of(d.path(), &repo, "two", &[("notes.txt", "words\n")]);
+        let mut never = |_: &Path| -> std::result::Result<(), CompileFailure> {
+            panic!("a words-only patch is not compiled")
+        };
+        hand_in_checked(
+            &paths,
+            "rooftop",
+            "two",
+            &words,
+            "two's words",
+            &[],
+            &mut never,
+        )
+        .unwrap();
+        assert_eq!(pending(&paths.home).len(), 2);
     }
 
     /// GitHub issue 85: a second hand-in that holds only the last edit

@@ -747,7 +747,15 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             message,
             removes_test,
         } => {
-            let v = crate::loop_train::hand_in(paths, game, row, patch, message, removes_test)?;
+            let v = crate::loop_train::hand_in_checked(
+                paths,
+                game,
+                row,
+                patch,
+                message,
+                removes_test,
+                &mut crate::loop_train::hand_in_compile,
+            )?;
             let text = format!(
                 "{game}/{row} handed in to the train ({}); the row is in line until gp loop train gates it.",
                 v["id"].as_str().unwrap_or("")

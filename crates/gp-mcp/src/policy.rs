@@ -749,6 +749,9 @@ pub const LONG: &[(&str, u64)] = &[
     ("baseline check", 1800),
     ("capture verify", 1800),
     ("corpus score", 1800),
+    // gp loop hand-in runs clippy on the worker's tree before it takes
+    // the patch (GitHub issue 85): minutes when the tree is cold.
+    ("loop hand-in", 1800),
     ("corpus verify", 1800),
     ("game score", 1800),
     ("interp baselines", 1800),
