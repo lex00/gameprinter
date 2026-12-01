@@ -19,7 +19,7 @@ JavaScript. Its pages:
 
 | Address | Files | What |
 |---|---|---|
-| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, screen.css, model-load.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
+| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, screen.css, model-load.js, card-game.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
 | `/start/` | start.html, style.css, journeys/, picture-card.js, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
 | `gp mechanic watch`'s page | watch.html, watch.js, style.css | The agent's status, pins, problems, talk and log, for a person watching an agent work |
 | `/refine` | refine.html, refine.js, refine.css, style.css | The refinement view: the rule `gp rule` found and the last `gp model refine` run, for developers |
@@ -660,6 +660,18 @@ longer applies, or that changes files outside the game's folder, gets no
 look: the model's screen says why and BEFORE still shows main's. A row's
 own clip, live play, a clip the agent shows and the work followed all play
 on main's model.
+
+Every game's open cards are on each game's page (`api/asks` lists the
+home's), but a card's clip is in its own game's corpus and its change
+builds on its own game's model. A card for another game than the page's
+says FOR GAME on its first line and has no LOOK AT IT there: in its place a
+link, LOOK AT IT ON GAME'S PAGE (OPEN IT ON GAME'S PAGE for a card with no
+clip), opens that game's page under gp serve, whose card sets the clip up,
+and a quest-log row of the page never borrows its clip
+(mechanic/card-game.js). On 2026-11-30 a model gate card for one game, on
+another game's page, looked its clip up in the page's game's corpus ("no
+such corpus clip"), then failed to start the card's model, and both were
+shown to the owner as errors.
 
 A row asking about a look in the game's own pictures (`look` game) also
 has CONFIRM: IT LOOKS RIGHT in the quest log and in YOUR TURN. Such a row

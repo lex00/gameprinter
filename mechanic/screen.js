@@ -48,6 +48,7 @@
 
 import { NesPlayer } from "./nesplayer.js";
 import { waitForModel } from "./model-load.js";
+import { cardGame, ofThisGame, gamePage } from "./card-game.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -1764,7 +1765,7 @@ function noteLine(who, text, cls) {
 function drawQueue() {
   const q = $("queue");
   if (pressing) return;
-  const cardClips = asksNow.filter((a) => a.clip && !a.ran).map((a) => [askRow(a), a.clip]);
+  const cardClips = asksNow.filter((a) => a.clip && !a.ran && ofPage(a)).map((a) => [askRow(a), a.clip]);
   const shown = rows.filter((r) => r.mechanic && !String(r.mechanic).startsWith("sealed"));
   const live = shown.map((r) => workerOn(r)?.worker ?? null);
   const key = JSON.stringify([session?.mechanic, rows, live, clipsBy.map((g) => [g.mechanic, (g.talk ?? []).length]), cardClips]);
@@ -2096,12 +2097,16 @@ function cardAsk(a) {
   return a?.command === "model gate" && !a.ran ? a.id : null;
 }
 
+/** Whether card `a` is this page's game's: api/asks lists every game's
+ * cards, and another game's clip and change play only on its own page. */
+const ofPage = (a) => ofThisGame(a, session?.game);
+
 /** Row `r` with the clip to judge it on: its own (on main's model), else
  * that of an open card for it (a gate's clip and frames, on the card's
  * change), else null. */
 function rowToJudge(r) {
   if (r.clip) return r;
-  const a = asksNow.find((x) => x.clip && !x.ran && askRow(x) === r.mechanic);
+  const a = asksNow.find((x) => x.clip && !x.ran && ofPage(x) && askRow(x) === r.mechanic);
   return a ? { ...r, clip: a.clip, ask: cardAsk(a) } : null;
 }
 async function refreshAsks() {
@@ -2129,7 +2134,7 @@ async function refreshAsks() {
   // Open questions first, then the runner's turn, then what it finished.
   const rank = (a) => (!a.ran && a.state === "open" ? 0 : turn.includes(a) ? 1 : 2);
   list.sort((x, y) => rank(x) - rank(y) || (rank(x) === 1 ? turn.indexOf(x) - turn.indexOf(y) : 0));
-  const key = JSON.stringify([list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
+  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
   if (key === asksDrawn) { drawYourTurn(); return; }
   asksDrawn = key;
   const box = $("asks");
@@ -2150,7 +2155,10 @@ async function refreshAsks() {
     const head = at >= 0
       ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${turn.length}` : `YOU SAID YES: WAITS, ${at + 1} OF ${turn.length}`)
       : a.ran ? RAN[a.ran.state] ?? a.ran.state.toUpperCase() : "YOUR AGENT ASKS";
-    card.append(el("span", `ask-head${a.ran ? ` ask-ran-${a.ran.state}` : ""}`, head));
+    // Another game's card says so on its first line: the owner asked why a
+    // card about another game was on this one's page.
+    const other = ofPage(a) ? null : cardGame(a);
+    card.append(el("span", `ask-head${a.ran ? ` ask-ran-${a.ran.state}` : ""}`, other ? `FOR ${other.toUpperCase()}: ${head}` : head));
     // The question, naming this change. A model gate card asks what the
     // ask's sentence says: what the person will see change in the game and
     // what LAND IT does (asks.rs `says`, from the call's --see), never the
@@ -2197,7 +2205,19 @@ async function refreshAsks() {
     // The server names it (`row`, from the step's worker record) even after
     // the step closed; else an open step's.
     const row = askRow(a);
-    if (row) {
+    if (other) {
+      // Another game's card: its row is in that game's quest log, its clip
+      // in that game's corpus and its change on that game's model, so none
+      // of them opens here; its page has the card with its LOOK AT IT.
+      const href = gamePage(other, location.pathname, location.search);
+      if (href) {
+        const go = el("a", "ask-row", `${a.clip ? "LOOK AT IT" : "OPEN IT"} ON ${other.toUpperCase()}'S PAGE`);
+        go.href = href;
+        go.title = `Open ${other}'s page, where this card ${a.clip ? "sets its clip up on the screens" : "is"}`;
+        card.append(go);
+      }
+      card.append(el("span", "ask-detail", `This card is for ${other}${row ? `, item ${row}` : ""}: ${a.clip ? "its clip plays" : "it opens"} on ${other}'s page, not on ${session?.game ?? "this game"}'s.`));
+    } else if (row) {
       const go = el("button", "ask-row", `FOR ${row.toUpperCase()}`);
       go.type = "button";
       go.title = "Open this quest-log item";

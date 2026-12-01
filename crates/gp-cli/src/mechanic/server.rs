@@ -1061,6 +1061,8 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/model-load.js") => {
             page("model-load.js", "text/javascript; charset=utf-8")
         }
+        // screen.js imports it: which game a card is for.
+        ("GET" | "HEAD", "/card-game.js") => page("card-game.js", "text/javascript; charset=utf-8"),
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         // The refinement view: the rule `gp rule` found and the last
         // `gp model refine` run on this game.
@@ -4667,6 +4669,39 @@ mod tests {
         fs::write(d.path().join("repo/mechanic/model-load.js"), "the wait").unwrap();
         let (status, _, body) = call(&srv, "GET", "/model-load.js", None);
         assert_eq!((status, body.as_str()), (200, "the wait"));
+    }
+
+    /// Another game's card (mechanic/card-game.test.mjs): api/asks lists
+    /// every game's cards, and its clip and change play only on its own
+    /// game's page, so this page offers no LOOK AT IT for it and links that
+    /// page (trouble-the-page-showed-the-person-an-error-2dcde0: the clip
+    /// was looked up in this game's corpus, "no such corpus clip"). Skipped
+    /// where there is no node.
+    #[test]
+    fn the_page_offers_a_cards_clip_only_on_its_games_page() {
+        let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/card-game.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(
+            d.path().join("repo/mechanic/card-game.js"),
+            "the card's game",
+        )
+        .unwrap();
+        let (status, _, body) = call(&srv, "GET", "/card-game.js", None);
+        assert_eq!((status, body.as_str()), (200, "the card's game"));
     }
 
     /// The model's start (mechanic/reach.test.mjs): a request that can't

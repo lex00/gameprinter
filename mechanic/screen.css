@@ -208,6 +208,8 @@ form.comment .comment-text { flex: 1; min-width: 0; font: 13px var(--mono); back
 .talk-line { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .talk-you { color: var(--gold); }
 .asks .ask-row { font: bold 11px var(--mono); color: var(--accent); background: transparent; border: 2px solid var(--accent); padding: 0 6px; }
+/* Another game's card: a link to that game's page. */
+.asks a.ask-row { text-decoration: none; }
 /* LOOK AT IT: a row's clip to judge on, set up on the screens. */
 button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-left: 6px; color: var(--bg); background: var(--gold); border: 2px solid var(--gold); cursor: pointer; white-space: nowrap; }
 #turn button.judge, .asks button.judge { margin-left: 0; }
