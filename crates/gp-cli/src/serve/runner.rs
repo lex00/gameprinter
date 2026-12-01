@@ -458,7 +458,13 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 // A row asking the person about a card that is gone goes on
                 // (trouble-rows-dont-ask-the-person-open-questions).
                 settle_card_asks(&ctx.paths.home, now);
-                wake_waiting(&ctx.paths.home, Some(ctx.games.as_path()), now);
+                let tools = tools_checkout(&ctx.repo);
+                wake_waiting(
+                    &ctx.paths.home,
+                    Some(ctx.games.as_path()),
+                    Some(&tools),
+                    now,
+                );
                 archive_finished(&ctx.paths.home, gp_mcp::asks::now_ms());
             }
             // The person's yeses run even while gp serve moves onto a newly
@@ -1626,10 +1632,23 @@ const ARCHIVE_EVERY: Duration = Duration::from_secs(60);
 /// Moves each row parked in line on another row to next once that row's
 /// card landed, or it is done or archived (crate::mechanic::waits), with
 /// the landing named; a row with its own card still open or unsettled
-/// waits for it.
-fn wake_waiting(home: &Path, games: Option<&Path>, now: u64) -> Vec<(String, String)> {
+/// waits for it. A landing in gp itself (a commit of `tools`, gameprinter's
+/// checkout) ends a wait only once this gp, the one the runner starts its
+/// workers on, holds it (loop-gp-lags-tool-landings).
+fn wake_waiting(
+    home: &Path,
+    games: Option<&Path>,
+    tools: Option<&Path>,
+    now: u64,
+) -> Vec<(String, String)> {
     let recent = gp_mcp::asks::OPEN_FOR_MS + CARD_SETTLES_FOR_MS;
     let mut cards = crate::mechanic::waits::Cards::default();
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| fs::canonicalize(e).ok());
+    cards.gp = tools
+        .zip(exe.as_deref())
+        .and_then(|(t, e)| crate::mechanic::waits::LoopGp::of(t, e));
     let mut newest: BTreeMap<(String, String), u64> = BTreeMap::new();
     for a in gp_mcp::asks::all(home)
         .into_iter()
@@ -5509,7 +5528,7 @@ mod tests {
         assert!(twn.contains("duplicates the card ask-3 (one)"), "{tw}");
         assert_eq!(row("plain")["status"], "next");
         // While fix's card is open, dup waits; once it lands, dup wakes.
-        assert!(wake_waiting(home, None, now).is_empty());
+        assert!(wake_waiting(home, None, None, now).is_empty());
         card(
             1,
             "fix",
@@ -5518,7 +5537,7 @@ mod tests {
                 "ran": {"state": "landed", "done_ms": now + 60_000, "lines": ["PASS: landed 0a1b2c3d on main"]}}),
         );
         assert_eq!(
-            wake_waiting(home, None, now + 60_000),
+            wake_waiting(home, None, None, now + 60_000),
             vec![("g".to_owned(), "dup".to_owned())]
         );
         assert_eq!(row("dup")["status"], "next");
@@ -5639,7 +5658,7 @@ mod tests {
         );
         card(2, "mine", json!({"state": "open"}));
         assert_eq!(
-            wake_waiting(home, None, now),
+            wake_waiting(home, None, None, now),
             vec![("g".to_owned(), "site".to_owned())]
         );
         let q = crate::mechanic::session::read_queue(&f);

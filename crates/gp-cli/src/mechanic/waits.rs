@@ -6,7 +6,10 @@
 //! is in the archive, moves it to next with the landing named in its note
 //! (or done, when its target is met on the board). A row parked in line
 //! before the field, with a note "Waits on ROW" or "Waits for ROW to land"
-//! naming a row of its game, waits on that row the same way.
+//! naming a row of its game, waits on that row the same way. A landing in
+//! gp itself ends a wait only once the gp the loop starts its workers on
+//! holds its commit; until then the row stays in line with `waits_for_gp`
+//! naming the publish it waits for (loop-gp-lags-tool-landings).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -87,45 +90,111 @@ pub(crate) fn of(game: &str, r: &Value, known: &dyn Fn(&str, &str) -> bool) -> O
 
 /// What the runner knows of the cards beside the quest logs: for each
 /// (game, row), the newest landed card's `{"what", "commit", "done_ms"}`,
-/// and the rows with a card still open, running or unsettled.
+/// and the rows with a card still open, running or unsettled; and the gp
+/// the loop starts its workers (and their gp_run) on.
 #[derive(Default)]
 pub(crate) struct Cards {
     pub landed: BTreeMap<Wait, Value>,
     pub busy: BTreeSet<Wait>,
+    pub gp: Option<LoopGp>,
 }
 
-/// Why the row a row waits on no longer holds it, in words, or None while
-/// it still does. `since` is when the wait began (ms; 0 unknown); `name`
-/// is the row as the note names it.
-fn ended(home: &Path, cards: &Cards, on: &Wait, since: u64, name: &str) -> Option<String> {
+/// The gp the loop starts its workers on (gp serve's own build, which
+/// moves onto a newly published one only once nothing is at work), with
+/// gameprinter's checkout to tell which commits it holds
+/// (loop-gp-lags-tool-landings: a row woke on a tool landing while its
+/// worker's gp was built before it, so the work it waited for wasn't there).
+pub(crate) struct LoopGp {
+    /// gameprinter's checkout.
+    pub tools: PathBuf,
+    /// The commit it was built from.
+    pub commit: String,
+    /// Its file's name, as the note says it.
+    pub name: String,
+}
+
+impl LoopGp {
+    /// The gp at `exe` when it is a published build (gp-COMMIT) of a commit
+    /// `tools` has; None for any other (a build of a work tree), which
+    /// holds no wait.
+    pub(crate) fn of(tools: &Path, exe: &Path) -> Option<Self> {
+        let name = exe.file_name()?.to_str()?.to_owned();
+        let commit = name.strip_prefix("gp-")?;
+        let hex = commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let known = |c: &str| {
+            let obj = format!("{c}^{{commit}}");
+            crate::gate::git(tools, &["cat-file", "-e", &obj]).is_ok()
+        };
+        (hex && known(commit)).then(|| Self {
+            tools: tools.to_path_buf(),
+            commit: commit.to_owned(),
+            name: name.clone(),
+        })
+    }
+
+    /// Whether a landing in commit `c` is in this gp: true for a commit
+    /// gameprinter hasn't (a game's landing) or one this gp's commit holds.
+    fn has(&self, c: &str) -> bool {
+        let obj = format!("{c}^{{commit}}");
+        let tools = |args: &[&str]| crate::gate::git(&self.tools, args).is_ok();
+        !tools(&["cat-file", "-e", &obj])
+            || tools(&["merge-base", "--is-ancestor", c, &self.commit])
+    }
+}
+
+/// Where a row's wait stands.
+enum Ends {
+    /// The row waited on still holds it.
+    Holds,
+    /// It landed in gp itself, in a commit the gp the loop starts workers
+    /// on doesn't hold yet: the words naming the publish it waits for.
+    Publish(String),
+    /// It is over: why, in words.
+    Over(String),
+}
+
+/// Why the row a row waits on no longer holds it, in words, or that it
+/// still does. `since` is when the wait began (ms; 0 unknown); `name` is
+/// the row as the note names it.
+fn ended(home: &Path, cards: &Cards, on: &Wait, since: u64, name: &str) -> Ends {
     let (game, row) = (on.0.as_str(), on.1.as_str());
     let landing = |l: &Value| {
         let what = l["what"].as_str().unwrap_or("").trim();
-        match l["commit"].as_str() {
+        let c = l["commit"].as_str();
+        let gp = cards.gp.as_ref();
+        if let (Some(c), Some(gp)) = (c, gp)
+            && !gp.has(c)
+        {
+            return Ends::Publish(format!(
+                "{name} landed ({c}), but the loop's workers still start on {}, built before it: the row goes on once gp serve moves onto a published gp that holds {c}",
+                gp.name
+            ));
+        }
+        Ends::Over(match c {
             Some(c) => format!("{name} landed ({c}): {what}"),
             None => format!("{name} landed: {what}"),
-        }
+        })
     };
     if let Some(l) = cards.landed.get(on)
         && l["done_ms"].as_u64().is_none_or(|d| d > since)
     {
-        return Some(landing(l));
+        return landing(l);
     }
     // The row waited on has a card still open or unsettled: the wait is for
     // that card, so it holds until the card is used, refused or gone, even
     // when the row closed meanwhile (another fix lifted its line past its
     // target, 2026-11-22).
     if cards.busy.contains(on) {
-        return None;
+        return Ends::Holds;
     }
     let q = read_queue(&queue_of(home, game));
     if let Some(r) = q.iter().find(|r| r["mechanic"] == json!(row)) {
         if r["status"] != json!("done") {
-            return None;
+            return Ends::Holds;
         }
         let note = r["note"].as_str().unwrap_or("").trim();
         let done = format!("{name} is done: {}", crate::next::cut(note, 200));
-        return Some(done);
+        return Ends::Over(done);
     }
     if let Some(r) = read_archive(home, game)
         .into_iter()
@@ -133,14 +202,14 @@ fn ended(home: &Path, cards: &Cards, on: &Wait, since: u64, name: &str) -> Optio
         .find(|r| r["mechanic"] == json!(row))
     {
         if r["landed"].is_object() {
-            return Some(landing(&r["landed"]));
+            return landing(&r["landed"]);
         }
         let note = r["note"].as_str().unwrap_or("").trim();
         let done = format!("{name} is done: {}", crate::next::cut(note, 200));
-        return Some(done);
+        return Ends::Over(done);
     }
     let gone = "is in neither the quest log nor its archive";
-    Some(format!("{name} {gone}"))
+    Ends::Over(format!("{name} {gone}"))
 }
 
 /// Wakes every game's rows in line whose wait is over: next, with what
@@ -190,8 +259,18 @@ pub(crate) fn wake(home: &Path, games: Option<&Path>, cards: &Cards) -> Vec<Wait
                 } else {
                     format!("{}/{}", on.0, on.1)
                 };
-                let Some(why) = ended(home, cards, &on, since, &name) else {
-                    continue;
+                let why = match ended(home, cards, &on, since, &name) {
+                    Ends::Over(why) => why,
+                    Ends::Holds => continue,
+                    // In line still, naming the publish it waits for.
+                    Ends::Publish(words) => {
+                        if r["waits_for_gp"] != json!(words)
+                            && let Some(o) = r.as_object_mut()
+                        {
+                            o.insert("waits_for_gp".into(), json!(words));
+                        }
+                        continue;
+                    }
                 };
                 let was = r["note"].as_str().unwrap_or("").trim().to_owned();
                 let closes = |t: &&str| crate::scoreboard::may_close(board.as_ref(), t).is_ok();
@@ -207,6 +286,7 @@ pub(crate) fn wake(home: &Path, games: Option<&Path>, cards: &Cards) -> Vec<Wait
                 o.insert("note".into(), json!(crate::next::cut(&note, 600)));
                 o.remove("waits_on");
                 o.remove("waits_since");
+                o.remove("waits_for_gp");
                 o.remove("worker");
                 if status == "done" {
                     o.remove("clip");
@@ -331,6 +411,65 @@ mod tests {
         let later = json!({"what": "w2", "done_ms": 150});
         cards.landed.insert(at("fix"), later);
         assert_eq!(wake(h, None, &cards), vec![at("a")]);
+    }
+
+    /// loop-gp-lags-tool-landings: a row woke as soon as the tools row it
+    /// waited on landed, while the gp the loop started its worker on was
+    /// built before that landing, so the work it waited for wasn't there. A
+    /// tool landing ends the wait only once the loop's gp holds its commit;
+    /// until then the row stays in line naming the publish it waits for. A
+    /// game's landing (a commit gameprinter hasn't) ends it as before.
+    #[test]
+    fn a_wait_on_a_tool_landing_holds_until_the_loops_gp_has_it() {
+        let h = home();
+        let h = h.path();
+        let tools = tempfile::tempdir().unwrap();
+        let t = tools.path();
+        let git = |args: &[&str]| crate::gate::git(t, args).unwrap();
+        git(&["init", "-q"]);
+        let commit = |m: &str| {
+            let args = ["-c", "user.name=t", "-c", "user.email=t@t", "commit"];
+            git(&[&args[..], &["-q", "--allow-empty", "-m", m]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        let before = commit("before");
+        let fix = commit("the fix");
+        let short = |c: &str| c[..12].to_owned();
+        put(
+            h,
+            "rooftop",
+            "queue.json",
+            json!([
+                {"mechanic": "art", "status": "in line", "waits_on": "rooftop/fix", "waits_since": 100},
+                {"mechanic": "fix", "status": "done", "repo": "tools"},
+                {"mechanic": "pic", "status": "in line", "waits_on": "rooftop/model", "waits_since": 100},
+                {"mechanic": "model", "status": "done"},
+            ]),
+        );
+        let at = |r: &str| ("rooftop".to_owned(), r.to_owned());
+        let mut cards = Cards::default();
+        let landed = json!({"what": "w", "commit": &short(&fix)[..8],"done_ms": 200});
+        cards.landed.insert(at("fix"), landed);
+        // The games repo's commit, which gameprinter hasn't.
+        let game = json!({"what": "m", "commit": "0a1b2c3d", "done_ms": 200});
+        cards.landed.insert(at("model"), game);
+        let exe = |c: &str| t.join(format!("gp-{}", short(c)));
+        cards.gp = LoopGp::of(t, &exe(&before));
+        assert!(cards.gp.is_some());
+        // A build of a work tree, not a published one, holds nothing back.
+        assert!(LoopGp::of(t, &t.join("gp")).is_none());
+        assert_eq!(wake(h, None, &cards), vec![at("pic")]);
+        let art = row(h, "rooftop", "art");
+        assert_eq!(art["status"], "in line");
+        let w = art["waits_for_gp"].as_str().unwrap();
+        assert!(w.contains(&format!("gp-{}", short(&before))), "{w}");
+        assert!(w.contains(&short(&fix)[..8]), "{w}");
+        // gp serve moved onto a build holding the fix: the wait is over.
+        cards.gp = LoopGp::of(t, &exe(&fix));
+        assert_eq!(wake(h, None, &cards), vec![at("art")]);
+        let art = row(h, "rooftop", "art");
+        assert_eq!(art["status"], "next");
+        assert!(art.get("waits_for_gp").is_none(), "{art}");
     }
 
     /// The owner's case (2026-11-22): a row waited on a row whose card was
