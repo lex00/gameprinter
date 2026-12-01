@@ -1428,15 +1428,67 @@ fn resolve_append_only(tree: &Path, f: &str) -> bool {
     fs::write(tree.join(f), merged).is_ok() && git(tree, &["add", "--", f]).is_ok()
 }
 
+/// Runs `cmd` to its end as [`Command::output`] does, in a process group of
+/// its own, and ends that whole group once `stop` says so: Err then. The
+/// hook and the commit (whose hook runs inside it) go through here, with
+/// the gate's watch as `stop`: a gate its watch stopped exited with its
+/// commit's hook still running in its tree
+/// (trouble-card-failed-in-the-last-hour-gate-model-23bc06).
+fn output_unless_stopped(
+    cmd: &mut Command,
+    stop: impl Fn() -> bool,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let mut child = gp_mcp::proc::own_group(cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |p: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(std::process::Output {
+                status,
+                stdout: out.join().unwrap_or_default(),
+                stderr: err.join().unwrap_or_default(),
+            });
+        }
+        if stop() {
+            gp_mcp::proc::stop_group(child.id(), std::time::Duration::from_secs(3));
+            let _ = child.wait();
+            // The readers are left to end with the pipes: a process outside
+            // the group could hold one open.
+            return Err(std::io::Error::other(format!(
+                "stopped: {}",
+                crate::gate_hold::why()
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// The ROM-blocking hook over what is staged in `tree`, before any build,
 /// so a patch with a ROM's bytes is refused while nothing is committed. A
 /// tip's hook: the patch can't change it. Its package scan runs `gp`.
 pub(crate) fn hook(tree: &Path, gp: &Path) -> std::result::Result<(), String> {
-    let o = Command::new(tree.join(".githooks/pre-commit"))
-        .current_dir(tree)
-        .env("GP", gp)
-        .output()
-        .map_err(|e| format!("running the hook: {e}"))?;
+    let o = output_unless_stopped(
+        Command::new(tree.join(".githooks/pre-commit"))
+            .current_dir(tree)
+            .env("GP", gp),
+        crate::gate_hold::stopping,
+    )
+    .map_err(|e| format!("running the hook: {e}"))?;
     if o.status.success() {
         return Ok(());
     }
@@ -1461,7 +1513,7 @@ pub(crate) fn commit(tree: &Path, message: &str, patch: &Patch, gp: &Path) -> Re
     if let Some(d) = &patch.date {
         cmd.arg("--date").arg(d);
     }
-    let o = cmd.output()?;
+    let o = output_unless_stopped(&mut cmd, crate::gate_hold::stopping).context("git commit")?;
     if !o.status.success() {
         bail!(
             "git commit: {}{}",
@@ -1610,6 +1662,10 @@ fn apply_items(
             hooked.is_ok(),
             json!({"patch": i + 1, "of": items.len()}),
         );
+        // A hook its watch stopped says nothing of the patch.
+        if crate::gate_hold::stopping() {
+            bail!("the gate stopped: {}", crate::gate_hold::why());
+        }
         if let Err(why) = hooked {
             return refuse(
                 i,
@@ -1641,6 +1697,9 @@ fn apply_items(
             committed.is_ok(),
             json!({"patch": i + 1, "of": items.len()}),
         );
+        if crate::gate_hold::stopping() {
+            bail!("the gate stopped: {}", crate::gate_hold::why());
+        }
         if let Err(e) = committed {
             return refuse(i, format!("{e:#}"), "commit");
         }
@@ -3690,6 +3749,36 @@ mod theme_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hook or commit the gate's watch stops ends with every process it
+    /// started (a commit's hook is a grandchild), so none runs on in the
+    /// gate's tree; one left alone runs to its end as `output` does.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_hook_leaves_no_process_running() {
+        let d = tempfile::tempdir().unwrap();
+        let pid = d.path().join("pid");
+        let script = format!("sleep 60 & echo $! > {}; wait", pid.display());
+        let t = std::time::Instant::now();
+        let r = output_unless_stopped(Command::new("sh").args(["-c", &script]), || pid.is_file());
+        assert!(r.is_err(), "a stopped command is an error");
+        assert!(t.elapsed() < std::time::Duration::from_secs(30));
+        let sleeper: u64 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        let gone = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while gp_mcp::proc::alive(sleeper) && std::time::Instant::now() < gone {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!gp_mcp::proc::alive(sleeper), "the grandchild still runs");
+
+        let o = output_unless_stopped(
+            Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(o.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "out\n");
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "err\n");
+    }
 
     /// A YES's gate lands the commit its dry run passed with on the same
     /// tip, gp and kit, once, with no scoring; another patch, or the same

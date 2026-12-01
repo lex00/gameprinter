@@ -1006,17 +1006,25 @@ fn apply_one(
         ));
     }
     let gate_gp = std::env::current_exe()?;
-    if let Err(why) = c
+    let hooked = c
         .steps
-        .time("hook", || gate::hook(tree, &gate_gp), Result::is_ok)
-    {
+        .time("hook", || gate::hook(tree, &gate_gp), Result::is_ok);
+    // A hook its watch stopped says nothing of the patch.
+    if crate::gate_hold::stopping() {
+        bail!("the gate stopped: {}", crate::gate_hold::why());
+    }
+    if let Err(why) = hooked {
         return fail(format!("the ROM-blocking hook refuses it: {why}"), "hook");
     }
-    if let Err(e) = c.steps.time(
+    let committed = c.steps.time(
         "commit",
         || gate::commit(tree, &item.message, &item.patch, &gate_gp),
         Result::is_ok,
-    ) {
+    );
+    if crate::gate_hold::stopping() {
+        bail!("the gate stopped: {}", crate::gate_hold::why());
+    }
+    if let Err(e) = committed {
         return fail(format!("{e:#}"), "commit");
     }
     Ok(Ok(()))

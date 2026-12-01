@@ -16,8 +16,9 @@
 //! - a run that logs no step to its steps file for [`IDLE`] (15 minutes;
 //!   `GP_GATE_IDLE_S` sets it in seconds) stops.
 //!
-//! Stopping sets a flag the gate's lanes read ([`stopping`]), which ends
-//! their process groups, so the gate ends with a FAIL that says why; if it
+//! Stopping sets a flag the gate's lanes and its patches' hook and commit
+//! read ([`stopping`]), which ends their process groups, so the gate ends
+//! with a FAIL that says why and leaves nothing running in its tree; if it
 //! hasn't ended [`GRACE`] later, the process exits, which frees the lock.
 //! A landing run the runner started outlives its server on purpose, so the
 //! caller rule is for dry runs only. `gp loop health` reads the holder file
