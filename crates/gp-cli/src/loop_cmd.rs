@@ -160,7 +160,7 @@ pub enum LoopCmd {
     /// the same place, and drops any that doesn't apply or fails the name
     /// check, its row back to next with why; then one gp tool gate for the
     /// tools' patches and one gp model gate for each game's. A failing
-    /// stack is tried once more, then split in halves (dry runs) to find
+    /// stack is split in halves (dry runs) to find
     /// the patch at fault, whose row goes back to next with the gate's
     /// words while the rest land. When the tools' patches change the page
     /// or a page check (the paths of .github/workflows/check-web.yml), the

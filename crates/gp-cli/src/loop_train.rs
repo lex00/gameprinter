@@ -9,7 +9,7 @@
 //! for the tools' patches, one model gate for each game's. Before each
 //! tool gate a compile pass (cargo clippy, the gate's flags) places each
 //! error on the patch that wrote its line and sends those rows back. A
-//! failing stack is tried once more, then split in halves to find the
+//! failing stack is split in halves to find the
 //! patch at fault, whose row goes back to next with the gate's words; the
 //! leading part a dry run passed lands, and the rest is gated again.
 //!
@@ -1524,7 +1524,6 @@ fn group_on(
     }
     // A gate a stop ended decides nothing: the rows it had are held.
     let stop_words = || STOPPED.to_owned();
-    let mut tried_again = false;
     loop {
         if checks.stopped() {
             return hold(led, &mut todo, stop_words());
@@ -1556,7 +1555,7 @@ fn group_on(
         if checks.stopped() {
             return hold(led, &mut todo, stop_words());
         }
-        let Some(mut r) = r else {
+        let Some(r) = r else {
             return hold(led, &mut todo, empty.unwrap_or_default());
         };
         // Each row's fate gives only the last words it got: why the
@@ -1573,27 +1572,10 @@ fn group_on(
         {
             return hold(led, &mut todo, outside_words(group, w));
         }
-        // A failure is tried once more, as a flaky check may pass.
-        if r.is_err() && !tried_again {
-            tried_again = true;
-            let (s, again) = gate_items(dir, group, repo, tree, &todo, false, false, checks, led)?;
-            if checks.stopped() {
-                return hold(led, &mut todo, stop_words());
-            }
-            let Some(again) = again else {
-                return hold(led, &mut todo, empty_words(group, &s));
-            };
-            led.say(match &again {
-                Ok(_) => "tried once more, it passed".to_owned(),
-                Err(w) => format!("tried once more, it failed again: {w}"),
-            });
-            r = again;
-            if let Err(w) = &r
-                && outside_the_patch(w)
-            {
-                return hold(led, &mut todo, outside_words(group, w));
-            }
-        }
+        // A failed stack is not gated a second time as it is: the same
+        // patches on the same tip fail the same way, and the blind second
+        // try doubled the cost of every real failure (GitHub issue 85).
+        // What follows finds the patch at fault with dry runs.
         match r {
             Ok(c) => {
                 for h in todo.drain(..) {
@@ -1638,7 +1620,53 @@ fn group_on(
                     }
                 }
                 let mut rest = todo.split_off(good + 1);
-                led.fate(todo.remove(good), Fate::Back(why))?;
+                let blamed = todo.remove(good);
+                // The blamed patch is gated alone on the tip before its row
+                // goes back, unless it was first in the stack (then the
+                // failing dry run was it alone). One that passes alone is
+                // not at fault by itself: it fails only on the patches
+                // before it, so it is held in line with why, not sent back
+                // to be made again as it is (GitHub issue 85: blame by
+                // position sent back a row that only called what another
+                // row renamed).
+                let alone = if good == 0 {
+                    None
+                } else {
+                    let (_, a) = gate_items(
+                        dir,
+                        group,
+                        repo,
+                        tree,
+                        std::slice::from_ref(&blamed),
+                        true,
+                        false,
+                        checks,
+                        led,
+                    )?;
+                    if checks.stopped() {
+                        todo.push(blamed);
+                        todo.append(&mut rest);
+                        return hold(led, &mut todo, stop_words());
+                    }
+                    a
+                };
+                match alone {
+                    Some(Ok(_)) => {
+                        let on = todo.iter().map(HandIn::name).collect::<Vec<_>>().join(", ");
+                        led.fate(
+                            blamed,
+                            Fate::Held(format!(
+                                "it passes alone on the tip and fails on the patches before it ({on}): held in line, not sent back. After those land, the next train tries it on the new tip; what failed with them: {why}"
+                            )),
+                        )?;
+                    }
+                    Some(Err(w)) if outside_the_patch(&w) => {
+                        todo.push(blamed);
+                        todo.append(&mut rest);
+                        return hold(led, &mut todo, outside_words(group, &w));
+                    }
+                    _ => led.fate(blamed, Fate::Back(why))?,
+                }
                 // todo[..good] passed a dry run on this tip: it lands now,
                 // its pass kept by the gate, and is not gated again with
                 // the rest.
@@ -2597,16 +2625,78 @@ pub(crate) fn run_train(
             .collect();
         lines.extend(crate::in_progress::merge(&paths.home, tools, &in_flight));
     }
-    let mut out = Outcome::ok(
-        // `lines`: what a card the runner ran this on shows of it
-        // (gp_mcp::asks::outcome), one line a row.
-        json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped, "lines": lines}),
-        format!("{head}\n{}", lines.join("\n")),
-    );
-    if stopped {
+    // How it ended, as the last line: a card keeps a run's last lines
+    // (gp_mcp::asks::outcome), so the count is what the person reads first.
+    let end = ending(&fates, dry_run);
+    if let Some(words) = &end.words {
+        lines.push(words.clone());
+    }
+    let mut v = json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped, "lines": lines});
+    // `landed`: the commit, so the card says landed and not passed.
+    if let Some(c) = &end.landed {
+        v["landed"] = json!(c);
+    }
+    let mut out = Outcome::ok(v, format!("{head}\n{}", lines.join("\n")));
+    // A train that landed nothing did not do what its yes asked: it exits
+    // 1, so its card reads failed and not done (GitHub issue 85: a train
+    // that sent every row back showed as DONE).
+    if stopped || end.nothing_landed {
         out.exit = 1;
     }
     Ok(out)
+}
+
+/// How a train ended, from its rows' fates.
+struct Ending {
+    /// One line counting what landed, went back and was held; None for a
+    /// dry run, which lands nothing by design.
+    words: Option<String>,
+    /// The commit the last landed row landed in.
+    landed: Option<String>,
+    /// A train that was to land, landed no row and sent at least one
+    /// back: it failed. One that only held its rows in line (a cause
+    /// outside the patches, a batch still being built, hand-ins that came
+    /// after its card) ends as before, with the count as its last line: a
+    /// failed card is loop trouble, which gets a row and a worker, and a
+    /// held train is not a fault for a worker to fix.
+    nothing_landed: bool,
+}
+
+fn ending(fates: &[(HandIn, Fate)], dry_run: bool) -> Ending {
+    if dry_run {
+        return Ending {
+            words: None,
+            landed: None,
+            nothing_landed: false,
+        };
+    }
+    let count = |f: fn(&Fate) -> bool| fates.iter().filter(|(_, x)| f(x)).count();
+    let landed_n = count(|f| matches!(f, Fate::Landed(_)));
+    let back = count(|f| matches!(f, Fate::Back(_)));
+    let held = count(|f| matches!(f, Fate::Held(_)));
+    let landed = fates.iter().rev().find_map(|(_, f)| match f {
+        Fate::Landed(c) if !c.is_empty() => Some(c.clone()),
+        _ => None,
+    });
+    let rows = |n: usize| {
+        if n == 1 {
+            "1 row".to_owned()
+        } else {
+            format!("{n} rows")
+        }
+    };
+    let mut parts = vec![format!("{} landed", rows(landed_n))];
+    if back > 0 {
+        parts.push(format!("{} sent back to next", rows(back)));
+    }
+    if held > 0 {
+        parts.push(format!("{} held in line", rows(held)));
+    }
+    Ending {
+        words: Some(format!("The train ended: {}.", parts.join(", "))),
+        landed,
+        nothing_landed: landed_n == 0 && back > 0,
+    }
 }
 
 #[cfg(test)]
@@ -2882,7 +2972,7 @@ mod tests {
     /// Row train-runs-check-web-for-page-patches: a tools patch that
     /// changes the page makes the train run just check-web on the stack,
     /// after the tool gate's dry pass and before it lands; a stack without
-    /// one runs none. A check-web failure is the gate's: tried once more,
+    /// one runs none. A check-web failure is the gate's:
     /// then the patch at fault found by halves, its row back to next with
     /// check-web's words while the rest land. --dry-run names the patches
     /// that would run it, and --no-check-web runs none.
@@ -2981,24 +3071,21 @@ mod tests {
         .unwrap()
         .fates;
         let calls = calls.into_inner();
-        // The stack: dry pass, check-web fails, tried once more the same.
-        assert_eq!(
-            calls[..4],
-            [
-                "gate 3 dry=true",
-                "web two=true",
-                "gate 3 dry=true",
-                "web two=true"
-            ]
-        );
+        // The stack: dry pass, check-web fails. It is not tried again as
+        // it is.
+        assert_eq!(calls[..2], ["gate 3 dry=true", "web two=true"]);
         // The halves run as dry runs; a half without two runs no check-web.
-        // One, which a dry run passed before two, lands by the gate alone;
-        // three, after two, lands in a gate of its own, with no check-web.
+        // Two, blamed, is tried alone on the tip and fails check-web there
+        // too, so it goes back. One, which a dry run passed before two,
+        // lands by the gate alone; three, after two, lands in a gate of
+        // its own, with no check-web.
         assert_eq!(
-            calls[4..],
+            calls[2..],
             [
                 "gate 1 dry=true",
                 "gate 2 dry=true",
+                "web two=true",
+                "gate 1 dry=true",
                 "web two=true",
                 "gate 1 dry=false",
                 "gate 1 dry=false"
@@ -3424,7 +3511,7 @@ mod tests {
         );
     }
 
-    /// A stack the gate fails is tried once more, then split in halves to
+    /// A stack the gate fails is split in halves to
     /// find the patch at fault: its row goes back to next with the gate's
     /// words, and the rest land.
     #[test]
@@ -3445,15 +3532,17 @@ mod tests {
             }
         })
         .unwrap();
-        // The whole stack twice, its halves as dry runs, then one and two
-        // (which a dry run passed) land, and four after three.
+        // The whole stack once (no second try as it is: GitHub issue 85),
+        // its halves as dry runs, three alone on the tip before it goes
+        // back, then one and two (which a dry run passed) land, and four
+        // after three.
         assert_eq!(
             calls,
             [
                 (4, false),
-                (4, false),
                 (2, true),
                 (3, true),
+                (1, true),
                 (2, false),
                 (1, false)
             ]
@@ -3651,14 +3740,67 @@ mod tests {
         .unwrap();
     }
 
-    /// Row train-stack-patch-comes-out-empty: the train runs from a
-    /// published gp, whose checkout is the tool gate's own tree, a detached
-    /// worktree of main whose HEAD the gate moves to the commit it tried.
-    /// A failing first gate's retry is handed the same patch text as the
-    /// first call (stacked on main's tip, not that HEAD), and the train's
-    /// last lines say why the first gate failed.
+    /// GitHub issue 85: a train that lands no row is not a train that
+    /// passed. Its end says how many rows landed, went back and were held,
+    /// its JSON names the landed commit only when a row landed, and it
+    /// counts as failed when none did.
     #[test]
-    fn a_failed_gate_s_retry_gets_the_same_patch() {
+    fn a_train_that_lands_nothing_exits_nonzero() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        for r in ["one", "two", "three"] {
+            let p = patch_of(d.path(), &repo, r, &[(&format!("{r}.txt"), r)]);
+            hand(&paths, r, &p);
+        }
+        let on = pending(&paths.home);
+        let none: Vec<(HandIn, Fate)> = vec![
+            (on[0].clone(), Fate::Back("FAIL (tests): broke".into())),
+            (on[1].clone(), Fate::Held("waits".into())),
+        ];
+        let e = ending(&none, false);
+        assert!(e.nothing_landed);
+        assert_eq!(e.landed, None);
+        assert_eq!(
+            e.words.as_deref(),
+            Some("The train ended: 0 rows landed, 1 row sent back to next, 1 row held in line.")
+        );
+        let some: Vec<(HandIn, Fate)> = vec![
+            (on[0].clone(), Fate::Landed("1a2b3c4".into())),
+            (on[1].clone(), Fate::Landed("5d6e7f8".into())),
+            (on[2].clone(), Fate::Back("FAIL (tests): broke".into())),
+        ];
+        let e = ending(&some, false);
+        assert!(!e.nothing_landed);
+        assert_eq!(e.landed.as_deref(), Some("5d6e7f8"));
+        assert_eq!(
+            e.words.as_deref(),
+            Some("The train ended: 2 rows landed, 1 row sent back to next.")
+        );
+        // Only held: nothing landed and nothing failed. Its last line
+        // says so and it is not a failed card.
+        let held: Vec<(HandIn, Fate)> = vec![(on[0].clone(), Fate::Held("waits".into()))];
+        let e = ending(&held, false);
+        assert!(!e.nothing_landed);
+        assert_eq!(
+            e.words.as_deref(),
+            Some("The train ended: 0 rows landed, 1 row held in line.")
+        );
+        // A dry run lands nothing by design, and says no such line.
+        let e = ending(&none, true);
+        assert!(!e.nothing_landed && e.words.is_none());
+    }
+
+    /// The tool gate tries a stack in a worktree of its own: a detached
+    /// worktree of main whose HEAD the gate moves to the commit it tried.
+    /// After a failing first gate, the next stack the train makes (a dry
+    /// run of the first hand-in) is still stacked on main's tip, not on
+    /// that HEAD, and the train's last lines say why the first gate
+    /// failed. The stack is not gated a second time as it is (GitHub
+    /// issue 85). Here every later gate passes, so the patch the halves
+    /// blame passes alone on the tip: it is held in line, not sent back,
+    /// and the ones before it land.
+    #[test]
+    fn a_failed_stack_is_not_gated_twice() {
         let d = tempfile::tempdir().unwrap();
         let (paths, repo) = rig(d.path());
         for r in ["one", "two", "three"] {
@@ -3677,9 +3819,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let mut texts: Vec<String> = Vec::new();
+        let mut texts: Vec<(usize, bool, String)> = Vec::new();
         let trained = train_said(&paths, &repos(&gate_tree), false, &mut |b: &Batch| {
-            texts.push(fs::read_to_string(b.patch).unwrap());
+            texts.push((
+                b.rows.len(),
+                b.dry_run,
+                fs::read_to_string(b.patch).unwrap(),
+            ));
             if texts.len() > 1 {
                 return Ok("abc1234".into());
             }
@@ -3690,23 +3836,35 @@ mod tests {
             Err("FAIL (clippy): one lint".into())
         })
         .unwrap();
-        assert_eq!(texts.len(), 2, "the stack and its retry");
-        assert!(texts[0].contains("one.txt"), "{}", texts[0]);
-        assert_eq!(texts[1], texts[0], "the retry is handed the same patch");
-        assert!(
-            trained
-                .fates
-                .iter()
-                .all(|(_, f)| f == &Fate::Landed("abc1234".into())),
-            "{:?}",
-            trained.fates
-        );
+        let shape: Vec<(usize, bool)> = texts.iter().map(|t| (t.0, t.1)).collect();
         assert_eq!(
-            trained.said,
-            [
-                "the tool gate failed the stack of rooftop/one, rooftop/two, rooftop/three: FAIL (clippy): one lint",
-                "tried once more, it passed",
-            ]
+            shape,
+            [(3, false), (1, true), (2, true), (1, true), (2, false)],
+            "the stack once, the halves, the blamed one alone, the proved part"
+        );
+        // The first half's patch is one's alone, made on main's tip: it
+        // adds one.txt as a new file, which the gate tree's HEAD has.
+        assert!(texts[1].2.contains("one.txt"), "{}", texts[1].2);
+        assert!(!texts[1].2.contains("two.txt"), "{}", texts[1].2);
+        assert!(texts[1].2.contains("new file mode"), "{}", texts[1].2);
+        let fate = |r: &str| &trained.fates.iter().find(|(h, _)| h.row == r).unwrap().1;
+        assert_eq!(fate("one"), &Fate::Landed("abc1234".into()));
+        assert_eq!(fate("two"), &Fate::Landed("abc1234".into()));
+        assert!(
+            matches!(fate("three"), Fate::Held(w) if w.contains("passes alone on the tip") && w.contains("one lint")),
+            "{:?}",
+            fate("three")
+        );
+        assert_eq!(row(&paths, "three")["status"], "in line");
+        assert!(
+            trained.said[0].starts_with("the tool gate failed the stack of rooftop/one, rooftop/two, rooftop/three: FAIL (clippy): one lint"),
+            "{:?}",
+            trained.said
+        );
+        assert!(
+            !trained.said.iter().any(|l| l.contains("tried once more")),
+            "{:?}",
+            trained.said
         );
     }
 
@@ -4314,7 +4472,7 @@ mod tests {
             gates += 1;
             Err("FAIL (clippy)".into())
         });
-        assert_eq!(gates, 2, "the stack, and once more");
+        assert_eq!(gates, 1, "the stack, once");
         assert_eq!(t.fates[0].1, Fate::Back("FAIL (clippy)".into()));
         assert!(
             t.said.iter().any(|l| l.contains("on no row's line")),
@@ -4405,15 +4563,15 @@ mod tests {
             shape,
             [
                 (vec!["one", "two", "three", "four"], false),
-                (vec!["one", "two", "three", "four"], false),
                 (vec!["one", "two"], true),
                 (vec!["one", "two", "three"], true),
+                (vec!["three"], true),
                 (vec!["one", "two"], false),
                 (vec!["four"], false),
             ]
         );
         assert_eq!(
-            calls[4].2, calls[2].2,
+            calls[4].2, calls[1].2,
             "it lands the patch its dry run passed"
         );
         let fate = |r: &str| t.fates.iter().find(|(h, _)| h.row == r).unwrap().1.clone();
