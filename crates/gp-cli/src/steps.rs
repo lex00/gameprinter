@@ -202,7 +202,8 @@ const WHOLE_GAME: [&str; 3] = ["model.toml", "mapping.toml", "ext/"];
 /// that holds its work: the scoreboard line its target names
 /// (`line:GAME/LINE`, the line lower case, as targets are read), else the
 /// line of the clip it was filed with (its `clip`, a corpus clip one of
-/// `lines` measures) or of the gap it was found on (`line`, from `gp
+/// `lines` measures, in the game's own look: a clip in a theme's look is
+/// no claim) or of the gap it was found on (`line`, from `gp
 /// picture --propose --line`); and with it the line of every corpus clip
 /// it was seen in (`seen_in`, and its `clip`), or `clip:GAME/ID` for a clip
 /// no line measures. Two rows seen in one clip claim the same thing, so the
@@ -220,7 +221,13 @@ pub(crate) fn claim_of(game: &str, row: &Value, lines: &[(String, String)]) -> V
             out.push(c);
         }
     };
-    let clip = row["clip"]["id"].as_str();
+    // A clip filed in a theme's look (its `look` a theme, not game) shows
+    // the theme's pictures, which no line measures: rows on different
+    // pictures of one theme don't bring one fix, and on 2026-11-30 three
+    // pose rows filed on one bonus round's clip ran one at a time.
+    let clip = row["clip"]["id"]
+        .as_str()
+        .filter(|_| row["clip"]["look"].as_str().unwrap_or("game") == "game");
     if let Some(t) = row["target"]
         .as_str()
         .and_then(|t| crate::scoreboard::parse_target(t).ok())

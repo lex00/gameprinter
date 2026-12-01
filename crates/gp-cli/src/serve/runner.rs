@@ -7140,6 +7140,63 @@ mod tests {
         assert_eq!(crate::steps::waits_for(&whole, &held), None);
     }
 
+    /// Rows filed on a line's clip in a theme's look are about the theme's
+    /// pictures, which no line measures: on 2026-11-30 three pose rows on
+    /// one clip ran one at a time (docs/loop.md). They claim no line by that clip and run side by side; the same clip
+    /// in the game's own look still claims its line.
+    #[test]
+    fn rows_filed_in_a_themes_look_dont_claim_the_line() {
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .map(|x| x["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let in_theme = |id: &str, row: &str, from: u64| {
+            row_step_of(
+                id,
+                row,
+                json!({"clip": {"id": "g.l1.001", "from": from, "to": 260, "look": "dusk"}}),
+            )
+        };
+        let a = in_theme("s000000000041", "juggler-redrawn", 100);
+        let b = in_theme("s000000000042", "host-one-figure", 1);
+        assert_eq!(a["touches"], json!(["row:g/juggler-redrawn"]));
+        let game = row_step_of(
+            "s000000000043",
+            "level-one-bars",
+            json!({"clip": {"id": "g.l1.001", "look": "game"}}),
+        );
+        assert_eq!(
+            game["touches"],
+            json!(["row:g/level-one-bars", "line:g/level 1"])
+        );
+        let none = BTreeSet::new();
+        assert_eq!(
+            ids(plan(
+                &[a.clone(), b.clone(), game.clone()],
+                &[],
+                &none,
+                5,
+                0
+            )),
+            ["s000000000041", "s000000000042", "s000000000043"]
+        );
+        assert_eq!(crate::steps::waits_for(&b, std::slice::from_ref(&a)), None);
+        // A theme row whose note names the game's model still claims the
+        // game, as any row does.
+        let model = row_step_of(
+            "s000000000044",
+            "host-in-model",
+            json!({"clip": {"id": "g.l1.001", "look": "dusk"},
+                   "note": "declare him as one figure in model.toml"}),
+        );
+        assert_eq!(model["touches"][1], json!("game:g"));
+        assert_eq!(
+            crate::steps::waits_for(&model, std::slice::from_ref(&a)),
+            None
+        );
+    }
+
     /// Two picture rows of one cause, one with a target on level 1 and seen
     /// in level 2's clip too, the other with a target on level 2, went to
     /// two workers who each brought the same fix (docs/loop.md). A row claims the line of every clip it was seen in, so the second
