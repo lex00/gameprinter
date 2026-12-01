@@ -2730,9 +2730,16 @@ fn pose_generate(
     if making_now(run, cell) {
         return Err(format!("{cell} is being made already"));
     }
-    if crate::serve::reload::draining() {
+    // Only in the move's last moment, when the server has looked at what
+    // is at work and the exec is next (the same moment a yes waits): a
+    // GENERATE started then would be cut off. While the server only waits
+    // to move (a gate can keep it waiting for half an hour) a GENERATE
+    // starts as ever, and the move waits for it in its turn. Refusing for
+    // the whole wait locked the pose editor behind a running gate on
+    // 2026-12-01, the day this check came in.
+    if crate::serve::reload::sealed() {
         return Err(
-            "gp serve is moving onto a newly published gp: GENERATE again in a moment, so the call isn't cut off"
+            "gp serve is moving onto a newly published gp this moment: GENERATE again in a few seconds, so the call isn't cut off"
                 .into(),
         );
     }
