@@ -581,6 +581,8 @@ pub struct Drawn {
 pub struct Picture {
     pub pens: Vec<u8>,
     pub palette: [u32; 64],
+    /// Each sprite drawn, by its entry of sprite RAM, the first drawn
+    /// (under the rest) first.
     pub drawn: Vec<Drawn>,
     pub screen: Option<String>,
     /// The look's own name for its screen when several looks show it
@@ -1316,7 +1318,11 @@ impl BoardArt {
                 flags,
             });
         }
-        drawn.sort_by_key(|d| (d.body, d.extra));
+        // In sprite RAM's order, as the board draws them and as the
+        // original's sprites are listed (row
+        // look-where-model-list-in-body-order: listed by body, a model's
+        // list read as another draw order than the original's).
+        drawn.sort_by_key(|d| d.entry);
         let omit_cells = (!omit.cells.is_empty()).then_some(omit.cells.as_slice());
         let (videoram, cells) = level.cells_with(&look.videoram, w, omit_cells);
         if !paint {
@@ -1969,11 +1975,14 @@ impl BoardArt {
         };
         let u = ART_SUB;
         let mut again: Vec<(usize, Vec<gp_present::art::ArtDraw>)> = Vec::new();
-        for (lk, lo) in full.drawn.iter().enumerate() {
+        let order = by_body(&full.drawn);
+        for &lk in &order {
+            let lo = &full.drawn[lk];
             let Some(ls) = scene_of.get(lk).copied().flatten() else {
                 continue;
             };
-            for (uk, up) in full.drawn.iter().enumerate() {
+            for &uk in &order {
+                let up = &full.drawn[uk];
                 let Some(us) = scene_of.get(uk).copied().flatten() else {
                     continue;
                 };
@@ -2227,7 +2236,8 @@ impl BoardArt {
         // as, when the theme draws it (`#+ show_through` finds its draw).
         let mut scene_of: Vec<Option<usize>> = vec![None; full.drawn.len()];
         let mut chosen_at: Vec<Option<usize>> = vec![None; n];
-        for (k, d) in full.drawn.iter().enumerate() {
+        for k in by_body(&full.drawn) {
+            let d = &full.drawn[k];
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
             }
@@ -2605,6 +2615,15 @@ impl BoardArt {
             .get(text)
             .map(|t| t.name.as_str())
     }
+}
+
+/// The places in `drawn` (sprite RAM's order) by body, each body's own
+/// sprite before its other ones: the order a theme picks a body's
+/// pictures in.
+fn by_body(drawn: &[Drawn]) -> Vec<usize> {
+    let mut k: Vec<usize> = (0..drawn.len()).collect();
+    k.sort_by_key(|&k| (drawn[k].body, drawn[k].extra));
+    k
 }
 
 /// Whether the scene has a picture for body `i` (its sprite named).
@@ -3368,7 +3387,53 @@ asset = "stage2"
         w.bodies[1].ext[2] = 0;
         let p = art.draw(&w, &[true, true], &[5, 6]).unwrap();
         let entries: Vec<_> = p.drawn.iter().map(|d| (d.body, d.extra, d.entry)).collect();
-        assert_eq!(entries, [(0, None, 5), (0, Some(0), 0), (1, None, 6)]);
+        assert_eq!(entries, [(0, Some(0), 0), (0, None, 5), (1, None, 6)]);
+    }
+
+    /// The board lists the sprites it draws in sprite RAM's order, as the
+    /// original's are listed, not by body: a body ranked later in the
+    /// bodies but in a lower entry is listed first, and a body's other
+    /// sprite put in the lowest free entry comes before its own (row
+    /// look-where-model-list-in-body-order).
+    #[test]
+    fn the_boards_drawn_list_follows_sprite_ram_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let text = MODEL.replace(
+            "flags = { word = 1 }\n",
+            "flags = { word = 1 }\n\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\n",
+        );
+        let model = Model::parse(&text).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let body = |x: i64, extra: i64| gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(x),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            ext: [0, 0x0203, extra, 0],
+            ..Default::default()
+        };
+        let mut w = World::default();
+        // Body 0 in entry 9, body 1 in entry 2, body 2 in entry 10 with its
+        // other sprite wanting 11, taken by body 3: it goes to entry 0.
+        w.bodies
+            .extend([body(53, 0), body(90, 0), body(120, 1), body(150, 0)]);
+        let p = art.layout(&w, &[true; 4], &[9, 2, 10, 11]).unwrap();
+        let listed: Vec<_> = p.drawn.iter().map(|d| (d.entry, d.body, d.extra)).collect();
+        assert_eq!(
+            listed,
+            [
+                (0, 2, Some(0)),
+                (2, 1, None),
+                (9, 0, None),
+                (10, 2, None),
+                (11, 3, None)
+            ]
+        );
+        // The painted picture lists them the same way.
+        let drawn = art.draw(&w, &[true; 4], &[9, 2, 10, 11]).unwrap().drawn;
+        assert_eq!(drawn, p.drawn);
     }
 
     /// A body whose `hidden` bit is set draws none of its sprites, its
@@ -3411,7 +3476,7 @@ asset = "stage2"
                 .map(|d| (d.body, d.extra, d.entry))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(seen(&w), [(0, None, 0), (0, Some(0), 2), (1, None, 1)]);
+        assert_eq!(seen(&w), [(0, None, 0), (1, None, 1), (0, Some(0), 2)]);
         // Another bit of the byte, or the bit in another byte, hides nothing.
         w.bodies[0].ext[3] = 0x0300 | 0x04;
         assert_eq!(seen(&w).len(), 3);

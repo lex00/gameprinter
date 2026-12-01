@@ -254,7 +254,7 @@ flags = { word = 1, byte = 2 }       # and its flags
 | `flags` | Its flags byte. Default 0 |
 | `flip_when_facing_left` | As the body's own |
 
-Once every body has its own entry, the k-th of a body's other sprites drawn (k from 0) takes the entry k+1 after the body's own, as the program copies it there, so it stacks with its body; when that entry is taken or past 127 it takes the lowest entry still free, in the bodies' order. A sprite is drawn over the entries below its own and under those above. The screen measure puts a box over it down to its body (`gp picture`), as it does the body's own sprite.
+Once every body has its own entry, the k-th of a body's other sprites drawn (k from 0) takes the entry k+1 after the body's own, as the program copies it there, so it stacks with its body; when that entry is taken or past 127 it takes the lowest entry still free, in the bodies' order. A sprite is drawn over the entries below its own and under those above. The screen measure puts a box over it down to its body (`gp picture`), as it does the body's own sprite. The board lists the sprites it draws (`gp picture --sprites`' model side, `gp theme look where`) in sprite RAM's order, lowest entry first, as the original's are listed, so the two lists read in the same draw order.
 
 ### A frame without the body's sprites
 
