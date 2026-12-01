@@ -1897,6 +1897,10 @@ fn poses_route(
                 refs.push("look".to_owned());
                 v["look"] = json!(l);
             }
+            if let Some(f) = &mine.face {
+                refs.push("face".to_owned());
+                v["face"] = json!(f);
+            }
             v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
             v["run_refs_on"] = json!(mine.run_refs);
             v["run_tags"] = json!(run_tags);
@@ -2036,8 +2040,15 @@ fn poses_route(
             } else {
                 had.look
             };
-            let keep =
-                json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look});
+            let face = if v.get("face").is_some() {
+                v["face"]
+                    .as_str()
+                    .filter(|f| face_file(&run, f).is_some())
+                    .map(str::to_owned)
+            } else {
+                had.face
+            };
+            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look, "face": face});
             match fs::write(pose_refs_path(&run, cell), keep.to_string()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(500, &e.to_string()),
@@ -2127,6 +2138,10 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
         "look" => pose_settings(run, cell)
             .look
             .and_then(|l| picked_picture(run, &l))
+            .and_then(|f| fs::read(f).ok()),
+        "face" => pose_settings(run, cell)
+            .face
+            .and_then(|f| face_file(run, &f))
             .and_then(|f| fs::read(f).ok()),
         _ => {
             let a = enhance_args(run).ok()?;
@@ -2411,6 +2426,11 @@ struct PoseRefs {
     /// and lighting across a character's poses (owner 2026-11-29: the
     /// cowboy's poses had inconsistent lighting).
     look: Option<String>,
+    /// A picture of the character's face kept in the run's `refs` folder
+    /// (its file name), sent as `@face` (owner 2026-11-30: a close-up of
+    /// the bartender, made with only his small whole-figure pose as
+    /// `@look`, "doesn't look like the other sprites").
+    face: Option<String>,
 }
 
 fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
@@ -2436,6 +2456,7 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
             outline: v["outline"].as_bool(),
             run_refs: v["run_refs"].as_bool().unwrap_or(false),
             look: v["look"].as_str().map(str::to_owned),
+            face: v["face"].as_str().map(str::to_owned),
         }
     };
     // A character's pose sends its character's look anchor and outline
@@ -2450,6 +2471,17 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
 }
 
 /// A pose's picked result (its record's picked candidate, else its last).
+/// A face picture of the run's own: `RUN/refs/NAME`, a PNG's plain file
+/// name (no folder in it), when the file is there.
+fn face_file(run: &Path, name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty()
+        && name.ends_with(".png")
+        && !name.contains(['/', '\\'])
+        && !name.starts_with('.');
+    let f = run.join("refs").join(name);
+    (plain && f.is_file()).then_some(f)
+}
+
 fn picked_picture(run: &Path, cell: &str) -> Option<PathBuf> {
     let sha = gp_mcp::pose::read(run, cell)
         .map(|r| r.picked)
@@ -2682,6 +2714,9 @@ fn pose_generate(
     }
     if let Some(f) = mine.look.as_deref().and_then(|l| picked_picture(run, l)) {
         a.with.push(format!("look={}", f.display()));
+    }
+    if let Some(f) = mine.face.as_deref().and_then(|f| face_file(run, f)) {
+        a.face.push(format!("face={}", f.display()));
     }
     for p in mine.poses {
         let f = run

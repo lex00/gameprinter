@@ -718,6 +718,7 @@ pointing at the figure in the game:
   body several figures share in their own banks is fitted under the
   theme's `pic NAME@K` bank. A sheet made before `[banks]` leaves the
   theme's line to decide.
+  A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off.
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
