@@ -376,6 +376,8 @@ pub const TABLE: &[Row] = &[
     // any repo.
     r("theme look coverage", J, Write),
     r("theme look cut", J, Write),
+    // With --item it writes the theme's art.txt and the item's holed copies.
+    r("theme look item", J, Write),
     r("theme look new", J, Write),
     // Writes the piece's picture (-o), outside any repo.
     r("theme look piece", J, Write),

@@ -231,6 +231,20 @@ pub enum LookCmd {
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
+    /// For an arcade game drawn by its board's art: one item the theme
+    /// draws (a mug, a lever) in every board sprite that holds it. The
+    /// part the sprites named share (the same pen at the same place in
+    /// each, each sprite at its own offset with NAME:DX,DY) is printed with
+    /// each sprite's own pixels in its box. With --item ART (the theme's
+    /// approved picture of the item) each sprite gets `#+ recolor` lines
+    /// leaving the item's pens out there, its own pixels kept, and an
+    /// `also` line drawing the item over it, with a hole where its own
+    /// pixels stand in front (a hand on a handle), in theme/art.txt in
+    /// place of those written before for ART. --dry-run writes nothing.
+    ///
+    /// Example: gp theme look item ~/my-theme --game rooftop --sprite
+    /// sprite-guest-23 --sprite sprite-guest-41 --item art/obj/mug.png
+    Item(crate::theme_look_item::ItemArgs),
     /// Bring named pictures from a theme folder (your copy, under
     /// $GP_HOME/work/themes) into a theme folder in a games checkout or a
     /// worktree of one (GAME/themes/NAME), for a change that lands them:
@@ -390,6 +404,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             },
             paths,
         ),
+        LookCmd::Item(a) => crate::theme_look_item::run(a, paths),
         LookCmd::New {
             dir,
             game,

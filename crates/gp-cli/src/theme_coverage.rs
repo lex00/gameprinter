@@ -511,7 +511,7 @@ fn frame_range(s: &str) -> Result<(u64, u64)> {
 
 /// The theme's folder of art.txt: the folder named, its theme/, or the
 /// game's themes/NAME (and its theme/).
-fn theme_folder(arg: &Path, game_dir: &Path) -> Result<PathBuf> {
+pub(crate) fn theme_folder(arg: &Path, game_dir: &Path) -> Result<PathBuf> {
     let named = if arg.exists() {
         arg.to_owned()
     } else {

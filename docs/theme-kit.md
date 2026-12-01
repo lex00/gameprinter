@@ -337,6 +337,19 @@ hand counter-score-0
 
 `gp theme look check` refuses a theme whose `pic` lines aren't all in this record, and, where the sheets.json is on the machine, one whose cell doesn't stand for the game picture it is given (the paired-in-number-order mistake). It also refuses each sprite pose whose bottom stands off the original's by more than `[tolerance]` `feet` and `size` together (5 game pixels), and warns of one off by more than `feet` (1) or wider, taller or off its middle by more than `size` (4) or `edge` (2), since large art draws its own figure (the owner kept Turnips' figures, 2026-11-16); an original bigger than 64 game pixels on a side is a scene and isn't measured; and, for a game drawn by its board, each screen or seen name with no `pic` line (site docs, themes.md, "Check it"; tests `theme_look::tests::each_pic_line_says_which_cell_or_placing_it_came_from`, `a_pose_off_the_originals_bottom_is_refused_and_its_shape_warned`, `a_board_picture_the_game_shows_with_nothing_drawn_is_refused`). A fit again keeps the lines for game pictures it didn't draw this time. Tests: `theme_fit_large::tests` (a made-up figure filling a body at scale 2 with no key color at its edge, the half-area rule, the record's `$GP_HOME`).
 
+### An item held in a figure
+
+A board often draws an item and the figure holding it as one sprite, and the same item in several (a mug in a hand and at a mouth, a lever in each pose of a pull). `gp theme look item THEME --game GAME --sprite NAME[:DX,DY]...` draws the theme's one approved picture of the item into each of them, where a theme would otherwise need a script of its own. The code is `crates/gp-cli/src/theme_look_item.rs`.
+
+| Step | What |
+|---|---|
+| Shared part | The pixels each sprite named draws with the same pen at the same place, read from your romset, with their box and pens. `NAME:DX,DY` says the sprite's cell sits DX right and DY down of the first's, for an item the board cuts at another place in another cell. It prints the part as rows of `#` and `.`, and each sprite's own pixels in its box (a hand, an outline) with their pens |
+| Left out | With `--item ART` (the picture's path under `theme/`): `#+ recolor NAME box=... P=-` lines leave the item's pens out of each sprite. A pen none of the sprite's own pixels in the box use is left out over the whole box; one they use is left out in boxes along the rows that pass round them, so every pixel of the item goes and none of the sprite's own |
+| Drawn | `also NAME ART W H DX DY` draws the item over the sprite at the shared part's box (`--size WxH` and `--at DX,DY` from its corner for a picture of another size). Where the sprite's own pixels lie inside the box, they stand in front: the item is drawn from a copy beside it, `STEM-NAME.png`, with a hole there |
+| Written | The lines go in `theme/art.txt` under the line `# item ART (gp theme look item): ...`, in place of the lines written before for the same ART, else at the end; the rules are read back as the page reads them before anything is written. `--dry-run` says what it would write |
+
+`gp theme fit --large --bank` then keeps, in a figure's picture, only the pixels of the pens these lines keep, as for any part the theme draws partly, and `gp theme look coverage` no longer lists the sprites as drawn in part. Tests: `theme_look_item::tests` (three made-up sprites sharing a 3 by 3 patch, one at another offset: the patch found, each sprite's lines leaving out the patch and keeping the rest, and coverage listing none; a sprite's own pixel of an item pen in the box kept, with the item's hole over it).
+
 ### Cutting a returned picture
 
 A picture made for one game picture of a large-art theme (a model's answer to a prompt of your own, not a cell of `gp theme sheet`) is cut with `gp theme look cut IMAGE OUT.png --size WxH`, the same steps for every picture in place of a script each. The code is `crates/gp-cli/src/theme_look_cut.rs`.
