@@ -124,6 +124,12 @@ pub struct Cast {
     /// writes them; `gp theme generate --enhance` reads them first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub frames: BTreeMap<String, String>,
+    /// The colour bank the board draws this character in, 0 to 3
+    /// (`gp_look::board::bank_of`), for a board-drawn game whose characters
+    /// share codes in other banks. Without it `gp theme kit` and `gp theme
+    /// fit --character` take the bank its frames show in most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank: Option<u8>,
 }
 
 impl ArtSlot {
@@ -218,6 +224,11 @@ pub struct Local {
     /// slot, in hex (`4d`), from `gp theme look sheet`'s names.toml.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_frames: BTreeMap<String, Vec<String>>,
+    /// The letters the board's texts and counters write on the person's
+    /// own lift (kit-letter-slots), as the `letters` slot's frames: `A`,
+    /// `7`, `x02e` for `letter-A`, `letter-7`, `letter-x02e`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board_letters: Vec<String>,
     /// And each of those pictures' visible body in the original, by the
     /// name a theme draws it by (`sprite-ENTITY-CODE`), `[x0, y0, x1, y1]`
     /// in its 32 by 32 picture.
@@ -261,6 +272,12 @@ pub struct Local {
     /// 32 by 32 picture.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_shapes: BTreeMap<String, crate::theme_geometry::Shape>,
+    /// Each board sprite's colour bank (0 to 3, `gp_look::board::bank_of`)
+    /// in the frames it showed in most (names.toml's `[most]`), by the name
+    /// a theme draws it by: what a cast member's bank is found from when
+    /// the words don't say it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_banks: BTreeMap<String, u8>,
 }
 
 /// The words a role's description starts with.
@@ -1690,7 +1707,8 @@ pub fn kit(
                 "{why}: the local part's bodies are measured on your own romset; add it with `gp roms add`, or give it with --rom"
             ),
         };
-        let local = crate::theme_board_kit::local_of(&m, &kit, &seen, lifted.path())?;
+        let mut local = crate::theme_board_kit::local_of(&m, &kit, &seen, lifted.path())?;
+        local.board_banks = crate::theme_board::read_banks(&sheet);
         let ldir = local_dir(paths, &id);
         if gp_evidence::paths::enclosing_git_work_tree(&ldir).is_some() {
             bail!(
@@ -1728,6 +1746,18 @@ pub fn kit(
                     "; named but no recorded play showed them: {}",
                     unshown.join(" ")
                 ));
+            }
+        }
+        // Each character's colour bank, as `gp theme fit --character`
+        // takes it (row bank-from-the-character).
+        let (seen_kit, _) = kit_with_local(&m, &id, &dir, Some(&local))?;
+        for a in seen_kit.art.iter().filter(|a| !a.cast.is_empty()) {
+            for (k, c) in a.cast.iter().enumerate() {
+                let line = match crate::theme_board_kit::cast_bank(&m, a, k, Some(&local)) {
+                    Some((b, from)) => format!("colour bank {b} ({})", from.words()),
+                    None => "no colour bank: its words give none and none of its frames was seen; give it `bank = N`".to_owned(),
+                };
+                text.push_str(&format!("\ncharacter {} of {}: {line}", c.name, a.id));
             }
         }
         for (slot, figs) in &local.board_figures {

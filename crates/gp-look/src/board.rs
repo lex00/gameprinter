@@ -158,6 +158,13 @@ impl Number {
         }
         counter_name(&self.name, Some(d))
     }
+
+    /// The letter slot of digit `d` (kit-letter-slots): the name a text
+    /// writing the digit's tile gives it ([`letter_name`]), whose picture
+    /// draws the digit where the theme has none of [`Number::digit_name`].
+    fn digit_letter(&self, d: u8) -> String {
+        letter_name([self.codes[usize::from(d) % 10], self.high])
+    }
 }
 
 /// A string drawn while counters say so: each character's cell and word.
@@ -311,6 +318,8 @@ impl LevelBoard {
                        name: String,
                        text: Option<(usize, usize)>,
                        counter: Option<usize>| {
+            // A counter's cell falls back to the letter its tile is.
+            let letter = counter.map(|_| letter_name(word)).filter(|l| *l != name);
             puts.push((
                 cell,
                 word,
@@ -319,6 +328,7 @@ impl LevelBoard {
                     cell,
                     text,
                     counter,
+                    letter,
                 },
             ));
         };
@@ -417,21 +427,44 @@ pub struct CellDrawn {
     pub text: Option<(usize, usize)>,
     /// For a counter's digit or tile: the counter (the spec's index).
     pub counter: Option<usize>,
+    /// For a counter's digit or tile: its letter slot, the name a text
+    /// writing the same tile gives it (`letter-7`, [`letter_name`]), when
+    /// that isn't `name` already. A theme with no picture of `name` draws
+    /// the cell with this one's (kit-letter-slots).
+    pub letter: Option<String>,
+}
+
+/// A board sprite's colour bank as a theme and the theme tools number it
+/// (row bank-from-the-character): the low two bits of the sprite entry's
+/// flags as the program writes them, 0 to 3, the bank
+/// `names.toml`'s `[most]` and `[first]` flags show. The board itself
+/// draws with those bits inverted ([`BoardArt::sprite_rgba`]'s colour
+/// `!flags & 3`); every banked name, `gp theme fit --bank` and
+/// `[[art.cast]] bank` go by this number, never by the inverted one.
+#[must_use]
+pub fn bank_of(flags: u8) -> u8 {
+    flags & 3
+}
+
+/// The name of a board sprite's picture in one colour bank,
+/// `sprite-ENTITY-CODE@BANK` ([`bank_of`]). A theme gives it to draw a
+/// code one way in one bank and another way in another (two characters
+/// drawn with the same codes); the page draws it where the theme has it,
+/// else the plain [`sprite_name`].
+#[must_use]
+pub fn banked_name(entity: &str, code: u16, bank: u8) -> String {
+    format!("{}@{}", sprite_name(entity, code), bank & 3)
+}
+
+/// [`banked_name`] of a sprite drawn with these flags.
+#[must_use]
+pub fn banked_sprite_name(entity: &str, code: u16, flags: u8) -> String {
+    banked_name(entity, code, bank_of(flags))
 }
 
 /// The name a theme gives a sprite of the board: its entity and its
 /// picture code (0 to 511) in hex, `sprite-mug-4d`.
 #[must_use]
-/// The name of a board sprite's picture in one colour bank,
-/// `sprite-ENTITY-CODE@BANK`, BANK the low two bits of the sprite's flags
-/// (the bank [`BoardArt::sprite_rgba`] draws it in). A theme gives it to
-/// draw a code one way in one bank and another way in another (two
-/// characters drawn with the same codes); the page draws it where the
-/// theme has it, else the plain [`sprite_name`].
-pub fn banked_sprite_name(entity: &str, code: u16, flags: u8) -> String {
-    format!("{}@{}", sprite_name(entity, code), flags & 3)
-}
-
 pub fn sprite_name(entity: &str, code: u16) -> String {
     format!("sprite-{entity}-{code:02x}")
 }
@@ -1349,18 +1382,15 @@ impl BoardArt {
                 add(sprite_name(&self.kind_names[k], c), SPRITE_SIZE, &mut out);
             }
         }
-        // Each sprite in each colour bank ([`banked_sprite_name`]): unique
-        // by their `@`, so pushed without the search.
+        // Each sprite in each colour bank ([`banked_name`]): unique by
+        // their `@`, so pushed without the search.
         for (k, ks) in self.kinds.iter().enumerate() {
             if ks.is_none() {
                 continue;
             }
             for c in 0..codes {
                 for bank in 0..4u8 {
-                    out.push((
-                        banked_sprite_name(&self.kind_names[k], c, bank),
-                        SPRITE_SIZE,
-                    ));
+                    out.push((banked_name(&self.kind_names[k], c, bank), SPRITE_SIZE));
                 }
             }
         }
@@ -1377,6 +1407,36 @@ impl BoardArt {
                 for &(_, word) in &t.cells {
                     add(letter_name(word), CELL_SIZE, &mut out);
                 }
+            }
+        }
+        // Each counter's letter slots, after the texts' letters: a theme's
+        // letter pictures draw its cells where it names none of their own.
+        for letter in self.counter_letters().into_values() {
+            add(letter, CELL_SIZE, &mut out);
+        }
+        out
+    }
+
+    /// Each counter cell's name ([`counter_name`]) and its letter slot
+    /// (kit-letter-slots): the letter picture that draws the cell where a
+    /// theme has no picture of the cell's own name, the tile's name as a
+    /// text writing it gives it ([`letter_name`]). A cell already named by
+    /// its letter (a high score's initials) isn't listed.
+    #[must_use]
+    pub fn counter_letters(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for l in self.levels.iter().flatten() {
+            for n in &l.numbers {
+                for d in 0..10 {
+                    let (name, letter) = (n.digit_name(d), n.digit_letter(d));
+                    if name != letter {
+                        out.entry(name).or_insert(letter);
+                    }
+                }
+            }
+            for r in &l.repeats {
+                out.entry(counter_name(&r.name, None))
+                    .or_insert_with(|| letter_name(r.word));
             }
         }
         out
@@ -2263,7 +2323,14 @@ impl BoardArt {
             if c.counter.is_some_and(|i| off.contains(&i)) {
                 continue;
             }
-            let Some(p) = pic(name) else {
+            // A counter's cell the theme names no picture for is drawn by
+            // its letter slot's picture, where the theme has one
+            // (kit-letter-slots): the theme's letters draw its numbers.
+            let drawn = |n: &str| pic(n).filter(|p| theme.art.draws(*p));
+            let Some(p) = drawn(name)
+                .or_else(|| c.letter.as_deref().and_then(drawn))
+                .or_else(|| pic(name))
+            else {
                 // A worded line's letter the theme has no picture for (a
                 // space) is drawn by neither.
                 unnamed[k] = !own_words;
@@ -4006,6 +4073,89 @@ asset = "stage2"
         assert_eq!(at(&t.picture, 3 * 16, 16), at(&plain, 3 * 16, 16));
     }
 
+    /// kit-letter-slots: a theme with the letters 0 to 9 and no counter
+    /// pictures draws every counter's digits with those letters (the
+    /// digits' tiles are the letters'), and a counter picture it does name
+    /// still draws its own digit. A counter's tile no letter picture is
+    /// stays the board's.
+    #[test]
+    fn a_themes_letters_draw_its_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, spec, art) = with_looks_and_counters(dir.path());
+        let c = |n: &str| spec.counters.index_of(n).unwrap();
+        let mut w = World {
+            counters: vec![0; spec.counters.len()],
+            ..Default::default()
+        };
+        w.counters[c("score")] = 120;
+        w.counters[c("lives")] = 3;
+        let names: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        for d in 0..10 {
+            assert!(names.contains(&format!("letter-{d}")), "{names:?}");
+        }
+        let letters = art.counter_letters();
+        assert_eq!(letters["counter-score-7"], "letter-7");
+        assert_eq!(letters["counter-cleared-0"], "letter-0");
+        let font: String = (0..10)
+            .map(|d| format!("pic letter-{d} l{d}.png 16 16 0 0\n"))
+            .collect();
+        let drawn = |theme_text: &str| {
+            let mut theme = art.theme(theme_text).unwrap();
+            let t = art.themed(&mut theme, &w, &[], &[]).unwrap();
+            let u = gp_present::art::ART_SUB;
+            let mut out: Vec<((i64, i64), String)> = t
+                .frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(f) => Some((
+                        (d.x / u / 16, d.y / u / 16),
+                        theme.art.files[f as usize].clone(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            out.sort();
+            (out, t.picture)
+        };
+        let (cells, picture) = drawn(&format!("gp-art 1\n{font}"));
+        // The score's 1, 2, 0 in cells 3 to 5 of row 1; the levels cleared,
+        // 01 with its zero, in cells 29 and 30 of row 27.
+        let want: Vec<((i64, i64), String)> = [
+            ((3, 1), "l1.png"),
+            ((4, 1), "l2.png"),
+            ((5, 1), "l0.png"),
+            ((29, 27), "l0.png"),
+            ((30, 27), "l1.png"),
+        ]
+        .into_iter()
+        .map(|(at, f)| (at, f.to_owned()))
+        .collect();
+        assert_eq!(cells, want);
+        // The board's digits are left out under the theme's, and the
+        // lives' marks (a tile no letter is) are the board's still.
+        let plain = art.draw(&w, &[], &[]).unwrap();
+        let at = |p: &Picture, x: usize, y: usize| p.pens[y * video::WIDTH + x];
+        assert_ne!(
+            at(&picture, 4 * 16 + 5, 16 + 7),
+            at(&plain, 4 * 16 + 5, 16 + 7)
+        );
+        for x in 0..16 {
+            for y in 0..16 {
+                assert_eq!(
+                    at(&picture, 7 * 16 + x, 2 * 16 + y),
+                    at(&plain, 7 * 16 + x, 2 * 16 + y)
+                );
+            }
+        }
+        // Unless the theme says otherwise: its own picture of the score's 2.
+        let (cells, _) = drawn(&format!(
+            "gp-art 1\n{font}pic counter-score-2 two.png 16 16 0 0\n"
+        ));
+        assert!(cells.contains(&((4, 1), "two.png".to_owned())), "{cells:?}");
+        assert!(cells.contains(&((3, 1), "l1.png".to_owned())), "{cells:?}");
+    }
+
     /// `#+ counter_off COUNTER when ...` leaves a counter's cells to the
     /// screen, drawn by neither the theme nor the board, while its tests
     /// hold (a second player's score while there is none), and draws them
@@ -4521,6 +4671,101 @@ asset = "stage2"
         );
     }
 
+    /// A room painted offline as the page shows it (room-preview-offline):
+    /// the board's own screen from its cells on the left, the room on the
+    /// right at its stage's scale, each piece where its rule lays it and a
+    /// `#+ room_react` piece as the frame asked for shows it; and a themed
+    /// frame's draws, painted offline (`paint::draws`), show the same room
+    /// from the same painter `gp theme look coverage --look` uses
+    /// (`paint::stage`), not a flat colour.
+    #[test]
+    fn a_room_is_painted_beside_the_boards_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, w) = two_bodies(dir.path());
+        let mut rows = Vec::new();
+        for y in 0..30 {
+            let row: Vec<&str> = (0..32)
+                .map(|x| {
+                    if y == 10 && (4..20).contains(&x) {
+                        "0x2000"
+                    } else {
+                        "0x1001"
+                    }
+                })
+                .collect();
+            rows.push(format!("[{}]", row.join(", ")));
+        }
+        std::fs::write(
+            dir.path().join("stage.toml"),
+            format!("rows = [{}]\n", rows.join(",\n")),
+        )
+        .unwrap();
+        let (brick, top, lamp, dark) = ([200, 40, 40], [40, 40, 200], [40, 200, 40], [220, 220, 0]);
+        for (name, [r, g, b]) in [
+            ("brick", brick),
+            ("top", top),
+            ("lamp", lamp),
+            ("dark", dark),
+        ] {
+            let mut p = gp_theme::pix::Rgba::new(2, 2);
+            p.pixels.fill([r, g, b, 255]);
+            std::fs::write(dir.path().join(format!("{name}.png")), p.png()).unwrap();
+        }
+        let model = Model::parse(MODEL).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let text = "gp-art 1\nscale 2\nstage 2 0 0 0 0 0 0\n\
+                    stage_piece top top.png 64 32\nstage_piece brick brick.png 64 64\n\
+                    stage_piece lamp lamp.png 16 16\nstage_piece dark dark.png 16 16\n\
+                    #+ room stage\n#+ room_cells counter bank=2\n#+ room_cells back !counter\n\
+                    #+ room_fill back brick\n#+ room_run counter - top -\n\
+                    #+ room_react counter 0 0 lamp:4 dark:4\n";
+        let mut theme = art.theme(text).unwrap();
+        assert!(theme.art.rules.skipped.is_empty());
+        let built = theme.rooms[0].clone();
+        let mut pics = crate::paint::Pictures::new(dir.path());
+        let img = crate::paint::room(&art, &theme, &built, 0, &mut pics).unwrap();
+        // Two screens of 512 by 480 at the stage's scale 2.
+        assert_eq!((img.width, img.height), (2048, 960));
+        let rgb = |x: u32, y: u32| {
+            let c = img.get(x, y);
+            [c[0], c[1], c[2]]
+        };
+        // Left: the board's own screen, its first cell's first pixel.
+        let cells = art.screen_cells("stage").unwrap();
+        assert_eq!(rgb(0, 0), cells.cells[0].colors[0]);
+        // Right: the back wall's brick, the counter's top across columns 4
+        // to 19 of row 10, and a lamp at each counter cell's corner.
+        assert_eq!(rgb(1024 + 10, 10), brick);
+        assert_eq!(rgb(1024 + 300, 340), top);
+        assert_eq!(rgb(1024 + 4 * 32 + 2, 10 * 32 + 2), lamp);
+        assert_eq!(rgb(1024 + 3 * 32 + 2, 10 * 32 + 2), brick);
+        // Four frames on, the lamp's cycle shows its other piece.
+        let later = crate::paint::room(&art, &theme, &built, 4, &mut pics).unwrap();
+        let c = later.get(1024 + 4 * 32 + 2, 10 * 32 + 2);
+        assert_eq!([c[0], c[1], c[2]], dark);
+
+        // The themed frame's room, painted at the board's own pixels.
+        let t = art
+            .themed(&mut theme, &w, &[true, true], &[u32::MAX; 2])
+            .unwrap();
+        let mut frame = gp_theme::pix::Rgba::new(SCREEN_SIZE[0], SCREEN_SIZE[1]);
+        crate::paint::draws(
+            &mut frame,
+            [0, 0],
+            1,
+            &t.frame.draws[..t.board_at],
+            &theme.art,
+            t.frame.backdrop,
+            &mut pics,
+        );
+        let c = frame.get(5, 5);
+        assert_eq!([c[0], c[1], c[2]], brick);
+        let c = frame.get(150, 170);
+        assert_eq!([c[0], c[1], c[2]], top);
+    }
+
     /// A room is built on the romsets its `sets=` names
     /// (theme-rooms-on-other-sets): two sets draw a screen with other codes,
     /// and a room sorted by one set's codes, laid on the other's, would
@@ -4977,6 +5222,24 @@ asset = "stage2"
         let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
         let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
         assert!(BoardArt::load(&model, &spec, dir.path()).unwrap().is_none());
+    }
+
+    /// One colour bank numbering (row bank-from-the-character): a sprite
+    /// whose flags' low bits are 3 is bank 3 in its banked name, whatever
+    /// its other bits, the bank `names.toml`'s flags show; the board draws
+    /// that bank with the bits inverted.
+    #[test]
+    fn a_sprites_colour_bank_is_its_flags_low_bits() {
+        assert_eq!([0x03, 0x02, 0x13, 0x30, 0x09].map(bank_of), [3, 2, 3, 0, 1]);
+        assert_eq!(banked_sprite_name("guest", 0x1e, 0x13), "sprite-guest-1e@3");
+        assert_eq!(banked_name("guest", 0x1e, 3), "sprite-guest-1e@3");
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let names: Vec<String> = art.names().into_iter().map(|(n, _)| n).collect();
+        for b in 0..4 {
+            assert!(names.contains(&format!("sprite-player-01@{b}")), "bank {b}");
+        }
+        assert!(!names.iter().any(|n| n.ends_with("@4")));
     }
 
     /// A themed frame says, by sprite drawn, which the board still draws:

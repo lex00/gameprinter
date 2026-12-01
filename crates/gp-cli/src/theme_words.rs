@@ -152,6 +152,14 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
             a.description.clone_from(d);
         }
         a.cast.clone_from(&aw.cast);
+        for c in aw.cast.iter().filter(|c| c.bank.is_some_and(|b| b > 3)) {
+            problems.push(format!(
+                "`{}`'s character `{}` has bank {}: a colour bank is 0 to 3, the low two bits of the sprite's flags",
+                aw.id,
+                c.name,
+                c.bank.unwrap_or_default()
+            ));
+        }
         if !aw.pieces.is_empty() && a.kind != crate::theme_board_kit::SCREEN {
             problems.push(format!(
                 "`{}` has `[art.pieces]`, which only a board's screen (`screen.NAME`) takes: its room's pieces",

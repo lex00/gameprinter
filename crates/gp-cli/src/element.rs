@@ -1523,7 +1523,6 @@ mod tests {
     /// the notes log as it runs, as docs/element.md's "The element dossier"
     /// does (row element-skill-says-dossier-is-written).
     #[test]
-    #[ignore = "row element-skill-says-dossier-is-written: until the skill's Output names --no-dossier, ELEMENT.json and notes-log.md"]
     fn the_element_skill_says_gp_element_writes_the_dossier() {
         let skill = include_str!("../../../.claude/skills/element-extraction/SKILL.md");
         let section = |name: &str| {

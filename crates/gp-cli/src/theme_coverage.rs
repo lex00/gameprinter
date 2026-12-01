@@ -18,7 +18,11 @@
 //! repo. With --shows PICTURE it answers which frames draw that picture
 //! instead (row coverage-shows-a-picture): the clip, frames and place of
 //! each, --look writing only those frames, and --crop each one's
-//! surroundings, the board's beside the theme's, enlarged.
+//! surroundings, the board's beside the theme's, enlarged. With --rooms it
+//! plays no clip and writes each room the theme builds, from the screen's
+//! cells in the person's own lift, beside the board's own screen
+//! (`gp_look::paint::room`): a room's pieces are seen before anyone plays
+//! it (row room-preview-offline).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -82,7 +86,20 @@ pub struct CoverageArgs {
     /// board's own beside the theme's, enlarged 4 times (at most 600).
     #[arg(long, requires = "shows")]
     pub crop: bool,
-    /// The folder --look and --crop write (default
+    /// Play no clip: write each room the theme builds (`#+ room`) on your
+    /// lift's set as the page builds it from the screen's cells, the
+    /// board's own screen left and the room right at the room's scale,
+    /// with no bodies, its changing pieces (`#+ room_react`, `room_scroll`)
+    /// as game frame FRAME (default 0) shows them, as room-SCREEN.png.
+    #[arg(
+        long,
+        value_name = "FRAME",
+        num_args = 0..=1,
+        default_missing_value = "0",
+        conflicts_with_all = ["clips", "look", "shows"]
+    )]
+    pub rooms: Option<u64>,
+    /// The folder --look, --crop and --rooms write (default
     /// $GP_HOME/work/theme-coverage/MODEL/THEME). Refused inside a repo.
     #[arg(long, short)]
     pub out: Option<PathBuf>,
@@ -161,7 +178,7 @@ pub(crate) fn gaps(
         }
         let entity = kinds.get(d.kind).cloned().unwrap_or_default();
         let plain = sprite_name(&entity, d.code);
-        let bank = d.flags & 3;
+        let bank = gp_look::board::bank_of(d.flags);
         let banked = format!("{plain}@{bank}");
         let (name, why) = if has_pic(&banked) {
             (banked, Why::Named)
@@ -563,7 +580,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
             .join(&model.model.name)
             .join(&theme_name),
     };
-    if (look.is_some() || a.crop)
+    if (look.is_some() || a.crop || a.rooms.is_some())
         && let Some(repo) = crate::theme_board::in_repo(&crate::theme_board::existing(&out_dir))
     {
         bail!(
@@ -607,6 +624,9 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         .iter()
         .map(|r| r.build.clone())
         .collect();
+    if let Some(frame) = a.rooms {
+        return rooms(&art, &probe, &theme_dir, &out_dir, frame);
+    }
     drop(probe);
 
     let mut runs = crate::theme_board::plays(&game_dir)?;
@@ -981,6 +1001,81 @@ fn room_pixel(room: &Rgba, x: i64, y: i64, dw: i64, dh: i64) -> [u8; 3] {
     sum.map(|s| (s / n) as u8)
 }
 
+/// `--rooms`: each room the theme builds on the lift's set, painted
+/// (`gp_look::paint::room`) as game frame `frame` shows it, written to
+/// `out_dir` as room-SCREEN.png, with the lines of each room's rules that
+/// found no cell there, which draw nothing on it.
+fn rooms(
+    art: &BoardArt,
+    theme: &BoardTheme,
+    theme_dir: &Path,
+    out_dir: &Path,
+    frame: u64,
+) -> Result<Outcome> {
+    let mut pics = gp_look::paint::Pictures::new(theme_dir);
+    let mut text = String::new();
+    let mut written = Vec::new();
+    let mut listed = Vec::new();
+    for built in &theme.rooms {
+        let Some(img) = gp_look::paint::room(art, theme, built, frame, &mut pics) else {
+            continue;
+        };
+        fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+        let name = format!("room-{}.png", built.screen);
+        fs::write(out_dir.join(&name), img.png())?;
+        let room = &theme.art.rules.rooms[built.room];
+        let empty: Vec<usize> = room
+            .places
+            .iter()
+            .zip(&built.cells)
+            .filter(|(_, n)| **n == 0)
+            .map(|(p, _)| p.line)
+            .collect();
+        let _ = write!(
+            text,
+            "  {name}: {} rules lay pieces on {} cells",
+            room.places.len(),
+            built.cells.iter().sum::<usize>()
+        );
+        if empty.is_empty() {
+            text.push('\n');
+        } else {
+            let lines: Vec<String> = empty.iter().map(usize::to_string).collect();
+            let _ = writeln!(
+                text,
+                "; the rules on lines {} of art.txt find no cell of {} and draw nothing there",
+                lines.join(", "),
+                built.screen
+            );
+        }
+        listed.push(json!({ "screen": built.screen, "file": name, "empty_lines": empty }));
+        written.push(name);
+    }
+    let head = if written.is_empty() {
+        format!(
+            "{} builds no room on this lift's screens (no `#+ room` line names a screen the board shows, or none holds for its set)\n",
+            theme_dir.display()
+        )
+    } else {
+        format!(
+            "Wrote {} rooms of {} to {} (the board's own screen left, the room right, as game frame {frame} shows it, with no bodies): pictures of your ROM's game, never to commit.\n",
+            written.len(),
+            theme_dir.display(),
+            out_dir.display()
+        )
+    };
+    Ok(Outcome {
+        json: json!({
+            "theme": theme_dir.display().to_string(),
+            "frame": frame,
+            "rooms": listed,
+            "look_dir": (!written.is_empty()).then(|| out_dir.display().to_string()),
+        }),
+        text: head + &text,
+        exit: 0,
+    })
+}
+
 /// The board's own picture left and the theme's frame right, the boxes
 /// (each a sprite or cell listed, in the board's picture's pixels) drawn
 /// in red on the theme's side. The theme's pictures are read from its
@@ -1198,6 +1293,7 @@ mod tests {
             cell,
             text: text.map(|t| (t, 0)),
             counter,
+            letter: None,
         }
     }
 
@@ -1361,6 +1457,7 @@ mod tests {
                     cell: *c,
                     text: None,
                     counter: Some(0),
+                    letter: None,
                 })
                 .collect(),
             recolor: Vec::new(),

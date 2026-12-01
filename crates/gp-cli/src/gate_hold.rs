@@ -13,7 +13,7 @@
 //! - a dry run whose caller is gone (its parent pid changed: the worker or
 //!   the MCP server that started it ended) stops, since no one reads its
 //!   verdict;
-//! - a run that logs no step to its steps file for [`IDLE`] (30 minutes;
+//! - a run that logs no step to its steps file for [`IDLE`] (15 minutes;
 //!   `GP_GATE_IDLE_S` sets it in seconds) stops.
 //!
 //! Stopping sets a flag the gate's lanes read ([`stopping`]), which ends

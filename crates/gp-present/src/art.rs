@@ -1725,6 +1725,15 @@ impl Art {
     pub fn stage(&self, pic: u32) -> Option<&Stage> {
         self.stages.get(pic as usize).and_then(Option::as_ref)
     }
+
+    /// Whether the theme draws build picture `pic` with art of its own (a
+    /// `pic` or `timed` line), not leaving it the build's own.
+    #[must_use]
+    pub fn draws(&self, pic: u32) -> bool {
+        let i = pic as usize;
+        self.pics.get(i).is_some_and(Option::is_some)
+            || self.timed.get(i).is_some_and(|t| !t.is_empty())
+    }
 }
 
 /// A draw's clip cut to box `within` (both in window pixels, as an

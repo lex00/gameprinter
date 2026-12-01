@@ -135,7 +135,9 @@ pub enum LookCmd {
     /// names.toml has it, repeatable) it lists instead only the frames that
     /// draw that picture, with the clip, frames and its place, --look writes
     /// only those, and --crop writes each one's surroundings, the board's
-    /// beside the theme's, enlarged.
+    /// beside the theme's, enlarged. With --rooms it plays no clip and
+    /// writes each room the theme builds beside the board's own screen,
+    /// from your lift's cells.
     ///
     /// Example: gp theme look coverage ~/my-theme --game rooftop --clip
     /// rooftop.l1.001 --look 120-180
@@ -2279,7 +2281,16 @@ fn board_seen(
         }
     }
     let total = never.values().map(Vec::len).sum::<usize>();
-    let drawn = ruled.iter().filter(|n| seen.contains_key(*n)).count();
+    // A counter's cell its letter slot draws counts (kit-letter-slots).
+    let drawn = seen
+        .keys()
+        .filter(|n| {
+            ruled.contains(n.as_str())
+                || k.letters
+                    .get(n.as_str())
+                    .is_some_and(|l| ruled.contains(l.as_str()))
+        })
+        .count();
     if total > 0 {
         let first: Vec<&str> = never.values().flatten().take(8).copied().collect();
         r.add(
@@ -2342,10 +2353,14 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
         );
     }
     let Some(seen) = &k.seen else { return };
+    // A counter's cell is drawn by its letter slot's picture where the
+    // theme names none of its own (kit-letter-slots).
+    let drawn =
+        |n: &str| pics.contains(n) || k.letters.get(n).is_some_and(|l| pics.contains(l.as_str()));
     let left: Vec<&str> = seen
         .keys()
         .map(String::as_str)
-        .filter(|n| !screen(n) && !pics.contains(n))
+        .filter(|n| !screen(n) && !drawn(n))
         .collect();
     if !left.is_empty() {
         let shown: Vec<&str> = left.iter().take(12).copied().collect();
@@ -4770,6 +4785,7 @@ mod tests {
                 .into(),
             ),
             sheet: PathBuf::from("/made/up/board"),
+            letters: BTreeMap::new(),
         };
         let rules =
             ArtRules::read("gp-art 1\nscale 2\npic sprite-cab-4d art/a.png 32 32 0 0\n").unwrap();
@@ -4870,6 +4886,7 @@ mod tests {
             present: gp_present::Present::default(),
             seen: None,
             sheet: PathBuf::from("/made/up/board"),
+            letters: BTreeMap::new(),
         };
         let text = "gp-art 1\nscale 2\npic sprite-cab-4d art/a.png 32 32 0 0\npic rooftop art/rooftop.png 512 480 0 0\n";
         let rules = ArtRules::read(text).unwrap();
@@ -4913,6 +4930,7 @@ mod tests {
             present: gp_present::Present::default(),
             seen: None,
             sheet: PathBuf::from("/made/up/board"),
+            letters: BTreeMap::new(),
         };
         let problems = |r: &Report| -> Vec<String> {
             r.found
@@ -4948,6 +4966,49 @@ mod tests {
             "{p:?}"
         );
         assert!(!p[0].contains("letter-"), "{p:?}");
+    }
+
+    /// kit-letter-slots: a counter's digits the game showed are drawn by
+    /// the theme's letters where it names no counter picture, so the check
+    /// reports none of them missing; a digit whose letter it hasn't got is.
+    #[test]
+    fn a_counter_drawn_by_the_themes_letters_is_not_missing() {
+        let letters: BTreeMap<String, String> = (0..10)
+            .map(|d| (format!("counter-score-{d}"), format!("letter-{d}")))
+            .collect();
+        let k = crate::theme_board::BoardKit {
+            names: Vec::new(),
+            present: gp_present::Present::default(),
+            seen: Some(
+                [
+                    ("counter-score-0".to_owned(), 9),
+                    ("counter-score-5".to_owned(), 2),
+                ]
+                .into(),
+            ),
+            sheet: PathBuf::from("/made/up/board"),
+            letters,
+        };
+        let font: String = (0..10)
+            .map(|d| format!("pic letter-{d} art/font/{d}.png 16 16 0 0\n"))
+            .collect();
+        let rules = ArtRules::read(&format!("gp-art 1\nscale 2\n{font}")).unwrap();
+        let mut r = Report::default();
+        board_drawn(&rules, "theme/art.txt", &k, &mut r);
+        assert!(problems_of(&r).is_empty(), "{:?}", problems_of(&r));
+        // Without its 5, the score's 5 is missing.
+        let rules = ArtRules::read(&format!(
+            "gp-art 1\nscale 2\n{}",
+            font.replace("pic letter-5 art/font/5.png 16 16 0 0\n", "")
+        ))
+        .unwrap();
+        let mut r = Report::default();
+        board_drawn(&rules, "theme/art.txt", &k, &mut r);
+        let p = problems_of(&r);
+        assert!(
+            p.len() == 1 && p[0].contains("counter-score-5") && !p[0].contains("counter-score-0"),
+            "{p:?}"
+        );
     }
 
     /// The check reads a `#+ under` line and a `#+ room_react_stagger`

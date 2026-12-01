@@ -387,7 +387,7 @@ fn drawings(a: &ArtSlot, local: Option<&Local>) -> Vec<Vec<u32>> {
 }
 
 /// A pose phrase: the words file's, else the frame's name.
-fn pose_of(a: &ArtSlot, k: u32) -> String {
+pub(crate) fn pose_of(a: &ArtSlot, k: u32) -> String {
     let words = a.poses.get(k as usize).filter(|p| !p.trim().is_empty());
     words.cloned().unwrap_or_else(|| {
         format!(

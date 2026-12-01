@@ -34,6 +34,83 @@ pub(crate) const MADE_FROM: &str = "made-from.txt";
 /// Its first line.
 pub(crate) const MADE_FROM_FORMAT: &str = "gp-made-from 1";
 
+/// How `--letters` finishes a letter's cell (kit-letter-slots): each cell
+/// of a counter slot (the kit's letters, a counter's digits or tile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Letters {
+    /// The sheet's background cleared inside the letter too (an O's hole
+    /// shows what is behind it, as round it does).
+    Holes,
+    /// The whole cell one colour behind the letter, so a line reads over
+    /// any floor: the colour given, else the letter's darkest.
+    Plate(Option<[u8; 3]>),
+}
+
+impl Letters {
+    /// `holes`, `plate` or `plate=RRGGBB`.
+    pub(crate) fn parse(s: &str) -> Result<Self> {
+        match s.split_once('=') {
+            None if s == "holes" => Ok(Self::Holes),
+            None if s == "plate" => Ok(Self::Plate(None)),
+            Some(("plate", hex)) => {
+                let v = (hex.len() == 6)
+                    .then(|| u32::from_str_radix(hex, 16).ok())
+                    .flatten()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("--letters plate={hex}: a colour is six hex digits, RRGGBB")
+                    })?;
+                Ok(Self::Plate(Some([
+                    (v >> 16) as u8,
+                    (v >> 8) as u8,
+                    v as u8,
+                ])))
+            }
+            _ => bail!("--letters {s}: give holes, plate or plate=RRGGBB"),
+        }
+    }
+
+    /// A letter cell's inside with the sheet's background cleared: with
+    /// `Holes`, every pixel of the background's colour, those the letter
+    /// closes round too.
+    fn clear(self, src: &Rgba) -> Rgba {
+        let mut out = clear_background(src);
+        if self == Self::Holes
+            && !src.pixels.iter().any(|p| p[3] < 128)
+            && let Some(bg) = crate::theme_fit::edge_color(src)
+        {
+            for (o, p) in out.pixels.iter_mut().zip(&src.pixels) {
+                if crate::theme_fit::near_color(*p, bg, 40) {
+                    *o = [0; 4];
+                }
+            }
+        }
+        out
+    }
+
+    /// The fitted picture finished: with `Plate`, every clear pixel the
+    /// plate's colour.
+    fn finish(self, mut img: Rgba) -> Rgba {
+        let Self::Plate(given) = self else {
+            return img;
+        };
+        let darkest = img
+            .pixels
+            .iter()
+            .filter(|p| p[3] >= 128)
+            .min_by_key(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]))
+            .map(|p| [p[0], p[1], p[2]]);
+        let Some([r, g, b]) = given.or(darkest) else {
+            return img;
+        };
+        for p in &mut img.pixels {
+            if p[3] < 128 {
+                *p = [r, g, b, 255];
+            }
+        }
+        img
+    }
+}
+
 /// One game picture's new picture: the art at the theme's scale, its size
 /// in game pixels and its place from the game picture's (its `pic` line's
 /// W H DX DY: more than the sprite, over it, for a part that keeps pixels
@@ -1380,8 +1457,15 @@ pub(crate) fn fit_large(
     bank: Option<u8>,
     only: &[String],
     colors_from: Option<&Path>,
+    character: Option<&str>,
+    letters: Option<Letters>,
     paths: &Paths,
 ) -> Result<Outcome> {
+    if let Some(b) = bank.filter(|b| *b > 3) {
+        bail!(
+            "--bank {b}: a colour bank is 0 to 3, the low two bits of the sprite's flags (names.toml's flags)"
+        );
+    }
     // The reference's figure: its solid pixels' box, for each part's
     // region of it.
     let colors_ref: Option<(Rgba, [u32; 4])> = match colors_from {
@@ -1425,6 +1509,22 @@ pub(crate) fn fit_large(
             problems.join("\n  ")
         );
     }
+    // --character: only that cast member's cells, in its colour bank
+    // (row bank-from-the-character).
+    let chosen = character
+        .map(|name| {
+            crate::theme_board_kit::CharacterFit::find(&m, &kit, local.as_ref(), name, bank)
+        })
+        .transpose()?;
+    // A board sprite's name in the character's colour bank (--bank already
+    // in it); a name already banked, and every name without a character,
+    // as above.
+    let chosen_bank = chosen.as_ref().map(|c| c.bank);
+    let banked = |n: &str| match chosen_bank {
+        Some(b) if n.starts_with("sprite-") && !n.contains('@') => format!("{n}@{b}"),
+        _ => banked(n),
+    };
+    let mut others = 0usize;
     let manifest = Manifest::load(sheets)?;
     let theme = out.join("theme");
     let look = theme.join(gp_present::looks::LOOK_FILE);
@@ -1463,12 +1563,16 @@ pub(crate) fn fit_large(
     // A game picture several poses share (a figure's standing legs under
     // five tops) is its first pose's, in the sheets' order: only that pose's
     // fit writes it, so fitting another never changes it (owner 2026-11-29:
-    // approving other poses rewrote the pour's legs).
+    // approving other poses rewrote the pour's legs). With --character,
+    // among its own cells only: another character drawn with the same codes
+    // is written under its own bank.
+    let holds = |c: &SheetCell| chosen.as_ref().is_none_or(|ch| ch.holds(&kit, c));
     let owner: BTreeMap<String, String> = picture_owners(
         &manifest
             .sheets
             .iter()
             .flat_map(|s| &s.cells)
+            .filter(|c| holds(c))
             .collect::<Vec<_>>(),
     )
     .into_iter()
@@ -1515,11 +1619,20 @@ pub(crate) fn fit_large(
     let mut fits = Fits::default();
     for s in &manifest.sheets {
         let Some(img) = crate::theme_sheet::filled(sheets, s)? else {
-            missing.extend(s.cells.iter().map(|c| format!("{} {}", s.id, c.cell)));
+            missing.extend(
+                s.cells
+                    .iter()
+                    .filter(|c| holds(c))
+                    .map(|c| format!("{} {}", s.id, c.cell)),
+            );
             continue;
         };
         for c in &s.cells {
             if !only.is_empty() && !only.iter().any(|o| o == &c.cell) {
+                continue;
+            }
+            if !holds(c) {
+                others += 1;
                 continue;
             }
             // A pose approved in the pose editor (its record in the run
@@ -1726,7 +1839,14 @@ pub(crate) fn fit_large(
             if names.is_empty() {
                 continue;
             }
-            let src = clear_background(&crate::theme_sheet::crop(&img, c.rect));
+            // A letter's cell (a counter slot's: the letters, a counter's
+            // digits or tile) finished as --letters says.
+            let letter = letters.filter(|_| slot.kind == crate::theme_board_kit::COUNTER);
+            let cut = crate::theme_sheet::crop(&img, c.rect);
+            let src = match letter {
+                Some(l) => l.clear(&cut),
+                None => clear_background(&cut),
+            };
             let box_at = [
                 f64::from(c.body[0]) - f64::from(c.rect[0]),
                 f64::from(c.body[1]) - f64::from(c.rect[1]),
@@ -1762,6 +1882,10 @@ pub(crate) fn fit_large(
                 } else {
                     theme_cut(&rules, name, pic, scale, [0, 0])
                 };
+                let pic = match letter {
+                    Some(l) => l.finish(pic),
+                    None => pic,
+                };
                 drawn.insert(
                     banked(name),
                     Drawn {
@@ -1780,12 +1904,28 @@ pub(crate) fn fit_large(
     // A whole picture is never fitted: a stage is built from pieces by
     // `stage` lines, a board's screen by `#+ room` (row
     // kit-screen-slot-asks-for-one-picture), a score display or title by
-    // its own lines.
-    for p in manifest.pictures.iter().filter(|_| only.is_empty()) {
+    // its own lines. A character's fit is its sprites alone: no whole
+    // picture is its.
+    for p in manifest
+        .pictures
+        .iter()
+        .filter(|_| only.is_empty() && chosen.is_none())
+    {
         let Some(slot) = kit.art.iter().find(|a| a.id == p.slot) else {
             continue;
         };
         missing.push(format!("{} ({})", p.id, built_not_drawn(&m, slot)));
+    }
+    if drawn.is_empty()
+        && kept_shared == 0
+        && let Some(ch) = &chosen
+    {
+        bail!(
+            "nothing to fit for `{}`: no filled cell of {} in {} has pose words starting with its name",
+            ch.name,
+            ch.slot,
+            sheets.display()
+        );
     }
     if drawn.is_empty() && kept_shared == 0 {
         bail!(
@@ -2115,6 +2255,16 @@ pub(crate) fn fit_large(
         "fitted {n} game pictures into {} at scale {scale}: theme/art/, a `pic` line each in theme/art.txt, and theme/{MADE_FROM} naming the cell each came from",
         out.display()
     );
+    if let Some(ch) = &chosen {
+        let _ = write!(
+            msg,
+            "\nonly {}'s cells, under colour bank {} ({}), each sprite written as sprite-ENTITY-CODE@{}; {others} cells of the others left as they were",
+            ch.name,
+            ch.bank,
+            ch.from.words(),
+            ch.bank
+        );
+    }
     if !missing.is_empty() {
         let shown: Vec<&str> = missing.iter().take(12).map(String::as_str).collect();
         let _ = write!(
@@ -2215,6 +2365,10 @@ pub(crate) fn fit_large(
             "fit": by.way.word(), "outline": fits.scores,
             "conformed": fits.conformed, "make_again": again, "no_outline": fits.unknown,
             "scaled_to_box": scaled,
+            "character": chosen.as_ref().map(|c| json!({
+                "name": c.name, "slot": c.slot, "bank": c.bank, "bank_from": c.from.words(),
+                "others_left": others,
+            })),
         }),
         msg,
     ))
@@ -2434,6 +2588,47 @@ mod tests {
             CopyTo::Not,
             "the server is never drawn as the scenes' guest"
         );
+    }
+
+    /// kit-letter-slots: `--letters holes` clears the background inside a
+    /// letter too (the hole of an O), where the edge flood leaves it;
+    /// `--letters plate` fills the whole cell behind the letter, in the
+    /// colour given or the letter's darkest. Anything else is refused.
+    #[test]
+    fn a_letters_cell_is_finished_with_holes_or_a_plate() {
+        // A ring on grey: the grey inside it is the O's hole.
+        let (bg, ink, dark) = (
+            [128, 128, 128, 255],
+            [250, 240, 200, 255],
+            [40, 20, 10, 255],
+        );
+        let mut o = Rgba::new(12, 12);
+        o.pixels.fill(bg);
+        for y in 2..10 {
+            for x in 2..10 {
+                if !(4..8).contains(&x) || !(4..8).contains(&y) {
+                    o.set(x, y, ink);
+                }
+            }
+        }
+        o.set(2, 2, dark);
+        let plain = clear_background(&o);
+        assert_eq!(plain.get(5, 5), bg, "the edge flood leaves the hole");
+        let holes = Letters::parse("holes").unwrap().clear(&o);
+        assert_eq!(holes.get(5, 5)[3], 0);
+        assert_eq!(holes.get(0, 0)[3], 0);
+        assert_eq!(holes.get(3, 3), ink);
+        let plate = Letters::parse("plate").unwrap();
+        let done = plate.finish(holes.clone());
+        assert_eq!(done.get(0, 0), dark);
+        assert_eq!(done.get(5, 5), dark);
+        assert_eq!(done.get(3, 3), ink);
+        let given = Letters::parse("plate=16203a").unwrap().finish(holes);
+        assert_eq!(given.get(0, 0), [0x16, 0x20, 0x3a, 255]);
+        assert_eq!(Letters::parse("holes").unwrap().finish(o.clone()), o);
+        for bad in ["hole", "plate=12", "plate=zzzzzz", "holes=1"] {
+            assert!(Letters::parse(bad).is_err(), "{bad}");
+        }
     }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {

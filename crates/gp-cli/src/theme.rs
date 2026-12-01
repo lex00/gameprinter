@@ -259,11 +259,27 @@ pub enum ThemeCmd {
         /// made apart keep one set of colours with their own shading.
         #[arg(long, value_name = "FILE", requires = "large")]
         colors_from: Option<PathBuf>,
+        /// With --large: fit only this character's cells (a `[[art.cast]]`
+        /// name in the words file; a cell is its when its pose words start
+        /// with the name), each sprite under its colour bank: the member's
+        /// `bank`, else the bank its frames show in most (the local kit's
+        /// `board_banks`); --bank overrides. Every other cell and picture
+        /// is left as it was.
+        #[arg(long, requires = "large", value_name = "NAME")]
+        character: Option<String>,
         /// Write nothing: fit into a scratch copy of OUT and say what it
         /// would change there, the pictures added, replaced and no longer
         /// named by any rule, and each rule file's lines dropped and added.
         #[arg(long, conflicts_with = "contact")]
         dry_run: bool,
+        /// With --large: how each letter's cell (the kit's letters, a
+        /// counter's digits or tile) is finished: `holes`, the sheet's
+        /// background cleared inside the letter too, so an O's hole shows
+        /// what is behind it; `plate`, the whole cell one colour behind the
+        /// letter (the letter's darkest, or `plate=RRGGBB`), so a line reads
+        /// over any floor.
+        #[arg(long, requires = "large", value_name = "holes|plate[=RRGGBB]")]
+        letters: Option<String>,
     },
     /// Write starting grids and prompts for an image model from a game's kit
     /// and a style card (docs/theme-kit.md, "Sheets"). Each grid holds a
@@ -647,8 +663,14 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             bank,
             only,
             colors_from,
+            character,
             dry_run,
+            letters,
         } => {
+            let letters = letters
+                .as_deref()
+                .map(crate::theme_fit_large::Letters::parse)
+                .transpose()?;
             let run = |o: &Path| match (sheets, *large) {
                 (Some(sheets), true) => crate::theme_fit_large::fit_large(
                     game,
@@ -667,6 +689,8 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
                     *bank,
                     only,
                     colors_from.as_deref(),
+                    character.as_deref(),
+                    letters,
                     paths,
                 ),
                 _ => crate::theme_fit::fit_cmd(

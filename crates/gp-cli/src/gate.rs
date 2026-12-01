@@ -1595,7 +1595,18 @@ fn apply_items(
                 "patch",
             );
         }
-        if let Err(why) = hook(tree, &gp) {
+        // A step for each patch's hook and commit: a batch of waiting
+        // patches is minutes of hooks with no clip scored, and a gate that
+        // logs no step is taken for hung (gate_hold's idle limit).
+        let t = std::time::Instant::now();
+        let hooked = hook(tree, &gp);
+        crate::gate_hold::step(
+            "patch hook",
+            t.elapsed().as_secs_f64(),
+            hooked.is_ok(),
+            json!({"patch": i + 1, "of": items.len()}),
+        );
+        if let Err(why) = hooked {
             return refuse(
                 i,
                 format!("the ROM-blocking hook refuses it: {why}"),
@@ -1618,7 +1629,15 @@ fn apply_items(
             .message
             .clone()
             .unwrap_or_else(|| "A patch, by gp model gate".into());
-        if let Err(e) = commit(tree, &msg, &item.patch, &gp) {
+        let t = std::time::Instant::now();
+        let committed = commit(tree, &msg, &item.patch, &gp);
+        crate::gate_hold::step(
+            "patch commit",
+            t.elapsed().as_secs_f64(),
+            committed.is_ok(),
+            json!({"patch": i + 1, "of": items.len()}),
+        );
+        if let Err(e) = committed {
             return refuse(i, format!("{e:#}"), "commit");
         }
         commits.push((i, git(tree, &["rev-parse", "HEAD"])?));

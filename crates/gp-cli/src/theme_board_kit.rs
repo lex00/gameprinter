@@ -31,6 +31,12 @@ pub(crate) const SPRITE: &str = "board-sprite";
 pub(crate) const SCREEN: &str = "board-screen";
 /// A counter's digits or its repeated tile, 16 by 16 a cell.
 pub(crate) const COUNTER: &str = "board-counter";
+/// The `letters` slot's id (kit-letter-slots): the game's letters, which
+/// draw its texts and, where a theme names no picture of their own, its
+/// counters.
+pub(crate) const LETTERS: &str = "letters";
+/// The name a theme gives a letter, before its frame (`letter-A`).
+const LETTER: &str = "letter-";
 
 /// Whether a slot is one of a board-drawn game's.
 pub(crate) fn is_board(a: &ArtSlot) -> bool {
@@ -153,11 +159,11 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             size: CELL_SIZE,
             frames: 10,
             frame_names: (0..10).map(|d| d.to_string()).collect(),
-            timing: "one glyph a digit, in the counter's cells".into(),
+            timing: "one glyph a digit, in the counter's cells: the theme's letter pictures draw them (letter-0 to letter-9 where the digits' tiles are those of the game's texts), so draw these only to set this counter apart".into(),
             colors: colors.into(),
             anchor: "a cell of the board's tile layer".into(),
             description: format!(
-                "the digits 0 to 9 of a number the game shows, {} by {} each",
+                "the digits 0 to 9 of a number the game shows, {} by {} each, drawn with the theme's letters unless the theme names counter-{c}-D",
                 CELL_SIZE[0], CELL_SIZE[1]
             ),
             label: "digits".into(),
@@ -187,7 +193,53 @@ pub(crate) fn slots(m: &Model, id_names: &BTreeSet<String>) -> Vec<ArtSlot> {
             cast: Vec::new(),
         });
     }
+    // The game's letters (kit-letter-slots): one slot for every text and
+    // number the board writes. The model alone gives A to Z and 0 to 9;
+    // `gp theme kit GAME --rom ROM` gives the letters the person's lift
+    // writes in the local part.
+    let texts = m.levels.values().any(|l| {
+        l.core
+            .present
+            .as_ref()
+            .and_then(|p| p.board.as_ref())
+            .is_some_and(|b| !b.texts.is_empty())
+    });
+    if texts || !n.digits.is_empty() {
+        let frame_names: Vec<String> = ('A'..='Z')
+            .chain('0'..='9')
+            .map(|c| c.to_string())
+            .collect();
+        out.push(ArtSlot {
+            id: LETTERS.into(),
+            kind: COUNTER.into(),
+            role: "hud".into(),
+            size: CELL_SIZE,
+            frames: frame_names.len() as u32,
+            poses: frame_names.iter().map(|f| letter_words(f)).collect(),
+            frame_names,
+            timing: format!("one glyph a letter, in each cell a text or a number writes it: a counter's digits are drawn with these unless the theme names the counter's own (counter-NAME-D); a frame is the letter, or x and its tile code in hex for another mark, and a theme names it {LETTER}FRAME"),
+            colors: colors.into(),
+            anchor: "a cell of the board's tile layer".into(),
+            description: format!(
+                "the letters, digits and marks the game writes its words and numbers with, {} by {} each, one font",
+                CELL_SIZE[0], CELL_SIZE[1]
+            ),
+            label: "letters".into(),
+            geometry: None,
+            cast: Vec::new(),
+        });
+    }
     out
+}
+
+/// A letter frame's pose words: `the letter A`, `the digit 7`, or for a
+/// tile no letter or digit is, `the mark of tile 02e`.
+fn letter_words(frame: &str) -> String {
+    match frame.chars().next() {
+        Some(c) if frame.len() == 1 && c.is_ascii_digit() => format!("the digit {c}"),
+        Some(c) if frame.len() == 1 => format!("the letter {c}"),
+        _ => format!("the mark of tile {}", frame.trim_start_matches('x')),
+    }
 }
 
 /// The entity a board sprite slot is: the one whose slot id is the slot's.
@@ -209,7 +261,9 @@ pub(crate) fn picture(m: &Model, slot: &ArtSlot, frame: &str) -> Option<String> 
         )),
         SCREEN => slot.id.strip_prefix("screen.").map(str::to_owned),
         COUNTER => {
-            if let Some(c) = slot.id.strip_prefix("digits.") {
+            if slot.id == LETTERS {
+                Some(format!("{LETTER}{frame}"))
+            } else if let Some(c) = slot.id.strip_prefix("digits.") {
                 Some(gp_look::board::counter_name(c, Some(frame.parse().ok()?)))
             } else {
                 slot.id
@@ -224,6 +278,18 @@ pub(crate) fn picture(m: &Model, slot: &ArtSlot, frame: &str) -> Option<String> 
 /// The kit with the local part's codes added to each board sprite slot,
 /// in code order: what the person's romset was seen to show.
 pub(crate) fn add_seen(kit: &mut Kit, local: &Local) {
+    // The letters the person's lift writes, in place of the model's A to Z
+    // and 0 to 9.
+    if !local.board_letters.is_empty()
+        && let Some(a) = kit
+            .art
+            .iter_mut()
+            .find(|a| a.kind == COUNTER && a.id == LETTERS)
+    {
+        a.frame_names = local.board_letters.clone();
+        a.frames = a.frame_names.len() as u32;
+        a.poses = a.frame_names.iter().map(|f| letter_words(f)).collect();
+    }
     for a in kit.art.iter_mut().filter(|a| a.kind == SPRITE) {
         let Some(seen) = local.board_frames.get(&a.id) else {
             continue;
@@ -247,6 +313,153 @@ pub(crate) fn add_seen(kit: &mut Kit, local: &Local) {
                 .map(|f| pose_words(named.get(f).map_or(&[][..], Vec::as_slice)))
                 .collect();
         }
+    }
+}
+
+/// How a character's colour bank was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BankFrom {
+    /// Its `[[art.cast]]` member's `bank`.
+    Said,
+    /// The bank its frames show in most (the local part's `board_banks`).
+    Most,
+    /// `gp theme fit --bank`.
+    Given,
+}
+
+impl BankFrom {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            BankFrom::Said => "as its words say",
+            BankFrom::Most => "the bank its frames show in most",
+            BankFrom::Given => "as --bank gives",
+        }
+    }
+}
+
+/// The colour bank a slot's character (its `[[art.cast]]` member, by its
+/// place) is drawn in (row bank-from-the-character): the member's `bank`,
+/// else the bank most of its frames (those whose pose words start with
+/// its name, as `gp theme sheet` sorts its cells) show in most, by the
+/// local part's `board_banks`, the lower bank on a tie. None when neither
+/// says.
+pub(crate) fn cast_bank(
+    m: &Model,
+    slot: &ArtSlot,
+    member: usize,
+    local: Option<&Local>,
+) -> Option<(u8, BankFrom)> {
+    let c = slot.cast.get(member)?;
+    if let Some(b) = c.bank {
+        return Some((b & 3, BankFrom::Said));
+    }
+    let banks = &local?.board_banks;
+    let mut count = [0usize; 4];
+    for (k, f) in slot.frame_names.iter().enumerate() {
+        let pose = crate::theme_sheet::pose_of(slot, k as u32);
+        if slot.member_of(&pose) != Some(member) {
+            continue;
+        }
+        if let Some(b) = picture(m, slot, f).and_then(|p| banks.get(&p)) {
+            count[usize::from(b & 3)] += 1;
+        }
+    }
+    let (b, n) = count
+        .iter()
+        .enumerate()
+        .max_by_key(|(b, n)| (**n, std::cmp::Reverse(*b)))?;
+    (*n > 0).then_some((b as u8, BankFrom::Most))
+}
+
+/// One character `gp theme fit --character` fits: its slot, its place in
+/// the slot's cast, its name and the colour bank its pictures are written
+/// in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CharacterFit {
+    pub slot: String,
+    pub member: usize,
+    pub name: String,
+    pub bank: u8,
+    pub from: BankFrom,
+}
+
+impl CharacterFit {
+    /// The character named (its `[[art.cast]]` name, the case aside) and
+    /// its bank: `bank` where given, else [`cast_bank`]'s.
+    pub(crate) fn find(
+        m: &Model,
+        kit: &Kit,
+        local: Option<&Local>,
+        name: &str,
+        bank: Option<u8>,
+    ) -> Result<Self> {
+        let all: Vec<(&ArtSlot, usize)> = kit
+            .art
+            .iter()
+            .flat_map(|a| (0..a.cast.len()).map(move |k| (a, k)))
+            .collect();
+        let exact: Vec<_> = all
+            .iter()
+            .filter(|(a, k)| a.cast[*k].name == name)
+            .collect();
+        let found: Vec<_> = if exact.is_empty() {
+            all.iter()
+                .filter(|(a, k)| a.cast[*k].name.eq_ignore_ascii_case(name))
+                .collect()
+        } else {
+            exact
+        };
+        let &&(slot, member) = match found.as_slice() {
+            [one] => one,
+            [] => {
+                let names: Vec<String> = all
+                    .iter()
+                    .map(|(a, k)| format!("`{}` ({})", a.cast[*k].name, a.id))
+                    .collect();
+                return Err(anyhow!(
+                    "the kit has no character `{name}`: its words' [[art.cast]] name {}",
+                    if names.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        names.join(", ")
+                    }
+                ));
+            }
+            more => {
+                let slots: Vec<&str> = more.iter().map(|(a, _)| a.id.as_str()).collect();
+                return Err(anyhow!(
+                    "`{name}` is a character of {}: give each its own name",
+                    slots.join(" and ")
+                ));
+            }
+        };
+        let (bank, from) = match bank {
+            Some(b) => (b, BankFrom::Given),
+            None => cast_bank(m, slot, member, local).ok_or_else(|| {
+                anyhow!(
+                    "no colour bank for `{name}`: its [[art.cast]] has no `bank`, and no frame of {} whose words start with its name was seen in a bank (run `gp theme look sheet`, then `gp theme kit` with your ROM). Give it `bank = N` (0 to 3, the low two bits of its sprites' flags in names.toml) or --bank",
+                    slot.id
+                )
+            })?,
+        };
+        Ok(Self {
+            slot: slot.id.clone(),
+            member,
+            name: slot.cast[member].name.clone(),
+            bank,
+            from,
+        })
+    }
+
+    /// Whether a sheet's cell is this character's: a cell of its slot
+    /// whose pose words start with its name.
+    pub(crate) fn holds(&self, kit: &Kit, cell: &crate::theme_sheet::SheetCell) -> bool {
+        cell.slot == self.slot
+            && kit
+                .art
+                .iter()
+                .find(|a| a.id == cell.slot)
+                .is_some_and(|a| a.member_of(&cell.pose) == Some(self.member))
     }
 }
 
@@ -695,6 +908,13 @@ pub(crate) fn local_of(
             }
         }
     }
+    // The letters the texts write and the counters' letter slots: the
+    // `letters` slot's frames on this lift.
+    local.board_letters = art
+        .names()
+        .into_iter()
+        .filter_map(|(n, _)| n.strip_prefix(LETTER).map(str::to_owned))
+        .collect();
     Ok(local)
 }
 
@@ -1011,6 +1231,7 @@ high = { slot = "codes", column = 1 }
                 ("screen.stage2", SCREEN, 1),
                 ("digits.score", COUNTER, 10),
                 ("tile.lives", COUNTER, 1),
+                (LETTERS, COUNTER, 36),
             ]
         );
         let coin = &kit.art[0];
@@ -1068,6 +1289,219 @@ high = { slot = "codes", column = 1 }
         // A code the model fixes stays when the plays didn't show it.
         let mk = kit.art.iter().find(|a| a.id == "entity.coin").unwrap();
         assert_eq!(mk.frame_names, ["14d"]);
+    }
+
+    /// The row bank-from-the-character's measure: a character's colour
+    /// bank is its `[[art.cast]]` member's `bank`, else the bank its
+    /// frames (those whose pose words start with its name) show in most,
+    /// numbered as names.toml's flags give it (their low two bits); `gp
+    /// theme fit --character` finds the character by name, takes that bank
+    /// unless --bank gives one, and fits only its cells.
+    #[test]
+    fn a_characters_cells_are_fitted_in_its_own_bank() {
+        let m = Model::parse(MODEL).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let kd = d.path().join("themes").join("kit");
+        std::fs::create_dir_all(&kd).unwrap();
+        let words = |cast: &str| {
+            std::fs::write(
+                kd.join(crate::theme_words::WORDS_FILE),
+                format!(
+                    "format = \"0.1.0\"\n\n[[art]]\nid = \"entity.player\"\nlabel = \"rider\"\n{cast}\n[art.frames]\n\"4e\" = \"first rider, walking\"\n\"12\" = \"first rider, waving\"\n\"13\" = \"second rider, waving\"\n\"14\" = \"second rider, walking\"\n"
+                ),
+            )
+            .unwrap();
+        };
+        words(
+            "[[art.cast]]\nname = \"first rider\"\nlook = \"a tall rider\"\n\n[[art.cast]]\nname = \"second rider\"\nlook = \"a short rider\"\nbank = 2\n",
+        );
+        // names.toml's [most]: each sprite's level and flags in the frames
+        // it showed in most; the bank is the flags' low two bits.
+        let banks = crate::theme_board::banks_of(
+            "[seen]\n\"sprite-player-4e\" = 9\n\n[most]\n\"sprite-player-4e\" = [0, 19]\n\"sprite-player-12\" = [1, 3]\n\"sprite-player-13\" = [0, 16]\n\"sprite-player-14\" = [0, 16]\n\"stage\" = [0, 0]\n",
+        );
+        assert_eq!(
+            banks
+                .iter()
+                .map(|(n, b)| (n.as_str(), *b))
+                .collect::<Vec<_>>(),
+            [
+                ("sprite-player-12", 3),
+                ("sprite-player-13", 0),
+                ("sprite-player-14", 0),
+                ("sprite-player-4e", 3),
+            ]
+        );
+        assert_eq!(
+            crate::theme_board::banks_of("[first]\n\"sprite-player-4e\" = [0, 2]\n")["sprite-player-4e"],
+            2,
+            "a sheet written before [most] has [first]"
+        );
+        let local = Local {
+            board_frames: [(
+                "entity.player".to_owned(),
+                ["4e", "12", "13", "14"].map(str::to_owned).to_vec(),
+            )]
+            .into(),
+            board_banks: banks,
+            ..Local::default()
+        };
+        let (kit, problems) =
+            crate::theme_kit::kit_with_local(&m, "cab", d.path(), Some(&local)).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let p = kit.art.iter().find(|a| a.id == "entity.player").unwrap();
+        // The first rider's frames show in bank 3; the second says 2,
+        // though its frames show in 0.
+        assert_eq!(cast_bank(&m, p, 0, Some(&local)), Some((3, BankFrom::Most)));
+        assert_eq!(cast_bank(&m, p, 1, Some(&local)), Some((2, BankFrom::Said)));
+        assert_eq!(
+            cast_bank(&m, p, 0, None),
+            None,
+            "no local kit, no words: no bank"
+        );
+
+        let first = CharacterFit::find(&m, &kit, Some(&local), "First Rider", None).unwrap();
+        assert_eq!(
+            (
+                first.slot.as_str(),
+                first.member,
+                first.name.as_str(),
+                first.bank,
+                first.from
+            ),
+            ("entity.player", 0, "first rider", 3, BankFrom::Most)
+        );
+        let second = CharacterFit::find(&m, &kit, Some(&local), "second rider", None).unwrap();
+        assert_eq!((second.bank, second.from), (2, BankFrom::Said));
+        let given = CharacterFit::find(&m, &kit, Some(&local), "first rider", Some(1)).unwrap();
+        assert_eq!((given.bank, given.from), (1, BankFrom::Given));
+        let err = CharacterFit::find(&m, &kit, Some(&local), "third rider", None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`first rider`") && err.contains("`second rider`"),
+            "{err}"
+        );
+        let err = CharacterFit::find(&m, &kit, None, "first rider", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bank = N") && err.contains("--bank"), "{err}");
+
+        // Fit takes only the character's cells: its slot's, whose pose
+        // words start with its name.
+        let cell = |slot: &str, pose: &str| -> crate::theme_sheet::SheetCell {
+            serde_json::from_value(serde_json::json!({
+                "cell": "A01", "slot": slot, "label": "rider", "frames": [0],
+                "frame_names": ["4e"], "rect": [0, 0, 64, 64], "body": [0, 0, 64, 64],
+                "size": [32, 32], "anchor": "", "baseline": 64, "pose": pose,
+            }))
+            .unwrap()
+        };
+        assert!(first.holds(&kit, &cell("entity.player", "first rider, walking")));
+        assert!(!first.holds(&kit, &cell("entity.player", "second rider, waving")));
+        assert!(!first.holds(&kit, &cell("entity.coin", "first rider, walking")));
+        assert!(second.holds(&kit, &cell("entity.player", "second rider, walking")));
+
+        // A bank past 3 is refused in the words.
+        words("[[art.cast]]\nname = \"first rider\"\nlook = \"a tall rider\"\nbank = 5\n");
+        let (_, problems) =
+            crate::theme_kit::kit_with_local(&m, "cab", d.path(), Some(&local)).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("bank 5") && p.contains("0 to 3")),
+            "{problems:?}"
+        );
+    }
+
+    /// The row bank-from-the-character: `gp theme fit --large --character
+    /// NAME` with no --bank fits the character's cell under the bank its
+    /// `[[art.cast]]` says, each picture named `NAME@BANK` as --bank names
+    /// it, never the plain name the other characters are drawn by.
+    #[test]
+    fn a_characters_fit_writes_its_pictures_in_its_bank() {
+        use crate::theme_sheet::{Manifest, SHEETS_FILE};
+        // banked_guest_fit's made-up board, its player's cell now the
+        // rider's, a character the words put in bank 3.
+        let (d, _, _) = banked_guest_fit("", None);
+        let game = d.path().join("cab");
+        let kd = game.join("themes").join("kit");
+        std::fs::create_dir_all(&kd).unwrap();
+        std::fs::write(
+            kd.join(crate::theme_words::WORDS_FILE),
+            "format = \"0.1.0\"\n\n[[art]]\nid = \"entity.player\"\nlabel = \"rider\"\n\n[[art.cast]]\nname = \"rider\"\nlook = \"a tall rider\"\nbank = 3\n\n[art.frames]\n\"02\" = \"rider, waving\"\n",
+        )
+        .unwrap();
+        let sheets = d.path().join("sheets");
+        let mut manifest = Manifest::load(&sheets).unwrap();
+        manifest.sheets[0].cells[0].pose = "rider, waving".into();
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("rider-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(&art_path, "gp-art 1\n").unwrap();
+        let paths = crate::test_paths(&d.path().join("home"));
+        crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            &out,
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            None,
+            &[],
+            None,
+            Some("rider"),
+            None,
+            &paths,
+        )
+        .unwrap_or_else(|e| panic!("the fit: {e:#}"));
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        let rider = banked_pic(&art, &out, "sprite-player-02@3");
+        assert!(rider.get(20, 20)[3] >= 128, "the rider has no body");
+        assert!(
+            !art.lines().any(|l| l.starts_with("pic sprite-player-02 ")),
+            "the rider was written under the plain name:\n{art}"
+        );
+    }
+
+    /// kit-letter-slots: the kit lists the game's letters, A to Z and 0 to
+    /// 9 from the model, the letters the person's lift writes from the
+    /// local part; each frame is the picture `letter-FRAME`, which draws the
+    /// texts and, unless the theme names their own, the counters' digits.
+    #[test]
+    fn the_kit_lists_the_games_letters() {
+        let m = Model::parse(MODEL).unwrap();
+        let mut kit = crate::theme_kit::kit_of(&m, "cab");
+        let a = kit.art.iter().find(|a| a.id == LETTERS).unwrap();
+        assert_eq!(a.frame_names.first().map(String::as_str), Some("A"));
+        assert_eq!(a.frame_names.last().map(String::as_str), Some("9"));
+        assert_eq!(a.poses[0], "the letter A");
+        assert_eq!(picture(&m, a, "A").as_deref(), Some("letter-A"));
+        let local = Local {
+            board_letters: vec!["H".into(), "7".into(), "x02e".into()],
+            ..Local::default()
+        };
+        add_seen(&mut kit, &local);
+        let a = kit.art.iter().find(|a| a.id == LETTERS).unwrap();
+        assert_eq!(a.frame_names, ["H", "7", "x02e"]);
+        assert_eq!(a.frames, 3);
+        assert_eq!(
+            a.poses,
+            ["the letter H", "the digit 7", "the mark of tile 02e"]
+        );
+        assert_eq!(picture(&m, a, "x02e").as_deref(), Some("letter-x02e"));
+        let d = kit.art.iter().find(|a| a.id == "digits.score").unwrap();
+        assert!(
+            d.description.contains("drawn with the theme's letters"),
+            "{}",
+            d.description
+        );
     }
 
     #[test]
@@ -1525,6 +1959,8 @@ screen = "stage"
             None,
             &[],
             None,
+            None,
+            None,
             &paths,
         )
         .unwrap();
@@ -1660,6 +2096,8 @@ screen = "stage"
                 crate::theme_fit_large::FitBy::default(),
                 None,
                 &[],
+                None,
+                None,
                 None,
                 &paths,
             )
@@ -1814,6 +2252,8 @@ screen = "stage"
                 crate::theme_fit_large::FitBy::default(),
                 Some(3),
                 &[],
+                None,
+                None,
                 None,
                 &paths,
             )
@@ -2009,6 +2449,8 @@ screen = "stage"
                     None,
                     &[pose.to_owned()],
                     None,
+                    None,
+                    None,
                     &paths,
                 )
                 .unwrap_or_else(|e| panic!("approving {pose} after {order:?}: {e:#}"));
@@ -2182,6 +2624,8 @@ screen = "stage"
             crate::theme_fit_large::FitBy::default(),
             Some(3),
             &[],
+            None,
+            None,
             None,
             &paths,
         )
@@ -2360,6 +2804,8 @@ screen = "stage"
             crate::theme_fit_large::FitBy::default(),
             bank,
             &[],
+            None,
+            None,
             None,
             &paths,
         )

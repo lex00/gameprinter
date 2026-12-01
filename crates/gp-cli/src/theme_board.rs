@@ -37,6 +37,10 @@ pub(crate) struct BoardKit {
     pub seen: Option<BTreeMap<String, u64>>,
     /// Where the sheet is (or would be written).
     pub sheet: PathBuf,
+    /// Each counter cell's letter slot (kit-letter-slots): the letter
+    /// picture that draws it where the theme names none of its own
+    /// ([`BoardArt::counter_letters`]).
+    pub letters: BTreeMap<String, String>,
 }
 
 /// The sheet's usual folder: `$GP_HOME/work/theme-kits/MODEL/board`, the
@@ -65,6 +69,7 @@ pub(crate) fn kit(
         present: art.present(),
         seen: read_seen(&sheet),
         sheet,
+        letters: art.counter_letters(),
     }))
 }
 
@@ -78,6 +83,37 @@ pub(crate) fn read_seen(dir: &Path) -> Option<BTreeMap<String, u64>> {
             .filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?)))
             .collect(),
     )
+}
+
+/// Each sprite's colour bank (`gp_look::board::bank_of`) in the frames it
+/// showed in most, from a sheet's names.toml: `[most]`, else `[first]` for
+/// a sheet written before it. Empty without one.
+pub(crate) fn read_banks(dir: &Path) -> BTreeMap<String, u8> {
+    fs::read_to_string(dir.join(SEEN_FILE))
+        .ok()
+        .map(|t| banks_of(&t))
+        .unwrap_or_default()
+}
+
+/// [`read_banks`] of a names.toml's text.
+pub(crate) fn banks_of(text: &str) -> BTreeMap<String, u8> {
+    let Ok(t) = text.parse::<toml::Table>() else {
+        return BTreeMap::new();
+    };
+    let Some(most) = t
+        .get("most")
+        .or_else(|| t.get("first"))
+        .and_then(|f| f.as_table())
+    else {
+        return BTreeMap::new();
+    };
+    most.iter()
+        .filter(|(n, _)| n.starts_with("sprite-"))
+        .filter_map(|(n, v)| {
+            let flags = u8::try_from(v.as_array()?.get(1)?.as_integer()?).ok()?;
+            Some((n.clone(), gp_look::board::bank_of(flags)))
+        })
+        .collect()
 }
 
 /// The board's names a model gives without a lift, for `gp theme look new`:
@@ -174,7 +210,7 @@ pub(crate) fn new_lines(
         slots += 1;
         let _ = writeln!(
             out,
-            "\n# TO DRAW the digits of {c}: {} by {} each, counter-{c}-0 to counter-{c}-9",
+            "\n# TO DRAW the digits of {c}: {} by {} each, counter-{c}-0 to counter-{c}-9, or none: the theme's letter-0 to letter-9 draw them",
             CELL_SIZE[0], CELL_SIZE[1]
         );
     }
@@ -443,13 +479,16 @@ pub(crate) fn sheet(
             let _ = writeln!(toml_text, "\"{n}\" = [{level}, {flags}]");
         }
     }
-    // Every colour bank each sprite showed in (flags & 3): a code drawn in
+    // Every colour bank each sprite showed in (`bank_of`): a code drawn in
     // one is one figure's, fitted plain; a code several figures share in
     // their own banks is fitted under NAME@BANK (row
     // approve-bank-from-the-board).
     toml_text.push_str("\n[banks]\n");
     for (n, counts) in &often {
-        let banks: std::collections::BTreeSet<u8> = counts.keys().map(|(_, f)| f & 3).collect();
+        let banks: std::collections::BTreeSet<u8> = counts
+            .keys()
+            .map(|(_, f)| gp_look::board::bank_of(*f))
+            .collect();
         let list: Vec<String> = banks.iter().map(u8::to_string).collect();
         let _ = writeln!(toml_text, "\"{n}\" = [{}]", list.join(", "));
     }
