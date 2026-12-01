@@ -1010,7 +1010,11 @@ fn clean_outcome(
 /// A card that failed in the last hour, as gp loop health's problem, unless
 /// its row took it back (the runner set the row next with why, or a newer
 /// card of the row has it): then the loop takes it up again and nothing is
-/// wrong with the loop.
+/// wrong with the loop. Nor is one that fell with the card it stands on
+/// (`--after`): that card's own failure is the trouble, on its own line, and
+/// a NO or a card run out is the person's (row
+/// trouble-card-failed-in-the-last-hour-it-stands-534e39: five cards fell
+/// with one whose gate was stopped, and each was filed as trouble again).
 fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
     if a["ran"]["state"] != json!("failed")
         || a["row_took_it"].as_bool() == Some(true)
@@ -1027,6 +1031,9 @@ fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
                 .find(|l| !l.starts_with("(ran in"))
         })
         .unwrap_or("");
+    if why.starts_with(crate::gate::FELL_WITH) {
+        return None;
+    }
     Some(format!(
         "Card {} failed in the last hour: {}",
         a["id"].as_str().unwrap_or(""),
@@ -2635,6 +2642,34 @@ mod tests {
         assert_eq!(failed_card_problem(&failed, now + 3_600_000), None);
         let landed = json!({"id": "c2", "ran": {"state": "landed", "done_ms": now}});
         assert_eq!(failed_card_problem(&landed, now), None);
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-it-stands-534e39: a card
+    /// the runner failed because the card it stands on failed is no trouble
+    /// of its own; the card under it, failed by its gate, still is.
+    #[test]
+    fn a_card_that_fell_with_the_card_it_stands_on_is_no_problem() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let now = gp_mcp::asks::now_ms();
+        let base = json!({"id": "1-base", "command": "model gate", "state": "used",
+            "ran": {"state": "failed", "done_ms": now - 1000,
+                    "lines": ["gate: model gate gives up gate.lock"]}});
+        let dir = gp_mcp::asks::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1-base.json"), base.to_string()).unwrap();
+        let why = match crate::gate::stands_on(home, &["1-base".into()], now) {
+            crate::gate::StandsOn::Refused(w) => w,
+            o => panic!("{o:?}"),
+        };
+        let top = json!({"id": "2-top", "ran": {"state": "failed", "done_ms": now - 500,
+            "lines": [why]}});
+        assert_eq!(failed_card_problem(&top, now), None);
+        assert!(
+            failed_card_problem(&base, now)
+                .unwrap()
+                .starts_with("Card 1-base failed in the last hour: gate:")
+        );
     }
 
     /// The owner, 2026-11-29: a tools row filed next and marked for the

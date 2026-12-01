@@ -155,6 +155,10 @@ pub(crate) enum StandsOn {
     Refused(String),
 }
 
+/// How [`StandsOn::Refused`]'s why begins, and so the line the runner fails
+/// such a card with: the card fell with the card it stands on.
+pub(crate) const FELL_WITH: &str = "it stands on card ";
+
 /// Where the cards `ids` (asks in the person's home) stand at `now`.
 pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
     use gp_mcp::asks;
@@ -174,12 +178,12 @@ pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
             (Some("used"), None) => {}
             (_, Some("failed")) => {
                 return StandsOn::Refused(format!(
-                    "it stands on card {id} ({what}), which failed: make the change again on main"
+                    "{FELL_WITH}{id} ({what}), which failed: make the change again on main"
                 ));
             }
             (Some("no"), _) => {
                 return StandsOn::Refused(format!(
-                    "it stands on card {id} ({what}), which the person said NO to: make the change again on main"
+                    "{FELL_WITH}{id} ({what}), which the person said NO to: make the change again on main"
                 ));
             }
             _ if asks::is_open(&a, now) || asks::is_yes(&a, now) => {
@@ -188,7 +192,7 @@ pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
             (Some("running"), _) => waiting.push(format!("{id} ({what})")),
             _ => {
                 return StandsOn::Refused(format!(
-                    "it stands on card {id} ({what}), which ran out with no answer: make the change again on main"
+                    "{FELL_WITH}{id} ({what}), which ran out with no answer: make the change again on main"
                 ));
             }
         }
