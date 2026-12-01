@@ -2679,6 +2679,18 @@ pub(crate) fn standing(
             })
         });
     }
+    // While a train lands the tools' hand-ins no tools row gets a worker:
+    // a row the train sends back would get one at once, and that worker
+    // makes the train's own gate refuse the rest of its batch (GitHub
+    // issue 85). The wait ends with the train, so it is no problem.
+    for (s, st) in out.iter_mut().filter(|(_, st)| st.is_none()) {
+        if s["train_landing"] == json!(true) {
+            *st = Some(Standing::Resting(
+                "gp loop train is landing the tools' hand-ins; a worker takes it when the train ends"
+                    .into(),
+            ));
+        }
+    }
     if out.iter().any(|(_, st)| st.is_none())
         && let Some(why) = held()
     {
@@ -3798,7 +3810,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         // and hands it in in place of landing the measure.
         b.push(String::new());
         b.push(format!(
-            "This row is for the train (its iterating words say so): don't gate anything in this step, not its measure on its own either. Build the row's whole work with its measure in it (a test that passes once the work is in, no ignore left on it), run only the tests you added or changed (cargo test -p CRATE NAME), then git diff > a patch file in your worktree and end with gp_run loop hand-in with game {game}, row {row}, patch FILE and message \"WHAT CHANGES. Expect: ... Checked: ...\" (removes_test NAME for a test it takes out on purpose). That sets the row in line, handed in; the person runs gp loop train once the queue is built, which gates every handed-in patch together, and a patch that doesn't apply or fails comes back to the row as next with why."
+            "This row is for the train (its iterating words say so): don't gate anything in this step, not its measure on its own either. Build the row's whole work with its measure in it (a test that passes once the work is in, no ignore left on it), run only the tests you added or changed (cargo test -p CRATE NAME), then run cargo clippy --workspace --all-targets -- -D warnings and cargo fmt (the train's first check: a patch that fails it comes back), then make the patch as the row's whole change from the tip: git add -A, then git diff --cached START > a patch file in your worktree, where START is the commit your worktree began on (HEAD, if you made no commit of your own; plain git diff leaves out what is staged or committed; on a second hand-in it would hold only your last edit, and gp loop hand-in refuses a patch that doesn't apply on the tip), and end with gp_run loop hand-in with game {game}, row {row}, patch FILE and message \"WHAT CHANGES. Expect: ... Checked: ...\" (removes_test NAME for a test it takes out on purpose). That sets the row in line, handed in; the person runs gp loop train once the queue is built, which gates every handed-in patch together, and a patch that doesn't apply or fails comes back to the row as next with why."
         ));
     } else if row_of(step).is_some()
         && step.get("target").is_none_or(Value::is_null)
@@ -6856,6 +6868,33 @@ mod tests {
         );
         let open = second.find(&format!("\n{RECORD_OPEN}\n")).unwrap();
         assert!(second.find("Your try 1 at this step").unwrap() > open);
+    }
+
+    /// While a train lands the tools' hand-ins, a tools row gets no
+    /// worker and rests (no problem to gp loop health); a game's row
+    /// starts as ever (GitHub issue 85).
+    #[test]
+    fn a_tools_row_gets_no_worker_while_a_train_lands() {
+        let mut tool = s("s0000000000c1", "agent", &["row:g/tool"]);
+        tool["train_landing"] = json!(true);
+        let game = s("s0000000000c2", "agent", &["row:g/game"]);
+        let r = loop_state::Runner {
+            measure_required: false,
+            max_workers: 3,
+            fail_tries: 0,
+            ..loop_state::Runner::default()
+        };
+        let none = BTreeSet::new();
+        let st = standing(&[tool.clone(), game], || None, Vec::new, &r, &[], &none, 1);
+        assert!(
+            matches!(&st[0].1, Standing::Resting(w) if w.contains("gp loop train is landing")),
+            "{st:?}"
+        );
+        assert_eq!(st[1].1, Standing::Starts, "{st:?}");
+        // The train over, the same row starts.
+        tool["train_landing"] = json!(false);
+        let st = standing(&[tool], || None, Vec::new, &r, &[], &none, 1);
+        assert_eq!(st[0].1, Standing::Starts, "{st:?}");
     }
 
     /// Issue 55: a row with neither a target nor words for what would

@@ -19,6 +19,7 @@
 //! the quest log's own locked writer (crate::mechanic::session::update_queue).
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -161,20 +162,55 @@ pub(crate) fn hand_in(
         bail!("a hand-in says what it changes (--message)");
     }
     // The tip the patch was made on: its worktree's HEAD.
-    let tip = patch
+    let tree = patch
         .canonicalize()
         .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .and_then(|d| git(&d, &["rev-parse", "HEAD"]).ok())
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let tip = tree
+        .as_ref()
+        .and_then(|d| git(d, &["rev-parse", "HEAD"]).ok())
         .unwrap_or_default();
     let dir = train_dir(&paths.home);
     fs::create_dir_all(&dir)?;
-    for old in pending(&paths.home)
+    let waiting = pending(&paths.home);
+    // A hand-in is the row's whole change from the tip. One that applies
+    // neither on the tip nor on it with the hand-ins waiting before it is
+    // refused here, and the row's earlier hand-in stays in line.
+    if let Some(tree) = tree.as_ref().filter(|_| !tip.is_empty()) {
+        let before: Vec<&HandIn> = waiting
+            .iter()
+            .filter(|h| h.repo == repo && !(h.game == game && h.row == row))
+            .collect();
+        let branch = if repo == "tools" {
+            crate::in_progress::lands_on(&paths.home, crate::in_progress::MAIN)
+        } else {
+            crate::in_progress::MAIN.to_owned()
+        };
+        if let Err(why) = applies_on(tree, &branch, patch, &before, &dir) {
+            bail!(
+                "the patch {} doesn't apply on {branch}'s tip, nor on it with the hand-ins waiting before it: {why}. A hand-in is the row's whole change from the tip: in your worktree, `git add -A` then `git diff --cached START > FILE`, START being the commit the worktree began on (plain `git diff` leaves out what is staged or committed, so a second hand-in made that way holds only the last edit). Nothing was handed in{}",
+                patch.display(),
+                if waiting.iter().any(|h| h.game == game && h.row == row) {
+                    "; the row's earlier hand-in stays in line"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    // The hand-in this one replaces is kept, under replaced/: on
+    // 2026-12-01 a 642 byte second hand-in replaced a row's 29 KB patch,
+    // which was deleted (GitHub issue 85).
+    for old in waiting
         .into_iter()
         .filter(|h| h.game == game && h.row == row)
     {
-        let _ = fs::remove_file(&old.patch);
-        let _ = fs::remove_file(dir.join(format!("{}.json", old.id)));
+        let kept = dir.join("replaced");
+        fs::create_dir_all(&kept)?;
+        for ext in ["patch", "json"] {
+            let name = format!("{}.{ext}", old.id);
+            let _ = fs::rename(dir.join(&name), kept.join(&name));
+        }
     }
     let at = gp_mcp::asks::now_ms();
     let id = format!("{at:013}-{game}-{row}");
@@ -208,6 +244,73 @@ pub(crate) fn hand_in(
     Ok(v)
 }
 
+/// Whether `patch` applies on `branch`'s tip in `tree`'s repository, or on
+/// that tip with the hand-ins `before` applied first, in their order (a
+/// tools row's worker may start from main plus the hand-ins that change
+/// its files: serve/runner.rs, stack_hand_ins). Tried in an index file of
+/// its own under `dir`, so no worktree or branch is touched. Err with
+/// git's words. A repository with no such branch can't be asked: Ok.
+fn applies_on(
+    tree: &Path,
+    branch: &str,
+    patch: &Path,
+    before: &[&HandIn],
+    dir: &Path,
+) -> std::result::Result<(), String> {
+    let Ok(tip) = git(
+        tree,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{branch}^{{commit}}"),
+        ],
+    ) else {
+        return Ok(());
+    };
+    let index = dir.join(format!("hand-in-{}.index", std::process::id()));
+    let run = |args: &[&str], file: Option<&Path>| -> (bool, String) {
+        let mut c = Command::new("git");
+        c.current_dir(tree).env("GIT_INDEX_FILE", &index).args(args);
+        if let Some(f) = file {
+            c.arg(f);
+        }
+        match c.output() {
+            Ok(o) => (
+                o.status.success(),
+                String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+            ),
+            Err(e) => (false, e.to_string()),
+        }
+    };
+    let r = (|| {
+        let (ok, said) = run(&["read-tree", &tip], None);
+        if !ok {
+            // The index couldn't be made: nothing to say of the patch.
+            let _ = said;
+            return Ok(());
+        }
+        let (ok, alone) = run(&["apply", "--cached", "--check"], Some(patch));
+        if ok {
+            return Ok(());
+        }
+        if before.is_empty() {
+            return Err(first_line(&alone).to_owned());
+        }
+        for h in before {
+            let _ = run(&["apply", "--cached"], Some(&h.patch));
+        }
+        let (ok, stacked) = run(&["apply", "--cached", "--check"], Some(patch));
+        if ok {
+            Ok(())
+        } else {
+            Err(first_line(&stacked).to_owned())
+        }
+    })();
+    let _ = fs::remove_file(&index);
+    r
+}
+
 /// `gp loop hand-out`: takes row `row`'s hand-in off the train, filed
 /// under `train/off/` (kept, as a landed one is under `done/`), and parks
 /// the row in line with why. `replaced_by` names the row whose hand-in on
@@ -224,7 +327,7 @@ pub(crate) fn hand_out(
     why: Option<&str>,
 ) -> Result<Value> {
     let dir = train_dir(&paths.home);
-    let _lock = lock_train(&dir)?;
+    let _lock = lock_train(&dir, "hand-out")?;
     let on = pending(&paths.home);
     let Some(h) = on.iter().find(|h| h.game == game && h.row == row) else {
         bail!("no hand-in of {game}/{row} is on the train (gp loop train --dry-run lists them)");
@@ -460,6 +563,37 @@ impl Checks<'_> {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+}
+
+/// Whether a gate's failure, by its words, has a cause outside the patches:
+/// a FAIL of a phase the gate marks so ([`crate::gate::NOT_THE_PATCH`]: it
+/// can't land now, its checkout, the landing, the tip), of `batch` (a
+/// worker of the stack's batch is live) or of `preflight` (this machine
+/// lacks a tool), or a gate that didn't run or was ended. No row is sent
+/// back for one and the stack isn't split to find a patch at fault: on
+/// 2026-12-01 a train's own sent-back rows got workers, the gate refused
+/// the other 26 hand-ins with FAIL (batch), and the train began splitting
+/// them on that refusal (GitHub issue 85).
+fn outside_the_patch(words: &str) -> bool {
+    let phase = words
+        .trim_start()
+        .strip_prefix("FAIL (")
+        .and_then(|r| r.split_once(')'))
+        .map(|(p, _)| p);
+    match phase {
+        Some(p) => crate::gate::NOT_THE_PATCH.contains(&p) || matches!(p, "batch" | "preflight"),
+        None => [" didn't run", " was ended", "logged no step"]
+            .iter()
+            .any(|w| words.contains(w)),
+    }
+}
+
+/// What the train says of rows it holds for [`outside_the_patch`].
+fn outside_words(group: &Group, words: &str) -> String {
+    format!(
+        "{} failed for a cause outside the patches, so no row goes back and the stack isn't split: {words}",
+        group.words()
+    )
 }
 
 /// Why the rows a stopped train hadn't decided stay in line.
@@ -1428,6 +1562,11 @@ fn group_on(
                 todo.iter().map(HandIn::name).collect::<Vec<_>>().join(", ")
             ));
         }
+        if let Err(w) = &r
+            && outside_the_patch(w)
+        {
+            return hold(led, &mut todo, outside_words(group, w));
+        }
         // A failure is tried once more, as a flaky check may pass.
         if r.is_err() && !tried_again {
             tried_again = true;
@@ -1443,6 +1582,11 @@ fn group_on(
                 Err(w) => format!("tried once more, it failed again: {w}"),
             });
             r = again;
+            if let Err(w) = &r
+                && outside_the_patch(w)
+            {
+                return hold(led, &mut todo, outside_words(group, w));
+            }
         }
         match r {
             Ok(c) => {
@@ -1475,6 +1619,9 @@ fn group_on(
                     }
                     match half {
                         Some(Ok(_)) => good = mid,
+                        Some(Err(w)) if outside_the_patch(&w) => {
+                            return hold(led, &mut todo, outside_words(group, &w));
+                        }
                         Some(Err(w)) => {
                             end = mid;
                             why = w;
@@ -1517,7 +1664,7 @@ pub(crate) struct Repos {
 /// train holds it. It is tried for a second first: a lock just let go
 /// stays held while a child forked in that moment hasn't exec'd yet, and a
 /// train that holds it runs for minutes.
-fn lock_train(dir: &Path) -> Result<fs::File> {
+fn lock_train(dir: &Path, what: &str) -> Result<fs::File> {
     fs::create_dir_all(dir)?;
     let file = dir.join("train.lock");
     let f = fs::OpenOptions::new()
@@ -1538,7 +1685,31 @@ fn lock_train(dir: &Path) -> Result<fs::File> {
             file.display()
         );
     }
+    // Who holds it, for [`landing`]: a line of `what` and this pid.
+    let _ = f.set_len(0);
+    let _ = (&f).write_all(format!("{what} {}\n", std::process::id()).as_bytes());
     Ok(f)
+}
+
+/// What the lock says while a train that lands holds it ([`lock_train`]).
+const LANDING: &str = "landing";
+
+/// Whether a `gp loop train` that lands (not a dry run, not a landing's
+/// sweep) is running on `home` now. gp serve's runner starts no worker on
+/// a tools row while one is (serve/runner.rs, standing): on 2026-12-01 a
+/// train sent four rows back, the runner started workers on them within a
+/// minute, and the tool gate refused the train's other 26 hand-ins because
+/// a worker of their batch was live (GitHub issue 85).
+pub(crate) fn landing(home: &Path) -> bool {
+    let file = train_dir(home).join("train.lock");
+    let Ok(f) = fs::File::open(&file) else {
+        return false;
+    };
+    if f.try_lock_shared().is_ok() {
+        let _ = f.unlock();
+        return false;
+    }
+    fs::read_to_string(&file).is_ok_and(|t| t.starts_with(LANDING))
 }
 
 /// `gp loop train`: every hand-in's fate, in the order they came, each row
@@ -1552,7 +1723,7 @@ pub(crate) fn train(
     checks: &mut Checks,
 ) -> Result<Trained> {
     let dir = train_dir(&paths.home);
-    let _lock = lock_train(&dir)?;
+    let _lock = lock_train(&dir, if dry_run { "dry run" } else { LANDING })?;
     let mut all = pending(&paths.home);
     for h in &mut all {
         h.batch = crate::loop_batch::of_rows(&paths.home, &[(h.game.clone(), h.row.clone())]).pop();
@@ -1838,7 +2009,7 @@ pub(crate) fn sweep(
         )];
     }
     let dir = train_dir(&paths.home);
-    let Ok(_lock) = lock_train(&dir) else {
+    let Ok(_lock) = lock_train(&dir, "sweep") else {
         return vec![format!(
             "hand-ins: {} wait for the train in {which}; a train is running, so it tries them itself",
             waiting.len()
@@ -2549,9 +2720,11 @@ mod tests {
         );
     }
 
-    /// Row train-sendback-no-such-file: a gate whose gp file is gone sends
-    /// its row back naming that file and the command that missed it, not
-    /// only "No such file or directory (os error 2)".
+    /// Row train-sendback-no-such-file: a gate whose gp file is gone names
+    /// that file and the command that missed it, not only "No such file or
+    /// directory (os error 2)". Its row is held in line with its hand-in,
+    /// not sent back: a gate that didn't run says nothing of the patch
+    /// (GitHub issue 85).
     #[test]
     fn a_gate_that_cant_start_names_the_missing_file_and_its_command() {
         let d = tempfile::tempdir().unwrap();
@@ -2561,8 +2734,8 @@ mod tests {
         let gone = d.path().join("gone").join("gp");
         let mut gate = |b: &Batch| gate_with(&gone, b, &NO_STOP);
         let fates = train_t(&paths, &repos(&repo), false, &mut gate).unwrap();
-        let Fate::Back(why) = &fates[0].1 else {
-            panic!("sent back: {:?}", fates[0].1);
+        let Fate::Held(why) = &fates[0].1 else {
+            panic!("held: {:?}", fates[0].1);
         };
         let gone = gone.display().to_string();
         assert!(why.contains(&gone), "names the gp file: {why}");
@@ -2575,9 +2748,8 @@ mod tests {
             why.contains("os error 2"),
             "keeps the system's words: {why}"
         );
-        let note = row(&paths, "one")["note"].as_str().unwrap().to_owned();
-        assert_eq!(row(&paths, "one")["status"], json!("next"));
-        assert!(note.contains(&gone), "the row's note names it: {note}");
+        assert_eq!(row(&paths, "one")["status"], json!("in line"));
+        assert_eq!(pending(&paths.home).len(), 1, "its hand-in waits");
     }
 
     /// Row batch-rows-hand-in: a batch's hand-ins are held in line while a
@@ -2877,10 +3049,67 @@ mod tests {
                 .unwrap()
                 .contains("Handed in to the train")
         );
-        // A second hand-in of the row replaces the first.
+        // A second hand-in of the row replaces the first, which is kept
+        // under replaced/.
+        let first = h[0].id.clone();
         hand(&paths, "one", &p);
         assert_eq!(pending(&paths.home).len(), 1);
+        let kept = train_dir(&paths.home).join("replaced");
+        assert!(kept.join(format!("{first}.patch")).is_file());
+        assert!(kept.join(format!("{first}.json")).is_file());
         assert!(hand_in(&paths, "rooftop", "nope", &p, "m", &[]).is_err());
+    }
+
+    /// GitHub issue 85: a second hand-in that holds only the last edit
+    /// (plain `git diff` with the work staged or committed) is refused,
+    /// since it applies on nothing, and the row's first hand-in stays in
+    /// line. A patch made on another row's waiting hand-in is taken.
+    #[test]
+    fn a_hand_in_that_does_not_apply_on_the_tip_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("new.txt", "x\ny\nz\n")]);
+        hand(&paths, "one", &p);
+        let first = pending(&paths.home)[0].id.clone();
+        // The worker's tree has the work staged; it edits one line more
+        // and hands in plain `git diff`: only that line, on a file the
+        // tip doesn't have.
+        let wt = p.parent().unwrap();
+        fs::write(wt.join("new.txt"), "x\ny\nZ\n").unwrap();
+        let small = wt.join("small.patch");
+        fs::write(
+            &small,
+            format!("{}\n", git(wt, &["diff", "--", "new.txt"]).unwrap()),
+        )
+        .unwrap();
+        let e = hand_in(&paths, "rooftop", "one", &small, "the lint fix", &[]).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("doesn't apply on main's tip"), "{e}");
+        assert!(e.contains("git diff --cached START"), "{e}");
+        assert!(e.contains("earlier hand-in stays in line"), "{e}");
+        let on = pending(&paths.home);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].id, first);
+        // Row two's worker started from the tip with one's hand-in in its
+        // tree, and its patch changes one's file: it applies on the tip
+        // with one's hand-in, and is taken.
+        let wt2 = d.path().join("wt-two");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", &wt2.to_string_lossy()],
+        )
+        .unwrap();
+        git(&wt2, &["apply", "--index", &p.to_string_lossy()]).unwrap();
+        commit_all(&wt2, "one's hand-in");
+        fs::write(wt2.join("new.txt"), "x\ny\nz\ntwo\n").unwrap();
+        let p2 = wt2.join("work.patch");
+        fs::write(
+            &p2,
+            format!("{}\n", git(&wt2, &["diff", "--", "new.txt"]).unwrap()),
+        )
+        .unwrap();
+        hand(&paths, "two", &p2);
+        assert_eq!(pending(&paths.home).len(), 2);
     }
 
     /// A hand-in another row's redoes comes off the train: it is filed
@@ -3183,6 +3412,73 @@ mod tests {
         assert!(t["note"].as_str().unwrap().contains("three broke it"));
     }
 
+    /// A gate that fails for a cause outside the patches (here the batch
+    /// refusal of 2026-12-01) sends no row back and is not split in
+    /// halves: one gate call, and every row stays in line with its
+    /// hand-in.
+    #[test]
+    fn a_failure_outside_the_patches_holds_every_row() {
+        for words in [
+            "FAIL (batch): batch b is still being built: a worker is at work on rooftop/five",
+            "FAIL (ready): the checkout has uncommitted changes to one.txt",
+            "the tool gate didn't run (the gp file /no/gp is not there): `gp tool gate`: gone",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (paths, repo) = rig(d.path());
+            for r in ["one", "two", "three", "four"] {
+                let p = patch_of(d.path(), &repo, r, &[(&format!("{r}.txt"), r)]);
+                hand(&paths, r, &p);
+            }
+            let mut calls = 0;
+            let t = train_said(&paths, &repos(&repo), false, &mut |_: &Batch| {
+                calls += 1;
+                Err(words.into())
+            })
+            .unwrap();
+            assert_eq!(calls, 1, "{words}");
+            assert_eq!(pending(&paths.home).len(), 4, "{words}");
+            for (h, f) in &t.fates {
+                assert!(
+                    matches!(f, Fate::Held(w) if w.contains("outside the patches") && w.contains(words)),
+                    "{}: {f:?}",
+                    h.row
+                );
+                assert_eq!(row(&paths, &h.row)["status"], "in line", "{}", h.row);
+            }
+        }
+        assert!(!outside_the_patch("FAIL (tests): cargo test failed"));
+        assert!(!outside_the_patch("FAIL test: three broke it"));
+        assert!(outside_the_patch(
+            "FAIL (tip): the tip fails its own checks"
+        ));
+        assert!(outside_the_patch(
+            "FAIL (preflight): just check needs node on PATH"
+        ));
+    }
+
+    /// A landing train's lock says so, and a dry run's or a sweep's
+    /// doesn't: the runner starts no tools row during the first only.
+    #[test]
+    fn the_lock_says_when_a_landing_train_holds_it() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        assert!(!landing(home), "no lock file yet");
+        let held = lock_train(&train_dir(home), LANDING).unwrap();
+        assert!(landing(home));
+        drop(held);
+        // A lock just let go stays held while a child another test forked
+        // in that moment hasn't exec'd yet ([`lock_train`]).
+        let mut tries = 0;
+        while landing(home) && tries < 40 {
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!landing(home), "the lock is free, whatever the file says");
+        let dry = lock_train(&train_dir(home), "dry run").unwrap();
+        assert!(!landing(home), "a dry run lands nothing");
+        drop(dry);
+    }
+
     fn commit_all(tree: &Path, message: &str) {
         git(tree, &["add", "-A"]).unwrap();
         git(
@@ -3311,7 +3607,7 @@ mod tests {
         let p = patch_of(d.path(), &repo, "one", &[("1.txt", "one")]);
         hand(&paths, "one", &p);
         let dir = train_dir(&paths.home);
-        let held = lock_train(&dir).unwrap();
+        let held = lock_train(&dir, LANDING).unwrap();
         for dry in [true, false] {
             let e = train_t(&paths, &repos(&repo), dry, &mut |_: &Batch| {
                 panic!("a gate was called beside another train")
@@ -3504,7 +3800,7 @@ mod tests {
         );
         hand(&paths, "one", &p);
         let landed = land_on_main(&repo, &[("list.txt", "a\nb\nx\nd\ne\nf\n")], "moves c");
-        let held = lock_train(&train_dir(&paths.home)).unwrap();
+        let held = lock_train(&train_dir(&paths.home), LANDING).unwrap();
         let lines = sweep(&paths.home, &repo, "main", "tools", &landed);
         assert!(lines[0].contains("a train is running"), "{lines:?}");
         assert_eq!(row(&paths, "one")["status"], "in line");

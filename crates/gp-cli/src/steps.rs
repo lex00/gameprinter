@@ -522,6 +522,7 @@ pub(crate) fn talk_of(paths: &gp_evidence::Paths, g: &str, row: &str) -> (Option
 /// status does, so a worker that ends with its row still open isn't
 /// started again on it until the row's status or note changes.
 pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<Value> {
+    let train_landing = crate::loop_train::landing(&paths.home);
     let dir = crate::roms_cmd::games_dir(games);
     let all = dir
         .as_deref()
@@ -653,6 +654,10 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 "touches": touches,
                 "how": {"cli": cli},
                 "repo": if tools { "tools" } else { "games" },
+                // A train is landing the tools' hand-ins now: the runner
+                // starts no worker on a tools row till it ends
+                // (serve/runner.rs, standing).
+                "train_landing": tools && train_landing,
                 // The row's measure, for the runner (issue 55): a row with
                 // neither a target nor words for what would measure it
                 // gets no worker ([`no_measure`]).
