@@ -32,7 +32,7 @@ use crate::Outcome;
 use crate::journeys::{self, Kind};
 
 /// The marker a staged copy holds.
-const MARK: &str = ".staged.json";
+pub(super) const MARK: &str = ".staged.json";
 /// Where a person's copy of a staged id waits for `--off`.
 const ASIDE: &str = ".aside";
 
@@ -224,7 +224,7 @@ fn reid(text: &str, id: &str) -> String {
         + "\n"
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<usize> {
+pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<usize> {
     let files = files_under(from);
     for f in &files {
         let p = to.join(f);

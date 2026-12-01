@@ -438,6 +438,9 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                     .contains(id)
             });
             settle_card_rows(&ctx.paths.home);
+            // A landed change to a game's theme goes on the page's copy of
+            // it (restage-copy-after-a-theme-landing).
+            restage_after_landings(&ctx.paths, &ctx.games, gp_mcp::asks::now_ms());
             // A row whose look approved.toml has saved, by any landing, is
             // done, so its CONFIRM isn't offered again (confirmed-row-closes).
             settle_saved_rows(&ctx.paths.home, &ctx.games, gp_mcp::asks::now_ms());
@@ -3040,6 +3043,118 @@ pub(crate) fn pending_cards(home: &Path, game: &str, now: u64) -> Vec<Value> {
         .collect();
     v.sort_by_key(|a| a["made_ms"].as_u64().unwrap_or(0));
     v
+}
+
+/// How long after a landing the page's theme copy is still staged again
+/// for it: a card landed long before (before this gp ran) is left alone.
+const RESTAGE_WITHIN_MS: u64 = 30 * 60 * 1000;
+
+/// After each model gate card that landed a change to a game's theme
+/// (`GAME/themes/ID/theme/`), the page's copy of that theme staged again
+/// from the games checkout, keeping the approvals whose cards still wait
+/// (crate::theme_look::restage, row restage-copy-after-a-theme-landing).
+/// Each card is looked at once, and marked `copy_restaged` with what was
+/// done. Returns that, by card.
+pub(crate) fn restage_after_landings(
+    paths: &gp_evidence::Paths,
+    games: &Path,
+    now: u64,
+) -> Vec<Value> {
+    let home = &paths.home;
+    let mut done = Vec::new();
+    for a in gp_mcp::asks::all(home) {
+        if a["command"] != json!("model gate")
+            || a["ran"]["state"] != json!("landed")
+            || !a["copy_restaged"].is_null()
+            || now.saturating_sub(a["ran"]["done_ms"].as_u64().unwrap_or(0)) > RESTAGE_WITHIN_MS
+        {
+            continue;
+        }
+        let (Some(id), Some(game)) = (a["id"].as_str(), a["game"].as_str()) else {
+            continue;
+        };
+        let said = restage_for_card(paths, games, game, &a, now);
+        let _ = gp_mcp::asks::mark(home, id, "copy_restaged", said.clone());
+        done.push(json!({"card": id, "restaged": said}));
+    }
+    done
+}
+
+/// [`restage_after_landings`] for landed card `a` of `game`: each theme
+/// copy staged again, or why none was.
+fn restage_for_card(
+    paths: &gp_evidence::Paths,
+    games: &Path,
+    game: &str,
+    a: &Value,
+    now: u64,
+) -> Value {
+    use crate::journeys::{self, Kind};
+    use crate::theme_look::restage;
+    let home = &paths.home;
+    let patch = match card_patch(home, game, a) {
+        Ok(p) => p,
+        Err(e) => return json!({"skipped": e}),
+    };
+    // The themes it changed that the page shows from a copy of the game's.
+    let ids: Vec<String> = restage::touched(&String::from_utf8_lossy(&patch))
+        .into_keys()
+        .filter(|id| {
+            crate::mechanic::session::name_ok(id)
+                && journeys::themes_root(home).join(id).join("theme").is_dir()
+                && journeys::read(home, Kind::Theme, id, "journey.json")["from"] == json!(game)
+        })
+        .collect();
+    if ids.is_empty() {
+        return json!({"skipped": "it changed no theme the page shows from a copy"});
+    }
+    let dir = crate::labels::game_folder(games, game).unwrap_or_else(|| games.join(game));
+    if !dir.is_dir() {
+        return json!({"skipped": format!("no folder of {game} in the games checkout")});
+    }
+    // The games checkout is what the gate moved: only at main's tip does it
+    // hold what landed.
+    let head = git_in(games, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let main = git_in(
+        games,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+    )
+    .unwrap_or_default();
+    if head.trim().is_empty() || head.trim() != main.trim() {
+        return json!({"skipped": "the games checkout isn't at main's tip, so it doesn't hold what landed"});
+    }
+    let ours = restage::approvals_dir(home);
+    let carry: Vec<(String, String)> = pending_cards(home, game, now)
+        .into_iter()
+        .filter(|c| {
+            arg_values(c, "--patch")
+                .pop()
+                .is_some_and(|p| Path::new(&p).starts_with(&ours))
+        })
+        .filter_map(|c| {
+            let p = card_patch(home, game, &c).ok()?;
+            Some((
+                c["id"].as_str()?.to_owned(),
+                String::from_utf8_lossy(&p).into_owned(),
+            ))
+        })
+        .collect();
+    let checked = |_: &Path| {
+        Ok(crate::Outcome::ok(
+            json!({"findings": []}),
+            "The model gate checked it as it landed.".into(),
+        ))
+    };
+    let out: Vec<Value> = ids
+        .iter()
+        .map(
+            |id| match restage::restage_copy(paths, &dir, id, &carry, &checked) {
+                Ok(o) => json!({"id": id, "ok": o.exit == 0, "carried": o.json["carried"]}),
+                Err(e) => json!({"id": id, "error": format!("{e:#}")}),
+            },
+        )
+        .collect();
+    json!(out)
 }
 
 /// A card's patch: the file its `--patch` names, else the copy its look

@@ -32,6 +32,8 @@ pub(crate) mod ship;
 
 mod cells;
 mod sound;
+// The page's copy staged again after a theme landing.
+pub(crate) mod restage;
 pub(crate) mod stage;
 
 #[derive(Subcommand)]

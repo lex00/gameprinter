@@ -343,6 +343,18 @@ copy of the person's at that id waits in `$GP_HOME/work/themes/.aside/ID/`
 until `gp theme look stage ID --game GAME --off` takes the staged one off
 and puts it back.
 
+When a model gate card lands a change to `GAME/themes/ID/theme/` and the
+picker shows ID from a copy of the game's, gp serve's runner stages the
+games checkout's theme there again, as `--as-shipped` does
+(crates/gp-cli/src/theme_look/restage.rs), within half an hour of the
+landing and once a card, while the games checkout is at main's tip. What
+an approval card still waiting brings (its patch under
+`$GP_HOME/work/theme-approvals/`) is carried over from the copy as it was:
+its pictures whole, and the copy's `pic` lines in `art.txt` and
+`made-from.txt` for each picture it changed. The copy as it was is kept in
+`$GP_HOME/work/themes/.restaged/ID/`, and the card records what was done
+as `copy_restaged`.
+
 Live, the person plays the original with the keyboard or a gamepad and the
 model follows on the frames the original read the pad on. RECORD (or R)
 starts a recording; pressing it again sends the clip to the mechanic open
