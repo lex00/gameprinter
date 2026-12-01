@@ -1033,6 +1033,9 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         }
         // screen.js imports it: which game a card is for.
         ("GET" | "HEAD", "/card-game.js") => page("card-game.js", "text/javascript; charset=utf-8"),
+        ("GET" | "HEAD", "/theme-change.js") => {
+            page("theme-change.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         // The refinement view: the rule `gp rule` found and the last
         // `gp model refine` run on this game.
@@ -4688,6 +4691,34 @@ mod tests {
         .unwrap();
         let (status, _, body) = call(&srv, "GET", "/card-game.js", None);
         assert_eq!((status, body.as_str()), (200, "the card's game"));
+    }
+
+    /// A theme being made (mechanic/theme-change.test.mjs): the screen
+    /// shows a changed theme once its change has settled, not on each file
+    /// a run writes (GitHub issue 90: the model started again every few
+    /// seconds through a pose's GENERATE). Skipped where there is no node.
+    #[test]
+    fn the_page_shows_a_changed_theme_once_it_has_settled() {
+        let test =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/theme-change.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(d.path().join("repo/mechanic/theme-change.js"), "the settle").unwrap();
+        let (status, _, body) = call(&srv, "GET", "/theme-change.js", None);
+        assert_eq!((status, body.as_str()), (200, "the settle"));
     }
 
     /// The model's start (mechanic/reach.test.mjs): a request that can't

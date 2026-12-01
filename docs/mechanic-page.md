@@ -488,10 +488,16 @@ runs. The scan's lines are kept in
 model's version, so opening the list twice scans once and a changed model
 scans again.
 
-The screen is the developer's loop, the working copy as it is: a file of
-the theme shown changes (`api/screen` gives each theme's newest file
-time), and within two seconds the model's page is loaded again in it at
-the same place. The model's files change (`api/rebuild/status` is stale),
+The screen is the developer's loop, the working copy as it is: what the
+screen draws of the theme shown changes (`api/screen` gives each theme a
+stamp of its content: the names and bytes of its files, left out the ones
+no screen draws, such as a run's ledger, a pose's record, a making marker,
+a lock and the made-from record), and once the stamp has stayed the same
+for four seconds the model's page is loaded again in it, a clip at the
+frame it was on (`mechanic/theme-change.js`). It was each theme's newest
+file time with a two second floor, so a theme being made, which writes
+many files a minute, started the model again every few seconds for as
+long as a run went on (GitHub issue 90). The model's files change (`api/rebuild/status` is stale),
 and the page asks for a build by itself, keeps the old build playing with
 one line saying the new one builds, and swaps the new one in at the same
 place when `status.build` changes, saying so.
@@ -637,7 +643,7 @@ of its own ("you shouldn't need to be giving me a separate preview server
 like that, the web page should handle this"). The server finds every theme
 folder again on each request (`rebuild/themes/index.json` and its files,
 `api/screen`'s file times), so an edit shows on the next load. Each theme
-in `rebuild/themes/index.json` carries its `stamp`, its newest file's time,
+in `rebuild/themes/index.json` carries its `stamp`, a hash of what the screen draws of it,
 and the page asks for the theme's files with `?v=STAMP` and the build's with
 `cache: "no-store"`: a picture written again under the same name (a refit)
 is a new address, never a copy the browser kept (2026-11-29: the owner's
@@ -831,7 +837,7 @@ pose-editor).
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
 | `GET /screen.html`, `/screen.js`, `/screen.css` | [The screen](#the-screen) |
-| `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's newest file time; the page's report of what it shows |
+| `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |
 | `GET /api/screen/sprite-runs?id=ID` | A corpus clip's sprite runs (SPRITE RUNS): `scanning` while `gp picture --sprites` scans it off the page's thread, then each run's frames, sprites and missing boxes, kept by the clip and the model's version |

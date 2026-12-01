@@ -657,29 +657,92 @@ pub(crate) fn themes_of(
     out
 }
 
-/// Each of the person's themes for `game` with the time, in ms since 1970,
-/// its folder's newest file was written: a theme being made changes the
-/// screen by itself.
+/// Each of the person's themes for `game` with a stamp of what the screen
+/// draws from it: a theme being made changes the screen by itself, once
+/// the page sees the stamp change and settle (mechanic/theme-change.js).
+///
+/// The stamp is of content, not of times: the names and bytes of the
+/// theme's files, left out the ones no screen draws ([`drawn`]). It was
+/// the newest write time of any file under the folder, so a run's ledger
+/// line, a record, a lock, or the same pictures staged again with new
+/// times each started the model on the screen again (GitHub issue 90).
 pub(crate) fn theme_times(paths: &Paths, game: &str) -> Vec<(String, u64)> {
     own_themes(paths, game)
         .into_iter()
-        .map(|(id, dir)| (id, newest_ms(&dir)))
+        .map(|(id, dir)| (id, stamp(&dir)))
         .collect()
 }
 
-/// The time, in ms since 1970, the newest file under `dir` (or `dir`
-/// itself) was written; 0 when none can be read.
-fn newest_ms(dir: &Path) -> u64 {
+/// Whether the screen draws from a theme's file `rel` (its path under the
+/// theme's folder): not a file whose name starts with a dot, the record of
+/// what a picture was made from, the frame checks' report, a lock, a
+/// ledger, a pose's or a sheet's record, or a text log.
+fn drawn(rel: &Path) -> bool {
+    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if rel
+        .components()
+        .any(|c| c.as_os_str().to_str().is_some_and(|p| p.starts_with('.')))
+    {
+        return false;
+    }
+    if matches!(name, "made-from.txt" | "frame-checks.txt") {
+        return false;
+    }
+    !matches!(
+        rel.extension().and_then(|e| e.to_str()),
+        Some("jsonl" | "json" | "lock" | "log" | "toml" | "tmp")
+    )
+}
+
+/// A file's content hash, kept by its path, length and write time so a
+/// poll reads only the files that changed.
+static HASHES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Hashed>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A file's length and write time when it was read, and its content hash.
+type Hashed = (u64, std::time::SystemTime, [u8; 32]);
+
+fn content_hash(f: &Path) -> Option<[u8; 32]> {
+    let m = std::fs::metadata(f).ok()?;
+    let key = (m.len(), m.modified().ok()?);
+    if let Ok(h) = HASHES.lock()
+        && let Some((len, at, hash)) = h.get(f)
+        && (*len, *at) == key
+    {
+        return Some(*hash);
+    }
+    let hash = *blake3::hash(&std::fs::read(f).ok()?).as_bytes();
+    if let Ok(mut h) = HASHES.lock() {
+        h.insert(f.to_owned(), (key.0, key.1, hash));
+    }
+    Some(hash)
+}
+
+/// A stamp of what the screen draws from the theme folder `dir`: a hash of
+/// each drawn file's path and content, in path order, cut to 53 bits so it
+/// is a whole number in JSON. 0 when nothing can be read.
+fn stamp(dir: &Path) -> u64 {
     let mut files = Vec::new();
     crate::files::walk_lenient(dir, &mut files);
-    files
-        .iter()
-        .filter_map(|f| std::fs::metadata(f).ok()?.modified().ok())
-        .chain(std::fs::metadata(dir).ok().and_then(|m| m.modified().ok()))
-        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .max()
-        .unwrap_or(0)
+    let mut rels: Vec<(PathBuf, PathBuf)> = files
+        .into_iter()
+        .filter_map(|f| Some((f.strip_prefix(dir).ok()?.to_owned(), f)))
+        .filter(|(rel, f)| f.is_file() && drawn(rel))
+        .collect();
+    rels.sort();
+    if rels.is_empty() {
+        return 0;
+    }
+    let mut h = blake3::Hasher::new();
+    for (rel, f) in &rels {
+        h.update(rel.to_string_lossy().as_bytes());
+        h.update(&[0]);
+        h.update(&content_hash(f).unwrap_or([0; 32]));
+    }
+    let b = h.finalize();
+    let mut eight = [0u8; 8];
+    eight.copy_from_slice(&b.as_bytes()[..8]);
+    u64::from_le_bytes(eight) >> 11
 }
 
 pub(crate) fn file(paths: &Paths, repo: &Path, game: &str, name: &str) -> Result<Response> {
@@ -727,7 +790,7 @@ pub(crate) fn file_in(
     if name == "themes/index.json" {
         let list: Vec<Value> = own
             .iter()
-            .map(|(id, dir)| json!({ "id": id, "stamp": newest_ms(dir) }))
+            .map(|(id, dir)| json!({ "id": id, "stamp": stamp(dir) }))
             .collect();
         return Ok(Response::game_file(
             "application/json",
@@ -772,6 +835,55 @@ pub(crate) fn file_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 90: a theme's stamp is of what the screen draws. A
+    /// run's ledger line, a pose's record, a making marker, a lock, the
+    /// made-from record and the same picture written again with a new time
+    /// leave it as it was; a changed picture or art.txt moves it.
+    #[test]
+    fn a_themes_stamp_moves_only_with_what_the_screen_draws() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("theme");
+        std::fs::create_dir_all(t.join("art")).unwrap();
+        std::fs::create_dir_all(t.join("poses")).unwrap();
+        std::fs::write(t.join("art.txt"), "pic a art/a.png\n").unwrap();
+        std::fs::write(t.join("art/a.png"), b"picture one").unwrap();
+        let first = stamp(&t);
+        assert_ne!(first, 0);
+        assert!(first < (1u64 << 53), "a whole number in JSON");
+        for (f, body) in [
+            ("ledger.jsonl", "{\"event\":\"submitted\"}\n"),
+            ("poses/P1.making.json", "{\"state\":\"making\"}"),
+            ("poses/P1.toml", "cell = \"P1\"\n"),
+            ("poses/P1.candidates.jsonl", "{}\n"),
+            ("run.lock", "1"),
+            ("made-from.txt", "a.png from P1\n"),
+            ("frame-checks.txt", "ok\n"),
+            (".staged.json", "{}"),
+        ] {
+            std::fs::write(t.join(f), body).unwrap();
+            assert_eq!(stamp(&t), first, "{f} is not drawn");
+        }
+        // The same picture written again, with a later time.
+        std::fs::write(t.join("art/a.png"), b"picture one").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(t.join("art/a.png"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(stamp(&t), first, "the same bytes are the same theme");
+        // A new picture, and a changed art.txt, each move it.
+        std::fs::write(t.join("art/a.png"), b"picture two").unwrap();
+        let second = stamp(&t);
+        assert_ne!(second, first);
+        std::fs::write(t.join("art.txt"), "pic a art/a.png\npic b art/a.png\n").unwrap();
+        assert_ne!(stamp(&t), second);
+        assert!(drawn(Path::new("art/a.png")) && drawn(Path::new("look.txt")));
+        assert!(!drawn(Path::new("poses/P1.toml")) && !drawn(Path::new(".staged.json")));
+    }
+
     use crate::test_paths as paths;
 
     #[test]
@@ -985,12 +1097,14 @@ mod tests {
             assert_eq!(v["themes"][0]["id"], "night", "{v}");
             v["themes"][0]["stamp"].as_u64().unwrap()
         };
+        // The stamp is of the theme's content (GitHub issue 90), so the
+        // new picture moves it and the old one written again does not.
         write(b"old picture", 2_000);
         let before = stamp();
-        assert_eq!(before, 2_000_000);
+        write(b"old picture", 2_500);
+        assert_eq!(stamp(), before, "the same picture, a later time");
         write(b"new picture", 3_000);
         let after = stamp();
-        assert_eq!(after, 3_000_000);
         assert_ne!(
             before, after,
             "the same stamp: the page would ask the old address"

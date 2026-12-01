@@ -49,6 +49,7 @@
 import { NesPlayer } from "./nesplayer.js";
 import { waitForModel } from "./model-load.js";
 import { cardGame, ofThisGame, gamePage } from "./card-game.js";
+import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -3366,7 +3367,7 @@ function setPictures(p, by = "person") {
   show.pictures = p;
   show.by = by;
   sel.value = p;
-  themeSeen = themeTimes[p] ?? null;
+  themeReset(themeShown);
   // The model's page lists the themes as it opens: one the server offered
   // only since (a row naming its folder) needs the page opened again.
   if (p !== "game" && !modelLooks.has(p)) void loadModel(`The theme ${p}.`);
@@ -3454,8 +3455,7 @@ async function applyAsk(a) {
 // A theme's newest file time, from the server: a change reloads the model
 // in the theme as it is now.
 let themeTimes = {};
-let themeSeen = null;
-let themeReload = 0;
+const themeShown = themeWatch();
 let asking = false;
 async function poll() {
   if (asking) return;
@@ -3468,14 +3468,16 @@ async function poll() {
     if (a && typeof a.seq === "number" && a.seq > applied) await applyAsk(a);
     void followWork(s.work);
     const t = themeTimes[show.pictures];
-    if (show.pictures !== "game" && t !== undefined) {
-      if (themeSeen === null) themeSeen = t;
-      else if (t !== themeSeen && performance.now() - themeReload > 2000) {
-        themeSeen = t;
-        themeReload = performance.now();
-        note(`The theme ${show.pictures} changed: showing it again.`, 8000);
-        void loadModel(`The theme ${show.pictures} as it is now.`);
-      }
+    // A changed theme is shown once its change has settled
+    // (theme-change.js), and a clip keeps the frame it was on: a theme
+    // being made no longer starts the model again on each file it writes
+    // (GitHub issue 90).
+    if (show.pictures !== "game" && themeChanged(themeShown, t, performance.now())) {
+      const at = mode === "clip" && clip ? clip.f : null;
+      note(`The theme ${show.pictures} changed: showing it again.`, 8000);
+      void loadModel(`The theme ${show.pictures} as it is now.`).then(() => {
+        if (at !== null && mode === "clip" && clip) seekClip(at, true);
+      });
     }
   } catch (e) { /* the next poll */ }
   finally { asking = false; }
@@ -3758,7 +3760,7 @@ async function main() {
   setOpacity(show.opacity);
   const first = await api("api/screen").catch(() => null);
   themeTimes = first?.themes ?? {};
-  themeSeen = themeTimes[show.pictures] ?? null;
+  themeReset(themeShown);
   drawFollow();
   const a = first?.ask;
   requestAnimationFrame(frame);
