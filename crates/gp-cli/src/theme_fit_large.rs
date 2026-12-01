@@ -138,10 +138,7 @@ struct Drawn {
 /// owner 2026-11-30: the drinking guest's nose cut off where the
 /// original's mug stood).
 fn enhanced(sheets: &Path, cell: &str) -> bool {
-    sheets
-        .join("cells")
-        .join(format!("{cell}.enhanced.json"))
-        .is_file()
+    enhanced_record(sheets, cell).is_file()
 }
 
 /// How `gp theme fit --large` fits a picture (`--fit`), written for each
@@ -663,6 +660,13 @@ fn theme_cut(
     scale: u32,
     at: [u32; 2],
 ) -> Rgba {
+    // A picture in one colour bank (`NAME@BANK`) is cut by its own
+    // recolours where the theme gives any, else by its code's, as the
+    // board recolours it.
+    let name = match gp_look::board::split_banked(name) {
+        Some((base, _)) if !rules.recolor.iter().any(|r| r.build == name) => base,
+        _ => name,
+    };
     for rc in rules.recolor.iter().filter(|r| r.build == name) {
         let Some([x0, y0, x1, y1]) = rc.area else {
             continue;
@@ -816,13 +820,19 @@ pub(crate) const MAKE_AGAIN: &str = "make-again.json";
 pub(crate) const MAKE_AGAIN_FORMAT: &str = "gp-make-again 1";
 
 /// A picture on the make-again list: the game picture, the sheet and cell
-/// it was fitted from, and how well it matched the outline (1 is exactly).
+/// it was fitted from, how well it matched the outline (1 is exactly; none
+/// when the local kit holds no outline for it), and the frame checks it
+/// failed as `CHECK: WHAT IT SAW` (row enhanced-frame-checks; the outline
+/// among them when under the least).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Again {
     pub picture: String,
     pub sheet: String,
     pub cell: String,
-    pub outline: f64,
+    #[serde(default)]
+    pub outline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
 }
 
 /// The make-again list in a sheets folder; empty when there is none.
@@ -886,7 +896,19 @@ struct Fits {
     scores: BTreeMap<String, f64>,
     again: Vec<Again>,
     unknown: Vec<String>,
+    /// Each picture fitted from a cell, its cell, its outline match and
+    /// the frame checks it fails (crate::theme_frame_checks).
+    checked: Vec<Checked>,
 }
+
+/// A picture fitted from a cell: its name, its cell, its outline match
+/// and the frame checks it fails.
+type Checked = (
+    String,
+    String,
+    Option<f64>,
+    Vec<crate::theme_frame_checks::Finding>,
+);
 
 impl Fits {
     /// The picture fitted `by`'s way: with `--fit model` as it is, its
@@ -926,7 +948,8 @@ impl Fits {
                         picture: name.to_owned(),
                         sheet: from.0.to_owned(),
                         cell: from.1.to_owned(),
-                        outline: v,
+                        outline: Some(v),
+                        why: Vec::new(),
                     });
                 }
             }
@@ -934,6 +957,96 @@ impl Fits {
         }
         img
     }
+
+    /// The frame checks on `img`, fitted as `name` (the name [`Fits::fit`]
+    /// measured it by) from sheet and cell `from`, before the theme's own
+    /// cuts (a glass cut out is meant). A picture that fails one goes on
+    /// the make-again list with what each check saw.
+    #[allow(clippy::too_many_arguments)]
+    fn check(
+        &mut self,
+        by: FitBy,
+        name: &str,
+        from: (&str, &str),
+        img: &Rgba,
+        size: [u32; 2],
+        scale: u32,
+        pens: Option<&[u8]>,
+        reference: Option<&Rgba>,
+    ) {
+        let outline = self.scores.get(name).copied();
+        let found = crate::theme_frame_checks::check(&crate::theme_frame_checks::Frame {
+            img,
+            size,
+            scale,
+            outline: outline.map(|v| (v, by.least)),
+            // `--fit outline` drew a dark outline round what it conformed.
+            outlined: matches!(by.way, FitWay::Outline) && outline.is_some(),
+            pens,
+            reference,
+        });
+        if !found.is_empty() {
+            let why: Vec<String> = found
+                .iter()
+                .map(|f| format!("{}: {}", f.check, f.says))
+                .collect();
+            match self.again.iter_mut().find(|a| a.picture == name) {
+                Some(a) => a.why = why,
+                None => self.again.push(Again {
+                    picture: name.to_owned(),
+                    sheet: from.0.to_owned(),
+                    cell: from.1.to_owned(),
+                    outline,
+                    why,
+                }),
+            }
+        }
+        self.checked
+            .push((name.to_owned(), from.1.to_owned(), outline, found));
+    }
+}
+
+/// A cell's enhance record (CELL.enhanced.json in the sheets' cells/),
+/// which an enhance run writes beside the cell it pasted.
+fn enhanced_record(sheets: &Path, cell: &str) -> PathBuf {
+    sheets.join("cells").join(format!("{cell}.enhanced.json"))
+}
+
+/// The character reference a cell's enhanced frame was made with: the
+/// first `--character` picture its record names that is still there.
+fn reference_of(sheets: &Path, cell: &str) -> Option<Rgba> {
+    let t = fs::read_to_string(enhanced_record(sheets, cell)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+    v["character"]
+        .as_array()?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find_map(|f| Rgba::load(Path::new(f)).ok())
+}
+
+/// A board sprite's pens by its picture's name (`sprite-ENTITY-CODE`),
+/// from the board's art, read once; None for another picture or with no
+/// ROM to read it from.
+fn pens_for(
+    name: &str,
+    pens_of: &mut BTreeMap<String, Option<Vec<u8>>>,
+    art: &mut Option<Option<gp_look::board::BoardArt>>,
+    load: impl FnOnce() -> Option<gp_look::board::BoardArt>,
+) -> Option<Vec<u8>> {
+    if !name.starts_with("sprite-") {
+        return None;
+    }
+    if let Some(p) = pens_of.get(name) {
+        return p.clone();
+    }
+    let art = art.get_or_insert_with(load);
+    let code = name
+        .rsplit('-')
+        .next()
+        .and_then(|c| u16::from_str_radix(c, 16).ok());
+    let p = code.and_then(|c| art.as_ref()?.sprite_pens(c));
+    pens_of.insert(name.to_owned(), p.clone());
+    p
 }
 
 /// The original's outline of a game picture in its frame.
@@ -944,7 +1057,7 @@ fn shape_for<'a>(
     frame: usize,
 ) -> Option<&'a crate::theme_geometry::Shape> {
     let l = local?;
-    if let Some(s) = l.board_shapes.get(name) {
+    if let Some(s) = by_name(&l.board_shapes, name) {
         return Some(s);
     }
     l.shapes.get(&slot.id)?.get(frame)?.as_ref()
@@ -1212,8 +1325,17 @@ fn built_not_drawn(m: &gp_model::Model, slot: &ArtSlot) -> String {
     }
 }
 
+/// A game picture's entry in the local part, by its name; a picture in
+/// one colour bank (`NAME@BANK`) with none takes its code's, whose body
+/// and outline are the same in every bank.
+fn by_name<'a, T>(map: &'a BTreeMap<String, T>, name: &str) -> Option<&'a T> {
+    map.get(name)
+        .or_else(|| gp_look::board::split_banked(name).and_then(|(base, _)| map.get(base)))
+}
+
 /// A file name for a game picture's art: its name without `.png`, kept to
-/// letters, digits, `-` and `_`.
+/// letters, digits, `-` and `_` (the fit writes a banked picture's `@` as
+/// `-bank`: `sprite-cab-4d@2` is `art/sprite-cab-4d-bank2.png`).
 fn art_file(name: &str) -> String {
     let stem = name.strip_suffix(".png").unwrap_or(name);
     let s: String = stem
@@ -1290,7 +1412,7 @@ fn cell_pictures(
 /// The original's body of a game picture in its frame, game pixels.
 fn body_of(local: Option<&Local>, slot: &ArtSlot, name: &str, frame: usize) -> Option<Body> {
     let l = local?;
-    if let Some(b) = l.board_bodies.get(name) {
+    if let Some(b) = by_name(&l.board_bodies, name) {
         return Some(*b);
     }
     l.bodies.get(&slot.id)?.get(frame).copied().flatten()
@@ -1445,6 +1567,147 @@ pub(crate) fn copy_for(
     CopyTo::Name(to.to_owned(), with.iter().cloned().chain(mapped).collect())
 }
 
+/// A fitted part's copy beside another figure's own picture of its name
+/// ([`CopyTo::Beside`]): the name, the pictures its `#+ with` line names,
+/// its size and offset and its art file.
+pub(crate) type BesideLine = (String, Vec<String>, ([u32; 2], [i64; 2]), String);
+
+/// The theme's rules after a fit: `old`'s lines with each drawn picture's
+/// `pic` and `#+ recolor` lines left out (and the `pic` lines of names an
+/// earlier fit copied a part to that this one doesn't, `not_copied`) and
+/// the scale set, then a `pic` line for each drawn picture (`drawn`, its
+/// size and offset; `files`, its art), under its own name: a picture in one
+/// colour bank under its banked name (`sprite-ENTITY-CODE@BANK`), so its
+/// code's picture in the other banks keeps its lines (row
+/// board-picture-by-colour-bank). A part several cast members share
+/// (`with_of`, the pictures of its own member's figure) gets its `#+ with`
+/// line, in place of any an earlier fit wrote for the same figure; each
+/// copy `beside` another figure's picture gets one of its own.
+#[allow(clippy::too_many_arguments)]
+fn fitted_rules(
+    old: &str,
+    has_scale: bool,
+    scale: u32,
+    drawn: &BTreeMap<String, ([u32; 2], [i64; 2])>,
+    files: &BTreeMap<String, String>,
+    with_of: &BTreeMap<String, Vec<String>>,
+    beside: &[BesideLine],
+    not_copied: &BTreeSet<String>,
+    from_cells: bool,
+) -> Result<String> {
+    let mut text = String::new();
+    let mut wrote_scale = false;
+    for l in old.lines() {
+        let t = l.trim_start();
+        if let Some(rest) = t.strip_prefix("pic ")
+            && rest
+                .split_whitespace()
+                .next()
+                .is_some_and(|b| drawn.contains_key(b) || not_copied.contains(b))
+        {
+            continue;
+        }
+        // A shared part's `#+ with` lines an earlier fit wrote for the same
+        // figure (naming one of the pictures it names now): written again
+        // below for a part fitted now. Another figure's line for the name
+        // stays (row drinkers-share-the-mug-half-picture).
+        if let Some(rest) = t.strip_prefix("#+ with ") {
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            let rule = w.iter().position(|x| matches!(*x, "pic" | "also"));
+            let k = rule.unwrap_or(0);
+            let same = |b: &str, now: &[String]| {
+                w.get(k + 1).is_some_and(|n| *n == b)
+                    && w[..k].iter().any(|p| now.iter().any(|x| x.as_str() == *p))
+            };
+            if rule.is_some()
+                && (with_of.iter().any(|(b, now)| same(b, now))
+                    || beside.iter().any(|(b, now, _, _)| same(b, now)))
+            {
+                continue;
+            }
+        }
+        // A recolored sprite is drawn as the board draws it, so the page
+        // would show the original in place of our picture: its recolor
+        // lines go (our picture already holds the same cut, theme_cut),
+        // each kept as a note the next fit reads its cut from again (row
+        // fit-keeps-cut-rules: a refit lost the glass and tap cuts).
+        if let Some(rest) = t.strip_prefix("#+ recolor ")
+            && rest
+                .split_whitespace()
+                .next()
+                .is_some_and(|b| drawn.contains_key(b))
+        {
+            let note = format!("{FIT_CUT}recolor {}", rest.trim_end());
+            if !old.lines().any(|o| o.trim() == note) && !text.lines().any(|o| o == note) {
+                let _ = writeln!(text, "{note}");
+            }
+            continue;
+        }
+        if t.starts_with("scale ") {
+            let _ = writeln!(text, "scale {scale}");
+            wrote_scale = true;
+            continue;
+        }
+        let _ = writeln!(text, "{l}");
+        if t == "gp-art 1" && !has_scale {
+            let _ = writeln!(text, "scale {scale}");
+            wrote_scale = true;
+        }
+    }
+    if !wrote_scale {
+        bail!("it doesn't start with `gp-art 1`");
+    }
+    let _ = writeln!(
+        text,
+        "\n# Fitted by `gp theme fit --large` from {}: one line per game picture, placed by the original's body.",
+        if from_cells {
+            "the sheets' cells"
+        } else {
+            "the sheets"
+        }
+    );
+    for (name, (size, offset)) in drawn {
+        // A part several cast members share holds only in the figure of
+        // the member it was drawn for: the others keep their own.
+        let with = with_of
+            .get(name)
+            .map_or_else(String::new, |w| format!("#+ with {} ", w.join(" ")));
+        let _ = writeln!(
+            text,
+            "{with}pic {name} {} {} {} {} {}",
+            files[name], size[0], size[1], offset[0], offset[1]
+        );
+        // A banked part keeps what the theme lays over the plain one (its
+        // own mug on a hand): the plain name's `also` lines, by this name.
+        if let Some((plain, _)) = name.split_once('@') {
+            for l in old.lines() {
+                let t = l.trim_start();
+                if let Some(rest) = t.strip_prefix("also ")
+                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
+                    && b == plain
+                    && !text.contains(&format!("{with}also {name} {more}"))
+                {
+                    let _ = writeln!(text, "{with}also {name} {more}");
+                }
+            }
+        }
+    }
+    for (name, held, (size, offset), f) in beside {
+        let _ = writeln!(
+            text,
+            "#+ with {} pic {name} {f} {} {} {} {}",
+            held.join(" "),
+            size[0],
+            size[1],
+            offset[0],
+            offset[1]
+        );
+    }
+    gp_present::art::ArtRules::read(&text)
+        .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
+    Ok(text)
+}
+
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn fit_large(
@@ -1481,8 +1744,11 @@ pub(crate) fn fit_large(
     };
     let tdir = crate::theme_kit::template_dir(game)?;
     // A board sprite's name in --bank's colour bank; other names as given.
+    // A frame of the kit already in one colour bank (`NAME@BANK`) keeps it.
     let banked = |n: &str| match bank {
-        Some(b) if n.starts_with("sprite-") => format!("{n}@{b}"),
+        Some(b) if n.starts_with("sprite-") && gp_look::board::split_banked(n).is_none() => {
+            format!("{n}@{b}")
+        }
         _ => n.to_owned(),
     };
     let mut pens_of: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
@@ -1617,6 +1883,9 @@ pub(crate) fn fit_large(
     let mut missing: Vec<String> = Vec::new();
     let mut built = None;
     let mut fits = Fits::default();
+    // The board's art for the frame checks' pens, read once when a board
+    // sprite is fitted; None with no ROM to read it from.
+    let mut checks_art: Option<Option<gp_look::board::BoardArt>> = None;
     for s in &manifest.sheets {
         let Some(img) = crate::theme_sheet::filled(sheets, s)? else {
             missing.extend(
@@ -1645,6 +1914,7 @@ pub(crate) fn fit_large(
                 record.push(format!("locked {} (approved pose)", c.cell));
                 continue;
             }
+            let reference = reference_of(sheets, &c.cell);
             // A figure's pose drawn whole: placed by its parts' bodies,
             // then cut at their seams, each picture once.
             if !c.parts.is_empty() {
@@ -1746,7 +2016,7 @@ pub(crate) fn fit_large(
                     // A part stays where the figure put it, beside the
                     // others: with --fit outline cut to its outline, never
                     // moved.
-                    let shape = local.as_ref().and_then(|l| l.board_shapes.get(&name));
+                    let shape = local.as_ref().and_then(|l| by_name(&l.board_shapes, &name));
                     let img = fits.fit(
                         by,
                         img,
@@ -1756,6 +2026,19 @@ pub(crate) fn fit_large(
                         gp_look::board::SPRITE_SIZE,
                         scale,
                         false,
+                    );
+                    let pens = pens_for(&name, &mut pens_of, &mut checks_art, || {
+                        crate::theme_board::board_art(&tdir, rom, paths).ok()
+                    });
+                    fits.check(
+                        by,
+                        &out_name,
+                        (&s.id, &c.cell),
+                        &img,
+                        gp_look::board::SPRITE_SIZE,
+                        scale,
+                        pens.as_deref(),
+                        reference.as_ref(),
                     );
                     // The theme's prop is laid over the part, so the part
                     // keeps its body under it, uncut (body-under-prop). A
@@ -1875,6 +2158,23 @@ pub(crate) fn fit_large(
                     scale,
                     true,
                 );
+                let pens = if board {
+                    pens_for(name, &mut pens_of, &mut checks_art, || {
+                        crate::theme_board::board_art(&tdir, rom, paths).ok()
+                    })
+                } else {
+                    None
+                };
+                fits.check(
+                    by,
+                    &banked(name),
+                    (&s.id, &c.cell),
+                    &pic,
+                    size,
+                    scale,
+                    pens.as_deref(),
+                    reference.as_ref(),
+                );
                 let whole = pic.clone();
                 let uncut = enhanced(sheets, &c.cell);
                 let pic = if uncut {
@@ -1968,7 +2268,12 @@ pub(crate) fn fit_large(
                 continue;
             };
             for (slot_id, codes) in &l.board_frames {
-                if !codes.iter().any(|c| c == code) {
+                // A code shown in several colour banks is a frame a bank
+                // there (`1e@0`): its code is what is shown.
+                if !codes
+                    .iter()
+                    .any(|c| c.split_once('@').map_or(c.as_str(), |(c, _)| c) == code)
+                {
                     continue;
                 }
                 // The board's name of the slot's sprite at this code.
@@ -2073,11 +2378,15 @@ pub(crate) fn fit_large(
     // `pic` line, in place of any it had; every other line stays.
     fs::create_dir_all(theme.join("art"))?;
     let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut hashes: BTreeMap<String, String> = BTreeMap::new();
     for (name, d) in &drawn {
         let f = art_file(&name.replace('@', "-bank"));
-        fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
+        let png = d.img.png();
+        hashes.insert(name.clone(), crate::theme_frame_checks::hash(&png));
+        fs::write(theme.join(&f), png).with_context(|| format!("writing {f}"))?;
         files.insert(name.clone(), f);
     }
+    write_checks(&theme, &fits.checked, &hashes)?;
     // A copy beside another figure's picture: its own file, named by the
     // figure's first picture.
     let mut beside_files: Vec<String> = Vec::new();
@@ -2088,115 +2397,27 @@ pub(crate) fn fit_large(
         fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
         beside_files.push(f);
     }
-    let mut text = String::new();
-    let mut wrote_scale = false;
-    for l in old.lines() {
-        let t = l.trim_start();
-        if let Some(rest) = t.strip_prefix("pic ")
-            && rest
-                .split_whitespace()
-                .next()
-                .is_some_and(|b| drawn.contains_key(b) || not_copied.contains(b))
-        {
-            continue;
-        }
-        // A shared part's `#+ with` lines an earlier fit wrote for the same
-        // figure (naming one of the pictures it names now): written again
-        // below for a part fitted now. Another figure's line for the name
-        // stays (row drinkers-share-the-mug-half-picture).
-        if let Some(rest) = t.strip_prefix("#+ with ") {
-            let w: Vec<&str> = rest.split_whitespace().collect();
-            let rule = w.iter().position(|x| matches!(*x, "pic" | "also"));
-            let k = rule.unwrap_or(0);
-            let same = |b: &str, now: &[String]| {
-                w.get(k + 1).is_some_and(|n| *n == b)
-                    && w[..k].iter().any(|p| now.iter().any(|x| x.as_str() == *p))
-            };
-            if rule.is_some()
-                && (with_of.iter().any(|(b, now)| same(b, now))
-                    || beside.iter().any(|(b, now, _)| same(b, now)))
-            {
-                continue;
-            }
-        }
-        // A recolored sprite is drawn as the board draws it, so the page
-        // would show the original in place of our picture: its recolor
-        // lines go (our picture already holds the same cut, theme_cut),
-        // each kept as a note the next fit reads its cut from again (row
-        // fit-keeps-cut-rules: a refit lost the glass and tap cuts).
-        if let Some(rest) = t.strip_prefix("#+ recolor ")
-            && rest
-                .split_whitespace()
-                .next()
-                .is_some_and(|b| drawn.contains_key(b))
-        {
-            let note = format!("{FIT_CUT}recolor {}", rest.trim_end());
-            if !old.lines().any(|o| o.trim() == note) && !text.lines().any(|o| o == note) {
-                let _ = writeln!(text, "{note}");
-            }
-            continue;
-        }
-        if t.starts_with("scale ") {
-            let _ = writeln!(text, "scale {scale}");
-            wrote_scale = true;
-            continue;
-        }
-        let _ = writeln!(text, "{l}");
-        if t == "gp-art 1" && !has_scale {
-            let _ = writeln!(text, "scale {scale}");
-            wrote_scale = true;
-        }
-    }
-    if !wrote_scale {
-        bail!("{} doesn't start with `gp-art 1`", art_path.display());
-    }
-    let _ = writeln!(
-        text,
-        "\n# Fitted by `gp theme fit --large` from {}: one line per game picture, placed by the original's body.",
-        manifest
-            .sheets
-            .first()
-            .map_or("the sheets", |_| "the sheets' cells")
-    );
-    for (name, d) in &drawn {
-        // A part several cast members share holds only in the figure of
-        // the member it was drawn for: the others keep their own.
-        let with = with_of
-            .get(name)
-            .map_or_else(String::new, |w| format!("#+ with {} ", w.join(" ")));
-        let _ = writeln!(
-            text,
-            "{with}pic {name} {} {} {} {} {}",
-            files[name], d.size[0], d.size[1], d.offset[0], d.offset[1]
-        );
-        // A banked part keeps what the theme lays over the plain one (its
-        // own mug on a hand): the plain name's `also` lines, by this name.
-        if let Some((plain, _)) = name.split_once('@') {
-            for l in old.lines() {
-                let t = l.trim_start();
-                if let Some(rest) = t.strip_prefix("also ")
-                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
-                    && b == plain
-                    && !text.contains(&format!("{with}also {name} {more}"))
-                {
-                    let _ = writeln!(text, "{with}also {name} {more}");
-                }
-            }
-        }
-    }
-    for ((name, held, d), f) in beside.iter().zip(&beside_files) {
-        let _ = writeln!(
-            text,
-            "#+ with {} pic {name} {f} {} {} {} {}",
-            held.join(" "),
-            d.size[0],
-            d.size[1],
-            d.offset[0],
-            d.offset[1]
-        );
-    }
-    gp_present::art::ArtRules::read(&text)
-        .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
+    let placed: BTreeMap<String, ([u32; 2], [i64; 2])> = drawn
+        .iter()
+        .map(|(n, d)| (n.clone(), (d.size, d.offset)))
+        .collect();
+    let beside: Vec<BesideLine> = beside
+        .into_iter()
+        .zip(beside_files)
+        .map(|((n, held, d), f)| (n, held, (d.size, d.offset), f))
+        .collect();
+    let text = fitted_rules(
+        &old,
+        has_scale,
+        scale,
+        &placed,
+        &files,
+        &with_of,
+        &beside,
+        &not_copied,
+        !manifest.sheets.is_empty(),
+    )
+    .map_err(|e| anyhow::anyhow!("{}: {e}", art_path.display()))?;
     fs::write(&art_path, &text)?;
 
     // The record: each cell or picture and the game pictures it gave,
@@ -2304,19 +2525,39 @@ pub(crate) fn fit_large(
             fits.unknown.join(", ")
         );
     }
-    if !fits.again.is_empty() {
-        let list: Vec<String> = fits
-            .again
-            .iter()
-            .map(|a| format!("{} {:.0}%", a.picture, a.outline * 100.0))
-            .collect();
+    let under: Vec<String> = fits
+        .again
+        .iter()
+        .filter_map(|a| {
+            a.outline
+                .filter(|v| *v < by.least)
+                .map(|v| format!("{} {:.0}%", a.picture, v * 100.0))
+        })
+        .collect();
+    if !under.is_empty() {
         let _ = write!(
             msg,
             "\n{} matched the outline under {:.0}% as fitted; make them again: {}",
-            fits.again.len(),
+            under.len(),
             by.least * 100.0,
-            list.join(", ")
+            under.join(", ")
         );
+    }
+    // The frame checks: each picture fitted from a cell, and what each
+    // check saw in those that fail one (on the make-again list below).
+    let failing: Vec<&Checked> = fits.checked.iter().filter(|c| !c.3.is_empty()).collect();
+    let _ = write!(
+        msg,
+        "\nframe checks (outline, key colour, light rim, colours against the character's reference, the original's pens) on {} pictures: {} pass",
+        fits.checked.len(),
+        fits.checked.len() - failing.len()
+    );
+    for (name, cell, _, found) in &failing {
+        let says: Vec<String> = found
+            .iter()
+            .map(|f| format!("{}: {}", f.check, f.says))
+            .collect();
+        let _ = write!(msg, "\n  {name} (cell {cell}): {}", says.join("; "));
     }
     if !scaled.is_empty() {
         let _ = write!(
@@ -2327,9 +2568,14 @@ pub(crate) fn fit_large(
             scaled.join(", ")
         );
     }
-    // The make-again list in the sheets folder: what this fit measured over
-    // what an earlier one listed.
-    let measured: BTreeSet<String> = fits.scores.keys().cloned().collect();
+    // The make-again list in the sheets folder: what this fit measured or
+    // checked over what an earlier one listed.
+    let measured: BTreeSet<String> = fits
+        .scores
+        .keys()
+        .cloned()
+        .chain(fits.checked.iter().map(|c| c.0.clone()))
+        .collect();
     let list = merge_again(read_make_again(sheets)?, &measured, &fits.again);
     write_make_again(sheets, by.least, &list)?;
     if !list.is_empty() {
@@ -2352,18 +2598,11 @@ pub(crate) fn fit_large(
         out.display(),
         tdir.display()
     );
-    let again: Vec<_> = fits
-        .again
-        .iter()
-        .map(|a| {
-            json!({ "picture": a.picture, "sheet": a.sheet, "cell": a.cell, "outline": a.outline })
-        })
-        .collect();
     Ok(Outcome::ok(
         json!({
             "theme": out, "scale": scale, "fitted": n, "missing": missing,
             "fit": by.way.word(), "outline": fits.scores,
-            "conformed": fits.conformed, "make_again": again, "no_outline": fits.unknown,
+            "conformed": fits.conformed, "make_again": fits.again, "no_outline": fits.unknown,
             "scaled_to_box": scaled,
             "character": chosen.as_ref().map(|c| json!({
                 "name": c.name, "slot": c.slot, "bank": c.bank, "bank_from": c.from.words(),
@@ -2372,6 +2611,42 @@ pub(crate) fn fit_large(
         }),
         msg,
     ))
+}
+
+/// The frame checks of this fit written to the theme's record
+/// (crate::theme_frame_checks::CHECKS_FILE), each picture with the hash of
+/// the file it was written as, merged over the record there: a picture not
+/// fitted now keeps its line.
+fn write_checks(
+    theme: &Path,
+    checked: &[Checked],
+    hashes: &BTreeMap<String, String>,
+) -> Result<()> {
+    use crate::theme_frame_checks::{CHECKS_FILE, CHECKS_FORMAT, line, read_line};
+    let path = theme.join(CHECKS_FILE);
+    let mut lines: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(t) = fs::read_to_string(&path) {
+        for l in t.lines().skip(1).filter(|l| !l.starts_with('#')) {
+            if let Some((name, ..)) = read_line(l) {
+                lines.insert(name, l.to_owned());
+            }
+        }
+    }
+    for (name, cell, _, found) in checked {
+        if let Some(sha) = hashes.get(name) {
+            lines.insert(name.clone(), line(name, cell, sha, found));
+        }
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut text = format!(
+        "{CHECKS_FORMAT}\n# The frame checks `gp theme fit --large` ran on each picture it fitted from a cell\n# (`gp theme look check` reads it): PICTURE CELL SHA256 then `ok` or what each failed check saw.\n"
+    );
+    for l in lines.values() {
+        let _ = writeln!(text, "{l}");
+    }
+    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -2409,6 +2684,7 @@ mod tests {
                 })
                 .collect(),
             mirrored: Vec::new(),
+            member: None,
         };
         let cells = [
             cell("A01", "rider standing", &["1a", "22", "23"]),
@@ -2474,6 +2750,7 @@ mod tests {
                 })
                 .collect(),
             mirrored: Vec::new(),
+            member: None,
         };
         let cells = [
             cell(
@@ -2629,6 +2906,137 @@ mod tests {
         for bad in ["hole", "plate=12", "plate=zzzzzz", "holes=1"] {
             assert!(Letters::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_fits_frame_checks_are_recorded_over_the_last() {
+        use crate::theme_frame_checks::{Finding, read_line};
+        let t = tempfile::tempdir().unwrap();
+        let key = Finding {
+            check: "key",
+            says: "20 key-colour pixels left".into(),
+        };
+        let first = vec![
+            (
+                "sprite-rooftop-01".to_owned(),
+                "A".to_owned(),
+                Some(0.9),
+                vec![key.clone()],
+            ),
+            (
+                "sprite-rooftop-02".to_owned(),
+                "B".to_owned(),
+                None,
+                Vec::new(),
+            ),
+        ];
+        let hashes: BTreeMap<String, String> = [
+            ("sprite-rooftop-01".to_owned(), "aa".to_owned()),
+            ("sprite-rooftop-02".to_owned(), "bb".to_owned()),
+        ]
+        .into();
+        write_checks(t.path(), &first, &hashes).unwrap();
+        // A second fit of one cell: its line replaced, the other kept.
+        let again = vec![(
+            "sprite-rooftop-01".to_owned(),
+            "A".to_owned(),
+            Some(0.95),
+            Vec::new(),
+        )];
+        write_checks(
+            t.path(),
+            &again,
+            &[("sprite-rooftop-01".to_owned(), "cc".to_owned())].into(),
+        )
+        .unwrap();
+        let text =
+            fs::read_to_string(t.path().join(crate::theme_frame_checks::CHECKS_FILE)).unwrap();
+        assert!(
+            text.starts_with(crate::theme_frame_checks::CHECKS_FORMAT),
+            "{text}"
+        );
+        let read: Vec<_> = text
+            .lines()
+            .skip(1)
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(read_line)
+            .collect();
+        assert_eq!(read.len(), 2, "{text}");
+        assert_eq!((read[0].2.as_str(), read[0].3.len()), ("cc", 0), "{text}");
+        assert_eq!(read[1].2, "bb", "{text}");
+    }
+
+    /// A fit's frame checks take its outline match against `--outline`'s
+    /// least, and look for a light rim inside the dark outline only when
+    /// `--fit outline` drew one. A picture that fails one goes on the
+    /// make-again list with its sheet, cell and what the check saw; one
+    /// that passes doesn't (row enhanced-frame-checks).
+    #[test]
+    fn a_fits_frame_checks_take_its_outline_match() {
+        let img = figure(32, 32, [0; 4], [200, 150, 120, 255], (4, 4), (24, 24));
+        let mut fits = Fits::default();
+        fits.scores.insert("sprite-rooftop-01@3".into(), 0.6);
+        let by = FitBy {
+            way: FitWay::Model,
+            least: 0.8,
+        };
+        fits.check(
+            by,
+            "sprite-rooftop-01@3",
+            ("sheet-01", "A"),
+            &img,
+            [8, 8],
+            4,
+            None,
+            None,
+        );
+        fits.check(
+            by,
+            "sprite-rooftop-02",
+            ("sheet-01", "B"),
+            &img,
+            [8, 8],
+            4,
+            None,
+            None,
+        );
+        assert_eq!(fits.again.len(), 1, "{:?}", fits.again);
+        let a = &fits.again[0];
+        assert_eq!(
+            (a.picture.as_str(), a.sheet.as_str(), a.cell.as_str()),
+            ("sprite-rooftop-01@3", "sheet-01", "A")
+        );
+        assert_eq!(a.outline, Some(0.6));
+        assert!(
+            a.why.len() == 1 && a.why[0].starts_with("outline: "),
+            "{:?}",
+            a.why
+        );
+        let c = &fits.checked;
+        assert_eq!(
+            (c[0].0.as_str(), c[0].1.as_str()),
+            ("sprite-rooftop-01@3", "A")
+        );
+        assert_eq!(c[0].2, Some(0.6));
+        assert_eq!(
+            c[0].3.iter().map(|f| f.check).collect::<Vec<_>>(),
+            ["outline"]
+        );
+        assert!(c[1].2.is_none() && c[1].3.is_empty(), "{:?}", c[1]);
+
+        // The list keeps what each check saw, and a picture with no outline
+        // in the local kit that fails another check.
+        let d = tempfile::tempdir().unwrap();
+        let mut list = fits.again.clone();
+        list.push(Again {
+            picture: "sprite-rooftop-03".into(),
+            sheet: "sheet-01".into(),
+            cell: "C".into(),
+            outline: None,
+            why: vec!["key: 20 key-colour pixels left".into()],
+        });
+        write_make_again(d.path(), 0.8, &list).unwrap();
+        assert_eq!(read_make_again(d.path()).unwrap(), list);
     }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {
@@ -2931,7 +3339,8 @@ mod tests {
             picture: p.into(),
             sheet: "sheet-01".into(),
             cell: cell.into(),
-            outline: v,
+            outline: Some(v),
+            why: Vec::new(),
         };
         assert!(read_make_again(d.path()).unwrap().is_empty());
         let first = vec![
@@ -3080,5 +3489,109 @@ mod tests {
         assert_eq!(sheets_path(&s, home), p);
         assert_eq!(art_file("frame-1-0.png"), "art/frame-1-0.png");
         assert_eq!(art_file("sprite-cab-4d"), "art/sprite-cab-4d.png");
+    }
+
+    /// A frame of a code in one colour bank is fitted under its banked
+    /// name, its code's own picture in the other banks kept, and a plain
+    /// frame under the code's name as before (row
+    /// board-picture-by-colour-bank).
+    #[test]
+    fn a_banked_frame_is_fitted_under_its_banked_name() {
+        let old = "gp-art 1\nscale 2\npic sprite-player-1e art/old.png 32 32 0 0\n#+ recolor sprite-player-1e 3=-\npic sprite-player-1f art/old-1f.png 32 32 0 0\n";
+        let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> = [
+            ("sprite-player-1e@0".to_owned(), ([32, 32], [0, 0])),
+            ("sprite-player-1f".to_owned(), ([32, 40], [0, -8])),
+        ]
+        .into_iter()
+        .collect();
+        let files: BTreeMap<String, String> = drawn
+            .keys()
+            .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+            .collect();
+        assert_eq!(
+            files["sprite-player-1e@0"],
+            "art/sprite-player-1e-bank0.png"
+        );
+        let text = fitted_rules(
+            old,
+            true,
+            2,
+            &drawn,
+            &files,
+            &BTreeMap::new(),
+            &[],
+            &BTreeSet::new(),
+            true,
+        )
+        .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines.contains(&"pic sprite-player-1e@0 art/sprite-player-1e-bank0.png 32 32 0 0"),
+            "{text}"
+        );
+        assert!(
+            lines.contains(&"pic sprite-player-1f art/sprite-player-1f.png 32 40 0 -8"),
+            "{text}"
+        );
+        // The code's own picture and recolour hold in its other banks.
+        assert!(
+            lines.contains(&"pic sprite-player-1e art/old.png 32 32 0 0"),
+            "{text}"
+        );
+        assert!(lines.contains(&"#+ recolor sprite-player-1e 3=-"), "{text}");
+        assert!(!text.contains("old-1f.png"), "{text}");
+        // The banked picture's body and outline are its code's.
+        let bodies: BTreeMap<String, u8> =
+            [("sprite-player-1e".to_owned(), 7)].into_iter().collect();
+        assert_eq!(by_name(&bodies, "sprite-player-1e@0"), Some(&7));
+        assert_eq!(by_name(&bodies, "sprite-player-1f@0"), None);
+    }
+
+    /// A banked part several cast members share is written with its `#+
+    /// with` line, in place of the one an earlier fit wrote, and its
+    /// banked `also` copies hold in the same figure (rows
+    /// board-picture-by-colour-bank and pic-for-a-shared-part-by-its-figure).
+    #[test]
+    fn a_shared_banked_part_is_fitted_with_its_figures_with_line() {
+        let old = "gp-art 1\nscale 2\nalso sprite-guest-22 art/mug.png 8 8 0 0\n#+ with sprite-guest-1e@3 pic sprite-guest-22@3 art/old.png 16 16 0 0\n";
+        let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> =
+            [("sprite-guest-22@3".to_owned(), ([16, 16], [0, 0]))]
+                .into_iter()
+                .collect();
+        let files: BTreeMap<String, String> = drawn
+            .keys()
+            .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+            .collect();
+        let with_of: BTreeMap<String, Vec<String>> = [(
+            "sprite-guest-22@3".to_owned(),
+            vec![
+                "sprite-guest-1e@3".to_owned(),
+                "sprite-guest-1f@3".to_owned(),
+            ],
+        )]
+        .into_iter()
+        .collect();
+        let text = fitted_rules(
+            old,
+            true,
+            2,
+            &drawn,
+            &files,
+            &with_of,
+            &[],
+            &BTreeSet::new(),
+            true,
+        )
+        .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(!text.contains("art/old.png"), "{text}");
+        assert!(
+            lines.contains(&"#+ with sprite-guest-1e@3 sprite-guest-1f@3 pic sprite-guest-22@3 art/sprite-guest-22-bank3.png 16 16 0 0"),
+            "{text}"
+        );
+        assert!(
+            lines.contains(&"#+ with sprite-guest-1e@3 sprite-guest-1f@3 also sprite-guest-22@3 art/mug.png 8 8 0 0"),
+            "{text}"
+        );
     }
 }

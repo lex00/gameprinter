@@ -1502,6 +1502,68 @@ mod tests {
         assert_eq!(out.json["package"], "local/test");
     }
 
+    /// In every genre, a game gp game new makes has the sealed run as its
+    /// quest log's last row, with a session for its clips and gp sealed
+    /// score as what measures it (row new-game-gets-a-sealed-run-row).
+    #[test]
+    fn a_new_games_quest_log_ends_with_the_sealed_run() {
+        for genre in GENRES {
+            let d = tempfile::tempdir().unwrap();
+            let home = d.path().join("home");
+            let paths = Paths {
+                home: home.clone(),
+                store: home.join("store"),
+                roms: home.join("roms"),
+            };
+            fs::create_dir_all(paths.roms.join("nes")).unwrap();
+            let rom = paths.roms.join("nes/rooftop.nes");
+            fs::write(&rom, image()).unwrap();
+            let games = d.path().join("games");
+            fs::create_dir_all(&games).unwrap();
+            let a = New {
+                game: "rooftop",
+                rom: &rom,
+                genre,
+                title: Some("Rooftop"),
+                namespace: Some("someone"),
+                games: Some(&games),
+                source: None,
+                date: "2026-11-30",
+                draws: false,
+                own_id: true,
+            };
+            let out = run(&a, &paths).unwrap_or_else(|e| panic!("{genre}: {e:#}"));
+            let q: Vec<serde_json::Value> = serde_json::from_str(
+                &fs::read_to_string(home.join("mechanics/rooftop/queue.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(q.len(), out.json["quest_log"].as_array().unwrap().len());
+            let last = q.last().unwrap();
+            assert_eq!(last["mechanic"], "sealed-run", "{genre}: {q:?}");
+            assert_eq!(last["status"], "next", "{genre}");
+            let m = last["measure_needed"].as_str().unwrap_or_default();
+            assert!(
+                m.contains("gp sealed score") && m.contains("sealed/rooftop/"),
+                "{genre}: {m}"
+            );
+            assert!(
+                home.join("mechanics/rooftop/sealed-run/session.toml")
+                    .is_file(),
+                "{genre}"
+            );
+            // Only the sealed run says so: the others wait for a clip.
+            assert!(
+                q.iter()
+                    .filter(|r| r["mechanic"] != "sealed-run")
+                    .all(|r| !r["measure_needed"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("sealed")),
+                "{genre}: {q:?}"
+            );
+        }
+    }
+
     /// The id is the one `gp roms scan` gives the ROM (here from its file's
     /// name, and with the known list naming it, from that), so two people
     /// porting one ROM get one folder; another is refused, naming the line

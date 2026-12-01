@@ -50,7 +50,7 @@ pub struct ProgressArgs {
     /// in the background, and anything that waits for your yes. Reads only,
     /// in well under a second; works before a game exists (docs/progress.md,
     /// "What next").
-    #[arg(long, conflicts_with_all = ["run", "measure", "write_ignore"])]
+    #[arg(long, conflicts_with_all = ["run", "measure", "write_ignore", "propose_mapping"])]
     pub next: bool,
     /// With --next: the answer for one of your copies instead of a port: a
     /// theme (a folder under $GP_HOME/work/themes) or a new game (a copy
@@ -88,6 +88,16 @@ pub struct ProgressArgs {
     /// mapping names are left out of it. Needs `--run` and a measure.
     #[arg(long, value_name = "MAPPING")]
     pub write_ignore: Option<PathBuf>,
+    /// Write a proposed state mapping row for every game-state RAM byte the
+    /// last measure counts that the mapping doesn't name into this file
+    /// (never the mapping itself): the bytes grouped into numbers where one
+    /// carries into the next, each a flag, named values, decimal digits or
+    /// a number, from its values over the measure's playthrough replayed on
+    /// the original (docs/progress.md, "Proposing the rest of the mapping").
+    /// Each row's model path is left for an agent to name. Needs `--run` and
+    /// a measure.
+    #[arg(long, value_name = "FILE")]
+    pub propose_mapping: Option<PathBuf>,
     /// With `--measure`, the game's built module, for a model with hooks
     /// (gameprinter's hooks live in each game's module).
     #[arg(long)]
@@ -1627,6 +1637,39 @@ pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Out
     } else {
         f
     };
+    if let Some(file) = &args.propose_mapping {
+        let run = args
+            .run
+            .as_deref()
+            .context("--propose-mapping needs --run: the run's ROM, model and recordings")?;
+        let m = f
+            .measured
+            .as_ref()
+            .context("--propose-mapping needs a measure: run with --measure first")?;
+        let game = template_dir(template)?;
+        let mdir = model_dir(
+            &game,
+            Some(&paths.home.join("work").join("serve").join(run)),
+        );
+        let bytes: BTreeSet<u16> = game_state(&f, m)
+            .difference(&f.named_ram)
+            .copied()
+            .collect();
+        let playthrough = args.playthrough.as_deref().unwrap_or(&m.playthrough);
+        let (n, of) = crate::mapping_propose::write(
+            paths,
+            &game,
+            &mdir,
+            file,
+            playthrough,
+            &bytes,
+            &f.labels,
+        )?;
+        notes.push(format!(
+            "wrote {n} proposed mapping rows for {of} unnamed game-state bytes to {}",
+            file.display()
+        ));
+    }
     let v = json_of(&f);
     let mut text = text_of(&f, &v);
     for n in notes {

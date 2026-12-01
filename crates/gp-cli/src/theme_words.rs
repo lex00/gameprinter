@@ -196,8 +196,9 @@ pub fn apply(kit: &mut Kit, w: &Words) -> Vec<String> {
                 .iter()
                 .enumerate()
                 .map(|(i, f)| {
-                    aw.frames
-                        .get(f)
+                    crate::theme_board_kit::frame_words(&aw.frames, f)
+                        .filter(|_| board_sprite)
+                        .or_else(|| aw.frames.get(f))
                         .cloned()
                         .or_else(|| a.poses.get(i).filter(|_| board_sprite).cloned())
                         .unwrap_or_default()

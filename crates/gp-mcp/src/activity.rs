@@ -263,6 +263,12 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("mechanic screen", "show", "you something on the screen"),
     // Themes.
     ("theme generate", "make", "the theme's pictures"),
+    (
+        "theme cast",
+        "make",
+        "the theme's rooms, items and characters",
+    ),
+    ("theme character", "make", "a character's pictures"),
     ("theme check", "check", "the theme"),
     ("theme look check", "check", "the theme"),
     ("theme look new", "start", "a new theme"),

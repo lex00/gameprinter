@@ -570,7 +570,12 @@ the card is gone the row follows it (the runner's `settle_card_rows`, for
 cards that ended in the last day): landed, the row is done (Landed on your
 YES: what); failed, it is next with why, so the loop takes it up again;
 the person's NO, or a card that ran out unanswered, sends it to next too,
-with their words. A row an agent works on waits; a done row moves only
+with their words. A card that ran on the YES without landing anything (a
+paid picture, a download) was one step of the row's work: the row goes
+back to next with what the run said, for its worker to go on. Only a
+landing (or the row's target being met) closes a row, and a row whose
+`measure_needed` is the owner's yes on a clip closes only on a card that
+showed them a clip. A row an agent works on waits; a done row moves only
 when its note still talks of the card; only a row's newest card moves it,
 once (`row_settled` on the card).
 
@@ -758,8 +763,18 @@ pointing at the figure in the game:
   frame.json and the picked picture as `kept/SHA.png`, no picture of the
   original's) into `GAME/themes/NAME-src/pose-run/`. The patch is kept in
   `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
-  the card as `repo_card` (`{error}` when none could be made). The
-  approval lands in the repo on the person's YES on that card.
+  the card as `repo_card` (`{error}` when none could be made). The card
+  asks the person nothing: they approved the picture in the editor and it
+  changes no play, so it is raised holding the loop's own yes
+  (`answered_by` the loop, `waits_for_person` false) and shows with what
+  is landing, not under YOUR TURN. The runner holds it two minutes
+  (`settles_ms`) before it runs it. An approval made while the theme's
+  card hasn't started takes that card back (state `replaced`, with
+  `replaced_by`) and holds what it held, a pose approved again keeping
+  only its latest picked picture: the theme has one card waiting, with
+  each pose's latest approval, and approvals made close together land in
+  one gate. A card that stood on one replaced stands on the card that
+  replaced it (row approval-cards-one-a-pose-on-the-loops-yes).
   A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off. A pose can send other pictures of the run's own the same way, `{"extra": ["grip=hand-on-can.png"]}`: each `TAG=NAME.png` in `refs` goes with its calls as `@TAG`, for the pose's prompt to speak of (a close look at a hand on the thing it holds, which the pose's own sprites don't show).
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of

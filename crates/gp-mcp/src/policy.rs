@@ -245,6 +245,44 @@ use Rule::{Read, Write};
 const PUBLISH: Rule = Rule::Ask(Ask::Publish, &[]);
 const DOWNLOAD: Rule = Rule::Ask(Ask::Download, &[]);
 const DRY_RUN: &[&str] = &["dry-run"];
+/// The writes a call makes a read with a flag (read-only-flags-are-decided-
+/// as-reads): given one of its flags, the command writes nothing, as the
+/// flag's help says (gp-cli's tests hold each help to it). Such a call is
+/// decided as a read, by gp_run and in an agent's or a worker's shell
+/// alike; without the flag the command's row holds. Each command here has
+/// the plain `write` rule.
+pub const READS_WITH: &[(&str, &[&str])] = &[
+    ("assets hash", &["check"]),
+    ("level edit", DRY_RUN),
+    ("loop clean", DRY_RUN),
+    ("mechanic import", DRY_RUN),
+    ("mechanic triage", DRY_RUN),
+    ("model fmt", &["check"]),
+    ("self docs", &["check"]),
+    ("self schemas", &["check"]),
+    ("self shell", &["check"]),
+    ("theme fit", DRY_RUN),
+    ("theme look cut", DRY_RUN),
+    ("theme look item", DRY_RUN),
+];
+
+/// Whether a call of `path` gives a flag that makes it write nothing
+/// ([`READS_WITH`]).
+pub fn reads_with(path: &str, given: &dyn Fn(&str) -> bool) -> bool {
+    READS_WITH
+        .iter()
+        .any(|(p, flags)| *p == path && flags.iter().any(|f| given(f)))
+}
+
+/// Whether a call of `row`'s command writes nothing: its rule is `read`, or
+/// it is a write given a flag of [`READS_WITH`].
+pub fn reads(row: &Row, given: &dyn Fn(&str) -> bool) -> bool {
+    match row.rule {
+        Rule::Read => true,
+        Rule::Write => reads_with(row.path, given),
+        _ => false,
+    }
+}
 /// Arguments that count something: given as 0 they are not given.
 const COUNTS: &[&str] = &["agents"];
 
@@ -334,7 +372,11 @@ pub const TABLE: &[Row] = &[
     r("model refine", J, Write),
     r("model schema", D, Read),
     r("model static", S, Write),
+    r("package changed", D, Read),
     r("package hooks", D, Read),
+    // Writes only its own pass record under $GP_HOME/work, from a games
+    // repo's just check-all, which runs outside the loop.
+    r("package passed", D, Read),
     r("package scan", J, Read),
     r("registry check", J, Read),
     r("registry grant", J, Rule::Ask(Ask::Publish, DRY_RUN)),
@@ -364,6 +406,10 @@ pub const TABLE: &[Row] = &[
     r("template font", D, Read),
     r("template pack", J, Write),
     r("template served", J, Read),
+    // Copies a picture and its record into the run's approved/ folder.
+    r("theme approve", J, Write),
+    r("theme cast", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    r("theme character", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme check", J, Read),
     r("theme fetch", O, DOWNLOAD),
     r("theme fit", J, Write),
@@ -830,6 +876,7 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
     let decision = match row.rule {
         _ if keeps_clips => Decision::Run { writes: true },
         Rule::Read => base(Base::Read),
+        Rule::Write if reads_with(row.path, given) => base(Base::Read),
         Rule::Write => base(Base::Write),
         Rule::Ask(_, free) if free.iter().any(|f| given(f)) => base(Base::Read),
         Rule::Ask(a, _) => Decision::NeedsYes(a),
@@ -1026,7 +1073,7 @@ pub fn summary() -> Value {
         },
         "ask": {
             "commands": count(&|r| matches!(r, Rule::Ask(..) | Rule::AskWith(..))),
-            "means": "publishes, uploads, pushes or lands a change through a gate; spends money, calls a paid service or reads a secret or answer key; or downloads a lot. A refusal puts the ask on the person's page as a card with YES and NO (ask_id); call again with ask_id once next shows it answered. With no page open, confirmed_by_person: true runs it, which you may set only after the person said yes to that exact action in this conversation. Its dry-run flag, where it has one, runs at once. Some need a yes only with one argument: their rule says which",
+            "means": "publishes, uploads, pushes or lands a change through a gate; spends money, calls a paid service or reads a secret or answer key; or downloads a lot. A refusal puts the ask on the person's page as a card with YES and NO (a gate's: LAND IT, DON'T LAND IT YET and NO) (ask_id); call again with ask_id once next shows it answered. With no page open, confirmed_by_person: true runs it, which you may set only after the person said yes to that exact action in this conversation. Its dry-run flag, where it has one, runs at once. Some need a yes only with one argument: their rule says which",
         },
         "refused": {
             "commands": count(&|r| matches!(r, Rule::Refuse(_) | Rule::RefuseWith(..) | Rule::RefuseUnless(..))),
@@ -1229,6 +1276,38 @@ mod tests {
             direct_sound_edit(false, true),
             Decision::Run { writes: true }
         );
+    }
+
+    /// A write given the flag that makes it write nothing is decided as a
+    /// read; without it, or with another flag, it is the write it was
+    /// (read-only-flags-are-decided-as-reads).
+    #[test]
+    fn a_writes_check_or_dry_run_flag_is_decided_as_a_read() {
+        let read = Decision::Run { writes: false };
+        let fmt = row("model fmt").unwrap();
+        assert_eq!(decide(fmt, &given(&["check"]), &[]), read);
+        assert_eq!(decide(fmt, &given(&[]), &[]), Decision::RunHeld);
+        assert!(reads(fmt, &given(&["check"])) && !reads(fmt, &given(&[])));
+        let docs = row("self docs").unwrap();
+        assert_eq!(decide(docs, &given(&["check", "file"]), &[]), read);
+        assert_eq!(decide(docs, &given(&["file"]), &[]), Decision::RunHeld);
+        // The flag counts only on its own command.
+        let fit = row("theme fit").unwrap();
+        assert_eq!(decide(fit, &given(&["dry-run"]), &[]), read);
+        assert_eq!(decide(fit, &given(&["check"]), &[]), Decision::RunHeld);
+        // A target in git still publishes.
+        assert_eq!(
+            decide(fit, &given(&["dry-run"]), &[("out".into(), "git:x".into())]),
+            Decision::NeedsYes(Ask::Publish)
+        );
+        // Every command listed is a plain write gp knows; a read is read.
+        for (p, flags) in READS_WITH {
+            let r = row(p).unwrap_or_else(|| panic!("{p} has no row"));
+            assert_eq!(r.rule, Rule::Write, "{p}");
+            assert!(!flags.is_empty(), "{p}");
+        }
+        assert!(reads(row("mechanic show").unwrap(), &given(&[])));
+        assert!(!reads(row("tool gate").unwrap(), &given(&["dry-run"])));
     }
 
     #[test]

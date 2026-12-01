@@ -56,7 +56,7 @@ Q*bert and Track & Field are mapper 3 (CNROM). gp-nes runs them, but `gp record`
 
 `gp game new GAME --rom ROM --genre G` seeds a new game's quest log with its genre's rows below, in order, each `next` with its line, and opens a mechanic session for each so its clips have somewhere to go. Each row is something a person records in `gp mechanic start GAME ROW`; the code answers what it does (.claude/skills/element-extraction/SKILL.md). `gp mechanic queue GAME ROW --status ...` changes a row and `gp mechanic leads GAME --add` adds the ones the clips missed. The last row of every genre is `sealed-run`, the held-out run no worker sees (docs/sealed.md). A genre's model extension, when it has one, is in the table at the top; a genre with none yet gets a core-only model.
 
-Rows are taken from the Donkey Kong quest log (docs/research/dk-25m-retrospective.md) and each genre's note. In gameprinter the lists live in crates/gp-cli/src/mechanic/checklists.toml, which the binary reads when it is built, with an `other` list added and the `sealed-run` rows left out until the page seals runs; change a genre's list there.
+Rows are taken from the Donkey Kong quest log (docs/research/dk-25m-retrospective.md) and each genre's note. In gameprinter the lists live in crates/gp-cli/src/mechanic/checklists.toml, which the binary reads when it is built, with an `other` list added; every list ends with the `sealed-run` row, which `gp sealed score` measures (docs/sealed.md). Change a genre's list there.
 
 ### `platformer`
 

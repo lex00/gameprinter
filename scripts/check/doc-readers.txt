@@ -1,0 +1,44 @@
+# The source files in crates/ that read a Markdown file of the repo, one a
+# line: scripts/check/doc-tests.sh runs their tests on a push of words alone
+# (check.yml). gp-cli's tool_gate::tests::
+# the_doc_readers_list_is_every_reader_of_the_repo_s_words holds this list to
+# what crates/ reads, by the rule doc_reader() there: a line with an
+# include_str! of a .md file, a string naming a .md file under docs/,
+# CHANGELOG.md, SKILL.md, or the string "README.md", "AGENTS.md" or
+# "ARCHITECTURE.md". A file whose tests only write a made-up README.md is
+# here too, and costs its tests' run.
+crates/gp-cli/src/agent_bench.rs
+crates/gp-cli/src/agent_integrate.rs
+crates/gp-cli/src/bundle.rs
+crates/gp-cli/src/code.rs
+crates/gp-cli/src/element.rs
+crates/gp-cli/src/farm/mod.rs
+crates/gp-cli/src/game_empty.rs
+crates/gp-cli/src/gate_append.rs
+crates/gp-cli/src/gate.rs
+crates/gp-cli/src/hints.rs
+crates/gp-cli/src/level_kit.rs
+crates/gp-cli/src/loop_hook.rs
+crates/gp-cli/src/loop_train.rs
+crates/gp-cli/src/mcp_keeps_up.rs
+crates/gp-cli/src/mechanic/server.rs
+crates/gp-cli/src/package/changed.rs
+crates/gp-cli/src/registry_submit.rs
+crates/gp-cli/src/replay.rs
+crates/gp-cli/src/rom_dataset.rs
+crates/gp-cli/src/serve/runner.rs
+crates/gp-cli/src/theme_kit.rs
+crates/gp-cli/src/theme_look.rs
+crates/gp-cli/src/theme_look/ship.rs
+crates/gp-cli/src/tool_gate.rs
+crates/gp-cli/src/tool_guard.rs
+crates/gp-cli/tests/host_your_own.rs
+crates/gp-cli/tests/release_builds.rs
+crates/gp-cli/tests/schema_mapping.rs
+crates/gp-cli/tests/scripted_scenes_doc.rs
+crates/gp-evidence/src/baseline.rs
+crates/gp-evidence/src/registry.rs
+crates/gp-mcp/src/policy.rs
+crates/gp-mcp/src/prompts.rs
+crates/gp-mcp/src/tests.rs
+crates/gp-mcp/src/tools.rs

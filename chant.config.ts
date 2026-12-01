@@ -24,11 +24,11 @@ import { existsSync } from "node:fs";
 // The Rust target each runner builds, named as the release's asset.
 const builds = [
   { name: "darwin-arm64", runner: "macos-15", target: "aarch64-apple-darwin" },
-  // The Intel Mac's gp is cross-compiled on an Apple silicon runner and
-  // checked there under Rosetta (scripts/release/check-archive.sh): its own
-  // runner, macos-15-intel, took 48 minutes where the others take about 20,
-  // and the release waits for every build (issue 47).
-  { name: "darwin-amd64", runner: "macos-15", target: "x86_64-apple-darwin" },
+  // No Intel Mac build (the owner, 2026-11-22, again on 2026-11-28 for
+  // issue 64): cross-compiled on the Apple silicon runner and checked under
+  // Rosetta it was the release's longest job (21.5 minutes in 0.1.9, 28.4 in
+  // 0.1.10), and the release waits for every build. Build gp from source on
+  // an Intel Mac.
   { name: "linux-amd64", runner: "ubuntu-24.04", target: "x86_64-unknown-linux-gnu" },
   { name: "linux-arm64", runner: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu" },
   // Windows waits on chant loading chant.config.ts from a Windows path

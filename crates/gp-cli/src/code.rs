@@ -350,26 +350,7 @@ impl CodeMap {
 
     /// The instruction at a banked address, as the code map decodes it.
     pub fn insn_at(&self, p: Va) -> Option<Insn> {
-        let b = &self.board;
-        let (mn, mode) = decode(b.read(p))?;
-        let byte = |d: u16| b.read(va_add(p, d));
-        let word = u16::from_le_bytes([byte(1), byte(2)]);
-        let arg = match mode {
-            Mode::Imp | Mode::Acc => 0,
-            Mode::Rel => b.target(
-                p,
-                va_cpu(p).wrapping_add(2).wrapping_add(byte(1) as i8 as u16),
-            ),
-            Mode::Abs if matches!(mn, Mn::Jmp | Mn::Jsr) => b.target(p, word),
-            m if m.len() == 3 => u32::from(word),
-            _ => u32::from(byte(1)),
-        };
-        Some(Insn {
-            pc: p,
-            mn,
-            mode,
-            arg,
-        })
+        insn_on(&self.board, p)
     }
 
     /// A routine's instructions in order; a byte that decodes to none is
@@ -403,6 +384,29 @@ impl CodeMap {
         }
         out
     }
+}
+
+/// The instruction at a banked address of a board.
+pub(crate) fn insn_on(b: &Board, p: Va) -> Option<Insn> {
+    let (mn, mode) = decode(b.read(p))?;
+    let byte = |d: u16| b.read(va_add(p, d));
+    let word = u16::from_le_bytes([byte(1), byte(2)]);
+    let arg = match mode {
+        Mode::Imp | Mode::Acc => 0,
+        Mode::Rel => b.target(
+            p,
+            va_cpu(p).wrapping_add(2).wrapping_add(byte(1) as i8 as u16),
+        ),
+        Mode::Abs if matches!(mn, Mn::Jmp | Mn::Jsr) => b.target(p, word),
+        m if m.len() == 3 => u32::from(word),
+        _ => u32::from(byte(1)),
+    };
+    Some(Insn {
+        pc: p,
+        mn,
+        mode,
+        arg,
+    })
 }
 
 /// How a branch went, in a word.

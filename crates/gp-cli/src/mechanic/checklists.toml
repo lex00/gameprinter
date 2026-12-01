@@ -5,11 +5,14 @@
 # `gp mechanic start GAME ROW`.
 #
 # Brought over from game-printer's docs/research/genres.md ("Quest log
-# checklists"), whose rows came from the first NES game's quest log. The old
-# lists ended with `sealed-run`, the held-out run no worker sees; sealed
-# runs aren't in gameprinter yet, so that row is left out until they are.
-# `other` is a short list of what every game has, from the rows the old
-# genres share. The binary reads this file when it is built.
+# checklists"), whose rows came from the first NES game's quest log. Every
+# list ends with `sealed-run`, the held-out run no worker sees, as the old
+# lists did: a person plays it on the screen page and keeps it with STOP AND
+# SEAL, and `gp sealed score` scores it (docs/sealed.md). A row's `measure`,
+# when it has one, says what measures it in place of the scoreboard line on
+# a corpus clip the others wait for ({game} is the game's name). `other` is a
+# short list of what every game has, from the rows the old genres share. The
+# binary reads this file when it is built.
 
 [[platformer]]
 row = "title"
@@ -54,6 +57,11 @@ what = "Clearing the first stage, and the scene after it"
 [[platformer]]
 row = "game-over"
 what = "Losing the last life: the game over and the way back to the title"
+
+[[platformer]]
+row = "sealed-run"
+what = "A whole play of the game, kept sealed with STOP AND SEAL on the screen page: no worker sees it, and it measures the model on play nothing was fitted to"
+measure = "a held-out line of {game}'s scoreboard from gp sealed score, on a run under $GP_HOME/sealed/{game}/"
 
 [[topdown]]
 row = "title"
@@ -103,6 +111,11 @@ what = "Running out of health, and what happens next"
 row = "game-over"
 what = "The game over and the way back to the title"
 
+[[topdown]]
+row = "sealed-run"
+what = "A whole play of the game, kept sealed with STOP AND SEAL on the screen page: no worker sees it, and it measures the model on play nothing was fitted to"
+measure = "a held-out line of {game}'s scoreboard from gp sealed score, on a run under $GP_HOME/sealed/{game}/"
+
 # A hop on a grid of cells, as in an isometric pyramid game.
 [[gridhop]]
 row = "title"
@@ -140,6 +153,11 @@ what = "Clearing the first level, and the scene after it"
 row = "game-over"
 what = "Losing the last life: the game over and the way back to the title"
 
+[[gridhop]]
+row = "sealed-run"
+what = "A whole play of the game, kept sealed with STOP AND SEAL on the screen page: no worker sees it, and it measures the model on play nothing was fitted to"
+measure = "a held-out line of {game}'s scoreboard from gp sealed score, on a run under $GP_HOME/sealed/{game}/"
+
 # Athletics events: button runs and timed presses.
 [[events]]
 row = "title"
@@ -173,6 +191,11 @@ what = "Missing the mark, and the tries left"
 row = "game-over"
 what = "Running out of tries: the game over and the way back to the title"
 
+[[events]]
+row = "sealed-run"
+what = "A whole play of the game, kept sealed with STOP AND SEAL on the screen page: no worker sees it, and it measures the model on play nothing was fitted to"
+measure = "a held-out line of {game}'s scoreboard from gp sealed score, on a run under $GP_HOME/sealed/{game}/"
+
 [[other]]
 row = "title"
 what = "The title screen and the attract demo from power-on: the menu, the demo, and what Start does"
@@ -200,3 +223,8 @@ what = "Clearing the first stage or level, and the scene after it"
 [[other]]
 row = "game-over"
 what = "Losing the last life: the game over and the way back to the title"
+
+[[other]]
+row = "sealed-run"
+what = "A whole play of the game, kept sealed with STOP AND SEAL on the screen page: no worker sees it, and it measures the model on play nothing was fitted to"
+measure = "a held-out line of {game}'s scoreboard from gp sealed score, on a run under $GP_HOME/sealed/{game}/"

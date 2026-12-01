@@ -5,7 +5,7 @@
 //!
 //! | Endpoint | What |
 //! |---|---|
-//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first; a gate card in play whose patch changes the same lines as another card's or a waiting hand-in's has `overlaps` and `overlap_says` naming their rows (super::overlap) |
+//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first, each with `buttons` (`[{word, answer, title}]`, gp_mcp::asks::buttons: a gate's LAND IT, DON'T LAND IT YET and NO, any other's YES and NO); a gate card in play whose patch changes the same lines as another card's or a waiting hand-in's has `overlaps` and `overlap_says` naming their rows (super::overlap); open cards of one row and command that differ by one argument only have `group` {id, n, by, row} and `differs`, their own value of it (gp_mcp::asks::mark_groups), and a card whose command's words wouldn't tell it apart has `line`, its first line |
 //! | `POST /api/asks/{id}` | `{answer: "yes" \| "no", words?, duplicate_of?, keep_going?}`: the person's answer to an open ask, with what they wrote beside it: kept on the ask, written to its row's talk as their turn, and put in the row's note when the runner settles the row by the card (a NO with words sends the row to next with them). A NO with `duplicate_of` (another open card of the game, the card's DUPLICATE OF) parks the row in line waiting on that card's row, instead of sending it back to make the same card again. A NO with `keep_going` (a gate card's DON'T LAND IT YET) lands nothing and parks the row in line marked iterating: no worker gates it until the person presses LAND IT on the row. An answer to a gate card whose change is on main already (runner::on_main) closes it as landed whatever the answer, and the reply's `on_main` says why |
 
 use serde_json::{Value, json};
@@ -40,12 +40,18 @@ fn list(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fail> {
             if let Some((g, r)) = super::runner::ask_row(home, &a) {
                 a["row"] = json!(format!("{g}/{r}"));
             }
+            // Its buttons, from the one list gp's words about a card name
+            // (gate-card-words-name-its-buttons).
+            a["buttons"] = asks::buttons_json(a["command"].as_str().unwrap_or(""));
             a
         })
         .collect();
     // Each gate card in play names the rows whose cards or hand-ins change
     // the same lines (cards-name-overlapping-patches).
     let shown = super::overlap::mark(home, shown);
+    // The open cards of one row that differ by one argument go together
+    // (card-first-lines-say-what-differs).
+    let shown = asks::mark_groups(shown);
     Ok(Response::json(&json!({"asks": shown})))
 }
 
@@ -107,11 +113,18 @@ fn answer(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {
     if let Some(w) = said_words
         && let Some((game, row)) = super::runner::ask_row(&ctx.paths.home, &done)
     {
-        let said = match a {
-            _ if keep_going => "DON'T LAND IT YET",
-            asks::Answer::Yes => "YES",
-            asks::Answer::No => "NO",
+        // The word on the button the person pressed.
+        let pressed = if keep_going {
+            "keep"
+        } else if a == asks::Answer::Yes {
+            "yes"
+        } else {
+            "no"
         };
+        let said = asks::buttons(done["command"].as_str().unwrap_or(""))
+            .into_iter()
+            .find(|b| b.answer == pressed)
+            .map_or_else(|| pressed.to_uppercase(), |b| b.word);
         let w = match &on_main {
             Some((why, _)) if w.is_empty() => {
                 format!("{why}; the card closed with nothing to land")

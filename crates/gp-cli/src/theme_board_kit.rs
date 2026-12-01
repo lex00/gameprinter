@@ -54,15 +54,48 @@ fn fixed_code(picture: &BoardByte, flags: Option<&BoardByte>) -> Option<u16> {
     Some(((high << 8) | (p & 0xff)) as u16)
 }
 
-/// The code a frame name stands for (`4d`).
+/// The code a frame name stands for (`4d`, and `4d@2`, its picture in
+/// colour bank 2).
 pub(crate) fn code_of(frame: &str) -> Option<u16> {
-    u16::from_str_radix(frame, 16).ok()
+    let code = frame.split_once('@').map_or(frame, |(c, _)| c);
+    u16::from_str_radix(code, 16).ok()
+}
+
+/// The colour bank a frame name gives (`4d@2`: 2), the low two bits of a
+/// sprite's flags as `gp_look::board::banked_sprite_name` reads them; None
+/// for a code's frame in every bank (`4d`).
+pub(crate) fn bank_of_frame(frame: &str) -> Option<u8> {
+    let (_, b) = frame.split_once('@')?;
+    b.parse::<u8>().ok().filter(|b| *b < 4)
 }
 
 /// A code's frame name: lowercase hex, two digits at least, as
 /// `gp_look::board::sprite_name` writes it.
 fn frame_of(code: u16) -> String {
     format!("{code:02x}")
+}
+
+/// A board sprite frame's words in a words file's `[art.frames]`
+/// (`words`): by the frame's own name (`1e@2`), else, for a frame in one
+/// colour bank, by its code's (`1e`).
+pub(crate) fn frame_words<'a>(
+    words: &'a BTreeMap<String, String>,
+    frame: &str,
+) -> Option<&'a String> {
+    words.get(frame).or_else(|| {
+        bank_of_frame(frame)?;
+        words.get(&frame_of(code_of(frame)?))
+    })
+}
+
+/// A code's frame name in one colour bank (`4d@2`), or in every bank
+/// (`4d`): a code seen in more than one bank has a frame for each
+/// (row board-picture-by-colour-bank).
+pub(crate) fn banked_frame(code: u16, bank: Option<u8>) -> String {
+    match bank {
+        Some(b) => format!("{}@{}", frame_of(code), b & 3),
+        None => frame_of(code),
+    }
 }
 
 /// The board's slots of a model, from the model alone. `id_names` are the
@@ -251,14 +284,18 @@ fn entity_of<'a>(m: &'a Model, slot: &str) -> Option<&'a str> {
     })
 }
 
-/// The name a theme's rules give a board slot's frame: `sprite-ENTITY-CODE`,
-/// the screen's slot, `counter-NAME-D` or `counter-NAME`.
+/// The name a theme's rules give a board slot's frame: `sprite-ENTITY-CODE`
+/// (`sprite-ENTITY-CODE@BANK` for a frame in one colour bank), the
+/// screen's slot, `counter-NAME-D` or `counter-NAME`.
 pub(crate) fn picture(m: &Model, slot: &ArtSlot, frame: &str) -> Option<String> {
     match slot.kind.as_str() {
-        SPRITE => Some(gp_look::board::sprite_name(
-            entity_of(m, &slot.id)?,
-            code_of(frame)?,
-        )),
+        SPRITE => {
+            let (e, code) = (entity_of(m, &slot.id)?, code_of(frame)?);
+            Some(match bank_of_frame(frame) {
+                Some(b) => gp_look::board::banked_sprite_name(e, code, b),
+                None => gp_look::board::sprite_name(e, code),
+            })
+        }
         SCREEN => slot.id.strip_prefix("screen.").map(str::to_owned),
         COUNTER => {
             if slot.id == LETTERS {
@@ -276,7 +313,9 @@ pub(crate) fn picture(m: &Model, slot: &ArtSlot, frame: &str) -> Option<String> 
 }
 
 /// The kit with the local part's codes added to each board sprite slot,
-/// in code order: what the person's romset was seen to show.
+/// in code order: what the person's romset was seen to show. A code shown
+/// in more than one colour bank is its frames a bank (`1e@0`, `1e@2`), in
+/// place of its code's frame.
 pub(crate) fn add_seen(kit: &mut Kit, local: &Local) {
     // The letters the person's lift writes, in place of the model's A to Z
     // and 0 to 9.
@@ -294,15 +333,26 @@ pub(crate) fn add_seen(kit: &mut Kit, local: &Local) {
         let Some(seen) = local.board_frames.get(&a.id) else {
             continue;
         };
-        let mut codes: Vec<u16> = a
+        // Each frame once, by code then bank: a code the plays showed in
+        // more than one colour bank is its banked frames only.
+        let banked: BTreeSet<u16> = seen
+            .iter()
+            .filter(|f| bank_of_frame(f).is_some())
+            .filter_map(|f| code_of(f))
+            .collect();
+        let mut frames: Vec<(u16, Option<u8>)> = a
             .frame_names
             .iter()
             .chain(seen)
-            .filter_map(|f| code_of(f))
+            .filter_map(|f| Some((code_of(f)?, bank_of_frame(f))))
+            .filter(|(c, b)| b.is_some() || !banked.contains(c))
             .collect();
-        codes.sort_unstable();
-        codes.dedup();
-        a.frame_names = codes.into_iter().map(frame_of).collect();
+        frames.sort_unstable();
+        frames.dedup();
+        a.frame_names = frames
+            .into_iter()
+            .map(|(c, b)| banked_frame(c, b))
+            .collect();
         a.frames = a.frame_names.len() as u32;
         // Each code's pose words from the model's poses, where it names
         // them; the words file's `[art.frames]` still has the last word.
@@ -830,6 +880,11 @@ pub(crate) fn local_of(
         ..Local::default()
     };
     for name in seen.keys() {
+        // A code's name in one colour bank (`NAME@BANK`) is taken with the
+        // code's own name, below.
+        if gp_look::board::split_banked(name).is_some() {
+            continue;
+        }
         let Some((entity, code)) = name
             .strip_prefix("sprite-")
             .and_then(|r| r.rsplit_once('-'))
@@ -839,23 +894,48 @@ pub(crate) fn local_of(
         let (Some(slot), Some(c)) = (slot_of.get(entity), code_of(code)) else {
             continue;
         };
-        local
-            .board_frames
-            .entry(slot.clone())
-            .or_default()
-            .push(frame_of(c));
+        // A code seen in more than one colour bank has a frame a bank
+        // (`1e@0`, `1e@2`), each its own picture; else the code's frame.
+        let banks = crate::theme_board::banks_seen(seen.keys(), name);
+        let frames: Vec<(String, String)> = if banks.len() > 1 {
+            banks
+                .iter()
+                .map(|b| {
+                    (
+                        banked_frame(c, Some(*b)),
+                        gp_look::board::banked_sprite_name(entity, c, *b),
+                    )
+                })
+                .collect()
+        } else {
+            vec![(frame_of(c), name.clone())]
+        };
+        // Its visible body and outline, the same in every bank (the solid
+        // pixels are the code's), by the code's name and each banked one.
         if let Some(px) = art.sprite_rgba(level, c, 0) {
             let tones: Vec<u8> = px.iter().map(|p| u8::from(p[3] > 0)).collect();
-            if let Some(b) = crate::theme_geometry::body_of(&tones, SPRITE_SIZE[0]) {
-                local.board_bodies.insert(name.clone(), b);
+            let body = crate::theme_geometry::body_of(&tones, SPRITE_SIZE[0]);
+            let shape = crate::theme_geometry::shape_of(&tones, SPRITE_SIZE[0]);
+            let pictures = std::iter::once(name).chain(frames.iter().map(|(_, p)| p));
+            for p in pictures {
+                if let Some(b) = body {
+                    local.board_bodies.insert(p.clone(), b);
+                }
+                if let Some(s) = &shape {
+                    local.board_shapes.insert(p.clone(), s.clone());
+                }
             }
-            if let Some(s) = crate::theme_geometry::shape_of(&tones, SPRITE_SIZE[0]) {
-                local.board_shapes.insert(name.clone(), s);
-            }
+        }
+        for (frame, _) in frames {
+            local
+                .board_frames
+                .entry(slot.clone())
+                .or_default()
+                .push(frame);
         }
     }
     for v in local.board_frames.values_mut() {
-        v.sort_by_key(|f| code_of(f));
+        v.sort_by_key(|f| (code_of(f), bank_of_frame(f)));
         v.dedup();
     }
     // Each code's pose from the model's poses (feature
@@ -888,12 +968,19 @@ pub(crate) fn local_of(
         if !unnamed.is_empty() {
             local.board_unnamed.insert(slot.clone(), unnamed);
         }
-        local.board_poses.insert(
-            slot.clone(),
-            named.into_iter().map(|(c, p)| (frame_of(c), p)).collect(),
-        );
+        // By frame: a code's poses are each of its banked frames' too.
+        let mut by_frame: BTreeMap<String, Vec<PoseOf>> = BTreeMap::new();
+        for f in local.board_frames.get(slot).into_iter().flatten() {
+            if bank_of_frame(f).is_some()
+                && let Some(p) = code_of(f).and_then(|c| named.get(&c))
+            {
+                by_frame.insert(f.clone(), p.clone());
+            }
+        }
+        by_frame.extend(named.into_iter().map(|(c, p)| (frame_of(c), p)));
+        local.board_poses.insert(slot.clone(), by_frame);
     }
-    local.board_figures = figures_of(m, lifted)?;
+    local.board_figures = figures_by_bank(figures_of(m, lifted)?, seen);
     local.board_cycles = cycles_of(m, lifted)?;
     // Each screen's pieces (docs/theme-kit.md, "A room's pieces"), from the
     // person's own lift.
@@ -1068,6 +1155,61 @@ pub(crate) fn pieces_without_words(
         }
     }
     out
+}
+
+/// Each figure as the plays showed it in colour banks (names.toml's
+/// `[seen]`, `seen`): a figure whose first part's code was seen in more
+/// than one bank is one figure a bank, its group saying the bank
+/// (`bank 2`), each part (and each flipped pose's part) by its picture in
+/// that bank where its code was seen in it, else by the code's own; any
+/// other figure as it is (row board-picture-by-colour-bank).
+pub(crate) fn figures_by_bank(
+    figures: BTreeMap<String, Vec<FigureOf>>,
+    seen: &BTreeMap<String, u64>,
+) -> BTreeMap<String, Vec<FigureOf>> {
+    let in_bank = |p: &FigurePart, b: u8| -> FigurePart {
+        let banked = format!("{}@{b}", p.picture);
+        FigurePart {
+            picture: if seen.contains_key(&banked) {
+                banked
+            } else {
+                p.picture.clone()
+            },
+            at: p.at,
+            flip: p.flip,
+        }
+    };
+    figures
+        .into_iter()
+        .map(|(slot, list)| {
+            let mut out = Vec::new();
+            for f in list {
+                let banks = f
+                    .parts
+                    .first()
+                    .map(|p| crate::theme_board::banks_seen(seen.keys(), &p.picture))
+                    .unwrap_or_default();
+                if banks.len() < 2 {
+                    out.push(f);
+                    continue;
+                }
+                for b in banks {
+                    out.push(FigureOf {
+                        pose: f.pose.clone(),
+                        group: if f.group.is_empty() {
+                            format!("bank {b}")
+                        } else {
+                            format!("{}, bank {b}", f.group)
+                        },
+                        size: f.size,
+                        parts: f.parts.iter().map(|p| in_bank(p, b)).collect(),
+                        mirrored: f.mirrored.iter().map(|p| in_bank(p, b)).collect(),
+                    });
+                }
+            }
+            (slot, out)
+        })
+        .collect()
 }
 
 /// One of the board's colour cycles, as the local part lists it: the
@@ -1907,6 +2049,7 @@ screen = "stage"
             pictures: Vec::new(),
             parts: Vec::new(),
             mirrored: Vec::new(),
+            member: None,
         };
         let manifest = Manifest {
             format: SHEETS_FORMAT.into(),
@@ -2075,6 +2218,7 @@ screen = "stage"
                     pictures: Vec::new(),
                     parts: Vec::new(),
                     mirrored: Vec::new(),
+                    member: None,
                 }],
             }],
             pictures: Vec::new(),
@@ -2222,6 +2366,7 @@ screen = "stage"
                     pictures: Vec::new(),
                     parts: Vec::new(),
                     mirrored: Vec::new(),
+                    member: None,
                 }],
             }],
             pictures: Vec::new(),
@@ -2304,6 +2449,17 @@ screen = "stage"
             !art.lines().any(|l| l.starts_with("pic sprite-guest-02 ")),
             "the guest's plain picture was drawn over:\n{art}"
         );
+    }
+
+    /// A banked fit reaches another entity whose kit frames are banked too
+    /// (`02@0`, `02@3`: its code shown in two colour banks, row
+    /// board-picture-by-colour-bank), as it does one whose frame is `02`.
+    #[test]
+    fn a_banked_fit_reaches_an_entity_with_banked_frames() {
+        let (_d, art, out) = banked_guest_fit_showing("", None, &["02@0", "02@3"]);
+        let guest = banked_pic(&art, &out, "sprite-guest-02@3");
+        assert!(guest.get(20, 20)[3] >= 128, "the guest has no body");
+        assert!(guest.get(14, 14)[3] >= 128, "{art}");
     }
 
     /// The row fit-bank-copies-to-scene-entity, reopened: the other
@@ -2412,6 +2568,7 @@ screen = "stage"
                     flip: false,
                 }],
                 mirrored: Vec::new(),
+                member: None,
             };
             let manifest = Manifest {
                 format: SHEETS_FORMAT.into(),
@@ -2500,6 +2657,17 @@ screen = "stage"
         before: &str,
         record: Option<&str>,
     ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        banked_guest_fit_showing(before, record, &["02"])
+    }
+
+    /// [`banked_guest_fit`] with the guest's frames in the local part
+    /// `guest_frames` (`02@0` where the plays showed its code in more than
+    /// one colour bank).
+    fn banked_guest_fit_showing(
+        before: &str,
+        record: Option<&str>,
+        guest_frames: &[&str],
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("cab");
@@ -2520,7 +2688,10 @@ screen = "stage"
             board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
             board_frames: [
                 ("entity.player".to_owned(), vec!["02".to_owned()]),
-                ("entity.guest".to_owned(), vec!["02".to_owned()]),
+                (
+                    "entity.guest".to_owned(),
+                    guest_frames.iter().map(|f| (*f).to_owned()).collect(),
+                ),
             ]
             .into(),
             ..Local::default()
@@ -2604,6 +2775,7 @@ screen = "stage"
                     pictures: Vec::new(),
                     parts: Vec::new(),
                     mirrored: Vec::new(),
+                    member: None,
                 }],
             }],
             pictures: Vec::new(),
@@ -2785,6 +2957,7 @@ screen = "stage"
                     pictures: Vec::new(),
                     parts: parts.to_vec(),
                     mirrored: Vec::new(),
+                    member: None,
                 }],
             }],
             pictures: Vec::new(),
@@ -3222,6 +3395,108 @@ screen = "stage"
             problems.iter().any(|p| p.contains("only a board's screen")),
             "{problems:?}"
         );
+    }
+
+    /// A code the plays showed in two colour banks is a frame a bank
+    /// (`08@0`, `08@2`), each its own picture (`sprite-player-08@2`), with
+    /// its code's pose, outline and words; one shown in one bank is its
+    /// code's frame as before (row board-picture-by-colour-bank).
+    #[test]
+    fn a_code_shown_in_two_colour_banks_is_a_frame_a_bank() {
+        let d = tempfile::tempdir().unwrap();
+        board_lift(d.path());
+        let m = Model::parse(&board_model("").replace(
+            "picture = { number = 2 }",
+            "picture = { number = 2 }\nposes = [{ name = \"walking\", rows = \"lights\", toggle = 1, groups = [{ name = \"room\" }] }]",
+        ))
+        .unwrap();
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        let seen: BTreeMap<String, u64> = [
+            "sprite-player-08",
+            "sprite-player-08@0",
+            "sprite-player-08@2",
+            "sprite-player-02",
+            "sprite-player-02@1",
+        ]
+        .into_iter()
+        .map(|n| (n.to_owned(), 1))
+        .collect();
+        let local = local_of(&m, &kit, &seen, d.path()).unwrap();
+        assert_eq!(local.board_frames["entity.player"], ["02", "08@0", "08@2"]);
+        let poses = &local.board_poses["entity.player"];
+        assert_eq!(poses["08@2"], poses["08"]);
+        assert_eq!(poses["08@0"][0].pose, "walking");
+        for n in [
+            "sprite-player-08@0",
+            "sprite-player-08@2",
+            "sprite-player-08",
+        ] {
+            assert!(local.board_shapes.contains_key(n), "{n}");
+        }
+        assert!(!local.board_shapes.contains_key("sprite-player-02@1"));
+        let (kit, _) = crate::theme_kit::kit_with_local(&m, "cab", d.path(), Some(&local)).unwrap();
+        let p = kit.art.iter().find(|a| a.id == "entity.player").unwrap();
+        assert_eq!(p.frame_names, ["02", "08@0", "08@2"]);
+        assert_eq!(p.poses, ["", "walking", "walking"]);
+        assert_eq!(
+            picture(&m, p, "08@2").as_deref(),
+            Some("sprite-player-08@2")
+        );
+        assert_eq!(picture(&m, p, "02").as_deref(), Some("sprite-player-02"));
+        // The model's own code for a code shown in banks is its banked
+        // frames only.
+        let mut k2 = kit.clone();
+        k2.art
+            .iter_mut()
+            .find(|a| a.id == "entity.player")
+            .unwrap()
+            .frame_names = vec!["08".into()];
+        add_seen(&mut k2, &local);
+        let p2 = k2.art.iter().find(|a| a.id == "entity.player").unwrap();
+        assert_eq!(p2.frame_names, ["02", "08@0", "08@2"]);
+        // Words by the banked frame, else by its code.
+        let words: BTreeMap<String, String> = [
+            ("08".to_owned(), "walking in".to_owned()),
+            ("08@2".to_owned(), "the other guest walking in".to_owned()),
+        ]
+        .into();
+        assert_eq!(
+            frame_words(&words, "08@2").map(String::as_str),
+            Some("the other guest walking in")
+        );
+        assert_eq!(
+            frame_words(&words, "08@0").map(String::as_str),
+            Some("walking in")
+        );
+        assert_eq!(frame_words(&words, "02@1"), None);
+        // A figure whose first part shows in two banks is a figure a bank.
+        let fig = FigureOf {
+            pose: "walking".into(),
+            group: String::new(),
+            size: [32, 64],
+            parts: vec![
+                FigurePart {
+                    picture: "sprite-player-08".into(),
+                    at: [0, 0],
+                    flip: false,
+                },
+                FigurePart {
+                    picture: "sprite-player-02".into(),
+                    at: [0, 32],
+                    flip: true,
+                },
+            ],
+            mirrored: Vec::new(),
+        };
+        let figs = figures_by_bank([("entity.player".to_owned(), vec![fig])].into(), &seen);
+        let figs = &figs["entity.player"];
+        assert_eq!(figs.len(), 2);
+        assert_eq!(figs[1].group, "bank 2");
+        assert_eq!(figs[1].parts[0].picture, "sprite-player-08@2");
+        // Its other part wasn't seen in bank 2: the code's own picture.
+        assert_eq!(figs[1].parts[1].picture, "sprite-player-02");
+        // A part drawn flipped stays flipped in each bank's figure.
+        assert!(figs[1].parts[1].flip && !figs[1].parts[0].flip);
     }
 
     /// The made-up board's model with a figure of three objects: the

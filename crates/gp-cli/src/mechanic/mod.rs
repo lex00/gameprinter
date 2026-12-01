@@ -485,7 +485,9 @@ pub enum MechanicCmd {
     /// The game's quest log, shown beside the game: each mechanic with its
     /// status (done, asking you, agent working, in line, next) and one plain
     /// line. With `--status`, adds the mechanic or changes it; without,
-    /// prints the quest log. A row whose clips are in the corpus takes a
+    /// prints the quest log. A change prints only that row, the fields it
+    /// changed (with `--json`, each one's before and after) and the
+    /// runner's line. A row whose clips are in the corpus takes a
     /// line of scores from the gate's status.json, and keeps its typed
     /// status; the typed note is shown under it. A row done for an hour is
     /// moved to the game's archive by gp serve's runner; `--archived` lists
@@ -1681,7 +1683,8 @@ pub(crate) fn worker_ask_refused(r: &Value, card: Option<&str>) -> Option<String
     }
     Some(match card {
         Some("in play") => return None,
-        Some(k @ ("landed" | "passed")) => format!(
+        Some("passed") => "its card already ran on the person's YES, so there is nothing left to ask them about it: go on with the row's work (that card was one step of it), and raise the next card, or set the row done (--status done --note WHAT LANDED) when nothing is left".to_owned(),
+        Some(k @ "landed") => format!(
             "its card already {k} on the person's YES, so there is nothing left to ask them: set the row done (--status done --note WHAT LANDED), or \"in line\" when its target closes it"
         ),
         Some(k) => format!(
@@ -1827,7 +1830,8 @@ fn clip_words(cl: &Value) -> String {
 fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Result<Outcome> {
     let f = queue_file(paths, game)?;
     let mut hint: Option<String> = None;
-    let mut runner_says: Option<String> = None;
+    // The row as it was before this call changed it (None: not in the log).
+    let mut before: Option<Value> = None;
     let board = c
         .games
         .and_then(|g| crate::scoreboard::board(&paths.home, g, game));
@@ -1899,6 +1903,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         }
         let measure_required = gp_mcp::steps::settings(&paths.home).runner.measure_required;
         update_queue(&f, |q| {
+            before = q.iter().find(|r| r["mechanic"] == json!(m)).cloned();
             if !q.iter().any(|r| r["mechanic"] == json!(m)) {
                 if c.status.is_none() {
                     bail!("{m} isn't in the quest log: give it a --status");
@@ -2136,7 +2141,41 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         // On filing or changing a row: whether the loop's runner takes it,
         // and if not exactly why (crate::loop_cmd::runner_takes, by the
         // runner's own notion of open and taken).
-        runner_says = Some(crate::loop_cmd::runner_takes(paths, c.games, game, m));
+        let runner_says = crate::loop_cmd::runner_takes(paths, c.games, game, m);
+        // A write replies with its own row, not the whole quest log (56 KB
+        // for a game of 60 rows: queue-write-replies-with-its-row).
+        let after = read_queue(&f)
+            .into_iter()
+            .find(|r| r["mechanic"] == json!(m))
+            .unwrap_or(Value::Null);
+        let changed = row_changes(before.as_ref(), &after);
+        let mut row = scores::scored_queue(&paths.home, game)
+            .into_iter()
+            .find(|r| r["mechanic"] == json!(m))
+            .unwrap_or(after);
+        if c.games.is_some()
+            && let Some(t) = row["target"].as_str()
+        {
+            row["target_says"] = json!(crate::scoreboard::target_says(board.as_ref(), t));
+        }
+        let mut text = row_line(&row);
+        let names: Vec<&str> = changed
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        text.push_str(&if names.is_empty() {
+            "\nchanged: nothing".to_owned()
+        } else {
+            format!("\nchanged: {}", names.join(", "))
+        });
+        text.push_str(&format!("\nrunner: {runner_says}"));
+        if let Some(h) = &hint {
+            text.push_str(&format!("\nhint: {h}"));
+        }
+        return Ok(Outcome::ok(
+            json!({"row": row, "changed": changed, "runner": runner_says, "hint": hint}),
+            text,
+        ));
     }
     let mut q = scores::scored_queue(&paths.home, game);
     // The target as this call's games checkout measures it.
@@ -2147,73 +2186,81 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             }
         }
     }
-    let text = q
-        .iter()
-        .map(|r| {
-            let mut l = format!(
-                "{}: {}{}.",
-                r["mechanic"].as_str().unwrap_or(""),
-                r["status"].as_str().unwrap_or(""),
-                r["worker"]
-                    .as_str()
-                    .map(|w| format!(" ({w})"))
-                    .unwrap_or_default()
+    let text = q.iter().map(row_line).collect::<Vec<_>>().join("\n");
+    Ok(Outcome::ok(json!({"queue": q}), text))
+}
+
+/// What a write changed on a row: each field whose value differs, with
+/// its value before and after (null where it wasn't there), by name.
+fn row_changes(before: Option<&Value>, after: &Value) -> Value {
+    let empty = serde_json::Map::new();
+    let b = before.and_then(Value::as_object).unwrap_or(&empty);
+    let a = after.as_object().unwrap_or(&empty);
+    let mut keys: Vec<&String> = b.keys().chain(a.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut out = serde_json::Map::new();
+    for k in keys {
+        let (was, is) = (b.get(k), a.get(k));
+        if was != is {
+            out.insert(
+                k.clone(),
+                json!({"before": was.cloned().unwrap_or(Value::Null), "after": is.cloned().unwrap_or(Value::Null)}),
             );
-            for k in ["scores", "note"] {
-                if let Some(t) = r[k].as_str().filter(|t| !t.is_empty()) {
-                    l.push_str(if k == "scores" || r["scores"].is_null() {
-                        " "
-                    } else {
-                        "\n    "
-                    });
-                    l.push_str(t);
-                }
-            }
-            if r["scope"] == json!("out") {
-                l.push_str(&format!(
-                    " (out of scope: {})",
-                    r["scope_why"].as_str().unwrap_or("")
-                ));
-            }
-            if let Some(cl) = r.get("clip") {
-                l.push_str(&format!("\n    to judge on: {}", clip_words(cl)));
-            }
-            let parked = r["status"] == json!("in line");
-            if let Some(w) = r["waits_on"].as_str().filter(|_| parked) {
-                let when = "the loop takes it up when that lands or is done";
-                l.push_str(&format!("\n    waits on: {w} ({when})"));
-            }
-            if let Some(w) = r["iterating"].as_str() {
-                l.push_str(&format!(
-                    "\n    iterating: {w} (no worker gates it until the person presses LAND IT on the row)"
-                ));
-            }
-            if let Some(w) = blocker::words(r) {
-                l.push_str(&format!("\n    {w}"));
-            }
-            if let Some(t) = r["target_says"].as_str() {
-                l.push_str(&format!("\n    target: {t}"));
-            } else if let Some(w) = r["measure_needed"].as_str() {
-                l.push_str(&format!("\n    no measure yet; what would measure it: {w}"));
-            }
-            l
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = match &runner_says {
-        Some(r) => format!("{text}\nrunner: {r}"),
-        None => text,
-    };
-    match hint {
-        Some(h) => Ok(Outcome::ok(
-            json!({"queue": q, "hint": h, "runner": runner_says}),
-            format!("{text}\nhint: {h}"),
-        )),
-        None => Ok(Outcome::ok(
-            json!({"queue": q, "runner": runner_says}),
-            text,
-        )),
+        }
     }
+    Value::Object(out)
+}
+
+/// One row of the quest log in words, as `gp mechanic queue` lists it.
+fn row_line(r: &Value) -> String {
+    let mut l = format!(
+        "{}: {}{}.",
+        r["mechanic"].as_str().unwrap_or(""),
+        r["status"].as_str().unwrap_or(""),
+        r["worker"]
+            .as_str()
+            .map(|w| format!(" ({w})"))
+            .unwrap_or_default()
+    );
+    for k in ["scores", "note"] {
+        if let Some(t) = r[k].as_str().filter(|t| !t.is_empty()) {
+            l.push_str(if k == "scores" || r["scores"].is_null() {
+                " "
+            } else {
+                "\n    "
+            });
+            l.push_str(t);
+        }
+    }
+    if r["scope"] == json!("out") {
+        l.push_str(&format!(
+            " (out of scope: {})",
+            r["scope_why"].as_str().unwrap_or("")
+        ));
+    }
+    if let Some(cl) = r.get("clip") {
+        l.push_str(&format!("\n    to judge on: {}", clip_words(cl)));
+    }
+    let parked = r["status"] == json!("in line");
+    if let Some(w) = r["waits_on"].as_str().filter(|_| parked) {
+        let when = "the loop takes it up when that lands or is done";
+        l.push_str(&format!("\n    waits on: {w} ({when})"));
+    }
+    if let Some(w) = r["iterating"].as_str() {
+        l.push_str(&format!(
+            "\n    iterating: {w} (no worker gates it until the person presses LAND IT on the row)"
+        ));
+    }
+    if let Some(w) = blocker::words(r) {
+        l.push_str(&format!("\n    {w}"));
+    }
+    if let Some(t) = r["target_says"].as_str() {
+        l.push_str(&format!("\n    target: {t}"));
+    } else if let Some(w) = r["measure_needed"].as_str() {
+        l.push_str(&format!("\n    no measure yet; what would measure it: {w}"));
+    }
+    l
 }
 
 /// Each genre's quest log rows, in order (checklists.toml).
@@ -2256,6 +2303,10 @@ pub(crate) const CHECKLISTS: &str = include_str!("checklists.toml");
 pub(crate) struct Row {
     pub row: String,
     pub what: String,
+    /// What measures the row, when it isn't a scoreboard line on a corpus
+    /// clip ({game} is the game's name).
+    #[serde(default)]
+    pub measure: Option<String>,
 }
 
 /// A genre's checklist from [`CHECKLISTS`].
@@ -2286,13 +2337,17 @@ pub(crate) fn seed_quest_log(
             if !q.iter().any(|x| x["mechanic"] == json!(r.row)) {
                 // No line can measure it before the first clip: the row says
                 // what would, so it isn't closed on a worker's word alone.
-                q.push(json!({
-                    "mechanic": r.row, "status": "next", "note": r.what,
-                    "measure_needed": format!(
+                let measure = match &r.measure {
+                    Some(m) => m.replace("{game}", game),
+                    None => format!(
                         "a line of {game}/{} on the first corpus clip that shows {}",
                         crate::scoreboard::FILE,
                         r.row
                     ),
+                };
+                q.push(json!({
+                    "mechanic": r.row, "status": "next", "note": r.what,
+                    "measure_needed": measure,
                 }));
                 added += 1;
             }
@@ -2327,6 +2382,11 @@ mod tests {
         for (g, rows) in &all {
             assert!(rows.len() >= 5, "{g}: {rows:?}");
             assert_eq!(rows[0].row, "title", "{g}");
+            assert_eq!(
+                rows.last().map(|r| r.row.as_str()),
+                Some("sealed-run"),
+                "{g}"
+            );
             let mut seen = std::collections::BTreeSet::new();
             for r in rows {
                 assert!(name_ok(&r.row), "{g}: {}", r.row);
@@ -2350,10 +2410,21 @@ mod tests {
         assert_eq!(q[2]["mechanic"], "jump");
         assert_eq!(q[2]["status"], "next");
         assert!(
-            q.iter().all(|r| r["measure_needed"]
-                .as_str()
-                .is_some_and(|w| w.contains("test-hop/scoreboard.toml"))),
+            q.iter()
+                .filter(|r| r["mechanic"] != "sealed-run")
+                .all(|r| r["measure_needed"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("test-hop/scoreboard.toml"))),
             "every seeded row says what would measure it: {q:?}"
+        );
+        // The last row is the sealed run, measured by gp sealed score.
+        let last = q.last().unwrap();
+        assert_eq!(last["mechanic"], "sealed-run");
+        assert!(
+            last["measure_needed"]
+                .as_str()
+                .is_some_and(|w| w.contains("gp sealed score") && w.contains("sealed/test-hop/")),
+            "{last}"
         );
         let s = Session::open(&p, "test-hop", "jump").unwrap();
         let v = s.state().unwrap();
@@ -2545,7 +2616,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(o.json["queue"][0]["known"][0], "66 px high");
+        assert_eq!(o.json["row"]["known"][0], "66 px high");
         assert!(o.text.contains("hop: agent working."), "{}", o.text);
         assert!(
             queue(
@@ -3345,13 +3416,8 @@ mod tests {
             ..of_card
         };
         queue(&p, "test-hop", Some("fix"), &off_step).unwrap();
-        let fix = o.json["queue"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["mechanic"] == "fix")
-            .cloned()
-            .unwrap();
+        let fix = &o.json["row"];
+        assert_eq!(fix["mechanic"], "fix");
         assert_eq!(fix["status"], "asking you");
         let cl = row_clip("1", Some("10-20"), Some("game")).unwrap();
         let with_clip = RowChange {
@@ -3365,13 +3431,8 @@ mod tests {
             o.json
         );
         let mug = |j: &Value| {
-            j["queue"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["mechanic"] == "mug")
-                .cloned()
-                .unwrap()
+            assert_eq!(j["row"]["mechanic"], "mug");
+            j["row"].clone()
         };
         assert_eq!(mug(&o.json)["clip"], cl);
         let words = "to judge on: clip 1, frames 10 to 20, in game";
@@ -3473,7 +3534,7 @@ mod tests {
         )
         .unwrap();
         let o = queue(&p, "test-hop", Some(row), &locked).unwrap();
-        assert_eq!(o.json["queue"][0]["status"], "done");
+        assert_eq!(o.json["row"]["status"], "done");
     }
 
     /// A worker's `gp mechanic approve` writes approved.toml in its own games
@@ -3574,6 +3635,90 @@ mod tests {
         // Landed on main (as the gate does), the worker's done is taken.
         git(&main, &["merge", "-q", "loop/w"]);
         let o = queue(&p, "test-hop", Some(row), &locked).unwrap();
-        assert_eq!(o.json["queue"][0]["status"], "done");
+        assert_eq!(o.json["row"]["status"], "done");
+    }
+
+    /// A write to one row replies with that row as it now is, what changed
+    /// (before and after) and the runner's line, not the whole quest log;
+    /// the call with no row still lists every row
+    /// (queue-write-replies-with-its-row).
+    #[test]
+    fn a_write_replies_with_its_row_not_the_whole_log() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let none: &[String] = &[];
+        let base = RowChange {
+            status: Some("in line"),
+            note: Some("first"),
+            plain: None,
+            worker: None,
+            known: none,
+            reads: none,
+            opens: none,
+            out_of_scope: None,
+            in_scope: false,
+            repo: None,
+            clip: None,
+            no_clip: false,
+            target: None,
+            no_target: false,
+            measure_needed: Some("a clip of the roof"),
+            waits_on: None,
+            parked: None,
+            blocker: None,
+            no_wait: false,
+            iterating: None,
+            iterating_on: none,
+            no_iterating: false,
+            batch: None,
+            games: None,
+            under_step: false,
+        };
+        for m in ["ledge", "chimney", "gutter"] {
+            queue(&p, "rooftop", Some(m), &base).unwrap();
+        }
+        let o = queue(
+            &p,
+            "rooftop",
+            Some("chimney"),
+            &RowChange {
+                note: Some("second"),
+                ..base
+            },
+        )
+        .unwrap();
+        assert!(o.json.get("queue").is_none(), "{}", o.json);
+        assert_eq!(o.json["row"]["mechanic"], "chimney");
+        assert_eq!(o.json["row"]["note"], "second");
+        assert_eq!(
+            o.json["changed"]["note"],
+            json!({"before": "first", "after": "second"})
+        );
+        assert!(o.json["changed"].get("status").is_none(), "{}", o.json);
+        assert!(o.json["runner"].is_string(), "{}", o.json);
+        assert!(o.text.starts_with("chimney: in line."), "{}", o.text);
+        assert!(o.text.contains("\nchanged: "), "{}", o.text);
+        assert!(o.text.contains("\nrunner: "), "{}", o.text);
+        assert!(
+            !o.text.contains("ledge") && !o.text.contains("gutter"),
+            "{}",
+            o.text
+        );
+        // A new row's fields all show as changed from nothing.
+        let o = queue(&p, "rooftop", Some("eaves"), &base).unwrap();
+        assert_eq!(o.json["changed"]["status"]["before"], Value::Null);
+        assert_eq!(o.json["changed"]["status"]["after"], "in line");
+        // The call with no row lists the whole log.
+        let all = RowChange {
+            status: None,
+            note: None,
+            measure_needed: None,
+            ..base
+        };
+        let o = queue(&p, "rooftop", None, &all).unwrap();
+        assert_eq!(o.json["queue"].as_array().unwrap().len(), 4);
+        for m in ["ledge", "chimney", "gutter", "eaves"] {
+            assert!(o.text.contains(&format!("{m}: in line.")), "{}", o.text);
+        }
     }
 }

@@ -405,39 +405,9 @@ fn listen(port: u16) -> Result<TcpListener> {
 /// Set for the build a server restarts into.
 const RESTARTED: &str = "GP_MECHANIC_RESTARTED";
 
-/// What `bin/gp` resolves to and when that file was written: a change
-/// means a new build was published.
-pub(crate) fn published_id(link: &Path) -> Option<(std::path::PathBuf, std::time::SystemTime)> {
-    let real = fs::canonicalize(link).ok()?;
-    let when = fs::metadata(&real).ok()?.modified().ok()?;
-    Some((real, when))
-}
-
-/// Whether `bin --version` exits 0 within ten seconds.
-pub(crate) fn runs(bin: &Path) -> bool {
-    let Ok(mut child) = std::process::Command::new(bin)
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
-            Ok(None) if started.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-}
+/// What `bin/gp` resolves to and when, and whether a build runs: gp mcp
+/// follows the published gp the same way (gp_mcp::follow).
+pub(crate) use gp_mcp::follow::{published_id, runs};
 
 /// Replaces this process with `bin`, serving the same port and the
 /// mechanic open now, with the options it was started with. The listening

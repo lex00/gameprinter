@@ -262,6 +262,45 @@ pub(crate) fn claim_of(game: &str, row: &Value, lines: &[(String, String)]) -> V
     out
 }
 
+/// The source files a claim of a tools row is made of: code, not the docs
+/// and data files nearly every row names (docs/loop.md, scoreboard.toml).
+const SOURCE: [&str; 7] = [".rs", ".js", ".ts", ".py", ".sh", ".css", ".html"];
+
+/// A row's words, as `gp mechanic propose` reads them for its near rows.
+fn row_words(r: &Value) -> String {
+    ["note", "measure_needed", "from", "what"]
+        .iter()
+        .filter_map(|k| r[*k].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a tools row claims besides itself (row
+/// tools-rows-claim-their-files): `file:NAME` for each source file its
+/// words name (a file by its last part, as `gp mechanic propose` names
+/// them: crate::mechanic::propose::code_names), and for each file a near
+/// row names, one of `others` (the other open tools rows) whose words
+/// share a file or function name with this row's. Two tools rows that
+/// will change one file so claim the same thing, and the second waits for
+/// the first's worker to hand in, then starts from its hand-in. A row
+/// naming no file claims only itself.
+pub(crate) fn file_claims(row: &Value, others: &[&Value]) -> Vec<String> {
+    use crate::mechanic::propose::code_names;
+    let is_file = |n: &String| SOURCE.iter().any(|x| n.ends_with(x));
+    let mine = code_names(&row_words(row));
+    let mut files: BTreeSet<String> = mine.iter().filter(|n| is_file(n)).cloned().collect();
+    for o in others {
+        if o["mechanic"] == row["mechanic"] || o["status"] == json!("done") {
+            continue;
+        }
+        let theirs = code_names(&row_words(o));
+        if theirs.intersection(&mine).next().is_some() {
+            files.extend(theirs.into_iter().filter(is_file));
+        }
+    }
+    files.into_iter().map(|f| format!("file:{f}")).collect()
+}
+
 /// Whether a row is taken by hand: "agent working" with a worker that
 /// isn't one of the loop's (`loop-ID`), set by a session that works it
 /// itself (`gp mechanic queue GAME ROW --status "agent working" --worker
@@ -286,7 +325,8 @@ pub(crate) fn claims_game(step: &Value) -> bool {
 
 /// Why open step `s` waits for a live worker's step (`held`), in words:
 /// the first of them whose claim clashes with one of `s`'s, as "waits for
-/// ROW, which holds the game" (or "the line LINE", or "the row"). None
+/// ROW, which holds the game" (or "the line LINE", or "the row"; "which
+/// changes FILE" for a tools row's file claim). None
 /// when nothing live holds what it claims.
 pub(crate) fn waits_for(s: &Value, held: &[Value]) -> Option<String> {
     let mine: Vec<&str> = s["touches"]
@@ -324,6 +364,11 @@ pub(crate) fn waits_for(s: &Value, held: &[Value]) -> Option<String> {
             .find_map(|t| t.strip_prefix("row:"))
             .map(|r| r.split_once('/').map_or(r, |(_, r)| r).to_owned())
             .unwrap_or_else(|| h["id"].as_str().unwrap_or("another step").to_owned());
+        // A tools row's file claim: the first changes it, and this one
+        // starts from its hand-in.
+        if let Some(f) = x.strip_prefix("file:") {
+            return Some(format!("Waits for {row}, which changes {f}."));
+        }
         let what = if x.starts_with("game:") {
             "the game".to_owned()
         } else if let Some((_, l)) = x.strip_prefix("line:").and_then(|l| l.split_once('/')) {
@@ -484,15 +529,25 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
         .unwrap_or_default();
     let s = gp_mcp::steps::settings(&paths.home);
     let mut out = Vec::new();
-    for g in all
+    let queues: Vec<(&String, Vec<Value>)> = all
         .iter()
         .filter(|g| s.games.is_empty() || s.games.contains(g))
-    {
-        let Ok(f) = crate::mechanic::session::queue_file(paths, g) else {
-            continue;
-        };
+        .filter_map(|g| {
+            let f = crate::mechanic::session::queue_file(paths, g).ok()?;
+            Some((g, crate::mechanic::session::read_queue(&f)))
+        })
+        .collect();
+    // Every game's open tools rows, the near rows a tools row's file claim
+    // reads ([`file_claims`]): they all change the one gameprinter.
+    let tool_rows: Vec<&Value> = queues
+        .iter()
+        .flat_map(|(_, q)| q.iter())
+        .filter(|r| r["repo"] == json!("tools"))
+        .collect();
+    for (g, q) in &queues {
+        let g = g.as_str();
         let mut lines: Option<Vec<(String, String)>> = None;
-        for r in crate::mechanic::session::read_queue(&f) {
+        for r in q.iter().cloned() {
             let Some(row) = r["mechanic"].as_str() else {
                 continue;
             };
@@ -538,10 +593,14 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             } else {
                 format!("Work on {row}: {}", crate::next::cut(note, 200))
             };
-            // A row of the tool's work holds only its row: each worker has a
-            // gameprinter worktree of its own, and the tool gate merges each
-            // patch onto the tip (a conflict sends the row back to be redone
-            // there), so tool rows run side by side up to the runner's limit.
+            // A row of the tool's work holds its row and the source files
+            // its words name, with those of the near rows that share a name
+            // with it ([`file_claims`]): two tools rows that change one file
+            // went side by side, and the train sent one back for clashing
+            // (16 of 40 hand-ins on 2026-11-30). Now the second waits for
+            // the first's worker and starts from its hand-in
+            // (serve/runner.rs, stack_hand_ins); tools rows that name no
+            // file in common run side by side up to the runner's limit.
             // A game's row holds the narrowest thing its work needs
             // ([`claim_of`]): the scoreboard line its target or clip is on
             // (`line:GAME/LINE`) and the lines of the clips it was seen in,
@@ -552,7 +611,9 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             // pending_patches) and the gate's order settles their patches.
             let tools = r["repo"] == json!("tools");
             let mut touches = vec![format!("row:{g}/{row}")];
-            if !tools {
+            if tools {
+                touches.extend(file_claims(&r, &tool_rows));
+            } else {
                 let lines = lines.get_or_insert_with(|| {
                     dir.as_deref()
                         .map(|d| board_lines(&d.join(g)))

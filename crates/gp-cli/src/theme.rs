@@ -388,6 +388,32 @@ pub enum ThemeCmd {
     /// RUN/scenery; each run goes on from the first step not done and stops
     /// where the person or the plan is needed.
     Scenery(crate::theme_scenery::SceneryArgs),
+    /// Keep a picture as a cast member's approved reference: a cell's
+    /// enhanced frame (`gp theme generate --enhance`) or a PNG of your own,
+    /// copied to approved/NAME.png in the folder that holds the run's
+    /// sheets, with approved/NAME.json saying where it came from (the run,
+    /// the cell, the prompt, the model, its sha256) and the one it
+    /// replaced, kept under approved/replaced/. Then `gp theme generate
+    /// --enhance` sends it with each frame of that member by itself;
+    /// --character still overrides it.
+    ///
+    /// Example: gp theme approve rooftop --character walker A07 --run
+    /// ~/work/rooftop-chars/run --sheets ~/work/rooftop-chars/sheets
+    Approve(crate::theme_approve::ApproveArgs),
+    /// Make the named characters and items of a cast plan (cast.toml,
+    /// docs/theme-kit.md, "Casting"), each as one run of `gp theme generate
+    /// --enhance` over its cells, in the cast's order. A character not yet
+    /// approved has only its first cell made; once the plan names that
+    /// picture (`approved`), every other cell is made with it as the only
+    /// character reference.
+    Character(crate::theme_cast::CharacterArgs),
+    /// Make every entry of a cast plan (cast.toml, docs/theme-kit.md,
+    /// "Casting") in the owner's order: the scenery (each room's pieces),
+    /// then the items, then the characters, each one run of `gp theme
+    /// generate --enhance` sharing the plan's run folder, ledger and
+    /// budget. It stops at the first entry that fails. `--dry-run` prints
+    /// every step's calls and credits.
+    Cast(crate::theme_cast::CastArgs),
     /// Publish a theme version for a game (docs/theme-publishing.md). It
     /// refuses an id a theme the game ships with already has, runs every check
     /// (readability and Style, originality against the game's ROM when it is
@@ -736,6 +762,9 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
+        ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),
+        ThemeCmd::Character(a) => crate::theme_cast::character(a, paths),
+        ThemeCmd::Cast(a) => crate::theme_cast::cast(a, paths),
         ThemeCmd::Publish(a) => crate::theme_publish::publish(a, paths, rec),
         ThemeCmd::Recheck(a) => crate::theme_publish::recheck(a, paths, rec),
         ThemeCmd::Fetch {

@@ -887,6 +887,9 @@ pub(crate) struct Regen {
     pub failed: usize,
     /// Clips stopped at their first split, whose curves aren't compared.
     pub stopped: usize,
+    /// Clips not started because the pass stopped at a worse one
+    /// (`Scoring::halt`); not counted as failed.
+    pub halted: usize,
     /// Each clip's curve as measured now, by ID.
     pub curves: BTreeMap<String, String>,
     /// Each clip's score on the model, by ID, or why it couldn't be made
@@ -1003,6 +1006,14 @@ fn rerun_failed<T>(
 pub(crate) struct Scoring {
     pub reads: bool,
     pub stop: BTreeSet<String>,
+    /// Start no more clips once one is worse than an earlier score.
+    pub halt: Option<Arc<crate::scenario::Halt>>,
+}
+
+/// Whether a clip's outcome is one [`crate::scenario::score_each`] never
+/// started, the pass having stopped at a worse clip.
+fn halted(o: Option<&Result<Ran, String>>) -> bool {
+    matches!(o, Some(Err(e)) if e.starts_with(crate::scenario::HALTED))
 }
 
 /// Where a [`regen_with`] finds what it needs: the run, the model and its
@@ -1181,6 +1192,7 @@ pub(crate) fn regen_with(
     let mut b = bench_for(w)?;
     b.reads = how.reads;
     b.stop.clone_from(&how.stop);
+    b.halt.clone_from(&how.halt);
     let (m, text) = b.model()?;
     // The game's other sets its clips play, each made ready once.
     let sets = package_sets(set_dir);
@@ -1222,6 +1234,7 @@ pub(crate) fn regen_with(
                     let mut ob = bench_for(&ow)?;
                     ob.reads = how.reads;
                     ob.stop.clone_from(&how.stop);
+                    ob.halt.clone_from(&how.halt);
                     // The set's own draw sites (`[draws.at]`).
                     ob.mapping = ob.mapping.for_set(&key);
                     let on_set = mapping_parsed.for_set(&key);
@@ -1240,12 +1253,17 @@ pub(crate) fn regen_with(
     // A clip that couldn't be made or scored (a module call past its
     // deadline on a loaded machine, say) is made and scored once more
     // before it counts.
+    // A pass stopped at a worse clip is decided: nothing runs again.
     let ids: Vec<String> = recipes.iter().map(|r| r.id.clone()).collect();
-    let reran = rerun_failed(&ids, &mut made, &mut outcomes, |again| {
-        let these: Vec<Recipe> = again.iter().map(|&i| recipes[i].clone()).collect();
-        run(&these)
-    })?;
-    let (mut differ, mut measured, mut failed, mut stopped) = (0, 0, 0, 0);
+    let reran = if how.halt.as_ref().is_some_and(|h| h.hit()) {
+        Vec::new()
+    } else {
+        rerun_failed(&ids, &mut made, &mut outcomes, |again| {
+            let these: Vec<Recipe> = again.iter().map(|&i| recipes[i].clone()).collect();
+            run(&these)
+        })?
+    };
+    let (mut differ, mut measured, mut failed, mut stopped, mut halted_n) = (0, 0, 0, 0, 0);
     let mut curves = BTreeMap::new();
     for (r, mr) in recipes.iter().zip(&made) {
         let curve = outcomes
@@ -1255,6 +1273,7 @@ pub(crate) fn regen_with(
             curves.insert(r.id.clone(), c.clone());
         }
         match (*mr, &curve) {
+            _ if halted(outcomes.get(&r.id)) => halted_n += 1,
             (false, _) => failed += 1,
             (true, Some(Err(_)) | None) => failed += 1,
             (true, Some(Ok(_))) if matches!(outcomes.get(&r.id), Some(Ok(o)) if o.stopped) => {
@@ -1275,6 +1294,7 @@ pub(crate) fn regen_with(
         measured,
         failed,
         stopped,
+        halted: halted_n,
         curves,
         outcomes,
         reran,

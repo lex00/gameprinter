@@ -11,8 +11,12 @@
 //! raises does.
 //!
 //! A gp a gp started (gp_run's own commands, a gate's checks, gp serve's
-//! children) was decided where it was started, and a test's home (in the
-//! temp folder) is a test's, so neither is checked here.
+//! children) was decided where it was started, a test's home (in the temp
+//! folder) is a test's, and a gp `just check` or `just check-web` started
+//! (gp_mcp::steps::in_check) is the recipe's own line, so none is checked
+//! here. A write given the flag that makes it write nothing (`--check`,
+//! `--dry-run`: gp_mcp::policy::READS_WITH) is decided as a read
+//! (read-only-flags-are-decided-as-reads).
 
 use std::collections::BTreeSet;
 
@@ -119,9 +123,15 @@ pub(crate) fn refusal(name: &str, decision: &Decision, steps_required: bool) -> 
 }
 
 /// The refusal for this process's call, when an agent runs it from its own
-/// shell; None when it may go on.
+/// shell; None when it may go on. A call on a bench's own home
+/// (`gp_mcp::steps::BENCH_HOME`) isn't checked: it is a stage tool the
+/// bench runs, and it inherits the agent's variables
+/// (bench-scratch-fails-on-refused-tools).
 pub(crate) fn check(cmd: &Command, m: &ArgMatches, name: &str) -> Option<String> {
-    if front_end(name) || agent_caller(&|k| std::env::var_os(k)).is_none() {
+    if front_end(name)
+        || agent_caller(&|k| std::env::var_os(k)).is_none()
+        || gp_mcp::steps::in_bench_home()
+    {
         return None;
     }
     let d = decision(cmd, m, name);
@@ -129,7 +139,7 @@ pub(crate) fn check(cmd: &Command, m: &ArgMatches, name: &str) -> Option<String>
         return None;
     }
     // Only now the costlier checks: the process table and the home.
-    if gp_mcp::steps::test_home() || gp_mcp::steps::inside() {
+    if gp_mcp::steps::test_home() || gp_mcp::steps::inside() || gp_mcp::steps::in_check() {
         return None;
     }
     let steps_required = gp_evidence::Paths::from_env()
@@ -145,12 +155,17 @@ pub(crate) fn check(cmd: &Command, m: &ArgMatches, name: &str) -> Option<String>
 mod tests {
     use super::*;
 
-    fn decided(argv: &[&str]) -> (String, Decision) {
+    fn parsed(argv: &[&str]) -> (Command, ArgMatches) {
         let cmd = <crate::Cli as clap::CommandFactory>::command();
         let m = cmd
             .clone()
             .try_get_matches_from(argv)
             .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+        (cmd, m)
+    }
+
+    fn decided(argv: &[&str]) -> (String, Decision) {
+        let (cmd, m) = parsed(argv);
         let name = crate::runrec::command_name(&m);
         let d = decision(&cmd, &m, &name);
         (name, d)
@@ -211,6 +226,74 @@ mod tests {
                 .unwrap()
                 .contains("steps_required")
         );
+    }
+
+    /// A call whose flag makes it write nothing runs from an agent's shell
+    /// as a read; the same command without it is still the write it is
+    /// (read-only-flags-are-decided-as-reads).
+    #[test]
+    fn read_only_flags_are_decided_as_reads() {
+        let read = Decision::Run { writes: false };
+        for argv in [
+            &["gp", "model", "fmt", "--check", "templates/rooftop"][..],
+            &["gp", "self", "docs", "--check", "CLI.md"],
+            &["gp", "self", "schemas", "--check", "schema"],
+            &["gp", "theme", "fit", "rooftop", "-o", "out", "--dry-run"],
+        ] {
+            let (name, d) = decided(argv);
+            assert_eq!(d, read, "{argv:?}");
+            assert_eq!(refusal(&name, &d, true), None, "{argv:?}");
+            let (c, m) = parsed(argv);
+            let (given, _) = call_of(&c, &m);
+            let row = gp_mcp::policy::row(&name).unwrap();
+            assert!(
+                gp_mcp::policy::reads(row, &|n| given.contains(n)),
+                "{argv:?}"
+            );
+        }
+        for argv in [
+            &["gp", "model", "fmt", "templates/rooftop"][..],
+            &["gp", "self", "docs", "CLI.md"],
+        ] {
+            let (name, d) = decided(argv);
+            assert_eq!(d, Decision::RunHeld, "{argv:?}");
+            assert!(refusal(&name, &d, false).is_some(), "{argv:?}");
+        }
+    }
+
+    /// Each flag that makes a write a read is one its command has, and its
+    /// help says the call writes nothing.
+    #[test]
+    fn each_read_only_flag_says_it_writes_nothing() {
+        let tree = crate::cli_tree::tree(&<crate::Cli as clap::CommandFactory>::command());
+        let commands = tree["commands"].as_array().unwrap();
+        for (path, flags) in gp_mcp::policy::READS_WITH {
+            let c = commands
+                .iter()
+                .find(|c| c["path"] == *path)
+                .unwrap_or_else(|| panic!("gp {path} is no command"));
+            for f in *flags {
+                let arg = c["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["name"] == *f)
+                    .unwrap_or_else(|| panic!("gp {path} has no --{f}"));
+                assert_eq!(arg["kind"], "switch", "gp {path} --{f}");
+                let help = arg["help"].as_str().unwrap_or("").to_lowercase();
+                assert!(
+                    [
+                        "write nothing",
+                        "writes nothing",
+                        "remove nothing",
+                        "removes nothing"
+                    ]
+                    .iter()
+                    .any(|w| help.contains(w)),
+                    "gp {path} --{f}'s help must say it writes nothing: {help:?}"
+                );
+            }
+        }
     }
 
     #[test]

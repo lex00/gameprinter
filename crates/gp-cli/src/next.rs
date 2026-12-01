@@ -174,6 +174,35 @@ pub(crate) struct Yes {
     /// shows the sprite before and after, with ACCEPT and REJECT.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite: Option<Value>,
+    /// An ask's buttons on its card (gp_mcp::asks::buttons_json): a gate's
+    /// LAND IT, DON'T LAND IT YET and NO, any other's YES and NO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<Value>,
+}
+
+/// The status line's entry for an ask `gp_run` left (`a`, as gp_mcp::asks
+/// keeps it) and its step's words while it is open: press the buttons its
+/// card has (gate-card-words-name-its-buttons).
+pub(crate) fn ask_waits(a: &Value) -> (Yes, String) {
+    let s = |k: &str| a[k].as_str().map(str::to_owned);
+    let says = s("says").unwrap_or_default();
+    let command = a["command"].as_str().unwrap_or("");
+    let press = format!(
+        "Your agent waits for your yes: {says} Press {} on the card.",
+        gp_mcp::asks::button_words(command, "or")
+    );
+    let yes = Yes {
+        what: s("needs").unwrap_or_default(),
+        says,
+        id: s("id"),
+        state: s("state"),
+        game: s("game"),
+        picture: None,
+        sound: None,
+        sprite: None,
+        buttons: Some(gp_mcp::asks::buttons_json(command)),
+    };
+    (yes, press)
 }
 
 /// The status line's entry for a sprite edit the agent proposes
@@ -233,6 +262,7 @@ pub(crate) fn sprite_wait(p: &Value) -> (Yes, Option<Step>) {
             picture: None,
             sound: None,
             sprite: Some(p.clone()),
+            buttons: None,
         },
         step,
     )
@@ -304,6 +334,7 @@ pub(crate) fn sound_wait(p: &Value) -> (Yes, Option<Step>) {
             picture: None,
             sound: Some(p.clone()),
             sprite: None,
+            buttons: None,
         },
         step,
     )
@@ -902,23 +933,11 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     }
     // 2. A step that costs money or publishes: the agent's asks first.
     for a in &f.asks {
-        let s = |k: &str| a[k].as_str().map(str::to_owned);
-        let says = s("says").unwrap_or_default();
-        waits.push(Yes {
-            what: s("needs").unwrap_or_default(),
-            says: says.clone(),
-            id: s("id"),
-            state: s("state"),
-            game: s("game"),
-            picture: None,
-            sound: None,
-            sprite: None,
-        });
+        let (yes, press) = ask_waits(a);
+        let says = yes.says.clone();
+        waits.push(yes);
         steps.push(if a["state"] == json!("open") {
-            step(
-                Who::Person,
-                format!("Your agent waits for your yes: {says} Press YES or NO on the card."),
-            )
+            step(Who::Person, press)
         } else {
             let s = step(
                 Who::Agent,
@@ -955,6 +974,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             picture: Some(p.clone()),
             sound: None,
             sprite: None,
+            buttons: None,
         });
         if state == "open" {
             if p["place"] == json!(1) {
@@ -998,6 +1018,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             picture: None,
             sound: None,
             sprite: None,
+            buttons: None,
         });
         steps.push(step(
             Who::Person,
@@ -1995,10 +2016,17 @@ pub(crate) fn gather(
             }
         };
     }
-    f.published = read_json(&home.join("work/published").join(format!("{g}.json")))["link"]
-        .as_str()
-        .map(str::to_owned);
+    f.published = published_link(home, &g);
     Ok(f)
+}
+
+/// The link a game's published record gives
+/// (`$GP_HOME/work/published/GAME.json`, which `gp registry reindex`
+/// writes when it lists a game version), if any.
+pub(crate) fn published_link(home: &Path, game: &str) -> Option<String> {
+    read_json(&home.join("work/published").join(format!("{game}.json")))["link"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The answer for one of the person's copies (a theme, a new game:

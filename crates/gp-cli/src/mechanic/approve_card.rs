@@ -20,9 +20,21 @@
 //!   `kept/SHA.png`, or its candidate `poses/CELL/SHA.png`). The
 //!   original's own pictures (`original.png`, `ref-*.png`) stay out.
 //!
+//! The card is no question for the person (row
+//! approval-cards-one-a-pose-on-the-loops-yes): they approved the picture
+//! in the editor, and it changes no play. It is raised holding the loop's
+//! own yes (`answered_by` the loop, `waits_for_person` false), so the page
+//! lists it with what is landing, and the runner holds it [`SETTLE_MS`]
+//! (`settles_ms`) before it runs it. A new approval takes back the theme's
+//! approval cards the runner hasn't started (state `replaced`, with
+//! `replaced_by`) and holds what they held: their patches go on first and
+//! a pose approved again keeps only its latest picked picture. So the
+//! theme has one card waiting, holding each pose's latest approval, and
+//! approvals made close together land in one gate.
+//!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/theme-approvals/GAME/ID/CELL-MS.patch` | One approval's patch, the card's `--patch` |
+//! | `$GP_HOME/work/theme-approvals/GAME/ID/CELL-MS.patch` | One card's patch, the card's `--patch` |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -166,6 +178,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     crate::gate::git(dir, args)
 }
 
+/// How long the runner holds an approval's card before it runs it, so
+/// approvals made close together go in one card.
+pub(crate) const SETTLE_MS: u64 = 2 * 60 * 1000;
+
+/// A card's `--patch`.
+fn card_patch_path(a: &Value) -> Option<PathBuf> {
+    let argv = a["argv"].as_array()?;
+    let i = argv.iter().position(|v| v == "--patch")?;
+    Some(PathBuf::from(argv.get(i + 1)?.as_str()?))
+}
+
 /// The approval cards of `game` still waiting (open, holding a yes or
 /// running), oldest first, with their patches.
 fn waiting(home: &Path, game: &str) -> Vec<(String, PathBuf)> {
@@ -173,9 +196,7 @@ fn waiting(home: &Path, game: &str) -> Vec<(String, PathBuf)> {
     crate::serve::runner::pending_cards(home, game, gp_mcp::asks::now_ms())
         .into_iter()
         .filter_map(|a| {
-            let argv = a["argv"].as_array()?;
-            let i = argv.iter().position(|v| v == "--patch")?;
-            let p = PathBuf::from(argv.get(i + 1)?.as_str()?);
+            let p = card_patch_path(&a)?;
             p.starts_with(&ours)
                 .then(|| (a["id"].as_str().unwrap_or_default().to_owned(), p))
         })
@@ -184,6 +205,113 @@ fn waiting(home: &Path, game: &str) -> Vec<(String, PathBuf)> {
 
 fn approvals_dir(home: &Path) -> PathBuf {
     home.join("work").join("theme-approvals")
+}
+
+/// An approval card taken back for a new one to hold.
+struct Taken {
+    id: String,
+    patch: PathBuf,
+    /// The poses it held.
+    poses: Vec<String>,
+}
+
+/// The poses a card holds: its `approval` mark's, else (a card raised
+/// before the mark) the cell its patch's name begins with.
+fn poses_of(a: &Value, patch: &Path) -> Vec<String> {
+    if let Some(v) = a["approval"]["poses"].as_array() {
+        return v
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect();
+    }
+    let stem = patch
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match stem.rsplit_once('-') {
+        Some((cell, ms)) if ms.bytes().all(|b| b.is_ascii_digit()) => vec![cell.to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+/// Takes back the approval cards of `game`'s theme `theme` the runner
+/// hasn't started (open, or holding a yes not yet claimed), oldest first:
+/// each is `replaced` under its lock, so the runner can't claim it after.
+fn take_back(home: &Path, game: &str, theme: &str) -> Vec<Taken> {
+    let ours = approvals_dir(home).join(game).join(theme);
+    let now = gp_mcp::asks::now_ms();
+    let mut out = Vec::new();
+    for c in crate::serve::runner::pending_cards(home, game, now) {
+        let (Some(id), Some(patch)) = (c["id"].as_str(), card_patch_path(&c)) else {
+            continue;
+        };
+        if !patch.starts_with(&ours) {
+            continue;
+        }
+        let took = gp_mcp::asks::update(home, id, |v| {
+            let state = v["state"].as_str().unwrap_or_default().to_owned();
+            let waits = v["ran"].is_null()
+                && (gp_mcp::asks::is_open(v, now) || gp_mcp::asks::is_yes(v, now));
+            if !waits {
+                return Ok(false);
+            }
+            v["state"] = json!("replaced");
+            v["replaced_from"] = json!(state);
+            v["replaced_ms"] = json!(now);
+            Ok(true)
+        });
+        if took == Ok(true) {
+            out.push(Taken {
+                id: id.to_owned(),
+                poses: poses_of(&c, &patch),
+                patch,
+            });
+        }
+    }
+    out
+}
+
+/// Gives a card taken back that no new card holds its state again.
+fn give_back(home: &Path, id: &str) {
+    let _ = gp_mcp::asks::update(home, id, |v| {
+        if v["state"] == json!("replaced") && v["replaced_by"].is_null() {
+            v["state"] = v["replaced_from"].clone();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("replaced_from");
+                o.remove("replaced_ms");
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Takes out of the worktree's pose record `src_rel` the picked picture of
+/// an earlier approval of `cell` that a card taken back brought: the one
+/// its `poses/CELL.toml` picks now, when it isn't `sha` and the tree
+/// `base` doesn't have it. It is at `kept/SHA.png`, or for a card raised
+/// before the repo kept picks there, `poses/CELL/SHA.png`.
+fn drop_old_picks(wt: &Path, src_rel: &str, base: &str, cell: &str, sha: &str) -> Result<()> {
+    let c = gp_mcp::pose::safe(cell);
+    let src = wt.join(src_rel);
+    let Ok(text) = fs::read_to_string(src.join(format!("poses/{c}.toml"))) else {
+        return Ok(());
+    };
+    let old = toml::from_str::<toml::Table>(&text)
+        .ok()
+        .and_then(|t| t.get("picked")?.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if old.is_empty() || old == sha {
+        return Ok(());
+    }
+    let o = gp_mcp::pose::safe(&old);
+    for rel in [format!("kept/{o}.png"), format!("poses/{c}/{o}.png")] {
+        let path = src.join(&rel);
+        let in_base = git(wt, &["cat-file", "-e", &format!("{base}:{src_rel}/{rel}")]).is_ok();
+        if path.is_file() && !in_base {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The pose record's files, each as (its path below the run folder, its
@@ -212,8 +340,9 @@ fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<(String, String)> {
     .collect()
 }
 
-/// Raises the approval's model gate card: `{ask, patch, files, after}`,
-/// or null when the approval changed nothing the repo doesn't have.
+/// Raises the approval's model gate card: `{ask, patch, files, after,
+/// holds}` (`holds`, the cards it took back and holds), or null when the
+/// approval changed nothing the repo doesn't have.
 pub(crate) fn raise(a: &Approval) -> Result<Value> {
     let root = PathBuf::from(git(a.game_dir, &["rev-parse", "--show-toplevel"])?);
     let game_dir = a
@@ -239,14 +368,22 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
 
     let dir = approvals_dir(a.home).join(a.game).join(a.theme);
     fs::create_dir_all(&dir)?;
-    let made = gp_mcp::asks::now_ms();
-    let name = format!("{}-{made}", gp_mcp::pose::safe(a.cell));
+    // A name of its own, which the card's id comes from: two approvals of
+    // a pose in one millisecond would be one card.
+    let mut made = gp_mcp::asks::now_ms();
+    let mut name = format!("{}-{made}", gp_mcp::pose::safe(a.cell));
+    while dir.join(format!("{name}.patch")).exists() || dir.join(format!(".tree-{name}")).exists() {
+        made += 1;
+        name = format!("{}-{made}", gp_mcp::pose::safe(a.cell));
+    }
     let wt = dir.join(format!(".tree-{name}"));
     let w = wt.to_string_lossy().into_owned();
+    // The theme's cards the runner hasn't started: this one holds them.
+    let taken = take_back(a.home, a.game, a.theme);
     let out = (|| -> Result<Value> {
         git(&root, &["worktree", "add", "--detach", &w, "HEAD"])?;
-        // The approval cards still waiting go on first: this one stands on
-        // them, as the art.txt lines they add do.
+        // The approval cards still running or held go on first: this one
+        // stands on them, as the art.txt lines they add do.
         let mut after = Vec::new();
         for (id, p) in waiting(a.home, a.game) {
             let ps = p.to_string_lossy().into_owned();
@@ -255,6 +392,20 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
             }
         }
         let base = git(&wt, &["write-tree"])?;
+        // Then those taken back, which this card holds; one whose patch no
+        // longer applies is given back to wait as it was.
+        let mut holds = Vec::new();
+        let mut poses: Vec<String> = Vec::new();
+        for t in &taken {
+            let ps = t.patch.to_string_lossy().into_owned();
+            if git(&wt, &["apply", "--index", "--binary", &ps]).is_ok() {
+                holds.push(t.id.clone());
+                poses.extend(t.poses.iter().cloned());
+            } else {
+                give_back(a.home, &t.id);
+            }
+        }
+        drop_old_picks(&wt, &src_rel, &base, a.cell, a.sha)?;
         let changed = bring(a, &wt.join(&theme_rel), &wt.join(&src_rel))?;
         git(&wt, &["add", "-A", "--", &theme_rel, &src_rel])?;
         let top = git(&wt, &["write-tree"])?;
@@ -267,12 +418,30 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         }
         let patch = dir.join(format!("{name}.patch"));
         fs::write(&patch, format!("{diff}\n"))?;
-        let ask = card(a, &patch, &after, changed.len())?;
-        Ok(json!({"ask": ask, "patch": patch, "files": changed, "after": after}))
+        poses.retain(|p| p != a.cell);
+        poses.push(a.cell.to_owned());
+        let ask = card(a, &patch, &after, changed.len(), &poses)?;
+        Ok(json!({"ask": ask, "patch": patch, "files": changed, "after": after, "holds": holds}))
     })();
     let _ = git(&root, &["worktree", "remove", "--force", &w]);
     let _ = fs::remove_dir_all(&wt);
     let _ = git(&root, &["worktree", "prune"]);
+    // The cards taken back name the card that holds them, or wait again
+    // when none was made.
+    let by = out.as_ref().ok().and_then(|v| v["ask"].as_str());
+    for t in &taken {
+        let held = out.as_ref().is_ok_and(|v| {
+            v["holds"]
+                .as_array()
+                .is_some_and(|h| h.contains(&json!(t.id)))
+        });
+        match by {
+            Some(by) if held => {
+                let _ = gp_mcp::asks::mark(a.home, &t.id, "replaced_by", json!(by));
+            }
+            _ => give_back(a.home, &t.id),
+        }
+    }
     out
 }
 
@@ -322,10 +491,29 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
     Ok(changed)
 }
 
-/// The model gate card for `patch`: its id.
-fn card(a: &Approval, patch: &Path, after: &[String], n: usize) -> Result<String> {
+/// The model gate card for `patch`, holding the approvals of `poses` (this
+/// one's last), raised holding the loop's own yes: its id.
+fn card(
+    a: &Approval,
+    patch: &Path,
+    after: &[String],
+    n: usize,
+    poses: &[String],
+) -> Result<String> {
+    let earlier: Vec<&str> = poses
+        .iter()
+        .map(String::as_str)
+        .filter(|p| *p != a.cell)
+        .collect();
+    let also = match earlier.len() {
+        0 => String::new(),
+        _ => format!(
+            ", with the approvals of {} made before it whose cards it replaces",
+            earlier.join(", ")
+        ),
+    };
     let message = format!(
-        "{}: pose {} approved in the pose editor comes into themes/{}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for that pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
+        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
         a.game,
         a.cell,
         a.theme,
@@ -336,8 +524,15 @@ fn card(a: &Approval, patch: &Path, after: &[String], n: usize) -> Result<String
         a.theme,
     );
     let see = format!(
-        "The {} theme in the game's own repository gets the picture you approved for pose {}, the same as your copy on this page already shows.",
-        a.theme, a.cell
+        "The {} theme in the game's own repository gets the {} you approved in the pose editor for {} {}. Nothing changes in play, so it lands on the loop's own yes.",
+        a.theme,
+        if poses.len() == 1 {
+            "picture"
+        } else {
+            "pictures"
+        },
+        if poses.len() == 1 { "pose" } else { "poses" },
+        poses.join(", ")
     );
     let p = patch.to_string_lossy().into_owned();
     let mut argv = vec![
@@ -371,7 +566,29 @@ fn card(a: &Approval, patch: &Path, after: &[String], n: usize) -> Result<String
         },
     )
     .map_err(anyhow::Error::msg)?;
-    Ok(made["id"].as_str().unwrap_or_default().to_owned())
+    let id = made["id"].as_str().unwrap_or_default().to_owned();
+    // Not the person's to answer: they approved the picture in the editor.
+    let now = gp_mcp::asks::now_ms();
+    gp_mcp::asks::update(a.home, &id, |v| {
+        v["state"] = json!("yes");
+        v["answered_ms"] = json!(now);
+        v["answered_by"] = json!("the loop");
+        v["answered_why"] = json!(
+            "you approved the picture in the pose editor and it changes no play, so it lands on the loop's own yes"
+        );
+        v["waits_for_person"] = json!(false);
+        v["settles_ms"] = json!(now + SETTLE_MS);
+        v["approval"] = json!({"theme": a.theme, "poses": poses});
+        Ok(())
+    })
+    .map_err(anyhow::Error::msg)?;
+    Ok(id)
+}
+
+/// Whether the runner still holds approval card `a` for approvals made
+/// close together ([`SETTLE_MS`]).
+pub(crate) fn settling(a: &Value, now: u64) -> bool {
+    a["settles_ms"].as_u64().is_some_and(|t| now < t)
 }
 
 #[cfg(test)]
@@ -499,7 +716,9 @@ mod tests {
         let card = gp_mcp::asks::read(&home, ask).unwrap();
         assert_eq!(card["command"], "model gate");
         assert_eq!(card["game"], "rooftop");
-        assert_eq!(card["state"], "open");
+        // On the loop's own yes, not the person's
+        // (approval-cards-one-a-pose-on-the-loops-yes).
+        assert_eq!(card["state"], "yes");
         let patch = crate::serve::runner::card_patch(&home, "rooftop", &card).unwrap();
         let text = String::from_utf8_lossy(&patch);
         assert!(!text.contains("original.png"), "{text}");
@@ -549,7 +768,9 @@ mod tests {
         assert!(src.join("poses/R01.candidates.jsonl").is_file());
         assert!(!src.join("poses/R01/original.png").exists());
 
-        // A second approval while the first card waits stands on it.
+        // A second approval while the first card waits for the runner
+        // holds it (approval-cards-one-a-pose-on-the-loops-yes): its patch,
+        // on the tip alone, brings both.
         let before = Before::of(&copy);
         fs::write(copy.join("theme/art/sprite-cook-10.png"), b"another").unwrap();
         fs::write(
@@ -562,15 +783,191 @@ mod tests {
             ..a
         })
         .unwrap();
-        assert_eq!(v2["after"], json!([ask]));
+        assert_eq!(v2["after"], json!([]));
+        assert_eq!(v2["holds"], json!([ask]));
         let second = gp_mcp::asks::read(&home, v2["ask"].as_str().unwrap()).unwrap();
         let p2 = crate::serve::runner::card_patch(&home, "rooftop", &second).unwrap();
         let p2f = d.path().join("second.patch");
         fs::write(&p2f, &p2).unwrap();
-        sh(&wt, &["apply", "--binary", &p2f.to_string_lossy()]);
+        let wt2 = d.path().join("check2");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt2.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        sh(&wt2, &["apply", "--binary", &p2f.to_string_lossy()]);
+        let theme2 = wt2.join("rooftop/themes/neon/theme");
+        assert_eq!(
+            fs::read_to_string(theme2.join("art.txt")).unwrap(),
+            "gp-art 1\nroom sign\npic sprite-cook-0f art/sprite-cook-0f.png 16 16 0 0\npic sprite-cook-10 art/sprite-cook-10.png 16 16 0 0\n"
+        );
+        assert_eq!(
+            sha_hex(&fs::read(theme2.join("art/sprite-cook-0f.png")).unwrap()),
+            sha_hex(&sprite)
+        );
+    }
+
+    /// A card as the runner sees it, claimed: running.
+    fn claim(home: &Path, id: &str) {
+        assert!(
+            gp_mcp::asks::update(home, id, |v| {
+                v["settles_ms"] = json!(0);
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(gp_mcp::asks::claim_for_runner(home, id).is_some());
+    }
+
+    /// The measure of row approval-cards-one-a-pose-on-the-loops-yes: an
+    /// approval's card is raised holding the loop's own yes, not waiting
+    /// for the person, and held a while for the approvals after it; a pose
+    /// approved again while its card waits replaces that card, whose patch
+    /// then holds only the latest picked picture; the cards standing on the
+    /// one replaced stand on the one that replaced it; an approval made
+    /// while the card runs stands on it, as before.
+    #[test]
+    fn approval_cards_one_a_pose_on_the_loops_yes() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("hilltop");
+        let repo_theme = gdir.join("themes/moss/theme");
+        fs::create_dir_all(repo_theme.join("art")).unwrap();
+        fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+        let copy = home.join("work/themes/moss");
+        fs::create_dir_all(copy.join("theme/art")).unwrap();
+        fs::write(copy.join("theme/art.txt"), "gp-art 1\n").unwrap();
+        let run = gp_mcp::pose::run_dir(&home, "hilltop", "moss");
+
+        // Approves `cell`'s candidate drawn as `pixels`, fitted as
+        // `sprite`: the approval's raise.
+        let approve = |cell: &str, sprite: &str, pixels: &[u8]| -> Value {
+            let before = Before::of(&copy);
+            let pick = d.path().join("pick.png");
+            fs::write(&pick, pixels).unwrap();
+            let made = gp_mcp::pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: "draw the goat",
+                refs: vec![],
+            };
+            let c = gp_mcp::pose::add_candidate(&run, cell, &pick, &made).unwrap();
+            fs::write(gp_mcp::pose::frame_path(&run, cell), "{}").unwrap();
+            gp_mcp::pose::approve(&run, cell, Some(&c.sha256)).unwrap();
+            fs::write(copy.join(format!("theme/art/{sprite}.png")), pixels).unwrap();
+            let art = fs::read_to_string(copy.join("theme/art.txt")).unwrap();
+            let line = format!("pic {sprite} art/{sprite}.png 16 16 0 0");
+            if !art.contains(&line) {
+                fs::write(copy.join("theme/art.txt"), format!("{art}{line}\n")).unwrap();
+            }
+            raise(&Approval {
+                home: &home,
+                game: "hilltop",
+                game_dir: &gdir,
+                theme: "moss",
+                copy: &copy,
+                before: &before,
+                run: &run,
+                cell,
+                sha: &c.sha256,
+            })
+            .unwrap()
+        };
+
+        // One approval: a card holding the loop's yes, held a while.
+        let v1 = approve("A04", "goat-0", b"goat, first try");
+        let first = v1["ask"].as_str().unwrap().to_owned();
+        let c1 = gp_mcp::asks::read(&home, &first).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        assert_eq!(c1["state"], "yes");
+        assert_eq!(c1["answered_by"], "the loop");
+        assert_eq!(c1["waits_for_person"], json!(false));
+        assert!(!gp_mcp::asks::is_open(&c1, now));
+        assert!(gp_mcp::asks::is_yes(&c1, now));
+        assert!(settling(&c1, now));
+        assert!(!settling(&c1, now + SETTLE_MS));
+        assert_eq!(c1["approval"]["poses"], json!(["A04"]));
+
+        // The same pose again, and another, while it waits: one card.
+        let v2 = approve("A04", "goat-0", b"goat, second try");
+        let v3 = approve("A06", "goat-1", b"goat, jumping");
+        let second = v2["ask"].as_str().unwrap().to_owned();
+        let third = v3["ask"].as_str().unwrap().to_owned();
+        assert_eq!(v2["holds"], json!([first]));
+        assert_eq!(v3["holds"], json!([second]));
+        assert_eq!(v3["after"], json!([]));
+        let c1 = gp_mcp::asks::read(&home, &first).unwrap();
+        assert_eq!(c1["state"], "replaced");
+        assert_eq!(c1["replaced_by"], json!(second));
+        let waiting: Vec<Value> =
+            crate::serve::runner::pending_cards(&home, "hilltop", gp_mcp::asks::now_ms());
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(waiting[0]["id"], json!(third));
+        assert_eq!(waiting[0]["approval"]["poses"], json!(["A04", "A06"]));
+        // A card that stood on the first stands on the one holding it.
+        assert!(matches!(
+            crate::gate::stands_on(&home, &[first], gp_mcp::asks::now_ms()),
+            crate::gate::StandsOn::Waiting(w) if w.contains(&third)
+        ));
+
+        // Its patch on the tip: each pose's latest picture, the first
+        // try's picked picture not in the pose record.
+        let patch = crate::serve::runner::card_patch(&home, "hilltop", &waiting[0]).unwrap();
+        let pf = d.path().join("one.patch");
+        fs::write(&pf, &patch).unwrap();
+        let wt = d.path().join("check");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        sh(&wt, &["apply", "--binary", &pf.to_string_lossy()]);
+        let theme = wt.join("hilltop/themes/moss/theme");
+        assert_eq!(
+            sha_hex(&fs::read(theme.join("art/goat-0.png")).unwrap()),
+            sha_hex(b"goat, second try")
+        );
+        assert_eq!(
+            sha_hex(&fs::read(theme.join("art/goat-1.png")).unwrap()),
+            sha_hex(b"goat, jumping")
+        );
         assert_eq!(
             fs::read_to_string(theme.join("art.txt")).unwrap(),
-            "gp-art 1\nroom sign\npic sprite-cook-0f art/sprite-cook-0f.png 16 16 0 0\npic sprite-cook-10 art/sprite-cook-10.png 16 16 0 0\n"
+            "gp-art 1\npic goat-0 art/goat-0.png 16 16 0 0\npic goat-1 art/goat-1.png 16 16 0 0\n"
+        );
+        // The picks are kept in kept/, each pose's latest only; the other
+        // pose's stays.
+        let kept = wt.join("hilltop/themes/moss-src/pose-run/kept");
+        let has = |b: &[u8]| kept.join(format!("{}.png", sha_hex(b))).is_file();
+        assert!(has(b"goat, second try"));
+        assert!(has(b"goat, jumping"));
+        assert!(!has(b"goat, first try"));
+
+        // An approval while the card runs stands on it.
+        claim(&home, &third);
+        let v4 = approve("A07", "goat-2", b"goat, sleeping");
+        assert_eq!(v4["after"], json!([third]));
+        assert_eq!(v4["holds"], json!([]));
+        assert_eq!(
+            gp_mcp::asks::read(&home, &third).unwrap()["state"],
+            "running"
         );
     }
 }

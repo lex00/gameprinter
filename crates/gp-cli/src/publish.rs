@@ -33,6 +33,7 @@ pub enum SelfCmd {
         /// The file to write or check (default CLI.md here).
         #[arg(default_value = "CLI.md")]
         file: PathBuf,
+        /// Write nothing; exit 1 if the file differs.
         #[arg(long)]
         check: bool,
     },

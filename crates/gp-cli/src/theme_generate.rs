@@ -109,6 +109,9 @@ pub struct GenerateArgs {
     /// character's name in words.toml's `[[art.cast]]` (`_` for a space,
     /// case aside) also picks that character's own frame words (`gp theme
     /// words frame --character`) for a cell whose pose names nobody.
+    /// Without it, --enhance sends each cast member's frames with the
+    /// member's approved picture (`gp theme approve`); with it, only these
+    /// go.
     #[arg(long = "character", value_name = "TAG=FILE")]
     pub character: Vec<String>,
     /// A picture of a character's face (its head alone), sent with each
@@ -568,6 +571,10 @@ pub struct Cell {
     /// grid: what `gp theme fit` cuts the picture from.
     #[serde(default)]
     pub body: Option<[u32; 4]>,
+    /// The slot's cast member it shows (the words file's `[[art.cast]]`
+    /// name), whose approved picture `--enhance` sends with it.
+    #[serde(default)]
+    pub member: Option<String>,
 }
 
 /// The manifest format this reads (docs/theme-kit.md, "sheets.json").
@@ -603,7 +610,7 @@ fn list(v: &Value, k: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn safe(id: &str) -> String {
+pub(crate) fn safe(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
@@ -629,7 +636,7 @@ fn read_prompt(dir: &Path, file: &str) -> Result<String> {
 }
 
 /// PNG width and height from its header.
-fn png_size(f: &Path) -> Option<(u32, u32)> {
+pub(crate) fn png_size(f: &Path) -> Option<(u32, u32)> {
     let b = fs::read(f).ok()?;
     if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
@@ -3131,6 +3138,13 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             named.push(d.to_owned());
         }
     }
+    // Each cast member's frame goes with the member's approved picture,
+    // unless --character names the character pictures itself.
+    if a.enhance && a.character.is_empty() {
+        named.extend(crate::theme_approve::with_approved(
+            &mut calls, &manifest, &sheets,
+        ));
+    }
     // A pose whose whole prompt the pose editor set (RUN/poses/CELL.toml)
     // sends that prompt word for word, in place of the one made here.
     if a.enhance && !a.replay && a.part_box.is_none() {
@@ -3556,6 +3570,9 @@ fn paid_run(
                 "rotate": a.rotate,
                 "gray": a.gray,
                 "slices": a.slices,
+                // The character's reference: `gp theme fit --large` checks
+                // the frame's colours against it.
+                "character": a.character.iter().filter_map(|w| w.split_once('=')).map(|(_, f)| fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f))).collect::<Vec<_>>(),
                 "out": c.out,
                 "made": chrono_now(),
             });

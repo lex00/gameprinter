@@ -43,11 +43,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use toml::Value as Toml;
 
+use crate::Outcome;
 use crate::bench_clips::{Head, Tools, copy_dir, s, score_rows};
 use crate::bench_grade::{Grader, elements, facts_of, grade_dir, read_toml, round3};
 
 /// The JSON shape of `gp bench scratch`. A change to it bumps this.
-pub const SCRATCH_SCHEMA: &str = "gp bench scratch 3";
+pub const SCRATCH_SCHEMA: &str = "gp bench scratch 4";
 
 #[derive(Args, Clone)]
 pub struct ScratchArgs {
@@ -1313,6 +1314,7 @@ pub fn scratch(paths: &Paths, a: &ScratchArgs) -> Result<Value> {
             "from_start": start_right.len(), "of": total},
         "stage_blake3": pass.hashes,
     });
+    v["failed_tools"] = json!(failed_tools(&v));
     let hash = Hash::of(serde_json::to_string(&v)?.as_bytes()).to_string();
     v["result_blake3"] = json!(hash);
     let mut times = pass.times.clone();
@@ -1340,6 +1342,68 @@ pub fn scratch(paths: &Paths, a: &ScratchArgs) -> Result<Value> {
         serde_json::to_string_pretty(&v)? + "\n",
     )?;
     Ok(v)
+}
+
+/// Every stage tool call that failed or was refused, as `TOOL: its words`:
+/// a tool row with an error, a recording that couldn't be made, a round's
+/// solve that failed and a fit's error (an exit of 1 from gp model refine
+/// is a finding and comes back as a run). A bench with any of them
+/// measured no tool, so it fails.
+pub(crate) fn failed_tools(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for st in v["stages"].as_array().into_iter().flatten() {
+        for t in st["tools"].as_array().into_iter().flatten() {
+            let name = t["tool"].as_str().unwrap_or("a tool");
+            if let Some(e) = t["error"].as_str() {
+                out.push(format!("{name}: {e}"));
+            }
+            for e in t["recording_errors"].as_array().into_iter().flatten() {
+                if let Some(e) = e.as_str() {
+                    out.push(format!("gp clip log, gp record: {e}"));
+                }
+            }
+        }
+        for r in st["rounds"].as_array().into_iter().flatten() {
+            if let Some(e) = r["solve"]["error"].as_str() {
+                out.push(format!("gp solve --check (round {}): {e}", r["round"]));
+            }
+            for e in r["fit_errors"].as_array().into_iter().flatten() {
+                if let Some(e) = e.as_str() {
+                    out.push(format!(
+                        "gp model refine --lockstep (round {}): {e}",
+                        r["round"]
+                    ));
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `gp bench scratch`'s outcome: its report, and exit 1 naming each tool
+/// that failed or was refused, so a bench whose tools never ran doesn't
+/// pass.
+pub(crate) fn outcome_of(v: Value) -> Outcome {
+    let failed = failed_tools(&v);
+    let mut text = text_of(&v);
+    if !failed.is_empty() {
+        let mut head = vec![format!(
+            "gp bench scratch failed: {} tool call{} failed or {} refused, so the grade measures no tool:",
+            failed.len(),
+            if failed.len() == 1 { "" } else { "s" },
+            if failed.len() == 1 { "was" } else { "were" }
+        )];
+        head.extend(failed.iter().map(|f| format!("  {f}")));
+        head.push(String::new());
+        text = format!("{}\n{text}", head.join("\n"));
+    }
+    Outcome {
+        json: v,
+        text,
+        exit: if failed.is_empty() { 0 } else { 1 },
+    }
 }
 
 pub(crate) fn text_of(v: &Value) -> String {
@@ -1553,5 +1617,89 @@ mod tests {
         );
         assert!(check_static(&cmd(&["capture", "dense", "r", "--with-source"]), &none).is_err());
         assert!(check_static(&cmd(&["model", "static", "{model}"]), &none).is_ok());
+    }
+
+    /// A stand-in gp: a script that exits as it is told, saying what the
+    /// runner check says when it refuses a write.
+    #[cfg(unix)]
+    fn fake_gp(dir: &Path, exit: u8) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = dir.join("gp");
+        fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\necho 'gp model static: refused' >&2\necho \"gp model static writes, so it doesn't run outside the loop.\" >&2\nexit {exit}\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stage_tool_that_exits_non_zero_fails_the_bench_with_its_words() {
+        let d = tempfile::tempdir().unwrap();
+        let tools = |exit: u8| Tools {
+            gp: fake_gp(d.path(), exit),
+            home: d.path().join("home"),
+            root: d.path().to_owned(),
+            sandbox: None,
+            env: Vec::new(),
+        };
+        // Refused (exit 3): the row has the tool's last words.
+        let r = tools(3).json(&["model", "static", "rom", "--model", "m"]);
+        let mut row = ran(&r, d.path());
+        row["tool"] = json!("gp model static rom --model {model}");
+        assert_eq!(
+            row["error"],
+            json!("gp model static writes, so it doesn't run outside the loop.")
+        );
+        let report = |rows: Vec<Value>| {
+            json!({"bench": "made-up/bench.toml", "stages": [
+                {"stage": "0. Static harvest", "tools": rows},
+                {"stage": "1. Clip generation", "tools": []},
+                {"stage": "2. Trace harvest", "tools": []},
+                {"stage": "3. Refinement", "rounds": [{"round": 1, "solve": {"ok": true}, "fit_errors": []}]},
+            ]})
+        };
+        let o = outcome_of(report(vec![row.clone()]));
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.contains("doesn't run outside the loop"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["stages"][0]["tools"][0], row);
+        // A tool excluded by the bench, and tools that ran, pass.
+        let ok = report(vec![
+            json!({"tool": "gp model derive --from code", "ok": false, "excluded": "a source reader"}),
+            json!({"tool": "gp model static", "ok": true}),
+        ]);
+        assert_eq!(outcome_of(ok).exit, 0);
+        // A tool that runs and exits 0.
+        assert!(tools(0).gp(&["model", "static"]).is_ok());
+        // A failed round counts too.
+        let mut v = report(Vec::new());
+        v["stages"][3]["rounds"][0]["solve"] = json!({"ok": false, "error": "no clip scored"});
+        assert_eq!(
+            failed_tools(&v),
+            ["gp solve --check (round 1): no clip scored"]
+        );
+    }
+
+    #[test]
+    fn a_bench_s_home_is_marked_so_the_runner_check_leaves_it_be() {
+        let d = tempfile::tempdir().unwrap();
+        let rom = d.path().join("game.nes");
+        fs::write(&rom, b"made up").unwrap();
+        let home = d.path().join("home");
+        crate::bench_clips::home_with_rom(&home, &rom).unwrap();
+        assert!(home.join(gp_mcp::steps::BENCH_HOME).is_file());
+        // The runner check, the worker's and an agent's shell checks all
+        // read it (gp_mcp::steps::in_bench_home, on GP_HOME).
+        assert!(gp_mcp::steps::bench_home(&home));
+        assert!(!gp_mcp::steps::bench_home(d.path()));
+        assert!(home.join("roms").join("game.nes").is_file());
     }
 }

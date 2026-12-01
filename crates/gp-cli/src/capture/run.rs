@@ -414,6 +414,7 @@ pub(crate) fn corpus_score(
             only: Vec::new(),
             reuse,
             impact,
+            stop_at_worse: false,
             write: None,
             remeasure: None,
         },

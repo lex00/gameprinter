@@ -13,7 +13,10 @@
 //!
 //! Only the behaviour sections (entities, levels, cameras, rules,
 //! counters) and the systems' order are changed, never pictures or
-//! documentation. Each mutant's name is its kind and its number in the
+//! documentation, and no path gp-model's classify calls presentation (a
+//! level's `present`, an entity's `board_sprite`): the clips compare state,
+//! which such a change never moves, so its mutant can't be caught. How many
+//! were left out is reported. Each mutant's name is its kind and its number in the
 //! kind (`constant-007`), in the order of kind, path and change, and its
 //! `says` is `PATH: CHANGE`. `spread` keeps a few of them, spread over the
 //! kinds, with the same names, and makes only those: a model with large
@@ -219,15 +222,37 @@ impl Proposed {
     }
 }
 
-fn propose(real: &Toml) -> Vec<Proposed> {
+/// Whether gp-model's classify calls the part at `path` presentation.
+fn presentation(path: &[Step]) -> bool {
+    let steps: gp_model::path::Concrete = path
+        .iter()
+        .map(|p| match p {
+            Step::Key(k) => gp_model::path::Step::Key(k.clone()),
+            Step::At(i) => gp_model::path::Step::Item(*i),
+        })
+        .collect();
+    gp_model::classify::class_of_path(&steps) == gp_model::classify::Class::Presentation
+}
+
+/// The mutants of `real`, and how many more there were on presentation
+/// paths, which are left out.
+fn propose(real: &Toml) -> (Vec<Proposed>, usize) {
     let mut out = Vec::new();
+    let mut left_out = 0;
     let mut edit = |kind: &'static str, path: &[Step], what: String, f: Edit| {
         // Kept only when it changes the part: tried on a copy of the part
         // alone.
         if let Some(v) = at(real, path) {
             let mut x = v.clone();
             f(&mut x);
-            if &x != v {
+            if &x == v {
+                return;
+            }
+            if presentation(path) {
+                left_out += 1;
+                return;
+            }
+            {
                 out.push(Proposed {
                     kind,
                     at: path.to_vec(),
@@ -399,7 +424,7 @@ fn propose(real: &Toml) -> Vec<Proposed> {
             );
         }
     }
-    out
+    (out, left_out)
 }
 
 fn show_value(v: &Toml) -> String {
@@ -458,31 +483,53 @@ pub(crate) struct Made {
     pub mutant: Mutant,
 }
 
-/// Every mutant of `real`, named and in order: by kind, path and change.
-pub(crate) fn make(real: &Toml) -> Vec<Made> {
-    let named = named(real);
-    named
+/// Every mutant of `real`, named and in order: by kind, path and change;
+/// and how many presentation mutants were left out.
+pub(crate) fn make(real: &Toml) -> (Vec<Made>, usize) {
+    let (named, left_out) = named(real);
+    let made = named
         .into_iter()
         .map(|(name, p)| made(real, name, p))
-        .collect()
+        .collect();
+    (made, left_out)
 }
 
-/// At most `cap` of `real`'s mutants, spread over the kinds and over each
-/// kind's list (so the first ones aren't all one entity's constants), with
-/// the names `make` gives them, in name order; and how many there are in
-/// all. Only the ones kept are made.
-pub(crate) fn spread(real: &Toml, cap: usize) -> (usize, Vec<Made>) {
-    let named = named(real);
+/// What [`spread`] chose.
+pub(crate) struct Spread {
+    /// The mutants there are in all, presentation left out.
+    pub made: usize,
+    /// How many of each kind there are in all.
+    pub made_by_kind: BTreeMap<&'static str, usize>,
+    /// The mutants on presentation paths, which no clip can catch.
+    pub presentation_left_out: usize,
+    pub chosen: Vec<Made>,
+}
+
+/// At most `cap` of `real`'s mutants (every one with no cap), spread over
+/// the kinds and over each kind's list (so the first ones aren't all one
+/// entity's constants), with the names `make` gives them, in name order;
+/// and how many there are in all. Only the ones kept are made.
+pub(crate) fn spread(real: &Toml, cap: Option<usize>) -> Spread {
+    let (named, presentation_left_out) = named(real);
     let all = named.len();
-    let kinds: Vec<&str> = named.iter().map(|(_, p)| p.kind).collect();
-    let keep = spread_of(&kinds, cap);
-    let out = named
+    let kinds: Vec<&'static str> = named.iter().map(|(_, p)| p.kind).collect();
+    let mut made_by_kind: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for k in &kinds {
+        *made_by_kind.entry(k).or_default() += 1;
+    }
+    let keep = spread_of(&kinds, cap.unwrap_or(all));
+    let chosen = named
         .into_iter()
         .enumerate()
         .filter(|(i, _)| keep.contains(i))
         .map(|(_, (name, p))| made(real, name, p))
         .collect();
-    (all, out)
+    Spread {
+        made: all,
+        made_by_kind,
+        presentation_left_out,
+        chosen,
+    }
 }
 
 /// Which of a list (by kind, in name order) to keep, at most `cap`: the
@@ -515,19 +562,21 @@ fn spread_of(kinds: &[&str], cap: usize) -> BTreeSet<usize> {
 }
 
 /// The mutants, sorted by kind, path and change and named by their number
-/// in their kind, with their edits still to make.
-fn named(real: &Toml) -> Vec<(String, Proposed)> {
-    let mut proposed = propose(real);
+/// in their kind, with their edits still to make; and how many were left
+/// out as presentation.
+fn named(real: &Toml) -> (Vec<(String, Proposed)>, usize) {
+    let (mut proposed, left_out) = propose(real);
     proposed.sort_by(|x, y| (x.kind, &x.path, &x.what).cmp(&(y.kind, &y.path, &y.what)));
     let mut counter: BTreeMap<&str, usize> = BTreeMap::new();
-    proposed
+    let named = proposed
         .into_iter()
         .map(|p| {
             let n = counter.entry(p.kind).or_default();
             *n += 1;
             (format!("{}-{:03}", p.kind, n), p)
         })
-        .collect()
+        .collect();
+    (named, left_out)
 }
 
 fn made(real: &Toml, name: String, p: Proposed) -> Made {
@@ -568,7 +617,7 @@ pub(crate) fn cli(dir: &Path, out: Option<&Path>) -> Result<Outcome> {
     let text =
         fs::read_to_string(&model).with_context(|| format!("reading {}", model.display()))?;
     let real: Toml = toml::from_str(&text).with_context(|| model.display().to_string())?;
-    let made = make(&real);
+    let (made, left_out) = make(&real);
     let file = out.map_or_else(
         || model.with_file_name("mutants.toml"),
         std::borrow::ToOwned::to_owned,
@@ -582,7 +631,7 @@ pub(crate) fn cli(dir: &Path, out: Option<&Path>) -> Result<Outcome> {
         })
         .collect();
     let mut text = vec![format!(
-        "{} mutants of {} written to {}",
+        "{} mutants of {} written to {}; {left_out} on presentation paths left out (no clip can catch them)",
         made.len(),
         model.display(),
         file.display()
@@ -600,7 +649,8 @@ pub(crate) fn cli(dir: &Path, out: Option<&Path>) -> Result<Outcome> {
         .map(|m| json!({"name": m.mutant.name, "kind": m.kind, "part": m.path, "change": m.what}))
         .collect();
     Ok(Outcome::ok(
-        json!({"model": model, "file": file, "made": made.len(), "kinds": by_kind, "mutants": rows}),
+        json!({"model": model, "file": file, "made": made.len(),
+            "presentation_left_out": left_out, "kinds": by_kind, "mutants": rows}),
         text.join("\n"),
     ))
 }
@@ -631,6 +681,12 @@ to = "over"
 after = 90
 [levels.main.tile_kinds]
 2 = "block"
+[levels.main.present]
+palette = 3
+tiles = [4, 5]
+[entities.p.board_sprite]
+code = 7
+at = [1, 2]
 "#,
         )
         .unwrap()
@@ -638,12 +694,16 @@ after = 90
 
     #[test]
     fn mutants_by_kind_leave_presentation_alone() {
-        let ps = propose(&model());
+        let (ps, left_out) = propose(&model());
         let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
         for p in &ps {
             *kinds.entry(p.kind).or_default() += 1;
             assert!(!p.path.contains("sprite"), "{}", p.path);
+            assert!(!p.path.contains("present"), "{}", p.path);
         }
+        // The level's palette and its two tiles, the board sprite's code
+        // and its place's two numbers: six constants, none made.
+        assert_eq!(left_out, 6);
         // gravity, speed, point x and y; the two afters; two transitions;
         // the condition and the tile kind; two swaps.
         assert_eq!(kinds.get("constant"), Some(&4));
@@ -656,7 +716,7 @@ after = 90
     #[test]
     fn a_mutant_inside_a_list_sets_the_list() {
         let real = model();
-        let ps = propose(&real);
+        let (ps, _) = propose(&real);
         let p = ps
             .iter()
             .find(|p| p.kind == "period" && p.path.ends_with("[1].after"))
@@ -696,7 +756,7 @@ after = 90
 
     #[test]
     fn mutants_are_named_by_kind_in_order_and_read_back_as_written() {
-        let made = make(&model());
+        let (made, _) = make(&model());
         let names: Vec<&str> = made.iter().map(|m| m.mutant.name.as_str()).collect();
         assert_eq!(names[0], "constant-001");
         assert!(names.contains(&"order-002") && names.contains(&"transition-002"));
@@ -711,7 +771,7 @@ after = 90
         let back: File = toml::from_str(&file_text(&list).unwrap()).unwrap();
         assert_eq!(back.mutant, list);
         // The same model gives the same file.
-        let again: Vec<Mutant> = make(&model()).into_iter().map(|m| m.mutant).collect();
+        let again: Vec<Mutant> = make(&model()).0.into_iter().map(|m| m.mutant).collect();
         assert_eq!(file_text(&again).unwrap(), file_text(&list).unwrap());
     }
 }

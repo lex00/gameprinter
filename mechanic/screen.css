@@ -188,6 +188,10 @@ body.loop-page #input-set { display: none; }
    (open or not) until an answer saves. */
 .asks .ask-refused { flex-basis: 100%; order: 2; color: var(--rec); font: 12px var(--mono); overflow-wrap: anywhere; }
 /* Another row's card or hand-in changes the same lines: shown open or not. */
+/* A row's cards that differ by one argument: one head with YES TO ALL,
+   its cards under it, each led by its own value of that argument. */
+.asks .ask-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); border-bottom: none; background: #3a2c00; padding: 2px 6px; font-size: 13px; }
+.asks .ask-card.in-group { margin-left: 12px; }
 .asks .ask-overlap { flex-basis: 100%; order: 2; color: var(--gold); font: 12px var(--mono); overflow-wrap: anywhere; }
 .asks button { flex: none; font: bold 12px var(--mono); padding: 0 10px; }
 .asks .ask-yes { color: var(--bg); background: var(--gold); border: 2px solid var(--gold); }

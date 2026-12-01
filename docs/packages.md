@@ -28,6 +28,37 @@ The files are sorted by path, each path once, and nothing else is in the text: `
 
 A game whose model has hooks keeps their Rust code under `ext/`. The hook hash is the BLAKE3 of the `ext/` files' lines of the manifest (hash, size and path, the `ext/` taken off), so it changes with any byte of the hook code and with nothing else. A player built with that code is built with this hash, and a recording names it. `gp package hooks DIR` prints it for a package folder.
 
+## Which packages changed
+
+A games checkout holds several package folders (a game, and each of its themes inside it), and its commit hook, its workflow and its full check of every game need test only the ones that changed. `gp package changed` decides which, so the three ask one rule and get one answer (crates/gp-cli/src/package/changed.rs). It prints the changed package folders, one a line, relative to the checkout:
+
+| Form | The changes it reads |
+|---|---|
+| `gp package changed --staged` | The staged changes (the commit hook's) |
+| `gp package changed --since REV` | Those between REV and HEAD (a push's: `--since ${{ github.event.before }}`). A REV that is no commit here, or all zeros as a first push gives, counts as every package, said on stderr |
+| `gp package changed --since-pass NAME` | Each package as it is now, against its last pass under NAME, which `gp package passed NAME DIR...` records. A package never passed counts as changed |
+
+The rule:
+
+- A file belongs to the nearest folder above it with a package.toml, so a theme's file is the theme's alone.
+- A change to a game's ROM entries, its roms.toml or its package.toml, also changes every package inside its folder: a theme's scan with `--game-roms` compares the theme with them.
+- A file outside every package is sorted by the checkout's `changed.toml`. A change to a file `every` names is a change to every package. A change to one `none` names is none. A file in neither counts as every package, and a line on stderr names it, so a file nobody sorted never lets a change through untested. A checkout with no changed.toml says so, and every file outside the packages counts as every package.
+- A folder whose package.toml was deleted is printed as `FOLDER (gone: its package.toml was deleted)`.
+- `--module` keeps only the packages whose hook code changed, a changed file under their `ext/` (what `gp package hooks` hashes); when every package counts as changed, it keeps every package with an `ext/`. Gone packages aren't printed with it.
+
+With no package changed it prints nothing and says so on stderr. It exits 0 either way; `--json` gives the list, the gone, why every package counted and the unsorted files.
+
+`changed.toml` lives at the checkout's top, so gp names no file of a games repo. Each entry is a file's path from there, or a folder's ending in `/`:
+
+```toml
+# Read by the checks: a change to one is a change to every package.
+every = ["scripts/romguard/", ".githooks/", "scripts/game-facts.py", "rust-toolchain.toml"]
+# Read by no check: a change to one is none.
+none = ["page/", "site/", "README.md"]
+```
+
+A pass is recorded in `$GP_HOME/work/package-passes/REPO/NAME.json` (REPO the checkout's folder name), one entry a package folder: a hash of the package as it is in the working copy (its files git sees, tracked and untracked but not ignored, a file of a package inside it being that one's; the ROM entries of each package around it; and every file outside the packages that changed.toml doesn't put in `none`), a hash of its `ext/` files, this gp's version and when. A pass recorded by another gp version counts as a change, so a new gp tests every package again once; `--same-gp-ok` leaves that out. Whether a new gp alone should test the games again is the owner's to say (issue 62); the record keeps the version either way.
+
 ## Where packages are kept
 
 A registry holds the same keys on every target it can live on (a folder, a git repo, an S3 bucket):

@@ -1425,6 +1425,15 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
             );
         }
     }
+    // The person's agents' gp mcp servers (gp_mcp::follow): one on an
+    // older gp than the published one, with its pid and start, a problem
+    // when it won't move onto it at its next call.
+    for l in gp_mcp::follow::health(home, now) {
+        match l {
+            Ok(l) => ok(&mut lines, l),
+            Err(p) => bad(&mut lines, &mut problems, p),
+        }
+    }
     // The page's files published beside the gp (crate::publish), which gp
     // serve serves the page from.
     if let Some(p) = published_pages_problem(&home.join("bin").join("gp")) {
@@ -1680,6 +1689,11 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 Some(Err(l)) => bad(&mut lines, &mut problems, l),
                 None => {}
             }
+            // A dry run in the line whose caller is gone
+            // (orphaned-dry-runs-leave-the-gate-line).
+            for l in crate::gate_hold::line_problems(g, lane) {
+                bad(&mut lines, &mut problems, l);
+            }
         }
     }
     // Each game's scoreboard, as gp serve last measured it.
@@ -1817,6 +1831,7 @@ pub(crate) fn runner_takes(
         Some(Standing::Queued(max)) => {
             format!("takes it once a worker slot frees: the runner's {max} are full")
         }
+        Some(Standing::Resting(why)) => format!("won't take it yet: {why}"),
         Some(Standing::Not(why)) => format!("won't take it now: {why}"),
         None => "won't take it: its step isn't the agent's".to_owned(),
     };
@@ -1894,6 +1909,11 @@ pub(crate) fn open_unheld(
         if let Standing::Queued(max) = st {
             out.queued.push(name);
             out.slots = max;
+            continue;
+        }
+        // Resting after its last worker: the runner takes it once the wait
+        // is over, so health counts it as open, no problem.
+        if let Standing::Resting(_) = st {
             continue;
         }
         if unheld <= OPEN_UNHELD_MS {
@@ -2014,6 +2034,11 @@ fn yes_card_line(a: &Value, now: u64) -> Option<Result<String, String>> {
         return Some(Ok(format!(
             "Card {id}: its yes runs again within a minute ({})",
             a["kept_why"].as_str().unwrap_or("it couldn't land")
+        )));
+    }
+    if crate::mechanic::approve_card::settling(a, now) {
+        return Some(Ok(format!(
+            "Card {id}: the runner holds it a little for the pose approvals made after it"
         )));
     }
     Some(Ok(format!(
@@ -2796,6 +2821,47 @@ mod tests {
         assert!(held.open.is_empty() && held.problems.is_empty(), "{held:?}");
         // Nothing open: nothing.
         assert!(look(&[], &[]).open.is_empty());
+    }
+
+    /// On 2026-11-30 health filed a trouble row for a row 11 min after its
+    /// last worker ended, while the runner
+    /// still waited out its 15 min before the next. A row in that wait is
+    /// open and no problem; past it, unheld, it is one again.
+    #[test]
+    fn a_row_resting_after_its_last_worker_is_no_problem() {
+        use crate::serve::runner::AGAIN_AFTER_MS;
+        let now = 50 * 3_600_000u64;
+        let step = json!({"id": "s0000000000a1", "journey": "quest log", "who": "agent",
+            "subject": "hilltop", "says": "Work on build-it.", "touches": ["row:hilltop/build-it"],
+            "status": "next", "since_ms": now - 60 * 60_000, "no_measure": false});
+        let r = gp_mcp::steps::Runner {
+            on: true,
+            max_workers: 2,
+            fail_tries: 0,
+            ..gp_mcp::steps::Runner::default()
+        };
+        let ended =
+            |ago: u64| [json!({"step": step.clone(), "state": "done", "last_ms": now - ago})];
+        let resting = open_unheld(
+            std::slice::from_ref(&step),
+            &ended(OPEN_UNHELD_MS + 60_000),
+            &r,
+            || None,
+            Vec::new,
+            now,
+        );
+        const { assert!(OPEN_UNHELD_MS + 60_000 < AGAIN_AFTER_MS) };
+        assert_eq!(resting.open, ["hilltop/build-it"]);
+        assert!(resting.problems.is_empty(), "{:?}", resting.problems);
+        let past = open_unheld(
+            std::slice::from_ref(&step),
+            &ended(AGAIN_AFTER_MS + OPEN_UNHELD_MS + 60_000),
+            &r,
+            || None,
+            Vec::new,
+            now,
+        );
+        assert_eq!(past.problems.len(), 1, "{past:?}");
     }
 
     /// A row the runner passes over only because every worker slot is

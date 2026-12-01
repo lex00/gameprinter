@@ -1,7 +1,8 @@
 //! `gp reach --window` and `--diff-*` on an arcade romset: what both Z80s
 //! did over a window of frames or a set of clips, by routine of the code
 //! map (crate::code_z80::CodeMap), and what one side ran that the other
-//! didn't, in reach_window.rs's report.
+//! didn't, in reach_window.rs's report, which reads both CPUs' routines
+//! as [`crate::trace::Step`]s ([`Maps::code`]).
 //!
 //! What maps from the NES: a side's clips run from power-on on gp-arcade
 //! with its levels watching the window's frames (crate::code_z80::run_clips;
@@ -18,7 +19,6 @@
 //! where the MCR program is 0000-DFFF.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -26,42 +26,40 @@ use anyhow::{Result, bail};
 use gp_arcade::Romset;
 use gp_arcade::levels::{EdgeKind, Levels};
 use gp_evidence::Paths;
-use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::code::{Window, parse_window, select};
 use crate::code_z80::{CPUS, CodeMap};
 use crate::reach::ReachArgs;
+use crate::reach_window::{Code, Routine, Side, Ways, diff_report, report};
 
 /// An instruction: its CPU (0 main, 1 sound) and address.
 type At = (usize, u16);
 
-/// What an instruction did on a side.
-#[derive(Default, Clone, Copy)]
-struct Stat {
-    taken: u64,
-    fell: u64,
+/// An instruction's address as a Step names it: the CPU above the CPU's
+/// address.
+fn step_at(at: At) -> u32 {
+    ((at.0 as u32) << 16) | u32::from(at.1)
 }
 
-struct Side {
-    label: String,
-    frames: u64,
-    ran: BTreeMap<At, Stat>,
+fn name(v: u32) -> String {
+    format!("{}:{:04X}", CPUS[(v >> 16) as usize], v as u16)
 }
 
-fn name(at: At) -> String {
-    format!("{}:{:04X}", CPUS[at.0], at.1)
+/// The end of a span: the address alone, its CPU named at its start.
+fn span_end(v: u32) -> String {
+    format!("{:04X}", v as u16)
 }
 
 /// What the levels say each instruction did.
-fn ran_of(levels: &Levels) -> BTreeMap<At, Stat> {
+fn ran_of(levels: &Levels) -> BTreeMap<u32, Ways> {
     let mut out = BTreeMap::new();
     for (c, lv) in levels.cpus.iter().enumerate() {
         for pc in lv.starts.keys() {
-            out.insert((c, *pc), Stat::default());
+            out.insert(step_at((c, *pc)), Ways::default());
         }
         for (from, _, kind) in lv.edges.keys() {
-            let s = out.entry((c, *from)).or_insert_with(Stat::default);
+            let s: &mut Ways = out.entry(step_at((c, *from))).or_default();
             match kind {
                 EdgeKind::Fall => s.fell += 1,
                 EdgeKind::Jump | EdgeKind::Loop | EdgeKind::Call | EdgeKind::Return => {
@@ -108,8 +106,9 @@ fn clip_side(
     Ok((
         Side {
             label,
-            frames: levels.watched,
             ran: ran_of(&levels),
+            counted: true,
+            frames: Some(levels.watched),
         },
         levels,
     ))
@@ -140,71 +139,53 @@ impl Maps {
         }
     }
 
-    /// Every routine: its CPU, its address and why it is one.
-    fn routines(&self) -> Vec<(usize, u16, &'static str)> {
-        self.maps
-            .iter()
-            .enumerate()
-            .flat_map(|(c, m)| m.routines.iter().map(move |(a, why)| (c, *a, *why)))
-            .collect()
+    /// The Step at an instruction the code map holds.
+    fn step(&self, at: At) -> Option<crate::trace::Step> {
+        let m = &self.maps[at.0];
+        let i = m.insns.get(&at.1)?;
+        Some(crate::trace::of_z80(at.0, at.1, i, &m.rom))
     }
 
-    /// A routine's instructions, up to the next routine.
-    fn body(&self, c: usize, at: u16) -> Vec<(At, bool)> {
-        let m = &self.maps[c];
-        let end = m
-            .routines
-            .range(at.saturating_add(1)..)
-            .next()
-            .map_or(0x1_0000, |(a, _)| u32::from(*a));
-        m.insns
-            .range(at..)
-            .take_while(|(pc, _)| u32::from(**pc) < end)
-            .map(|(pc, i)| ((c, *pc), i.flow.conditional()))
-            .collect()
-    }
-
-    fn mapped(&self, at: At) -> bool {
-        self.maps[at.0].insns.contains_key(&at.1)
-    }
-
-    fn next(&self, at: At) -> Option<At> {
-        let i = self.maps[at.0].insns.get(&at.1)?;
-        Some((at.0, at.1.wrapping_add(u16::from(i.len))))
-    }
-}
-
-/// Addresses as ranges of consecutive instructions: `main:5FAC-5FC0`.
-fn spans(maps: &Maps, list: &[At]) -> String {
-    let mut out: Vec<(At, At)> = Vec::new();
-    for &p in list {
-        match out.last_mut() {
-            Some((_, end)) if maps.next(*end) == Some(p) => *end = p,
-            _ => out.push((p, p)),
+    /// Both CPUs' routines, the main CPU's first, each with its
+    /// instructions up to the next routine, as the report reads them.
+    fn code(&self) -> Code<'_> {
+        let mut routines = Vec::new();
+        for (c, m) in self.maps.iter().enumerate() {
+            for (&at, why) in &m.routines {
+                let end = m
+                    .routines
+                    .range(at.saturating_add(1)..)
+                    .next()
+                    .map_or(0x1_0000, |(a, _)| u32::from(*a));
+                let body = m
+                    .insns
+                    .range(at..)
+                    .take_while(|(pc, _)| u32::from(**pc) < end)
+                    .map(|(pc, i)| {
+                        (
+                            step_at((c, *pc)),
+                            Some(crate::trace::of_z80(c, *pc, i, &m.rom)),
+                        )
+                    })
+                    .collect();
+                routines.push(Routine {
+                    name: name(step_at((c, at))),
+                    element: (*why).to_owned(),
+                    at: step_at((c, at)),
+                    body,
+                });
+            }
+        }
+        Code {
+            routines,
+            step_at: Box::new(|v| self.step(((v >> 16) as usize, v as u16))),
+            outside: Box::new(|v| self.step(((v >> 16) as usize, v as u16)).is_none()),
+            name,
+            span_end,
+            element_width: 18,
         }
     }
-    out.iter()
-        .map(|(a, b)| {
-            if a == b {
-                name(*a)
-            } else {
-                format!("{}-{:04X}", name(*a), b.1)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
-
-#[derive(Default)]
-struct Row {
-    run: usize,
-    insns: usize,
-    both: usize,
-    one_way: Vec<String>,
-    not_run: usize,
-}
-
-type Rows = BTreeMap<(usize, u16), (Row, &'static str)>;
 
 /// The addresses the templates cite, by the main CPU's routine that holds
 /// them (one of its instructions covers the address).
@@ -237,250 +218,15 @@ fn cites_in(maps: &Maps, idx: &crate::template_cites::Index) -> Cites {
     out
 }
 
-fn rows(maps: &Maps, ran: &BTreeMap<At, Stat>) -> (Rows, Vec<At>) {
-    let mut out = Rows::new();
-    for (c, at, why) in maps.routines() {
-        let body = maps.body(c, at);
-        if !body.iter().any(|(p, _)| ran.contains_key(p)) {
-            continue;
-        }
-        let mut r = Row::default();
-        for (p, branch) in &body {
-            r.insns += 1;
-            let s = ran.get(p);
-            r.run += usize::from(s.is_some());
-            if *branch {
-                match s {
-                    Some(s) if s.taken > 0 && s.fell > 0 => r.both += 1,
-                    Some(s) => r.one_way.push(format!(
-                        "{} {}",
-                        name(*p),
-                        if s.taken > 0 { "taken" } else { "fell" }
-                    )),
-                    None => r.not_run += 1,
-                }
-            }
-        }
-        out.insert((c, at), (r, why));
-    }
-    let outside = ran.keys().filter(|p| !maps.mapped(**p)).copied().collect();
-    (out, outside)
-}
-
-fn summary(s: &Side, rows: &Rows, outside: &[At], cites: Option<&Cites>) -> Value {
-    let both: usize = rows.values().map(|r| r.0.both).sum();
-    let one: usize = rows.values().map(|r| r.0.one_way.len()).sum();
-    let none: usize = rows.values().map(|r| r.0.not_run).sum();
-    let mut v = json!({
-        "label": s.label,
-        "counted": true,
-        "frames": s.frames,
-        "routines_run": rows.len(),
-        "instructions_run": s.ran.len(),
-        "branches": {"both": both, "one_way": one, "not_run": none},
-        "outside_code_map": outside.len(),
-    });
-    if let Some(c) = cites {
-        v["routines_cited"] = json!(rows.keys().filter(|i| c.contains_key(i)).count());
-    }
-    v
-}
-
-fn summary_line(v: &Value) -> String {
-    let mut s = format!(
-        "{} routines ran, {} instructions; branches in them: both ways {}, one way {}, not run {}",
-        v["routines_run"],
-        v["instructions_run"],
-        v["branches"]["both"],
-        v["branches"]["one_way"],
-        v["branches"]["not_run"],
-    );
-    if let Some(c) = v.get("routines_cited") {
-        let _ = write!(
-            s,
-            "; {c} of the {} hold an address the templates cite",
-            v["routines_run"]
-        );
-    }
-    if v["outside_code_map"].as_u64().unwrap_or(0) > 0 {
-        let _ = write!(
-            s,
-            "; {} instructions outside the code map",
-            v["outside_code_map"]
-        );
-    }
-    s
-}
-
-fn report(maps: &Maps, s: &Side, cites: Option<&Cites>) -> (String, Value) {
-    let (rows, outside) = rows(maps, &s.ran);
-    let sum = summary(s, &rows, &outside, cites);
-    let mut text = format!("{}\n{}\n", s.label, summary_line(&sum));
-    let _ = writeln!(
-        text,
-        "\n{:<12} {:<18} {:>9} {:>5} {:>7}{}  branches one way",
-        "routine",
-        "element",
-        "run/insns",
-        "both",
-        "not run",
-        if cites.is_some() { "  cited" } else { "" }
-    );
-    let mut list = Vec::new();
-    for ((c, at), (r, why)) in &rows {
-        let n = name((*c, *at));
-        let k = cites.and_then(|m| m.get(&(*c, *at))).map_or(0, Vec::len);
-        let _ = writeln!(
-            text,
-            "{:<12} {:<18} {:>9} {:>5} {:>7}{}  {}",
-            n,
-            why,
-            format!("{}/{}", r.run, r.insns),
-            r.both,
-            r.not_run,
-            if cites.is_some() {
-                format!("  {k:>5}")
-            } else {
-                String::new()
-            },
-            r.one_way.join(", ")
-        );
-        list.push(json!({
-            "routine": n, "element": why, "run": r.run, "instructions": r.insns,
-            "both": r.both, "one_way": r.one_way, "not_run": r.not_run, "cited": k,
-        }));
-    }
-    if !outside.is_empty() {
-        let _ = writeln!(text, "\noutside the code map: {}", spans(maps, &outside));
-    }
-    (
-        text.trim_end().to_owned(),
-        json!({"a": sum, "routines": list}),
-    )
-}
-
-fn diff_report(maps: &Maps, a: &Side, b: &Side, cites: Option<&Cites>) -> (String, Value) {
-    let (ra, oa) = rows(maps, &a.ran);
-    let (rb, ob) = rows(maps, &b.ran);
-    let sa = summary(a, &ra, &oa, cites);
-    let sb = summary(b, &rb, &ob, cites);
-    let mut text = format!(
-        "A: {}\n   {}\nB: {}\n   {}\n",
-        a.label,
-        summary_line(&sa),
-        b.label,
-        summary_line(&sb)
-    );
-    let mut doc = json!({"a": sa, "b": sb});
-    for (key, x, y, rx, ry) in [("a_not_b", a, b, &ra, &rb), ("b_not_a", b, a, &rb, &ra)] {
-        let (xs, ys) = if key == "a_not_b" {
-            ("A", "B")
-        } else {
-            ("B", "A")
-        };
-        let only: Vec<(usize, u16)> = rx.keys().filter(|i| !ry.contains_key(i)).copied().collect();
-        let mut paths: Vec<((usize, u16), Vec<At>)> = Vec::new();
-        let mut ways: Vec<String> = Vec::new();
-        let mut same = 0;
-        for &(c, at) in rx.keys().filter(|i| ry.contains_key(i)) {
-            let body = maps.body(c, at);
-            let new: Vec<At> = body
-                .iter()
-                .map(|(p, _)| *p)
-                .filter(|p| x.ran.contains_key(p) && !y.ran.contains_key(p))
-                .collect();
-            for (p, branch) in &body {
-                if !branch {
-                    continue;
-                }
-                let (Some(sx), Some(sy)) = (x.ran.get(p), y.ran.get(p)) else {
-                    continue;
-                };
-                if sx.taken > 0 && sy.taken == 0 {
-                    ways.push(format!("{} taken ({})", name(*p), name((c, at))));
-                }
-                if sx.fell > 0 && sy.fell == 0 {
-                    ways.push(format!("{} fell ({})", name(*p), name((c, at))));
-                }
-            }
-            if new.is_empty() {
-                same += 1;
-            } else {
-                paths.push(((c, at), new));
-            }
-        }
-        let n_new: usize = paths.iter().map(|(_, v)| v.len()).sum();
-        let _ = writeln!(
-            text,
-            "\n{xs} ran {} routines: {} that {ys} also ran with no instruction {ys} didn't run, {} with instructions only {xs} ran ({n_new} instructions), {} that {ys} didn't run at all",
-            rx.len(),
-            same,
-            paths.len(),
-            only.len()
-        );
-        if !only.is_empty() {
-            let _ = writeln!(text, "  routines only {xs} ran:");
-            for i in &only {
-                let (r, why) = &rx[i];
-                let _ = writeln!(
-                    text,
-                    "    {} ({why}) {}/{} instructions",
-                    name(*i),
-                    r.run,
-                    r.insns
-                );
-            }
-        }
-        if !paths.is_empty() {
-            let _ = writeln!(text, "  instructions only {xs} ran, in routines both ran:");
-            for (i, v) in &paths {
-                let _ = writeln!(
-                    text,
-                    "    {} ({}): {} instructions, {}",
-                    name(*i),
-                    rx[i].1,
-                    v.len(),
-                    spans(maps, v)
-                );
-            }
-        }
-        if !ways.is_empty() {
-            let _ = writeln!(
-                text,
-                "  branch ways {xs} took that {ys} didn't, in instructions both ran: {}",
-                ways.len()
-            );
-            for w in &ways {
-                let _ = writeln!(text, "    {w}");
-            }
-        }
-        let outside_new: Vec<At> = x
-            .ran
-            .keys()
-            .filter(|p| !y.ran.contains_key(p) && !maps.mapped(**p))
-            .copied()
-            .collect();
-        if !outside_new.is_empty() {
-            let _ = writeln!(
-                text,
-                "  outside the code map, only {xs}: {}",
-                spans(maps, &outside_new)
-            );
-        }
-        doc[key] = json!({
-            "routines_only": only.iter().map(|i| name(*i)).collect::<Vec<_>>(),
-            "routines_same": same,
-            "routines_with_new_paths": paths.iter().map(|(i, v)| json!({
-                "routine": name(*i),
-                "instructions": v.len(),
-                "at": spans(maps, v),
-            })).collect::<Vec<_>>(),
-            "new_instructions": n_new,
-            "branch_ways": ways,
-            "outside_code_map": outside_new.len(),
-        });
-    }
-    (text.trim_end().to_owned(), doc)
+/// The cites by the index of their routine in the report's code.
+fn cites_by_index(code: &Code, cites: &Cites) -> crate::reach_window::Cites {
+    cites
+        .iter()
+        .filter_map(|(at, v)| {
+            let i = code.routines.iter().position(|r| r.at == step_at(*at))?;
+            Some((i, v.clone()))
+        })
+        .collect()
 }
 
 /// `gp reach --window`/`--diff-*` on a romset's bytes.
@@ -518,15 +264,16 @@ pub(crate) fn run(rom: &[u8], a: &ReachArgs, paths: &Paths) -> Result<Outcome> {
         .chain(b.as_ref().map(|(_, l)| l))
         .collect();
     let maps = Maps::of(&set, &all);
+    let code = maps.code();
     let cites = if a.cites.is_empty() {
         None
     } else {
         let idx = crate::template_cites::index_romset(&a.cites, &set)?;
-        Some(cites_in(&maps, &idx))
+        Some(cites_by_index(&code, &cites_in(&maps, &idx)))
     };
     let (text, doc) = match &b {
-        None => report(&maps, &side_a, cites.as_ref()),
-        Some((side_b, _)) => diff_report(&maps, &side_a, side_b, cites.as_ref()),
+        None => report(&code, &side_a, cites.as_ref()),
+        Some((side_b, _)) => diff_report(&code, &side_a, side_b, cites.as_ref()),
     };
     Ok(Outcome::ok(doc, text))
 }
@@ -534,6 +281,7 @@ pub(crate) fn run(rom: &[u8], a: &ReachArgs, paths: &Paths) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reach_window::rows;
 
     /// The templates' cites on a made-up program (gp_arcade::testrom::busy,
     /// no game's bytes): an address inside the reset routine's code is
@@ -578,18 +326,23 @@ mod tests {
         assert_eq!(late.watched, 41);
         let side = |l: &Levels| Side {
             label: String::new(),
-            frames: l.watched,
             ran: ran_of(l),
+            counted: true,
+            frames: Some(l.watched),
         };
         let maps = Maps::of(&set, &[&late, &early]);
-        let (rows, outside) = rows(&maps, &side(&late).ran);
+        let code = maps.code();
+        let (rows, outside) = rows(&code, &side(&late).ran);
         assert!(outside.is_empty());
-        assert!(rows.values().any(|(_, why)| *why == "interrupt handler"));
         assert!(
-            rows.keys().any(|(c, _)| *c == 1),
+            rows.keys()
+                .any(|i| code.routines[*i].element == "interrupt handler")
+        );
+        assert!(
+            rows.keys().any(|i| code.routines[*i].at >> 16 == 1),
             "the sound CPU's routines"
         );
-        let (text, doc) = diff_report(&maps, &side(&late), &side(&early), None);
+        let (text, doc) = diff_report(&code, &side(&late), &side(&early), None);
         assert!(text.starts_with("A: "), "{text}");
         assert!(
             !doc["a_not_b"]["routines_only"]

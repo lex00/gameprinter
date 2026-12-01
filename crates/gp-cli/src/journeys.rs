@@ -1197,23 +1197,10 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
     let mut waits = Vec::new();
     let mut first: Vec<Step> = Vec::new();
     for a in &ar.asks {
-        let s = |k: &str| a[k].as_str().map(str::to_owned);
-        let says = s("says").unwrap_or_default();
-        waits.push(Yes {
-            what: s("needs").unwrap_or_default(),
-            says: says.clone(),
-            id: s("id"),
-            state: s("state"),
-            game: s("game"),
-            picture: None,
-            sound: None,
-            sprite: None,
-        });
+        let (yes, press) = crate::next::ask_waits(a);
+        waits.push(yes);
         if a["state"] == json!("open") {
-            first.push(step(
-                Who::Person,
-                format!("Your agent waits for your yes: {says} Press YES or NO on the card."),
-            ));
+            first.push(step(Who::Person, press));
         }
     }
     for p in &ar.pictures {
@@ -1244,6 +1231,7 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
             picture: Some(p.clone()),
             sound: None,
             sprite: None,
+            buttons: None,
         });
     }
     for p in &ar.sounds {

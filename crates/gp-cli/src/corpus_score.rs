@@ -186,6 +186,13 @@ pub enum CorpusCmd {
         /// impact`).
         #[arg(long, requires = "reuse")]
         impact: bool,
+        /// With --reuse: once a scored clip is worse than that score's row
+        /// for it (an error, an exact clip no longer exact, a higher score
+        /// or a lower permille: gp bench clips' rule), start no more clips.
+        /// The clips not started have a `not_scored` row, and the output
+        /// says the pass stopped. Nothing is written with it.
+        #[arg(long, requires = "reuse", conflicts_with_all = ["write", "remeasure", "impact"])]
+        stop_at_worse: bool,
         /// Write the score record into this template folder's evidence/, and
         /// point its template.toml's [scored_against] at this corpus.
         #[arg(long)]
@@ -290,6 +297,7 @@ pub(crate) fn run(cmd: &CorpusCmd, paths: &Paths) -> Result<Outcome> {
             only,
             reuse,
             impact,
+            stop_at_worse,
             write,
             remeasure,
         } => score(
@@ -305,10 +313,29 @@ pub(crate) fn run(cmd: &CorpusCmd, paths: &Paths) -> Result<Outcome> {
             only,
             reuse.as_deref(),
             *impact,
+            *stop_at_worse,
             write.as_deref(),
             remeasure.as_deref(),
         ),
     }
+}
+
+/// `--stop-at-worse`'s rule over an earlier score's rows: a clip scored
+/// worse than its row there (bench_clips' `row_worse`). A clip that
+/// couldn't be scored doesn't stop the pass, as a second try may score it.
+pub(crate) fn halt_on(before: &Value) -> Arc<crate::scenario::Halt> {
+    let rows = crate::bench_clips::score_rows(before);
+    Arc::new(crate::scenario::Halt {
+        worse: Box::new(move |id, r| {
+            let (Some(b), Ok(o)) = (rows.get(id), r) else {
+                return false;
+            };
+            let row = json!({"exact": o.exact && !o.stopped, "score": o.score,
+                "permille": o.headline.together_permille});
+            crate::bench_clips::row_worse(b, &row)
+        }),
+        hit: std::sync::atomic::AtomicBool::new(false),
+    })
 }
 
 /// A run's folder under `$GP_HOME/capture`, its name checked.
@@ -1321,6 +1348,7 @@ pub(crate) fn game_score(
         &[],
         None,
         false,
+        false,
         None,
         None,
     )?;
@@ -1486,6 +1514,7 @@ fn score(
     only: &[String],
     reuse: Option<&Path>,
     impact: bool,
+    stop_at_worse: bool,
     write: Option<&Path>,
     remeasure: Option<&Path>,
 ) -> Result<Outcome> {
@@ -1520,11 +1549,11 @@ fn score(
             let fp = crate::affected::fingerprint(&b, &mm, game)?;
             let ids: Vec<String> = now.set.clips.iter().map(|r| r.id.clone()).collect();
             let sel = crate::affected::select(&before, &fp, &ids, &now.recipes);
-            Some((fp, sel))
+            Some((fp, sel, before))
         }
         None => None,
     };
-    if impact && let Some((_, sel)) = &earlier {
+    if impact && let Some((_, sel, _)) = &earlier {
         let v = json!({"affected": {
             "changed": sel.changed, "says": sel.says,
             "would_score": sel.score, "kept": sel.kept.len(),
@@ -1542,11 +1571,15 @@ fn score(
         reads: true,
         stop: earlier
             .as_ref()
-            .map(|(_, s)| s.stop.clone())
+            .map(|(_, s, _)| s.stop.clone())
             .unwrap_or_default(),
+        halt: earlier
+            .as_ref()
+            .filter(|_| stop_at_worse)
+            .map(|(_, _, before)| halt_on(before)),
     };
     let only = match &earlier {
-        Some((_, sel)) => Some(sel.score.clone()),
+        Some((_, sel, _)) => Some(sel.score.clone()),
         None => only,
     };
     let mut g = cs::regen_with(&work, game, only.as_ref(), &scoring)?;
@@ -1556,6 +1589,19 @@ fn score(
             g.stopped
         ));
     }
+    let stopped_at_worse = scoring.halt.as_ref().is_some_and(|h| h.hit());
+    if stopped_at_worse {
+        problems.push(format!(
+            "the pass stopped at a clip worse than the earlier score (--stop-at-worse): {} clips not scored",
+            g.halted
+        ));
+    }
+    let seconds = g
+        .bench
+        .seconds
+        .lock()
+        .map(|t| t.clone())
+        .unwrap_or_default();
     // Measured again: the original's curves under the model's mapping
     // become the corpus's, as the next minor version, and the record is
     // written for it.
@@ -1633,7 +1679,7 @@ fn score(
             continue;
         }
         // A clip the change can't move keeps the earlier score's row.
-        if let Some((row, rd)) = earlier.as_ref().and_then(|(_, s)| s.kept.get(&r.id)) {
+        if let Some((row, rd)) = earlier.as_ref().and_then(|(_, s, _)| s.kept.get(&r.id)) {
             reads.insert(r.id.clone(), rd.clone());
             clips.push(row.clone());
             continue;
@@ -1688,9 +1734,18 @@ fn score(
                 }
                 row
             }
+            Some(Err(e)) if e.starts_with(crate::scenario::HALTED) => {
+                json!({"id": r.id, "recipe": now.recipes[&r.id], "not_scored": e})
+            }
             Some(Err(e)) => json!({"id": r.id, "recipe": now.recipes[&r.id], "error": e}),
             None => json!({"id": r.id, "recipe": now.recipes[&r.id], "error": "not made"}),
         };
+        let mut row = row;
+        // The clip's run in this score, for telling where a pass's time
+        // goes (left out of a record written to evidence/).
+        if let Some(t) = seconds.get(&r.id) {
+            row["seconds"] = json!(crate::bench_grade::round3(*t));
+        }
         clips.push(row);
     }
     // The totals, from the rows: those scored now and those kept alike.
@@ -1701,8 +1756,13 @@ fn score(
     // The picture apart from the state: clips whose every compared screen
     // frame is the same, and the frames.
     let (mut pic_clips, mut pic_same, mut pic_frames) = (0usize, 0u64, 0u64);
+    let mut not_scored = 0usize;
     for row in &clips {
         let id = row["id"].as_str().unwrap_or("");
+        if row.get("not_scored").is_some() {
+            not_scored += 1;
+            continue;
+        }
         if row.get("error").is_some_and(|e| !e.is_null()) {
             errors += 1;
             continue;
@@ -1764,7 +1824,7 @@ fn score(
             pair_lines.push(format!("  {id}: {}", said.join("; ")));
         }
     }
-    let n = clips.len();
+    let n = clips.len() - not_scored;
     // Every clip counts: one that can't be scored counts as 0.
     let fidelity = if n == 0 { 0 } else { permille_sum / n as u64 };
     let model_name = gp_model::Model::parse(&g.model_text)
@@ -1886,10 +1946,18 @@ fn score(
         if problems.is_empty() {
             let file = record_path(t, &model_hash, &m.corpus.hash);
             fs::create_dir_all(file.parent().expect("a parent"))?;
-            fs::write(
-                &file,
-                format!("{}\n", serde_json::to_string_pretty(&record)?),
-            )?;
+            // A record is the same for the same score: no run times.
+            let mut kept = record.clone();
+            for c in kept["predicate"]["clips"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(o) = c.as_object_mut() {
+                    o.remove("seconds");
+                }
+            }
+            fs::write(&file, format!("{}\n", serde_json::to_string_pretty(&kept)?))?;
             let manifest = t.join(MANIFEST);
             if manifest.is_file() {
                 let rel = scored_against_path(t, game, &m.corpus);
@@ -1924,14 +1992,14 @@ fn score(
     // this one read, and each clip's reads. Not in the record: they describe
     // this build's run.
     let fingerprint = match &earlier {
-        Some((fp, _)) => fp.clone(),
+        Some((fp, _, _)) => fp.clone(),
         None => {
             let mm = gp_model::Model::parse(&g.model_text)?;
             crate::affected::fingerprint(b, &mm, game)?
         }
     };
     let affected = match &earlier {
-        Some((_, sel)) => {
+        Some((_, sel, _)) => {
             text.push(format!(
                 "Against the earlier score: {} clips scored, {} kept ({}), in {:.1} s.",
                 sel.score.len(),
@@ -1941,6 +2009,7 @@ fn score(
             ));
             json!({"scored": sel.score, "kept": sel.kept.len(), "says": sel.says,
                 "changed": sel.changed, "stopped_at_split": g.stopped,
+                "stopped_at_worse": stopped_at_worse, "not_scored": g.halted,
                 "seconds": started.elapsed().as_secs_f64()})
         }
         None => Value::Null,
@@ -1960,6 +2029,145 @@ fn score(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ran(id: &str, exact: bool, score: u64, permille: u64) -> gp_interp::scenario::Outcome {
+        gp_interp::scenario::Outcome {
+            reads: None,
+            stopped: false,
+            drift: None,
+            tracks: Vec::new(),
+            screen: None,
+            bodies: Vec::new(),
+            stretches: None,
+            together_frames: 1,
+            pairing: None,
+            out_of_scope: None,
+            id: id.into(),
+            exact,
+            score,
+            measured: 1,
+            original_from: 0,
+            original_to: 1,
+            first: None,
+            says: String::new(),
+            measures: Vec::new(),
+            headline: gp_interp::scenario::Headline {
+                exact: u64::from(exact),
+                measures: 1,
+                together_permille: permille,
+                says: String::new(),
+            },
+            moved: Vec::new(),
+        }
+    }
+
+    /// A pass over a made-up corpus, the clips in the pool's order, as
+    /// score_each runs it with and without the halt: the rows it gives.
+    fn pass(
+        before: &Value,
+        clips: &[(&str, anyhow::Result<gp_interp::scenario::Outcome>)],
+        stop: bool,
+    ) -> Value {
+        let halt = stop.then(|| halt_on(before));
+        let mut rows = Vec::new();
+        for (id, r) in clips {
+            if halt.as_ref().is_some_and(|h| h.hit()) {
+                rows.push(json!({"id": id, "not_scored": crate::scenario::HALTED}));
+                continue;
+            }
+            let r: anyhow::Result<gp_interp::scenario::Outcome> = match r {
+                Ok(o) => Ok(o.clone()),
+                Err(e) => Err(anyhow::anyhow!("{e}")),
+            };
+            if let Some(h) = &halt
+                && (h.worse)(id, &r)
+            {
+                h.hit.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            rows.push(match r {
+                Ok(o) => json!({"id": id, "exact": o.exact, "score": o.score,
+                    "permille": o.headline.together_permille}),
+                Err(e) => json!({"id": id, "error": e.to_string()}),
+            });
+        }
+        json!({"clips": rows})
+    }
+
+    #[test]
+    fn stopping_at_the_first_worse_clip_catches_the_same_mutants() {
+        let before = json!({"clips": [
+            {"id": "a", "exact": true, "score": 0, "permille": 1000},
+            {"id": "b", "exact": false, "score": 3, "permille": 900},
+            {"id": "c", "exact": true, "score": 0, "permille": 1000},
+            {"id": "d", "exact": false, "score": 5, "permille": 800},
+        ]});
+        let real = crate::bench_clips::score_rows(&before);
+        let caught = |rows: &Value| !crate::bench_clips::worse(&real, rows).is_empty();
+        // Each mutant's results, in the order the pool takes the clips.
+        let mutants: Vec<Vec<(&str, anyhow::Result<gp_interp::scenario::Outcome>)>> = vec![
+            // Worse on its first clip: the rest aren't started.
+            vec![
+                ("a", Ok(ran("a", false, 1, 990))),
+                ("b", Ok(ran("b", false, 3, 900))),
+                ("c", Ok(ran("c", false, 2, 980))),
+                ("d", Ok(ran("d", false, 5, 800))),
+            ],
+            // Worse on its last clip only.
+            vec![
+                ("a", Ok(ran("a", true, 0, 1000))),
+                ("b", Ok(ran("b", false, 3, 900))),
+                ("c", Ok(ran("c", true, 0, 1000))),
+                ("d", Ok(ran("d", false, 6, 790))),
+            ],
+            // The same as the real model everywhere.
+            vec![
+                ("a", Ok(ran("a", true, 0, 1000))),
+                ("b", Ok(ran("b", false, 3, 900))),
+                ("c", Ok(ran("c", true, 0, 1000))),
+                ("d", Ok(ran("d", false, 5, 800))),
+            ],
+            // Better on one clip, the same elsewhere.
+            vec![
+                ("a", Ok(ran("a", true, 0, 1000))),
+                ("b", Ok(ran("b", true, 0, 1000))),
+                ("c", Ok(ran("c", true, 0, 1000))),
+                ("d", Ok(ran("d", false, 5, 800))),
+            ],
+            // A clip that couldn't be scored doesn't stop the pass, and
+            // still counts as worse in its row.
+            vec![
+                ("a", Err(anyhow::anyhow!("past its deadline"))),
+                ("b", Ok(ran("b", false, 3, 900))),
+                ("c", Ok(ran("c", true, 0, 1000))),
+                ("d", Ok(ran("d", false, 5, 800))),
+            ],
+        ];
+        let mut with = Vec::new();
+        let mut without = Vec::new();
+        for m in &mutants {
+            without.push(caught(&pass(&before, m, false)));
+            with.push(caught(&pass(&before, m, true)));
+        }
+        assert_eq!(with, without);
+        assert_eq!(without, [true, true, false, false, true]);
+        // The first stopped after one clip; the error didn't stop its pass.
+        let first = pass(&before, &mutants[0], true);
+        let not_scored = first["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("not_scored").is_some())
+            .count();
+        assert_eq!(not_scored, 3);
+        let erred = pass(&before, &mutants[4], true);
+        assert!(
+            erred["clips"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("not_scored").is_none())
+        );
+    }
 
     fn files(fill: u8) -> Vec<gp_assets::File> {
         vec![

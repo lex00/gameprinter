@@ -37,7 +37,7 @@ use crate::bench_grade::{Grader, jaccard, round3};
 use crate::mutants::Mutant;
 
 /// The JSON shape of `gp bench clips`. A change to it bumps this.
-pub const CLIPS_SCHEMA: &str = "gp bench clips 4";
+pub const CLIPS_SCHEMA: &str = "gp bench clips 5";
 
 #[derive(Subcommand)]
 pub enum BenchCmd {
@@ -95,11 +95,50 @@ pub struct ClipsArgs {
     /// $GP_HOME/work/bench/GAME). A folder that isn't a bench's is refused.
     #[arg(long)]
     pub work: Option<PathBuf>,
-    /// Score at most N mutants, spread over the kinds; it wins over the
-    /// bench file's `[bench] mutants`, and with neither the bench scores
-    /// 20. The report says how many were made and how many scored.
-    #[arg(long)]
-    pub mutants: Option<usize>,
+    /// Score at most N mutants, spread over the kinds, or `all` of them;
+    /// it wins over the bench file's `[bench] mutants`, and with neither
+    /// the bench scores 20. The report says how many were made and how
+    /// many scored.
+    #[arg(long, value_parser = parse_cap)]
+    pub mutants: Option<Cap>,
+}
+
+/// How many mutants a bench scores: at most a number, or every one made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged, expecting = "a number of mutants or \"all\"")]
+pub enum Cap {
+    At(usize),
+    #[serde(deserialize_with = "all_word")]
+    All,
+}
+
+fn all_word<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<(), D::Error> {
+    let s = String::deserialize(d)?;
+    if s == "all" {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "mutants is a number or \"all\", not {s:?}"
+        )))
+    }
+}
+
+fn parse_cap(s: &str) -> std::result::Result<Cap, String> {
+    if s == "all" {
+        return Ok(Cap::All);
+    }
+    s.parse()
+        .map(Cap::At)
+        .map_err(|_| format!("{s:?}: give a number of mutants or all"))
+}
+
+impl std::fmt::Display for Cap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::At(n) => write!(f, "{n}"),
+            Self::All => f.write_str("all"),
+        }
+    }
 }
 
 pub(crate) fn run(cmd: &BenchCmd, paths: &Paths) -> Result<Outcome> {
@@ -110,7 +149,7 @@ pub(crate) fn run(cmd: &BenchCmd, paths: &Paths) -> Result<Outcome> {
         }
         BenchCmd::Scratch(a) => {
             let v = crate::bench_scratch::scratch(paths, a)?;
-            Ok(Outcome::ok(v.clone(), crate::bench_scratch::text_of(&v)))
+            Ok(crate::bench_scratch::outcome_of(v))
         }
         BenchCmd::Report(a) => Ok(report(paths, a)),
     }
@@ -182,10 +221,16 @@ pub(crate) struct Head {
     /// `gp capture dense`'s clips to choose.
     #[serde(default = "dense_keep")]
     pub(crate) dense_keep: u64,
-    /// The most mutants to score (`gp bench clips --mutants` wins over
-    /// it; default `DEFAULT_MUTANTS`).
+    /// The most mutants to score, or `"all"` (`gp bench clips --mutants`
+    /// wins over it; default `DEFAULT_MUTANTS`).
     #[serde(default)]
-    pub(crate) mutants: Option<usize>,
+    pub(crate) mutants: Option<Cap>,
+    /// Score every clip a mutant's clips are scored on and keep the table
+    /// of which clips caught which mutants (`catches_by_clip`). Without
+    /// it a pass stops at its first worse clip (`gp corpus score
+    /// --stop-at-worse`), which catches the same mutants sooner.
+    #[serde(default)]
+    pub(crate) catches: bool,
     #[serde(default)]
     #[allow(dead_code)]
     baselines: Option<PathBuf>,
@@ -228,28 +273,80 @@ pub(crate) const DEFAULT_MUTANTS: usize = 20;
 /// The mutants a bench scores: its cap, where the cap came from, how many
 /// the model has in all, and the ones chosen.
 pub(crate) struct MutantPlan {
-    pub(crate) cap: usize,
+    pub(crate) cap: Cap,
     pub(crate) cap_from: &'static str,
+    /// The mutants made, presentation left out.
     pub(crate) made: usize,
+    pub(crate) made_by_kind: BTreeMap<&'static str, usize>,
+    /// The mutants on presentation paths, which no clip can catch.
+    pub(crate) presentation_left_out: usize,
     pub(crate) chosen: Vec<crate::mutants::Made>,
 }
 
 /// The cap is the command's `--mutants`, else the bench file's `[bench]
 /// mutants`, else `DEFAULT_MUTANTS`; the mutants are spread over the kinds
 /// (crate::mutants::spread), and only those are made.
-pub(crate) fn mutant_plan(real: &Toml, file: Option<usize>, flag: Option<usize>) -> MutantPlan {
+pub(crate) fn mutant_plan(real: &Toml, file: Option<Cap>, flag: Option<Cap>) -> MutantPlan {
     let (cap, cap_from) = match (flag, file) {
         (Some(n), _) => (n, "--mutants"),
         (None, Some(n)) => (n, "the bench file"),
-        (None, None) => (DEFAULT_MUTANTS, "the default"),
+        (None, None) => (Cap::At(DEFAULT_MUTANTS), "the default"),
     };
-    let (made, chosen) = crate::mutants::spread(real, cap);
+    let s = crate::mutants::spread(
+        real,
+        match cap {
+            Cap::At(n) => Some(n),
+            Cap::All => None,
+        },
+    );
     MutantPlan {
         cap,
         cap_from,
-        made,
-        chosen,
+        made: s.made,
+        made_by_kind: s.made_by_kind,
+        presentation_left_out: s.presentation_left_out,
+        chosen: s.chosen,
     }
+}
+
+/// A share with its 95% Wilson interval: `caught` of `n`, the interval
+/// `(low, high)`. None for no trials.
+pub(crate) fn wilson(caught: f64, n: f64) -> Option<(f64, f64)> {
+    if n <= 0.0 {
+        return None;
+    }
+    let z = 1.96_f64;
+    let p = caught / n;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denom;
+    Some(((center - half).max(0.0), (center + half).min(1.0)))
+}
+
+/// The share of the made mutants a clip set catches, estimated from the
+/// scored ones: each kind's caught share weighted by its share of the
+/// made (kind k weighs made_k / made, over the kinds that were scored),
+/// with a 95% Wilson interval at the stratified sample's effective size
+/// (1 / sum of w_k^2 / scored_k, which is the number scored when there is
+/// one kind or every kind is scored in proportion). Each row is (made,
+/// scored, caught) of a kind. None when nothing was scored.
+pub(crate) fn weighted_share(kinds: &[(u64, u64, u64)]) -> Option<(f64, f64, f64)> {
+    let scored: Vec<&(u64, u64, u64)> = kinds.iter().filter(|k| k.1 > 0).collect();
+    let made: u64 = scored.iter().map(|k| k.0).sum();
+    if made == 0 {
+        return None;
+    }
+    let mut share = 0.0;
+    let mut inv = 0.0;
+    for &&(m, n, c) in &scored {
+        let w = m as f64 / made as f64;
+        share += w * c as f64 / n as f64;
+        inv += w * w / n as f64;
+    }
+    let n_eff = 1.0 / inv;
+    let (low, high) = wilson(share * n_eff, n_eff)?;
+    Some((share, low, high))
 }
 
 /// Writes the chosen mutants, and only those, to DIR/mutants.toml.
@@ -399,7 +496,12 @@ impl Tools {
         }
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            let tail: Vec<&str> = err.lines().rev().take(8).collect();
+            let tail: Vec<&str> = err
+                .lines()
+                .rev()
+                .filter(|l| !l.trim().is_empty())
+                .take(8)
+                .collect();
             bail!(
                 "gp {} failed ({}):\n{}",
                 args.join(" "),
@@ -453,6 +555,11 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 pub(crate) fn home_with_rom(home: &Path, rom: &Path) -> Result<()> {
     let roms = home.join("roms");
     fs::create_dir_all(&roms)?;
+    // A bench's own home: the runner check leaves its tools' calls be.
+    fs::write(
+        home.join(gp_mcp::steps::BENCH_HOME),
+        "a bench's home: its tools run here, outside the loop\n",
+    )?;
     fs::copy(
         rom,
         roms.join(rom.file_name().context("the ROM's file name")?),
@@ -573,26 +680,37 @@ pub(crate) fn score_rows(v: &Value) -> BTreeMap<String, Value> {
 
 /// The clips a score is worse on than the real model's: one that fails
 /// where it passed, fails more (a higher score or fewer frames together)
-/// or can't be made.
+/// or can't be made. A row no clip was scored for (the pass stopped at an
+/// earlier worse clip, `--stop-at-worse`) is no clip's catch.
 pub(crate) fn worse(real: &BTreeMap<String, Value>, other: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for (id, r) in score_rows(other) {
         let Some(b) = real.get(&id) else { continue };
-        let err = |x: &Value| x.get("error").is_some_and(|e| !e.is_null());
-        let is_worse = if err(&r) {
-            !err(b)
-        } else if err(b) {
-            false
-        } else {
-            (b["exact"] == true && r["exact"] != true)
-                || r["score"].as_u64().unwrap_or(0) > b["score"].as_u64().unwrap_or(0)
-                || r["permille"].as_u64().unwrap_or(0) < b["permille"].as_u64().unwrap_or(0)
-        };
-        if is_worse {
+        if r.get("not_scored").is_some_and(|x| !x.is_null()) {
+            continue;
+        }
+        if row_worse(b, &r) {
             out.push(id);
         }
     }
     out
+}
+
+/// Whether one clip's row `r` is worse than the real model's row `b`: an
+/// error where `b` had none, an exact clip no longer exact, a higher score
+/// or a lower permille. `gp corpus score --stop-at-worse` stops on the
+/// same rule.
+pub(crate) fn row_worse(b: &Value, r: &Value) -> bool {
+    let err = |x: &Value| x.get("error").is_some_and(|e| !e.is_null());
+    if err(r) {
+        !err(b)
+    } else if err(b) {
+        false
+    } else {
+        (b["exact"] == true && r["exact"] != true)
+            || r["score"].as_u64().unwrap_or(0) > b["score"].as_u64().unwrap_or(0)
+            || r["permille"].as_u64().unwrap_or(0) < b["permille"].as_u64().unwrap_or(0)
+    }
 }
 
 /// A model folder (model.toml and the real mapping) holding `text`, for
@@ -725,23 +843,25 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
         &mapping,
     )?;
     let reuse = s(&real_file);
-    let score_on = |dir: &Path, run: &str| {
-        tools.json_exit(
-            &[
-                "corpus",
-                "score",
-                &gs,
-                "--run",
-                run,
-                "--model",
-                &s(dir),
-                "--reuse",
-                &reuse,
-            ],
-            true,
-        )
+    let score_on = |dir: &Path, run: &str, stop: bool| {
+        let d = s(dir);
+        let mut args = vec![
+            "corpus",
+            "score",
+            gs.as_str(),
+            "--run",
+            run,
+            "--model",
+            d.as_str(),
+            "--reuse",
+            reuse.as_str(),
+        ];
+        if stop {
+            args.push("--stop-at-worse");
+        }
+        tools.json_exit(&args, true)
     };
-    let (wrong_score, wrong_failed) = score_on(&wrong_dir, "real")?;
+    let (wrong_score, wrong_failed) = score_on(&wrong_dir, "real", false)?;
     let wrong_worse = worse(&real_rows, &wrong_score);
     lap("wrong_model", &mut clock);
 
@@ -758,6 +878,11 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
     let mut uncaught = Vec::new();
     let mut invalid = Vec::new();
     let mut catches: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // A pass stops at its first worse clip unless the bench keeps the
+    // catches table.
+    let stop = !spec.bench.catches;
+    let mut stopped_passes = 0u64;
+    let mut pass_seconds: Vec<Value> = Vec::new();
     let mdir = work.join("mutant");
     for made_one in &plan.chosen {
         let (m, kind, path, what) = (
@@ -767,9 +892,10 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
             &made_one.what,
         );
         let e = by_kind.entry(kind).or_default();
+        let pass_t0 = Instant::now();
         let scored = crate::mutants::mutate(&real_text, m)
             .and_then(|text| model_dir(&mdir, &text, &mapping))
-            .and_then(|()| score_on(&mdir, "real"));
+            .and_then(|()| score_on(&mdir, "real", stop));
         let v = match scored {
             Ok((v, _)) => v,
             Err(err) => {
@@ -780,6 +906,16 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
             }
         };
         e.1 += 1;
+        let pass_stopped = v["affected"]["stopped_at_worse"] == true;
+        stopped_passes += u64::from(pass_stopped);
+        // Where each pass's time went: its own seconds and its clips'.
+        let clip_seconds: BTreeMap<String, Value> = score_rows(&v)
+            .into_iter()
+            .filter_map(|(id, r)| Some((id, r.get("seconds")?.clone())))
+            .collect();
+        pass_seconds.push(json!({"mutant": m.name,
+            "seconds": round3(pass_t0.elapsed().as_secs_f64()),
+            "stopped": pass_stopped, "clips": clip_seconds}));
         let w = worse(&real_rows, &v);
         if w.is_empty() {
             uncaught.push(json!({
@@ -788,12 +924,28 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
             }));
         } else {
             e.0 += 1;
-            for id in w {
-                catches.entry(id).or_default().push(m.name.clone());
+            if !stop {
+                for id in w {
+                    catches.entry(id).or_default().push(m.name.clone());
+                }
             }
         }
     }
     lap("mutants", &mut clock);
+    // The headline: the caught share of the made, weighted by kind, with
+    // its interval; and each kind's own.
+    let kind_rows: Vec<(u64, u64, u64)> = crate::mutants::KINDS
+        .iter()
+        .map(|(k, _)| {
+            let (c, t, _) = by_kind.get(k).copied().unwrap_or_default();
+            (plan.made_by_kind.get(k).copied().unwrap_or(0) as u64, t, c)
+        })
+        .collect();
+    let estimate = weighted_share(&kind_rows);
+    let estimate_json = estimate.map_or(
+        Value::Null,
+        |(p, lo, hi)| json!({"share": round3(p), "low": round3(lo), "high": round3(hi)}),
+    );
     let run_clips = real_rows.len();
     let (caught, tried): (u64, u64) = by_kind
         .values()
@@ -849,8 +1001,11 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
          "value": format!("{} of the corpus's {} clips ({} of {} own frames), by gp corpus reduce",
             p["kept"], p["clips"], p["kept_frames"], p["all_frames"])},
         {"measure": "Wrong models caught",
-         "value": format!("{caught} of {tried} mutants, by the corpus's {run_clips} clips ({chosen} scored of the {made} made, at most {} by {})",
-            plan.cap, plan.cap_from),
+         "value": format!("{}; {caught} of {tried} mutants scored, by the corpus's {run_clips} clips ({chosen} scored of the {made} made, at most {} by {}; {} on presentation paths left out)",
+            estimate.map_or("none scored".to_owned(), |(p, lo, hi)| format!(
+                "an estimated {:.1}% of the made (95% interval {:.1}% to {:.1}%, each kind weighted by its share of the made)",
+                p * 100.0, lo * 100.0, hi * 100.0)),
+            plan.cap, plan.cap_from, plan.presentation_left_out),
          "detail": "Per kind below. A mutant is caught when a clip scores worse on it than on the hand-written model; dropping a mapping field isn't a mutant the existing code can make (it edits model.toml only)"},
         {"measure": "Stable targets",
          "value": format!("dense clips Jaccard {} across seeds; the wrong model ({}) {} on {} clips",
@@ -877,17 +1032,26 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
         "mutants": {
             "kinds": crate::mutants::KINDS.iter().map(|(k, says)| {
                 let (c, t, bad) = by_kind.get(k).copied().unwrap_or_default();
-                json!({"kind": k, "says": says, "caught": c, "scored": t, "invalid": bad})
+                let made_k = plan.made_by_kind.get(k).copied().unwrap_or(0);
+                let interval = wilson(c as f64, t as f64)
+                    .map_or(Value::Null, |(lo, hi)| json!({"low": round3(lo), "high": round3(hi)}));
+                json!({"kind": k, "says": says, "made": made_k, "caught": c, "scored": t,
+                    "invalid": bad, "interval": interval})
             }).collect::<Vec<_>>(),
-            "made": made, "chosen": chosen, "cap": plan.cap, "cap_from": plan.cap_from,
+            "made": made, "presentation_left_out": plan.presentation_left_out,
+            "chosen": chosen, "cap": plan.cap.to_string(), "cap_from": plan.cap_from,
             "caught": caught, "scored": tried, "run_clips": run_clips, "limited": limited,
-            "uncaught": uncaught, "invalid": invalid, "catches_by_clip": catches,
+            "estimate": estimate_json,
+            "stop_at_worse": stop, "stopped_passes": stopped_passes,
+            "uncaught": uncaught, "invalid": invalid,
+            "catches_by_clip": if stop { Value::Null } else { json!(catches) },
         },
     });
     let hash = Hash::of(serde_json::to_string(&v)?.as_bytes()).to_string();
     v["result_blake3"] = json!(hash);
     times.insert("total", round3(t0.elapsed().as_secs_f64()));
     v["seconds"] = json!(times);
+    v["pass_seconds"] = json!(pass_seconds);
     v["work"] = json!(work.display().to_string());
     fs::write(
         work.join("report.json"),
@@ -924,13 +1088,21 @@ pub(crate) fn text_of(v: &Value) -> String {
         ));
     }
     out.push(String::new());
-    out.push("| Mutant kind | Caught | Scored | Invalid |".into());
-    out.push("|---|---|---|---|".into());
+    out.push("| Mutant kind | Made | Caught | Scored | 95% interval | Invalid |".into());
+    out.push("|---|---|---|---|---|---|".into());
     for k in v["mutants"]["kinds"].as_array().into_iter().flatten() {
+        let interval = match (
+            k["interval"]["low"].as_f64(),
+            k["interval"]["high"].as_f64(),
+        ) {
+            (Some(lo), Some(hi)) => format!("{:.1}% to {:.1}%", lo * 100.0, hi * 100.0),
+            _ => "-".into(),
+        };
         out.push(format!(
-            "| {} ({}) | {} | {} | {} |",
+            "| {} ({}) | {} | {} | {} | {interval} | {} |",
             k["kind"].as_str().unwrap_or(""),
             k["says"].as_str().unwrap_or(""),
+            k["made"],
             k["caught"],
             k["scored"],
             k["invalid"]
@@ -1002,7 +1174,7 @@ after = 90
         let plan = mutant_plan(&real, None, None);
         assert_eq!(
             (plan.cap, plan.cap_from, plan.chosen.len()),
-            (DEFAULT_MUTANTS, "the default", DEFAULT_MUTANTS)
+            (Cap::At(DEFAULT_MUTANTS), "the default", DEFAULT_MUTANTS)
         );
         assert!(plan.made > 6000, "{} made", plan.made);
         let kinds: BTreeSet<&str> = plan.chosen.iter().map(|m| m.kind).collect();
@@ -1019,16 +1191,21 @@ after = 90
             .collect();
         assert!(cells.len() > 5, "{cells:?}");
 
-        let file = mutant_plan(&real, Some(7), None);
+        let file = mutant_plan(&real, Some(Cap::At(7)), None);
         assert_eq!(
             (file.cap, file.cap_from, file.chosen.len()),
-            (7, "the bench file", 7)
+            (Cap::At(7), "the bench file", 7)
         );
-        let flag = mutant_plan(&real, Some(7), Some(3));
+        let flag = mutant_plan(&real, Some(Cap::At(7)), Some(Cap::At(3)));
         assert_eq!(
             (flag.cap, flag.cap_from, flag.chosen.len()),
-            (3, "--mutants", 3)
+            (Cap::At(3), "--mutants", 3)
         );
+        // "all" scores every one made.
+        let all = mutant_plan(&real, Some(Cap::All), None);
+        assert_eq!(all.chosen.len(), all.made);
+        assert_eq!(all.made, plan.made);
+        assert_eq!(all.made_by_kind.values().sum::<usize>(), all.made);
         let kinds: BTreeSet<&str> = flag.chosen.iter().map(|m| m.kind).collect();
         assert_eq!(kinds.len(), 3, "{kinds:?}");
 
@@ -1048,9 +1225,51 @@ after = 90
             v.into_iter().map(|m| m.mutant.name).collect()
         };
         assert_eq!(
-            names(crate::mutants::spread(&small, 99).1),
-            names(crate::mutants::make(&small))
+            names(crate::mutants::spread(&small, Some(99)).chosen),
+            names(crate::mutants::make(&small).0)
         );
+    }
+
+    #[test]
+    fn a_bench_file_caps_its_mutants_by_a_number_or_all() {
+        #[derive(Deserialize)]
+        struct F {
+            mutants: Option<Cap>,
+        }
+        let read = |t: &str| toml::from_str::<F>(t).map(|f| f.mutants);
+        assert_eq!(read("mutants = 7").unwrap(), Some(Cap::At(7)));
+        assert_eq!(read("mutants = \"all\"").unwrap(), Some(Cap::All));
+        assert_eq!(read("").unwrap(), None);
+        assert!(read("mutants = \"most\"").is_err());
+        assert_eq!(parse_cap("all"), Ok(Cap::All));
+        assert_eq!(parse_cap("12"), Ok(Cap::At(12)));
+        assert!(parse_cap("twelve").is_err());
+    }
+
+    #[test]
+    fn the_headline_is_a_weighted_share_with_a_wilson_interval() {
+        let r = |x: f64| (x * 1000.0).round() / 1000.0;
+        // 12 of 20, one kind: the plain Wilson interval.
+        let (lo, hi) = wilson(12.0, 20.0).unwrap();
+        assert_eq!((r(lo), r(hi)), (0.387, 0.781));
+        let (p, lo, hi) = weighted_share(&[(941, 20, 12)]).unwrap();
+        assert_eq!((r(p), r(lo), r(hi)), (0.6, 0.387, 0.781));
+        // Two kinds: 90 made of one, 10 of the other, 10 scored of each,
+        // 8 and 2 caught. Weighted 0.9 * 0.8 + 0.1 * 0.2 = 0.74; the
+        // effective size 1 / (0.81 / 10 + 0.01 / 10) = 12.195.
+        let (p, lo, hi) = weighted_share(&[(90, 10, 8), (10, 10, 2)]).unwrap();
+        assert_eq!(r(p), 0.74);
+        let n = 1.0 / (0.081 + 0.001);
+        let (wlo, whi) = wilson(0.74 * n, n).unwrap();
+        assert_eq!((r(lo), r(hi)), (r(wlo), r(whi)));
+        // A kind made and not scored weighs nothing; nothing scored, no
+        // estimate.
+        assert_eq!(
+            weighted_share(&[(941, 20, 12), (50, 0, 0)]).map(|x| r(x.0)),
+            Some(0.6)
+        );
+        assert_eq!(weighted_share(&[(5, 0, 0)]), None);
+        assert_eq!(wilson(0.0, 0.0), None);
     }
 
     #[test]

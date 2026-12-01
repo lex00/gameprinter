@@ -1453,8 +1453,9 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
         lock.unlock()?;
     }
     // While it waits, a holder that is gone or stuck past its watch is
-    // cleared (gate_hold::Waiter).
-    let waiter = crate::gate_hold::Waiter::start(&home, lane);
+    // cleared, and a dry run whose caller is gone leaves the line
+    // (gate_hold::Waiter).
+    let waiter = crate::gate_hold::Waiter::start(&home, lane, a.dry_run);
     // Landings before dry runs, each oldest first (gate_queue::take_turn).
     let turn = crate::gate_queue::take_turn(
         &lock,
@@ -1868,6 +1869,8 @@ fn fail(f: Failed, mut lines: Vec<String>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::io::Write as _;
     use std::time::{Duration, SystemTime};
 
     fn set_time(p: &Path, secs: u64) {
@@ -1974,6 +1977,188 @@ mod tests {
         assert!(!docs_only("docs/gate.md\ncrates/gp-cli/src/main.rs"));
         assert!(!docs_only("site/src/components/Landing.astro"));
         assert!(!docs_only("justfile"));
+    }
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// check.yml's sorting of a push (scripts/check/what-changed.sh) keeps
+    /// the gate's rule for words alone, and calls a change of the version
+    /// lines alone a version push.
+    #[test]
+    fn check_yml_sorts_a_push_by_the_gate_s_rule_for_words() {
+        let script = repo_root().join("scripts/check/what-changed.sh");
+        let kind = |files: &str| {
+            let mut c = Command::new("bash")
+                .arg(&script)
+                .arg("--files")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(files.as_bytes()).unwrap();
+            let o = c.wait_with_output().unwrap();
+            assert!(o.status.success());
+            String::from_utf8(o.stdout).unwrap().trim().to_owned()
+        };
+        for files in [
+            "README.md\nsite/src/content/docs/themes.md",
+            "site/public/logo.svg",
+            "CLI.md",
+            "CHANGELOG.md\ncrates/gp-cli/src/main.rs",
+            "site/src/components/Landing.astro",
+            "justfile",
+            "plugin/skills/x/SKILL.md",
+        ] {
+            let want = if docs_only(files) { "docs" } else { "full" };
+            assert_eq!(kind(&format!("{files}\n")), want, "{files}");
+        }
+        // A made-up checkout: the stamp commit's lines alone are a version
+        // push; any other line in the same files is a full one.
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let g = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(r)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap().trim().to_owned()
+        };
+        let put = |f: &str, t: &str| {
+            let p = r.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, t).unwrap();
+        };
+        let toml = |v: &str, edition: &str| {
+            format!("[package]\nname = \"gp-cli\"\nversion = \"{v}\"\nedition = \"{edition}\"\n")
+        };
+        let json =
+            |v: &str| format!("{{\n  \"name\": \"gp\",\n  \"version\": \"{v}\",\n  \"x\": 1\n}}\n");
+        g(&["init", "-q", "-b", "main"]);
+        put("crates/gp-cli/Cargo.toml", &toml("0.1.9", "2024"));
+        put("plugin/.claude-plugin/plugin.json", &json("0.1.9"));
+        put("docs/a.md", "words\n");
+        g(&["add", "-A"]);
+        g(&["commit", "-q", "-m", "start"]);
+        let base = g(&["rev-parse", "HEAD"]);
+        let sort = |base: &str| {
+            let o = Command::new("bash")
+                .current_dir(r)
+                .arg(&script)
+                .arg(base)
+                .output()
+                .unwrap();
+            assert!(o.status.success());
+            String::from_utf8(o.stdout).unwrap().trim().to_owned()
+        };
+        put("crates/gp-cli/Cargo.toml", &toml("0.1.10", "2024"));
+        put("plugin/.claude-plugin/plugin.json", &json("0.1.10"));
+        g(&["commit", "-q", "-am", "stamp"]);
+        assert_eq!(sort(&base), "version");
+        let stamp = g(&["rev-parse", "HEAD"]);
+        put("crates/gp-cli/Cargo.toml", &toml("0.1.10", "2021"));
+        g(&["commit", "-q", "-am", "edition"]);
+        assert_eq!(sort(&stamp), "full");
+        assert_eq!(sort(&base), "full");
+        let edition = g(&["rev-parse", "HEAD"]);
+        put("docs/a.md", "other words\n");
+        g(&["commit", "-q", "-am", "words"]);
+        assert_eq!(sort(&edition), "docs");
+        // A first push's zeros, or a commit that isn't here: the whole check.
+        assert_eq!(sort("0000000000000000000000000000000000000000"), "full");
+        assert_eq!(sort("not-a-commit"), "full");
+    }
+
+    /// Whether a source line reads a Markdown file of the repo, by
+    /// scripts/check/doc-readers.txt's rule: an include_str! of a .md file,
+    /// a string naming a .md file under docs/ (after any ../), CHANGELOG.md
+    /// or SKILL.md anywhere, or one of three top files named as a string.
+    fn doc_reader(line: &str) -> bool {
+        if line.contains("CHANGELOG.md") || line.contains("SKILL.md") {
+            return true;
+        }
+        if ["AGENTS", "ARCHITECTURE", "README"]
+            .iter()
+            .any(|n| line.contains(&format!("\"{n}.md\"")))
+        {
+            return true;
+        }
+        let quoted = |rest: &str| {
+            rest.split('"')
+                .next()
+                .filter(|s| s.ends_with(".md"))
+                .is_some()
+        };
+        let mut at = 0;
+        while let Some(i) = line[at..].find("include_str!(\"") {
+            let rest = &line[at + i + "include_str!(\"".len()..];
+            if let Some(end) = rest.find('"')
+                && rest[..end].ends_with(".md")
+                && rest[end..].starts_with("\")")
+            {
+                return true;
+            }
+            at += i + 1;
+        }
+        for (i, _) in line.match_indices('"') {
+            let mut rest = &line[i + 1..];
+            while let Some(r) = rest.strip_prefix("../") {
+                rest = r;
+            }
+            if rest.starts_with("docs/") && rest.contains('"') && quoted(rest) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Every source file in crates/ that reads the repo's words is in the
+    /// list scripts/check/doc-tests.sh runs on a push of words alone, and
+    /// the list holds no other.
+    #[test]
+    fn the_doc_readers_list_is_every_reader_of_the_repo_s_words() {
+        let root = repo_root();
+        let mut found = BTreeSet::new();
+        let mut stack = vec![root.join("crates")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n != "target") {
+                        stack.push(p);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && fs::read_to_string(&p).is_ok_and(|t| t.lines().any(doc_reader))
+                {
+                    let rel = p
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    found.insert(rel);
+                }
+            }
+        }
+        let listed: BTreeSet<String> =
+            fs::read_to_string(root.join("scripts/check/doc-readers.txt"))
+                .unwrap()
+                .lines()
+                .map(|l| l.split('#').next().unwrap_or("").trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+        let missing: Vec<&String> = found.difference(&listed).collect();
+        let extra: Vec<&String> = listed.difference(&found).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "scripts/check/doc-readers.txt: add {missing:?}, remove {extra:?}"
+        );
+        assert!(doc_reader(r#"let d = include_str!("../../../docs/x.md");"#));
+        assert!(doc_reader(r#"root.join("docs/workers.md")"#));
+        assert!(!doc_reader(r#"root.join("notes.md")"#));
     }
 
     /// The tool's recipes and check scripts read no game's own files (row

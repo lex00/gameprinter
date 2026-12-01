@@ -164,7 +164,15 @@ pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
     use gp_mcp::asks;
     let mut gone = Vec::new();
     let mut waiting = Vec::new();
-    for id in ids {
+    // A card replaced by another that holds its change (a pose approval's,
+    // mechanic::approve_card) stands for the card that replaced it.
+    let mut todo: Vec<String> = ids.iter().rev().cloned().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let id = &id;
         let Some(a) = asks::read(home, id) else {
             gone.push(format!(
                 "card {id} it stands on is gone, so nothing holds it back"
@@ -174,6 +182,11 @@ pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
         let what = crate::serve::runner::card_what(&a);
         let ran = a["ran"]["state"].as_str();
         match (a["state"].as_str(), ran) {
+            (Some("replaced"), _) => match a["replaced_by"].as_str() {
+                Some(by) => todo.push(by.to_owned()),
+                // Taken back by a card being made now.
+                None => waiting.push(format!("{id} ({what})")),
+            },
             (_, Some("landed" | "passed")) => {}
             (Some("used"), None) => {}
             (_, Some("failed")) => {
@@ -389,6 +402,7 @@ fn score(
         only: Vec::new(),
         reuse: reuse.map(Path::to_owned),
         impact: false,
+        stop_at_worse: false,
         write: None,
         remeasure: remeasure.then(|| game.to_owned()),
     };
@@ -888,6 +902,46 @@ fn reuse_pass(c: &Ctx, item: &Item, tip: &str, lines: &mut Vec<String>) -> Optio
             "tip": tip,
             "batch": 1,
             "dry_run_reused": kept.at,
+            "tolerated": kept.tolerated,
+            "lines": all,
+        }),
+        text: all.join("\n"),
+        exit: 0,
+    })
+}
+
+/// A dry run of a patch whose dry run passed already on this very tip with
+/// this kit ([`DryPass`]): that pass is its verdict, with no scoring again
+/// (row dry-runs-dont-wait-behind-the-gate-lock: two workers of one row
+/// stood in line for `gate.lock` with the same patch file, and the second
+/// scored the same tree again). The pass stays kept for the landing. None
+/// when no pass is kept or it doesn't hold here: the dry run then runs
+/// whole. A failed dry run keeps nothing, so its patch runs again.
+fn join_pass(c: &Ctx, item: &Item, tip: &str, lines: &mut Vec<String>) -> Option<Outcome> {
+    let key = pass_key(item, &c.rel.to_string_lossy(), &c.onto)?;
+    let f = pass_file(&c.home, &key);
+    let kept: DryPass = serde_json::from_slice(&fs::read(&f).ok()?).ok()?;
+    let gp = gp_mark(&this_gp().ok()?);
+    if pass_differs(&c.repo, &kept, tip, &gp, &c.kit_hash).is_some() {
+        return None;
+    }
+    let (tip_file, _) = pass_scores(&f);
+    lines.push(format!(
+        "a dry run of this same patch passed on this tip at {} with this kit: its pass (commit {}) is this one's, with no scoring again",
+        kept.at,
+        short(&kept.commit)
+    ));
+    lines.extend(kept.tolerated.iter().map(|t| format!("{TOLERATED}{t}")));
+    let mut all = lines.clone();
+    all.push("--dry-run: PASS, nothing lands".into());
+    Some(Outcome {
+        json: json!({
+            "verdict": "PASS",
+            "commit": kept.commit,
+            "tip": tip,
+            "tip_score": tip_file.is_file().then_some(tip_file),
+            "batch": 1,
+            "dry_run_joined": kept.at,
             "tolerated": kept.tolerated,
             "lines": all,
         }),
@@ -1499,14 +1553,28 @@ pub(crate) fn hook(tree: &Path, gp: &Path) -> std::result::Result<(), String> {
     Err(format!("{err}{out}").trim().to_owned())
 }
 
-/// Commits what is staged. Commits only run the hook, never skip it.
+/// Commits what is staged, through the hook.
 pub(crate) fn commit(tree: &Path, message: &str, patch: &Patch, gp: &Path) -> Result<()> {
+    commit_with(tree, message, patch, gp, true)
+}
+
+/// Commits what is staged with the hook skipped: only a model gate's patch
+/// in a try's stack, whose hook [`stack_hook`] runs once over the stack
+/// before anything of it can land (gate-runs-the-commit-hook-once-a-stack).
+fn commit_in_stack(tree: &Path, message: &str, patch: &Patch, gp: &Path) -> Result<()> {
+    commit_with(tree, message, patch, gp, false)
+}
+
+fn commit_with(tree: &Path, message: &str, patch: &Patch, gp: &Path, hooked: bool) -> Result<()> {
     let msg = patch.message.as_deref().unwrap_or(message);
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(tree)
         .args(["commit", "-q", "-m", msg])
         .env("GP", gp);
+    if !hooked {
+        cmd.arg("--no-verify");
+    }
     if let Some(a) = &patch.author {
         cmd.arg("--author").arg(a);
     }
@@ -1610,9 +1678,10 @@ fn who(items: &[Item], i: usize) -> String {
     }
 }
 
-/// `set`'s patches applied and committed on the clean tree in order, each
-/// through the hook before its commit, so a ROM's bytes never become a
-/// commit. Returns their commits and files, or the patch that fails.
+/// `set`'s patches applied and committed on the clean tree in order, then
+/// the hook once over the stack ([`stack_hook`]), so a ROM's bytes never
+/// land: a stack the hook refuses fails before any build or score. Returns
+/// their commits and files, or the patch that fails.
 fn apply_items(
     c: &Ctx,
     a: &GateArgs,
@@ -1623,7 +1692,9 @@ fn apply_items(
     let tree = &c.tree;
     let rel = c.rel.to_string_lossy().into_owned();
     let gp = this_gp()?;
+    let base = git(tree, &["rev-parse", "HEAD"])?;
     let mut commits = Vec::new();
+    let mut each = Vec::new();
     let mut all = Vec::new();
     let refuse = |i: usize, why: String, phase: &'static str| Ok(Err((i, Failed { why, phase })));
     for &i in set {
@@ -1651,28 +1722,6 @@ fn apply_items(
                 "patch",
             );
         }
-        // A step for each patch's hook and commit: a batch of waiting
-        // patches is minutes of hooks with no clip scored, and a gate that
-        // logs no step is taken for hung (gate_hold's idle limit).
-        let t = std::time::Instant::now();
-        let hooked = hook(tree, &gp);
-        crate::gate_hold::step(
-            "patch hook",
-            t.elapsed().as_secs_f64(),
-            hooked.is_ok(),
-            json!({"patch": i + 1, "of": items.len()}),
-        );
-        // A hook its watch stopped says nothing of the patch.
-        if crate::gate_hold::stopping() {
-            bail!("the gate stopped: {}", crate::gate_hold::why());
-        }
-        if let Err(why) = hooked {
-            return refuse(
-                i,
-                format!("the ROM-blocking hook refuses it: {why}"),
-                "hook",
-            );
-        }
         let removed = removed_clips(tree, &files, |f| {
             git(tree, &["show", &format!("HEAD:{f}")]).ok()
         });
@@ -1689,8 +1738,10 @@ fn apply_items(
             .message
             .clone()
             .unwrap_or_else(|| "A patch, by gp model gate".into());
+        // A step for each patch's commit: a gate that logs no step is
+        // taken for hung (gate_hold's idle limit).
         let t = std::time::Instant::now();
-        let committed = commit(tree, &msg, &item.patch, &gp);
+        let committed = commit_in_stack(tree, &msg, &item.patch, &gp);
         crate::gate_hold::step(
             "patch commit",
             t.elapsed().as_secs_f64(),
@@ -1704,9 +1755,95 @@ fn apply_items(
             return refuse(i, format!("{e:#}"), "commit");
         }
         commits.push((i, git(tree, &["rev-parse", "HEAD"])?));
+        each.push(files.clone());
         all.extend(files);
     }
+    if let Some((i, why)) =
+        stack_hook(tree, &base, &commits, &each, items.len(), &|t| hook(t, &gp))?
+    {
+        return refuse(
+            i,
+            format!("the ROM-blocking hook refuses it: {why}"),
+            "hook",
+        );
+    }
     Ok(Ok((commits, all)))
+}
+
+/// The ROM-blocking hook over a try's stack of commits on `base` (each
+/// patch's, by index into the batch, with the files it changes): run once,
+/// with HEAD at `base` and the stack's last tree staged, so it sees every
+/// patch's change at once. It ran once a commit, three times a patch with
+/// the early check and the hook inside git commit, 20 s to over two minutes
+/// a run (gate-runs-the-commit-hook-once-a-stack). Each patch is hooked on
+/// its own, with its parent as HEAD and its own tree staged, only when the
+/// stack's run refuses (to name the patch at fault) or when two of its
+/// patches change the same file (the later one's bytes hide the earlier's
+/// from a run over the whole). Some(patch, why) for the first refused; one
+/// the stack's run refuses that no patch alone is refused for is the last
+/// patch's. The tree is left at the stack's last commit.
+fn stack_hook(
+    tree: &Path,
+    base: &str,
+    commits: &[(usize, String)],
+    files: &[Vec<String>],
+    of: usize,
+    run_hook: &dyn Fn(&Path) -> std::result::Result<(), String>,
+) -> Result<Option<(usize, String)>> {
+    let Some((last, top)) = commits.last() else {
+        return Ok(None);
+    };
+    let mut seen = BTreeSet::new();
+    let overlap = files.iter().flatten().any(|f| !seen.insert(f));
+    let stopped = || -> Result<()> {
+        if crate::gate_hold::stopping() {
+            let _ = git(tree, &["reset", "-q", top]);
+            bail!("the gate stopped: {}", crate::gate_hold::why());
+        }
+        Ok(())
+    };
+    let mut whole = None;
+    if !overlap {
+        git(tree, &["reset", "-q", "--soft", base])?;
+        let t = std::time::Instant::now();
+        let hooked = run_hook(tree);
+        git(tree, &["reset", "-q", "--soft", top])?;
+        crate::gate_hold::step(
+            "stack hook",
+            t.elapsed().as_secs_f64(),
+            hooked.is_ok(),
+            json!({"patches": commits.len(), "of": of}),
+        );
+        // A hook its watch stopped says nothing of the patches.
+        stopped()?;
+        match hooked {
+            Ok(()) => return Ok(None),
+            Err(why) if commits.len() == 1 => return Ok(Some((*last, why))),
+            Err(why) => whole = Some(why),
+        }
+    }
+    let mut refused = None;
+    let mut parent = base;
+    for (i, c) in commits {
+        git(tree, &["reset", "-q", c])?;
+        git(tree, &["reset", "-q", "--soft", parent])?;
+        let t = std::time::Instant::now();
+        let hooked = run_hook(tree);
+        crate::gate_hold::step(
+            "patch hook",
+            t.elapsed().as_secs_f64(),
+            hooked.is_ok(),
+            json!({"patch": i + 1, "of": of}),
+        );
+        stopped()?;
+        if let Err(why) = hooked {
+            refused = Some((*i, why));
+            break;
+        }
+        parent = c;
+    }
+    git(tree, &["reset", "-q", top])?;
+    Ok(refused.or(whole.map(|why| (*last, why))))
 }
 
 /// Each patch's commit, by index into the batch, and the files they
@@ -2188,12 +2325,11 @@ fn settle(
 }
 
 /// The gate's batch on the tip of the branch: each patch first alone on
-/// the tip (applies, the hook), then the Markdown-only ones on their own
+/// the tip (it applies), then the Markdown-only ones on their own
 /// checks, then the rest on top of them, settled by halves. Lands what
 /// passed, all at once. A tip that moves before the landing runs the batch
 /// again on the new tip. One outcome a patch, in order.
 fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<Outcome>> {
-    let gp = this_gp()?;
     let rel = c.rel.to_string_lossy().into_owned();
     let n = items.len();
     let mut said: Vec<String> = Vec::new();
@@ -2250,6 +2386,17 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
             eprintln!("gp model gate: {note}");
             lines.push(note);
         }
+        // A dry run of a patch that passed a dry run on this very tip
+        // takes that pass (join_pass).
+        if attempt == 1
+            && n == 1
+            && a.dry_run
+            && c.copy.is_none()
+            && let Some(o) = join_pass(c, &items[0], &tip, &mut lines)
+        {
+            crate::gate_hold::step("joined", 0.0, true, json!({"tip": tip}));
+            return Ok(vec![o]);
+        }
         // A YES to a patch whose dry run passed on this tip lands its commit
         // with no scoring again (DryPass).
         if attempt == 1
@@ -2261,21 +2408,15 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
             return Ok(vec![o]);
         }
         let mut verdicts: Vec<Option<std::result::Result<(), Failed>>> = vec![None; n];
-        // Before any scoring: a patch that doesn't apply on the tip, or
-        // that the hook refuses, stops here in seconds.
+        // Before any scoring: a patch that doesn't apply on the tip stops
+        // here in seconds. The hook waits for the try's stack (stack_hook):
+        // run here too, it was one more run a patch.
         for (i, item) in items.iter().enumerate() {
             checkout_for_patch(&c.repo, &c.tree, &tip)?;
-            let early = apply_how(&c.tree, &item.patch.diff, !a.no_rebase)
-                .map_err(|why| Failed {
-                    why,
-                    phase: "patch",
-                })
-                .and_then(|_| {
-                    hook(&c.tree, &gp).map_err(|why| Failed {
-                        why: format!("the ROM-blocking hook refuses it: {why}"),
-                        phase: "hook",
-                    })
-                });
+            let early = apply_how(&c.tree, &item.patch.diff, !a.no_rebase).map_err(|why| Failed {
+                why,
+                phase: "patch",
+            });
             clean(&c.tree);
             if let Err(f) = early {
                 lines.push(format!("{}FAIL ({}): {}", who(items, i), f.phase, f.why));
@@ -2637,7 +2778,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
                 game.display()
             );
         }
-        let _waiter = crate::gate_hold::Waiter::start(&home, lane);
+        let _waiter = crate::gate_hold::Waiter::start(&home, lane, a.dry_run);
         let turn = if a.dry_run {
             crate::gate_queue::take_turn(
                 &lock,
@@ -2703,8 +2844,9 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
             )?
         };
         // While it waits, a holder that is gone or stuck past its watch is
-        // cleared (gate_hold::Waiter).
-        let _waiter = crate::gate_hold::Waiter::start(&home, lane);
+        // cleared, and a dry run whose caller is gone leaves the line
+        // (gate_hold::Waiter).
+        let _waiter = crate::gate_hold::Waiter::start(&home, lane, a.dry_run);
         if !a.score_only && !a.dry_run && !a.no_rebase {
             let common = git(
                 &repo,
@@ -3780,6 +3922,100 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&o.stderr), "err\n");
     }
 
+    /// Row dry-runs-dont-wait-behind-the-gate-lock: a second dry run of the
+    /// same patch on the same tip and kit takes the first's pass and scores
+    /// nothing, leaving the pass for the landing; another patch, another
+    /// kit or a tip that moved runs whole.
+    #[test]
+    fn a_second_dry_run_of_the_same_patch_joins_the_first() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir_all(repo.join("g")).unwrap();
+        let g = |args: &[&str]| {
+            let mut v = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+            v.extend_from_slice(args);
+            git(&repo, &v).unwrap()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        fs::write(repo.join("g/model.toml"), "a = 1\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "a"]);
+        let tip = g(&["rev-parse", "main"]);
+        g(&["checkout", "-qb", "side"]);
+        fs::write(repo.join("g/model.toml"), "a = 2\n").unwrap();
+        g(&["commit", "-qam", "fix"]);
+        let made = g(&["rev-parse", "side"]);
+        g(&["checkout", "-q", "main"]);
+        let home = d.path().join("gate");
+        let ctx = |kit: &str| Ctx {
+            repo: repo.clone(),
+            rel: PathBuf::from("g"),
+            copy: None,
+            tree: repo.clone(),
+            paths: Paths {
+                home: home.clone(),
+                store: home.join("store"),
+                roms: d.path().join("roms"),
+            },
+            home: home.clone(),
+            onto: "main".into(),
+            run: "gate".into(),
+            kit: d.path().join("kit"),
+            kit_hash: kit.into(),
+            stack_on: None,
+        };
+        let c = ctx("kit1");
+        let diff = d.path().join("fix.diff");
+        fs::write(&diff, "diff --git a/g/model.toml b/g/model.toml\n").unwrap();
+        let item = |message: &str| Item {
+            patch: Patch {
+                diff: diff.clone(),
+                message: None,
+                author: None,
+                date: None,
+            },
+            shown: "fix.diff".into(),
+            message: Some(message.into()),
+            removes: Vec::new(),
+            replaces: Vec::new(),
+            files: vec!["g/model.toml".into()],
+        };
+        let mut lines = Vec::new();
+        assert!(
+            join_pass(&c, &item("fix"), &tip, &mut lines).is_none(),
+            "the first dry run has no pass to join"
+        );
+        let end = State {
+            commit: made.clone(),
+            rows: Rows::new(),
+            json: PathBuf::new(),
+            commits: vec![(0, made.clone())],
+            remeasured: false,
+        };
+        keep_pass(&c, &item("fix"), &tip, &end, None, vec!["x: y".into()]);
+        let o = join_pass(&c, &item("fix"), &tip, &mut lines).expect("the second joins");
+        assert_eq!(o.exit, 0);
+        assert_eq!(o.json["verdict"], json!("PASS"), "{}", o.text);
+        assert_eq!(o.json["commit"], json!(made));
+        assert_eq!(o.json["tolerated"], json!(["x: y"]));
+        assert!(o.json.get("landed").is_none(), "a dry run lands nothing");
+        assert!(o.text.contains("no scoring again"), "{}", o.text);
+        assert!(
+            o.text.ends_with("--dry-run: PASS, nothing lands"),
+            "{}",
+            o.text
+        );
+        assert_eq!(g(&["rev-parse", "main"]), tip, "nothing landed");
+        // Another patch, another kit, a tip that moved: none joins.
+        assert!(join_pass(&c, &item("another"), &tip, &mut Vec::new()).is_none());
+        assert!(join_pass(&ctx("kit2"), &item("fix"), &tip, &mut Vec::new()).is_none());
+        assert!(join_pass(&c, &item("fix"), &made, &mut Vec::new()).is_none());
+        // The pass is still there for the gate after the YES.
+        assert!(join_pass(&c, &item("fix"), &tip, &mut Vec::new()).is_some());
+        assert!(reuse_pass(&c, &item("fix"), &tip, &mut Vec::new()).is_some());
+        assert_eq!(g(&["rev-parse", "main"]), made, "its commit landed");
+    }
+
     /// A YES's gate lands the commit its dry run passed with on the same
     /// tip, gp and kit, once, with no scoring; another patch, or the same
     /// on a tip that moved, is scored again.
@@ -4521,6 +4757,94 @@ mod tests {
         let patch = d.join("fix.patch");
         fs::write(&patch, diff).unwrap();
         (t, patch)
+    }
+
+    /// A try's stack of patches goes through the hook once, with every
+    /// patch's change staged on the try's base; each patch alone only when
+    /// that run refuses, to name the one at fault, or when two patches
+    /// change the same file (gate-runs-the-commit-hook-once-a-stack).
+    #[test]
+    fn a_stack_goes_through_the_hook_once_and_each_patch_alone_only_to_find_the_refused_one() {
+        let (t, _) = repo_with_patch();
+        let d = t.path();
+        let g = |args: &[&str]| git(d, args).unwrap();
+        // Each patch's commit, by index into the batch, and its files.
+        let stack = |files: &[&str]| -> (String, Vec<(usize, String)>, Vec<Vec<String>>) {
+            let base = g(&["rev-parse", "HEAD"]);
+            let mut commits = Vec::new();
+            let mut each = Vec::new();
+            for (i, f) in files.iter().enumerate() {
+                fs::write(d.join(f), format!("patch {i}\n")).unwrap();
+                g(&["add", "--", f]);
+                g(&["commit", "-q", "-m", f]);
+                commits.push((i, g(&["rev-parse", "HEAD"])));
+                each.push(vec![f.to_string()]);
+            }
+            (base, commits, each)
+        };
+        // A made-up hook: the files staged against HEAD at each run, and a
+        // refusal of any ROM image among them.
+        let runs = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let hook = |t: &Path| -> std::result::Result<(), String> {
+            let staged: Vec<String> = git(t, &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            runs.borrow_mut().push(staged.clone());
+            match staged.iter().find(|f| f.ends_with(".nes")) {
+                Some(f) => Err(format!("refusing {f}")),
+                None => Ok(()),
+            }
+        };
+        let left_at_top = |commits: &[(usize, String)]| {
+            assert_eq!(g(&["rev-parse", "HEAD"]), commits.last().unwrap().1);
+            assert_eq!(g(&["diff", "--cached", "--name-only"]), "");
+        };
+
+        // Three patches the hook passes: one run, over all three.
+        let (base, commits, each) = stack(&["a.md", "b.md", "c.md"]);
+        assert_eq!(
+            stack_hook(d, &base, &commits, &each, 3, &hook).unwrap(),
+            None
+        );
+        assert_eq!(*runs.borrow(), vec![vec!["a.md", "b.md", "c.md"]]);
+        left_at_top(&commits);
+
+        // One refused among three: the stack's run, then each alone until
+        // the refused one, which is named.
+        runs.borrow_mut().clear();
+        let (base, commits, each) = stack(&["d.md", "rom.nes", "e.md"]);
+        let refused = stack_hook(d, &base, &commits, &each, 3, &hook).unwrap();
+        assert_eq!(refused, Some((1, "refusing rom.nes".to_owned())));
+        assert_eq!(
+            *runs.borrow(),
+            vec![
+                vec!["d.md", "e.md", "rom.nes"],
+                vec!["d.md"],
+                vec!["rom.nes"]
+            ]
+        );
+        left_at_top(&commits);
+
+        // Two patches to one file: the later one's bytes would hide the
+        // earlier's, so each goes alone.
+        runs.borrow_mut().clear();
+        let (base, commits, each) = stack(&["f.md", "f.md"]);
+        assert_eq!(
+            stack_hook(d, &base, &commits, &each, 2, &hook).unwrap(),
+            None
+        );
+        assert_eq!(*runs.borrow(), vec![vec!["f.md"], vec!["f.md"]]);
+        left_at_top(&commits);
+
+        // A patch alone: its one run says.
+        runs.borrow_mut().clear();
+        let (base, commits, each) = stack(&["other.nes"]);
+        let refused = stack_hook(d, &base, &commits, &each, 1, &hook).unwrap();
+        assert_eq!(refused, Some((0, "refusing other.nes".to_owned())));
+        assert_eq!(runs.borrow().len(), 1);
+        left_at_top(&commits);
     }
 
     /// A made-up game with no ROM, Moss Pond, that the tip of `games`

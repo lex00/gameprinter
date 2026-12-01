@@ -71,6 +71,7 @@ mod sprites;
 mod steps;
 pub(crate) mod tell;
 mod tiles;
+mod train_card;
 mod variants;
 pub(crate) mod work;
 

@@ -505,6 +505,22 @@ pub fn part_figures(
         .collect()
 }
 
+/// A board sprite's picture name in one colour bank
+/// ([`banked_sprite_name`], `sprite-ENTITY-CODE@BANK`, BANK 0 to 3): its
+/// plain name and the bank. None for any other name.
+#[must_use]
+pub fn split_banked(name: &str) -> Option<(&str, u8)> {
+    let (base, bank) = name.rsplit_once('@')?;
+    let bank = match bank {
+        "0" => 0,
+        "1" => 1,
+        "2" => 2,
+        "3" => 3,
+        _ => return None,
+    };
+    base.starts_with("sprite-").then_some((base, bank))
+}
+
 /// The name a theme gives a counter's cell: `counter-score-7` for a digit
 /// of a counter drawn as digits, `counter-lives` for the tile a counter
 /// drawn as a tile repeated repeats.

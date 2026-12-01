@@ -298,18 +298,51 @@ fn ahead_of(queue: &Path, me: &Comer, mine: &str) -> Vec<String> {
     }
 }
 
+/// The dry runs waiting in `queue_home`'s line, each its place's text: its
+/// pid, its caller (crate::gate_hold::Caller), since when it waits and its
+/// command; an empty object for a place a gp before this left empty.
+pub(crate) fn dry_places(queue_home: &Path) -> Vec<(u64, Value)> {
+    let dir = queue_home.join("queue").join("dry");
+    dry_waiting(&queue_home.join("queue"))
+        .into_iter()
+        .filter_map(|n| {
+            let pid = u64::from(pid_of(&n)?);
+            let v = fs::read(dir.join(&n))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .unwrap_or_else(|| json!({}));
+            Some((pid, v))
+        })
+        .collect()
+}
+
+/// This process's place among the dry runs waiting, while it waits.
+static DRY_PLACE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Takes this process's dry run out of the line (its place's file), for a
+/// dry run that ends while it waits (crate::gate_hold::Waiter).
+pub(crate) fn leave_line() {
+    if let Some(p) = DRY_PLACE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = fs::remove_file(p);
+    }
+}
+
 /// A file that is there while its gate waits for the lock.
 struct Waiting(PathBuf);
 
 impl Waiting {
-    fn enter(path: PathBuf) -> std::io::Result<Self> {
-        fs::write(&path, b"")?;
+    fn enter(path: PathBuf, text: &[u8]) -> std::io::Result<Self> {
+        fs::write(&path, text)?;
         Ok(Self(path))
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        let mut place = DRY_PLACE.lock().unwrap_or_else(|e| e.into_inner());
+        if place.as_ref() == Some(&self.0) {
+            *place = None;
+        }
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -321,6 +354,13 @@ impl Drop for Waiting {
 /// it goes first. A landing whose batch already gave it its outcome goes at
 /// once: it only reads it. Returns how it came to hold the lock.
 pub(crate) fn take_turn(lock: &fs::File, queue_home: &Path, me: Comer) -> std::io::Result<Turn> {
+    // A loop step's gate keeps a record of its wait, so the runner's clock
+    // for the step and gp_run's for the call leave it out
+    // (gp_mcp::lock_wait); closed when it returns, holding the lock or not.
+    // A test's gates (run from a worker's shell, GP_STEP set) keep none.
+    let _clock = (!cfg!(test))
+        .then(|| gp_mcp::lock_wait::Waiting::from_env(&queue_home.display().to_string()))
+        .flatten();
     let pause = std::env::var("GP_GATE_YIELD_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -330,14 +370,21 @@ pub(crate) fn take_turn(lock: &fs::File, queue_home: &Path, me: Comer) -> std::i
     // Its place among those waiting, there until it holds the lock.
     let (_place, mine) = match &me {
         Comer::Landing(t) => (
-            Waiting::enter(side(&t.queue, &t.name, "waits"))?,
+            Waiting::enter(side(&t.queue, &t.name, "waits"), b"")?,
             t.name.clone(),
         ),
         Comer::DryRun => {
             let dir = queue.join("dry");
             fs::create_dir_all(&dir)?;
             let name = format!("{:024}-{}", now_ns(), std::process::id());
-            (Waiting::enter(dir.join(&name))?, name)
+            // Who asked for it, so gp loop health can name a dry run in
+            // the line whose caller is gone.
+            let mut text = crate::gate_hold::Caller::this().json();
+            text["since_ms"] = json!(gp_mcp::asks::now_ms());
+            text["command"] = json!(crate::gate_hold::this_command());
+            let place = Waiting::enter(dir.join(&name), text.to_string().as_bytes())?;
+            *DRY_PLACE.lock().unwrap_or_else(|e| e.into_inner()) = Some(place.0.clone());
+            (place, name)
         }
     };
     let mut turn = Turn {

@@ -1,6 +1,8 @@
 //! `gp loop hand-in` and `gp loop train` (issue 58, docs/loop.md "The
 //! train"): the rows marked for the train build their whole work, test it
-//! and hand their patch in; the person runs the train by hand, which stacks
+//! and hand their patch in; the train runs on the person's yes (the card
+//! gp serve's runner raises once the queue is built, serve/train_card.rs,
+//! or gp loop train run by hand), which stacks
 //! the handed-in patches in the order they came on a scratch worktree of the
 //! tip, drops any that does not apply (its row goes back to next with why),
 //! runs the checks that fail fast, and gates the stack once: one tool gate
@@ -2369,7 +2371,9 @@ pub(crate) fn run_train(
         lines.extend(crate::in_progress::merge(&paths.home, tools, &in_flight));
     }
     let mut out = Outcome::ok(
-        json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped}),
+        // `lines`: what a card the runner ran this on shows of it
+        // (gp_mcp::asks::outcome), one line a row.
+        json!({"rows": rows, "said": said, "dry_run": dry_run, "check_web": check_web, "stopped": stopped, "lines": lines}),
         format!("{head}\n{}", lines.join("\n")),
     );
     if stopped {

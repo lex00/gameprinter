@@ -209,7 +209,7 @@ fn peek(o: &OriginalRuntime, a: u16) -> u8 {
 
 /// The condition for "the player controls": `observe.toml`'s `control`,
 /// else the mapping's `start`.
-fn play_condition(mdir: &Path, mapping: &Mapping) -> Result<Option<Condition>> {
+pub(crate) fn play_condition(mdir: &Path, mapping: &Mapping) -> Result<Option<Condition>> {
     let control = std::fs::read_to_string(mdir.join("observe.toml"))
         .ok()
         .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
@@ -394,6 +394,42 @@ pub(crate) fn playthrough(
     Ok(out)
 }
 
+/// The values of RAM bytes `addrs` (by their index in the 2 KB the
+/// measure counts) on each frame in play of `inputs` on the original, by
+/// the measure's own rule for "in play" (`play`, else a polled frame): the
+/// histories `gp progress --propose-mapping` reads
+/// (crate::mapping_propose).
+pub(crate) fn histories(
+    rom: &[u8],
+    play: Option<&Condition>,
+    inputs: &[gp_runtime::InputFrame],
+    addrs: &[u16],
+) -> Result<std::collections::BTreeMap<u16, Vec<u8>>> {
+    let mut o = OriginalRuntime::of_rom(rom)?;
+    let base = match o {
+        OriginalRuntime::Nes(_) => 0,
+        OriginalRuntime::Arcade(_) => ARCADE_RAM,
+    };
+    let mut out: std::collections::BTreeMap<u16, Vec<u8>> =
+        addrs.iter().map(|&a| (a, Vec::new())).collect();
+    let mut map = CodeMap::new();
+    for input in inputs {
+        map.clear();
+        let polled =
+            crate::covered::step_covered(&mut o, input, &mut map).map_err(anyhow::Error::msg)?;
+        let in_play = match play {
+            Some(c) => holds(&o, c),
+            None => polled,
+        };
+        if in_play {
+            for (a, h) in &mut out {
+                h.push(peek(&o, base + a));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The level the original is in at `frame`, from the level changes.
 fn level_at(levels: &[(u64, String)], frame: u64) -> String {
     levels
@@ -420,7 +456,7 @@ struct Job<'a> {
 /// The playthrough: `id` (a recording, or a baseline file), else the
 /// longest store recording of the game's ROMs. Its ID (a baseline's is
 /// `baseline:<file>`), its name and its input.
-fn pick_playthrough(
+pub(crate) fn pick_playthrough(
     paths: &gp_evidence::Paths,
     game: &Path,
     id: Option<&str>,

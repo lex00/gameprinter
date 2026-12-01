@@ -163,6 +163,14 @@ pub enum RegistryCmd {
         /// ~/.ssh/gp-signing
         #[arg(long)]
         key: Option<PathBuf>,
+        /// The address of the page that plays from this registry (default:
+        /// $GP_PAGE_ADDRESS). Each game version this reindex newly lists
+        /// gets its published record, $GP_HOME/work/published/GAME.json,
+        /// with the link that plays it there (PAGE/p?g=NAME), which `gp
+        /// progress --next` reads for its last stage. Without it the record
+        /// has no link. Example: --page https://gameprinter.example.dev
+        #[arg(long)]
+        page: Option<String>,
         #[command(flatten)]
         how: Writing,
     },
@@ -479,8 +487,24 @@ pub fn run(cmd: &RegistryCmd) -> Result<Outcome> {
             keep,
             drops,
             key,
+            page,
             how,
-        } => reindex_cmd(target, (versions, *keep, drops), key.as_deref(), *how),
+        } => {
+            let paths = gp_evidence::Paths::from_env()?;
+            let page = page.clone().or_else(|| {
+                std::env::var("GP_PAGE_ADDRESS")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+            reindex_recording(
+                target,
+                (versions, *keep, drops),
+                key.as_deref(),
+                *how,
+                page.as_deref(),
+                &paths.home,
+            )
+        }
         RegistryCmd::Grant {
             target,
             namespace,
@@ -1570,6 +1594,79 @@ pub fn reindex_cmd(
     })
 }
 
+/// `gp registry reindex`: [`reindex_cmd`], then the published record of
+/// each game version it newly listed (`added_games`), unless it was a dry
+/// run: `home`/work/published/GAME.json with the version, the registry and
+/// the link that plays it on `page` ([`write_published`]). This is the one
+/// place that knows both that the publish happened (the version is in the
+/// registry, or the reindex couldn't list it) and that the page now offers
+/// it (the list files name it).
+pub fn reindex_recording(
+    target: &str,
+    list: (&[String], bool, &[String]),
+    key: Option<&Path>,
+    how: Writing,
+    page: Option<&str>,
+    home: &Path,
+) -> Result<Outcome> {
+    let mut o = reindex_cmd(target, list, key, how)?;
+    if how.dry_run {
+        return Ok(o);
+    }
+    let games: Vec<(String, String)> = o.json["added_games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            Some((
+                g["name"].as_str()?.to_owned(),
+                g["version"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let mut records = Vec::new();
+    for (name, version) in &games {
+        let (file, record) = write_published(home, name, version, target, page)?;
+        o.text.push('\n');
+        o.text.push_str(&match record["link"].as_str() {
+            Some(link) => format!(
+                "published record: {} ({name}@{version}, plays at {link})",
+                file.display()
+            ),
+            None => format!(
+                "published record: {} ({name}@{version}) has no link: give --page (or $GP_PAGE_ADDRESS), the address of the page that plays from this registry, for gp progress to show the game online",
+                file.display()
+            ),
+        });
+        records.push(json!({"file": file, "record": record}));
+    }
+    o.json["published_records"] = json!(records);
+    Ok(o)
+}
+
+/// Writes a game's published record, `home`/work/published/GAME.json (GAME
+/// is the package name's last part, its folder in the games checkout): its
+/// name, version and registry, the link that plays it on `page`
+/// (`PAGE/p?g=NAME`, the page's install address) or null, and when.
+pub(crate) fn write_published(
+    home: &Path,
+    name: &str,
+    version: &str,
+    registry: &str,
+    page: Option<&str>,
+) -> Result<(PathBuf, Value)> {
+    let game = name.rsplit('/').next().unwrap_or(name);
+    let link = page.map(|p| format!("{}/p?g={name}", p.trim_end_matches('/')));
+    let record = json!({"name": name, "version": version, "registry": registry,
+        "link": link, "at": utc(0)?});
+    let dir = home.join("work").join("published");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{game}.json"));
+    fs::write(&file, serde_json::to_string_pretty(&record)? + "\n")
+        .with_context(|| format!("writing {}", file.display()))?;
+    Ok((file, record))
+}
+
 /// Two versions in order by their dotted numbers (1.0.10 after 1.0.9), as
 /// the page orders them; a part that isn't a number compares as text.
 fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
@@ -1677,6 +1774,23 @@ fn reindex_inner(
         })
         .map(at)
         .collect();
+    // The game versions newly listed, by their version files' kind.
+    let reader = Reader::unsigned(t).ok();
+    let added_games: Vec<Value> = after
+        .iter()
+        .filter(|a| {
+            !now_listed
+                .iter()
+                .any(|l| l.name == a.name && l.version == a.version)
+        })
+        .filter(|a| {
+            reader
+                .as_ref()
+                .and_then(|r| r.version(&a.name, &a.version).ok())
+                .is_some_and(|v| v.kind == "game")
+        })
+        .map(|a| json!({"name": a.name, "version": a.version}))
+        .collect();
     let dropped: Vec<String> = dropped.into_iter().map(at).collect();
     if keep || !added.is_empty() || !dropped.is_empty() {
         text.push(format!(
@@ -1698,7 +1812,7 @@ fn reindex_inner(
         json: json!({
             "versions": list.len(), "expires": expires,
             "listed": after.iter().map(at).collect::<Vec<_>>(),
-            "added": added, "dropped": dropped,
+            "added": added, "added_games": added_games, "dropped": dropped,
         }),
         text: text.join("\n"),
         exit: 0,
@@ -3283,6 +3397,82 @@ mod command_tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn a_reindex_that_lists_a_game_writes_its_published_record() {
+        let (d, spec) = scratch();
+        let home = d.path().join("home");
+        put(&spec, &["own/game@1.0.0", "own/night@0.9.0"]);
+        let given = ["own/game@1.0.0", "own/night@0.9.0"].map(String::from);
+        // A dry run writes nothing.
+        let dry = Writing {
+            dry_run: true,
+            no_push: false,
+        };
+        reindex_recording(
+            &spec,
+            (&given, true, &[]),
+            None,
+            dry,
+            Some("https://page.example.org/"),
+            &home,
+        )
+        .unwrap();
+        assert!(!home.join("work/published").exists());
+        let o = reindex_recording(
+            &spec,
+            (&given, true, &[]),
+            None,
+            Writing::default(),
+            Some("https://page.example.org/"),
+            &home,
+        )
+        .unwrap();
+        // The game gets a record; the content listed with it doesn't.
+        let file = home.join("work/published/game.json");
+        let r: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(r["name"], "own/game");
+        assert_eq!(r["version"], "1.0.0");
+        assert_eq!(r["registry"], json!(spec));
+        assert_eq!(r["link"], "https://page.example.org/p?g=own/game");
+        assert!(!home.join("work/published/night.json").exists());
+        assert!(
+            o.text
+                .contains("plays at https://page.example.org/p?g=own/game"),
+            "{}",
+            o.text
+        );
+        // gp progress --next reads its link.
+        assert_eq!(
+            crate::next::published_link(&home, "game").as_deref(),
+            Some("https://page.example.org/p?g=own/game")
+        );
+        // A reindex that adds nothing new writes no record again; one with
+        // no page writes a record without a link and says so.
+        fs::remove_file(&file).unwrap();
+        reindex_recording(
+            &spec,
+            (&[], true, &[]),
+            None,
+            Writing::default(),
+            None,
+            &home,
+        )
+        .unwrap();
+        assert!(!file.exists());
+        put(&spec, &["own/game@1.0.1"]);
+        let o = reindex_recording(
+            &spec,
+            (&["own/game@1.0.1".to_owned()], true, &[]),
+            None,
+            Writing::default(),
+            None,
+            &home,
+        )
+        .unwrap();
+        assert!(o.text.contains("has no link"), "{}", o.text);
+        assert_eq!(crate::next::published_link(&home, "game"), None);
     }
 
     fn listed_now(spec: &str) -> Vec<String> {

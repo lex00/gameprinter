@@ -10,9 +10,9 @@
 //! pid, its parent's, when it took the lock, what it is and the steps file
 //! it logs to. While it holds the lock a thread watches it:
 //!
-//! - a dry run whose caller is gone (its parent pid changed: the worker or
-//!   the MCP server that started it ended) stops, since no one reads its
-//!   verdict;
+//! - a dry run whose caller is gone ([`Caller`]: its parent pid changed,
+//!   or the runner's record of the loop worker it runs for says the worker
+//!   or its try ended) stops, since no one reads its verdict;
 //! - a run that logs no step to its steps file for [`IDLE`] (15 minutes;
 //!   `GP_GATE_IDLE_S` sets it in seconds) stops.
 //!
@@ -25,6 +25,10 @@
 //! ([`health_line`]) and says PROBLEM naming the pid when the holder looks
 //! stuck, or when the lock is held by a gate that names no holder (an
 //! older gp).
+//!
+//! A dry run still waiting for the lock watches its caller too ([`Waiter`]):
+//! once it is gone, the dry run leaves the line and exits, and gp loop
+//! health names one still in the line ([`line_problems`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +56,9 @@ const PAST_ITS_WATCH: Duration = Duration::from_secs(2 * 60);
 const WAITER_EVERY: Duration = Duration::from_secs(30);
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Set once this gate holds its lock: its [`Waiter`] then leaves its caller
+/// to the holder's watch, which stops the gate's lanes before it exits.
+static HOLDING: AtomicBool = AtomicBool::new(false);
 static WHY: Mutex<String> = Mutex::new(String::new());
 /// The steps file of the gate this process is, once it holds its lock.
 static STEPS: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -289,6 +296,97 @@ fn parent() -> u32 {
     }
 }
 
+fn read_json(p: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(p).ok()?).ok()
+}
+
+/// Who asked for a gate (orphaned-dry-runs-leave-the-gate-line): its
+/// parent's pid and, for a loop worker's call, the runner's record of that
+/// worker and the pid it named when the gate started. A gate runs in a
+/// process group of its own (gp mcp starts each command so), so the
+/// runner's stop of a worker's group doesn't reach it: the gate reads the
+/// worker's record instead, which the runner sets to an ended state, or to
+/// a new try's pid, when it ends or fails the worker.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Caller {
+    pub ppid: u32,
+    /// `work/loop/workers/ID.json` in GP_HOME, from GP_WORKER `loop-ID`.
+    pub worker: Option<PathBuf>,
+    /// The worker's pid in that record when the gate started.
+    pub worker_pid: Option<u64>,
+}
+
+impl Caller {
+    /// This process's caller.
+    pub(crate) fn this() -> Self {
+        let worker = std::env::var("GP_WORKER")
+            .ok()
+            .and_then(|w| w.trim().strip_prefix("loop-").map(str::to_owned))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .and_then(|id| {
+                let home = gp_evidence::Paths::from_env().ok()?.home;
+                Some(gp_mcp::steps::workers_dir(&home).join(format!("{id}.json")))
+            });
+        Self::with(parent(), worker)
+    }
+
+    /// The caller `ppid` with the worker whose record is `worker`, its pid
+    /// read from the record now.
+    pub(crate) fn with(ppid: u32, worker: Option<PathBuf>) -> Self {
+        let worker_pid = worker
+            .as_deref()
+            .and_then(read_json)
+            .and_then(|r| r["pid"].as_u64());
+        Caller {
+            ppid,
+            worker,
+            worker_pid,
+        }
+    }
+
+    /// Its fields for a holder file or a place in the line.
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "ppid": self.ppid,
+            "worker_record": self.worker.as_ref().map(|p| p.display().to_string()),
+            "worker_pid": self.worker_pid,
+        })
+    }
+
+    /// The caller a holder file or a place in the line names.
+    pub(crate) fn of(h: &Value) -> Self {
+        Caller {
+            ppid: h["ppid"].as_u64().unwrap_or(0) as u32,
+            worker: h["worker_record"].as_str().map(PathBuf::from),
+            worker_pid: h["worker_pid"].as_u64(),
+        }
+    }
+
+    /// Why the caller is gone, if it is: `parent_here` says whether the
+    /// gate's parent is still the one it started under (for this process,
+    /// its parent pid unchanged; for another, that pid still running).
+    pub(crate) fn gone(&self, parent_here: bool) -> Option<String> {
+        if self.ppid != 0 && !parent_here {
+            return Some(format!("its caller (pid {}) is gone", self.ppid));
+        }
+        let file = self.worker.as_deref()?;
+        let rec = read_json(file)?;
+        let name = file
+            .file_stem()
+            .map(|s| format!("loop-{}", s.to_string_lossy()))
+            .unwrap_or_default();
+        let state = rec["state"].as_str().unwrap_or("");
+        if !gp_mcp::steps::LIVE.contains(&state) {
+            return Some(format!("its worker {name} ended ({state})"));
+        }
+        let was = self.worker_pid?;
+        if rec["pid"].as_u64() != Some(was) || !gp_mcp::proc::alive(was) {
+            return Some(format!("its worker {name}'s try (pid {was}) ended"));
+        }
+        None
+    }
+}
+
 /// When `p` was last written, in ms since the epoch.
 fn modified_ms(p: &Path) -> Option<u64> {
     let t = fs::metadata(p).ok()?.modified().ok()?;
@@ -308,11 +406,11 @@ fn last_ms(h: &Value) -> u64 {
 /// Why the holder `h` should stop now, if it should: `parent_now` is its
 /// parent pid as it stands.
 fn why_stop(h: &Value, now_ms: u64, parent_now: u32, idle: Duration) -> Option<String> {
-    let ppid = h["ppid"].as_u64().unwrap_or(0);
-    if h["dry_run"] == json!(true) && ppid != 0 && u64::from(parent_now) != ppid {
-        return Some(format!(
-            "its caller (pid {ppid}) is gone, and no one reads a dry run's verdict"
-        ));
+    let caller = Caller::of(h);
+    if h["dry_run"] == json!(true)
+        && let Some(why) = caller.gone(parent_now == caller.ppid)
+    {
+        return Some(format!("{why}, and no one reads a dry run's verdict"));
     }
     if h["steps"].is_string() {
         let quiet = now_ms.saturating_sub(last_ms(h));
@@ -345,15 +443,18 @@ impl Hold {
         dry_run: bool,
         turn: &crate::gate_queue::Turn,
     ) -> Self {
-        let h = json!({
+        HOLDING.store(true, Ordering::SeqCst);
+        let mut h = json!({
             "pid": std::process::id(),
-            "ppid": parent(),
             "since_ms": gp_mcp::asks::now_ms(),
             "what": what,
             "command": this_command(),
             "steps": steps.map(|p| p.display().to_string()),
             "dry_run": dry_run,
         });
+        if let (Some(h), Value::Object(c)) = (h.as_object_mut(), Caller::this().json()) {
+            h.extend(c);
+        }
         if let Some(s) = steps {
             *STEPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.to_owned());
             let mut more = turn.json();
@@ -418,7 +519,7 @@ fn watch(h: &Value, what: &str, lock: &str, file: &Path, done: &AtomicBool) {
 }
 
 /// This process's command line, cut to 300 characters, for its holder file.
-fn this_command() -> String {
+pub(crate) fn this_command() -> String {
     let c = std::env::args().collect::<Vec<_>>().join(" ");
     match c.char_indices().nth(300) {
         Some((i, _)) => format!("{}...", &c[..i]),
@@ -554,22 +655,63 @@ fn clear_stuck(
     Some(says)
 }
 
-/// The watch a gate keeps on the holder of the lock it waits for
-/// ([`clear_stuck`]); it ends when dropped.
+/// How often a dry run waiting in the line looks at its caller.
+const CALLER_EVERY: Duration = Duration::from_secs(5);
+
+/// The line a dry run waiting for `lock` leaves the line with when its
+/// caller is gone (orphaned-dry-runs-leave-the-gate-line), or `None` while
+/// it is there, or once this gate holds the lock (`holding`: the holder's
+/// watch stops it then, ending its lanes first).
+fn leaves_line(caller: &Caller, parent_now: u32, holding: bool, lock: &str) -> Option<String> {
+    if holding {
+        return None;
+    }
+    let why = caller.gone(parent_now == caller.ppid)?;
+    Some(format!(
+        "gate: dry run {} leaves the line for {lock}: {why}, and no one reads a dry run's verdict",
+        std::process::id()
+    ))
+}
+
+/// The watch a gate keeps while it waits for its lock: on the holder of
+/// the lock ([`clear_stuck`]), and for a dry run on its own caller
+/// ([`leaves_line`]): a dry run whose caller is gone leaves the line and
+/// ends, so it doesn't take the lock later for a run no one reads. It ends
+/// when dropped.
 pub(crate) struct Waiter(Arc<AtomicBool>);
 
 impl Waiter {
-    pub(crate) fn start(home: &Path, lane: Lane) -> Self {
+    pub(crate) fn start(home: &Path, lane: Lane, dry_run: bool) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let (ended, home) = (done.clone(), home.to_owned());
+        let caller = dry_run.then(Caller::this);
         std::thread::spawn(move || {
             let idle = idle();
+            let mut holder_looked: Option<std::time::Instant> = None;
             while !ended.load(Ordering::SeqCst) {
-                if let Some(line) = clear_stuck(&home, lane, gp_mcp::asks::now_ms(), idle, &end_pid)
+                if let Some(c) = &caller
+                    && let Some(line) = leaves_line(
+                        c,
+                        parent(),
+                        HOLDING.load(Ordering::SeqCst),
+                        lane.lock_name(),
+                    )
                 {
+                    // Nothing runs yet but this wait: its place goes, and
+                    // the process with it.
+                    crate::gate_queue::leave_line();
                     say(&line);
+                    std::process::exit(2);
                 }
-                std::thread::sleep(WAITER_EVERY);
+                if holder_looked.is_none_or(|t| t.elapsed() >= WAITER_EVERY) {
+                    holder_looked = Some(std::time::Instant::now());
+                    if let Some(line) =
+                        clear_stuck(&home, lane, gp_mcp::asks::now_ms(), idle, &end_pid)
+                    {
+                        say(&line);
+                    }
+                }
+                std::thread::sleep(CALLER_EVERY);
             }
         });
         Waiter(done)
@@ -625,6 +767,67 @@ pub(crate) fn lock_held(home: &Path, lane: Lane) -> bool {
         Ok(f) => f.try_lock().is_err(),
         Err(_) => false,
     }
+}
+
+/// The parent pid of process `pid` as it stands (unix `ps`), when it can
+/// be read.
+fn parent_of(pid: u64) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        let o = std::process::Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&o.stdout).trim().parse().ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Why the dry run `pid` waiting in a line, its place's text `place`, has
+/// lost its caller, if it has; `parent_now` is its parent pid as it stands,
+/// when that can be read. A place a gp before this left empty names no
+/// caller: one whose parent is now pid 1 was left by it.
+fn place_orphaned(place: &Value, parent_now: Option<u32>) -> Option<String> {
+    let c = Caller::of(place);
+    if c.ppid == 0 {
+        return (parent_now == Some(1))
+            .then(|| "its caller is gone (its parent is pid 1 now)".to_owned());
+    }
+    c.gone(parent_now.is_none_or(|p| p == c.ppid))
+}
+
+/// gp loop health's problems with the line for `home`'s lock of `lane`
+/// (orphaned-dry-runs-leave-the-gate-line): each dry run waiting in it
+/// whose caller is gone, by its pid and command. A gate of this gp leaves
+/// the line by itself within seconds; one still there is an older gp's.
+pub(crate) fn line_problems(home: &Path, lane: Lane) -> Vec<String> {
+    line_problems_by(home, lane, &parent_of)
+}
+
+fn line_problems_by(home: &Path, lane: Lane, parent: &dyn Fn(u64) -> Option<u32>) -> Vec<String> {
+    let lock = lane.lock_name();
+    crate::gate_queue::dry_places(&lane.queue_home(home))
+        .into_iter()
+        .filter_map(|(pid, place)| {
+            let why = place_orphaned(&place, parent(pid))?;
+            let command = place["command"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .unwrap_or("a dry run");
+            let since = place["since_ms"]
+                .as_u64()
+                .map(|ms| format!(", waiting since {}", utc_of_ms(ms)))
+                .unwrap_or_default();
+            Some(format!(
+                "A dry run waits in the line for {lock} with {why}: pid {pid} ({command}{since}). No one reads its verdict, and it takes the lock from the gates behind it: kill {pid}."
+            ))
+        })
+        .collect()
 }
 
 /// gp loop health's line on the gate home's lock of `lane`: `Ok(line)`
@@ -706,6 +909,119 @@ mod tests {
         // The model gate logs no steps: only its caller is watched.
         let model = h(false, None, now);
         assert_eq!(why_stop(&model, later, 500, idle), None);
+    }
+
+    /// orphaned-dry-runs-leave-the-gate-line: a dry run waiting for the
+    /// lock leaves the line once its caller is gone (its parent changed, or
+    /// the runner's record of its worker says the worker or its try ended),
+    /// and not once it holds the lock; a holding dry run of an ended worker
+    /// is told to stop, a landing never; gp loop health names a dry run in
+    /// the line whose caller is gone, and only that one.
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_whose_caller_is_gone_leaves_the_line() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let me = u64::from(std::process::id());
+        let record = home.join("workers/s0123456789ab.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let set = |state: &str, pid: Option<u64>| {
+            fs::write(&record, json!({"state": state, "pid": pid}).to_string()).unwrap();
+        };
+        set("working", Some(me));
+        let c = Caller::with(500, Some(record.clone()));
+        assert_eq!(c.worker_pid, Some(me));
+        // Its caller and its worker are there: it stays in line.
+        assert_eq!(c.gone(true), None);
+        assert_eq!(leaves_line(&c, 500, false, "gate.lock"), None);
+        // Its parent changed (the worker's gp mcp ended).
+        let line = leaves_line(&c, 1, false, "gate.lock").unwrap();
+        assert!(
+            line.contains("leaves the line for gate.lock: its caller (pid 500) is gone"),
+            "{line}"
+        );
+        // Once it holds the lock, the holder's watch stops it instead.
+        assert_eq!(leaves_line(&c, 1, true, "gate.lock"), None);
+        // The runner ended or failed its worker.
+        set("failed", None);
+        assert_eq!(
+            c.gone(true).as_deref(),
+            Some("its worker loop-s0123456789ab ended (failed)")
+        );
+        // The runner started a new try of the step: the old try's gate goes.
+        let mut dead = std::process::Command::new("true").spawn().unwrap();
+        dead.wait().unwrap();
+        set("retrying", Some(u64::from(dead.id())));
+        assert!(c.gone(true).unwrap().contains("try (pid"), "{c:?}");
+        // A try whose process is gone while its record still names it.
+        let old = Caller {
+            worker_pid: Some(u64::from(dead.id())),
+            ..c.clone()
+        };
+        assert!(old.gone(true).unwrap().contains("try (pid"));
+        // No worker record (a gate run by hand): only its parent counts.
+        assert_eq!(Caller::with(500, None).gone(true), None);
+
+        // A dry run holding the lock for a worker that ended is told to stop;
+        // a landing (the runner's, on a card) never is.
+        set("done", None);
+        let holder = |dry: bool| {
+            let mut h = json!({"pid": 1, "since_ms": 0, "what": "model gate", "dry_run": dry});
+            if let (Some(h), Value::Object(m)) = (h.as_object_mut(), c.json()) {
+                h.extend(m);
+            }
+            h
+        };
+        let idle = Duration::from_secs(60);
+        assert!(
+            why_stop(&holder(true), 0, 500, idle)
+                .unwrap()
+                .contains("its worker loop-s0123456789ab ended (done)")
+        );
+        assert_eq!(why_stop(&holder(false), 0, 500, idle), None);
+
+        // A waiting dry run's place names its caller.
+        let lock = open_lock(home, Lane::Model).unwrap();
+        lock.lock().unwrap();
+        let waits = {
+            let home = home.to_owned();
+            std::thread::spawn(move || {
+                let mine = open_lock(&home, Lane::Model).unwrap();
+                crate::gate_queue::take_turn(&mine, &home, crate::gate_queue::Comer::DryRun)
+                    .unwrap();
+            })
+        };
+        let places = loop {
+            let p = crate::gate_queue::dry_places(home);
+            if !p.is_empty() {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].0, me);
+        assert_eq!(places[0].1["ppid"], json!(parent()));
+        assert!(places[0].1["command"].is_string());
+        // Health: its parent is the one it named, so it is no problem; with
+        // its parent pid 1 it is, named by its pid.
+        let ppid = parent();
+        assert!(line_problems_by(home, Lane::Model, &|_| Some(ppid)).is_empty());
+        let problems = line_problems_by(home, Lane::Model, &|_| Some(1));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(&format!("its caller (pid {ppid}) is gone: pid {me} (")),
+            "{}",
+            problems[0]
+        );
+        assert!(problems[0].contains(&format!("kill {me}.")));
+        // The tool gate's line is another line.
+        assert!(line_problems_by(home, Lane::Tool, &|_| Some(1)).is_empty());
+        lock.unlock().unwrap();
+        waits.join().unwrap();
+        assert!(crate::gate_queue::dry_places(home).is_empty());
+        // A place an older gp left empty: an orphan once its parent is pid 1.
+        assert_eq!(place_orphaned(&json!({}), Some(ppid)), None);
+        assert!(place_orphaned(&json!({}), Some(1)).is_some());
     }
 
     /// The holder file names this process while it holds the lock and goes

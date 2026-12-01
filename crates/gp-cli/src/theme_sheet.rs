@@ -99,7 +99,11 @@ pub(crate) fn parts_body(local: Option<&Local>, parts: &[FigurePart]) -> Option<
     parts
         .iter()
         .filter_map(|p| {
-            let b = bodies.get(&p.picture)?;
+            // A code's body is the same in every colour bank: a banked
+            // picture (`NAME@BANK`) takes its code's where it has none.
+            let b = bodies.get(&p.picture).or_else(|| {
+                gp_look::board::split_banked(&p.picture).and_then(|(base, _)| bodies.get(base))
+            })?;
             let b = if p.flip {
                 [side - b[2], b[1], side - b[0], b[3]]
             } else {
@@ -258,6 +262,10 @@ pub struct SheetCell {
     /// from the picture flipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrored: Vec<FigurePart>,
+    /// The slot's cast member it shows (the words file's `cast`), by name:
+    /// whose approved picture `gp theme generate --enhance` sends with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1594,6 +1602,7 @@ pub fn sheet_cmd(
                 pictures: pictures_of(a, &p.frames),
                 parts: p.figure.map(|f| f.parts.clone()).unwrap_or_default(),
                 mirrored: p.figure.map(|f| f.mirrored.clone()).unwrap_or_default(),
+                member: p.member.and_then(|m| a.cast.get(m)).map(|c| c.name.clone()),
             });
         }
         let image = format!("{sid}.png");
@@ -1993,6 +2002,7 @@ mod tests {
             pictures: Vec::new(),
             parts,
             mirrored: Vec::new(),
+            member: None,
         };
         let face = vec![
             part("sprite-miner-10", 0, false),

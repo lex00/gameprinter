@@ -9,6 +9,12 @@
 //! one code map, the static harvest's from the ROM alone, so routines
 //! compare as names. On an arcade romset the same report reads both Z80s'
 //! code maps (crate::reach_window_z80).
+//!
+//! The report is one piece of code for both CPUs: it reads a [`Code`], the
+//! routines of a code map with their bodies as [`crate::trace::Step`]s,
+//! which either CPU's reader makes ([`Code::nes`] here, the Z80s' in
+//! crate::reach_window_z80), and sides whose instructions are named by a
+//! Step's address (cpu-neutral-instruction-trace).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -16,22 +22,103 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use gp_events::profile::{InsnStat, Profile};
+use gp_events::profile::Profile;
 use gp_evidence::Paths;
-use gp_nes::codemap::{Mode, Va, va_cpu, va_hex};
+use gp_nes::codemap::{Va, va_hex};
 use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::code::{CodeMap, Window, count, event_store, parse_window, select};
 use crate::reach::ReachArgs;
+use crate::trace::{self, Step};
 
-/// One side: what ran, by banked address, and whether instructions were
-/// counted (a reach output's side knows only that they ran).
-struct Side {
-    label: String,
-    ran: BTreeMap<Va, InsnStat>,
-    counted: bool,
-    profile: Option<Profile>,
+/// What an instruction did on a side: how often it went to its target
+/// and how often it fell through.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Ways {
+    pub taken: u64,
+    pub fell: u64,
+}
+
+/// One side: what ran, by a Step's address, how many frames it watched,
+/// and whether instructions were counted (a reach output's side knows
+/// only that they ran).
+pub(crate) struct Side {
+    pub label: String,
+    pub ran: BTreeMap<u32, Ways>,
+    pub counted: bool,
+    pub frames: Option<u64>,
+}
+
+/// One routine of a code map: its name, why it is one, its address and
+/// its instructions in order (`None` at a byte that decodes to none).
+pub(crate) struct Routine {
+    pub name: String,
+    pub element: String,
+    pub at: u32,
+    pub body: Vec<(u32, Option<Step>)>,
+}
+
+/// A code map as the report reads it, whichever CPU's.
+pub(crate) struct Code<'a> {
+    pub routines: Vec<Routine>,
+    /// The instruction at an address, for joining runs of instructions.
+    pub step_at: Box<dyn Fn(u32) -> Option<Step> + 'a>,
+    /// Whether an address is outside the code map's routines.
+    pub outside: Box<dyn Fn(u32) -> bool + 'a>,
+    /// An address as the report writes it, and as the end of a span.
+    pub name: fn(u32) -> String,
+    pub span_end: fn(u32) -> String,
+    /// The width of the element column.
+    pub element_width: usize,
+}
+
+impl<'a> Code<'a> {
+    /// The NES's code map, its bodies read by the 6502's reader.
+    fn nes(map: &'a CodeMap) -> Self {
+        let routines = map
+            .routines
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Routine {
+                name: r.name.clone(),
+                element: r.element.clone(),
+                at: r.at,
+                body: map
+                    .body(i)
+                    .into_iter()
+                    .map(|(p, _)| (p, trace::of_6502(&map.board, p)))
+                    .collect(),
+            })
+            .collect();
+        Code {
+            routines,
+            step_at: Box::new(|p| trace::of_6502(&map.board, p)),
+            outside: Box::new(|p| map.routine_of(p).is_none()),
+            name: va_hex,
+            span_end: va_hex,
+            element_width: 10,
+        }
+    }
+}
+
+/// The templates' cites by the index of the routine that holds them.
+pub(crate) type Cites = BTreeMap<usize, Vec<u16>>;
+
+/// What a profile ran, by banked address.
+fn ran_of(map: &CodeMap, p: &Profile) -> BTreeMap<u32, Ways> {
+    map.by_address(p)
+        .into_iter()
+        .map(|(v, s)| {
+            (
+                v,
+                Ways {
+                    taken: s.taken,
+                    fell: s.fell,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Whether the arguments ask for this report.
@@ -91,7 +178,7 @@ fn reach_side(path: &Path, rom: &[u8], map: &CodeMap) -> Result<Side> {
     if v["rom_sha256"].as_str() != Some(sha.as_str()) {
         bail!("{} is a reach of another ROM", path.display());
     }
-    let mut ran: BTreeMap<Va, InsnStat> = BTreeMap::new();
+    let mut ran: BTreeMap<u32, Ways> = BTreeMap::new();
     let ranges = v["footprint"]["starts"]["ranges"]
         .as_array()
         .context("no footprint.starts.ranges")?;
@@ -99,13 +186,7 @@ fn reach_side(path: &Path, rom: &[u8], map: &CodeMap) -> Result<Side> {
         let (a, b) = (r[0].as_u64().unwrap_or(0), r[1].as_u64().unwrap_or(0));
         for o in a..b {
             if let Some(va) = va_of_offset(map, o as u32) {
-                ran.insert(
-                    va,
-                    InsnStat {
-                        cpu: va_cpu(va),
-                        ..InsnStat::default()
-                    },
-                );
+                ran.insert(va, Ways::default());
             }
         }
     }
@@ -118,10 +199,7 @@ fn reach_side(path: &Path, rom: &[u8], map: &CodeMap) -> Result<Side> {
             continue;
         };
         let n = e["count"].as_u64().unwrap_or(0);
-        let s = ran.entry(from).or_insert_with(|| InsnStat {
-            cpu: va_cpu(from),
-            ..InsnStat::default()
-        });
+        let s = ran.entry(from).or_default();
         if kind == "branch" {
             s.taken += n;
         } else {
@@ -142,7 +220,7 @@ fn reach_side(path: &Path, rom: &[u8], map: &CodeMap) -> Result<Side> {
         ),
         ran,
         counted: false,
-        profile: None,
+        frames: None,
     })
 }
 
@@ -158,7 +236,7 @@ fn va_of_offset(map: &CodeMap, o: u32) -> Option<Va> {
 /// Per routine of the map: the instructions run, and the branches by the
 /// ways they went.
 #[derive(Default)]
-struct Row {
+pub(crate) struct Row {
     run: usize,
     insns: usize,
     both: usize,
@@ -166,27 +244,27 @@ struct Row {
     not_run: usize,
 }
 
-fn rows(map: &CodeMap, ran: &BTreeMap<Va, InsnStat>) -> (BTreeMap<usize, Row>, Vec<Va>) {
+pub(crate) fn rows(code: &Code, ran: &BTreeMap<u32, Ways>) -> (BTreeMap<usize, Row>, Vec<u32>) {
     let mut out: BTreeMap<usize, Row> = BTreeMap::new();
     let mut in_map = BTreeSet::new();
-    for i in 0..map.routines.len() {
-        let body = map.body(i);
+    for (i, rt) in code.routines.iter().enumerate() {
+        let body = &rt.body;
         in_map.extend(body.iter().map(|(p, _)| *p));
         if !body.iter().any(|(p, _)| ran.contains_key(p)) {
             continue;
         }
         let mut r = Row::default();
-        for (p, ins) in &body {
-            let Some(ins) = ins else { continue };
+        for (p, step) in body {
+            let Some(step) = step else { continue };
             r.insns += 1;
             let s = ran.get(p);
             r.run += usize::from(s.is_some());
-            if ins.mode == Mode::Rel {
+            if step.conditional() {
                 match s {
                     Some(s) if s.taken > 0 && s.fell > 0 => r.both += 1,
                     Some(s) => r.one_way.push(format!(
                         "{} {}",
-                        va_hex(*p),
+                        (code.name)(*p),
                         if s.taken > 0 { "taken" } else { "fell" }
                     )),
                     None => r.not_run += 1,
@@ -203,21 +281,22 @@ fn rows(map: &CodeMap, ran: &BTreeMap<Va, InsnStat>) -> (BTreeMap<usize, Row>, V
     (out, outside)
 }
 
-/// Addresses as ranges of consecutive instructions: `EE84-EEB4`.
-fn spans(map: &CodeMap, list: &[Va]) -> String {
-    let mut out: Vec<(Va, Va)> = Vec::new();
+/// Addresses as ranges of consecutive instructions: `EE84-EEB4`,
+/// `main:5FAC-5FC0`.
+fn spans(code: &Code, list: &[u32]) -> String {
+    let mut out: Vec<(u32, u32)> = Vec::new();
     for &p in list {
         match out.last_mut() {
-            Some((_, end)) if map.insn_at(*end).is_some_and(|i| i.next() == p) => *end = p,
+            Some((_, end)) if (code.step_at)(*end).is_some_and(|s| s.next() == p) => *end = p,
             _ => out.push((p, p)),
         }
     }
     out.iter()
         .map(|(a, b)| {
             if a == b {
-                va_hex(*a)
+                (code.name)(*a)
             } else {
-                format!("{}-{}", va_hex(*a), va_hex(*b))
+                format!("{}-{}", (code.name)(*a), (code.span_end)(*b))
             }
         })
         .collect::<Vec<_>>()
@@ -262,17 +341,17 @@ pub(crate) fn run(a: &ReachArgs, paths: &Paths) -> Result<Outcome> {
     let map = CodeMap::of(&rom, &profs)?;
     let side_a = Side {
         label: label_a,
-        ran: map.by_address(&prof_a),
+        ran: ran_of(&map, &prof_a),
         counted: true,
-        profile: Some(prof_a.clone()),
+        frames: Some(prof_a.frames),
     };
     let side_b = match (&a.diff_reach, prof_b) {
         (Some(p), _) => Some(reach_side(p, &rom, &map)?),
         (None, Some((label, p))) => Some(Side {
             label,
-            ran: map.by_address(&p),
+            ran: ran_of(&map, &p),
             counted: true,
-            profile: Some(p),
+            frames: Some(p.frames),
         }),
         (None, None) => None,
     };
@@ -282,21 +361,23 @@ pub(crate) fn run(a: &ReachArgs, paths: &Paths) -> Result<Outcome> {
         let (idx, _) = crate::template_cites::index(&a.cites)?;
         Some(crate::template_cites::by_routine(&idx, &map).0)
     };
+    let code = Code::nes(&map);
     let (text, doc) = match &side_b {
-        None => report(&map, &side_a, cites.as_ref()),
-        Some(b) => diff_report(&map, &side_a, b, cites.as_ref()),
+        None => report(&code, &side_a, cites.as_ref()),
+        Some(b) => diff_report(&code, &side_a, b, cites.as_ref()),
     };
     Ok(Outcome::ok(doc, text))
 }
 
 /// The routines that ran on one side, a line each.
-fn report(map: &CodeMap, s: &Side, cites: Option<&BTreeMap<usize, Vec<u16>>>) -> (String, Value) {
-    let (rows, outside) = rows(map, &s.ran);
+pub(crate) fn report(code: &Code, s: &Side, cites: Option<&Cites>) -> (String, Value) {
+    let (rows, outside) = rows(code, &s.ran);
     let summary = side_summary(s, &rows, &outside, cites);
     let mut text = format!("{}\n{}\n", s.label, summary_line(&summary));
+    let w = code.element_width;
     let _ = writeln!(
         text,
-        "\n{:<12} {:<10} {:>9} {:>5} {:>7}{}  branches one way",
+        "\n{:<12} {:<w$} {:>9} {:>5} {:>7}{}  branches one way",
         "routine",
         "element",
         "run/insns",
@@ -306,11 +387,11 @@ fn report(map: &CodeMap, s: &Side, cites: Option<&BTreeMap<usize, Vec<u16>>>) ->
     );
     let mut list = Vec::new();
     for (i, r) in &rows {
-        let rt = &map.routines[*i];
+        let rt = &code.routines[*i];
         let c = cites.and_then(|c| c.get(i)).map_or(0, Vec::len);
         let _ = writeln!(
             text,
-            "{:<12} {:<10} {:>9} {:>5} {:>7}{}  {}",
+            "{:<12} {:<w$} {:>9} {:>5} {:>7}{}  {}",
             rt.name,
             rt.element,
             format!("{}/{}", r.run, r.insns),
@@ -329,7 +410,7 @@ fn report(map: &CodeMap, s: &Side, cites: Option<&BTreeMap<usize, Vec<u16>>>) ->
         }));
     }
     if !outside.is_empty() {
-        let _ = writeln!(text, "\noutside the code map: {}", spans(map, &outside));
+        let _ = writeln!(text, "\noutside the code map: {}", spans(code, &outside));
     }
     (
         text.trim_end().to_owned(),
@@ -340,8 +421,8 @@ fn report(map: &CodeMap, s: &Side, cites: Option<&BTreeMap<usize, Vec<u16>>>) ->
 fn side_summary(
     s: &Side,
     rows: &BTreeMap<usize, Row>,
-    outside: &[Va],
-    cites: Option<&BTreeMap<usize, Vec<u16>>>,
+    outside: &[u32],
+    cites: Option<&Cites>,
 ) -> Value {
     let both: usize = rows.values().map(|r| r.both).sum();
     let one: usize = rows.values().map(|r| r.one_way.len()).sum();
@@ -349,7 +430,7 @@ fn side_summary(
     let mut v = json!({
         "label": s.label,
         "counted": s.counted,
-        "frames": s.profile.as_ref().map(|p| p.frames),
+        "frames": s.frames,
         "routines_run": rows.len(),
         "instructions_run": s.ran.len(),
         "branches": {"both": both, "one_way": one, "not_run": none},
@@ -388,14 +469,14 @@ fn summary_line(v: &Value) -> String {
 }
 
 /// What A ran that B didn't, and the reverse, by routine.
-fn diff_report(
-    map: &CodeMap,
+pub(crate) fn diff_report(
+    code: &Code,
     a: &Side,
     b: &Side,
-    cites: Option<&BTreeMap<usize, Vec<u16>>>,
+    cites: Option<&Cites>,
 ) -> (String, Value) {
-    let (ra, oa) = rows(map, &a.ran);
-    let (rb, ob) = rows(map, &b.ran);
+    let (ra, oa) = rows(code, &a.ran);
+    let (rb, ob) = rows(code, &b.ran);
     let sa = side_summary(a, &ra, &oa, cites);
     let sb = side_summary(b, &rb, &ob, cites);
     let mut text = format!(
@@ -415,28 +496,36 @@ fn diff_report(
         // Routines only x ran; routines both ran with instructions only x
         // ran; branch ways x took that y didn't.
         let only: Vec<usize> = rx.keys().filter(|i| !ry.contains_key(i)).copied().collect();
-        let mut paths: Vec<(usize, Vec<Va>)> = Vec::new();
+        let mut paths: Vec<(usize, Vec<u32>)> = Vec::new();
         let mut ways_list: Vec<String> = Vec::new();
         let mut shared_same = 0;
         for i in rx.keys().filter(|i| ry.contains_key(i)) {
-            let body = map.body(*i);
-            let new: Vec<Va> = body
+            let body = &code.routines[*i].body;
+            let new: Vec<u32> = body
                 .iter()
                 .map(|(p, _)| *p)
                 .filter(|p| x.ran.contains_key(p) && !y.ran.contains_key(p))
                 .collect();
-            for (p, ins) in &body {
-                if ins.is_none_or(|i| i.mode != Mode::Rel) {
+            for (p, step) in body {
+                if step.as_ref().is_none_or(|s| !s.conditional()) {
                     continue;
                 }
                 let (Some(sx), Some(sy)) = (x.ran.get(p), y.ran.get(p)) else {
                     continue;
                 };
                 if sx.taken > 0 && sy.taken == 0 {
-                    ways_list.push(format!("{} taken ({})", va_hex(*p), map.routines[*i].name));
+                    ways_list.push(format!(
+                        "{} taken ({})",
+                        (code.name)(*p),
+                        code.routines[*i].name
+                    ));
                 }
                 if sx.fell > 0 && sy.fell == 0 {
-                    ways_list.push(format!("{} fell ({})", va_hex(*p), map.routines[*i].name));
+                    ways_list.push(format!(
+                        "{} fell ({})",
+                        (code.name)(*p),
+                        code.routines[*i].name
+                    ));
                 }
             }
             if new.is_empty() {
@@ -457,7 +546,7 @@ fn diff_report(
         if !only.is_empty() {
             let _ = writeln!(text, "  routines only {xs} ran:");
             for i in &only {
-                let r = &map.routines[*i];
+                let r = &code.routines[*i];
                 let _ = writeln!(
                     text,
                     "    {} ({}) {}/{} instructions",
@@ -471,10 +560,10 @@ fn diff_report(
                 let _ = writeln!(
                     text,
                     "    {} ({}): {} instructions, {}",
-                    map.routines[*i].name,
-                    map.routines[*i].element,
+                    code.routines[*i].name,
+                    code.routines[*i].element,
                     v.len(),
-                    spans(map, v)
+                    spans(code, v)
                 );
             }
         }
@@ -488,27 +577,27 @@ fn diff_report(
                 let _ = writeln!(text, "    {w}");
             }
         }
-        let outside_new: Vec<Va> = x
+        let outside_new: Vec<u32> = x
             .ran
             .keys()
             .filter(|p| !y.ran.contains_key(p))
-            .filter(|p| map.routine_of(**p).is_none())
+            .filter(|p| (code.outside)(**p))
             .copied()
             .collect();
         if !outside_new.is_empty() {
             let _ = writeln!(
                 text,
                 "  outside the code map, only {xs}: {}",
-                spans(map, &outside_new)
+                spans(code, &outside_new)
             );
         }
         doc[name] = json!({
-            "routines_only": only.iter().map(|i| map.routines[*i].name.clone()).collect::<Vec<_>>(),
+            "routines_only": only.iter().map(|i| code.routines[*i].name.clone()).collect::<Vec<_>>(),
             "routines_same": shared_same,
             "routines_with_new_paths": paths.iter().map(|(i, v)| json!({
-                "routine": map.routines[*i].name,
+                "routine": code.routines[*i].name,
                 "instructions": v.len(),
-                "at": spans(map, v),
+                "at": spans(code, v),
             })).collect::<Vec<_>>(),
             "new_instructions": n_new,
             "branch_ways": ways_list,

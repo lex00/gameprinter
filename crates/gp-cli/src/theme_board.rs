@@ -9,7 +9,7 @@
 //! each entity's sprite codes. Nothing of it is committed: the codes an
 //! entity shows and the pictures come from the person's own romset.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -191,9 +191,10 @@ pub(crate) fn new_lines(
     }
     for e in &n.entities {
         slots += 1;
-        let prefix = format!("sprite-{e}-");
-        let codes: Vec<&str> = seen
-            .map(|s| s.keys().filter_map(|k| k.strip_prefix(&prefix)).collect())
+        // Each code, or each code@bank where one shows in two banks.
+        let codes: Vec<String> = seen
+            .and_then(|s| sprite_cells(s.keys()).remove(e))
+            .map(|cells| cells.into_iter().map(|c| c.label).collect())
             .unwrap_or_default();
         let which = if codes.is_empty() {
             "each picture code it shows (run `gp theme look sheet` to list them)".to_owned()
@@ -223,6 +224,22 @@ pub(crate) fn new_lines(
         );
     }
     (out, slots)
+}
+
+/// The colour banks names.toml's `[seen]` (`names`, its keys) saw the
+/// sprite `name` (`sprite-ENTITY-CODE`) drawn in, by its banked names
+/// (`sprite-ENTITY-CODE@BANK`), in bank order: empty for a names.toml
+/// written before it counted banks.
+pub(crate) fn banks_seen<'a>(names: impl IntoIterator<Item = &'a String>, name: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = names
+        .into_iter()
+        .filter_map(|n| gp_look::board::split_banked(n))
+        .filter(|(base, _)| *base == name)
+        .map(|(_, b)| b)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Whether a folder is inside a git repository (a `.git` in it or above).
@@ -428,14 +445,19 @@ pub(crate) fn sheet(
             frames += 1;
             let mut names: Vec<String> = Vec::new();
             for d in &pic.drawn {
-                let n = sprite_name(&kind_names[d.kind], d.code);
-                first.entry(n.clone()).or_insert((w.level, d.flags));
-                *often
-                    .entry(n.clone())
-                    .or_default()
-                    .entry((w.level, d.flags))
-                    .or_insert(0) += 1;
-                names.push(n);
+                // The code's name, and its name in the colour bank this
+                // frame draws it in (`NAME@BANK`), each counted.
+                let e = &kind_names[d.kind];
+                let bank = gp_look::board::banked_sprite_name(e, d.code, d.flags);
+                for n in [sprite_name(e, d.code), bank] {
+                    first.entry(n.clone()).or_insert((w.level, d.flags));
+                    *often
+                        .entry(n.clone())
+                        .or_default()
+                        .entry((w.level, d.flags))
+                        .or_insert(0) += 1;
+                    names.push(n);
+                }
             }
             if let Some(s) = &pic.screen {
                 if !screens.contains_key(s) {
@@ -499,18 +521,7 @@ pub(crate) fn sheet(
         fs::write(out.join(&f), img.png())?;
         written.push(f);
     }
-    let mut per_entity: BTreeMap<&str, Vec<(u16, String)>> = BTreeMap::new();
-    for n in seen.keys() {
-        let Some(rest) = n.strip_prefix("sprite-") else {
-            continue;
-        };
-        let Some((e, code)) = rest.rsplit_once('-') else {
-            continue;
-        };
-        if let Ok(c) = u16::from_str_radix(code, 16) {
-            per_entity.entry(e).or_default().push((c, n.clone()));
-        }
-    }
+    let per_entity = sprite_cells(seen.keys());
     // Each cell's pose, where the model's poses name it (feature
     // `sprite.board.poses`); a pose the lift can't resolve leaves the
     // cells with their codes alone, and says why.
@@ -519,13 +530,24 @@ pub(crate) fn sheet(
         Err(e) => (BTreeMap::new(), Some(format!("{e:#}"))),
     };
     let mut entity_lines = Vec::new();
-    for (e, codes) in &per_entity {
-        let img = contact_sheet(&art, codes, &first, poses.get(*e));
+    for (e, cells) in &per_entity {
+        let img = contact_sheet(&art, cells, &first, poses.get(e.as_str()));
         let f = format!("sprites-{e}.png");
         fs::write(out.join(&f), img.png())?;
         written.push(f);
-        let list: Vec<String> = codes.iter().map(|(c, _)| format!("{c:02x}")).collect();
-        entity_lines.push(format!("{e}: {} codes ({})", codes.len(), list.join(" ")));
+        let list: Vec<&str> = cells.iter().map(|c| c.label.as_str()).collect();
+        let codes: BTreeSet<u16> = cells.iter().map(|c| c.code).collect();
+        let banked = cells.len() - codes.len();
+        let more = if banked > 0 {
+            format!(", {} more in other colour banks as CODE@BANK", banked)
+        } else {
+            String::new()
+        };
+        entity_lines.push(format!(
+            "{e}: {} codes{more} ({})",
+            codes.len(),
+            list.join(" ")
+        ));
     }
     let mut text = format!(
         "Played {} recorded plays of {} ({frames} frames with the board drawn) on your own lift, and wrote {} files to {}:\n",
@@ -561,7 +583,7 @@ pub(crate) fn sheet(
     }
     let _ = write!(
         text,
-        "A theme names them as sprite-ENTITY-CODE with the code in lowercase hex as listed (pictures {} by {}), a screen by its slot ({} by {}) and a counter's digits as counter-NAME-D ({} by {}). These are pictures of your ROM's game: never commit them.",
+        "A theme names them as sprite-ENTITY-CODE with the code in lowercase hex as listed (pictures {} by {}; sprite-ENTITY-CODE@BANK for a code's picture in one colour bank, drawn only where the game draws it in that bank), a screen by its slot ({} by {}) and a counter's digits as counter-NAME-D ({} by {}). These are pictures of your ROM's game: never commit them.",
         SPRITE_SIZE[0], SPRITE_SIZE[1], SCREEN_SIZE[0], SCREEN_SIZE[1], CELL_SIZE[0], CELL_SIZE[1]
     );
     Ok(Outcome::ok(
@@ -648,23 +670,7 @@ pub(crate) fn piece(
     }
     let mut placed: Vec<(u16, u32, u32, String, bool)> = Vec::new();
     for p in parts {
-        let (name, at) = p.split_once('@').unwrap_or((p.as_str(), "0,0"));
-        let code = name
-            .rsplit_once('-')
-            .and_then(|(_, c)| u16::from_str_radix(c, 16).ok())
-            .filter(|_| name.starts_with("sprite-"))
-            .ok_or_else(|| anyhow!("`{name}` isn't a board sprite's name (sprite-ENTITY-CODE)"))?;
-        // `X,Y` or `X,Y,flipped` for a part the board draws flipped left to
-        // right (row figure-part-drawn-mirrored).
-        let (at, flip) = match at.strip_suffix(",flipped") {
-            Some(a) => (a, true),
-            None => (at, false),
-        };
-        let (x, y) = at
-            .split_once(',')
-            .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
-            .ok_or_else(|| anyhow!("`{p}`: the place after @ is X,Y (or X,Y,flipped)"))?;
-        placed.push((code, x, y, name.to_owned(), flip));
+        placed.push(piece_part(p)?);
     }
     if placed.is_empty() {
         bail!("name at least one picture");
@@ -742,11 +748,13 @@ pub(crate) fn piece(
     }
     let mut unseen = Vec::new();
     for (code, px0, py0, name, flip) in &placed {
-        let (level, flags) = match first.get(name) {
-            Some(f) => *f,
+        // A picture in one colour bank (`NAME@BANK`) is drawn in its bank.
+        let bank = gp_look::board::split_banked(name);
+        let (level, flags) = match piece_colours(&first, name) {
+            Some(f) => f,
             None => {
                 unseen.push(name.clone());
-                (0, 0)
+                (0, bank.map_or(0, |(_, b)| b))
             }
         };
         let Some(mut px) = art.sprite_rgba(level, *code, flags) else {
@@ -810,14 +818,27 @@ fn themed_part(
 ) -> Vec<Over> {
     let side = SPRITE_SIZE[0];
     let mut over = Vec::new();
-    if let Some(p) = rules.pics.iter().find(|p| p.build == name)
+    // A picture in one colour bank (`NAME@BANK`) is drawn by its own lines
+    // where the theme gives them, else by its code's, as in play.
+    let base = gp_look::board::split_banked(name).map_or(name, |(b, _)| b);
+    let pic_as = if rules.pics.iter().any(|p| p.build == name) {
+        name
+    } else {
+        base
+    };
+    let recolor_as = if rules.recolor.iter().any(|rc| rc.build == name) {
+        name
+    } else {
+        base
+    };
+    if let Some(p) = rules.pics.iter().find(|p| p.build == pic_as)
         && let Some(pic) = load(&p.art.art)
     {
         px.fill([0; 4]);
         over.push((pic, p.art.size, p.art.offset));
     }
     if let Some(pens) = pens {
-        for rc in rules.recolor.iter().filter(|rc| rc.build == name) {
+        for rc in rules.recolor.iter().filter(|rc| rc.build == recolor_as) {
             for (i, pen) in pens.iter().enumerate().take(px.len()) {
                 let (x, y) = (i as u32 % side, i as u32 / side);
                 if let Some([x0, y0, x1, y1]) = rc.area
@@ -1017,6 +1038,52 @@ pub(crate) fn screen_piece(
     ))
 }
 
+/// A piece's part, `PICTURE[@X,Y]`: its code, its place and its picture's
+/// name. A picture in one colour bank (`sprite-ENTITY-CODE@BANK`, row
+/// board-picture-by-colour-bank) keeps its bank, so `sprite-walker-1e@0`
+/// is that picture at 0,0 and `sprite-walker-1e@0@32,0` at 32,0. The place
+/// may end `,flipped` for a part the board draws flipped left to right (row
+/// figure-part-drawn-mirrored).
+fn piece_part(p: &str) -> Result<(u16, u32, u32, String, bool)> {
+    let (name, at) = match p.rsplit_once('@') {
+        Some((n, at)) if at.contains(',') => (n, at),
+        _ => (p, "0,0"),
+    };
+    let base = gp_look::board::split_banked(name).map_or(name, |(b, _)| b);
+    let code = base
+        .rsplit_once('-')
+        .and_then(|(_, c)| crate::theme_board_kit::code_of(c))
+        .filter(|_| base.starts_with("sprite-") && !base.contains('@'))
+        .ok_or_else(|| {
+            anyhow!("`{name}` isn't a board sprite's name (sprite-ENTITY-CODE or sprite-ENTITY-CODE@BANK)")
+        })?;
+    let (at, flip) = match at.strip_suffix(",flipped") {
+        Some(a) => (a, true),
+        None => (at, false),
+    };
+    let (x, y) = at
+        .split_once(',')
+        .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)))
+        .ok_or_else(|| anyhow!("`{p}`: the place after @ is X,Y (or X,Y,flipped)"))?;
+    Ok((code, x, y, name.to_owned(), flip))
+}
+
+/// The level and flags a piece draws the picture `name` in, from
+/// names.toml's `[most]` (or `[first]`): its own entry, and for a picture
+/// in one colour bank (`NAME@BANK`) with none, its code's level with the
+/// flags of that bank (its low two bits, as
+/// `gp_look::board::banked_sprite_name` reads them). None for a picture the
+/// sheet hasn't seen.
+fn piece_colours(first: &BTreeMap<String, (usize, u8)>, name: &str) -> Option<(usize, u8)> {
+    if let Some(f) = first.get(name) {
+        return Some(*f);
+    }
+    let (base, bank) = gp_look::board::split_banked(name)?;
+    first
+        .get(base)
+        .map(|(level, flags)| (*level, (flags & !3) | bank))
+}
+
 fn rgba_of(p: &gp_look::board::Picture) -> Rgba {
     let mut img = Rgba::new(SCREEN_SIZE[0], SCREEN_SIZE[1]);
     for (i, pen) in p.pens.iter().enumerate() {
@@ -1052,12 +1119,70 @@ fn pose_label(of: Option<&Vec<crate::theme_board_kit::PoseOf>>) -> (String, Stri
     (names.join("/"), group)
 }
 
+/// One cell of an entity's contact sheet: a code, in one colour bank where
+/// it was seen in more than one (`bank`), the name names.toml's `[first]`
+/// gives its colours by, and its label (`1e`, `1e@0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SheetCell {
+    pub code: u16,
+    pub bank: Option<u8>,
+    pub name: String,
+    pub label: String,
+}
+
+/// The sprite cells names.toml's `[seen]` names (`names`, its keys), by
+/// entity in code order: each code once, or once per colour bank where it
+/// was seen in more than one (row board-picture-by-colour-bank), so two
+/// bodies drawn with the same codes in other colours get a cell each.
+pub(crate) fn sprite_cells<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+) -> BTreeMap<String, Vec<SheetCell>> {
+    let names: Vec<&String> = names.into_iter().collect();
+    let mut out: BTreeMap<String, Vec<SheetCell>> = BTreeMap::new();
+    for n in &names {
+        let Some(rest) = n.strip_prefix("sprite-") else {
+            continue;
+        };
+        let Some((e, code)) = rest.rsplit_once('-') else {
+            continue;
+        };
+        // A banked name (`1e@0`) isn't a code: it is a bank of one.
+        let Ok(c) = u16::from_str_radix(code, 16) else {
+            continue;
+        };
+        let banks = banks_seen(names.iter().copied(), n);
+        let cells = out.entry(e.to_owned()).or_default();
+        if banks.len() > 1 {
+            for b in banks {
+                cells.push(SheetCell {
+                    code: c,
+                    bank: Some(b),
+                    name: gp_look::board::banked_sprite_name(e, c, b),
+                    label: crate::theme_board_kit::banked_frame(c, Some(b)),
+                });
+            }
+        } else {
+            cells.push(SheetCell {
+                code: c,
+                bank: None,
+                name: (*n).clone(),
+                label: crate::theme_board_kit::banked_frame(c, None),
+            });
+        }
+    }
+    for cells in out.values_mut() {
+        cells.sort_by_key(|c| (c.code, c.bank));
+    }
+    out
+}
+
 /// An entity's codes as a contact sheet: each sprite at twice its size on
-/// grey, its code under it, eight to a row; with the model's poses
-/// (`poses`), each code's pose and group under that.
+/// grey, its code under it (`CODE@BANK` for a code shown in more than one
+/// colour bank, a cell a bank, each in its own), eight to a row; with the
+/// model's poses (`poses`), each code's pose and group under that.
 fn contact_sheet(
     art: &BoardArt,
-    codes: &[(u16, String)],
+    codes: &[SheetCell],
     first: &BTreeMap<String, (usize, u8)>,
     poses: Option<&BTreeMap<u16, Vec<crate::theme_board_kit::PoseOf>>>,
 ) -> Rgba {
@@ -1070,7 +1195,8 @@ fn contact_sheet(
             img.set(x, y, [96, 96, 104, 255]);
         }
     }
-    for (k, (code, name)) in codes.iter().enumerate() {
+    for (k, c) in codes.iter().enumerate() {
+        let (code, name) = (&c.code, &c.name);
         let (cx, cy) = (
             (k as u32 % PER_ROW) * cell[0],
             (k as u32 / PER_ROW) * cell[1],
@@ -1093,7 +1219,7 @@ fn contact_sheet(
             &mut img,
             cx + 8,
             cy + 72,
-            &format!("{code:02x}"),
+            &c.label,
             2,
             [255, 255, 255, 255],
             64,
@@ -1223,6 +1349,43 @@ high = { slot = "codes", column = 1 }
         // A game its board doesn't draw has none.
         let plain = Model::parse(&MODEL.replace("[entities.player.board_sprite]\nslot = \"sprites\"\npicture = { word = 1, byte = 1 }\n", "").replace("[levels.main.present.board]", "[levels.main.present.unused]")).ok();
         assert!(plain.is_none_or(|m| model_names(&m).is_none()));
+    }
+
+    /// A code names.toml saw in two colour banks is a cell a bank on the
+    /// contact sheet, labelled CODE@BANK and drawn in that bank's colours
+    /// (its banked name's `[first]`); one seen in one bank is one cell, as
+    /// before (row board-picture-by-colour-bank).
+    #[test]
+    fn a_code_seen_in_two_colour_banks_has_a_cell_a_bank() {
+        let names: Vec<String> = [
+            "sprite-player-1e",
+            "sprite-player-1e@0",
+            "sprite-player-1e@2",
+            "sprite-player-4d",
+            "sprite-player-4d@1",
+            "stage",
+        ]
+        .map(str::to_owned)
+        .into();
+        assert_eq!(banks_seen(&names, "sprite-player-1e"), [0, 2]);
+        assert_eq!(banks_seen(&names, "sprite-player-4d"), [1]);
+        assert!(banks_seen(&names, "sprite-player-12").is_empty());
+        let cells = sprite_cells(&names);
+        let p = &cells["player"];
+        let labels: Vec<&str> = p.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["1e@0", "1e@2", "4d"]);
+        assert_eq!(p[1].name, "sprite-player-1e@2");
+        assert_eq!((p[1].code, p[1].bank), (0x1e, Some(2)));
+        assert_eq!((p[2].name.as_str(), p[2].bank), ("sprite-player-4d", None));
+        // The kit's comment lists the same.
+        let m = Model::parse(MODEL).unwrap();
+        let n = model_names(&m).unwrap();
+        let seen: BTreeMap<String, u64> = names.iter().map(|n| (n.clone(), 1)).collect();
+        let (text, _) = new_lines(&n, Some(&seen), "Cab");
+        assert!(
+            text.contains("the codes your sheet saw it show: 1e@0, 1e@2, 4d"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1420,5 +1583,53 @@ high = { slot = "codes", column = 1 }
         assert!(!parse(&["sprite-walker-4d@0,0"]));
         let both = [&["sprite-walker-4d@0,0"], &screen_box[..]].concat();
         assert!(!parse(&both));
+    }
+
+    /// A piece's part may be a picture in one colour bank
+    /// (`sprite-ENTITY-CODE@BANK`, row board-picture-by-colour-bank), with
+    /// or without a place after it, and is drawn in that bank: its own
+    /// names.toml entry, else its code's level with that bank's flags.
+    #[test]
+    fn a_pieces_banked_part_is_drawn_in_its_own_bank() {
+        let part = |p: &str| piece_part(p).unwrap();
+        assert_eq!(
+            part("sprite-player-1e"),
+            (0x1e, 0, 0, "sprite-player-1e".to_owned(), false)
+        );
+        assert_eq!(
+            part("sprite-player-1e@32,0"),
+            (0x1e, 32, 0, "sprite-player-1e".to_owned(), false)
+        );
+        assert_eq!(
+            part("sprite-player-1e@0"),
+            (0x1e, 0, 0, "sprite-player-1e@0".to_owned(), false)
+        );
+        assert_eq!(
+            part("sprite-player-1e@2@0,32"),
+            (0x1e, 0, 32, "sprite-player-1e@2".to_owned(), false)
+        );
+        assert_eq!(
+            part("sprite-player-1e@2@32,0,flipped"),
+            (0x1e, 32, 0, "sprite-player-1e@2".to_owned(), true)
+        );
+        assert!(piece_part("sprite-player-1e@9").is_err());
+        assert!(piece_part("stage").is_err());
+        let first: BTreeMap<String, (usize, u8)> = [
+            ("sprite-player-1e".to_owned(), (1, 0x13)),
+            ("sprite-player-1e@2".to_owned(), (0, 0x02)),
+        ]
+        .into_iter()
+        .collect();
+        // Seen in bank 2: its own entry.
+        assert_eq!(piece_colours(&first, "sprite-player-1e@2"), Some((0, 0x02)));
+        // Bank 1, never seen: the code's level and flip, bank 1's flags.
+        let (level, flags) = piece_colours(&first, "sprite-player-1e@1").unwrap();
+        assert_eq!((level, flags & 3, flags & 0x10), (1, 1, 0x10));
+        assert_eq!(
+            gp_look::board::banked_sprite_name("player", 0x1e, flags),
+            "sprite-player-1e@1"
+        );
+        assert_eq!(piece_colours(&first, "sprite-player-1e"), Some((1, 0x13)));
+        assert_eq!(piece_colours(&first, "sprite-player-1f@0"), None);
     }
 }

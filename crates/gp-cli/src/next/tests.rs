@@ -8,6 +8,28 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::progress_measure::{FirstSplit, Measured};
 
+/// An open gate card's step says to press the buttons it has, and the
+/// status line carries them for the page; any other card's are YES and NO
+/// (gate-card-words-name-its-buttons).
+#[test]
+fn a_waiting_gate_card_s_step_names_its_buttons() {
+    let gate = json!({"id": "1-a", "command": "model gate", "needs": "land", "state": "open",
+        "game": "rooftop", "says": "Land the jump."});
+    let (yes, press) = ask_waits(&gate);
+    assert_eq!(
+        press,
+        "Your agent waits for your yes: Land the jump. Press LAND IT IN THE GAME, DON'T LAND IT YET or NO on the card."
+    );
+    let buttons = yes.buttons.unwrap();
+    assert_eq!(buttons[0]["word"], "LAND IT IN THE GAME");
+    assert_eq!(buttons[1]["answer"], "keep");
+    let publish =
+        json!({"id": "1-b", "command": "registry publish", "state": "open", "says": "Publish it."});
+    let (yes, press) = ask_waits(&publish);
+    assert!(press.ends_with("Press YES or NO on the card."), "{press}");
+    assert_eq!(yes.buttons.unwrap()[0]["word"], "YES");
+}
+
 /// A games checkout, a home and a ROM folder.
 struct Fx {
     _d: tempfile::TempDir,

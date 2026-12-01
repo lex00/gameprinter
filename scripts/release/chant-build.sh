@@ -6,8 +6,8 @@
 # version into the files release.version names (chant release stamp), runs
 # scripts/release/build.sh, then checks the archive as a person would run it
 # (scripts/release/check-archive.sh: gp --version, gp self check and gp game
-# kit in an empty home, with the checkout moved out of reach; an Intel Mac
-# archive under Rosetta; a Linux gp held to the glibc floor), and for
+# kit in an empty home, with the checkout moved out of reach; a Linux gp
+# held to the glibc floor), and for
 # x86_64 Linux installs the Homebrew formula from it in Homebrew's image
 # with brew test (scripts/release/check-formula.sh; docs/release.md):
 #   CHANT_RELEASE_LABEL=0.1.2 scripts/release/chant-build.sh TARGET
@@ -85,13 +85,15 @@ rustup toolchain install
 rustup show
 rustup target add wasm32-unknown-unknown "$target"
 lap "set up Rust"
-# --features cli: without it cargo builds the library, installs no binary
-# ("bin cargo-about requires the features: cli") and still exits 0, so
-# every archive up to 0.1.10 went out with no THIRD-PARTY.md
-# (homebrew-tap issue 1).
-cargo install --locked cargo-about --version 0.9.2 --features cli
-command -v cargo-about > /dev/null || { echo "chant-build: cargo install left no cargo-about on PATH" >&2; exit 2; }
-lap "build cargo-about"
+# cargo-about 0.9.2 from its publisher's prebuilt archive for this runner,
+# checked against the SHA-256 in scripts/release/cargo-about.sha256, in
+# place of building it (35 to 57 s a job); a runner with no archive builds
+# it with --features cli, as before. Every archive up to 0.1.10 went out
+# with no THIRD-PARTY.md because cargo install had installed no binary and
+# still exited 0 (homebrew-tap issue 1), so it must be on PATH after.
+bash scripts/release/install-cargo-about.sh
+command -v cargo-about > /dev/null || { echo "chant-build: no cargo-about on PATH after installing it" >&2; exit 2; }
+lap "install cargo-about"
 if [ "${RUNNER_OS:-}" = Linux ]; then
   sudo apt-get -o Acquire::Retries=5 update -qq
   # bubblewrap: gp self check --strict builds a module from the kit in

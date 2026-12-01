@@ -182,6 +182,12 @@ pub fn save(home: &Path, s: &Settings) -> Result<(), String> {
 /// process table (`ps`), read once.
 fn ancestors() -> &'static [String] {
     static UP: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    UP.get_or_init(|| ancestry().iter().map(|(_, c)| c.clone()).collect())
+}
+
+/// This process's ancestors, nearest first, each its pid and command.
+fn ancestry() -> &'static [(u32, String)] {
+    static UP: std::sync::OnceLock<Vec<(u32, String)>> = std::sync::OnceLock::new();
     UP.get_or_init(|| {
         #[cfg(unix)]
         {
@@ -211,7 +217,7 @@ fn ancestors() -> &'static [String] {
                 let Some((ppid, comm)) = up.get(&at) else {
                     break;
                 };
-                out.push(comm.clone());
+                out.push((at, comm.clone()));
                 if *ppid == at || *ppid == 0 {
                     break;
                 }
@@ -248,6 +254,28 @@ pub fn inside() -> bool {
     ancestors().iter().any(|c| is_gp(c))
 }
 
+/// The variable `just check` and `just check-web` set on each line they run
+/// (read-only-flags-are-decided-as-reads): the pid of the `just` running
+/// the recipe. Its gp calls are the recipe's own, writing into the check's
+/// folders (target/, the home's work area), not an agent's choice.
+pub const CHECK_ENV: &str = "GP_CHECK_RUN";
+
+/// Whether a check recipe started this gp: [`CHECK_ENV`] names a `just`
+/// that is one of this process's own ancestors. A pid that is no ancestor,
+/// or no `just`, counts for nothing, so the variable left in a shell or
+/// set by hand doesn't pass a call off as a check's.
+pub fn in_check() -> bool {
+    std::env::var(CHECK_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .is_some_and(|pid| check_ancestor(pid, ancestry()))
+}
+
+fn check_ancestor(pid: u32, up: &[(u32, String)]) -> bool {
+    up.iter()
+        .any(|(p, c)| *p == pid && c.rsplit('/').next() == Some("just"))
+}
+
 /// A worker's own write from its shell, not through gp_run: refused, so
 /// the step and the person's yes hold for it (a gate run from a shell asks
 /// no one). None when this gp may go on.
@@ -255,7 +283,7 @@ pub fn worker_shell_write() -> Option<String> {
     let step = std::env::var(STEP_ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())?;
-    if test_home() {
+    if test_home() || in_check() {
         return None;
     }
     // A gp between this one and the worker's agent started it (gp_run's
@@ -266,7 +294,9 @@ pub fn worker_shell_write() -> Option<String> {
         .position(|c| c == "claude" || c.ends_with("/claude"))
         .unwrap_or(up.len());
     let by_gp = up[..agent].iter().any(|c| is_gp(c));
-    (!by_gp).then(|| format!(
+    // A stage tool a bench runs on its own home ([`in_bench_home`]) is the
+    // bench's machinery too (bench-scratch-fails-on-refused-tools).
+    (!by_gp && !in_bench_home()).then(|| format!(
         "this is a loop worker's shell (step {step}): a gp command that writes, lands or publishes runs only through the gp_run tool, where the step and the person's yes hold. Run it with gp_run."
     ))
 }
@@ -379,12 +409,36 @@ fn in_temp(home: &Path) -> bool {
     h.starts_with(&tmp) || h.starts_with("/tmp") || h.starts_with("/private/tmp")
 }
 
+/// The file a bench writes in the home of its own its tools run in
+/// (`gp bench clips` and `gp bench scratch`): the runner check doesn't
+/// hold there, as no runner ever goes in a bench's home and its tools are
+/// the bench's own machinery.
+pub const BENCH_HOME: &str = "bench.home";
+
+/// Whether `home` is a bench's own home ([`BENCH_HOME`]).
+pub fn bench_home(home: &Path) -> bool {
+    home.join(BENCH_HOME).is_file()
+}
+
+/// Whether this gp runs on a bench's own home (`GP_HOME` is one): a
+/// bench's stage tool, run by the bench. Like the runner check, the
+/// worker's and an agent's shell checks leave it be: the call that started
+/// the bench was decided where it was made, and its tools' calls inherit
+/// the agent's variables (`GP_STEP`, `CLAUDECODE`) while the ancestor walk
+/// ([`inside`]) can't be counted on under the bench's sandbox-exec.
+pub fn in_bench_home() -> bool {
+    std::env::var_os("GP_HOME").is_some_and(|h| !h.is_empty() && bench_home(Path::new(&h)))
+}
+
 /// Whether the runner check holds for calls on `home`: not in a gp a gp
 /// started, not in a worker (`GP_STEP`), not on CI, not on a home in the
-/// temp folder (tests).
+/// temp folder (tests), not in a bench's home ([`BENCH_HOME`]).
 fn checked(home: &Path) -> bool {
     // This crate's own tests run gp_run on homes of their own.
     if cfg!(test) {
+        return false;
+    }
+    if bench_home(home) {
         return false;
     }
     if std::env::var_os(STEP_ENV).is_some_and(|v| !v.is_empty())
@@ -428,7 +482,7 @@ pub fn why_no_runner(home: &Path) -> Option<String> {
 /// [`why_no_runner`], unless a gp started this process ([`inside`]).
 pub fn no_runner_here(home: &Path) -> Option<String> {
     let why = why_no_runner(home)?;
-    (!inside()).then_some(why)
+    (!inside() && !in_check()).then_some(why)
 }
 
 /// The error a call outside the loop gets while no runner goes.
@@ -511,6 +565,27 @@ pub fn current(config: &Config) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A check's mark holds only for a `just` among the gp's own ancestors
+    /// (read-only-flags-are-decided-as-reads).
+    #[test]
+    fn a_checks_mark_names_a_just_above_this_gp() {
+        let up = vec![
+            (40, "/bin/sh".to_owned()),
+            (30, "/opt/homebrew/bin/just".to_owned()),
+            (20, "just".to_owned()),
+            (10, "/bin/zsh".to_owned()),
+        ];
+        assert!(check_ancestor(30, &up));
+        assert!(check_ancestor(20, &up));
+        // The shell above, a pid no ancestor has, or nothing at all.
+        assert!(!check_ancestor(10, &up));
+        assert!(!check_ancestor(40, &up));
+        assert!(!check_ancestor(99, &up));
+        assert!(!check_ancestor(30, &[]));
+        // A program whose name only ends in just isn't one.
+        assert!(!check_ancestor(5, &[(5, "/usr/bin/adjust".to_owned())]));
+    }
 
     #[test]
     fn an_ended_servers_heartbeat_is_cleared_after_the_hour() {

@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::Outcome;
 
+pub mod changed;
 pub mod scan;
 
 /// One `[[rom.entry]]` of package.toml.

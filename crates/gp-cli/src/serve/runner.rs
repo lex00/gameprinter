@@ -475,6 +475,10 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             if loop_state::settings(&ctx.paths.home).runner.on {
                 run_yeses(&ctx);
                 run_confirms(&ctx);
+                // The queue built, the train's dry run goes on the page as
+                // one card; its YES runs the train as the yeses above do
+                // (runner-raises-the-train-card).
+                train_card(&ctx);
             }
             // Clip keeping waits for the move; the new build takes it up.
             if !super::reload::draining()
@@ -492,6 +496,25 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             look(&ctx);
             std::thread::sleep(LOOK);
         }
+    });
+}
+
+/// The train's card (serve/train_card.rs): raised from a dry run once
+/// hand-ins wait and no train row is open or held by a live worker.
+fn train_card(ctx: &Arc<Ctx>) {
+    let tools = tools_checkout(&ctx.repo);
+    super::train_card::look(&ctx.paths.home, &ctx.games, &tools, || {
+        let v = crate::loop_cmd::steps_json(&ctx.paths, Some(&ctx.games));
+        let open = v["open"].as_array().cloned().unwrap_or_default();
+        let live = running_ids();
+        let held: Vec<Value> = loop_state::workers(&ctx.paths.home)
+            .into_iter()
+            .filter(|w| {
+                w["step"]["id"].as_str().is_some_and(|id| live.contains(id)) || loop_state::holds(w)
+            })
+            .map(|w| w["step"].clone())
+            .collect();
+        super::train_card::building(&open, &held)
     });
 }
 
@@ -550,6 +573,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
         // A gate that failed for a cause outside its patch kept its yes,
         // and runs again a minute later (gp_mcp::asks::keep_yes).
         if gp_mcp::asks::kept_waits(&a, now) {
+            continue;
+        }
+        // A pose approval's card is held a while, so the approvals made
+        // close together go in it (approval-cards-one-a-pose-on-the-loops-yes).
+        if crate::mechanic::approve_card::settling(&a, now) {
             continue;
         }
         // A gate's patch made on top of cards not landed (`--after`) runs
@@ -634,7 +662,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             // A release waits up to an hour for its run on GitHub, and
             // holds no other yes back meanwhile.
             let words = call[..call.len().min(2)].join(" ");
-            let _one = (!is_gate(&words) && words != "tool release")
+            // The train runs its gates for hours too, and they take the
+            // gates' own locks.
+            let _one = (!is_gate(&words)
+                && words != "tool release"
+                && words != super::train_card::COMMAND)
                 .then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
             let mut args: Vec<String> = vec!["--json".into()];
             args.extend(call);
@@ -1241,8 +1273,14 @@ pub(crate) fn card_what(a: &Value) -> String {
             .strip_prefix(&format!("{game}:"))
             .map_or(what, str::trim);
     }
+    // Else its first line, which names what this card does that another
+    // of its command doesn't (gp_mcp::asks::line), else what it says.
     let what = if what.is_empty() {
-        a["says"].as_str().unwrap_or("").trim()
+        a["line"]
+            .as_str()
+            .or_else(|| a["says"].as_str())
+            .unwrap_or("")
+            .trim()
     } else {
         what
     };
@@ -1382,13 +1420,14 @@ fn settle_row_by_card_rows(
     if r["status"] == json!("done") && !of_card {
         return Ok(true);
     }
-    let why = a["ran"]["lines"]
+    let said = a["ran"]["lines"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .rfind(|l| !l.trim().is_empty() && !l.starts_with("(ran in "))
-        .unwrap_or("no reason given");
+        .map(str::trim);
+    let why = said.unwrap_or("no reason given");
     // What the person wrote beside their answer, kept in the note (it is in
     // the row's talk too, POST /api/asks/ID).
     let words = a["words"].as_str().map(str::trim).filter(|w| !w.is_empty());
@@ -1404,7 +1443,21 @@ fn settle_row_by_card_rows(
             ),
         ),
         "landed" => ("done", format!("Landed on your YES: {what}.")),
-        "passed" => ("done", format!("Done on your YES: {what}.")),
+        // A card that ran on the YES without landing anything (a paid
+        // picture, a download) is one step of the row's work: its worker
+        // goes on with the rest (yes-on-a-step-card-keeps-its-row-open).
+        "passed" => (
+            "next",
+            match said {
+                Some(s) => format!(
+                    "Its card ran on your YES: {what}. It said: {}. That was one step of the row's work: the loop takes it up again for the rest.",
+                    crate::next::cut(s.trim_end_matches('.'), 300)
+                ),
+                None => format!(
+                    "Its card ran on your YES: {what}. That was one step of the row's work: the loop takes it up again for the rest."
+                ),
+            },
+        ),
         "failed" => (
             "next",
             format!(
@@ -1477,6 +1530,19 @@ fn settle_row_by_card_rows(
             measure_tests = Some(Vec::new());
             (status, note)
         }
+    } else {
+        (status, note)
+    };
+    // A row whose measure is the owner's yes on a clip closes only on a
+    // card that showed them a clip to say it to, never on one that didn't
+    // (yes-on-a-step-card-keeps-its-row-open).
+    let (status, note) = if status == "done" && measure_wants_yes(r) && !card_shows_clip(a) {
+        (
+            "next",
+            format!(
+                "{note} Its measure is your yes on a clip, and this card showed you none: the row stays open until you say yes to that look."
+            ),
+        )
     } else {
         (status, note)
     };
@@ -1563,6 +1629,31 @@ fn settle_row_by_card_rows(
         o.remove("clip");
     }
     Ok(true)
+}
+
+/// Whether row `r`'s measure (`measure_needed`) is the owner's yes on a
+/// look, which only a card that showed them a clip can give.
+fn measure_wants_yes(r: &Value) -> bool {
+    let m = r["measure_needed"]
+        .as_str()
+        .unwrap_or("")
+        .to_lowercase()
+        .replace('\u{2019}', "'");
+    [
+        "owner's yes",
+        "person's yes",
+        "your yes",
+        "owner's confirm",
+        "person's confirm",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
+}
+
+/// Whether card `a` showed the person a clip (LOOK AT IT), so that its YES
+/// was a yes to a look.
+fn card_shows_clip(a: &Value) -> bool {
+    a["clip"].is_object()
 }
 
 /// Why a row is iterating once the person pressed DON'T LAND IT YET on
@@ -2503,6 +2594,12 @@ pub(crate) enum Standing {
     /// so gp loop health says it waits and calls it no problem (a problem
     /// there files a trouble row, which only waits for a slot itself).
     Queued(usize),
+    /// Its last worker ended less than [`AGAIN_AFTER_MS`] ago, and the
+    /// runner starts the next once that wait is over (why, in words). The
+    /// wait ends by itself, so gp loop health calls it no problem (on
+    /// 2026-11-30 health filed a trouble row 11 min into the runner's
+    /// 15 min wait).
+    Resting(String),
     /// The runner starts no worker on it now: why, in words.
     Not(String),
 }
@@ -2644,11 +2741,12 @@ pub(crate) fn standing(
                 .as_u64()
                 .or_else(|| w["started_ms"].as_u64())
                 .unwrap_or(0);
-            format!(
+            *st = Some(Standing::Resting(format!(
                 "its last worker ended {} min ago; a new one takes it {} min after",
                 now_ms.saturating_sub(ended) / 60_000,
                 AGAIN_AFTER_MS / 60_000
-            )
+            )));
+            continue;
         } else if let Some(w) = crate::steps::waits_for(s, &live_steps) {
             w
         } else if live_n + starting.len() >= max {
@@ -3319,35 +3417,153 @@ fn stack_pending(
             what,
             skipped: None,
         };
+        let msg = format!("pending card {id}: {}", p.what);
         let applied = card_patch(home, game, &a).and_then(|text| {
-            let f = dir.join(format!("pending-{id}.patch"));
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            fs::write(&f, &text).map_err(|e| e.to_string())?;
-            let f = f.to_string_lossy().into_owned();
-            git_in(wt, &["apply", "--index", "--whitespace=nowarn", &f]).map_err(|e| {
-                let e = format!("{e:#}");
-                let e = e.lines().find(|l| l.contains("error")).unwrap_or(&e);
-                format!(
-                    "it doesn't apply on main with the cards before it ({})",
-                    e.trim()
-                )
-            })?;
-            let tree = git_in(wt, &["write-tree"]).map_err(|e| format!("{e:#}"))?;
-            let msg = format!("pending card {id}: {}", p.what);
-            let c = git_in(wt, &["commit-tree", &tree, "-p", "HEAD", "-m", &msg])
-                .map_err(|e| format!("{e:#}"))?;
-            git_in(wt, &["update-ref", "HEAD", &c]).map_err(|e| format!("{e:#}"))?;
-            Ok(())
+            commit_patch(wt, &dir.join(format!("pending-{id}.patch")), &text, &msg)
+                .map_err(|e| format!("it doesn't apply on main with the cards before it ({e})"))
         });
         if let Err(why) = applied {
-            // Nothing of it stays: the index and files as the last commit.
-            let _ = git_in(wt, &["reset", "-q", "--hard", "HEAD"]);
             p.skipped = Some(why);
         }
         out.push(p);
     }
     let base = git_in(wt, &["rev-parse", "HEAD"])?;
     Ok((out, base))
+}
+
+/// Patch `text`, kept as `file`, applied on the worker's tree `wt` as a
+/// commit of its own with message `msg` (git's plumbing: no hooks, nothing
+/// leaves the branch). When it doesn't apply nothing of it stays, and the
+/// Err is git's words.
+fn commit_patch(wt: &Path, file: &Path, text: &[u8], msg: &str) -> Result<(), String> {
+    let applied = apply_and_commit(wt, file, text, msg);
+    if applied.is_err() {
+        // The index and files as the last commit.
+        let _ = git_in(wt, &["reset", "-q", "--hard", "HEAD"]);
+    }
+    applied
+}
+
+/// [`commit_patch`]'s work, leaving what it did when it fails.
+fn apply_and_commit(wt: &Path, file: &Path, text: &[u8], msg: &str) -> Result<(), String> {
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    fs::write(file, text).map_err(|e| e.to_string())?;
+    let f = file.to_string_lossy().into_owned();
+    git_in(wt, &["apply", "--index", "--whitespace=nowarn", &f]).map_err(|e| {
+        let e = format!("{e:#}");
+        let e = e.lines().find(|l| l.contains("error")).unwrap_or(&e);
+        e.trim().to_owned()
+    })?;
+    let tree = git_in(wt, &["write-tree"]).map_err(|e| format!("{e:#}"))?;
+    let c = git_in(wt, &["commit-tree", &tree, "-p", "HEAD", "-m", msg])
+        .map_err(|e| format!("{e:#}"))?;
+    git_in(wt, &["update-ref", "HEAD", &c]).map_err(|e| format!("{e:#}"))?;
+    Ok(())
+}
+
+/// The files a patch changes, each by its last part, as a tools row's file
+/// claim names them (crate::steps::file_claims).
+fn patch_files(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("diff --git "))
+        .filter_map(|l| l.rsplit_once(" b/").map(|(_, b)| b))
+        .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
+        .collect()
+}
+
+/// The file claims of a step (`file:NAME`), by name.
+fn claimed_files(step: &Value) -> Vec<String> {
+    step["touches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|t| t.strip_prefix("file:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A tools row's worker's tree `wt` (its branch just made) with the train's
+/// tools hand-ins on it that change a file its step claims (`files`), in
+/// the order they came, each a commit of its own; the row's own hand-in is
+/// left out, and one that doesn't apply on what is below it is left out
+/// with why (row tools-rows-claim-their-files). The patches are kept in
+/// the worker's folder `dir`. Returns each hand-in as it was taken and the
+/// commit the worker's own change starts from, as [`stack_pending`] does
+/// for a game's cards.
+fn stack_hand_ins(
+    home: &Path,
+    wt: &Path,
+    dir: &Path,
+    (game, row): (&str, &str),
+    files: &[String],
+) -> anyhow::Result<(Vec<Pending>, String)> {
+    let mut out = Vec::new();
+    for h in crate::loop_train::pending(home) {
+        if h.repo != "tools" || (h.game == game && h.row == row) {
+            continue;
+        }
+        let Ok(text) = fs::read(&h.patch) else {
+            continue;
+        };
+        let changes = patch_files(&String::from_utf8_lossy(&text));
+        if !files.iter().any(|f| changes.contains(f)) {
+            continue;
+        }
+        let what = h.message.lines().next().unwrap_or("").trim().to_owned();
+        let msg = format!("hand-in {}: {what}", h.id);
+        let mut p = Pending {
+            id: h.id.clone(),
+            row: Some(h.row.clone()),
+            what,
+            skipped: None,
+        };
+        if let Err(e) = commit_patch(
+            wt,
+            &dir.join(format!("hand-in-{}.patch", h.id)),
+            &text,
+            &msg,
+        ) {
+            p.skipped = Some(format!(
+                "it doesn't apply on main with the hand-ins before it ({e})"
+            ));
+        }
+        out.push(p);
+    }
+    let base = git_in(wt, &["rev-parse", "HEAD"])?;
+    Ok((out, base))
+}
+
+/// The brief's words on the hand-ins a tools row's tree has.
+fn hand_in_words(files: &[String], pending: &[Pending], base: &str) -> String {
+    let (on, off): (Vec<&Pending>, Vec<&Pending>) =
+        pending.iter().partition(|p| p.skipped.is_none());
+    let name = |p: &Pending| {
+        format!(
+            "hand-in {} (row {}): {}",
+            p.id,
+            p.row.as_deref().unwrap_or("?"),
+            p.what
+        )
+    };
+    let mut b = Vec::new();
+    if !on.is_empty() {
+        b.push(format!(
+            "Your worktree is main plus the train's hand-ins that change the files this row claims ({}), applied in the order they came, each a commit on your branch: {}. Build on these, don't remake them. Make your patch with git diff {base} (a diff from main would carry them again) and hand it in: the train stacks the hand-ins in the order they came, so yours goes on after them.",
+            files.join(", "),
+            on.iter().map(|p| name(p)).collect::<Vec<_>>().join("; ")
+        ));
+    }
+    for p in off {
+        b.push(format!(
+            "Left out of your worktree: {}, since {}.",
+            name(p),
+            p.skipped.as_deref().unwrap_or("it didn't apply")
+        ));
+    }
+    b.join("\n")
 }
 
 /// A row with a target whose gap the pending patches on its tree `wt`
@@ -3638,7 +3854,7 @@ fn for_the_train(step: &Value) -> bool {
 }
 
 /// The game and row of a quest-log item's step (it touches `row:GAME/ROW`).
-fn row_of(step: &Value) -> Option<(String, String)> {
+pub(super) fn row_of(step: &Value) -> Option<(String, String)> {
     step["touches"]
         .as_array()?
         .iter()
@@ -4118,10 +4334,32 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
             Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
         }
     }
+    // A tools row's worker whose step claims files starts from main plus
+    // the train's hand-ins that change them: the row it waited for handed
+    // in, and its work is built on (crate::steps::file_claims).
+    let files = claimed_files(&step);
+    if fresh
+        && !in_games
+        && !files.is_empty()
+        && let Some((game, row)) = row_of(&step)
+    {
+        match stack_hand_ins(&setup.home, &wt, &dir, (&game, &row), &files) {
+            Ok((pending, base)) => {
+                rec["pending"] = json!(pending);
+                rec["base"] = json!(base);
+                write(&setup.home, rec);
+            }
+            Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
+        }
+    }
     let pending: Vec<Pending> = serde_json::from_value(rec["pending"].clone()).unwrap_or_default();
     let base = rec["base"].as_str().unwrap_or("main").to_owned();
     let row_game = row_of(&step).map(|(g, _)| g).unwrap_or_default();
-    let on_pending = pending_words(&row_game, &pending, &base);
+    let on_pending = if in_games {
+        pending_words(&row_game, &pending, &base)
+    } else {
+        hand_in_words(&files, &pending, &base)
+    };
     // A games step's gp writes (corpus import's clips, a probe's saves) go
     // to its own worktree, never into the person's checkout, which a
     // landing may be using; they reach it only through a gate, and the
@@ -4152,8 +4390,23 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     let started_ms = rec["started_ms"]
         .as_u64()
         .unwrap_or_else(gp_mcp::asks::now_ms);
-    let timed_out =
-        || gp_mcp::asks::now_ms().saturating_sub(started_ms) >= setup.timeout.as_millis() as u64;
+    // Less the time its gates stood in line for a lock: that isn't the
+    // worker's (gp_mcp::lock_wait, row dry-runs-dont-wait-behind-the-gate-lock).
+    let limit_ms = setup.timeout.as_millis() as u64;
+    let lock_waited = |now: u64| {
+        gp_mcp::lock_wait::waited_ms(
+            &setup.home,
+            gp_mcp::lock_wait::Whose::Step(&id),
+            started_ms,
+            now,
+        )
+    };
+    let timed_out = || {
+        let now = gp_mcp::asks::now_ms();
+        // The records are read only once the plain clock has run out.
+        gp_mcp::lock_wait::out_of_time(started_ms, now, 0, limit_ms)
+            && gp_mcp::lock_wait::out_of_time(started_ms, now, lock_waited(now), limit_ms)
+    };
     let flag = &live.stop;
     // A `claude` worker's log is stream-json: its result line says how the
     // run ended, and its tool calls can be read as it runs (issue 49).
@@ -4254,10 +4507,18 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
                 set_out(live, false);
                 end(&p);
                 rec["state"] = json!("stopped");
-                rec["why"] = json!(format!(
-                    "its time ran out ({} minutes)",
-                    setup.timeout.as_secs() / 60
-                ));
+                let waited = lock_waited(gp_mcp::asks::now_ms()) / 60_000;
+                rec["why"] = json!(if waited > 0 {
+                    format!(
+                        "its time ran out ({} minutes, not counting {waited} minutes its gates waited for a lock)",
+                        setup.timeout.as_secs() / 60
+                    )
+                } else {
+                    format!(
+                        "its time ran out ({} minutes)",
+                        setup.timeout.as_secs() / 60
+                    )
+                });
                 return Ok(());
             }
             // Every card, every run record and the log's tail: read every
@@ -7222,6 +7483,148 @@ mod tests {
         }
     }
 
+    /// Row tools-rows-claim-their-files: a tools row claims the source
+    /// files its words name, and those of a near row that shares a name
+    /// with it. A second row claiming a file a live worker's row claims
+    /// waits, the page saying for which and why; once that worker has
+    /// handed in, it starts, and its tree has the hand-in to build on. A
+    /// row naming no file claims only itself and runs beside them.
+    #[test]
+    fn a_tools_row_waits_for_the_row_that_changes_its_file_and_builds_on_its_hand_in() {
+        let t = tempfile::tempdir().unwrap();
+        let p = crate::test_paths(&t.path().join("home"));
+        let games = t.path().join("games");
+        std::fs::create_dir_all(games.join("rooftop")).unwrap();
+        std::fs::write(games.join("rooftop").join("package.toml"), "").unwrap();
+        let q = json!([
+            {"mechanic": "a", "status": "next", "repo": "tools", "note": "steps.rs claim_of reads the clip"},
+            {"mechanic": "b", "status": "next", "repo": "tools", "note": "crates/gp-cli/src/steps.rs: clashes() misses a case"},
+            {"mechanic": "c", "status": "next", "repo": "tools", "note": "fmt_why words a refusal wrong"},
+            {"mechanic": "d", "status": "next", "repo": "tools", "note": "the page's steps say too little", "measure_needed": "docs/loop.md says so"},
+            {"mechanic": "e", "status": "next", "repo": "tools", "note": "tool_gate.rs calls fmt_why twice"},
+            {"mechanic": "f", "status": "done", "repo": "tools", "note": "steps.rs and fmt_why, long done"},
+            {"mechanic": "g", "status": "next", "note": "a game row naming steps.rs"},
+        ]);
+        let f = crate::mechanic::session::queue_file(&p, "rooftop").unwrap();
+        crate::mechanic::session::write_queue(&f, q.as_array().unwrap()).unwrap();
+        let steps = crate::steps::row_steps(&p, Some(&games));
+        let step = |row: &str| {
+            steps
+                .iter()
+                .find(|s| s["touches"][0] == json!(format!("row:rooftop/{row}")))
+                .unwrap()
+                .clone()
+        };
+        let touches = |row: &str| -> Vec<String> {
+            step(row)["touches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(touches("a"), ["row:rooftop/a", "file:steps.rs"]);
+        assert_eq!(touches("b"), ["row:rooftop/b", "file:steps.rs"]);
+        // c names no file, but shares fmt_why with e, which names one.
+        assert_eq!(touches("c"), ["row:rooftop/c", "file:tool_gate.rs"]);
+        assert_eq!(touches("e"), ["row:rooftop/e", "file:tool_gate.rs"]);
+        // A doc is no claim; nor is a game row's word for gameprinter's file.
+        assert_eq!(touches("d"), ["row:rooftop/d"]);
+        assert_eq!(touches("g"), ["row:rooftop/g"]);
+        // a's worker is at work: b waits for it, and e for c, which comes
+        // first; c and d run.
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .map(|x| x["touches"][0].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let open: Vec<Value> = ["a", "b", "c", "d", "e"].map(step).to_vec();
+        let a = step("a");
+        let live = BTreeSet::from([a["id"].as_str().unwrap().to_owned()]);
+        let workers = [json!({"step": a, "state": "working"})];
+        assert_eq!(
+            ids(plan(&open[1..], &workers, &live, 9, 0)),
+            ["row:rooftop/c", "row:rooftop/d"]
+        );
+        assert_eq!(
+            crate::steps::waits_for(&step("b"), std::slice::from_ref(&a)).as_deref(),
+            Some("Waits for a, which changes steps.rs.")
+        );
+        assert_eq!(
+            crate::steps::waits_for(&step("d"), std::slice::from_ref(&a)),
+            None
+        );
+        // Its worker handed in and ended: b starts.
+        assert_eq!(
+            ids(plan(&open[1..2], &[], &BTreeSet::new(), 9, 0)),
+            ["row:rooftop/b"]
+        );
+        // b's fresh tree: main plus a's hand-in, which changes steps.rs; e's,
+        // which doesn't, and one that doesn't apply are left out.
+        let repo = t.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("src/steps.rs"), "one\n").unwrap();
+        fs::write(repo.join("src/tool_gate.rs"), "gate\n").unwrap();
+        git_in(&repo, &["add", "."]);
+        git_in(&repo, &["commit", "-qm", "first"]);
+        let patch = |name: &str, file: &str, from: &str, to: &str| {
+            let f = t.path().join(name);
+            fs::write(
+                &f,
+                format!("diff --git a/src/{file} b/src/{file}\n--- a/src/{file}\n+++ b/src/{file}\n@@ -1 +1 @@\n-{from}\n+{to}\n"),
+            )
+            .unwrap();
+            f
+        };
+        let hand = |row: &str, f: &Path| {
+            crate::loop_train::hand_in(
+                &p,
+                "rooftop",
+                row,
+                f,
+                &format!("{row}'s fix. Expect: x"),
+                &[],
+            )
+            .unwrap();
+        };
+        hand("a", &patch("a.patch", "steps.rs", "one", "two"));
+        hand("e", &patch("e.patch", "tool_gate.rs", "gate", "gates"));
+        hand("c", &patch("c.patch", "steps.rs", "nine", "ten"));
+        let dir = t.path().join("files");
+        let files = claimed_files(&step("b"));
+        assert_eq!(files, ["steps.rs"]);
+        let (took, base) = stack_hand_ins(&p.home, &repo, &dir, ("rooftop", "b"), &files).unwrap();
+        let rows: Vec<(&str, bool)> = took
+            .iter()
+            .map(|h| (h.row.as_deref().unwrap(), h.skipped.is_none()))
+            .collect();
+        assert_eq!(rows, [("a", true), ("c", false)]);
+        assert_eq!(
+            fs::read_to_string(repo.join("src/steps.rs")).unwrap(),
+            "two\n"
+        );
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["log", "-1", "--format=%s %H"])
+            .output()
+            .unwrap();
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        assert!(
+            head.starts_with("hand-in ") && head.contains("a's fix"),
+            "{head}"
+        );
+        assert!(head.ends_with(&base), "{head} {base}");
+        let words = hand_in_words(&files, &took, &base);
+        assert!(words.contains(&format!("git diff {base}")), "{words}");
+        assert!(words.contains("(row a): a's fix"), "{words}");
+        assert!(
+            words.contains("Left out of your worktree: hand-in"),
+            "{words}"
+        );
+    }
+
     /// Rows with no target and no file of the game's run side by side; a
     /// whole-game row waits while the narrower rows fill the slots, and the
     /// page says what it waits for.
@@ -7935,5 +8338,75 @@ deleted file mode 100644
         settle_card_rows(home);
         assert_eq!(row("page-gone")["status"], "done", "{}", row("page-gone"));
         assert!(row("page-gone").get("measure_tests").is_none());
+    }
+
+    /// Row yes-on-a-step-card-keeps-its-row-open: a row whose worker raised
+    /// a paid-call card (one picture, a step of the row's work) was set done
+    /// when that card ran on the person's YES, with the rest of its work
+    /// still to do. A YES on a card that lands nothing sends the row back to
+    /// next with what the run said; a row whose measure is the owner's yes
+    /// on a clip closes only on a card that showed them a clip.
+    #[test]
+    fn a_yes_on_a_step_card_keeps_its_row_open() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let f = home.join("mechanics/hilltop/queue.json");
+        let row_of = |m: &str, needed: &str| {
+            json!({"mechanic": m, "status": "asking you", "measure_needed": needed,
+                "note": "A picture card is on your page: press YES"})
+        };
+        let looks = "a test of the mugs, and the owner's yes on hilltop.attract.001 frames 10-20, look dusk";
+        crate::mechanic::session::write_queue(
+            &f,
+            &[
+                row_of("mug-picture", "a test of the mugs"),
+                row_of("mug-look", looks),
+                row_of("mug-looked", looks),
+            ],
+        )
+        .unwrap();
+        let now = gp_mcp::asks::now_ms();
+        // A paid picture, answered yes and run.
+        let paid = json!({"state": "used", "command": "theme generate", "needs": "spend",
+            "argv": ["hilltop", "--picture", "mug"], "says": "Pay an image service for one mug picture",
+            "ran": {"state": "passed", "done_ms": now,
+                "lines": ["wrote themes/dusk/mug.png", "(ran in 4 s)"]}});
+        test_card(home, 1, now - 2000, "hilltop", "mug-picture", paid);
+        // A tool gate that landed, with no clip to look at.
+        let tool = json!({"state": "used", "ran": {"state": "landed", "done_ms": now}});
+        test_card(home, 2, now - 2000, "hilltop", "mug-look", tool);
+        // A model gate that landed with the clip the person looked at.
+        let look = json!({"state": "used", "command": "model gate",
+            "clip": {"id": "hilltop.attract.001", "from": 10, "to": 20, "look": "dusk"},
+            "argv": ["hilltop", "--patch", "p", "-m", "hilltop: the mugs. Expect: x"],
+            "ran": {"state": "landed", "done_ms": now}});
+        test_card(home, 3, now - 2000, "hilltop", "mug-looked", look);
+        settle_card_rows(home);
+        let q = crate::mechanic::session::read_queue(&f);
+        let row = |m: &str| {
+            q.iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .cloned()
+                .unwrap()
+        };
+        // The step ran: the row is next again, in the queue, with its result.
+        let r = row("mug-picture");
+        assert_eq!(r["status"], "next", "{r}");
+        let note = r["note"].as_str().unwrap();
+        assert!(
+            note.contains("Pay an image service for one mug picture"),
+            "{note}"
+        );
+        assert!(note.contains("wrote themes/dusk/mug.png"), "{note}");
+        assert!(!note.contains("Done on your YES"), "{note}");
+        // A landing with no clip doesn't close a row that wants a look's yes.
+        let r = row("mug-look");
+        assert_eq!(r["status"], "next", "{r}");
+        assert!(
+            r["note"].as_str().unwrap().contains("your yes on a clip"),
+            "{r}"
+        );
+        // The landing the person looked at does.
+        assert_eq!(row("mug-looked")["status"], "done", "{}", row("mug-looked"));
     }
 }

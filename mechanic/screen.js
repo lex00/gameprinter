@@ -2068,18 +2068,14 @@ function isGate(a) {
   return a?.command === "model gate" || a?.command === "tool gate";
 }
 
-/** The buttons of open card `a`, as [word, answer, title]: a gate's say
- * what they do (LAND IT, DON'T LAND IT YET, which lands nothing and
- * keeps its row iterating, and NO); any other card's are YES and NO. */
+/** The buttons of open card `a`, as [word, answer, title]: the server's
+ * (`a.buttons`, gp_mcp::asks::buttons, the one list gp's words about a
+ * card name too, gate-card-words-name-its-buttons). A gate's say what they
+ * do (LAND IT, DON'T LAND IT YET, which lands nothing and keeps its row
+ * iterating, and NO); any other card's are YES and NO. */
 function cardButtons(a) {
-  const no = ["NO", "no", "Your agent won't do this; with words, its row goes back to its worker with them"];
-  if (!isGate(a)) return [["YES", "yes", "Let your agent do this, once (with your words, if you wrote any)"], no];
-  const where = a.command === "tool gate" ? "GAME PRINTER" : "THE GAME";
-  return [
-    [`LAND IT IN ${where}`, "yes", "Run the checks and land it on main: about 30 minutes, and other landings wait behind it"],
-    ["DON'T LAND IT YET", "keep", "Lands nothing: you like it for now and are still trying it. Its row waits, and no worker gates it, until you press LAND IT on the row"],
-    ["NO", "no", "Lands nothing; with words, its row goes back to its worker to change it as you say"],
-  ];
+  const given = (a.buttons ?? []).map((b) => [b.word, b.answer, b.title]);
+  return given.length ? given : [["YES", "yes", "Let your agent do this, once"], ["NO", "no", "Your agent won't do this"]];
 }
 
 /** An answer to card `id` that didn't save, and why: kept on the card
@@ -2109,6 +2105,46 @@ function rowToJudge(r) {
   const a = asksNow.find((x) => x.clip && !x.ran && ofPage(x) && askRow(x) === r.mechanic);
   return a ? { ...r, clip: a.clip, ask: cardAsk(a) } : null;
 }
+/** The head of a row's open cards `members` that differ by one argument
+ * (`g`, asks.rs mark_groups): how many, the row, the argument, and one
+ * YES TO ALL (LAND ALL for gates) that answers each of them yes in turn;
+ * each card under it keeps its own YES (card-first-lines-say-what-differs). */
+function groupHead(g, members) {
+  const head = el("div", "ask-group");
+  const row = String(g.row ?? "").split("/").slice(1).join("/");
+  head.append(el("span", "ask-head", `${members.length} CARDS FOR ${row.toUpperCase()}, ALIKE BUT FOR ${String(g.by).toUpperCase()}`));
+  const gate = members.every(isGate);
+  const all = el("button", "ask-yes", gate ? `LAND ALL ${members.length}` : `YES TO ALL ${members.length}`);
+  all.type = "button";
+  all.title = gate
+    ? "Land each of these cards' changes, one after another: the checks run for each"
+    : "Say YES to each of these cards; each still has its own YES and NO below";
+  all.addEventListener("click", async (e) => {
+    e.currentTarget.blur();
+    all.disabled = true;
+    let said = 0;
+    for (const x of members) {
+      try {
+        const r = await fetch(`/api/asks/${encodeURIComponent(x.id)}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ answer: "yes" }),
+        });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) refused(x.id, `${out.error ?? r.status}`);
+        else { said += 1; askRefused.delete(x.id); askWords.delete(x.id); }
+      } catch (err) {
+        refused(x.id, "the page's server didn't answer (it may be restarting): try again in a minute");
+      }
+    }
+    if (said) note(`YES to ${said} of ${members.length} cards for ${row}.`, 6000);
+    asksDrawn = "";
+    void refreshAsks();
+  });
+  head.append(all);
+  return head;
+}
+
 async function refreshAsks() {
   let list = [];
   const now = Date.now();
@@ -2134,7 +2170,13 @@ async function refreshAsks() {
   // Open questions first, then the runner's turn, then what it finished.
   const rank = (a) => (!a.ran && a.state === "open" ? 0 : turn.includes(a) ? 1 : 2);
   list.sort((x, y) => rank(x) - rank(y) || (rank(x) === 1 ? turn.indexOf(x) - turn.indexOf(y) : 0));
-  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
+  // A row's open cards that differ by one argument (asks.rs mark_groups)
+  // stand together, where the first of them stands.
+  const groupAt = new Map();
+  list.forEach((a, i) => { if (a.group && !groupAt.has(a.group.id)) groupAt.set(a.group.id, i); });
+  const placed = (a, i) => (a.group ? groupAt.get(a.group.id) : i);
+  list = list.map((a, i) => [a, i]).sort(([x, i], [y, j]) => placed(x, i) - placed(y, j) || i - j).map(([a]) => a);
+  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null, a.group?.id ?? null, a.group?.n ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
   if (key === asksDrawn) { drawYourTurn(); return; }
   asksDrawn = key;
   const box = $("asks");
@@ -2147,13 +2189,21 @@ async function refreshAsks() {
   box.hidden = asksShown === 0;
   $("cards-said").hidden = asksShown === list.length;
   drawYourTurn();
+  const groupsDrawn = new Set();
   for (const a of list) {
-    const card = el("div", `ask-card${a.ran || a.state === "yes" ? " ran" : ""}${asksOpen.has(a.id) ? " open" : ""}${asksWording.has(a.id) ? " wording" : ""}`);
+    const grouped = a.group && asking(a);
+    if (grouped && !groupsDrawn.has(a.group.id)) {
+      groupsDrawn.add(a.group.id);
+      box.append(groupHead(a.group, list.filter((x) => x.group?.id === a.group.id && asking(x))));
+    }
+    const card = el("div", `ask-card${a.ran || a.state === "yes" ? " ran" : ""}${asksOpen.has(a.id) ? " open" : ""}${asksWording.has(a.id) ? " wording" : ""}${grouped ? " in-group" : ""}`);
     card.dataset.ask = a.id;
     const RAN = { landed: "LANDED", passed: "DONE", failed: "FAILED" };
     const at = turn.indexOf(a);
     const head = at >= 0
-      ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${turn.length}` : `YOU SAID YES: WAITS, ${at + 1} OF ${turn.length}`)
+      // A yes the gate or the loop said itself names who said it (a pose
+      // approval's card, approval-cards-one-a-pose-on-the-loops-yes).
+      ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${turn.length}` : `${a.answered_by ? String(a.answered_by).toUpperCase() : "YOU"} SAID YES: WAITS, ${at + 1} OF ${turn.length}`)
       : a.ran ? RAN[a.ran.state] ?? a.ran.state.toUpperCase() : "YOUR AGENT ASKS";
     // Another game's card says so on its first line: the owner asked why a
     // card about another game was on this one's page.
@@ -2178,7 +2228,12 @@ async function refreshAsks() {
     const verb = a.command === "registry publish" ? "Publish" : "Allow";
     // A card still asking asks; one answered says what it is.
     let question;
-    if (a.command === "model gate") {
+    if (a.line) {
+      // What this card does that another of its command doesn't (asks.rs
+      // `line`: a tool gate's patch and rows, a paid generate's picture,
+      // model and cost).
+      question = asking(a) ? `${a.line}?` : `${a.line}.`;
+    } else if (a.command === "model gate") {
       const see = argOf("--see");
       question = asking(a) || !see ? `${a.says ?? what}` : `${see}${/[.!?]$/.test(see) ? "" : "."}`;
     } else {
@@ -2188,6 +2243,9 @@ async function refreshAsks() {
     // A failed run says why on its one line: its last line.
     const why = a.ran?.state === "failed" ? String((a.ran.lines ?? []).filter((l) => String(l).trim()).at(-1) ?? "").trim() : "";
     if (why) question = `${why} (${question})`;
+    // A card under its group's head leads with its own value of the
+    // argument its group's cards differ by.
+    if (grouped) question = `${a.group.by} ${a.differs ?? ""}: ${question}`;
     const q = el("span", "ask-question", question);
     q.title = asksOpen.has(a.id) ? "Click to close" : `${question}\nClick for what it does`;
     q.addEventListener("click", () => {
@@ -2254,14 +2312,15 @@ async function refreshAsks() {
       // card's row (its talk, as the person's turn) and leaves the card
       // open; YES and NO send them with the answer.
       const t = el("input", "ask-words");
-      t.placeholder = "Say anything about this (ANSWER sends it; YES and NO send it too)";
+      const pressed = cardButtons(a).map(([word]) => word);
+      t.placeholder = `Say anything about this (ANSWER sends it; ${pressed.join(" and ")} send it too)`;
       t.setAttribute("aria-label", "Your answer on this card");
       t.value = askWords.get(a.id) ?? "";
       t.addEventListener("input", () => askWords.set(a.id, t.value));
       t.addEventListener("click", (ev) => ev.stopPropagation());
       const w = el("button", "ask-words-send", "ANSWER");
       w.type = "button";
-      w.title = "Sends what you wrote to this card's row, for its agent to read; the card stays for your YES or NO";
+      w.title = `Sends what you wrote to this card's row, for its agent to read; the card stays for your ${pressed.join(" or ")}`;
       const sendWords = async () => {
         const text = t.value.trim();
         if (!text) { t.focus(); return; }

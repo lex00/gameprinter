@@ -7,7 +7,7 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their YES or NO |
+//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their YES or NO |
 //! | `$GP_HOME/work/serve/page.json` | `{pid, port}`: the gp serve that answers the cards for this home, written when it starts |
 //!
 //! The yes guards against a careless agent, not a hostile one: a program
@@ -186,14 +186,16 @@ pub fn is_yes(v: &Value, now: u64) -> bool {
 
 /// When a yes was last known to be in hand: the person's answer, the
 /// runner's last look at the cards it stands on (`after_held_ms`, renewed
-/// each pass while it holds it) or the end of the minute a put-back yes
-/// waits (`kept_until_ms`), whichever is latest.
+/// each pass while it holds it), the end of the minute a put-back yes
+/// waits (`kept_until_ms`) or the end of the while a pose approval's card
+/// is held for the approvals after it (`settles_ms`), whichever is latest.
 pub fn yes_seen_ms(v: &Value) -> u64 {
     v["answered_ms"]
         .as_u64()
         .unwrap_or(0)
         .max(v["after_held_ms"].as_u64().unwrap_or(0))
         .max(v["kept_until_ms"].as_u64().unwrap_or(0))
+        .max(v["settles_ms"].as_u64().unwrap_or(0))
 }
 
 /// How many times a yes whose gate failed for a cause outside its patch
@@ -261,6 +263,88 @@ pub fn pending(home: &Path) -> Vec<Value> {
 pub enum Answer {
     Yes,
     No,
+}
+
+/// Whether an ask for `command` lands a change: a model gate (a game) or a
+/// tool gate (Game Printer itself). Its card's buttons say what they do
+/// ([`buttons`]).
+pub fn is_gate(command: &str) -> bool {
+    matches!(command, "model gate" | "tool gate")
+}
+
+/// One button of an open card: the word on it, the answer it sends
+/// (`yes`, `no`, or `keep`: a NO with `keep_going`, which lands nothing and
+/// keeps the row iterating) and what it does, for its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Button {
+    pub word: String,
+    pub answer: &'static str,
+    pub title: &'static str,
+}
+
+/// The buttons of an open card for `command`, in the order the page shows
+/// them. The page draws them (gp serve's `/api/asks` gives them with each
+/// ask) and every word gp says about a card names them from here
+/// ([`button_words`]), so the two can't drift apart
+/// (gate-card-words-name-its-buttons). A gate's card says what its buttons
+/// do: LAND IT IN THE GAME (or IN GAME PRINTER), DON'T LAND IT YET and NO;
+/// any other card's are YES and NO.
+pub fn buttons(command: &str) -> Vec<Button> {
+    let no = |title| Button {
+        word: "NO".into(),
+        answer: "no",
+        title,
+    };
+    if !is_gate(command) {
+        return vec![
+            Button {
+                word: "YES".into(),
+                answer: "yes",
+                title: "Let your agent do this, once (with your words, if you wrote any)",
+            },
+            no("Your agent won't do this; with words, its row goes back to its worker with them"),
+        ];
+    }
+    let place = if command == "tool gate" {
+        "GAME PRINTER"
+    } else {
+        "THE GAME"
+    };
+    vec![
+        Button {
+            word: format!("LAND IT IN {place}"),
+            answer: "yes",
+            title: "Run the checks and land it on main: about 30 minutes, and other landings wait behind it",
+        },
+        Button {
+            word: "DON'T LAND IT YET".into(),
+            answer: "keep",
+            title: "Lands nothing: you like it for now and are still trying it. Its row waits, and no worker gates it, until you press LAND IT on the row",
+        },
+        no("Lands nothing; with words, its row goes back to its worker to change it as you say"),
+    ]
+}
+
+/// [`buttons`] as JSON, `[{word, answer, title}]`, for the page.
+pub fn buttons_json(command: &str) -> Value {
+    Value::Array(
+        buttons(command)
+            .into_iter()
+            .map(|b| json!({"word": b.word, "answer": b.answer, "title": b.title}))
+            .collect(),
+    )
+}
+
+/// The words on a card's buttons for `command`, in a sentence: "YES and
+/// NO", or "LAND IT IN THE GAME, DON'T LAND IT YET or NO" with `last`
+/// "or".
+pub fn button_words(command: &str, last: &str) -> String {
+    let words: Vec<String> = buttons(command).into_iter().map(|b| b.word).collect();
+    match words.split_last() {
+        Some((end, [])) => end.clone(),
+        Some((end, rest)) => format!("{} {last} {end}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// The page's YES or NO on an open ask.
@@ -663,6 +747,13 @@ pub fn make(home: &Path, n: &New) -> Result<Value, String> {
     if let Some(c) = &n.cost {
         v["cost"] = json!(c);
     }
+    // Its first line on the page, naming what this card does that another
+    // of its command doesn't.
+    if n.held.is_none()
+        && let Some(l) = line(n)
+    {
+        v["line"] = json!(l);
+    }
     if let Some(p) = &n.plan {
         v["plan"] = p.clone();
     }
@@ -866,6 +957,264 @@ pub(crate) fn few(all: &[&str], kind: &str, sep: &str) -> String {
     }
 }
 
+/// Every value the call gave argument `name`, in order (a repeated flag's
+/// each).
+fn values_of<'a>(values: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    values
+        .iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// A format-patch mail's subject, its `[PATCH ...]` left out and its folded
+/// lines joined; None for a `git diff` patch or one that can't be read.
+pub(crate) fn mail_subject(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines().take_while(|l| !l.is_empty());
+    let mut subject = lines.find_map(|l| l.strip_prefix("Subject: "))?.to_owned();
+    for l in lines {
+        if !l.starts_with([' ', '\t']) {
+            break;
+        }
+        subject.push(' ');
+        subject.push_str(l.trim());
+    }
+    let subject = subject.trim();
+    let subject = match subject.strip_prefix("[PATCH") {
+        Some(rest) => rest.split_once(']').map_or(rest, |(_, r)| r),
+        None => subject,
+    };
+    Some(subject.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// The most characters of a card's first line.
+const LINE_CHARS: usize = 120;
+
+/// `text`'s first sentence ([`brief`]) cut to one card line.
+fn one_line(text: &str) -> String {
+    let b = brief(text);
+    if b.chars().count() <= LINE_CHARS {
+        return b;
+    }
+    let cut: String = b.chars().take(LINE_CHARS - 3).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// What a theme generate call pays for, from its arguments: the picture,
+/// pieces or cells it makes (with its box and `again`), and the model when
+/// the call names it or its default is known.
+fn pays_for(n: &New) -> (String, Option<String>) {
+    let v = |name: &str| value(n.values, &[name]);
+    let only = values_of(n.values, "only");
+    let only: Vec<&str> = only
+        .iter()
+        .flat_map(|o| o.split(','))
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .collect();
+    let enhance = n.argv.iter().any(|a| a == "--enhance");
+    let again = n.argv.iter().any(|a| a == "--again");
+    let mut what = if let Some(p) = v("picture") {
+        format!("picture {p}")
+    } else if let Some(f) = v("pieces") {
+        if only.is_empty() {
+            format!("the pieces in {f}")
+        } else {
+            format!("piece {}", few(&only, "pieces", ", "))
+        }
+    } else if !only.is_empty() {
+        let kind = if enhance { "cells" } else { "calls" };
+        let one = if enhance { "cell" } else { "call" };
+        match only.as_slice() {
+            [o] => format!("{one} {o}"),
+            _ => format!("{kind} {}", few(&only, kind, ", ")),
+        }
+    } else if enhance && again {
+        "the cells on the make-again list".to_owned()
+    } else if enhance {
+        "every cell".to_owned()
+    } else {
+        match v("style") {
+            Some(s) => format!("every picture of a theme in style {s}"),
+            None => "every picture of a theme".to_owned(),
+        }
+    };
+    if let Some(b) = v("box") {
+        what.push_str(&format!(" (box {b})"));
+    }
+    if again && !(enhance && only.is_empty() && v("picture").is_none()) {
+        what.push_str(", made again");
+    }
+    let model = if v("picture").is_some() {
+        Some(v("model").unwrap_or("gen4_image"))
+    } else if enhance {
+        Some(v("enhance-model").unwrap_or("seedream5.5"))
+    } else {
+        v("model")
+    };
+    (what, model.map(str::to_owned))
+}
+
+/// The rows a tool gate's patch is of (its `--batch`), by their names.
+fn batch_rows<'a>(n: &New<'a>) -> Vec<&'a str> {
+    values_of(n.values, "batch")
+        .into_iter()
+        .map(|r| r.rsplit('/').next().unwrap_or(r))
+        .collect()
+}
+
+/// A tool gate's message: `--message`, else its format-patch mail's subject.
+fn tool_gate_message(n: &New) -> Option<String> {
+    value(n.values, &["message"])
+        .map(str::to_owned)
+        .or_else(|| value(n.values, &["patch"]).and_then(mail_subject))
+        .filter(|m| !m.trim().is_empty())
+}
+
+/// A card's first line: what this call does that another call of the same
+/// command doesn't, so cards of one command can be told apart at a glance
+/// (card-first-lines-say-what-differs: three tool gate cards each read "Land
+/// a change to Game Printer itself", three paid ones the same "Pay an image
+/// service"). A tool gate's is its message's first sentence with the rows
+/// it is for; a theme generate's names what it pays for, on which model,
+/// and the cost. None for the other commands: the page builds theirs.
+pub fn line(n: &New) -> Option<String> {
+    match n.command {
+        "tool gate" => {
+            let what = one_line(&tool_gate_message(n)?);
+            let rows = batch_rows(n);
+            let rows = if rows.is_empty() {
+                String::new()
+            } else {
+                format!(" (for {})", few(&rows, "rows", ", "))
+            };
+            Some(format!("Land in Game Printer: {what}{rows}"))
+        }
+        "theme generate" => {
+            let (what, model) = pays_for(n);
+            let of = value(n.values, &["game"])
+                .map(|g| format!(" of {g}"))
+                .unwrap_or_default();
+            let on = model.map(|m| format!(" on {m}")).unwrap_or_default();
+            let cost = n
+                .cost
+                .as_ref()
+                .map(|c| format!(", {c}"))
+                .unwrap_or_default();
+            Some(format!("Pay Runway for {what}{of}{on}{cost}"))
+        }
+        _ => None,
+    }
+}
+
+/// A card's words as argument name to values (`""` names the words before
+/// any flag); a flag with no value has `""`.
+fn by_argument(argv: &[Value]) -> std::collections::BTreeMap<String, Vec<String>> {
+    let words: Vec<&str> = argv.iter().filter_map(Value::as_str).collect();
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        if w.starts_with("--") {
+            let val = words.get(i + 1).filter(|x| !x.starts_with("--"));
+            out.entry(w.to_owned())
+                .or_default()
+                .push(val.map_or("", |x| *x).to_owned());
+            i += if val.is_some() { 2 } else { 1 };
+        } else {
+            out.entry(String::new()).or_default().push(w.to_owned());
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The page's cards (newest first) with the open ones of one row and
+/// command that differ by one argument only marked as a group: each has
+/// `group` {id (its newest card's), n, by (the flag, or "its words" for the
+/// words before any flag), row} and `differs`, its own value of that
+/// argument, so the page shows them under their row, each line with its
+/// argument, with one YES for all (card-first-lines-say-what-differs).
+pub fn mark_groups(mut cards: Vec<Value>) -> Vec<Value> {
+    let open: Vec<usize> = (0..cards.len())
+        .filter(|&i| {
+            let c = &cards[i];
+            c["state"] == json!("open") && c["ran"].is_null() && c["row"].is_string()
+        })
+        .collect();
+    let args: Vec<_> = cards
+        .iter()
+        .map(|c| by_argument(c["argv"].as_array().map_or(&[][..], Vec::as_slice)))
+        .collect();
+    let mut taken = vec![false; cards.len()];
+    for (k, &i) in open.iter().enumerate() {
+        if taken[i] {
+            continue;
+        }
+        let same = |j: usize| {
+            !taken[j]
+                && cards[j]["row"] == cards[i]["row"]
+                && cards[j]["command"] == cards[i]["command"]
+        };
+        let mut names: Vec<&String> = open[k..]
+            .iter()
+            .filter(|&&j| same(j))
+            .flat_map(|&j| args[j].keys())
+            .collect();
+        names.sort();
+        names.dedup();
+        let without = |j: usize, name: &str| {
+            let mut a = args[j].clone();
+            a.remove(name);
+            a
+        };
+        let found = names.into_iter().find_map(|name| {
+            let mine = without(i, name);
+            let members: Vec<usize> = open[k..]
+                .iter()
+                .copied()
+                .filter(|&j| {
+                    j == i
+                        || (same(j)
+                            && args[j].get(name) != args[i].get(name)
+                            && without(j, name) == mine)
+                })
+                .collect();
+            (members.len() > 1).then(|| (name.clone(), members))
+        });
+        let Some((name, members)) = found else {
+            continue;
+        };
+        let group = json!({
+            "id": cards[i]["id"],
+            "n": members.len(),
+            "by": if name.is_empty() { "its words".to_owned() } else { name.clone() },
+            "row": cards[i]["row"],
+        });
+        for j in members {
+            taken[j] = true;
+            let own = args[j]
+                .get(&name)
+                .map(|v| {
+                    v.iter()
+                        .filter(|x| !x.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let differs = match (own.is_empty(), args[j].contains_key(&name)) {
+                (false, _) => own.join(", "),
+                (true, true) => "given".to_owned(),
+                (true, false) => "not given".to_owned(),
+            };
+            cards[j]["group"] = group.clone();
+            cards[j]["differs"] = json!(differs);
+        }
+    }
+    cards
+}
+
 /// What the ask says to the person: what it does, in words they can judge,
 /// and what it publishes and where.
 pub fn says(n: &New) -> String {
@@ -884,9 +1233,21 @@ pub fn says(n: &New) -> String {
                 "Let {who} work on the clips{of} the tools are stuck on. Each one is a Claude session that costs money on your account while it runs, up to an hour each."
             )
         }
-        "theme generate" => format!(
+        // A plan's run pays for many pictures: its own words stay.
+        "theme cast" | "theme character" => format!(
             "Pay an image service (Runway) to draw the pictures for a theme{of}. The pictures are made from our own words, never the game's art."
         ),
+        // What it pays for, so two cards for two pictures read apart.
+        "theme generate" => {
+            let (what, model) = pays_for(n);
+            let on = model.map(|m| format!(" on {m}")).unwrap_or_default();
+            let from = if n.argv.iter().any(|a| a == "--enhance") {
+                "Each is redrawn from the original's own frame, from your ROM."
+            } else {
+                "The pictures are made from our own words, never the game's art."
+            };
+            format!("Pay an image service (Runway) to draw {what}{of}{on}. {from}")
+        }
         // What the person will see change (the call's `see`, else what its
         // message says to expect), what LAND IT does, and the files it
         // changes; a call with neither says what lands in the message's
@@ -972,7 +1333,29 @@ pub fn says(n: &New) -> String {
             format!("Change or remove clips already in the corpus{of}, from the mechanic sessions.")
         }
         "self publish" => "Publish this build of Game Printer for others to install.".to_owned(),
-        "tool gate" => "Land a change to Game Printer itself once it passes its checks.".to_owned(),
+        // The patch's own first sentence, its rows and its files, so the
+        // cards of two rows' patches read apart.
+        "tool gate" => {
+            let what = tool_gate_message(n)
+                .map(|m| format!(": \"{}\"", one_line(&m)))
+                .unwrap_or_default();
+            let rows = batch_rows(n);
+            let rows = if rows.is_empty() {
+                String::new()
+            } else {
+                format!(", for {}", few(&rows, "rows", ", "))
+            };
+            let files = v(&["patch"]).map(patch_files).filter(|f| !f.is_empty());
+            let files = files
+                .map(|f| {
+                    let f: Vec<&str> = f.iter().map(String::as_str).collect();
+                    format!(" It changes {}.", few(&f, "files", ", "))
+                })
+                .unwrap_or_default();
+            format!(
+                "Land a change to Game Printer itself once it passes its checks{what}{rows}.{files}"
+            )
+        }
         "tool release" => format!(
             "Release a new version of Game Printer ({}) for everyone who installs it: GitHub builds it, publishes the release and the Homebrew formula, and puts the version on main.",
             v(&["label"]).unwrap_or("the next patch version")
@@ -1029,6 +1412,28 @@ pub fn cost_of(dry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gate's card has LAND IT IN THE GAME (or IN GAME PRINTER), DON'T
+    /// LAND IT YET and NO, and the words name those; any other card's are
+    /// YES and NO (gate-card-words-name-its-buttons).
+    #[test]
+    fn a_cards_buttons_and_the_words_naming_them_agree() {
+        assert_eq!(
+            button_words("model gate", "or"),
+            "LAND IT IN THE GAME, DON'T LAND IT YET or NO"
+        );
+        assert_eq!(
+            button_words("tool gate", "and"),
+            "LAND IT IN GAME PRINTER, DON'T LAND IT YET and NO"
+        );
+        assert_eq!(button_words("registry publish", "and"), "YES and NO");
+        let answers: Vec<&str> = buttons("model gate").iter().map(|b| b.answer).collect();
+        assert_eq!(answers, ["yes", "keep", "no"]);
+        let page = buttons_json("tool gate");
+        assert_eq!(page[0]["word"], "LAND IT IN GAME PRINTER");
+        assert_eq!(page[1]["answer"], "keep");
+        assert_eq!(buttons_json("corpus import")[0]["word"], "YES");
+    }
 
     /// A run the runner started shows while it runs, past the time a
     /// finished one shows, and a finished one leaves after RAN_SHOWS_MS.
@@ -1326,6 +1731,186 @@ mod tests {
             assert!(why.contains("see sentence has"), "{why}");
         }
         assert!(seeing(see).is_none());
+    }
+
+    /// Cards of one command read apart (card-first-lines-say-what-differs:
+    /// three tool gate cards each read "Land a change to Game Printer
+    /// itself", three paid cards for three pictures the same): a tool
+    /// gate's first line is its message's first sentence (or its mail's
+    /// subject) with its rows; a paid generate's names the picture or
+    /// cells, the model and the cost; and a row's open cards that differ by
+    /// one argument are grouped, each with its own value of it.
+    #[test]
+    fn cards_of_one_command_say_what_differs() {
+        let d = tempfile::tempdir().unwrap();
+        let mail = d.path().join("train.patch");
+        std::fs::write(
+            &mail,
+            "From 1234 Mon Sep 17 00:00:00 2001\nFrom: A <a@b>\nSubject: [PATCH] The ladder\n leans on the wall. Expect: it leans.\n\n---\ndiff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n",
+        )
+        .unwrap();
+        let mail = mail.to_string_lossy().to_string();
+        let s = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        let argv: Vec<String> = Vec::new();
+        let gate = |values: &[(String, String)]| {
+            let n = New {
+                command: "tool gate",
+                ..new(&argv, values)
+            };
+            (line(&n), says(&n))
+        };
+        let a = s(&[
+            ("patch", "/nowhere/a.patch"),
+            ("message", "Rooftop's roofer climbs. Expect: he climbs."),
+            ("batch", "rooftop/roofer-climbs"),
+        ]);
+        let b = s(&[
+            ("patch", "/nowhere/b.patch"),
+            (
+                "message",
+                "Hilltop's goat jumps (a long aside about the goat's frames).",
+            ),
+            ("batch", "hilltop/goat-jumps"),
+            ("batch", "hilltop/goat-lands"),
+        ]);
+        let c = s(&[("patch", &mail)]);
+        let (la, sa) = gate(&a);
+        let (lb, sb) = gate(&b);
+        let (lc, sc) = gate(&c);
+        assert_eq!(
+            la.as_deref(),
+            Some("Land in Game Printer: Rooftop's roofer climbs (for roofer-climbs)")
+        );
+        assert_eq!(
+            lb.as_deref(),
+            Some("Land in Game Printer: Hilltop's goat jumps (for goat-jumps, goat-lands)")
+        );
+        assert_eq!(
+            lc.as_deref(),
+            Some("Land in Game Printer: The ladder leans on the wall")
+        );
+        assert!(
+            sa.contains("\"Rooftop's roofer climbs\", for roofer-climbs."),
+            "{sa}"
+        );
+        assert!(sb.contains("goat-jumps"), "{sb}");
+        assert!(sc.contains("It changes crates/x/src/lib.rs."), "{sc}");
+        let long = "word ".repeat(60);
+        let (ll, _) = gate(&s(&[("patch", "/p"), ("message", &long)]));
+        let ll = ll.unwrap();
+        assert!(
+            ll.chars().count() <= LINE_CHARS + 22 && ll.ends_with("..."),
+            "{ll}"
+        );
+        // Paid generate cards: the picture or cells, the model, the cost.
+        let paid = |args: &[&str], values: &[(String, String)], cost: Option<&str>| {
+            let argv: Vec<String> = args.iter().map(|x| (*x).to_owned()).collect();
+            let n = New {
+                command: "theme generate",
+                needs: Ask::Spend,
+                cost: cost.map(str::to_owned),
+                ..new(&argv, values)
+            };
+            (line(&n).unwrap(), says(&n))
+        };
+        let (l1, s1) = paid(
+            &[],
+            &s(&[
+                ("game", "rooftop"),
+                ("picture", "glass-break"),
+                ("style", "ink"),
+            ]),
+            Some("about $0.40"),
+        );
+        assert_eq!(
+            l1,
+            "Pay Runway for picture glass-break of rooftop on gen4_image, about $0.40"
+        );
+        assert!(
+            s1.contains("draw picture glass-break of rooftop on gen4_image."),
+            "{s1}"
+        );
+        let (l2, s2) = paid(
+            &["--enhance"],
+            &s(&[
+                ("game", "rooftop"),
+                ("only", "R01,R02"),
+                ("only", "R07"),
+                ("enhance-model", "gpt_image_2"),
+            ]),
+            Some("about $0.30 for 3 pictures"),
+        );
+        assert_eq!(
+            l2,
+            "Pay Runway for cells R01, R02, R07 of rooftop on gpt_image_2, about $0.30 for 3 pictures"
+        );
+        assert!(s2.contains("from your ROM"), "{s2}");
+        let (l3, _) = paid(&["--enhance", "--again"], &s(&[("game", "rooftop")]), None);
+        assert_eq!(
+            l3,
+            "Pay Runway for the cells on the make-again list of rooftop on seedream5.5"
+        );
+        let (l4, _) = paid(&[], &s(&[("game", "hilltop"), ("style", "ink")]), None);
+        assert_eq!(
+            l4,
+            "Pay Runway for every picture of a theme in style ink of hilltop"
+        );
+        // Other commands keep the page's own first line.
+        assert!(line(&new(&argv, &[])).is_none());
+        // A row's open cards that differ by one argument go together.
+        let card = |id: &str, row: &str, argv: &[&str]| json!({"id": id, "command": "theme generate", "row": row, "state": "open", "argv": argv});
+        let g = |only: &'static str| ["rooftop", "--style", "ink", "--enhance", "--only", only];
+        let cards = vec![
+            card("c3", "rooftop/bartender", &g("R03")),
+            card("c2", "rooftop/bartender", &g("R02")),
+            card("o1", "rooftop/guest", &g("G01")),
+            card("c1", "rooftop/bartender", &g("R01")),
+            // Two arguments apart from the others: on its own.
+            card(
+                "x1",
+                "rooftop/bartender",
+                &["rooftop", "--style", "pen", "--enhance", "--only", "R09"],
+            ),
+            // Answered: not grouped.
+            json!({"id": "y1", "command": "theme generate", "row": "rooftop/bartender",
+                "state": "yes", "argv": g("R04")}),
+        ];
+        let marked = mark_groups(cards);
+        let of = |id: &str| {
+            marked
+                .iter()
+                .find(|c| c["id"] == json!(id))
+                .unwrap()
+                .clone()
+        };
+        for (id, cell) in [("c3", "R03"), ("c2", "R02"), ("c1", "R01")] {
+            let c = of(id);
+            assert_eq!(
+                c["group"],
+                json!({"id": "c3", "n": 3, "by": "--only", "row": "rooftop/bartender"}),
+                "{id}"
+            );
+            assert_eq!(c["differs"], json!(cell));
+        }
+        for id in ["o1", "x1", "y1"] {
+            assert!(of(id)["group"].is_null(), "{id}");
+        }
+        // A switch one card has and another hasn't.
+        let marked = mark_groups(vec![
+            card("a", "hilltop/goat", &["hilltop", "--style", "ink"]),
+            card(
+                "b",
+                "hilltop/goat",
+                &["hilltop", "--style", "ink", "--again"],
+            ),
+        ]);
+        assert_eq!(marked[0]["group"]["by"], json!("--again"));
+        assert_eq!(marked[0]["differs"], json!("not given"));
+        assert_eq!(marked[1]["differs"], json!("given"));
     }
 
     /// A model gate card carries the clip and frames its call names, and

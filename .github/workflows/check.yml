@@ -2,6 +2,11 @@ name: check
 on:
   push:
   pull_request:
+# A newer push to main cancels the run of the one before it; a branch's and
+# a pull request's runs queue (issue 64).
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 jobs:
   check:
     # Hosted, so it holds no ROM: the tool and Moss Hop, built from source.
@@ -14,10 +19,25 @@ jobs:
       GP_SLOW_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history, so the push's first commit's parent is here.
+          fetch-depth: 0
+      # What the push changed (scripts/check/what-changed.sh): docs for
+      # words alone (the tool gate's rule, tool_gate.rs docs_only), version
+      # for the release's stamp of the version lines alone, full otherwise.
+      - name: What changed
+        id: changed
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          kind="$(bash scripts/check/what-changed.sh "$BASE" HEAD)"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "check: $kind"
       # The build sandbox, which gp game build and its test need, and cc65
       # 2.19 for Moss Hop (the baselines pin the ROM's SHA-256, so other
       # bytes fail there).
       - name: System packages
+        if: steps.changed.outputs.kind != 'version'
         run: |
           # The runner's package mirror sometimes can't be reached for a minute
           # ("Temporary failure resolving"): apt retries each download, and
@@ -36,6 +56,7 @@ jobs:
       # The Node the owner's machine runs; the npm caches are keyed by the
       # three lock files.
       - uses: actions/setup-node@v4
+        if: steps.changed.outputs.kind != 'version'
         with:
           node-version: 24.13.1
           cache: npm
@@ -55,4 +76,20 @@ jobs:
           # everything again.
           cache-on-failure: true
       - run: just setup
-      - run: just check
+      - name: just check
+        if: steps.changed.outputs.kind == 'full'
+        run: just check
+      # Words alone: the prose lint and the tests that read the repo's words
+      # (scripts/check/doc-readers.txt, held to what crates/ reads by a test).
+      - name: Words alone
+        if: steps.changed.outputs.kind == 'docs'
+        run: |
+          just --no-deps site-prose
+          bash scripts/check/doc-tests.sh
+      # The version lines alone (the release's stamp commit): gp-cli still
+      # builds, and the version tests pass.
+      - name: The version alone
+        if: steps.changed.outputs.kind == 'version'
+        run: |
+          cargo check -p gp-cli
+          cargo test -q -p gp-cli --bin gp -- the_plugin_is_released_with_gp a_plugin_carries_gps_version

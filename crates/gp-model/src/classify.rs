@@ -90,6 +90,19 @@ fn key(step: Option<&Step>) -> &str {
 
 /// The class of one concrete path in `model`.
 pub fn classify_path(model: &Model, path: &Concrete, sim: &BTreeSet<String>) -> Classified {
+    classify_in(Some(model), path, sim)
+}
+
+/// The class of a path outside `assets` with no model at hand (a model's
+/// TOML before it parses, as `gp model mutants` reads it): the same as
+/// [`classify_path`] gives there, since only an asset slot's class and an
+/// `ext` hook's name come from the model. An asset path is classed as a
+/// slot no level reads.
+pub fn class_of_path(path: &Concrete) -> Class {
+    classify_in(None, path, &BTreeSet::new()).class
+}
+
+fn classify_in(model: Option<&Model>, path: &Concrete, sim: &BTreeSet<String>) -> Classified {
     use Class::*;
     let at = |i: usize| key(path.get(i));
     let mk = |class: Class, mechanic: Option<String>, note: Option<&'static str>| Classified {
@@ -111,12 +124,12 @@ pub fn classify_path(model: &Model, path: &Concrete, sim: &BTreeSet<String>) -> 
         "input" => mk(Parameter, None, Some("interface")),
         "assets" => {
             let slot = at(1);
-            let kind = model.assets.get(slot).map(|s| s.kind);
+            let kind = model.and_then(|m| m.assets.get(slot)).map(|s| s.kind);
             if sim.contains(slot) {
                 let note = (kind == Some(AssetKind::Metatiles)).then_some("mixed");
                 let ext_table = model
-                    .entities
-                    .values()
+                    .into_iter()
+                    .flat_map(|m| m.entities.values())
                     .flat_map(|e| e.core.ext_tables.values().chain(e.core.ext_rows.values()))
                     .any(|t| t.split_once('.').map_or(t.as_str(), |(s, _)| s) == slot);
                 mk(
@@ -129,14 +142,16 @@ pub fn classify_path(model: &Model, path: &Concrete, sim: &BTreeSet<String>) -> 
             }
         }
         "entities" => {
-            let entity = model.entities.get(at(1));
+            let entity = model.and_then(|m| m.entities.get(at(1)));
             let ext = entity
                 .and_then(|e| e.core.ext.as_ref())
                 .map(|x| format!("ext:{x}"));
             let part = at(2);
             match part {
                 "role" => mk(Mechanic, None, Some("role")),
-                "sprite" => mk(Presentation, None, None),
+                // The board's own sprite a body is drawn as (feature
+                // `sprite.board`) is read only by the board's sprite layer.
+                "sprite" | "board_sprite" => mk(Presentation, None, None),
                 "size" | "tile_hitbox" => mk(Parameter, m("core.tile_collision"), None),
                 "tile_collision" => mk(Mechanic, m("core.tile_collision"), None),
                 "hitbox" => mk(Parameter, m("platformer.contact"), None),
@@ -299,5 +314,33 @@ mod tests {
             all.iter()
                 .any(|c| c.class == Class::Presentation && c.path.contains(".sprite."))
         );
+    }
+
+    #[test]
+    fn a_board_sprite_is_presentation() {
+        let m = mosshop();
+        let sim = simulation_slots(&m);
+        let steps = |s: &[&str]| -> Concrete { s.iter().map(|k| Step::Key((*k).into())).collect() };
+        for p in [
+            steps(&["entities", "player", "board_sprite", "code"]),
+            steps(&["entities", "player", "board_sprite", "figures"]),
+            steps(&["levels", "main", "present", "palette"]),
+        ] {
+            assert_eq!(classify_path(&m, &p, &sim).class, Class::Presentation);
+            assert_eq!(class_of_path(&p), Class::Presentation);
+        }
+        // With no model, every path outside assets is classed the same.
+        let tree = m.to_tree();
+        for (p, _) in crate::facts(&tree) {
+            if key(p.first()) == "assets" {
+                continue;
+            }
+            assert_eq!(
+                class_of_path(&p),
+                classify_path(&m, &p, &sim).class,
+                "{}",
+                display(&p)
+            );
+        }
     }
 }

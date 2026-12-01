@@ -725,13 +725,37 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     let out = reader(Box::new(child.stdout.take().expect("piped")));
     let err = reader(Box::new(child.stderr.take().expect("piped")));
     let mut timed_out = false;
+    // The time a gate it started stood in line for its lock isn't counted
+    // (crate::lock_wait): read once a second once the limit has passed.
+    let home = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "GP_HOME")
+        .and_then(|(_, v)| v.map(PathBuf::from));
+    let since_ms = crate::asks::now_ms();
+    let mut waited = Duration::ZERO;
+    let mut looked = Instant::now();
+    let pid = child.id();
+    let mut over = |elapsed: Duration| {
+        if elapsed < limit + waited {
+            return false;
+        }
+        let Some(home) = &home else { return true };
+        if waited > Duration::ZERO && looked.elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        looked = Instant::now();
+        let now = crate::asks::now_ms();
+        let w = crate::lock_wait::waited_ms(home, crate::lock_wait::Whose::Pid(pid), since_ms, now);
+        waited = Duration::from_millis(w);
+        elapsed >= limit + waited
+    };
     let status = loop {
         match child
             .try_wait()
             .map_err(|e| format!("waiting for gp: {e}"))?
         {
             Some(s) => break Some(s),
-            None if started.elapsed() >= limit => {
+            None if over(started.elapsed()) => {
                 timed_out = true;
                 crate::proc::stop_group(child.id(), Duration::from_millis(200));
                 let _ = child.kill();
@@ -1069,7 +1093,8 @@ fn the_yes(
         )),
         asks::Found::Open(v) if served => Err(refusal(
             format!(
-                "gp {path} waits for the person's yes: it is on their page as a card with YES and NO. Tell them in one sentence what it does and that the card is waiting. Then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id. Setting confirmed_by_person doesn't replace their answer while the page is open."
+                "gp {path} waits for the person's yes: it is on their page as a card with {}. Tell them in one sentence what it does and that the card is waiting. Then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id. Setting confirmed_by_person doesn't replace their answer while the page is open.",
+                asks::button_words(path, "and")
             ),
             Some(&v),
         )),
@@ -1123,8 +1148,9 @@ fn the_yes(
             };
             let words = if served {
                 format!(
-                    "{lead}gp {path} needs the person's yes first: {}. It is on their page now as a card with YES and NO. Tell them in one sentence what it does and that the card is waiting; then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id.",
-                    ask.before()
+                    "{lead}gp {path} needs the person's yes first: {}. It is on their page now as a card with {}. Tell them in one sentence what it does and that the card is waiting; then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id.",
+                    ask.before(),
+                    asks::button_words(path, "and")
                 )
             } else {
                 format!(
@@ -1420,7 +1446,7 @@ fn held_answer(config: &Config, path: &str, built: &Built, a: &RunArgs) -> Optio
         },
         asks::Found::Open(v) => Some(Reply::refused(json!({
             "refused": if served {
-                format!("gp {path}'s change to what is already in the person's games waits for their yes: it is on their page as a card with YES and NO. Tell them what it changes, then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id. Setting confirmed_by_person doesn't replace their answer while the page is open.")
+                format!("gp {path}'s change to what is already in the person's games waits for their yes: it is on their page as a card with {}. Tell them what it changes, then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id. Setting confirmed_by_person doesn't replace their answer while the page is open.", asks::button_words(path, "and"))
             } else {
                 format!("gp {path}'s change to what is already in the person's games waits for their yes. No page is open for this home: show them what would change (the held change's diff, in {}), and if they say yes to it here, call again with confirmed_by_person: true.", v["held"]["dir"].as_str().unwrap_or("?"))
             },
@@ -2075,6 +2101,44 @@ mod tests {
         assert_eq!(r.json["command"], "gp --json registry publish /tmp/r");
     }
 
+    /// A gate's refusal names the buttons its card has on the page (LAND
+    /// IT IN GAME PRINTER, DON'T LAND IT YET, NO), not YES; any other
+    /// card's still has YES and NO (gate-card-words-name-its-buttons).
+    #[test]
+    fn a_gate_s_refusal_names_the_buttons_its_card_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let gp = fake_gp(dir.path(), "echo '{}'");
+        let c = config(dir.path(), &gp);
+        serve_page(&c);
+        let t: Tree = serde_json::from_value(json!({
+            "commands": [{"path": "tool gate", "about": "Land a patch to gp.", "help": "Land a patch to gp", "args": [
+                {"name": "patch", "long": "patch", "kind": "value", "type": "path", "required": true},
+                {"name": "message", "long": "message", "kind": "value", "type": "string"}
+            ]}],
+            "groups": [{"path": "tool", "about": "The tool."}]
+        }))
+        .unwrap();
+        let gate = json!({"command": "tool gate", "args": {"patch": "p.diff", "message": "m"}});
+        let card = "a card with LAND IT IN GAME PRINTER, DON'T LAND IT YET and NO";
+        // The first call makes the card; the second finds it open.
+        for _ in 0..2 {
+            let a: RunArgs = serde_json::from_value(gate.clone()).unwrap();
+            let r = run_in(&c, &t, a, &|_| false).unwrap();
+            assert!(r.is_error);
+            let why = r.json["refused"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{}", r.json));
+            assert!(why.contains(card), "{why}");
+            assert!(!why.contains("YES"), "{why}");
+        }
+        let r = call(
+            &c,
+            json!({"command": "registry publish", "args": {"target": "/tmp/r"}}),
+        );
+        let why = r.json["refused"].as_str().unwrap();
+        assert!(why.contains("a card with YES and NO"), "{why}");
+    }
+
     /// gp serve runs for the test's home: this process stands for it.
     fn serve_page(c: &Config) {
         crate::asks::mark_page_served(&c.home, 0).unwrap();
@@ -2402,6 +2466,37 @@ mod tests {
         let r = call(&c, json!({"command": "model"}));
         assert!(r.is_error);
         assert_eq!(r.json["commands"][0]["command"], "model gate");
+    }
+
+    /// A gate that stands in line for its lock past the call's limit isn't
+    /// stopped for it: the time its own record of the wait covers isn't the
+    /// call's (crate::lock_wait). One with no such record is stopped.
+    #[test]
+    fn a_calls_time_waiting_for_a_gate_lock_is_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let waits = crate::lock_wait::dir(dir.path());
+        std::fs::create_dir_all(&waits).unwrap();
+        // It waits 4 s for "the lock", closes its record (to the second)
+        // and works 0.2 s; the limit is 2 s.
+        let script = format!(
+            "f='{w}/s1.'$$'.0.json'; \
+             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":null}}' > \"$f\"; \
+             sleep 4; \
+             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":'$(date +%s)'000}}' > \"$f\"; \
+             sleep 0.2; echo done",
+            w = waits.display()
+        );
+        let sh = |s: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", s]).env("GP_HOME", dir.path());
+            c
+        };
+        let r = run_limited(sh(&script), Duration::from_secs(2)).unwrap();
+        assert!(!r.timed_out, "{r:?}");
+        assert_eq!((r.code, r.stdout.as_slice()), (Some(0), &b"done\n"[..]));
+        // A run with no record of a wait runs out its two seconds.
+        let r = run_limited(sh("sleep 4; echo done"), Duration::from_secs(2)).unwrap();
+        assert!(r.timed_out, "{r:?}");
     }
 
     #[test]

@@ -11,6 +11,7 @@ gp progress --template donkey-kong --run donkey-kong [--measure --module donkey-
 | `gp progress --template GAME [--run RUN] [--json]` | The ladder from what exists: the game's folder in the games checkout (or a folder holding model.toml), the run's model and scores, and the last measure. Reads only. A run is gp serve's: a game by its folder's name, whose model is its working copy (`$GP_HOME/work/serve/GAME/model/`) once there is one |
 | `gp progress ... --measure` | Also measures the heavy stages (below) and keeps the result in `$GP_HOME/work/progress/<game>/<run>.json`. `--playthrough ID` picks the full-game recording (or a baseline file); without it, the longest store recording of the game's ROMs. `--no-clips` and `--no-whole` leave parts out and keep what the last measure had. `--module` gives the game's module, for a model with hooks. `--no-save` shows the ladder with this measure and keeps nothing, so a trial (a short `--playthrough`, say) leaves the kept measure as it was |
 | `gp progress ... --write-ignore MAPPING` | Writes the last measure's RAM roles into a mapping file as its `[[ignore]]` list ([the ignore list](#the-memory-maps-ignore-list)). NES only: the roles come from a trace of the 6502 |
+| `gp progress ... --propose-mapping FILE` | Writes a proposed mapping row for each game-state byte the mapping doesn't name into FILE, never the mapping: [proposing the rest of the mapping](#proposing-the-rest-of-the-mapping) |
 | `gp progress --next [--template GAME] [--json]` | [What next](#what-next): where the port stands and the one next step, for the person and their agent |
 | `gp progress --next --copy NAME [--json]` | The same for one of the person's [copies](#copies-and-the-other-journeys): a theme they are making or a new game, by its name, or `theme/NAME` or `new/NAME` |
 
@@ -20,7 +21,7 @@ The code is `crates/gp-cli/src/progress.rs` (the ladder, from its facts alone, s
 
 `gp progress --next` answers "where are we, and what now?" for a person porting a game with their agent. The same answer is the status line under the page's header on every tab (`GET /api/next/GAME` on `gp serve`) and the MCP tool `next` ([mcp.md](mcp.md)). The owner asked for it on 2026-11-13: "i want a development loop that keeps prompting the person about what to do next, gives them clues if they seem lost, etc". The design is guided-loop.md in the owner's notes; this is its smallest first version, for porting on NES and arcade.
 
-It reads files and records only: the game's folder, the quest log and its sessions, the gate's scores (`$GP_HOME/work/refine/GAME/status.json`) or gp serve's background scores, the last `--measure`, and a published record (`$GP_HOME/work/published/GAME.json`, with its `link`; nothing writes it yet). It runs no score, ROM or build, so it answers in well under a second and a new conversation gets the same answer. It suggests and never starts work. Without `--template` it takes the game whose page was opened last, or the only game; with no game at all it reads the ROM folder and asks which file to bring over.
+It reads files and records only: the game's folder, the quest log and its sessions, the gate's scores (`$GP_HOME/work/refine/GAME/status.json`) or gp serve's background scores, the last `--measure`, and a published record (`$GP_HOME/work/published/GAME.json`, with its `link`), which `gp registry reindex` writes for each game version it newly lists, the link being `PAGE/p?g=NAME` on the page its `--page` (or `$GP_PAGE_ADDRESS`) names ([registry-backends.md](registry-backends.md)). It runs no score, ROM or build, so it answers in well under a second and a new conversation gets the same answer. It suggests and never starts work. Without `--template` it takes the game whose page was opened last, or the only game; with no game at all it reads the ROM folder and asks which file to bring over.
 
 The answer (`version` "next 3"; 2 added `steps` and `copies`, 3 added `open`, `halted` and each step's `id`, `touches` and `commands`):
 
@@ -127,6 +128,24 @@ Many RAM bytes the game changes hold nothing a model needs: the controller's bit
 | `state` | The rest: live across frames |
 
 A byte the mapping names never goes in the list. The stage also says how many bytes the list leaves out by role, how many are flagged for review, and when the last trace and the list disagree. Write the list again after the mapping or the playthrough changes.
+
+## Proposing the rest of the mapping
+
+Stage 2 fixes which bytes the mapping should name: the game-state bytes, those the playthrough changes in play less the ignore list's. `gp progress --template GAME --run RUN --propose-mapping FILE` proposes a mapping row for each of them the mapping doesn't name yet (issue 67, the first gap of issue 65). The bytes, how they group and what kind of number each holds are gp's, so the measure every score compares through isn't an agent's to choose. Only each row's model path is left to the agent, who names it into mapping.toml. The code is `crates/gp-cli/src/mapping_propose.rs`.
+
+It needs a measure (`--measure`), whose playthrough it plays again on the original, keeping each unnamed byte's value on every frame in play (the same window as the measure, `crate::progress_measure::histories`). `--playthrough` names another, and must for a measure taken on a baseline file. It never writes the mapping, and refuses FILE when FILE is the mapping. The rules, in this order:
+
+| Rule | When |
+|---|---|
+| One number of several bytes | Each byte's next more significant one changes only on frames the byte wraps (0xFx to 0x0x or back; 0x9x to 0x0x or back for decimal digits), and it wraps at least once. Either way round in memory |
+| `flag` | One byte holding 0 and one other value |
+| `names` | One byte holding at most 8 values, each held 16 frames or more on average; the values are listed for the agent to name |
+| `bcd` | Every value two decimal digits (both nibbles 9 or less), and at least 10 values for one byte |
+| `number` | The rest, `signed` when one byte crosses zero in steps of 32 or less and never holds 0x60 to 0xA0 |
+
+Each `[[proposal]]` in FILE has its `ram` (least significant first), `kind`, `values_seen`, `changes`, the first frame in play it changed on (`first_change`), its `values` when there are 8 or fewer, the RAM `labels` labels.toml has for its bytes, and a `[proposal.field]` that is a mapping field but for its empty `path` (a `bcd` field's bytes most significant first, as the field reads them). An arcade board's addresses are written from E000. The same measure and model write the same file.
+
+Its limits: a number whose low byte never wraps in the playthrough comes out as separate bytes; the slot tables' bytes are `gp track --propose-slots`'s and the level grid isn't proposed; a byte the title or attract frames use but play doesn't isn't seen.
 
 ## The whole game from the original's state
 

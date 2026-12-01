@@ -52,7 +52,34 @@ pub(crate) struct Bench {
     /// The clips to stop at their first split: clips the scorer knows the
     /// model played exactly before, so a split decides it.
     pub stop: BTreeSet<String>,
+    /// Each clip's seconds in [`score_each`], by ID: its run, or the
+    /// cache's read of it.
+    pub seconds: Arc<std::sync::Mutex<BTreeMap<String, f64>>>,
+    /// Once a scored clip is worse than an earlier score, no more clips
+    /// start (`gp corpus score --stop-at-worse`).
+    pub halt: Option<Arc<Halt>>,
 }
+
+/// Whether a clip's result, by its ID, is worse than an earlier score's.
+pub(crate) type WorseRule = Box<dyn Fn(&str, &Result<Ran>) -> bool + Send + Sync>;
+
+/// What `--stop-at-worse` stops on: whether a clip's result is worse than
+/// the earlier score's row for it, and whether one was.
+pub(crate) struct Halt {
+    pub worse: WorseRule,
+    pub hit: std::sync::atomic::AtomicBool,
+}
+
+impl Halt {
+    pub(crate) fn hit(&self) -> bool {
+        self.hit.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The error of a clip [`score_each`] didn't start because the pass had
+/// stopped at an earlier worse clip.
+pub(crate) const HALTED: &str =
+    "not scored: the pass stopped at an earlier clip that is worse than the earlier score";
 
 /// A start taken: the frame asked for or found, the start, and why it is
 /// quiet when it was found.
@@ -178,6 +205,8 @@ impl Bench {
             cache: cache.to_owned(),
             reads: false,
             stop: BTreeSet::new(),
+            seconds: Arc::default(),
+            halt: None,
         };
         let (m, _) = b.model()?;
         b.lifted_bytes = gp_interp::Bundle::new(&m, b.lifted(&m)?).to_bytes();
@@ -555,7 +584,23 @@ pub(crate) fn score_each(
     let ran = crate::pool::map(
         &order,
         Mine::default,
-        |mine, _, &i| score_one(b, model, text, started, &shared, mine, &list[i], cache),
+        |mine, _, &i| {
+            let s = &list[i];
+            if b.halt.as_ref().is_some_and(|h| h.hit()) {
+                return Err(anyhow::anyhow!(HALTED));
+            }
+            let t0 = std::time::Instant::now();
+            let r = score_one(b, model, text, started, &shared, mine, s, cache);
+            if let Ok(mut t) = b.seconds.lock() {
+                t.insert(s.id.clone(), t0.elapsed().as_secs_f64());
+            }
+            if let Some(h) = &b.halt
+                && (h.worse)(&s.id, &r)
+            {
+                h.hit.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            r
+        },
         &mut |k| progress(order[k], list.len(), &list[order[k]]),
     );
     // Back in the list's order.

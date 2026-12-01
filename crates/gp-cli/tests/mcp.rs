@@ -15,7 +15,12 @@ fn repo() -> PathBuf {
 }
 
 fn gp(home: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gp"));
+    gp_at(Path::new(env!("CARGO_BIN_EXE_gp")), home)
+}
+
+/// [`gp`] run from the file `bin`.
+fn gp_at(bin: &Path, home: &Path) -> Command {
+    let mut cmd = Command::new(bin);
     cmd.env("GP_HOME", home)
         .env_remove("GP_STORE")
         .env_remove("GP_ROM_DIR")
@@ -1775,6 +1780,75 @@ fn an_agent_follows_a_watch_session_to_bank_one() {
             "{tool} isn't logged:\n{inputs}"
         );
     }
+    drop(c.stdin.take());
+    let _ = c.child.wait();
+}
+
+/// Row mcp-moves-onto-the-published-build: a session's gp mcp, started as
+/// the home's `bin/gp`, moves onto a gp published while it runs, at the
+/// next request that comes with none running. The same process answers it
+/// on the new build and tells the client its tools changed, and its file
+/// for gp loop health names the new build.
+#[cfg(unix)]
+#[test]
+fn a_session_moves_onto_a_newly_published_gp() {
+    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (a, b) = (bin.join("gp-a"), bin.join("gp-b"));
+    fs::copy(env!("CARGO_BIN_EXE_gp"), &a).unwrap();
+    let link = bin.join("gp");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let mut c = connect_cmd(gp_at(&link, home.path()), &tmp.path().join("work"));
+    let before = c.request("tools/list", json!({}));
+    let tools = before["result"]["tools"].as_array().unwrap().len();
+    let record = gp_mcp::follow::file(home.path(), c.child.id());
+    let built = || -> PathBuf {
+        let v: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        PathBuf::from(v["build"].as_str().unwrap())
+    };
+    assert_eq!(built(), fs::canonicalize(&a).unwrap());
+
+    // Another build is published, as the gate does: the link swapped.
+    fs::copy(env!("CARGO_BIN_EXE_gp"), &b).unwrap();
+    let swap = bin.join("gp.new");
+    std::os::unix::fs::symlink(&b, &swap).unwrap();
+    fs::rename(&swap, &link).unwrap();
+    let mut methods = Vec::new();
+    let mut ask = |c: &mut Client, method: &str| -> Value {
+        c.next += 1;
+        let id = c.next;
+        c.send(&json!({"jsonrpc": "2.0", "id": id, "method": method}));
+        loop {
+            let mut line = String::new();
+            let n = c.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "the server closed stdout after {methods:?}");
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if m.get("method").is_none() && m["id"] == id {
+                return m;
+            }
+            methods.push(m["method"].as_str().unwrap_or_default().to_owned());
+        }
+    };
+    let after = ask(&mut c, "tools/list");
+    assert_eq!(
+        after["result"]["tools"].as_array().unwrap().len(),
+        tools,
+        "{after}"
+    );
+    ask(&mut c, "ping");
+    assert!(
+        methods
+            .iter()
+            .any(|m| m == "notifications/tools/list_changed"),
+        "{methods:?}"
+    );
+    assert!(c.child.try_wait().unwrap().is_none(), "the server ended");
+    assert_eq!(built(), fs::canonicalize(&b).unwrap());
+    // A tool runs on the new build.
+    let (r, err) = c.call("gp_commands", json!({"path": "mcp"}));
+    assert!(!err, "{r}");
     drop(c.stdin.take());
     let _ = c.child.wait();
 }

@@ -1477,6 +1477,7 @@ fn report_with(
             rom_check.map(|(_, p)| p.home.as_path()),
             &mut r,
         );
+        frame_checks(&folder, rules, &art_rel, &mut r);
     }
 
     // The lines added since gp-art 1 began (`#+`).
@@ -2272,8 +2273,12 @@ fn board_seen(
     let have: BTreeSet<&str> = k.names.iter().map(|(n, _)| n.as_str()).collect();
     let mut never: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
     let ruled = ruled_names(rules);
+    // A banked name (`NAME@BANK`) is the board's when its code's is.
+    fn base(n: &str) -> &str {
+        gp_look::board::split_banked(n).map_or(n, |(b, _)| b)
+    }
     for n in &ruled {
-        if n.starts_with("sprite-") && have.contains(n.as_str()) && !seen.contains_key(n) {
+        if n.starts_with("sprite-") && have.contains(base(n)) && !seen.contains_key(n) {
             never
                 .entry(line_of(text, n).unwrap_or(0))
                 .or_default()
@@ -2281,14 +2286,20 @@ fn board_seen(
         }
     }
     let total = never.values().map(Vec::len).sum::<usize>();
-    // A counter's cell its letter slot draws counts (kit-letter-slots).
-    let drawn = seen
+    // Pictures by the code's name: a banked name (`NAME@BANK`) counts as
+    // its code's.
+    let ruled_plain: BTreeSet<&str> = ruled.iter().map(|n| base(n)).collect();
+    let shown = seen
         .keys()
+        .filter(|n| gp_look::board::split_banked(n).is_none());
+    // A counter's cell its letter slot draws counts (kit-letter-slots).
+    let drawn = shown
+        .clone()
         .filter(|n| {
-            ruled.contains(n.as_str())
+            ruled_plain.contains(n.as_str())
                 || k.letters
                     .get(n.as_str())
-                    .is_some_and(|l| ruled.contains(l.as_str()))
+                    .is_some_and(|l| ruled_plain.contains(l.as_str()))
         })
         .count();
     if total > 0 {
@@ -2314,7 +2325,7 @@ fn board_seen(
         None,
         format!(
             "{drawn} of the {} board pictures the game showed in its recorded plays are drawn by the theme",
-            seen.len()
+            shown.count()
         ),
     );
 }
@@ -2357,9 +2368,12 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
     // theme names none of its own (kit-letter-slots).
     let drawn =
         |n: &str| pics.contains(n) || k.letters.get(n).is_some_and(|l| pics.contains(l.as_str()));
+    // A code's name in one colour bank (`NAME@BANK`) is counted with the
+    // code's own: the code's picture draws it where no banked one does.
     let left: Vec<&str> = seen
         .keys()
         .map(String::as_str)
+        .filter(|n| gp_look::board::split_banked(n).is_none())
         .filter(|n| !screen(n) && !drawn(n))
         .collect();
     if !left.is_empty() {
@@ -2573,10 +2587,15 @@ fn copies(
 /// unflipped). None for a stage, a screen, a glyph or a counter, and for an
 /// NES picture that isn't one of `poses` (a body's frames, by the kit).
 fn original_body(b: &Built, name: &str, poses: Option<&BTreeSet<String>>) -> Option<[f64; 4]> {
-    let ink = if let Some(rest) = name.strip_prefix("sprite-") {
+    // A code's picture in one colour bank (`NAME@BANK`) is drawn in its bank.
+    let (name_of, flags) = match gp_look::board::split_banked(name) {
+        Some((base, bank)) => (base, bank),
+        None => (name, 0),
+    };
+    let ink = if let Some(rest) = name_of.strip_prefix("sprite-") {
         let art = b.board_art.as_ref()?;
         let code = u16::from_str_radix(rest.rsplit_once('-')?.1, 16).ok()?;
-        let level = (0..b.board_art_levels()).find_map(|l| art.sprite_rgba(l, code, 0))?;
+        let level = (0..b.board_art_levels()).find_map(|l| art.sprite_rgba(l, code, flags))?;
         let mut img = Rgba::new(32, 32);
         for (i, p) in level.iter().enumerate() {
             img.set(i as u32 % 32, i as u32 / 32, *p);
@@ -2731,6 +2750,81 @@ fn body_check(
 /// for that game picture (`placed NAME...`, or `hand`). Its `sheets` line names the
 /// sheets.json; where that file is on this machine, each cell is held to
 /// the game pictures sheets.json says it stands for.
+/// The frame checks `gp theme fit --large` ran on each picture it fitted
+/// (crate::theme_frame_checks, its record in the theme folder): a picture
+/// that failed one, while its file is the one checked, is a warning to
+/// make it again; one changed since is a note that the checks don't hold
+/// for it.
+fn frame_checks(folder: &Folder, rules: &ArtRules, art_rel: &str, r: &mut Report) {
+    use crate::theme_frame_checks::{CHECKS_FILE, hash, read_line};
+    let path = folder.theme.join(CHECKS_FILE);
+    let Ok(t) = fs::read_to_string(&path) else {
+        return;
+    };
+    let rel = folder.rel(&path);
+    let record: BTreeMap<String, (String, String, Vec<String>)> = t
+        .lines()
+        .skip(1)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(read_line)
+        .map(|(n, c, s, f)| (n, (c, s, f)))
+        .collect();
+    let (mut pass, mut fail, mut changed) = (0usize, Vec::new(), Vec::new());
+    let mut cells: BTreeSet<&str> = BTreeSet::new();
+    for p in &rules.pics {
+        let Some((cell, sha, found)) = record.get(&p.build) else {
+            continue;
+        };
+        let now = fs::read(folder.theme.join(&p.art.art))
+            .map(|b| hash(&b))
+            .unwrap_or_default();
+        if &now != sha {
+            changed.push(p.build.as_str());
+        } else if found.is_empty() {
+            pass += 1;
+        } else {
+            cells.insert(cell);
+            fail.push(format!("{} (cell {cell}): {}", p.build, found.join("; ")));
+        }
+    }
+    if !fail.is_empty() {
+        let n = fail.len();
+        r.add(
+            Group::Fit,
+            Level::Warning,
+            Some(&rel),
+            None,
+            format!(
+                "{n} of {} pictures fit checked fail a frame check (outline, key colour, light rim, colours against the character's reference, the original's pens); make them again (`gp theme generate ... --again --only {}`), then fit again: {}",
+                n + pass,
+                cells.into_iter().collect::<Vec<_>>().join(","),
+                fail.join("; ")
+            ),
+        );
+    } else if pass > 0 {
+        r.add(
+            Group::Fit,
+            Level::Ok,
+            Some(&rel),
+            None,
+            format!("{pass} pictures pass the frame checks fit ran on them (outline, key colour, light rim, colours against the character's reference, the original's pens)"),
+        );
+    }
+    if !changed.is_empty() {
+        r.add(
+            Group::Fit,
+            Level::Note,
+            Some(art_rel),
+            None,
+            format!(
+                "{} pictures changed since fit checked them, so its frame checks don't hold for them: fit again to check them: {}",
+                changed.len(),
+                changed.join(", ")
+            ),
+        );
+    }
+}
+
 fn made_from(
     folder: &Folder,
     rules: &ArtRules,
@@ -4621,6 +4715,55 @@ mod tests {
             .filter(|f| f.level == Level::Problem)
             .map(|f| f.text.clone())
             .collect()
+    }
+
+    /// The frame checks fit recorded: a failed one is a warning naming the
+    /// cell to make again, a picture changed since a note, and all passing
+    /// an ok.
+    #[test]
+    fn the_checks_fit_ran_on_each_frame_are_reported() {
+        use crate::theme_frame_checks::{CHECKS_FILE, CHECKS_FORMAT, hash};
+        let t = tempfile::tempdir().unwrap();
+        let art = "gp-art 1\nscale 4\npic sprite-rooftop-01 art/a.png 32 32 0 0\npic sprite-rooftop-02 art/b.png 32 32 0 0\n";
+        put(t.path(), "theme/art.txt", art.as_bytes());
+        put(t.path(), "theme/art/a.png", b"a");
+        put(t.path(), "theme/art/b.png", b"b");
+        let rules = ArtRules::read(art).unwrap();
+        let folder = Folder::of(t.path());
+        let run = |record: String| {
+            put(t.path(), &format!("theme/{CHECKS_FILE}"), record.as_bytes());
+            let mut r = Report::default();
+            frame_checks(&folder, &rules, "theme/art.txt", &mut r);
+            r.found
+                .iter()
+                .map(|f| (f.level, f.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (hash(b"a"), hash(b"b"));
+        let found = run(format!(
+            "{CHECKS_FORMAT}\nsprite-rooftop-01 C {a} key: 20 key-colour pixels left | rim: a light rim\nsprite-rooftop-02 D {b} ok\n"
+        ));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, Level::Warning, "{found:?}");
+        assert!(
+            found[0].1.contains("1 of 2 pictures")
+                && found[0].1.contains("--only C")
+                && found[0]
+                    .1
+                    .contains("key: 20 key-colour pixels left; rim: a light rim"),
+            "{found:?}"
+        );
+        let found = run(format!(
+            "{CHECKS_FORMAT}\nsprite-rooftop-01 C {b} key: 20\nsprite-rooftop-02 D {b} ok\n"
+        ));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].0, Level::Ok, "{found:?}");
+        assert!(
+            found[1].0 == Level::Note
+                && found[1].1.contains("changed since fit checked them")
+                && found[1].1.contains("sprite-rooftop-01"),
+            "{found:?}"
+        );
     }
 
     /// A theme whose `pic` lines don't say where their pictures came

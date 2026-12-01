@@ -44,8 +44,9 @@ build:
 # (scripts/release/build.sh; site/src/content/docs/install.md). PAGE is the
 # built public page to carry, default the newest that passed the release
 # check. Another system's target needs its linker, so the release workflow
-# builds each on its own runner, except the Intel Mac's, which an Apple
-# silicon Mac builds too. Publishes nothing: no tag, no upload, no push.
+# builds each on its own runner (it has no Intel Mac build; an Apple silicon
+# Mac can build one with --target x86_64-apple-darwin). Publishes nothing: no
+# tag, no upload, no push.
 #   just release-build OUT [--target TARGET] [PAGE]
 release-build OUT *ARGS:
     scripts/release/build.sh {{quote(OUT)}} {{ARGS}}
@@ -138,16 +139,20 @@ mosshop:
 # --no-deps: their dependencies (build, mosshop) ran once, here, so no lane
 # rewrites the Moss Hop ROM another reads. The lanes run gp from a copy
 # (target/check-bin/gp, as GP_CHECK_BIN), since the tests' cargo builds
-# write a different gp to target/ while other lanes run it.
+# write a different gp to target/ while other lanes run it. Each line that
+# runs gp sets GP_CHECK_RUN to this just's pid ($PPID of the line's
+# shell), so an agent's or a worker's shell runs the check whole: a gp
+# with that just above it is the check's own line, not the agent's call
+# (gp_mcp::steps::in_check).
 check: _hook-enabled build mosshop
     scripts/check/step.sh fmt cargo fmt --all --check
     mkdir -p {{quote(assets)}}
-    scripts/check/step.sh assets-lift {{gp}} assets lift {{quote(mosshop_rom)}} --map assets/mosshop.toml -o {{quote(assets)}} --force
-    scripts/check/step.sh assets-pack {{gp}} assets pack {{quote(assets)}} --check {{quote(mosshop_rom)}}
+    GP_CHECK_RUN=$PPID scripts/check/step.sh assets-lift {{gp}} assets lift {{quote(mosshop_rom)}} --map assets/mosshop.toml -o {{quote(assets)}} --force
+    GP_CHECK_RUN=$PPID scripts/check/step.sh assets-pack {{gp}} assets pack {{quote(assets)}} --check {{quote(mosshop_rom)}}
     mkdir -p {{quote(target / "check-bin")}}
     cp {{gp}} {{quote(target / "check-bin" / "gp.new")}}
     mv {{quote(target / "check-bin" / "gp.new")}} {{quote(target / "check-bin" / "gp")}}
-    GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/parallel.sh {{quote(target / "check-lanes")}} \
+    GP_CHECK_RUN=$PPID GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/parallel.sh {{quote(target / "check-lanes")}} \
         "rust=just --no-deps _check-rust" \
         "tests=just --no-deps _check-tests"
     @echo "just check: passed"
@@ -156,16 +161,17 @@ check: _hook-enabled build mosshop
 # minutes: the editor, web parity, the player in a browser, the mechanic
 # page and the public page's sections that need no ROM. CI runs them after `just check`; run them by hand when you change
 # scripts/web, editor, mechanic or the play and web crates. No ROM, no games
-# checkout: Moss Hop only.
+# checkout: Moss Hop only. Each line marks its gp as the check's, as check's
+# do (GP_CHECK_RUN).
 check-web: build mosshop
-    scripts/check/step.sh editor just --no-deps editor
-    scripts/check/step.sh web-parity just --no-deps web-parity
-    scripts/check/step.sh play-web just --no-deps play-web
-    scripts/check/step.sh mechanic-page just --no-deps mechanic-page
-    scripts/check/step.sh test-pages scripts/web/test-pages.sh {{quote(target / "test-pages")}}
-    scripts/check/step.sh page-no-roms just --no-deps page-no-roms
-    scripts/check/step.sh test-parallel scripts/check/test-parallel.sh {{quote(target / "test-parallel")}}
-    scripts/check/step.sh check-vendor just --no-deps check-vendor
+    GP_CHECK_RUN=$PPID scripts/check/step.sh editor just --no-deps editor
+    GP_CHECK_RUN=$PPID scripts/check/step.sh web-parity just --no-deps web-parity
+    GP_CHECK_RUN=$PPID scripts/check/step.sh play-web just --no-deps play-web
+    GP_CHECK_RUN=$PPID scripts/check/step.sh mechanic-page just --no-deps mechanic-page
+    GP_CHECK_RUN=$PPID scripts/check/step.sh test-pages scripts/web/test-pages.sh {{quote(target / "test-pages")}}
+    GP_CHECK_RUN=$PPID scripts/check/step.sh page-no-roms just --no-deps page-no-roms
+    GP_CHECK_RUN=$PPID scripts/check/step.sh test-parallel scripts/check/test-parallel.sh {{quote(target / "test-parallel")}}
+    GP_CHECK_RUN=$PPID scripts/check/step.sh check-vendor just --no-deps check-vendor
     @echo "just check-web: passed"
 
 # check's lanes. The Rust lane: clippy, the generated files, Moss Hop's

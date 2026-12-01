@@ -102,6 +102,7 @@ mod loop_batch;
 mod loop_cmd;
 mod loop_hook;
 mod loop_train;
+mod mapping_propose;
 mod mcp;
 #[cfg(test)]
 mod mcp_keeps_up;
@@ -200,12 +201,15 @@ mod template_original;
 mod testroms;
 mod theme;
 mod theme_apng;
+mod theme_approve;
 mod theme_board;
 mod theme_board_kit;
+mod theme_cast;
 mod theme_coverage;
 mod theme_fit;
 mod theme_fit_dry;
 mod theme_fit_large;
+mod theme_frame_checks;
 mod theme_frame_words;
 mod theme_generate;
 mod theme_geometry;
@@ -236,6 +240,7 @@ mod theme_words;
 mod tool_gate;
 mod tool_guard;
 mod tool_release;
+mod trace;
 mod track;
 mod translate;
 mod trees;
@@ -836,8 +841,8 @@ enum AssetsCmd {
         /// model. Kept when the map has them already.
         #[arg(long)]
         code: bool,
-        /// Compare the map's section with the ROM's instead of writing it:
-        /// exit 1 when it is stale.
+        /// Compare the map's section with the ROM's instead of writing it,
+        /// and write nothing: exit 1 when it is stale.
         #[arg(long)]
         check: bool,
     },
@@ -999,6 +1004,7 @@ enum ModelCmd {
     /// either isn't in it.
     Fmt {
         dir: PathBuf,
+        /// Write nothing; exit 1 if either file isn't in canonical form.
         #[arg(long)]
         check: bool,
     },
@@ -1351,6 +1357,55 @@ enum GameCmd {
 enum PackageCmd {
     /// Print the hash of a package folder's hook code.
     Hooks { dir: std::path::PathBuf },
+    /// Print the changed package folders of the checkout, one a line
+    /// (docs/packages.md, "Which packages changed"). A file is the nearest
+    /// package folder's above it, so a theme's file is the theme's; a
+    /// game's roms.toml or package.toml takes the packages inside it with
+    /// it; a file outside every package is sorted by the checkout's
+    /// changed.toml (`every`: a change to every package; `none`: to none;
+    /// in neither: every package, said on stderr). A deleted package is
+    /// printed with a line saying it is gone. Give one of --staged,
+    /// --since or --since-pass.
+    #[command(group(clap::ArgGroup::new("since_what").required(true).args(["staged", "since", "since_pass"])))]
+    Changed {
+        /// Any folder in the checkout (default: this one).
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The packages with staged changes. Example: --staged
+        #[arg(long)]
+        staged: bool,
+        /// The packages that differ between REV and HEAD. A REV that is no
+        /// commit here, or all zeros (a first push's), is every package,
+        /// said on stderr. Example: --since origin/main
+        #[arg(long, value_name = "REV")]
+        since: Option<String>,
+        /// The packages changed since their last pass under NAME (`gp
+        /// package passed NAME DIR...`), or never passed. A pass recorded
+        /// by another gp version counts as a change. Example: --since-pass
+        /// check-all
+        #[arg(long, value_name = "NAME")]
+        since_pass: Option<String>,
+        /// With --since-pass: a pass by another gp version still counts.
+        #[arg(long, requires = "since_pass")]
+        same_gp_ok: bool,
+        /// Only the packages whose hook code changed (a file under their
+        /// ext/, which `gp package hooks` hashes); with every package
+        /// changed, every package with hook code. Gone ones aren't printed.
+        #[arg(long)]
+        module: bool,
+    },
+    /// Record that package folders passed a check under NAME, as they are
+    /// now (their files, their games' ROM entries, the checked files
+    /// outside them and this gp's version), for `gp package changed
+    /// --since-pass NAME`. Kept in
+    /// $GP_HOME/work/package-passes/REPO/NAME.json.
+    Passed {
+        /// The check's name. Example: check-all
+        name: String,
+        /// The package folders that passed.
+        #[arg(required = true)]
+        dirs: Vec<PathBuf>,
+    },
     /// Sort every file and every field of a package folder into four
     /// buckets: ours, reference, from the ROM and needs rewrite. Compares
     /// with each ROM of its `[[rom.entry]]` found by hash in $GP_ROM_DIR
@@ -1932,6 +1987,32 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Serve { opts } => serve::run(opts, &gp_evidence::Paths::from_env()?),
         Cmd::Package { cmd } => match cmd {
             PackageCmd::Hooks { dir } => package::hooks(dir),
+            PackageCmd::Changed {
+                root,
+                staged,
+                since,
+                since_pass,
+                same_gp_ok,
+                module,
+            } => {
+                let paths = gp_evidence::Paths::from_env()?;
+                let how = match (since, since_pass) {
+                    (Some(rev), _) => package::changed::Since::Rev(rev),
+                    (None, Some(name)) => package::changed::Since::Pass {
+                        name,
+                        same_gp_ok: *same_gp_ok,
+                    },
+                    (None, None) => {
+                        debug_assert!(*staged);
+                        package::changed::Since::Staged
+                    }
+                };
+                package::changed::changed_cmd(root.as_deref(), &how, *module, &paths.home)
+            }
+            PackageCmd::Passed { name, dirs } => {
+                let paths = gp_evidence::Paths::from_env()?;
+                package::changed::passed_cmd(name, dirs, &paths.home)
+            }
             PackageCmd::Scan {
                 dir,
                 rom,
@@ -2102,8 +2183,13 @@ fn main() -> ExitCode {
     // Which workflow and step the command is, on stderr (GP_NO_HINTS=1 hides it).
     hints::print(&name);
     // A loop worker writes through gp_run only (gp_mcp::steps::worker_shell_write).
-    let read =
-        gp_mcp::policy::row(&name).is_some_and(|r| matches!(r.rule, gp_mcp::policy::Rule::Read));
+    // A read is the call's: a write given the flag that makes it write
+    // nothing (--check, --dry-run: gp_mcp::policy::READS_WITH) is one too.
+    let commands = <Cli as clap::CommandFactory>::command();
+    let read = gp_mcp::policy::row(&name).is_some_and(|r| {
+        let (given, _) = agent_shell::call_of(&commands, &matches);
+        gp_mcp::policy::reads(r, &|n| given.contains(n))
+    });
     // gp's own front ends and the loop's controls run as they are: the
     // worker's MCP server (gp mcp) is how its writes go through gp_run.
     let exempt = matches!(
@@ -2119,9 +2205,7 @@ fn main() -> ExitCode {
     }
     // An agent's own shell gets gp_run's decision (agent_shell): what
     // gp_run would hold, ask or refuse is refused, with the way through it.
-    if let Some(why) =
-        agent_shell::check(&<Cli as clap::CommandFactory>::command(), &matches, &name)
-    {
+    if let Some(why) = agent_shell::check(&commands, &matches, &name) {
         eprintln!("{why}");
         return ExitCode::from(3);
     }
