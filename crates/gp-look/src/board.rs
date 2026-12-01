@@ -436,6 +436,42 @@ pub fn sprite_name(entity: &str, code: u16) -> String {
     format!("sprite-{entity}-{code:02x}")
 }
 
+/// By body: the figure it is part of on this frame ([`gp_present::Scene`]'s
+/// `figure`). A body of one sprite whose picture a `#+ with` rule names
+/// (`held`) is a part another body draws beside it (a mug's half the board
+/// draws as its own entity beside each drinker): it is part of the figure
+/// of the nearest body with a sprite touching it, one that isn't such a part
+/// too; every other body is a figure of its own. `names_of` gives each
+/// body's pictures the theme draws, `boxes` the top left corner of each of
+/// its sprites (row drinkers-share-the-mug-half-picture).
+#[must_use]
+pub fn part_figures(
+    names_of: &[Vec<String>],
+    boxes: &[Vec<[i64; 2]>],
+    held: &dyn Fn(&str) -> bool,
+) -> Vec<usize> {
+    let [sw, sh] = SPRITE_SIZE.map(i64::from);
+    let part: Vec<bool> = names_of
+        .iter()
+        .zip(boxes)
+        .map(|(names, at)| names.len() == 1 && at.len() == 1 && held(&names[0]))
+        .collect();
+    (0..names_of.len())
+        .map(|b| {
+            if !part[b] {
+                return b;
+            }
+            let [x, y] = boxes[b][0];
+            (0..boxes.len())
+                .filter(|&o| o != b && !part[o])
+                .flat_map(|o| boxes[o].iter().map(move |q| (o, q)))
+                .filter(|(_, q)| (q[0] - x).abs() <= sw && (q[1] - y).abs() <= sh)
+                .min_by_key(|(o, q)| ((q[0] - x).pow(2) + (q[1] - y).pow(2), *o))
+                .map_or(b, |(o, _)| o)
+        })
+        .collect()
+}
+
 /// The name a theme gives a counter's cell: `counter-score-7` for a digit
 /// of a counter drawn as digits, `counter-lives` for the tile a counter
 /// drawn as a tile repeated repeats.
@@ -1974,16 +2010,23 @@ impl BoardArt {
         // head snapped back to the board's), each a draw after the bodies.
         let mut chosen: Vec<Option<Option<usize>>> = vec![None; n];
         let mut more: Vec<(usize, Option<usize>, gp_present::Draw, u32)> = Vec::new();
+        // By body: the names of the sprites the theme draws for it, and
+        // where each of its sprites is drawn.
+        let mut names_of: Vec<Vec<String>> = vec![Vec::new(); n];
+        let mut boxes: Vec<Vec<[i64; 2]>> = vec![Vec::new(); n];
         for d in &full.drawn {
             if unseen.get(d.body).copied().unwrap_or(false) {
                 continue;
             }
+            if let Some(v) = boxes.get_mut(d.body) {
+                v.push([d.rect[0], d.rect[1]]);
+            }
             let entity = &self.kind_names[d.kind];
-            if let (Some(p), Some(b)) = (
-                pic(&banked_sprite_name(entity, d.code, d.flags))
-                    .or_else(|| pic(&sprite_name(entity, d.code))),
-                bodies.get_mut(d.body),
-            ) {
+            let named = Some(banked_sprite_name(entity, d.code, d.flags))
+                .filter(|b| pic(b).is_some())
+                .unwrap_or_else(|| sprite_name(entity, d.code));
+            if let (Some(p), Some(b)) = (pic(&named), bodies.get_mut(d.body)) {
+                names_of[d.body].push(named);
                 if let (Some(Some(prev)), Some(prev_part)) = (b.as_ref().map(Some), chosen[d.body])
                 {
                     more.push((d.body, prev_part, *prev, order[d.body]));
@@ -2104,11 +2147,18 @@ impl BoardArt {
             .and_then(pic);
         // Each of a body's other sprites is a figure with the body, so a
         // `#+ with` rule of a part every guest shares holds by the guest.
-        let mut figure: Vec<usize> = (0..n).collect();
+        let with_rules: std::collections::BTreeSet<&str> = theme
+            .art
+            .rules
+            .with_figure
+            .iter()
+            .map(|o| o.rule.build())
+            .collect();
+        let mut figure = part_figures(&names_of, &boxes, &|name| with_rules.contains(name));
         for (b, _, d, o) in &more {
             bodies.push(Some(*d));
             order.push(*o);
-            figure.push(*b);
+            figure.push(figure[*b]);
         }
         let all = bodies.len();
         let scene = gp_present::Scene {
@@ -4867,6 +4917,45 @@ asset = "stage2"
     /// look coverage` reads from `kept`). A plain `pic sprite-player-01`
     /// gives both bodies the theme's 1 (row
     /// pic-for-a-shared-part-by-its-figure).
+    /// A mug's half the board draws as a body of its own (a part entity's
+    /// 24) beside a drinker is part of that drinker's figure, the nearest
+    /// body touching it, so its `#+ with` rule holds by the drinker: one
+    /// beside the rider (1f), another beside the server (41, his legs 0f a
+    /// sprite of the same body); one far from everyone, and a body whose
+    /// picture no with rule names, stay figures of their own (row
+    /// drinkers-share-the-mug-half-picture).
+    #[test]
+    fn a_part_body_beside_a_figure_takes_its_with_rule() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let names_of = vec![
+            names(&["sprite-guest-1f@3"]),
+            names(&["sprite-part-24"]),
+            names(&["sprite-server-41", "sprite-part-0f"]),
+            names(&["sprite-part-24"]),
+            names(&["sprite-part-24"]),
+            names(&["sprite-lamp-05"]),
+        ];
+        let boxes = vec![
+            vec![[40, 100]],
+            vec![[72, 100]],
+            vec![[150, 60], [150, 92]],
+            vec![[182, 58]],
+            vec![[300, 200]],
+            vec![[104, 104]],
+        ];
+        let held = |n: &str| n == "sprite-part-24";
+        assert_eq!(
+            part_figures(&names_of, &boxes, &held),
+            [0, 0, 2, 2, 4, 5],
+            "each half is its nearest drinker's, not the lamp's a little further; the lamp is its own"
+        );
+        assert_eq!(
+            part_figures(&names_of, &boxes, &|_| false),
+            [0, 1, 2, 3, 4, 5],
+            "with no with rule every body is its own figure"
+        );
+    }
+
     #[test]
     fn a_shared_part_is_the_themes_only_in_the_figures_its_with_line_names() {
         let dir = tempfile::tempdir().unwrap();

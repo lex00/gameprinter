@@ -1242,43 +1242,130 @@ pub(crate) fn picture_owners(
 /// A cast member: its slot and its place in the slot's `cast`.
 pub(crate) type Member = Option<(String, usize)>;
 
-/// The figure parts several cast members draw (a hand every guest draws
-/// beside his own body): by the part's picture, by the member of the cells
-/// listing it (`member`, the kit's cast member its pose words are of), the
-/// member's other parts in those cells, less any part shared too. Those
-/// are the pictures a `#+ with` line names, so the part's picture one
-/// member's cell gives holds only in that member's figure, and every other
-/// figure keeps its own (row pic-for-a-shared-part-by-its-figure). A part
-/// of one member's figures alone, or of cells of no member, isn't listed.
+/// A figure a cell draws: the cell's slot and its cast member there.
+pub(crate) type FigureKey = (String, Member);
+
+/// What a figure part is keyed by among the figures: a board sprite's
+/// code (`sprite-ENTITY-CODE[@BANK]`'s CODE, the same picture whichever
+/// entity the board draws it as), any other picture by its name.
+pub(crate) fn part_key(picture: &str) -> &str {
+    let body = picture.split_once('@').map_or(picture, |(b, _)| b);
+    match body.strip_prefix("sprite-") {
+        Some(rest) => rest.rsplit_once('-').map_or(body, |(_, code)| code),
+        None => body,
+    }
+}
+
+/// The figure parts several figures draw (a hand every guest draws beside
+/// his own body; a mug's half one drinker's slot draws and another's):
+/// by the part's key ([`part_key`], so the same sprite code under two
+/// entities' names is one part), by the figure of the cells listing it
+/// (the cell's slot and `member`, the kit's cast member its pose words are
+/// of), the figure's other parts in those cells, less any part shared too.
+/// Those are the pictures a `#+ with` line names, so the part's picture one
+/// figure's cell gives holds only in that figure, and every other figure
+/// keeps its own (rows pic-for-a-shared-part-by-its-figure and
+/// drinkers-share-the-mug-half-picture). A part of one figure's cells
+/// alone isn't listed.
 pub(crate) fn shared_parts(
     cells: &[&SheetCell],
     member: &dyn Fn(&SheetCell) -> Member,
-) -> BTreeMap<String, BTreeMap<Member, BTreeSet<String>>> {
-    let mut by: BTreeMap<String, BTreeMap<Member, BTreeSet<String>>> = BTreeMap::new();
+) -> BTreeMap<String, BTreeMap<FigureKey, BTreeSet<String>>> {
+    let mut by: BTreeMap<String, BTreeMap<FigureKey, BTreeSet<String>>> = BTreeMap::new();
     for c in cells {
-        let m = member(c);
+        let m = (c.slot.clone(), member(c));
         for p in &c.parts {
+            let key = part_key(&p.picture);
             let beside = by
-                .entry(p.picture.clone())
+                .entry(key.to_owned())
                 .or_default()
                 .entry(m.clone())
                 .or_default();
             beside.extend(
                 c.parts
                     .iter()
-                    .filter(|o| o.picture != p.picture)
+                    .filter(|o| part_key(&o.picture) != key)
                     .map(|o| o.picture.clone()),
             );
         }
     }
-    by.retain(|_, m| m.len() > 1 && m.keys().any(Option::is_some));
+    by.retain(|_, m| m.len() > 1);
     let shared: BTreeSet<String> = by.keys().cloned().collect();
     for m in by.values_mut() {
         for beside in m.values_mut() {
-            beside.retain(|n| !shared.contains(n));
+            beside.retain(|n| !shared.contains(part_key(n)));
         }
     }
     by
+}
+
+/// Where a fitted part's picture goes for another entity whose frames show
+/// its code ([`copy_for`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CopyTo {
+    /// Under the other entity's name, held to the figure by `#+ with`
+    /// these pictures when it has any.
+    Name(String, Vec<String>),
+    /// Beside another figure's own picture of that name: a `#+ with` line
+    /// of this figure's pictures, so each figure draws its own.
+    Beside(String, Vec<String>),
+    /// Not copied: the figure isn't drawn there, or another figure's
+    /// cell fits that name and this part holds to no figure.
+    Not,
+}
+
+/// Where the picture of a part fitted from `from`'s cell goes for another
+/// entity's name of its code, `to` (banked as the part is) and `plain` (its
+/// board name): `with`, the pictures the part's `#+ with` line names (none
+/// for a part of one figure); `to_slot`'s name of a code its frames show
+/// (`in_slot`); `owners`, by plain picture name, the figures whose cells
+/// list it; `named`, whether the theme's rules draw a name. A name another
+/// figure's cell fits is that figure's: this part's picture goes beside it
+/// under the name that figure's line has, held by this figure's pictures,
+/// and with none it isn't copied (row drinkers-share-the-mug-half-picture:
+/// approving the cowboy's drink put his mug's half under the bartender's
+/// name, beside every drinker of that bank). Elsewhere a held part's copy
+/// names this figure's pictures and their copies in that entity, and isn't
+/// made where that entity shows none of them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_for(
+    to: &str,
+    plain: &str,
+    from: &FigureKey,
+    with: &[String],
+    owners: &BTreeMap<String, BTreeSet<FigureKey>>,
+    in_slot: &dyn Fn(&str) -> Option<String>,
+    named: &dyn Fn(&str) -> bool,
+) -> CopyTo {
+    let others = owners
+        .get(plain)
+        .is_some_and(|f| f.iter().any(|k| k != from));
+    if others {
+        if with.is_empty() {
+            return CopyTo::Not;
+        }
+        // The other figure's line's name: the banked one where the theme
+        // draws it (it would hide a plain one in that bank), else plain.
+        let name = if named(to) { to } else { plain };
+        return CopyTo::Beside(name.to_owned(), with.to_vec());
+    }
+    if with.is_empty() {
+        return CopyTo::Name(to.to_owned(), Vec::new());
+    }
+    let bank = to.split_once('@').map(|(_, b)| b);
+    let mapped: Vec<String> = with
+        .iter()
+        .filter_map(|w| in_slot(part_key(w)))
+        .map(|n| match bank {
+            Some(b) => format!("{n}@{b}"),
+            None => n,
+        })
+        .filter(|n| !with.contains(n))
+        .collect();
+    if mapped.is_empty() {
+        return CopyTo::Not;
+    }
+    CopyTo::Name(to.to_owned(), with.iter().cloned().chain(mapped).collect())
 }
 
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
@@ -1409,6 +1496,18 @@ pub(crate) fn fit_large(
     // By a fitted picture of a part several cast members share: the
     // pictures its `#+ with` line names, the cell's member's own parts.
     let mut with_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // By a part picture fitted now: the figure of the cell it came from.
+    let mut figure_of: BTreeMap<String, FigureKey> = BTreeMap::new();
+    // By a part's plain picture name: the figures whose cells list it.
+    let mut owners: BTreeMap<String, BTreeSet<FigureKey>> = BTreeMap::new();
+    for c in manifest.sheets.iter().flat_map(|s| &s.cells) {
+        for p in &c.parts {
+            owners
+                .entry(p.picture.clone())
+                .or_default()
+                .insert((c.slot.clone(), member_of(c)));
+        }
+    }
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -1580,7 +1679,10 @@ pub(crate) fn fit_large(
                     let (img, top, bottom) = grow_part(&img, &loose, scale);
                     let (whole, _, _) = grow_part(&whole, &loose, scale);
                     let [sw, sh] = gp_look::board::SPRITE_SIZE;
-                    if let Some(beside) = shared.get(&name).and_then(|m| m.get(&member_of(c)))
+                    figure_of.insert(out_name.clone(), (c.slot.clone(), member_of(c)));
+                    if let Some(beside) = shared
+                        .get(part_key(&name))
+                        .and_then(|m| m.get(&(c.slot.clone(), member_of(c))))
                         && !beside.is_empty()
                     {
                         with_of
@@ -1702,9 +1804,19 @@ pub(crate) fn fit_large(
     // drinks and throws: owner 2026-11-29, his body still the old sprite
     // there): each sprite picture drawn now is drawn under every other
     // entity whose frames show its code, unless the theme draws that name.
+    // A held part's copy beside another figure's own picture of that name:
+    // its name, the pictures its `#+ with` line names, its picture.
+    let mut beside: Vec<(String, Vec<String>, Drawn)> = Vec::new();
+    // Names an earlier fit copied a part to that this one doesn't: their
+    // old unheld lines go.
+    let mut not_copied: BTreeSet<String> = BTreeSet::new();
     if let Some(l) = local.as_ref() {
         let own = own_pictures(&theme, &rules);
-        let mut more: Vec<(String, Drawn)> = Vec::new();
+        let named = |n: &str| {
+            rules.pics.iter().any(|p| p.build == n)
+                || rules.with_figure.iter().any(|w| w.rule.build() == n)
+        };
+        let mut more: Vec<(String, Drawn, Vec<String>)> = Vec::new();
         for (name, d) in &drawn {
             let Some(rest) = name.strip_prefix("sprite-") else {
                 continue;
@@ -1720,12 +1832,10 @@ pub(crate) fn fit_large(
                     continue;
                 }
                 // The board's name of the slot's sprite at this code.
-                let Some(plain) = kit
-                    .art
-                    .iter()
-                    .find(|a| a.id == *slot_id)
-                    .and_then(|a| crate::theme_board_kit::picture(&m, a, code))
-                else {
+                let Some(slot) = kit.art.iter().find(|a| a.id == *slot_id) else {
+                    continue;
+                };
+                let Some(plain) = crate::theme_board_kit::picture(&m, slot, code) else {
                     continue;
                 };
                 if plain == body_name(name) {
@@ -1749,6 +1859,38 @@ pub(crate) fn fit_large(
                 if drawn.contains_key(&n) || own.contains(&n) {
                     continue;
                 }
+                // A part of a figure goes where that figure is drawn, and
+                // never in place of another figure's own picture.
+                let to = match figure_of.get(name) {
+                    Some(from) => copy_for(
+                        &n,
+                        &plain,
+                        from,
+                        with_of.get(name).map_or(&[][..], Vec::as_slice),
+                        &owners,
+                        &|c: &str| {
+                            codes
+                                .iter()
+                                .any(|k| k == c)
+                                .then(|| crate::theme_board_kit::picture(&m, slot, c))
+                                .flatten()
+                        },
+                        &named,
+                    ),
+                    None => CopyTo::Name(n.clone(), Vec::new()),
+                };
+                let asked = n.clone();
+                let (n, held, by_other) = match to {
+                    CopyTo::Name(to, held) => (to, held, false),
+                    CopyTo::Beside(to, held) => (to, held, true),
+                    CopyTo::Not => {
+                        record.push(format!("not placed {n} (not {name}'s figure)"));
+                        if !fitted_before.contains(&n) {
+                            not_copied.insert(n);
+                        }
+                        continue;
+                    }
+                };
                 let img = if d.uncut {
                     d.whole.clone()
                 } else {
@@ -1760,20 +1902,29 @@ pub(crate) fn fit_large(
                         [(-d.offset[0]) as u32, (-d.offset[1]) as u32],
                     )
                 };
-                more.push((
-                    n,
-                    Drawn {
-                        img,
-                        size: d.size,
-                        offset: d.offset,
-                        whole: d.whole.clone(),
-                        uncut: d.uncut,
-                    },
-                ));
+                let copy = Drawn {
+                    img,
+                    size: d.size,
+                    offset: d.offset,
+                    whole: d.whole.clone(),
+                    uncut: d.uncut,
+                };
+                if by_other {
+                    if asked != n && !fitted_before.contains(&asked) {
+                        not_copied.insert(asked);
+                    }
+                    record.push(format!("placed {n} with {}", held.join(" ")));
+                    beside.push((n, held, copy));
+                } else {
+                    more.push((n, copy, held));
+                }
             }
         }
-        for (n, d) in more {
+        for (n, d, held) in more {
             record.push(format!("placed {n}"));
+            if !held.is_empty() {
+                with_of.entry(n.clone()).or_insert(held);
+            }
             drawn.entry(n).or_insert(d);
         }
     }
@@ -1787,6 +1938,16 @@ pub(crate) fn fit_large(
         fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
         files.insert(name.clone(), f);
     }
+    // A copy beside another figure's picture: its own file, named by the
+    // figure's first picture.
+    let mut beside_files: Vec<String> = Vec::new();
+    for (name, held, d) in &beside {
+        let f = art_file(
+            &format!("{name}-with-{}", held[0].trim_start_matches("sprite-")).replace('@', "-bank"),
+        );
+        fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
+        beside_files.push(f);
+    }
     let mut text = String::new();
     let mut wrote_scale = false;
     for l in old.lines() {
@@ -1795,17 +1956,25 @@ pub(crate) fn fit_large(
             && rest
                 .split_whitespace()
                 .next()
-                .is_some_and(|b| drawn.contains_key(b))
+                .is_some_and(|b| drawn.contains_key(b) || not_copied.contains(b))
         {
             continue;
         }
-        // A shared part's `#+ with` lines an earlier fit wrote: written
-        // again below for a part fitted now.
+        // A shared part's `#+ with` lines an earlier fit wrote for the same
+        // figure (naming one of the pictures it names now): written again
+        // below for a part fitted now. Another figure's line for the name
+        // stays (row drinkers-share-the-mug-half-picture).
         if let Some(rest) = t.strip_prefix("#+ with ") {
             let w: Vec<&str> = rest.split_whitespace().collect();
             let rule = w.iter().position(|x| matches!(*x, "pic" | "also"));
-            if let Some(k) = rule
-                && w.get(k + 1).is_some_and(|b| with_of.contains_key(*b))
+            let k = rule.unwrap_or(0);
+            let same = |b: &str, now: &[String]| {
+                w.get(k + 1).is_some_and(|n| *n == b)
+                    && w[..k].iter().any(|p| now.iter().any(|x| x.as_str() == *p))
+            };
+            if rule.is_some()
+                && (with_of.iter().any(|(b, now)| same(b, now))
+                    || beside.iter().any(|(b, now, _)| same(b, now)))
             {
                 continue;
             }
@@ -1874,6 +2043,17 @@ pub(crate) fn fit_large(
                 }
             }
         }
+    }
+    for ((name, held, d), f) in beside.iter().zip(&beside_files) {
+        let _ = writeln!(
+            text,
+            "#+ with {} pic {name} {f} {} {} {} {}",
+            held.join(" "),
+            d.size[0],
+            d.size[1],
+            d.offset[0],
+            d.offset[1]
+        );
     }
     gp_present::art::ArtRules::read(&text)
         .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
@@ -2090,22 +2270,170 @@ mod tests {
                 .map(|k| (c.slot.clone(), k))
         };
         let shared = shared_parts(&cells.iter().collect::<Vec<_>>(), &member);
-        assert_eq!(
-            shared.keys().collect::<Vec<_>>(),
-            ["sprite-guest-22", "sprite-guest-23"]
-        );
+        assert_eq!(shared.keys().collect::<Vec<_>>(), ["22", "23"]);
         let beside = |part: &str, k: usize| -> Vec<String> {
-            shared[part][&Some(("entity.guest".to_owned(), k))]
+            shared[part][&(
+                "entity.guest".to_owned(),
+                Some(("entity.guest".to_owned(), k)),
+            )]
                 .iter()
                 .cloned()
                 .collect()
         };
+        assert_eq!(beside("22", 0), ["sprite-guest-1a", "sprite-guest-1b"]);
+        assert_eq!(beside("22", 1), ["sprite-guest-30"]);
+        assert_eq!(beside("23", 0), ["sprite-guest-1a"]);
+    }
+
+    /// Two drinkers' poses list one sprite code, 24 (a mug's right half),
+    /// under two entities' names: the rider's cell as guest-24 beside his
+    /// body 1f, the server's as server_part-24 beside his 41 and his legs
+    /// 0f. Each is held to its own figure by a `#+ with` line, and the
+    /// rider's picture, copied for the server_part entity whose frames show
+    /// 24 too, goes beside the server's own line under the server's name,
+    /// held by the rider's body, never in its place; for the scenes' guest
+    /// it goes under that entity's name with the rider's body there too,
+    /// and the server's isn't copied where no part of the server is drawn
+    /// (row drinkers-share-the-mug-half-picture).
+    #[test]
+    fn two_poses_sharing_a_code_keyed_by_their_bodies_fit_to_two_pictures() {
+        let cell = |id: &str, slot: &str, pose: &str, parts: &[&str]| SheetCell {
+            cell: id.into(),
+            slot: slot.into(),
+            label: "a pose".into(),
+            frames: Vec::new(),
+            frame_names: Vec::new(),
+            rect: [0, 0, 64, 32],
+            body: [0, 0, 64, 32],
+            size: [64, 32],
+            anchor: String::new(),
+            baseline: 32,
+            pose: pose.into(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: parts
+                .iter()
+                .map(|p| crate::theme_board_kit::FigurePart {
+                    picture: format!("sprite-{p}"),
+                    at: [0, 0],
+                    flip: false,
+                })
+                .collect(),
+            mirrored: Vec::new(),
+        };
+        let cells = [
+            cell(
+                "B01",
+                "entity.guest",
+                "rider drinking",
+                &["guest-1f", "guest-24"],
+            ),
+            cell(
+                "R14",
+                "entity.server",
+                "drinking",
+                &["server-41", "server_part-24", "server_part-0f"],
+            ),
+            cell(
+                "R15",
+                "entity.server",
+                "pouring",
+                &["server-42", "server_part-0f"],
+            ),
+        ];
+        let member =
+            |c: &SheetCell| -> Member { c.pose.starts_with("rider").then(|| (c.slot.clone(), 0)) };
+        let shared = shared_parts(&cells.iter().collect::<Vec<_>>(), &member);
         assert_eq!(
-            beside("sprite-guest-22", 0),
-            ["sprite-guest-1a", "sprite-guest-1b"]
+            shared.keys().collect::<Vec<_>>(),
+            ["24"],
+            "the legs are the server's alone"
         );
-        assert_eq!(beside("sprite-guest-22", 1), ["sprite-guest-30"]);
-        assert_eq!(beside("sprite-guest-23", 0), ["sprite-guest-1a"]);
+        let rider: FigureKey = ("entity.guest".into(), Some(("entity.guest".into(), 0)));
+        let server: FigureKey = ("entity.server".into(), None);
+        let held = |k: &FigureKey| -> Vec<String> { shared["24"][k].iter().cloned().collect() };
+        assert_eq!(held(&rider), ["sprite-guest-1f"]);
+        assert_eq!(held(&server), ["sprite-server-41", "sprite-server_part-0f"]);
+
+        let mut owners: BTreeMap<String, BTreeSet<FigureKey>> = BTreeMap::new();
+        for c in &cells {
+            for p in &c.parts {
+                owners
+                    .entry(p.picture.clone())
+                    .or_default()
+                    .insert((c.slot.clone(), member(c)));
+            }
+        }
+        // The theme draws the server's half by its plain name.
+        let named = |n: &str| n == "sprite-server_part-24";
+        let rider_with = ["sprite-guest-1f@3".to_owned()];
+        // The server_part entity's frames show 24 and 0f; the scenes'
+        // guest's 1f and 24.
+        let part_slot = |c: &str| {
+            ["24", "0f"]
+                .contains(&c)
+                .then(|| format!("sprite-server_part-{c}"))
+        };
+        let scene_slot = |c: &str| {
+            ["1f", "24"]
+                .contains(&c)
+                .then(|| format!("sprite-scene_guest-{c}"))
+        };
+        assert_eq!(
+            copy_for(
+                "sprite-server_part-24@3",
+                "sprite-server_part-24",
+                &rider,
+                &rider_with,
+                &owners,
+                &part_slot,
+                &named,
+            ),
+            CopyTo::Beside("sprite-server_part-24".into(), rider_with.to_vec()),
+            "the rider's half is held beside the server's own, under its name"
+        );
+        assert_eq!(
+            copy_for(
+                "sprite-server_part-24@3",
+                "sprite-server_part-24",
+                &rider,
+                &[],
+                &owners,
+                &part_slot,
+                &named,
+            ),
+            CopyTo::Not,
+            "a part held to no figure never takes another figure's name"
+        );
+        assert_eq!(
+            copy_for(
+                "sprite-scene_guest-24@3",
+                "sprite-scene_guest-24",
+                &rider,
+                &rider_with,
+                &owners,
+                &scene_slot,
+                &named,
+            ),
+            CopyTo::Name(
+                "sprite-scene_guest-24@3".into(),
+                vec!["sprite-guest-1f@3".into(), "sprite-scene_guest-1f@3".into()]
+            ),
+            "the scenes' guest draws the rider's half beside the rider's body there"
+        );
+        assert_eq!(
+            copy_for(
+                "sprite-scene_guest-24",
+                "sprite-scene_guest-24",
+                &server,
+                &["sprite-server-41".into(), "sprite-server_part-0f".into()],
+                &owners,
+                &scene_slot,
+                &named,
+            ),
+            CopyTo::Not,
+            "the server is never drawn as the scenes' guest"
+        );
     }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {
