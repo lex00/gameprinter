@@ -2856,10 +2856,23 @@ screen = "stage"
     /// guest, draws the same codes as the player.
     fn figure_fit_in(
         parts: &[FigurePart],
+        dims: ([u32; 2], [u32; 2], [u32; 4]),
+        fill: &dyn Fn(u32, u32) -> bool,
+        enhanced: bool,
+        theme: (&str, Option<u8>, bool),
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        figure_fit_with(parts, dims, fill, enhanced, theme, (None, &[]))
+    }
+
+    /// [`figure_fit_in`] with the theme's made-from.txt `record` written
+    /// first, and --only `only`.
+    fn figure_fit_with(
+        parts: &[FigurePart],
         (size, grid, body): ([u32; 2], [u32; 2], [u32; 4]),
         fill: &dyn Fn(u32, u32) -> bool,
         enhanced: bool,
         (art, bank, guest): (&str, Option<u8>, bool),
+        (record, only): (Option<&str>, &[String]),
     ) -> (tempfile::TempDir, String, std::path::PathBuf) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
@@ -2908,6 +2921,9 @@ screen = "stage"
         std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
         let art_path = out.join("theme/art.txt");
         std::fs::write(&art_path, art).unwrap();
+        if let Some(r) = record {
+            std::fs::write(out.join("theme/made-from.txt"), r).unwrap();
+        }
         let sheets = d.path().join("sheets");
         std::fs::create_dir_all(&sheets).unwrap();
         let mut img = gp_theme::pix::Rgba::new(grid[0], grid[1]);
@@ -2976,7 +2992,7 @@ screen = "stage"
             None,
             crate::theme_fit_large::FitBy::default(),
             bank,
-            &[],
+            only,
             None,
             None,
             None,
@@ -2985,6 +3001,102 @@ screen = "stage"
         .unwrap_or_else(|e| panic!("the fit: {e:#}"));
         let art = std::fs::read_to_string(&art_path).unwrap();
         (d, art, out)
+    }
+
+    /// The row theme-fit-only-redraws-hand-placed-picture's measure: `gp
+    /// theme fit --large --only R01` of a figure an earlier fit made both
+    /// parts of (made-from.txt's `cell` line), where art.txt now draws one
+    /// of them from a picture placed by hand, fits the other again and
+    /// leaves the hand-placed one's `pic` line and file alone; made-from.txt
+    /// keeps its header note and another pose's lines. A pose of the
+    /// hand-placed part alone fits nothing and is no error.
+    #[test]
+    fn a_refit_of_one_pose_keeps_a_hand_placed_picture_and_the_records_other_lines() {
+        let art = "gp-art 1\n\
+                   # hilltop: the lamp is drawn by hand\n\
+                   pic sprite-player-02 art/obj/lamp-02.png 32 32 0 0\n\
+                   pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n";
+        let record = "gp-made-from 1\n\
+                      # The hilltop theme's record: the lamp was placed by hand.\n\
+                      sheets /nowhere/sheets.json\n\
+                      cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+                      fit model sprite-player-02 sprite-player-03\n\
+                      kept sprite-player-09 (R02's; R03 shares it)\n\
+                      locked R04 (approved pose)\n";
+        let part = |n: &str, at: [u32; 2]| FigurePart {
+            picture: n.into(),
+            at,
+            flip: false,
+        };
+        let only = ["R01".to_owned()];
+        // The figure with a border of the key round it.
+        let fill = |x: u32, y: u32| (2..30).contains(&x) && y >= 2;
+        let (_d, after, out) = figure_fit_with(
+            &[
+                part("sprite-player-02", [0, 0]),
+                part("sprite-player-03", [0, 32]),
+            ],
+            ([32, 64], [32, 66], [0, 0, 32, 64]),
+            &fill,
+            false,
+            (art, None, false),
+            (Some(record), &only),
+        );
+        let lines: Vec<&str> = after.lines().collect();
+        assert!(
+            lines.contains(&"pic sprite-player-02 art/obj/lamp-02.png 32 32 0 0"),
+            "the hand-placed picture's line went:\n{after}"
+        );
+        assert!(
+            lines.contains(&"# hilltop: the lamp is drawn by hand"),
+            "{after}"
+        );
+        assert!(
+            !out.join("theme/art/sprite-player-02.png").exists(),
+            "the fit drew the hand-placed picture:\n{after}"
+        );
+        assert!(
+            out.join("theme/art/sprite-player-03.png").exists(),
+            "the other part wasn't fitted again:\n{after}"
+        );
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        let rec_lines: Vec<&str> = rec.lines().collect();
+        for kept in [
+            "# The hilltop theme's record: the lamp was placed by hand.",
+            "kept sprite-player-09 (R02's; R03 shares it)",
+            "locked R04 (approved pose)",
+            "cell sheet-01 R01 sprite-player-02",
+            "cell sheet-01 R01 sprite-player-03",
+        ] {
+            assert!(rec_lines.contains(&kept), "no `{kept}` in:\n{rec}");
+        }
+        assert_eq!(
+            rec_lines
+                .iter()
+                .filter(|l| l.starts_with("sheets "))
+                .count(),
+            1,
+            "{rec}"
+        );
+
+        // A pose of the hand-placed part alone fits nothing, as no error.
+        let (_d, after, out) = figure_fit_with(
+            &[part("sprite-player-02", [0, 0])],
+            ([32, 32], [32, 34], [0, 0, 32, 32]),
+            &fill,
+            false,
+            (art, None, false),
+            (Some(record), &only),
+        );
+        assert!(
+            after.contains("pic sprite-player-02 art/obj/lamp-02.png 32 32 0 0"),
+            "{after}"
+        );
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        assert!(
+            rec.lines().all(|l| l != "cell sheet-01 R01"),
+            "a cell line naming nothing:\n{rec}"
+        );
     }
 
     /// The row fit-cuts-an-enhanced-picture-with-the-board-mugs-box's

@@ -34,6 +34,9 @@ pub(crate) const MADE_FROM: &str = "made-from.txt";
 /// Its first line.
 pub(crate) const MADE_FROM_FORMAT: &str = "gp-made-from 1";
 
+/// The note the fit writes under made-from.txt's first line.
+const MADE_FROM_NOTE: &str = "# Where each picture of this theme came from (`gp theme look check` reads it): a cell of\n# the sheets `gp theme sheet` wrote, and the game pictures it was fitted to by\n# `gp theme fit --large`; `placed NAME...` for a picture made for those another way;\n# `fit model|outline NAME...` how fit fitted each (--fit).\n";
+
 /// How `--letters` finishes a letter's cell (kit-letter-slots): each cell
 /// of a counter slot (the kit's letters, a counter's digits or tile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1847,6 +1850,12 @@ pub(crate) fn fit_large(
     // A pose whose every picture another pose owns fits nothing, and is
     // still approved (row shared-picture-has-one-pose).
     let mut kept_shared = 0usize;
+    // A pose's pictures the theme draws itself are left as they are: a pose
+    // of only those fits nothing, and is still approved.
+    let mut kept_own = 0usize;
+    // The cells this fit reads (--only's): an earlier record line naming
+    // one of them is written again by this fit, or goes.
+    let mut cells_now: BTreeSet<String> = BTreeSet::new();
     // Figures fit by scaling to the original's body box (owner 2026-11-30:
     // that suits a flat object or a sign, and cut a character's head once
     // the model left a prop out): named in the report.
@@ -1904,6 +1913,7 @@ pub(crate) fn fit_large(
                 others += 1;
                 continue;
             }
+            cells_now.insert(c.cell.clone());
             // A pose approved in the pose editor (its record in the run
             // folder the sheets are in, gp_mcp::pose) is locked: its
             // pictures stay as they are.
@@ -2004,9 +2014,22 @@ pub(crate) fn fit_large(
                     // (owner 2026-11-29: the bartender's drinking and
                     // pouring poses kept the old arm).
                     let partial = drawn_partly(&rules, &name);
+                    // A picture the theme draws from a file of its own (one
+                    // placed by hand, art/obj/NAME.png) stays, even when an
+                    // earlier fit made it from this cell: only the fit's own
+                    // file is fitted again (row
+                    // theme-fit-only-redraws-hand-placed-picture).
+                    let fit_file = art_file(&out_name.replace('@', "-bank"));
+                    if rules.pics.iter().any(|p| {
+                        p.build == out_name
+                            && (p.art.art != fit_file || !fitted_before.contains(&out_name))
+                    }) {
+                        if !drawn.contains_key(&out_name) {
+                            kept_own += 1;
+                        }
+                        continue;
+                    }
                     if drawn.contains_key(&out_name)
-                        || (rules.pics.iter().any(|p| p.build == out_name)
-                            && !fitted_before.contains(&out_name))
                         || (!partial
                             && rules.pics.iter().all(|p| p.build != name)
                             && rules.also.iter().any(|p| p.build == name))
@@ -2096,7 +2119,11 @@ pub(crate) fn fit_large(
                     );
                     let _ = write!(line, " {out_name}");
                 }
-                record.push(line);
+                // A cell line names what it gave; one that gave nothing
+                // isn't a line the look check reads.
+                if line.split_whitespace().count() > 3 {
+                    record.push(line);
+                }
                 continue;
             }
             let Some(slot) = kit.art.iter().find(|a| a.id == c.slot) else {
@@ -2217,7 +2244,7 @@ pub(crate) fn fit_large(
         missing.push(format!("{} ({})", p.id, built_not_drawn(&m, slot)));
     }
     if drawn.is_empty()
-        && kept_shared == 0
+        && kept_shared + kept_own == 0
         && let Some(ch) = &chosen
     {
         bail!(
@@ -2227,7 +2254,7 @@ pub(crate) fn fit_large(
             sheets.display()
         );
     }
-    if drawn.is_empty() && kept_shared == 0 {
+    if drawn.is_empty() && kept_shared + kept_own == 0 {
         bail!(
             "nothing to fit: no filled grid in {} (each sheet's `out`){}",
             sheets.display(),
@@ -2437,7 +2464,19 @@ pub(crate) fn fit_large(
                 Some(&"cell") => 3,
                 Some(&"picture" | &"fit") => 2,
                 Some(&"placed" | &"hand") => 1,
-                _ => continue,
+                // The sheets line and the note on top are written again.
+                None | Some(&"sheets") => continue,
+                _ if MADE_FROM_NOTE.lines().any(|n| n == l.trim_end()) => continue,
+                // Any other line (the theme's own notes, a pose's `kept`
+                // or `locked` line) stays as it was, unless it names a
+                // cell read now, which says it again (row
+                // theme-fit-only-redraws-hand-placed-picture).
+                _ => {
+                    if l.starts_with('#') || !w.iter().any(|x| cells_now.contains(*x)) {
+                        kept.push(l.trim_end().to_owned());
+                    }
+                    continue;
+                }
             };
             let rest: Vec<&str> = w
                 .iter()
@@ -2460,12 +2499,13 @@ pub(crate) fn fit_large(
         drawn.keys().cloned().collect::<Vec<_>>().join(" ")
     ));
     let mut rec = format!(
-        "{MADE_FROM_FORMAT}\n# Where each picture of this theme came from (`gp theme look check` reads it): a cell of\n# the sheets `gp theme sheet` wrote, and the game pictures it was fitted to by\n# `gp theme fit --large`; `placed NAME...` for a picture made for those another way;\n# `fit model|outline NAME...` how fit fitted each (--fit).\nsheets {}\n",
+        "{MADE_FROM_FORMAT}\n{MADE_FROM_NOTE}sheets {}\n",
         home_form(&sheets_abs, &paths.home)
     );
     let mut seen_lines = BTreeSet::new();
     for l in kept.iter().chain(&record) {
-        if seen_lines.insert(l.clone()) {
+        // A note's lines are kept whole, repeats and all.
+        if l.starts_with('#') || seen_lines.insert(l.clone()) {
             let _ = writeln!(rec, "{l}");
         }
     }
