@@ -12,7 +12,14 @@
 //! - for `art.txt` and `made-from.txt`, only the lines fit changed: the
 //!   repo's `pic NAME` lines for a picture the fit drew become the copy's,
 //!   other lines fit took out go and those it added are put at the end,
-//!   and the rest of the repo's file stays as it is;
+//!   and the rest of the repo's file stays as it is. The repo's own lines
+//!   stay whatever the fit did (row pose-approve-reverts-landed-theme-lines):
+//!   a picture's pic lines the copy didn't have before the fit (landed
+//!   after the copy was staged) or that draw a picture other than the
+//!   fit's own `art/NAME.png` (placed by hand), and in `made-from.txt`
+//!   every line but the record lines fit writes again (its notes, a pose's
+//!   `kept` line), which fit drops whatever they say; fit's own notes at
+//!   its top don't come in;
 //! - the pose's record from the run folder, under `GAME/themes/ID-src/pose-run/`:
 //!   `poses/CELL.toml`, `CELL.candidates.jsonl`, `CELL.refs.json`,
 //!   `CELL/frame.json`, and the picked picture as `kept/SHA.png`, where
@@ -103,29 +110,79 @@ fn pic_key(l: &str) -> Option<&str> {
     (w.next() == Some("pic")).then(|| w.next()).flatten()
 }
 
-/// The repo's `repo` text with the lines fit changed from `before` to
-/// `after` (in the copy) put in, as the module says.
-pub(crate) fn merge_lines(repo: &str, before: &str, after: &str) -> String {
+/// The `pic NAME` lines of `text` for picture `k`.
+fn pic_lines<'t>(text: &'t str, k: &str) -> Vec<&'t str> {
+    text.lines().filter(|l| pic_key(l) == Some(k)).collect()
+}
+
+/// The picture file a `pic NAME FILE ...` line draws.
+fn pic_file(l: &str) -> Option<&str> {
+    l.split_whitespace().nth(2)
+}
+
+/// Whether the repo's pic lines for picture `k` are the theme's own, kept
+/// over what the fit drew for it (row pose-approve-reverts-landed-theme-lines):
+/// lines the copy didn't have before the fit (landed in the repo after the
+/// copy was staged), or a line drawing a picture that isn't the fit's own
+/// `art/NAME.png` (placed by hand, as a picture the board draws over a
+/// figure is, even where a cell's record still names it).
+fn repos_own(repo: &str, before: &str, k: &str) -> bool {
+    let r = pic_lines(repo, k);
+    let fits = crate::theme_fit_large::art_file(&k.replace('@', "-bank"));
+    !r.is_empty() && (r != pic_lines(before, k) || r.iter().any(|l| pic_file(l) != Some(&fits)))
+}
+
+/// A line of made-from.txt that `gp theme fit --large` writes again on
+/// each fit, keeping it or changing it. It drops every other line (the
+/// theme's notes, the `kept` lines of poses not fitted now) whatever they
+/// say, so those aren't taken out of the repo.
+fn fit_rewrites(l: &str) -> bool {
+    matches!(
+        l.split_whitespace().next(),
+        Some("made-with" | "sheets" | "cell" | "fit" | "picture" | "placed" | "hand")
+    )
+}
+
+/// The repo's `repo` text of theme file `file` with the lines fit changed
+/// from `before` to `after` (in the copy) put in, as the module says, but
+/// for the repo's own lines ([`repos_own`], [`fit_rewrites`]); in
+/// made-from.txt the notes fit writes at its top don't come in.
+pub(crate) fn merge_lines(file: &str, repo: &str, before: &str, after: &str) -> String {
+    let record = file == "made-from.txt" && !repo.trim().is_empty();
     let was: BTreeSet<&str> = before.lines().collect();
     let now: BTreeSet<&str> = after.lines().collect();
-    let added: Vec<&str> = after.lines().filter(|l| !was.contains(l)).collect();
-    let gone: BTreeSet<&str> = before.lines().filter(|l| !now.contains(l)).collect();
+    let added: Vec<&str> = after
+        .lines()
+        .filter(|l| !was.contains(l))
+        .filter(|l| !record || !(l.trim().is_empty() || l.starts_with('#')))
+        .collect();
+    let gone: BTreeSet<&str> = before
+        .lines()
+        .filter(|l| !now.contains(l))
+        .filter(|l| !record || fit_rewrites(l))
+        .collect();
     // The pictures whose pic lines fit changed: the repo's lines for them
-    // become the copy's, where the repo's first one was.
-    let keys: BTreeSet<&str> = added
+    // become the copy's, where the repo's first one was, unless they are
+    // the repo's own.
+    let changed: BTreeSet<&str> = added
         .iter()
         .chain(gone.iter())
         .filter_map(|l| pic_key(l))
         .collect();
-    let copy_lines = |k: &str| -> Vec<&str> {
-        after
-            .lines()
-            .filter(|l| pic_key(l) == Some(k))
-            .collect::<Vec<_>>()
-    };
+    let held: BTreeSet<&str> = changed
+        .iter()
+        .copied()
+        .filter(|k| repos_own(repo, before, k))
+        .collect();
+    let keys: BTreeSet<&str> = changed.difference(&held).copied().collect();
+    let copy_lines = |k: &str| -> Vec<&str> { pic_lines(after, k) };
     let mut out: Vec<&str> = Vec::new();
-    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    let mut placed: BTreeSet<&str> = held.clone();
     for l in repo.lines() {
+        if pic_key(l).is_some_and(|k| held.contains(k)) {
+            out.push(l);
+            continue;
+        }
         if let Some(k) = pic_key(l).filter(|k| keys.contains(k)) {
             if placed.insert(k) {
                 out.extend(copy_lines(k));
@@ -467,7 +524,7 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
             let was = a.before.texts.get(f).map_or("", String::as_str);
             fs::write(
                 &to,
-                merge_lines(&repo, was, &String::from_utf8_lossy(bytes)),
+                merge_lines(f, &repo, was, &String::from_utf8_lossy(bytes)),
             )?;
         } else {
             fs::write(&to, bytes)?;
@@ -623,11 +680,12 @@ mod tests {
     /// repo's own lines stay.
     #[test]
     fn the_lines_fit_changed_go_into_the_repos_file() {
-        let repo = "gp-art 1\npic hat art/hat.png 8 8 0 0\nroom sign\npic cook art/old-cook.png 16 16 0 0\n";
-        let before = "gp-art 1\npic hat art/hat.png 8 8 0 0\npic cook art/older.png 16 16 0 0\n#+ recolor cook 1=-\n";
+        let repo =
+            "gp-art 1\npic hat art/hat.png 8 8 0 0\nroom sign\npic cook art/cook.png 8 8 0 0\n";
+        let before = "gp-art 1\npic hat art/hat.png 8 8 0 0\npic cook art/cook.png 8 8 0 0\n#+ recolor cook 1=-\n";
         let after = "gp-art 1\npic hat art/hat.png 8 8 0 0\npic cook art/cook.png 16 16 0 0\npic cook@1 art/cook-bank1.png 16 16 0 0\n";
         assert_eq!(
-            merge_lines(repo, before, after),
+            merge_lines("art.txt", repo, before, after),
             "gp-art 1\npic hat art/hat.png 8 8 0 0\nroom sign\npic cook art/cook.png 16 16 0 0\npic cook@1 art/cook-bank1.png 16 16 0 0\n"
         );
     }
@@ -650,7 +708,7 @@ mod tests {
         fs::write(gdir.join("model.toml"), "").unwrap();
         fs::write(
             repo_theme.join("art.txt"),
-            "gp-art 1\nroom sign\npic sprite-cook-0f art/old.png 16 16 0 0\n",
+            "gp-art 1\nroom sign\npic sprite-cook-0f art/sprite-cook-0f.png 16 16 0 0\n",
         )
         .unwrap();
         fs::write(repo_theme.join("made-from.txt"), "made-with seedream5.5\n").unwrap();
@@ -664,7 +722,7 @@ mod tests {
         fs::create_dir_all(copy.join("theme/art")).unwrap();
         fs::write(
             copy.join("theme/art.txt"),
-            "gp-art 1\npic sprite-cook-0f art/old.png 16 16 0 0\n",
+            "gp-art 1\npic sprite-cook-0f art/sprite-cook-0f.png 16 16 0 0\n",
         )
         .unwrap();
         fs::write(copy.join("theme/made-from.txt"), "made-with seedream5.5\n").unwrap();
@@ -810,6 +868,120 @@ mod tests {
         assert_eq!(
             sha_hex(&fs::read(theme2.join("art/sprite-cook-0f.png")).unwrap()),
             sha_hex(&sprite)
+        );
+    }
+
+    /// The measure of row pose-approve-reverts-landed-theme-lines: on a
+    /// made-up theme whose repo art.txt places a picture of the approved
+    /// cell by hand and whose made-from.txt has a note at its top and
+    /// another pose's `kept` line, an approval whose fit (as `gp theme fit
+    /// --large --only` does) redraws that picture and rewrites made-from.txt
+    /// without them raises a card whose patch keeps all three, and brings
+    /// the picture it did fit. A pic line landed in the repo after the copy
+    /// was staged stays too.
+    #[test]
+    fn an_approval_keeps_the_repos_landed_theme_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("rooftop");
+        let repo_theme = gdir.join("themes/neon/theme");
+        fs::create_dir_all(repo_theme.join("art/obj")).unwrap();
+        let art = "gp-art 1\n# 4e is the sign's top, drawn over the figure: placed by hand.\npic sprite-sign-4e art/obj/sign-top.png 32 32 0 0\npic sprite-sign-6a art/sprite-sign-6a.png 32 32 0 0\n";
+        let made = "gp-made-from 1\n# Where each picture of Neon came from, by hand.\nmade-with seedream5.5\nsheets ~/sheets\ncell sheet-01 A01 sprite-sign-6a sprite-sign-4e\nfit model sprite-sign-4e sprite-sign-6a\nkept sprite-sign-4e (A01's; A03 shares it)\ncell sheet-01 A03 sprite-sign-6c\n";
+        fs::write(repo_theme.join("art.txt"), art).unwrap();
+        fs::write(repo_theme.join("made-from.txt"), made).unwrap();
+        fs::write(repo_theme.join("art/obj/sign-top.png"), b"the sign's top").unwrap();
+        fs::write(repo_theme.join("art/sprite-sign-6a.png"), b"old 6a").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+
+        // The page's copy, in step with the repo before the fit.
+        let copy = home.join("work/themes/neon");
+        fs::create_dir_all(copy.join("theme/art/obj")).unwrap();
+        fs::write(copy.join("theme/art.txt"), art).unwrap();
+        fs::write(copy.join("theme/made-from.txt"), made).unwrap();
+        fs::write(copy.join("theme/art/obj/sign-top.png"), b"the sign's top").unwrap();
+        fs::write(copy.join("theme/art/sprite-sign-6a.png"), b"old 6a").unwrap();
+        let before = Before::of(&copy);
+
+        let run = gp_mcp::pose::run_dir(&home, "rooftop", "neon");
+        let pick = d.path().join("pick.png");
+        fs::write(&pick, b"the sign, redrawn").unwrap();
+        let m = gp_mcp::pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "draw the sign",
+            refs: vec![],
+        };
+        let c = gp_mcp::pose::add_candidate(&run, "A01", &pick, &m).unwrap();
+        gp_mcp::pose::approve(&run, "A01", Some(&c.sha256)).unwrap();
+
+        // What the fit wrote: 4e redrawn from the cell over the hand-placed
+        // one, 6a new, and made-from.txt as fit writes it.
+        fs::write(copy.join("theme/art/sprite-sign-4e.png"), b"empty").unwrap();
+        fs::write(copy.join("theme/art/sprite-sign-6a.png"), b"new 6a").unwrap();
+        fs::write(
+            copy.join("theme/art.txt"),
+            "gp-art 1\n# 4e is the sign's top, drawn over the figure: placed by hand.\npic sprite-sign-4e art/sprite-sign-4e.png 32 32 0 0\npic sprite-sign-6a art/sprite-sign-6a.png 32 32 0 0\n",
+        )
+        .unwrap();
+        fs::write(
+            copy.join("theme/made-from.txt"),
+            "gp-made-from 1\n# Where each picture of this theme came from (fit's own note).\nsheets ~/sheets\nmade-with seedream5.5\ncell sheet-01 A03 sprite-sign-6c\ncell sheet-01 A01 sprite-sign-6a sprite-sign-4e\nfit model sprite-sign-4e sprite-sign-6a\n",
+        )
+        .unwrap();
+
+        let v = raise(&Approval {
+            home: &home,
+            game: "rooftop",
+            game_dir: &gdir,
+            theme: "neon",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "A01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        let card = gp_mcp::asks::read(&home, v["ask"].as_str().unwrap()).unwrap();
+        let patch = crate::serve::runner::card_patch(&home, "rooftop", &card).unwrap();
+        let wt = d.path().join("check");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        let pf = d.path().join("card.patch");
+        fs::write(&pf, &patch).unwrap();
+        sh(&wt, &["apply", "--binary", &pf.to_string_lossy()]);
+        let theme = wt.join("rooftop/themes/neon/theme");
+        assert_eq!(fs::read_to_string(theme.join("art.txt")).unwrap(), art);
+        assert_eq!(
+            fs::read_to_string(theme.join("made-from.txt")).unwrap(),
+            made
+        );
+        assert_eq!(
+            fs::read(theme.join("art/sprite-sign-6a.png")).unwrap(),
+            b"new 6a"
+        );
+
+        // A line landed in the repo after the copy was staged (the repo
+        // moved 6a, the copy never saw it) stays over the fit's.
+        let repo = "gp-art 1\npic sprite-sign-6a art/sprite-sign-6a.png 32 32 2 0\n";
+        let was = "gp-art 1\npic sprite-sign-6a art/sprite-sign-6a.png 32 32 0 0\n";
+        let now = "gp-art 1\npic sprite-sign-6a art/sprite-sign-6a.png 30 30 0 0\npic sprite-sign-6b art/sprite-sign-6b.png 32 32 0 0\n";
+        assert_eq!(
+            merge_lines("art.txt", repo, was, now),
+            "gp-art 1\npic sprite-sign-6a art/sprite-sign-6a.png 32 32 2 0\npic sprite-sign-6b art/sprite-sign-6b.png 32 32 0 0\n"
         );
     }
 

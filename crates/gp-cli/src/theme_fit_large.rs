@@ -1336,7 +1336,7 @@ fn by_name<'a, T>(map: &'a BTreeMap<String, T>, name: &str) -> Option<&'a T> {
 /// A file name for a game picture's art: its name without `.png`, kept to
 /// letters, digits, `-` and `_` (the fit writes a banked picture's `@` as
 /// `-bank`: `sprite-cab-4d@2` is `art/sprite-cab-4d-bank2.png`).
-fn art_file(name: &str) -> String {
+pub(crate) fn art_file(name: &str) -> String {
     let stem = name.strip_suffix(".png").unwrap_or(name);
     let s: String = stem
         .chars()

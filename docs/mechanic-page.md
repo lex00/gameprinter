@@ -765,7 +765,11 @@ pointing at the figure in the game:
   its patch, made on a worktree of the games tip with the approval cards
   still waiting applied first (and named as `--after`), brings each file
   the fit wrote, changed or took away under `theme/` whole, the `art.txt`
-  and `made-from.txt` lines the fit changed (the repo's other lines kept),
+  and `made-from.txt` lines the fit changed (the repo's other lines kept,
+  and its own lines whatever the fit did: a picture's `pic` lines the copy
+  didn't have before the fit or that draw a picture other than the fit's
+  `art/NAME.png`, placed by hand, and made-from.txt's notes and `kept`
+  lines, which the fit drops; row pose-approve-reverts-landed-theme-lines),
   and the pose's record (`poses/CELL.toml`, its candidates, refs,
   frame.json and the picked picture as `kept/SHA.png`, no picture of the
   original's) into `GAME/themes/NAME-src/pose-run/`. The patch is kept in
