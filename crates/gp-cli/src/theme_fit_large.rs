@@ -710,15 +710,84 @@ fn keep_body(img: Rgba, pens: Option<&[u8]>, scale: u32) -> Rgba {
     img
 }
 
+/// The make-again list a fit keeps in the sheets folder: each picture
+/// whose figure matched the original's outline under the least as fitted,
+/// with the sheet and cell it came from, so `gp theme generate --enhance
+/// --again` makes those cells again (row enhance-reruns-from-fit).
+pub(crate) const MAKE_AGAIN: &str = "make-again.json";
+/// Its `format`.
+pub(crate) const MAKE_AGAIN_FORMAT: &str = "gp-make-again 1";
+
+/// A picture on the make-again list: the game picture, the sheet and cell
+/// it was fitted from, and how well it matched the outline (1 is exactly).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Again {
+    pub picture: String,
+    pub sheet: String,
+    pub cell: String,
+    pub outline: f64,
+}
+
+/// The make-again list in a sheets folder; empty when there is none.
+pub(crate) fn read_make_again(sheets: &Path) -> Result<Vec<Again>> {
+    let f = sheets.join(MAKE_AGAIN);
+    let Ok(t) = fs::read_to_string(&f) else {
+        return Ok(Vec::new());
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(&t).with_context(|| format!("{}", f.display()))?;
+    if v["format"].as_str() != Some(MAKE_AGAIN_FORMAT) {
+        bail!(
+            "{}: format `{}`, and this gp reads `{MAKE_AGAIN_FORMAT}`",
+            f.display(),
+            v["format"].as_str().unwrap_or("")
+        );
+    }
+    serde_json::from_value(v["pictures"].clone()).with_context(|| format!("{}", f.display()))
+}
+
+/// The list after a fit: an entry of each picture measured now goes (one
+/// that matches now is cleared, one that doesn't comes back with its new
+/// match), and an entry of a picture this fit didn't measure stays.
+fn merge_again(old: Vec<Again>, measured: &BTreeSet<String>, now: &[Again]) -> Vec<Again> {
+    let mut out: Vec<Again> = old
+        .into_iter()
+        .filter(|a| !measured.contains(&a.picture))
+        .collect();
+    for a in now {
+        if !out.iter().any(|o| o.picture == a.picture) {
+            out.push(a.clone());
+        }
+    }
+    out.sort_by(|a, b| (&a.sheet, &a.cell, &a.picture).cmp(&(&b.sheet, &b.cell, &b.picture)));
+    out
+}
+
+/// Writes the list into the sheets folder, or removes the file when the
+/// list is empty.
+fn write_make_again(sheets: &Path, least: f64, list: &[Again]) -> Result<()> {
+    let f = sheets.join(MAKE_AGAIN);
+    if list.is_empty() {
+        if f.is_file() {
+            fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))?;
+        }
+        return Ok(());
+    }
+    let v = json!({ "format": MAKE_AGAIN_FORMAT, "least": least, "pictures": list });
+    fs::write(&f, format!("{}\n", serde_json::to_string_pretty(&v)?))
+        .with_context(|| format!("writing {}", f.display()))
+}
+
 /// What a fit did with the original's outlines: the pictures brought to
 /// theirs (`--fit outline`), each picture's match with its outline (as
 /// fitted, before any cut), those under the least match (to make again)
-/// with their match, and those whose outline the local kit doesn't hold.
+/// with their cell and match, and those whose outline the local kit
+/// doesn't hold.
 #[derive(Default)]
 struct Fits {
     conformed: usize,
     scores: BTreeMap<String, f64>,
-    again: Vec<(String, f64)>,
+    again: Vec<Again>,
     unknown: Vec<String>,
 }
 
@@ -726,7 +795,7 @@ impl Fits {
     /// The picture fitted `by`'s way: with `--fit model` as it is, its
     /// outline match measured when the outline is known; with `--fit
     /// outline` brought to its outline when that is known, as it was
-    /// otherwise.
+    /// otherwise. `from` is the sheet and cell it was fitted from.
     #[allow(clippy::too_many_arguments)]
     fn fit(
         &mut self,
@@ -734,6 +803,7 @@ impl Fits {
         pic: Rgba,
         shape: Option<&crate::theme_geometry::Shape>,
         name: &str,
+        from: (&str, &str),
         size: [u32; 2],
         scale: u32,
         search: bool,
@@ -755,7 +825,12 @@ impl Fits {
             Some(v) => {
                 self.scores.insert(name.to_owned(), v);
                 if v < by.least {
-                    self.again.push((name.to_owned(), v));
+                    self.again.push(Again {
+                        picture: name.to_owned(),
+                        sheet: from.0.to_owned(),
+                        cell: from.1.to_owned(),
+                        outline: v,
+                    });
                 }
             }
             None => self.unknown.push(name.to_owned()),
@@ -1390,7 +1465,8 @@ pub(crate) fn fit_large(
                         by,
                         img,
                         shape,
-                        &name,
+                        &out_name,
+                        (&s.id, &c.cell),
                         gp_look::board::SPRITE_SIZE,
                         scale,
                         false,
@@ -1483,7 +1559,16 @@ pub(crate) fn fit_large(
                     Some((r, rb)) => match_colors(&pic, r, *rb),
                     None => pic,
                 };
-                let pic = fits.fit(by, pic, shape, name, size, scale, true);
+                let pic = fits.fit(
+                    by,
+                    pic,
+                    shape,
+                    &banked(name),
+                    (&s.id, &c.cell),
+                    size,
+                    scale,
+                    true,
+                );
                 let whole = pic.clone();
                 let pic = theme_cut(&rules, name, pic, scale, [0, 0]);
                 drawn.insert(
@@ -1781,7 +1866,7 @@ pub(crate) fn fit_large(
         let list: Vec<String> = fits
             .again
             .iter()
-            .map(|(n, v)| format!("{n} {:.0}%", v * 100.0))
+            .map(|a| format!("{} {:.0}%", a.picture, a.outline * 100.0))
             .collect();
         let _ = write!(
             msg,
@@ -1800,6 +1885,25 @@ pub(crate) fn fit_large(
             scaled.join(", ")
         );
     }
+    // The make-again list in the sheets folder: what this fit measured over
+    // what an earlier one listed.
+    let measured: BTreeSet<String> = fits.scores.keys().cloned().collect();
+    let list = merge_again(read_make_again(sheets)?, &measured, &fits.again);
+    write_make_again(sheets, by.least, &list)?;
+    if !list.is_empty() {
+        let mut cells: Vec<&str> = list.iter().map(|a| a.cell.as_str()).collect();
+        cells.dedup();
+        let _ = write!(
+            msg,
+            "\n{} pictures to make again ({} cells: {}) listed in {}; `gp theme generate {} --style STYLE --sheets {} --enhance --again` makes those cells",
+            list.len(),
+            cells.len(),
+            cells.join(", "),
+            sheets.join(MAKE_AGAIN).display(),
+            tdir.display(),
+            sheets.display()
+        );
+    }
     let _ = write!(
         msg,
         "\nNext: `gp theme look check {} --game {}`",
@@ -1809,7 +1913,9 @@ pub(crate) fn fit_large(
     let again: Vec<_> = fits
         .again
         .iter()
-        .map(|(n, v)| json!({ "picture": n, "outline": v }))
+        .map(|a| {
+            json!({ "picture": a.picture, "sheet": a.sheet, "cell": a.cell, "outline": a.outline })
+        })
         .collect();
     Ok(Outcome::ok(
         json!({
@@ -1939,6 +2045,7 @@ mod tests {
             out.clone(),
             Some(&shape),
             "sprite-rooftop-01",
+            ("sheet-01", "A"),
             [32, 32],
             2,
             true,
@@ -2096,6 +2203,7 @@ mod tests {
             pole,
             Some(&shape),
             "sprite-hilltop-01",
+            ("sheet-01", "C"),
             [16, 16],
             2,
             true,
@@ -2105,8 +2213,72 @@ mod tests {
             1,
             "a picture under --outline is listed to make again"
         );
+        assert_eq!(
+            (fits.again[0].sheet.as_str(), fits.again[0].cell.as_str()),
+            ("sheet-01", "C")
+        );
         // A shape of another size is no outline for the picture.
         assert!(conform(&pic, &shape, [8, 8], 4, true).is_none());
+    }
+
+    #[test]
+    fn the_make_again_list_is_kept_in_the_sheets_folder() {
+        // Row enhance-reruns-from-fit: a fit under the least lists each
+        // picture with its cell; a later fit clears a picture that matches,
+        // gives one that still doesn't its new match, and keeps one it
+        // didn't fit.
+        let d = tempfile::tempdir().unwrap();
+        let again = |p: &str, cell: &str, v: f64| Again {
+            picture: p.into(),
+            sheet: "sheet-01".into(),
+            cell: cell.into(),
+            outline: v,
+        };
+        assert!(read_make_again(d.path()).unwrap().is_empty());
+        let first = vec![
+            again("sprite-rooftop-24", "B", 0.34),
+            again("sprite-rooftop-22", "A", 0.68),
+            again("sprite-rooftop-30", "D", 0.5),
+        ];
+        let seen: BTreeSet<String> = first.iter().map(|a| a.picture.clone()).collect();
+        write_make_again(d.path(), 0.8, &merge_again(Vec::new(), &seen, &first)).unwrap();
+        let read = read_make_again(d.path()).unwrap();
+        let cells: Vec<&str> = read.iter().map(|a| a.cell.as_str()).collect();
+        assert_eq!(
+            cells,
+            ["A", "B", "D"],
+            "the list is in sheet and cell order"
+        );
+
+        // B made again matches now; A made again is still under; D wasn't
+        // fitted this time.
+        let seen: BTreeSet<String> = ["sprite-rooftop-24", "sprite-rooftop-22"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let now = vec![again("sprite-rooftop-22", "A", 0.75)];
+        let list = merge_again(read, &seen, &now);
+        write_make_again(d.path(), 0.8, &list).unwrap();
+        assert_eq!(
+            read_make_again(d.path()).unwrap(),
+            vec![
+                again("sprite-rooftop-22", "A", 0.75),
+                again("sprite-rooftop-30", "D", 0.5)
+            ]
+        );
+
+        // Everything matches: the file goes.
+        let seen: BTreeSet<String> = list.iter().map(|a| a.picture.clone()).collect();
+        write_make_again(d.path(), 0.8, &merge_again(list, &seen, &[])).unwrap();
+        assert!(!d.path().join(MAKE_AGAIN).exists());
+
+        // A list of another format is refused, not read as empty.
+        fs::write(
+            d.path().join(MAKE_AGAIN),
+            r#"{"format": "gp-make-again 9", "pictures": []}"#,
+        )
+        .unwrap();
+        assert!(read_make_again(d.path()).is_err());
     }
 
     #[test]

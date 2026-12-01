@@ -11,6 +11,7 @@ use gp_sim::Spec;
 
 pub mod board;
 pub mod looks;
+pub mod paint;
 pub mod present;
 pub mod sound;
 

@@ -5,17 +5,20 @@
 //! sprites a frame late), and lists, frame by frame, each sprite the board
 //! still draws whose name the theme draws a picture by (plain or in its
 //! colour bank, `NAME@BANK`), and each sprite the board still draws of a
-//! body the theme draws only in part. The frames come together as
-//! stretches, a clip's run of frames with the same sprite of the same
-//! body, and any stretch exits 1: a theme change is checked with no person
-//! watching, and the loop can file the fix from the list (row
-//! theme-coverage-over-clips). With --look A-B it writes those frames of
-//! each clip as the board's own picture beside the theme's, the sprites
-//! listed boxed in red, outside any repo. With --shows PICTURE it answers
-//! which frames draw that picture instead (row coverage-shows-a-picture):
-//! the clip, frames and place of each, --look writing only those frames,
-//! and --crop each one's surroundings, the board's beside the theme's,
-//! enlarged.
+//! body the theme draws only in part; and each counter's digit and text's
+//! letter the board still draws that the theme has a picture for, or of a
+//! counter or text the theme draws only in part (row
+//! coverage-rooms-and-text). The frames come together as stretches, a
+//! clip's run of frames with the same gap, and any stretch exits 1: a
+//! theme change is checked with no person watching, and the loop can file
+//! the fix from the list (row theme-coverage-over-clips). With --look A-B
+//! it writes those frames of each clip as the board's own picture beside
+//! the theme's, each room the theme builds painted from its pieces as the
+//! page paints it, the sprites and cells listed boxed in red, outside any
+//! repo. With --shows PICTURE it answers which frames draw that picture
+//! instead (row coverage-shows-a-picture): the clip, frames and place of
+//! each, --look writing only those frames, and --crop each one's
+//! surroundings, the board's beside the theme's, enlarged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -26,8 +29,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use gp_evidence::Paths;
 use gp_look::board::{
-    BoardArt, BoardTheme, CELL_SIZE, Drawn, Picture, SCREEN_SIZE, Themed, banked_sprite_name,
-    sprite_name,
+    BoardArt, BoardTheme, CELL_SIZE, CellDrawn, Drawn, Picture, SCREEN_SIZE, Themed,
+    banked_sprite_name, sprite_name,
 };
 use gp_theme::pix::Rgba;
 use serde_json::json;
@@ -63,7 +66,8 @@ pub struct CoverageArgs {
     pub rom: Option<PathBuf>,
     /// Frames A-B of each clip played, counted from the clip's first frame
     /// (A alone for one): write each as the board's own picture beside the
-    /// theme's, the sprites listed boxed in red.
+    /// theme's (its rooms painted from their pieces), the sprites and cells
+    /// listed boxed in red.
     #[arg(long, value_name = "A-B")]
     pub look: Option<String>,
     /// A picture to find, by its name as names.toml has it
@@ -102,16 +106,30 @@ impl Why {
     }
 }
 
-/// A sprite of a frame the board still draws that the theme should: its
-/// body, entity, picture code and colour bank (the flags' low two bits),
-/// and the name the theme has a picture by (`Named`) or the plain name it
-/// has none by (`Part`).
+/// What of the board's picture a gap is: a sprite (its body, entity,
+/// picture code and colour bank, the flags' low two bits), or a cell a
+/// counter or a text draws (row times 32 plus column, and whose it is:
+/// `counter NAME` or `text SLOT`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum What {
+    Sprite {
+        body: usize,
+        entity: String,
+        code: u16,
+        bank: u8,
+    },
+    Cell {
+        cell: usize,
+        of: String,
+    },
+}
+
+/// A sprite or a counter's or text's cell of a frame the board still draws
+/// that the theme should: what it is, and the name the theme has a picture
+/// by (`Named`) or the name it has none by (`Part`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Gap {
-    pub body: usize,
-    pub entity: String,
-    pub code: u16,
-    pub bank: u8,
+    pub what: What,
     pub name: String,
     pub why: Why,
 }
@@ -156,14 +174,70 @@ pub(crate) fn gaps(
         };
         out.push((
             Gap {
-                body: d.body,
-                entity,
-                code: d.code,
-                bank,
+                what: What::Sprite {
+                    body: d.body,
+                    entity,
+                    code: d.code,
+                    bank,
+                },
                 name,
                 why,
             },
             d.rect,
+        ));
+    }
+    out
+}
+
+/// A space, which a theme draws no picture for: the board's blank cell.
+const SPACE: &str = "letter-x020";
+
+/// The frame's gaps among the counters' digits and texts' letters, each
+/// with its cell's box in the board's picture: of the cells drawn (by
+/// `kept`, whether the board still draws each), each kept one whose name
+/// `has_pic` gives (the theme has its picture, and the board draws it),
+/// and each kept one of a counter or text the theme draws another cell of
+/// and has no picture for (a digit or letter in the board's font among the
+/// theme's), a space left out. `of` names whose a cell is.
+pub(crate) fn cell_gaps(
+    cells: &[CellDrawn],
+    kept: &[bool],
+    has_pic: &dyn Fn(&str) -> bool,
+    of: &dyn Fn(&CellDrawn) -> String,
+) -> Vec<(Gap, [i64; 4])> {
+    let is_kept = |k: usize| kept.get(k).copied().unwrap_or(true);
+    // A counter by its index, a text by its place in the level's.
+    let group = |c: &CellDrawn| (c.counter, c.text.map(|(t, _)| t));
+    let themed: BTreeSet<(Option<usize>, Option<usize>)> = cells
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !is_kept(*k))
+        .map(|(_, c)| group(c))
+        .collect();
+    let mut out = Vec::new();
+    for (k, c) in cells.iter().enumerate() {
+        if !is_kept(k) || c.name == SPACE {
+            continue;
+        }
+        let why = if has_pic(&c.name) {
+            Why::Named
+        } else if themed.contains(&group(c)) {
+            Why::Part
+        } else {
+            continue;
+        };
+        let [cw, ch] = CELL_SIZE;
+        let (cw, ch) = (i64::from(cw), i64::from(ch));
+        out.push((
+            Gap {
+                what: What::Cell {
+                    cell: c.cell,
+                    of: of(c),
+                },
+                name: c.name.clone(),
+                why,
+            },
+            [(c.cell % 32) as i64 * cw, (c.cell / 32) as i64 * ch, cw, ch],
         ));
     }
     out
@@ -215,17 +289,76 @@ fn line(s: &Stretch) -> String {
     } else {
         format!("frames {}-{}", s.first, s.last)
     };
-    let what = match g.why {
-        Why::Named => format!("the theme has {}, but the board draws it", g.name),
-        Why::Part => format!(
-            "the theme draws the body in part, and has no picture {} (or {}@{})",
-            g.name, g.name, g.bank
+    match (&g.what, g.why) {
+        (_, Why::Named) => format!(
+            "{} {frames}: {}: the theme has {}, but the board draws it",
+            s.clip,
+            what_words(&g.what),
+            g.name
         ),
-    };
-    format!(
-        "{} {frames}: body {} ({}), code {:02x}, bank {}: {what}",
-        s.clip, g.body, g.entity, g.code, g.bank
-    )
+        (What::Sprite { bank, .. }, Why::Part) => format!(
+            "{} {frames}: {}: the theme draws the body in part, and has no picture {} (or {}@{bank})",
+            s.clip,
+            what_words(&g.what),
+            g.name,
+            g.name
+        ),
+        (What::Cell { .. }, Why::Part) => format!(
+            "{} {frames}: {}: the theme draws its other cells, and has no picture {}",
+            s.clip,
+            what_words(&g.what),
+            g.name
+        ),
+    }
+}
+
+/// A gap's sprite or cell in words.
+fn what_words(w: &What) -> String {
+    match w {
+        What::Sprite {
+            body,
+            entity,
+            code,
+            bank,
+        } => format!("body {body} ({entity}), code {code:02x}, bank {bank}"),
+        What::Cell { cell, of } => {
+            format!("cell at column {}, row {} ({of})", cell % 32, cell / 32)
+        }
+    }
+}
+
+/// A stretch for --json: a sprite's body, entity, code and bank, or a
+/// cell's place and whose it is, with `kind` saying which.
+fn stretch_json(s: &Stretch) -> serde_json::Value {
+    let mut v = json!({
+        "clip": s.clip,
+        "first": s.first,
+        "last": s.last,
+        "name": s.gap.name,
+        "why": s.gap.why.word(),
+    });
+    match &s.gap.what {
+        What::Sprite {
+            body,
+            entity,
+            code,
+            bank,
+        } => {
+            v["kind"] = json!("sprite");
+            v["body"] = json!(body);
+            v["entity"] = json!(entity);
+            v["code"] = json!(format!("{code:02x}"));
+            v["bank"] = json!(bank);
+        }
+        What::Cell { cell, of } => {
+            v["kind"] = json!("cell");
+            v["cell"] = json!(cell);
+            v["column"] = json!(cell % 32);
+            v["row"] = json!(cell / 32);
+            v["of"] = json!(of);
+        }
+    }
+    v
 }
 
 /// The pictures of `wanted` a frame draws, each by the name asked for and
@@ -532,6 +665,19 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
     let mut found_shown: Vec<Showing> = Vec::new();
     let mut cropped: Vec<String> = Vec::new();
     let mut not_cropped = 0usize;
+    // Each room the theme builds, painted once: every clip's theme builds
+    // it the same from the lift's screen.
+    let mut rooms: BTreeMap<u32, Option<Rgba>> = BTreeMap::new();
+    // Whose a counter's or text's cell is, in words.
+    let counter_names: Vec<String> = spec.counters.names().map(str::to_owned).collect();
+    let cell_of = |c: &CellDrawn, level: usize| match (c.counter, c.text) {
+        (Some(i), _) => format!(
+            "counter {}",
+            counter_names.get(i).map_or("?", String::as_str)
+        ),
+        (None, Some((t, _))) => format!("text {}", art.text_name(level, t).unwrap_or("?")),
+        (None, None) => "a cell".into(),
+    };
     for play in &runs {
         let mut rt = crate::theme_run::Run::open(&bundle, &game_dir, paths)?;
         not_run.clone_from(&rt.not_run);
@@ -584,13 +730,20 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
                 continue;
             };
             frames += 1;
-            let found = gaps(
+            let mut found = gaps(
                 &t.picture.drawn,
                 &t.kept,
                 &kinds,
                 &|n: &str| pics.contains(n),
                 &|n: &str| recolors.contains(n),
             );
+            let level = w.level;
+            found.extend(cell_gaps(
+                &t.picture.cells,
+                &t.kept_cells,
+                &|n: &str| pics.contains(n),
+                &|c: &CellDrawn| cell_of(c, level),
+            ));
             let asked = if asking {
                 pictures_shown(&t.picture, &kinds, &a.shows)
             } else {
@@ -616,14 +769,23 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
                         } else {
                             found.iter().map(|(_, r)| *r).collect()
                         };
-                        let img =
-                            side_by_side(&original, &t, &theme, &theme_dir, &mut files, &boxes);
+                        let img = side_by_side(
+                            &original, &t, &theme, &theme_dir, &mut files, &mut rooms, &boxes,
+                        );
                         let name = format!("{}-{at:05}.png", play.name);
                         fs::write(out_dir.join(&name), img.png())?;
                         looked.push(name);
                     }
                     if crop_here {
-                        let img = side_by_side(&original, &t, &theme, &theme_dir, &mut files, &[]);
+                        let img = side_by_side(
+                            &original,
+                            &t,
+                            &theme,
+                            &theme_dir,
+                            &mut files,
+                            &mut rooms,
+                            &[],
+                        );
                         for (k, (pic, rect)) in asked.iter().enumerate() {
                             if cropped.len() >= MOST_CROPPED {
                                 not_cropped += 1;
@@ -754,15 +916,22 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
     if all.is_empty() {
         let _ = writeln!(
             text,
-            "Every sprite the theme has a picture for is the theme's in every frame played, and no body is drawn half by the theme."
+            "Every sprite, digit and letter the theme has a picture for is the theme's in every frame played, and no body, counter or text is drawn half by the theme."
         );
     } else {
-        let named = all.iter().filter(|s| s.gap.why == Why::Named).count();
+        let count = |sprite: bool, why: Why| {
+            all.iter()
+                .filter(|s| matches!(s.gap.what, What::Sprite { .. }) == sprite && s.gap.why == why)
+                .count()
+        };
         let _ = writeln!(
             text,
-            "{} stretches: {named} where the board draws a sprite the theme has a picture for, {} where the theme draws a body in part.",
+            "{} stretches: {} where the board draws a sprite the theme has a picture for, {} where the theme draws a body in part, {} where the board draws a digit or letter the theme has a picture for, {} where the theme draws a counter or text in part.",
             all.len(),
-            all.len() - named
+            count(true, Why::Named),
+            count(true, Why::Part),
+            count(false, Why::Named),
+            count(false, Why::Part),
         );
     }
     if !looked.is_empty() {
@@ -774,22 +943,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         );
     }
     text.push_str(&notes);
-    let json_stretches: Vec<_> = all
-        .iter()
-        .map(|s| {
-            json!({
-                "clip": s.clip,
-                "first": s.first,
-                "last": s.last,
-                "body": s.gap.body,
-                "entity": s.gap.entity,
-                "code": format!("{:02x}", s.gap.code),
-                "bank": s.gap.bank,
-                "name": s.gap.name,
-                "why": s.gap.why.word(),
-            })
-        })
-        .collect();
+    let json_stretches: Vec<_> = all.iter().map(stretch_json).collect();
     Ok(Outcome {
         json: json!({
             "theme": theme_dir.display().to_string(),
@@ -805,19 +959,74 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
     })
 }
 
+/// A room's picture over a box `dw` by `dh` pixels: the colour of pixel
+/// (`x`, `y`) of the box, the mean of the room's own pixels under it.
+fn room_pixel(room: &Rgba, x: i64, y: i64, dw: i64, dh: i64) -> [u8; 3] {
+    let (rw, rh) = (i64::from(room.width), i64::from(room.height));
+    let span = |v: i64, d: i64, r: i64| {
+        let a = (v * r / d).clamp(0, r - 1);
+        (a, ((v + 1) * r / d).clamp(a + 1, r))
+    };
+    let ((x0, x1), (y0, y1)) = (span(x, dw, rw), span(y, dh, rh));
+    let mut sum = [0u64; 3];
+    for sy in y0..y1 {
+        for sx in x0..x1 {
+            let c = room.get(sx as u32, sy as u32);
+            for (s, v) in sum.iter_mut().zip(c) {
+                *s += u64::from(v);
+            }
+        }
+    }
+    let n = ((x1 - x0) * (y1 - y0)).max(1) as u64;
+    sum.map(|s| (s / n) as u8)
+}
+
 /// The board's own picture left and the theme's frame right, the boxes
-/// (each a sprite listed, in the board's picture's pixels) drawn in red on
-/// the theme's side. The theme's pictures are read from its folder once
-/// (`files`, by [`gp_present::art::Art::files`] number); a room the theme
-/// builds is a flat grey here, since the page puts rooms together.
+/// (each a sprite or cell listed, in the board's picture's pixels) drawn
+/// in red on the theme's side. The theme's pictures are read from its
+/// folder once (`files`, by [`gp_present::art::Art::files`] number), and
+/// each room the theme builds is painted once from its pieces as the page
+/// paints it (`rooms`, by its screen's picture number;
+/// [`gp_look::paint::stage`]), a flat grey only where the theme built none.
+#[allow(clippy::too_many_arguments)]
 fn side_by_side(
     original: &Picture,
     t: &Themed,
     theme: &BoardTheme,
     theme_dir: &Path,
     files: &mut BTreeMap<u32, Option<Rgba>>,
+    rooms: &mut BTreeMap<u32, Option<Rgba>>,
     boxes: &[[i64; 4]],
 ) -> Rgba {
+    // A piece of a room, read once into `files` as the frame's pictures are.
+    let load = |files: &mut BTreeMap<u32, Option<Rgba>>, n: u32| {
+        files
+            .entry(n)
+            .or_insert_with(|| {
+                theme
+                    .art
+                    .files
+                    .get(n as usize)
+                    .and_then(|f| Rgba::load(&theme_dir.join(f)).ok())
+            })
+            .clone()
+    };
+    for d in &t.frame.draws {
+        let gp_present::art::Src::Stage(l) = d.src else {
+            continue;
+        };
+        if rooms.contains_key(&l) {
+            continue;
+        }
+        let painted = theme.art.stage(l).map(|st| {
+            let pieces: BTreeMap<u32, Rgba> = gp_look::paint::stage_pieces(st)
+                .into_iter()
+                .filter_map(|p| Some((p, load(files, p)?)))
+                .collect();
+            gp_look::paint::stage(st, &pieces)
+        });
+        rooms.insert(l, painted);
+    }
     let [w, h] = SCREEN_SIZE;
     let mut img = Rgba::new(w * 2, h);
     let board = |p: &Picture, recolor: bool| -> Vec<Option<[u8; 4]>> {
@@ -880,13 +1089,17 @@ fn side_by_side(
                 .as_ref(),
             _ => None,
         };
+        let room = match d.src {
+            gp_present::art::Src::Stage(l) => rooms.get(&l).and_then(Option::as_ref),
+            _ => None,
+        };
         let flat = match d.src {
             gp_present::art::Src::Fill(c) => Some(c),
-            gp_present::art::Src::Stage(_) => Some([96, 96, 96]),
+            gp_present::art::Src::Stage(_) if room.is_none() => Some([96, 96, 96]),
             gp_present::art::Src::Backdrop => t.frame.backdrop.map(|b| b.0),
             _ => None,
         };
-        if pic.is_none() && flat.is_none() {
+        if pic.is_none() && flat.is_none() && room.is_none() {
             continue;
         }
         for ty in y0.max(0)..(y0 + dh).min(i64::from(h)) {
@@ -896,8 +1109,9 @@ fn side_by_side(
                 {
                     continue;
                 }
-                let c = match (pic, flat) {
-                    (Some(p), _) => {
+                let c = match (room, pic, flat) {
+                    (Some(r), ..) => room_pixel(r, tx - x0, ty - y0, dw, dh),
+                    (None, Some(p), _) => {
                         let mut sx = (tx - x0) * i64::from(p.width) / dw;
                         let mut sy = (ty - y0) * i64::from(p.height) / dh;
                         if d.flip_x {
@@ -912,8 +1126,8 @@ fn side_by_side(
                         }
                         [c[0], c[1], c[2]]
                     }
-                    (None, Some(f)) => f,
-                    (None, None) => continue,
+                    (None, None, Some(f)) => f,
+                    (None, None, None) => continue,
                 };
                 let at = (w + tx as u32, ty as u32);
                 let a = u32::from(d.alpha);
@@ -967,13 +1181,100 @@ mod tests {
 
     fn gap(body: usize, code: u16, bank: u8, name: &str, why: Why) -> Gap {
         Gap {
-            body,
-            entity: "guest".into(),
-            code,
-            bank,
+            what: What::Sprite {
+                body,
+                entity: "guest".into(),
+                code,
+                bank,
+            },
             name: name.into(),
             why,
         }
+    }
+
+    fn cell(name: &str, cell: usize, counter: Option<usize>, text: Option<usize>) -> CellDrawn {
+        CellDrawn {
+            name: name.into(),
+            cell,
+            text: text.map(|t| (t, 0)),
+            counter,
+        }
+    }
+
+    /// A frame's gaps among its counters' digits and texts' letters: a
+    /// digit the board still draws though the theme has its picture, and a
+    /// digit or letter the board still draws of a counter or text the
+    /// theme draws other cells of; not one the theme draws, one of a
+    /// counter or text all the board's, nor a space. Each is boxed at its
+    /// cell, and a room the theme builds is drawn from its painted pixels
+    /// where it was a flat grey (row coverage-rooms-and-text).
+    #[test]
+    fn coverage_lists_the_counters_and_letters_the_board_still_draws() {
+        let pics: BTreeSet<&str> = ["counter-score-1", "counter-score-2", "letter-H"].into();
+        let has = |n: &str| pics.contains(n);
+        let cells = [
+            // The score: 1 and 2 the theme's, 0 (no picture) the board's.
+            cell("counter-score-1", 34, Some(0), None),
+            cell("counter-score-2", 35, Some(0), None),
+            cell("counter-score-0", 36, Some(0), None),
+            // Lives, all the board's: no picture, no other cell themed.
+            cell("counter-lives-3", 40, Some(1), None),
+            // A text: H the theme's, I and the space the board's.
+            cell("letter-H", 5 * 32 + 4, None, Some(0)),
+            cell("letter-x020", 5 * 32 + 5, None, Some(0)),
+            cell("letter-I", 5 * 32 + 6, None, Some(0)),
+            // Another text whose H the theme has, left to the board.
+            cell("letter-H", 7 * 32 + 2, None, Some(1)),
+        ];
+        let kept = [false, true, true, true, false, true, true, true];
+        let of = |c: &CellDrawn| match (c.counter, c.text) {
+            (Some(0), _) => "counter score".to_owned(),
+            (Some(_), _) => "counter lives".to_owned(),
+            (_, t) => format!("text {}", t.unwrap().0),
+        };
+        let found = cell_gaps(&cells, &kept, &has, &of);
+        let want = |cell: usize, of: &str, name: &str, why: Why| Gap {
+            what: What::Cell {
+                cell,
+                of: of.into(),
+            },
+            name: name.into(),
+            why,
+        };
+        let got: Vec<&Gap> = found.iter().map(|(g, _)| g).collect();
+        assert_eq!(
+            got,
+            [
+                &want(35, "counter score", "counter-score-2", Why::Named),
+                &want(36, "counter score", "counter-score-0", Why::Part),
+                &want(5 * 32 + 6, "text 0", "letter-I", Why::Part),
+                &want(7 * 32 + 2, "text 1", "letter-H", Why::Named),
+            ]
+        );
+        assert_eq!(found[1].1, [4 * 16, 16, 16, 16]);
+        let s = stretches(
+            "rooftop.l1.001",
+            &[(3, vec![found[2].0.clone()]), (4, vec![found[2].0.clone()])],
+        );
+        assert_eq!(
+            line(&s[0]),
+            "rooftop.l1.001 frames 3-4: cell at column 6, row 5 (text 0): the theme draws its other cells, and has no picture letter-I"
+        );
+        assert_eq!(stretch_json(&s[0])["kind"], "cell");
+        assert_eq!(stretch_json(&s[0])["row"], 5);
+        // Nothing themed, nothing listed.
+        assert!(cell_gaps(&cells, &[true; 8], &|_: &str| false, &of).is_empty());
+
+        // A room painted at 4 of its pixels to one of the frame's: each
+        // frame pixel the mean of the four under it.
+        let mut room = Rgba::new(4, 2);
+        for x in 0..4 {
+            room.set(x, 0, [200, 0, 0, 255]);
+            room.set(x, 1, [0, 0, 100, 255]);
+        }
+        room.set(3, 1, [0, 0, 200, 255]);
+        assert_eq!(room_pixel(&room, 0, 0, 2, 1), [100, 0, 50]);
+        assert_eq!(room_pixel(&room, 1, 0, 2, 1), [100, 0, 75]);
     }
 
     /// A frame's gaps: a sprite the board still draws though the theme has

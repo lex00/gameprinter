@@ -260,6 +260,10 @@ pub enum MechanicCmd {
         /// measure.
         #[arg(long, value_name = "WORDS")]
         measure_needed: Option<String>,
+        /// File the new row in batch NAME, for the train with the batch's
+        /// other rows (as `gp mechanic queue --batch`).
+        #[arg(long, value_name = "NAME")]
+        batch: Option<String>,
         /// The games checkout (default $GP_GAMES_DIR).
         #[arg(long)]
         games: Option<PathBuf>,
@@ -491,7 +495,7 @@ pub enum MechanicCmd {
         mechanic: Option<String>,
         /// List the archive of finished rows: their notes, facts, session
         /// and landed commit, newest closed first.
-        #[arg(long, conflicts_with_all = ["status", "known", "reads", "opens", "out_of_scope", "in_scope", "repo", "clip", "no_clip", "target", "no_target", "measure_needed", "waits_on", "parked", "blocker", "no_wait", "plain", "iterating", "no_iterating"])]
+        #[arg(long, conflicts_with_all = ["status", "known", "reads", "opens", "out_of_scope", "in_scope", "repo", "clip", "no_clip", "target", "no_target", "measure_needed", "waits_on", "parked", "blocker", "no_wait", "plain", "iterating", "no_iterating", "batch"])]
         archived: bool,
         #[arg(long, requires = "mechanic", value_parser = ["done", "asking you", "agent working", "in line", "next"])]
         status: Option<String>,
@@ -622,6 +626,18 @@ pub enum MechanicCmd {
         /// a worker's (the person's LAND IT on the row does it).
         #[arg(long, requires = "mechanic")]
         no_iterating: bool,
+        /// Put the row in batch NAME, for the train: its worker gates
+        /// nothing and hands its patch in (gp loop hand-in), the tool gate
+        /// refuses a run of the batch while one of its workers is live, and
+        /// gp loop train holds its hand-ins till none is. --no-iterating
+        /// takes it out.
+        #[arg(
+            long,
+            value_name = "NAME",
+            requires = "mechanic",
+            conflicts_with = "no_iterating"
+        )]
+        batch: Option<String>,
     },
     /// A sweep of one mechanic: a grid of clips from one spot, each played
     /// on the original and on a rebuilt model in lockstep. `jump` (the
@@ -1033,6 +1049,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             parked,
             target,
             measure_needed,
+            batch,
             games,
         } => {
             let dir = crate::roms_cmd::games_dir(games.as_deref())
@@ -1060,6 +1077,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     plain: plain.as_deref(),
                     target: target.as_deref(),
                     measure_needed: measure_needed.as_deref(),
+                    batch: batch.as_deref(),
                     ..propose::Proposal::default()
                 },
             )?;
@@ -1254,6 +1272,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             iterating,
             iterating_on,
             no_iterating,
+            batch,
             archived,
         } => {
             if *archived {
@@ -1323,6 +1342,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     iterating: iterating.as_deref(),
                     iterating_on,
                     no_iterating: *no_iterating,
+                    batch: batch.as_deref(),
                     games: games.as_deref(),
                     under_step: std::env::var("GP_STEP").is_ok_and(|s| !s.is_empty()),
                 },
@@ -1548,8 +1568,10 @@ struct RowChange<'a> {
     iterating: Option<&'a str>,
     /// The folders its work is in (`--iterating-on`).
     iterating_on: &'a [String],
-    /// Take the iterating mark off (`--no-iterating`).
+    /// Take the iterating mark off (`--no-iterating`), and the row's batch.
     no_iterating: bool,
+    /// The batch the row is put in (`--batch`, crate::loop_batch).
+    batch: Option<&'a str>,
     /// The games checkout, for the game's scoreboard.
     games: Option<&'a std::path::Path>,
     /// Run as a loop step's (GP_STEP): a row goes done only once its look
@@ -1868,7 +1890,8 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             || c.plain.is_some()
             || c.no_wait
             || c.iterating.is_some()
-            || c.no_iterating)
+            || c.no_iterating
+            || c.batch.is_some())
     {
         if !name_ok(m) {
             bail!("a mechanic name is lower-case letters, digits and dashes: {m}");
@@ -2021,6 +2044,14 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 if c.no_iterating {
                     o.remove("iterating");
                     o.remove("iterating_on");
+                    o.remove("batch");
+                }
+                // A batch marks the row for the train (crate::loop_batch).
+                if let Some(b) = c.batch.map(str::trim) {
+                    if !crate::loop_batch::name_ok(b) {
+                        bail!("a batch's name is lower-case letters, digits and dashes: {b}");
+                    }
+                    crate::loop_batch::mark(o, b);
                 }
                 // A status set without a wait ends the row's wait.
                 match &wait {
@@ -2490,6 +2521,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -2607,6 +2639,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -2650,6 +2683,30 @@ mod tests {
         queue(&p, "test-hop", Some("theme"), &off).unwrap();
         assert!(row().get("iterating").is_none());
         assert!(row().get("iterating_on").is_none());
+        // --batch puts the row in a batch for the train (row
+        // batch-rows-hand-in); a bad name is refused, --no-iterating takes
+        // the row out of it.
+        let batch = RowChange {
+            status: Some("next"),
+            batch: Some("night-run"),
+            ..plain
+        };
+        let o = queue(&p, "test-hop", Some("theme"), &batch).unwrap();
+        assert_eq!(row()["batch"], "night-run");
+        assert!(crate::steps::for_the_train(&row()));
+        assert!(
+            o.text.contains("iterating: for the train: batch night-run"),
+            "{}",
+            o.text
+        );
+        let bad = RowChange {
+            batch: Some("Night Run"),
+            ..plain
+        };
+        assert!(queue(&p, "test-hop", Some("theme"), &bad).is_err());
+        queue(&p, "test-hop", Some("theme"), &off).unwrap();
+        assert!(row().get("batch").is_none());
+        assert!(!crate::steps::for_the_train(&row()));
     }
 
     /// --waits-on parks a row in line on a row there is, as a field the
@@ -2682,6 +2739,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -2763,6 +2821,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -2906,6 +2965,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: Some(games.path()),
             under_step: false,
         };
@@ -3064,6 +3124,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -3204,6 +3265,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: None,
             under_step: false,
         };
@@ -3371,6 +3433,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: Some(&games),
             under_step: true,
         };
@@ -3490,6 +3553,7 @@ mod tests {
             iterating: None,
             iterating_on: none,
             no_iterating: false,
+            batch: None,
             games: Some(&wt),
             under_step: true,
         };

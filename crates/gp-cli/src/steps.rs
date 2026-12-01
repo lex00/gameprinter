@@ -374,11 +374,13 @@ pub(crate) fn no_measure(r: &Value) -> bool {
 /// Whether a row (or its step) is for the train: its iterating words name
 /// it ("for the train", "gp loop train"). The mark puts off the row's gate
 /// and tests till gp loop train, never its work: the runner takes the row
-/// like any next row, and its worker hands its patch in (issue 58).
+/// like any next row, and its worker hands its patch in (issue 58). A row
+/// in a batch (crate::loop_batch) is for the train too.
 pub(crate) fn for_the_train(r: &Value) -> bool {
     r["iterating"]
         .as_str()
         .is_some_and(|w| w.to_lowercase().contains("train"))
+        || crate::loop_batch::of(r).is_some()
 }
 
 /// Whether quest-log row `r` of game `g` is open for the runner: the one

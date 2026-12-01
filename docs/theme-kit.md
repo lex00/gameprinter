@@ -167,6 +167,8 @@ description = "a soft tick on every second step"
 
 The prompt-facing text is each art slot's label, description and poses and each sound role's description. Slot ids, timing, cues and anchors are keys and rules: `gp theme sheet` never prints them on a sheet or into a prompt. Slot ids come from the model's names alone, so a words file never moves one. `gp theme kit` refuses a words file with a pose count other than the slot's frames or a denied word in the result, `gp template check` refuses such a kit, and the test `theme_words::tests::templates_kits_hold_no_denied_word` checks every template that has a words file. `gp game new` writes one with a placeholder pose a frame. Donkey Kong, Moss Hop and Super Mario Bros. have theirs (2026-11-03). The paper painter reads the model's own words, not these, so its themes don't change.
 
+A `deny` list in the words file of a game with a roms.toml is refused (ported-words-refuse-deny): `theme_words::load` stops `gp theme kit`, `gp theme sheet` and `gp theme look` with an error naming the list until the `deny` line is taken out, where before the list was applied with no word said. An original game keeps its list. The test is `theme_words::tests::a_ported_games_deny_list_is_refused`.
+
 ## Style cards
 
 A style card says how a theme looks, apart from any game, so one card makes a theme for Donkey Kong, Moss Hop or a new game alike (the user, 2026-11-03). `gp theme sheet GAME --style NAME` puts it into every prompt it writes: the style board's and the turnarounds' first, then each grid's, which tags the board and the turnarounds. The code is `crates/gp-cli/src/theme_style.rs`.
@@ -305,6 +307,7 @@ The tiles are then cut as before: three tones a tile, the tones' colors the art'
 | Scale | To the game picture's size times the theme's `scale` (`--scale`, else art.txt's, else 2 for a board's 512 by 480 picture and 6 otherwise): a pixel is solid when half its area is figure and takes the figure's color that covers most of it (colors in the same step of 8 on every channel counted as one, their mean), so no backdrop color reaches an edge and a picture drawn on the theme's pixel grid comes back pixel for pixel, with no blur. Lone pixels are dropped. No glow or rim is added. `gp theme generate --enhance` asks for that grid where the words file's `[enhance] template` has `{grid}`: the picture's size in the theme's pixels and how many output pixels each is, from the piece sent, the model's output size and the theme's `scale` |
 | Fit | `--fit model` (the default): each picture is kept as placed, its own edge pixels and proportions, and its match with the original's outline in its frame (the local part's `board_shapes` or `shapes`) is measured only: `outline` in the JSON by picture, and one under `--outline` (default 0.8) listed to make again. The owner chose this on 2026-11-29: the outline cut below gave black edges and stretching. `--fit outline` (or `--conform`) cuts to the outline as below. Each picture's way is written in made-from.txt as `fit model NAME...` or `fit outline NAME...`, so a pose fitted again with `--only CELL --fit outline` keeps the other poses' record |
 | Outline | With `--fit outline`, each sprite picture is brought to the original's outline in its frame (the local part's `board_shapes` or `shapes`, the original's solid pixels, which `gp theme kit` writes): the figure is moved and scaled about the outline's bottom middle (0.8 to 1.25 times, up to two game pixels each way) to share the most pixels with it, only its pixels inside the outline are kept, and each inside pixel it left empty takes its nearest color. A figure's parts are cut to their outlines where the figure put them, never moved. A picture whose figure as fitted shared under `--outline` (default 0.8) of the pixels in it or the outline is listed to make again (`make_again` in the JSON); one with no outline in the local kit is kept as fitted and named. An image model takes the original as guidance, never as a mask, so a figure drawn from it rarely keeps its outline on its own |
+| Make again | Either way, the pictures under `--outline` are kept in the sheets folder's `make-again.json` (`gp-make-again 1`: `least` and `pictures`, each `picture`, `sheet`, `cell` and `outline`; `make_again` in the JSON names the sheet and cell too). Each fit takes off the list every picture it measured and puts back those still under, so a picture that matches once fitted again is cleared and one this fit didn't measure stays; the file goes once nothing is on it. `gp theme generate GAME --sheets DIR --enhance --again` with no `--only` makes the cells on that list again, each once, with `--budget` as ever; `--only` still wins when given, and an empty or missing list is refused |
 | Rules | A picture in `theme/art/` and a `pic NAME art/NAME.png W H 0 0` line in `theme/art.txt` for each, at the game picture's own size and place; a line for a picture drawn now replaces its old one, and every other line stays |
 | Record | `theme/made-from.txt` (below) |
 
@@ -453,6 +456,36 @@ A picture of the theme's own that isn't one of the kit's cells (an effect bigger
 ### Enhancing a sprite, a card a step
 
 Enhancing one of a game's own sprites takes four calls in turn: `gp theme look piece` (the original's frame, the piece the model is sent), `gp theme generate --enhance --only CELLS` (the paid redraw), `gp theme fit --large --conform [--bank N]` and `gp theme look stage` (the folder on the page's theme menu). On 2026-11-29 the owner asked for each to be a card they answer on the page, not a command typed by hand (row theme-enhance-hand-steps-cards). `gp theme steps start GAME --theme DIR --sheets DIR --style NAME --cells CELLS --piece PICTURE[@X,Y] [--bank N] [--as-shipped]` writes the four calls as a plan, `$GP_HOME/work/theme-steps/ID.json`, and puts up the first step's card. A YES on a card has gp serve's runner run `gp theme steps run ID N`: it runs that step's call and puts up the next step's card, or, when the step failed, the same card again with why. A step runs only on a YES to its own card, and only in its turn. The redraw's card says it pays Runway; its call carries `--yes` (the card is the person's yes) and `--no-fit` (fitting is the next card). The test `theme_steps::tests::each_hand_step_is_a_card_and_its_yes_runs_it` walks the four cards of a made-up game with a stand-in for gp.
+
+### Pieces
+
+A room's backgrounds and things (a painting on the wall, a lamp, a stretch of the bar) aren't cells of a sheet: each is a picture of its own, made one call at a time and taken into the theme by hand. `gp theme generate GAME --style NAME --pieces FILE` makes them from a pieces file in place of the sheets, through the same ledger, budget, retries and refusals; nothing is fitted. The code is `crates/gp-cli/src/theme_pieces.rs`, and its test `theme_pieces::tests::a_piece_job_file_plans_its_calls`.
+
+```toml
+format = "gp-pieces 1"
+
+[[piece]]
+id = "paint-lake"
+prompt_file = "prompts/paint-lake.txt"   # or prompt = "...", beside the pieces file
+model = "gpt_image_2"                     # the default
+ratio = "1920:1280"                       # or size = [W, H], else the screen box's shape, else square
+quality = "medium"                        # gpt_image_2's, else --quality
+refs = ["counter=refs/bar-style.png", "bar=piece:bar"]
+
+[[piece]]
+id = "bar"
+prompt = "..."
+screen = "screen_8021@160,110,128,36"     # the box of a board screen it stands for, in the game's pixels
+approved = true                           # the person took its result
+```
+
+| What | How |
+|---|---|
+| A piece's call | `piece:ID`, its result `RUN/samples/ID.png` |
+| `--only` | A piece's id, or `PREFIX*` (`--only 'paint-*'`: every painting) |
+| `--ref TAG=piece:ID` | An approved piece's result as a style to match, in a piece's refs or with `--ref`; a piece not marked `approved`, or with no result yet, is refused. One this run makes is its call, so it is made first |
+| `--shape TAG=SCREEN@X,Y,W,H` | That box of a board screen, cut from the kit's board folder (`--sheet`, else `$GP_HOME/work/theme-kits/MODEL/board`, where `gp theme look sheet` draws the screens) into `RUN/pieces`, each pixel grown to a square so its longer side is about 1024. The box is at most `SMALL_PIECE` (256) pixels a side, and only a game played from the player's own ROM sends one |
+| `--enhance` | Each selected piece's own `screen` box as `@orig`, then the enhance words (`--enhance-words`, else ones that keep its layout, edges and size), then its prompt; a piece with no box is refused |
 
 ### The key
 

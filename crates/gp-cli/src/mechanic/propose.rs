@@ -81,6 +81,10 @@ pub(crate) struct Proposal<'a> {
     /// One sentence a person can read (`--plain`): the new row's `plain`,
     /// which the loop's page shows on its card in place of the note.
     pub plain: Option<&'a str>,
+    /// The batch the new row is filed in (`--batch`): it is for the train
+    /// with the batch's other rows (crate::loop_batch). A row the quest
+    /// log has is left as it is.
+    pub batch: Option<&'a str>,
 }
 
 /// Whether the row names the clip: in `seen_in`, or (rows from before
@@ -426,6 +430,11 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
     if let Some(t) = p.target {
         crate::scoreboard::parse_target(t).map_err(anyhow::Error::msg)?;
     }
+    if let Some(b) = p.batch.map(str::trim)
+        && !crate::loop_batch::name_ok(b)
+    {
+        bail!("a batch's name is lower-case letters, digits and dashes: {b}");
+    }
     let f = queue_file(paths, p.game)?;
     // The log's read, change and write under its lock; a proposal sent on
     // to a row of its own (the line case) and the reopened row's log come
@@ -643,6 +652,9 @@ fn settle<'a>(
             }
             if let Some(c) = shows(p) {
                 r["clip"] = c;
+            }
+            if let (Some(b), Some(o)) = (p.batch.map(str::trim), r.as_object_mut()) {
+                crate::loop_batch::mark(o, b);
             }
             q.push(r);
         }
@@ -1410,6 +1422,32 @@ mod tests {
         };
         assert!(propose(&p, None, &blank).is_err());
         assert_eq!(read_queue(&f).len(), 1);
+
+        // --batch files the new row in a batch for the train (row
+        // batch-rows-hand-in); a bad name writes nothing.
+        let batched = Proposal {
+            row: "awning-row",
+            parked: None,
+            batch: Some("night-run"),
+            ..prop
+        };
+        propose(&p, None, &batched).unwrap();
+        let r = read_queue(&f)
+            .into_iter()
+            .find(|r| r["mechanic"] == "awning-row")
+            .unwrap();
+        assert_eq!(
+            (r["status"].clone(), r["batch"].clone()),
+            (json!("next"), json!("night-run"))
+        );
+        assert!(crate::steps::for_the_train(&r));
+        let bad = Proposal {
+            row: "gutter-row",
+            batch: Some("Night Run"),
+            ..batched
+        };
+        assert!(propose(&p, None, &bad).is_err());
+        assert_eq!(read_queue(&f).len(), 2);
     }
 
     /// A row proposed in a tools step (GP_STEP), or from one its from

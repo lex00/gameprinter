@@ -53,6 +53,9 @@ pub(crate) struct HandIn {
     pub removes_test: Vec<String>,
     pub at_ms: u64,
     pub patch: PathBuf,
+    /// The batch its row is in (crate::loop_batch), read from the quest
+    /// log when the train runs.
+    pub batch: Option<String>,
 }
 
 impl HandIn {
@@ -78,6 +81,7 @@ impl HandIn {
                 .map(str::to_owned)
                 .collect(),
             at_ms: v["at_ms"].as_u64().unwrap_or(0),
+            batch: None,
         })
     }
 }
@@ -401,6 +405,9 @@ pub(crate) struct Batch<'a> {
     pub message: &'a str,
     pub removes_test: &'a [String],
     pub rows: Vec<String>,
+    /// The batches its rows are in: the tool gate is told them (--batch),
+    /// and refuses while a worker of one is live.
+    pub batches: Vec<String>,
     /// A dry run, to find the patch at fault: lands nothing.
     pub dry_run: bool,
 }
@@ -902,6 +909,12 @@ fn gate_items(
         message: &message,
         removes_test: &removes,
         rows: s.kept.iter().map(HandIn::name).collect(),
+        batches: {
+            let mut b: Vec<String> = s.kept.iter().filter_map(|h| h.batch.clone()).collect();
+            b.sort();
+            b.dedup();
+            b
+        },
         dry_run,
     };
     let page = if *group == Group::Tools && !proved {
@@ -1538,10 +1551,10 @@ pub(crate) fn train(
 ) -> Result<Trained> {
     let dir = train_dir(&paths.home);
     let _lock = lock_train(&dir)?;
-    let all = pending(&paths.home);
-    let mut groups: Vec<Group> = all.iter().map(Group::of).collect();
-    groups.sort();
-    groups.dedup();
+    let mut all = pending(&paths.home);
+    for h in &mut all {
+        h.batch = crate::loop_batch::of_rows(&paths.home, &[(h.game.clone(), h.row.clone())]).pop();
+    }
     let mut led = Ledger {
         paths,
         dir: dir.clone(),
@@ -1549,6 +1562,26 @@ pub(crate) fn train(
         fates: Vec::new(),
         said: Vec::new(),
     };
+    // A batch is gated once it is built: its hand-ins wait in line while a
+    // worker of it is live (row batch-rows-hand-in).
+    let mut batches: Vec<String> = all.iter().filter_map(|h| h.batch.clone()).collect();
+    batches.sort();
+    batches.dedup();
+    let at = crate::loop_batch::at_work(&paths.home, &batches, None);
+    for b in &batches {
+        let of_b: Vec<crate::loop_batch::AtWork> =
+            at.iter().filter(|a| &a.batch == b).cloned().collect();
+        if of_b.is_empty() {
+            continue;
+        }
+        let (mut held, rest): (Vec<HandIn>, Vec<HandIn>) =
+            all.into_iter().partition(|h| h.batch.as_ref() == Some(b));
+        all = rest;
+        hold(&mut led, &mut held, crate::loop_batch::words(&of_b))?;
+    }
+    let mut groups: Vec<Group> = all.iter().map(Group::of).collect();
+    groups.sort();
+    groups.dedup();
     for g in &groups {
         let mut items: Vec<HandIn> = all.iter().filter(|h| &Group::of(h) == g).cloned().collect();
         if !dry_run && checks.stopped() {
@@ -2098,6 +2131,9 @@ fn gate_with(gp: &Path, b: &Batch, stop: &AtomicBool) -> std::result::Result<Str
             for t in b.removes_test {
                 cmd.args(["--removes-test", t]);
             }
+            for n in &b.batches {
+                cmd.args(["--batch", n]);
+            }
         }
         Group::Game(g) => {
             cmd.args(["model", "gate"])
@@ -2533,6 +2569,69 @@ mod tests {
         let note = row(&paths, "one")["note"].as_str().unwrap().to_owned();
         assert_eq!(row(&paths, "one")["status"], json!("next"));
         assert!(note.contains(&gone), "the row's note names it: {note}");
+    }
+
+    /// Row batch-rows-hand-in: a batch's hand-ins are held in line while a
+    /// worker on another row of the batch is live, and the rest are gated;
+    /// once none is, the batch is gated and the tool gate is told it.
+    #[test]
+    fn a_batch_waits_for_its_last_worker() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let f = queue_file(&paths, "rooftop").unwrap();
+        let mut q = read_queue(&f);
+        for r in q.iter_mut().take(2) {
+            crate::loop_batch::mark(r.as_object_mut().unwrap(), "night-run");
+        }
+        write_queue(&f, &q).unwrap();
+        for (r, file) in [("one", "one.txt"), ("three", "three.txt")] {
+            let p = patch_of(d.path(), &repo, r, &[(file, r)]);
+            hand(&paths, r, &p);
+        }
+        let w = gp_mcp::steps::workers_dir(&paths.home);
+        fs::create_dir_all(&w).unwrap();
+        let worker = |state: &str| {
+            fs::write(
+                w.join("s000000000002.json"),
+                json!({"state": state, "pid": std::process::id(), "started_ms": 1,
+                    "step": {"id": "s000000000002", "touches": ["row:rooftop/two"]}})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        worker("working");
+        let told: std::cell::RefCell<Vec<Vec<String>>> = std::cell::RefCell::new(Vec::new());
+        let mut gate = |b: &Batch| {
+            told.borrow_mut().push(b.batches.clone());
+            Ok("abc1234".to_owned())
+        };
+        let t = train_said(&paths, &repos(&repo), false, &mut gate).unwrap();
+        let fate = |r: &str| t.fates.iter().find(|(h, _)| h.row == r).unwrap().1.clone();
+        match fate("one") {
+            Fate::Held(why) => {
+                assert!(
+                    why.contains("batch night-run is still being built"),
+                    "{why}"
+                );
+                assert!(why.contains("rooftop/two"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fate("three"), Fate::Landed("abc1234".into()));
+        assert_eq!(row(&paths, "one")["status"], "in line");
+        assert!(
+            row(&paths, "one")["note"]
+                .as_str()
+                .unwrap()
+                .contains("held it")
+        );
+        assert_eq!(*told.borrow(), vec![Vec::<String>::new()]);
+        // The last worker ended: the batch is gated, its name given.
+        worker("done");
+        let t = train_said(&paths, &repos(&repo), false, &mut gate).unwrap();
+        assert_eq!(t.fates.len(), 1);
+        assert_eq!(t.fates[0].1, Fate::Landed("abc1234".into()));
+        assert_eq!(told.borrow().last().unwrap(), &vec!["night-run".to_owned()]);
     }
 
     /// A failed just check-web is named by its failed steps.

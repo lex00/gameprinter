@@ -109,7 +109,12 @@ pub struct SoundWords {
     pub note: Option<String>,
 }
 
-/// A template's words file, when it has one.
+/// A template's words file, when it has one. A ported game's (one with a
+/// roms.toml, which plays only from the player's own ROM) is refused when
+/// it holds a deny list: only an original game's theme keeps one (the
+/// owner, 2026-11-28), and a list added back to a ported game's words was
+/// applied with no word said (ported-words-refuse-deny). Every reader of
+/// the words (the kit, its sheets, the look check) comes through here.
 pub fn load(template: &Path) -> Result<Option<Words>> {
     let f = template.join("themes").join("kit").join(WORDS_FILE);
     if !f.is_file() {
@@ -117,6 +122,13 @@ pub fn load(template: &Path) -> Result<Option<Words>> {
     }
     let text = fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?;
     let w: Words = toml::from_str(&text).with_context(|| format!("{}", f.display()))?;
+    if !w.deny.is_empty() && template.join("roms.toml").is_file() {
+        anyhow::bail!(
+            "{}: a deny list ({}) is only for an original game, one that plays with no ROM; this game has a roms.toml, so a theme of it plays only from the player's own ROM and its words file keeps none. Take the `deny` line out",
+            f.display(),
+            w.deny.join(", ")
+        );
+    }
     Ok(Some(w))
 }
 
@@ -290,6 +302,34 @@ mod tests {
             vec!["oil drum"]
         );
         assert!(denied("a barrelhouse tune; oil, then a drum", &deny).is_empty());
+    }
+
+    /// ported-words-refuse-deny: a ported game's (it has a roms.toml)
+    /// words file with a deny list is refused, naming the list; without
+    /// one it loads, and an original game keeps its list.
+    #[test]
+    fn a_ported_games_deny_list_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let rooftop = d.path().join("rooftop");
+        let kit = rooftop.join("themes/kit");
+        fs::create_dir_all(&kit).unwrap();
+        fs::write(
+            kit.join(WORDS_FILE),
+            "format = \"0.1.0\"\ndeny = [\"zorp\", \"blorb\"]\n",
+        )
+        .unwrap();
+        // An original game (no roms.toml) keeps its list.
+        let w = load(&rooftop).unwrap().unwrap();
+        assert_eq!(w.deny, ["zorp", "blorb"]);
+
+        fs::write(rooftop.join("roms.toml"), "").unwrap();
+        let e = format!("{:#}", load(&rooftop).unwrap_err());
+        assert!(e.contains("zorp, blorb"), "{e}");
+        assert!(e.contains("roms.toml"), "{e}");
+
+        // Without the list the ported game's words load.
+        fs::write(kit.join(WORDS_FILE), "format = \"0.1.0\"\n").unwrap();
+        assert!(load(&rooftop).unwrap().unwrap().deny.is_empty());
     }
 
     /// Every template with a words file: its kit holds the words (the

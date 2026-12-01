@@ -1724,6 +1724,10 @@ pub struct Themed {
     /// the theme covers (`gp theme look coverage`). Empty where nobody
     /// asked.
     pub kept: Vec<bool>,
+    /// By `picture.cells`: whether the board still draws that counter's
+    /// digit or text's letter (the theme left it the game's own, or has no
+    /// picture for it), for the same tool. Empty where nobody asked.
+    pub kept_cells: Vec<bool>,
 }
 
 impl BoardArt {
@@ -2158,6 +2162,7 @@ impl BoardArt {
             cells: keep_cell.iter().map(|k| !k).collect(),
             parts: Vec::new(),
         };
+        let kept_cells = keep_cell;
         // A body the theme names no picture for stays the board's. One the
         // theme draws is left out whole when that is its only sprite; with
         // more (a customer holding a mug) only the sprite the theme draws
@@ -2298,7 +2303,21 @@ impl BoardArt {
             frame: gp_present::art::ArtFrame { draws, ..f },
             board_at,
             kept,
+            kept_cells,
         })
+    }
+
+    /// The slot of text `text` of level `level` (its place in the level's
+    /// texts, as [`CellDrawn::text`] gives it), as a theme's `text_say`
+    /// names it.
+    #[must_use]
+    pub fn text_name(&self, level: usize, text: usize) -> Option<&str> {
+        self.levels
+            .get(level)?
+            .as_ref()?
+            .texts
+            .get(text)
+            .map(|t| t.name.as_str())
     }
 }
 
@@ -4134,6 +4153,15 @@ asset = "stage2"
                 assert_eq!(at(&t.picture, x, y), at(&plain, x, y), "cell ({col}, 5)");
             }
         }
+        // The frame says which cells the board still draws, for `gp theme
+        // look coverage` (row coverage-rooms-and-text): the digit 2 the
+        // theme's, every letter and other digit the board's.
+        assert_eq!(t.kept_cells.len(), t.picture.cells.len());
+        for (c, kept) in t.picture.cells.iter().zip(&t.kept_cells) {
+            assert_eq!(*kept, c.name != "counter-score-2", "{}", c.name);
+        }
+        let text = t.picture.cells.iter().find_map(|c| c.text).unwrap().0;
+        assert!(art.text_name(w.level, text).is_some());
     }
 
     /// A `timed` rule counts the frames a body has shown its picture, one

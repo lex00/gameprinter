@@ -74,11 +74,20 @@ pub struct GenerateArgs {
     #[arg(long, requires = "picture", value_parser = ["gen4_image", "gen4_image_turbo", "gpt_image_2", "seedream5.5", "nano_banana_2.1", "gemini_image3.1_flash"])]
     #[serde(default)]
     pub model: Option<String>,
+    /// A theme's pieces to make in place of the sheets (a room's
+    /// backgrounds and things, one call each), from a pieces file
+    /// (`gp-pieces 1`, docs/theme-kit.md, "Pieces"): each result is
+    /// RUN/samples/ID.png, nothing is fitted, and --only takes a piece's
+    /// id or `PREFIX*`.
+    #[arg(long, value_name = "FILE", conflicts_with = "picture")]
+    #[serde(default)]
+    pub pieces: Option<PathBuf>,
     /// A picture of your own sent with each selected call as `@TAG`
     /// (`TAG=FILE`, repeated): a line in its prompt asks the model to
     /// match its drawing style, outlines, shading and colors. A theme's
-    /// finished pieces, say. With --only it goes with the calls --only
-    /// names, not the references they pull in (so with --shape,
+    /// finished pieces, say; with --pieces, `TAG=piece:ID` sends a piece
+    /// the pieces file marks approved. With --only it goes with the calls
+    /// --only names, not the references they pull in (so with --shape,
     /// --character, --face and --swap).
     #[arg(long = "ref", value_name = "TAG=FILE")]
     pub with: Vec<String>,
@@ -88,7 +97,9 @@ pub struct GenerateArgs {
     /// new in the style. For a game played from the player's own ROM it
     /// may be a small piece of the original (`gp theme look piece`: one
     /// sprite or figure, at most SMALL_PIECE pixels a side), never a whole
-    /// screen or level.
+    /// screen or level; with --pieces, `TAG=SCREEN@X,Y,W,H` cuts that box
+    /// of a board screen (the game's pixels, at most SMALL_PIECE a side)
+    /// from the kit's board folder (--sheet) and sends it enlarged.
     #[arg(long = "shape", value_name = "TAG=FILE")]
     pub shape: Vec<String>,
     /// A picture of the character itself, sent with each selected call as
@@ -113,7 +124,9 @@ pub struct GenerateArgs {
     pub swap: Vec<String>,
     /// For a game played from the player's own ROM: each selected cell (by
     /// --only: a cell, a slot or a sheet) is made by enhancing the
-    /// original's own frame. `gp theme look piece` draws the cell's
+    /// original's own frame; with --pieces, each selected piece by
+    /// enhancing the box of the screen it names (`screen`), sent as @orig
+    /// before its own words. `gp theme look piece` draws the cell's
     /// pictures (a figure's parts at their places) from the romset, and a
     /// single-cell call on --enhance-model (seedream5.5 by default, 2
     /// credits) sends only that piece, asking for the same figure, pose,
@@ -239,7 +252,10 @@ pub struct GenerateArgs {
     #[arg(long, default_value = "high", value_parser = ["low", "medium", "high"])]
     pub quality: String,
     /// Make the selected calls again even when the ledger has their
-    /// results. They are paid again.
+    /// results. They are paid again. With --enhance and no --only: the
+    /// cells on the sheets folder's make-again list (make-again.json, which
+    /// `gp theme fit --large` writes and clears as each picture matches its
+    /// outline).
     #[arg(long)]
     pub again: bool,
     /// Generate and download only: no fit, check, retries or contact
@@ -1820,6 +1836,26 @@ pub(crate) fn outline_of(img: &Rgba, gray: bool) -> Rgba {
     sil
 }
 
+/// The cells on the make-again list `gp theme fit --large` wrote into the
+/// sheets folder, each once, in the list's order. An error when there is
+/// no list or nothing on it: nothing to make again.
+fn again_cells(sheets: &Path) -> Result<Vec<String>> {
+    let list = crate::theme_fit_large::read_make_again(sheets)?;
+    let mut cells: Vec<String> = Vec::new();
+    for a in list {
+        if !cells.contains(&a.cell) {
+            cells.push(a.cell);
+        }
+    }
+    if cells.is_empty() {
+        bail!(
+            "--enhance --again with no --only makes the cells `gp theme fit --large` listed in {}, and there is nothing on it: every picture fitted matched its outline, or no fit ran on these sheets. Name the cells with --only",
+            sheets.join(crate::theme_fit_large::MAKE_AGAIN).display()
+        );
+    }
+    Ok(cells)
+}
+
 /// The calls of `--enhance`: for each cell `only` names (a cell, or every
 /// cell of a slot or sheet), its piece of the original drawn by `gp theme
 /// look piece` into RUN/pieces, and a gen4_image_turbo call sending only
@@ -1891,7 +1927,7 @@ fn enhance_calls(
         .unwrap_or_default();
     if only.is_empty() {
         bail!(
-            "--enhance takes --only: the cells, slots or sheets to make from the original's frames"
+            "--enhance takes --only: the cells, slots or sheets to make from the original's frames (or --again alone: the cells `gp theme fit --large` listed to make again)"
         );
     }
     let mut cells: Vec<String> = Vec::new();
@@ -2815,11 +2851,17 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         .as_deref()
         .map(|n| free_call(a, n, &run))
         .transpose()?;
-    let sheets = match &a.sheets {
-        Some(d) => d.clone(),
+    let pieces = a
+        .pieces
+        .as_deref()
+        .map(crate::theme_pieces::Pieces::read)
+        .transpose()?;
+    let sheets = match (&pieces, &a.sheets) {
+        (Some(p), _) => p.dir.clone(),
+        (None, Some(d)) => d.clone(),
         // A free picture reads no sheets.
-        None if free.is_some() => run.clone(),
-        None => {
+        (None, None) if free.is_some() => run.clone(),
+        (None, None) => {
             let d = run.join("sheets");
             if !d.join("sheets.json").is_file() {
                 let o = gp()?
@@ -2841,7 +2883,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         }
     };
     // A guide made from the ROM goes to a service only when asked for.
-    if !a.rom_guides && free.is_none() {
+    if !a.rom_guides && free.is_none() && pieces.is_none() {
         let v: Value = serde_json::from_str(&fs::read_to_string(sheets.join("sheets.json"))?)?;
         let rom: Vec<String> = v["pictures"]
             .as_array()
@@ -2857,23 +2899,60 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             );
         }
     }
-    let manifest = if free.is_some() {
+    let manifest = if free.is_some() || pieces.is_some() {
         Manifest::default()
     } else {
         Manifest::read(&sheets, &a.quality)?
     };
     let rom_game = tdir.join("roms.toml").is_file();
+    // The kit's board folder, where a piece's screen box is cut from.
+    let board = a.sheet.clone().or_else(|| {
+        crate::theme::read_model(&tdir)
+            .ok()
+            .map(|(m, _)| crate::theme_board::sheet_dir(&paths.home, &m.model.name))
+    });
+    let plan = crate::theme_pieces::Plan {
+        run: &run,
+        board: board.as_deref(),
+        rom_game,
+    };
     let mut calls = if let Some(c) = free {
         vec![c]
+    } else if let Some(p) = &pieces {
+        if a.enhance && !rom_game {
+            bail!(
+                "--enhance on a piece sends the original's own screen, so it is for a game played from the player's ROM (one with a roms.toml)"
+            );
+        }
+        let words = a.enhance.then(|| {
+            a.enhance_words
+                .as_deref()
+                .unwrap_or(crate::theme_pieces::ENHANCE_WORDS)
+        });
+        p.calls(&a.only, &plan, &a.quality, words)?
     } else if a.enhance {
         if !rom_game {
             bail!(
                 "--enhance redraws the original's own frames, so it is for a game played from the player's ROM (one with a roms.toml)"
             );
         }
+        // --again with no --only: the cells fit listed to make again (row
+        // enhance-reruns-from-fit).
+        let only = if a.again && a.only.is_empty() {
+            let cells = again_cells(&sheets)?;
+            eprintln!(
+                "making again the {} cells {} lists: {}",
+                cells.len(),
+                sheets.join(crate::theme_fit_large::MAKE_AGAIN).display(),
+                cells.join(", ")
+            );
+            cells
+        } else {
+            a.only.clone()
+        };
         let (calls, said) = enhance_calls(
             &manifest,
-            &a.only,
+            &only,
             &tdir,
             &run,
             a.sheet.as_deref(),
@@ -2917,10 +2996,11 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     };
     // Pictures the person names go with every call --only names, and not
     // with the references it pulls in (a style board's prompt would run
-    // past its model's limit); with no --only, with every call.
+    // past its model's limit); with no --only, with every call. A piece
+    // pulls none in, so every piece --only chose gets them.
     let gets: Vec<bool> = calls
         .iter()
-        .map(|c| a.only.is_empty() || a.enhance || named(c, &a.only))
+        .map(|c| a.only.is_empty() || a.enhance || pieces.is_some() || named(c, &a.only))
         .collect();
     let mut named: Vec<PathBuf> = Vec::new();
     let asks = a
@@ -2993,13 +3073,28 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             named.push(d.to_owned());
         }
     }
+    let making: BTreeSet<String> = calls
+        .iter()
+        .filter_map(|c| c.id.strip_prefix("piece:").map(str::to_owned))
+        .collect();
     for (w, flag, says) in asks {
-        let Some((tag, file)) = w.split_once('=') else {
-            bail!("{flag} takes TAG=FILE, not `{w}`");
+        let (tag, src) = match &pieces {
+            Some(p) => p.source(w, None, &plan, &making)?,
+            None => {
+                let Some((tag, file)) = w.split_once('=') else {
+                    bail!("{flag} takes TAG=FILE, not `{w}`");
+                };
+                (tag.to_owned(), Source::File(PathBuf::from(file)))
+            }
         };
-        let file = PathBuf::from(file);
+        // A piece's shape is a stretch of a room, not a figure.
+        let says = if pieces.is_some() && flag == "--shape" {
+            "Take the shapes, layout and proportions from @"
+        } else {
+            says
+        };
         for (c, _) in calls.iter_mut().zip(&gets).filter(|x| *x.1) {
-            c.refs.push((tag.to_owned(), Source::File(file.clone())));
+            c.refs.push((tag.clone(), src.clone()));
             let tail = match flag {
                 "--shape" => ", and draw it new in the style above, not copied",
                 "--character" => {
@@ -3012,7 +3107,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             };
             c.prompt.push_str(&format!("\n{says}{tag}{tail}.\n"));
         }
-        if let Some(d) = file.parent() {
+        if let Source::File(file) = &src
+            && let Some(d) = file.parent()
+        {
             named.push(d.to_owned());
         }
     }
@@ -3029,6 +3126,18 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                     gp_mcp::pose::record_path(&run, cell).display()
                 );
                 c.prompt = r;
+            }
+        }
+    }
+    // A pieces file's own refs are named by the person who wrote it.
+    if pieces.is_some() {
+        for c in &calls {
+            for (_, s) in &c.refs {
+                if let Source::File(f) = s
+                    && let Some(d) = f.parent()
+                {
+                    named.push(d.to_owned());
+                }
             }
         }
     }
@@ -3438,8 +3547,9 @@ fn paid_run(
     }
     let mut rounds = Vec::new();
     let mut post = json!(null);
-    // A free picture is the theme's to cut: no kit to fit it into.
-    if !a.no_fit && a.picture.is_none() && first.stopped.is_none() {
+    // A free picture is the theme's to cut, and a piece is taken into the
+    // theme by hand: no kit to fit them into.
+    if !a.no_fit && a.picture.is_none() && a.pieces.is_none() && first.stopped.is_none() {
         let theme = run.join("theme");
         for round in 0..=a.retries {
             let mut fit = gp()?;
@@ -3825,6 +3935,31 @@ mod tests {
             rotate.contains("0 by default") && !rotate.contains("90 by default"),
             "--rotate's help gives another default: {rotate}"
         );
+    }
+
+    #[test]
+    fn enhance_again_takes_the_cells_fit_listed() {
+        // Row enhance-reruns-from-fit: the make-again list fit --large
+        // wrote gives --enhance --again its cells, each once; with no list,
+        // or an empty one, there is nothing to make again.
+        let t = tempfile::tempdir().unwrap();
+        let err = again_cells(t.path()).unwrap_err().to_string();
+        assert!(err.contains("--only"), "{err}");
+        let list = json!({
+            "format": crate::theme_fit_large::MAKE_AGAIN_FORMAT,
+            "least": 0.8,
+            "pictures": [
+                {"picture": "sprite-rooftop-22", "sheet": "sheet-01", "cell": "A01", "outline": 0.68},
+                {"picture": "sprite-rooftop-23", "sheet": "sheet-01", "cell": "A01", "outline": 0.7},
+                {"picture": "sprite-rooftop-24", "sheet": "sheet-01", "cell": "A03", "outline": 0.34},
+            ],
+        });
+        fs::write(
+            t.path().join(crate::theme_fit_large::MAKE_AGAIN),
+            list.to_string(),
+        )
+        .unwrap();
+        assert_eq!(again_cells(t.path()).unwrap(), ["A01", "A03"]);
     }
 
     #[test]

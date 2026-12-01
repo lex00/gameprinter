@@ -55,6 +55,31 @@ pub struct ToolGateArgs {
     /// own answer, its card waits for the person.
     #[arg(long = "removes-test", value_name = "NAME")]
     pub removes_test: Vec<String>,
+    /// The batch of rows the patch is of (repeatable; gp loop train passes
+    /// its stack's): the gate refuses to run, dry or not, while a worker on
+    /// a row of the batch is live, since a batch is checked once, when it
+    /// is built (crate::loop_batch). A worker's own row's batch counts
+    /// without it.
+    #[arg(long = "batch", value_name = "NAME")]
+    pub batch: Vec<String>,
+}
+
+/// Why the gate doesn't run for `batches` (with the batch of step
+/// `step`'s row, the caller's own): a worker of one is live in `home`.
+fn batch_refusal(home: &Path, batches: &[String], step: Option<&str>) -> Option<String> {
+    let mut batches = batches.to_vec();
+    if let Some(b) = step.and_then(|s| crate::loop_batch::of_step(home, s))
+        && !batches.contains(&b)
+    {
+        batches.push(b);
+    }
+    let at = crate::loop_batch::at_work(home, &batches, step);
+    (!at.is_empty()).then(|| {
+        format!(
+            "{}. A batch's rows are checked once, together, by gp loop train when none of its workers is live: a worker of the batch gates nothing and hands its patch in (gp loop hand-in)",
+            crate::loop_batch::words(&at)
+        )
+    })
 }
 
 struct Cx {
@@ -1368,6 +1393,14 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
     // set; gp loop train merges it into main (crate::in_progress).
     let onto = crate::in_progress::onto(&paths.home, &repo, &onto)?;
     let home = gate::gate_home(a.home.as_deref())?;
+    // A batch is checked once it is built: no run of it while one of its
+    // workers is live (row batch-rows-hand-in).
+    let step = std::env::var(gp_mcp::steps::STEP_ENV)
+        .ok()
+        .filter(|s| !s.is_empty());
+    if let Some(why) = batch_refusal(&paths.home, &a.batch, step.as_deref()) {
+        return Ok(fail_before_the_lock(a, "batch", &why));
+    }
     // The tool gate's own lock and queue: a model gate lands in the games
     // checkout, holds gate.lock and runs beside this one (gate_hold::Lane).
     let lane = crate::gate_hold::Lane::Tool;
@@ -2205,9 +2238,77 @@ date +%s > '{times}/just.end'
             onto: Some("main".into()),
             home: None,
             removes_test: Vec::new(),
+            batch: Vec::new(),
             dry_run,
         };
         tries(c, &a, patch).unwrap()
+    }
+
+    /// A run of a batch is refused while a worker on another row of it is
+    /// live (row batch-rows-hand-in): by --batch, or by the batch of the
+    /// caller's own step's row. Its own worker, other batches and ended
+    /// workers don't hold it.
+    #[test]
+    fn a_batch_is_not_gated_while_a_worker_of_it_is_live() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path();
+        let q = h.join("mechanics").join("rooftop");
+        fs::create_dir_all(&q).unwrap();
+        fs::write(
+            q.join("queue.json"),
+            json!([
+                {"mechanic": "tip-money", "status": "agent working", "batch": "night-run"},
+                {"mechanic": "awning", "status": "agent working", "batch": "night-run"},
+                {"mechanic": "chimney", "status": "agent working", "batch": "day-run"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let w = gp_mcp::steps::workers_dir(h);
+        fs::create_dir_all(&w).unwrap();
+        let worker = |id: &str, row: &str, state: &str| {
+            fs::write(
+                w.join(format!("{id}.json")),
+                json!({"state": state, "pid": std::process::id(), "started_ms": 1,
+                    "step": {"id": id, "touches": [format!("row:rooftop/{row}")]}})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        worker("s000000000001", "tip-money", "working");
+        worker("s000000000002", "awning", "working");
+        worker("s000000000003", "chimney", "working");
+        let night = vec!["night-run".to_owned()];
+        let why = batch_refusal(h, &night, None).expect("refused");
+        assert!(
+            why.contains("batch night-run is still being built"),
+            "{why}"
+        );
+        assert!(why.contains("gp loop hand-in"), "{why}");
+        // A worker's own row's batch, with no --batch: the other row's
+        // worker holds it, its own doesn't.
+        let why = batch_refusal(h, &[], Some("s000000000001")).expect("refused");
+        assert!(why.contains("rooftop/awning"), "{why}");
+        assert!(!why.contains("rooftop/tip-money"), "{why}");
+        assert!(batch_refusal(h, &[], None).is_none());
+        assert!(batch_refusal(h, &["dusk-run".to_owned()], None).is_none());
+        // The batch built: its workers ended, the gate runs.
+        worker("s000000000001", "tip-money", "done");
+        worker("s000000000002", "awning", "done");
+        assert!(batch_refusal(h, &night, None).is_none());
+        // Refused before the lock, as a failed phase of its own.
+        let a = ToolGateArgs {
+            patch: h.join("x.patch"),
+            message: None,
+            onto: None,
+            home: None,
+            removes_test: Vec::new(),
+            batch: night,
+            dry_run: true,
+        };
+        let o = fail_before_the_lock(&a, "batch", "batch night-run is still being built");
+        assert_eq!((o.exit, o.json["phase"].clone()), (1, json!("batch")));
+        assert!(o.text.starts_with("FAIL (batch): "), "{}", o.text);
     }
 
     /// Issue 51, through the gate: a patch that takes a test out fails in
@@ -2233,6 +2334,7 @@ date +%s > '{times}/just.end'
             home: None,
             dry_run: true,
             removes_test: vec!["a_slow_one".into()],
+            batch: Vec::new(),
         };
         let o = tries(&c, &named, &patch).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
@@ -2959,6 +3061,7 @@ date +%s > '{times}/just.end'
             onto: Some("main".into()),
             home: None,
             removes_test: Vec::new(),
+            batch: Vec::new(),
             dry_run: false,
         };
         let round = |own: Item, other: Item| {

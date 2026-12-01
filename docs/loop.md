@@ -147,6 +147,12 @@ The runner and `gp loop health` now share one notion of open and taken, `standin
 
 The owner's rule for a batch: it closes when the queue is built, with no train row left to build and no worker at work on one. Then the person runs the train. Not built yet: launchd or systemd, file claims, the replay eval, and the runner calling the train itself.
 
+#### Batches
+
+On 2026-11-28 five small rows each ran a gate of their own, a full check each, while the others were still being built. The rule that a batch is built first and checked once at the end lived only in a session's notes; it is in the code now (row batch-rows-hand-in, crates/gp-cli/src/loop_batch.rs). `gp mechanic queue GAME ROW --batch NAME` puts a row in batch NAME, and `gp mechanic propose ... --batch NAME` files a new row in it. The row keeps `batch` and is marked for the train: its iterating words become "for the train: batch NAME, ..." (a person's own iterating words stay in front), so its worker gates nothing and hands its patch in. `--no-iterating` takes the row out of its batch with the mark. A name is lower-case letters, digits and dashes.
+
+`gp tool gate --batch NAME` (repeatable) fails before its lock, in phase `batch`, while a live worker of the runner's (`gp_mcp::steps::holds`) is on a row of that batch, naming the rows and their workers' steps; a worker's own row's batch counts without the flag, and its own step doesn't hold it. This is dry runs and landings alike, since a dry run is the full check. `gp loop train` reads each hand-in's batch from its row when it runs, holds every hand-in of a batch with a live worker in line (its rows say why, and their hand-ins are kept for the next train), gates the rest, and passes the tool gate `--batch` for each batch on its stack.
+
 ### The in-progress branch
 
 On 2026-11-29 the owner's batch-1128 and the loop's gates landing on main fought over the published gp: each landing on main moved gp serve onto main's build, and the page lost the batch's colour-bank pictures. The owner: "there should be one worktree in progress even with many workers", "when a worktree is in progress that is what the mechanic page should be showing", and "main is for merging and when there is no work ongoing" (row one-worktree-in-progress; crates/gp-cli/src/in_progress.rs).

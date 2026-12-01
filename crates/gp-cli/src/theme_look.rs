@@ -124,14 +124,16 @@ pub enum LookCmd {
     /// the page does, and lists each sprite the board still draws whose
     /// name the theme has a picture by (plain or NAME@BANK), and each
     /// sprite the board still draws of a body the theme draws only in part,
-    /// as stretches of frames (clip, frames, body, entity, code, bank, the
-    /// name). Exits 1 on any, else 0. With --look A-B it writes those frames
-    /// of each clip as the board's own picture beside the theme's, outside
-    /// any repo. With --shows PICTURE (a name as names.toml has it,
-    /// repeatable) it lists instead only the frames that draw that picture,
-    /// with the clip, frames and its place, --look writes only those, and
-    /// --crop writes each one's surroundings, the board's beside the
-    /// theme's, enlarged.
+    /// and the same of the counters' digits and texts' letters, as
+    /// stretches of frames (clip, frames, the sprite's body, entity, code
+    /// and bank or the cell's place and counter or text, the name). Exits 1
+    /// on any, else 0. With --look A-B it writes those frames of each clip
+    /// as the board's own picture beside the theme's, its rooms painted from
+    /// their pieces, outside any repo. With --shows PICTURE (a name as
+    /// names.toml has it, repeatable) it lists instead only the frames that
+    /// draw that picture, with the clip, frames and its place, --look writes
+    /// only those, and --crop writes each one's surroundings, the board's
+    /// beside the theme's, enlarged.
     ///
     /// Example: gp theme look coverage ~/my-theme --game rooftop --clip
     /// rooftop.l1.001 --look 120-180
