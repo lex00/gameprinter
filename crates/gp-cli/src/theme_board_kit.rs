@@ -2226,20 +2226,60 @@ screen = "stage"
         fill: &dyn Fn(u32, u32) -> bool,
         enhanced: bool,
     ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        figure_fit_in(
+            parts,
+            (size, grid, body),
+            fill,
+            enhanced,
+            ("gp-art 1\n", None, false),
+        )
+    }
+
+    /// [`figure_fit_parts`] into a theme whose art.txt is `art`, fitted
+    /// into `bank` when one is given; with `guest`, a second entity, a
+    /// guest, draws the same codes as the player.
+    fn figure_fit_in(
+        parts: &[FigurePart],
+        (size, grid, body): ([u32; 2], [u32; 2], [u32; 4]),
+        fill: &dyn Fn(u32, u32) -> bool,
+        enhanced: bool,
+        (art, bank, guest): (&str, Option<u8>, bool),
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("cab");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let model = if guest {
+            board_model("").replace(
+                "picture = { number = 2 }",
+                "picture = { number = 2 }\n\n[entities.guest]\nrole = \"npc\"\nsize = [16, 16]\nhitbox = { x = 0, y = 0, w = 16, h = 16 }\n\n[entities.guest.board_sprite]\nslot = \"sprites\"\npicture = { number = 3 }",
+            )
+        } else {
+            board_model("")
+        };
+        std::fs::write(game.join(gp_model::MODEL_FILE), model).unwrap();
         let home = d.path().join("home");
         let paths = crate::test_paths(&home);
         let ldir = crate::theme_kit::local_dir(&paths, "cab");
         std::fs::create_dir_all(&ldir).unwrap();
+        let codes: Vec<String> = parts
+            .iter()
+            .filter_map(|p| p.picture.rsplit_once('-').map(|(_, c)| c.to_owned()))
+            .collect();
         let local = Local {
             board_bodies: parts
                 .iter()
                 .map(|p| (p.picture.clone(), [0, 0, 32, 32]))
                 .collect(),
+            board_frames: if guest {
+                [
+                    ("entity.player".to_owned(), codes.clone()),
+                    ("entity.guest".to_owned(), codes),
+                ]
+                .into()
+            } else {
+                Default::default()
+            },
             ..Local::default()
         };
         std::fs::write(
@@ -2251,7 +2291,7 @@ screen = "stage"
         std::fs::create_dir_all(out.join("theme")).unwrap();
         std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
         let art_path = out.join("theme/art.txt");
-        std::fs::write(&art_path, "gp-art 1\n").unwrap();
+        std::fs::write(&art_path, art).unwrap();
         let sheets = d.path().join("sheets");
         std::fs::create_dir_all(&sheets).unwrap();
         let mut img = gp_theme::pix::Rgba::new(grid[0], grid[1]);
@@ -2318,7 +2358,7 @@ screen = "stage"
             Some(1),
             None,
             crate::theme_fit_large::FitBy::default(),
-            None,
+            bank,
             &[],
             None,
             &paths,
@@ -2326,6 +2366,72 @@ screen = "stage"
         .unwrap_or_else(|e| panic!("the fit: {e:#}"));
         let art = std::fs::read_to_string(&art_path).unwrap();
         (d, art, out)
+    }
+
+    /// The row fit-cuts-an-enhanced-picture-with-the-board-mugs-box's
+    /// measure: the theme clears every pen of a box of the player's sprite
+    /// (the original's prop), some pens of another, and lays its own prop
+    /// over it; a guest draws the same code and is cut by the same box.
+    /// A cell an enhance run pasted, fitted plain and into a bank, writes
+    /// the model's pixels inside both boxes as the model drew them, in the
+    /// player's picture and the guest's copy. Without a record beside it,
+    /// the same cell's guest copy is cut by the box.
+    #[test]
+    fn an_enhanced_cell_keeps_its_pixels_in_the_boxes_the_theme_cuts() {
+        let clear: Vec<String> = (1..16).map(|p| format!("{p}=-")).collect();
+        let art = format!(
+            "gp-art 1\n\
+             #+ recolor sprite-player-02 box=18,3,31,11 {all}\n\
+             #+ recolor sprite-player-02 box=19,13,23,16 2=- 10=-\n\
+             also sprite-player-02 art/prop.png 32 32 0 0\n\
+             #+ recolor sprite-guest-02 box=18,3,31,11 {all}\n",
+            all = clear.join(" ")
+        );
+        let parts = [FigurePart {
+            picture: "sprite-player-02".into(),
+            at: [0, 0],
+            flip: false,
+        }];
+        // The figure fills the cell but for a column at each side: the
+        // model's long nose runs into the box.
+        let fill = |x: u32, _y: u32| (2..30).contains(&x);
+        for bank in [None, Some(3)] {
+            let (_d, after, out) = figure_fit_in(
+                &parts,
+                ([32, 32], [32, 32], [0, 0, 32, 32]),
+                &fill,
+                true,
+                (&art, bank, true),
+            );
+            let at = |n: &str| match bank {
+                Some(b) => format!("{n}@{b}"),
+                None => n.to_owned(),
+            };
+            for name in [at("sprite-player-02"), at("sprite-guest-02")] {
+                let pic = banked_pic(&after, &out, &name);
+                let rows = green_rows(&pic);
+                assert!(
+                    rows.iter().all(|r| *r == Some((2, 29))),
+                    "{name}: every row as the model drew it, inside the boxes too: {rows:?}\n{after}"
+                );
+            }
+        }
+        // Not enhanced, the guest's copy is cut by its box (its own
+        // rules, fit-bank-copies-to-scene-entity), as before; the player's
+        // rules moved to another name, so it needs no board to fit.
+        let (_d, after, out) = figure_fit_in(
+            &parts,
+            ([32, 32], [32, 32], [0, 0, 32, 32]),
+            &fill,
+            false,
+            (
+                &art.replace("sprite-player-02", "sprite-hiker-02"),
+                None,
+                true,
+            ),
+        );
+        let guest = banked_pic(&after, &out, "sprite-guest-02");
+        assert_eq!(green_rows(&guest)[5], Some((2, 17)), "{after}");
     }
 
     /// The rows of a fitted picture holding green, as `(first, last)`

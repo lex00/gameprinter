@@ -40,11 +40,31 @@ pub(crate) const MADE_FROM_FORMAT: &str = "gp-made-from 1";
 /// past its box, [`grow_part`]), and the picture before the theme's cut
 /// for this name (`theme_cut`), which another entity drawing the same code
 /// is given, cut by its own rules (row fit-bank-copies-to-scene-entity).
+/// `uncut`: from a cell an enhance run pasted, so neither it nor its
+/// copies are cut ([`enhanced`]).
 struct Drawn {
     img: Rgba,
     size: [u32; 2],
     offset: [i64; 2],
     whole: Rgba,
+    uncut: bool,
+}
+
+/// Whether an enhance run pasted the cell (its record beside it). Such a
+/// cell is the model's own redraw of the figure in the original's place,
+/// the prop the theme lays over it left out by its words: its pictures
+/// are written as the model drew them, with no cut by the theme's
+/// `#+ recolor` boxes ([`theme_cut`]) and no clearing where the board's
+/// sprite is clear ([`keep_body`]). Those cuts are for the board's own
+/// pixels; on a redraw they took what the model drew past the original's
+/// outline (row fit-cuts-an-enhanced-picture-with-the-board-mugs-box,
+/// owner 2026-11-30: the drinking guest's nose cut off where the
+/// original's mug stood).
+fn enhanced(sheets: &Path, cell: &str) -> bool {
+    sheets
+        .join("cells")
+        .join(format!("{cell}.enhanced.json"))
+        .is_file()
 }
 
 /// How `gp theme fit --large` fits a picture (`--fit`), written for each
@@ -1370,10 +1390,7 @@ pub(crate) fn fit_large(
                 // tap and glass included, blew a figure drawn without those
                 // props up past its sprites (owner 2026-11-29: the pour's
                 // head and back were cut).
-                let enhanced = sheets
-                    .join("cells")
-                    .join(format!("{}.enhanced.json", c.cell))
-                    .is_file();
+                let enhanced = enhanced(sheets, &c.cell);
                 let body = if enhanced {
                     None
                 } else {
@@ -1472,8 +1489,11 @@ pub(crate) fn fit_large(
                         false,
                     );
                     // The theme's prop is laid over the part, so the part
-                    // keeps its body under it, uncut (body-under-prop).
-                    let (img, whole) = if partial {
+                    // keeps its body under it, uncut (body-under-prop). A
+                    // model's redraw is never cut ([`enhanced`]).
+                    let (img, whole) = if enhanced {
+                        (img.clone(), img)
+                    } else if partial {
                         if board_art.is_none() {
                             board_art = Some(crate::theme_board::board_art(&tdir, rom, paths)?);
                         }
@@ -1510,6 +1530,7 @@ pub(crate) fn fit_large(
                             size: [sw, sh + top + bottom],
                             offset: [0, -i64::from(top)],
                             whole,
+                            uncut: enhanced,
                         },
                     );
                     let _ = write!(line, " {out_name}");
@@ -1570,7 +1591,12 @@ pub(crate) fn fit_large(
                     true,
                 );
                 let whole = pic.clone();
-                let pic = theme_cut(&rules, name, pic, scale, [0, 0]);
+                let uncut = enhanced(sheets, &c.cell);
+                let pic = if uncut {
+                    pic
+                } else {
+                    theme_cut(&rules, name, pic, scale, [0, 0])
+                };
                 drawn.insert(
                     banked(name),
                     Drawn {
@@ -1578,6 +1604,7 @@ pub(crate) fn fit_large(
                         size,
                         offset: [0, 0],
                         whole,
+                        uncut,
                     },
                 );
                 let _ = write!(line, " {}", banked(name));
@@ -1659,19 +1686,25 @@ pub(crate) fn fit_large(
                 if drawn.contains_key(&n) || own.contains(&n) {
                     continue;
                 }
+                let img = if d.uncut {
+                    d.whole.clone()
+                } else {
+                    theme_cut(
+                        &rules,
+                        &plain,
+                        d.whole.clone(),
+                        scale,
+                        [(-d.offset[0]) as u32, (-d.offset[1]) as u32],
+                    )
+                };
                 more.push((
                     n,
                     Drawn {
-                        img: theme_cut(
-                            &rules,
-                            &plain,
-                            d.whole.clone(),
-                            scale,
-                            [(-d.offset[0]) as u32, (-d.offset[1]) as u32],
-                        ),
+                        img,
                         size: d.size,
                         offset: d.offset,
                         whole: d.whole.clone(),
+                        uncut: d.uncut,
                     },
                 ));
             }
