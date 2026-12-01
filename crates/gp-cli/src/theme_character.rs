@@ -27,7 +27,8 @@
 //! starts at the first step not done, or at `--from STEP`, and goes on until
 //! a step stops it: the cost's yes, the reference's approval, the person's
 //! judgement, a check that finds something, or a failure. Run it again to go
-//! on from there.
+//! on from there. Each member has a quest-log row, `theme-STYLE-NAME`,
+//! which the run files and moves with the flow ([`quest_row`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -560,8 +561,123 @@ impl Flow<'_> {
     }
 }
 
+/// The quest-log row of a cast member's flow: `theme-STYLE-NAME`.
+pub(crate) fn row_name(style: &str, name: &str) -> String {
+    crate::mechanic::propose::slug(&format!("theme {style} {name}"), 64)
+}
+
+/// The cast member's row in `game`'s quest log (row cast-member-quest-rows:
+/// the runner drives the cast a row a member). Filed by
+/// `gp mechanic propose`'s own code unless the log has it, with its measure
+/// as what would measure it; then moved with the flow: done once the
+/// flow's coverage step is done and none of the member's cells is on the
+/// sheets' make-again list, parked (in line, `later`) while the flow
+/// stops at its reference for the person (the cost's yes, the approval),
+/// and back to next from that park once the flow is past it. A done row,
+/// or one out of scope, is left as it is. Returns the row and its status.
+fn quest_row(
+    paths: &Paths,
+    game: &str,
+    style: &str,
+    flow: &Flow,
+    state: &State,
+) -> Result<(String, String)> {
+    let name = &flow.name;
+    let row = row_name(style, name);
+    let state_file = flow.places.work.join("state.json");
+    let again_file = flow.places.sheets.join(crate::theme_fit_large::MAKE_AGAIN);
+    let what =
+        format!("the {style} theme's {name}, made from the original's frames by gp theme cast");
+    let from = format!("gp theme cast {game} --style {style}");
+    let measure = format!(
+        "{} shows the coverage step done and none of {name}'s cells is on {}",
+        state_file.display(),
+        again_file.display()
+    );
+    let plain = format!("The {name} of the {style} theme, drawn from the original's frames.");
+    crate::mechanic::propose::propose(
+        paths,
+        None,
+        &crate::mechanic::propose::Proposal {
+            game,
+            row: &row,
+            from: &from,
+            what: &what,
+            repo: Some("games"),
+            measure_needed: Some(&measure),
+            plain: Some(&plain),
+            ..Default::default()
+        },
+    )?;
+    let covered = state
+        .steps
+        .get("coverage")
+        .is_some_and(|d| d.status == "done");
+    let met = covered && flow.failing().is_ok_and(|f| f.is_empty());
+    let at = STEPS
+        .iter()
+        .find(|s| state.steps.get(**s).is_none_or(|d| d.status != "done"))
+        .copied();
+    let said = at.and_then(|s| state.steps.get(s)).map_or_else(
+        || "its end, every step done".to_owned(),
+        |d| format!("{} ({}): {}", at.unwrap_or(""), d.status, d.said),
+    );
+    let f = crate::mechanic::session::queue_file(paths, game)?;
+    let status = crate::mechanic::session::update_queue(&f, |q| {
+        let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(row)) else {
+            return Ok(String::new());
+        };
+        let now = r["status"].as_str().unwrap_or("").to_owned();
+        if now == "done" || r["scope"] == json!("out") {
+            return Ok(now);
+        }
+        let ours = now == "in line" && r["blocker"] == json!(crate::mechanic::blocker::LATER);
+        let Some(o) = r.as_object_mut() else {
+            return Ok(now);
+        };
+        let (status, note) = if met {
+            (
+                "done",
+                format!(
+                    "Met its measure: {} shows the coverage step done, and none of {name}'s cells is on the make-again list",
+                    state_file.display()
+                ),
+            )
+        } else if at == Some("reference") {
+            o.insert(
+                "parked".into(),
+                json!(format!("waits for the person at {name}'s reference")),
+            );
+            o.insert("blocker".into(), json!(crate::mechanic::blocker::LATER));
+            (
+                "in line",
+                format!(
+                    "Parked: waits for the person at {name}'s reference; gp theme cast goes on once they say yes. {name}'s flow is at {said}"
+                ),
+            )
+        } else if ours || now == "next" {
+            o.remove("parked");
+            o.remove("blocker");
+            ("next", format!("{name}'s flow is at {said}"))
+        } else {
+            return Ok(now);
+        };
+        if status == "done" {
+            o.remove("parked");
+            o.remove("blocker");
+            o.remove("worker");
+        }
+        o.insert("status".into(), json!(status));
+        o.insert("note".into(), json!(crate::next::cut(note.trim(), 600)));
+        Ok(status.to_owned())
+    })?;
+    Ok((row, status))
+}
+
 /// Runs the flow for each of `names` in turn: one that stops doesn't stop
-/// the next, since each waits on the person apart.
+/// the next, since each waits on the person apart. With `log` (the home's
+/// paths and the game's name) each member has its quest-log row
+/// ([`quest_row`]).
 pub(crate) fn run_each(
     names: &[String],
     places: impl Fn(&str) -> Places,
@@ -569,6 +685,7 @@ pub(crate) fn run_each(
     pass: &Pass,
     style: &str,
     gp: &mut dyn Gp,
+    log: Option<(&Paths, &str)>,
 ) -> Result<Outcome> {
     let mut text = Vec::new();
     let mut each = serde_json::Map::new();
@@ -588,11 +705,14 @@ pub(crate) fn run_each(
             .iter()
             .find(|s| state.steps.get(**s).is_none_or(|d| d.status != "done"))
             .copied();
-        each.insert(
-            n.clone(),
-            json!({"state": state.steps, "at": at, "work": flow.places.work}),
-        );
+        let mut one = json!({"state": state.steps, "at": at, "work": flow.places.work});
         text.extend(said);
+        if let Some((paths, game)) = log {
+            let (row, status) = quest_row(paths, game, style, &flow, &state)?;
+            text.push(format!("{n}: quest-log row {row}: {status}"));
+            one["row"] = json!({"name": row, "status": status});
+        }
+        each.insert(n.clone(), one);
     }
     Ok(Outcome {
         json: json!({ "characters": each }),
@@ -651,7 +771,9 @@ pub(crate) fn run(
         sheets: sheets.clone(),
         work: run.join("characters").join(crate::theme_generate::safe(n)),
     };
-    run_each(&names, places, args, pass, &style, &mut RealGp)
+    // A dry run files no row.
+    let log = (!pass.dry_run).then_some((paths, name.as_str()));
+    run_each(&names, places, args, pass, &style, &mut RealGp, log)
 }
 
 #[cfg(test)]
@@ -884,7 +1006,7 @@ mod tests {
 
         // Without the yes: each member's piece, then its estimate, nothing paid.
         let no_yes = Pass::default();
-        let o = run_each(&cast, places, &args, &no_yes, "chalk", &mut gp).unwrap();
+        let o = run_each(&cast, places, &args, &no_yes, "chalk", &mut gp, None).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
         for (n, first) in [("roofer", "A01"), ("pigeon", "B01")] {
             assert_eq!(status(n, "piece").as_deref(), Some("done"));
@@ -909,7 +1031,7 @@ mod tests {
             budget: Some(10),
             ..Pass::default()
         };
-        run_each(&cast, places, &args, &yes, "chalk", &mut gp).unwrap();
+        run_each(&cast, places, &args, &yes, "chalk", &mut gp, None).unwrap();
         assert_eq!(gp.drawn.keys().collect::<Vec<_>>(), ["A01", "B01"]);
         for n in ["roofer", "pigeon"] {
             assert_eq!(status(n, "reference").as_deref(), Some("stopped"));
@@ -922,7 +1044,7 @@ mod tests {
             );
         }
         // Run again unapproved: the reference isn't paid twice.
-        run_each(&cast, places, &args, &yes, "chalk", &mut gp).unwrap();
+        run_each(&cast, places, &args, &yes, "chalk", &mut gp, None).unwrap();
         assert_eq!(gp.spent, [5, 5]);
 
         // The person approves the roofer's reference; its flow goes on from
@@ -944,6 +1066,7 @@ mod tests {
             &yes,
             "chalk",
             &mut gp,
+            None,
         )
         .unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
@@ -1018,7 +1141,7 @@ mod tests {
         )
         .unwrap();
         let before = gp.calls.len();
-        let o = run_each(&cast, places, &args, &yes, "chalk", &mut gp).unwrap();
+        let o = run_each(&cast, places, &args, &yes, "chalk", &mut gp, None).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
         assert!(
             gp.calls[before..]
@@ -1116,7 +1239,7 @@ mod tests {
         };
         let mut args = flow_args();
         args.rounds = 0;
-        run_each(&names, places, &args, &tight, "chalk", &mut gp).unwrap();
+        run_each(&names, places, &args, &tight, "chalk", &mut gp, None).unwrap();
         let st = state();
         assert_eq!(st.steps["reference"].status, "done", "approved already");
         assert_eq!(st.steps["fit"].status, "done");
@@ -1132,7 +1255,7 @@ mod tests {
         // within the budget, it passes.
         args.rounds = 1;
         args.from = Some("reruns".into());
-        let o = run_each(&names, places, &args, &tight, "chalk", &mut gp).unwrap();
+        let o = run_each(&names, places, &args, &tight, "chalk", &mut gp, None).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
         let st = state();
         assert_eq!(st.steps["reruns"].status, "done", "{}", o.text);
@@ -1145,10 +1268,175 @@ mod tests {
         fs::write(sheets.join("cells/A02.enhanced.png"), p.png()).unwrap();
         fs::write(sheets.join("cells/A01.enhanced.png"), p.png()).unwrap();
         args.from = Some("fit".into());
-        let o = run_each(&names, places, &args, &tight, "chalk", &mut gp).unwrap();
+        let o = run_each(&names, places, &args, &tight, "chalk", &mut gp, None).unwrap();
         let said = &state().steps["reruns"].said;
         assert_eq!(state().steps["reruns"].status, "stopped", "{}", o.text);
         assert!(said.contains("larger --budget"), "{said}");
         assert!(gp.spent.iter().all(|s| *s <= 5), "{:?}", gp.spent);
+    }
+
+    /// Row cast-member-quest-rows: the cast on a made-up game with two
+    /// members files one quest-log row a member, parked while its flow
+    /// waits on the person at the reference, and closed only once its
+    /// state.json has the coverage step done and none of its cells is on
+    /// the make-again list; a run after files no second row.
+    #[test]
+    fn a_cast_files_one_quest_row_per_member_closed_by_its_flow() {
+        use crate::mechanic::session::{queue_file, read_queue};
+        let t = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(&t.path().join("home"));
+        let run = t.path().join("runs/rooftop/chalk");
+        let sheets = run.join("sheets");
+        fs::create_dir_all(&sheets).unwrap();
+        fs::write(
+            sheets.join("sheets.json"),
+            json!({"format": "gp-sheets 1", "sheets": [{"id": "sheet-01", "cells": [
+                cell("A01", "roofer", "sprite-roofer-01"),
+                cell("A02", "roofer", "sprite-roofer-02"),
+                cell("A03", "roofer", "sprite-roofer-03"),
+                cell("B01", "pigeon", "sprite-pigeon-01"),
+                cell("B02", "pigeon", "sprite-pigeon-02"),
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let theme = t.path().join("my-theme");
+        fs::create_dir_all(theme.join("theme")).unwrap();
+        let places = |n: &str| Places {
+            game: PathBuf::from("rooftop"),
+            theme: theme.clone(),
+            run: run.clone(),
+            sheets: sheets.clone(),
+            work: run.join("characters").join(n),
+        };
+        let mut gp = FakeGp {
+            calls: Vec::new(),
+            sheets: sheets.clone(),
+            theme: theme.clone(),
+            bad: vec!["A03".into()],
+            drawn: BTreeMap::new(),
+            credits: 5,
+            spent: Vec::new(),
+        };
+        let cast = members(&sheet_cells(&sheets).unwrap());
+        let log = Some((&paths, "rooftop"));
+        let q = || read_queue(&queue_file(&paths, "rooftop").unwrap());
+        let row = |n: &str| {
+            q().into_iter()
+                .find(|r| r["mechanic"] == json!(row_name("chalk", n)))
+                .unwrap_or_else(|| panic!("no row for {n}: {:?}", q()))
+        };
+        let status = |n: &str| row(n)["status"].as_str().unwrap().to_owned();
+        let mut args = flow_args();
+        let yes = Pass {
+            yes: true,
+            budget: Some(10),
+            ..Pass::default()
+        };
+
+        // The first run, stopped at each estimate: a row a member, parked
+        // on the person, with its measure.
+        let o = run_each(
+            &cast,
+            places,
+            &args,
+            &Pass::default(),
+            "chalk",
+            &mut gp,
+            log,
+        )
+        .unwrap();
+        assert_eq!(q().len(), 2, "{}", o.text);
+        assert_eq!(row_name("chalk", "roofer"), "theme-chalk-roofer");
+        for n in ["roofer", "pigeon"] {
+            let r = row(n);
+            assert_eq!(status(n), "in line", "{r}");
+            assert_eq!(r["blocker"], "later");
+            let m = r["measure_needed"].as_str().unwrap();
+            assert!(m.contains(&format!("characters/{n}/state.json")), "{m}");
+            assert!(m.contains(crate::theme_fit_large::MAKE_AGAIN), "{m}");
+            assert!(r.get("repo").is_none(), "a theme's row is the game's: {r}");
+        }
+        assert_eq!(
+            o.json["characters"]["roofer"]["row"]["name"],
+            "theme-chalk-roofer"
+        );
+
+        // The references made, waiting for approval: still parked.
+        run_each(&cast, places, &args, &yes, "chalk", &mut gp, log).unwrap();
+        assert_eq!(status("roofer"), "in line");
+        crate::theme_approve::approve(
+            &sheets,
+            Some(&run),
+            "roofer",
+            &arg(sheets.join("cells/A01.enhanced.png")),
+        )
+        .unwrap();
+        crate::theme_approve::approve(
+            &sheets,
+            Some(&run),
+            "pigeon",
+            &arg(sheets.join("cells/B01.enhanced.png")),
+        )
+        .unwrap();
+
+        // Approved, with no rerun allowed: the roofer's bad frame stays on
+        // the make-again list, so its flow stops at the reruns, and the
+        // pigeon's coverage fails on the roofer's missing picture. Neither
+        // row closes; each is back to next from its park.
+        args.rounds = 0;
+        let o = run_each(&cast, places, &args, &yes, "chalk", &mut gp, log).unwrap();
+        for n in ["roofer", "pigeon"] {
+            assert_eq!(status(n), "next", "{n}: {}", o.text);
+            assert!(row(n).get("blocker").is_none());
+        }
+        assert!(
+            row("roofer")["note"]
+                .as_str()
+                .unwrap()
+                .contains("reruns (stopped)"),
+            "{}",
+            row("roofer")["note"]
+        );
+
+        // Coverage done in its state file is not enough while a cell is on
+        // the make-again list.
+        let file = run.join("characters/roofer/state.json");
+        let mut st: State = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        for s in STEPS {
+            st.steps.insert(
+                s.to_owned(),
+                Done {
+                    status: "done".into(),
+                    said: String::new(),
+                },
+            );
+        }
+        fs::write(&file, serde_json::to_string(&st).unwrap()).unwrap();
+        run_each(&cast[..1], places, &args, &yes, "chalk", &mut gp, log).unwrap();
+        assert_eq!(status("roofer"), "next");
+
+        // The frame made again and the checks run: both rows done.
+        args.rounds = 1;
+        args.from = Some("reruns".into());
+        let o = run_each(&cast, places, &args, &yes, "chalk", &mut gp, log).unwrap();
+        for n in ["roofer", "pigeon"] {
+            assert_eq!(status(n), "done", "{n}: {}", o.text);
+            assert!(
+                row(n)["note"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Met its measure"),
+                "{}",
+                row(n)["note"]
+            );
+        }
+        assert!(!sheets.join(crate::theme_fit_large::MAKE_AGAIN).exists());
+
+        // A run after files no second row and leaves the done rows done.
+        args.from = None;
+        run_each(&cast, places, &args, &yes, "chalk", &mut gp, log).unwrap();
+        assert_eq!(q().len(), 2);
+        assert!(q().iter().all(|r| r["status"] == "done"), "{:?}", q());
     }
 }
