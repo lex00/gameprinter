@@ -755,8 +755,8 @@ pointing at the figure in the game:
   the fit wrote, changed or took away under `theme/` whole, the `art.txt`
   and `made-from.txt` lines the fit changed (the repo's other lines kept),
   and the pose's record (`poses/CELL.toml`, its candidates, refs,
-  frame.json and the picked picture, no picture of the original's) into
-  `GAME/themes/NAME-src/pose-run/`. The patch is kept in
+  frame.json and the picked picture as `kept/SHA.png`, no picture of the
+  original's) into `GAME/themes/NAME-src/pose-run/`. The patch is kept in
   `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
   the card as `repo_card` (`{error}` when none could be made). The
   approval lands in the repo on the person's YES on that card.

@@ -15,9 +15,10 @@
 //!   and the rest of the repo's file stays as it is;
 //! - the pose's record from the run folder, under `GAME/themes/ID-src/pose-run/`:
 //!   `poses/CELL.toml`, `CELL.candidates.jsonl`, `CELL.refs.json`,
-//!   `CELL/frame.json` and the picked picture (`poses/CELL/SHA.png`, and
-//!   `kept/SHA.png` when the run kept one). The original's own pictures
-//!   (`original.png`, `ref-*.png`) stay out.
+//!   `CELL/frame.json`, and the picked picture as `kept/SHA.png`, where
+//!   the repo keeps every approved pose's picture (from the run's
+//!   `kept/SHA.png`, or its candidate `poses/CELL/SHA.png`). The
+//!   original's own pictures (`original.png`, `ref-*.png`) stay out.
 //!
 //! | File | What |
 //! |---|---|
@@ -185,20 +186,29 @@ fn approvals_dir(home: &Path) -> PathBuf {
     home.join("work").join("theme-approvals")
 }
 
-/// The pose record's files, by their path below the run folder.
-fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<String> {
+/// The pose record's files, each as (its path below the run folder, its
+/// path below the repo's `pose-run`). The picked picture goes to
+/// `kept/SHA.png`, where the repo keeps every approved pose's picture
+/// (row last-call-pose-cards-keep-picked-picture), from the run's `kept/`
+/// when the run kept it there, else from the pose's candidates.
+fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<(String, String)> {
     let c = gp_mcp::pose::safe(cell);
     let s = gp_mcp::pose::safe(sha);
+    let kept = format!("kept/{s}.png");
+    let picked = [kept.clone(), format!("poses/{c}/{s}.png")]
+        .into_iter()
+        .find(|f| run.join(f).is_file())
+        .map(|f| (f, kept));
     [
         format!("poses/{c}.toml"),
         format!("poses/{c}.candidates.jsonl"),
         format!("poses/{c}.refs.json"),
         format!("poses/{c}/frame.json"),
-        format!("poses/{c}/{s}.png"),
-        format!("kept/{s}.png"),
     ]
     .into_iter()
     .filter(|f| run.join(f).is_file())
+    .map(|f| (f.clone(), f))
+    .chain(picked)
     .collect()
 }
 
@@ -302,12 +312,12 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
             changed.push(format!("theme/{f}"));
         }
     }
-    for f in record_files(a.run, a.cell, a.sha) {
-        let to = src.join(&f);
+    for (from, to) in record_files(a.run, a.cell, a.sha) {
+        let to = src.join(&to);
         if let Some(d) = to.parent() {
             fs::create_dir_all(d)?;
         }
-        fs::copy(a.run.join(&f), &to)?;
+        fs::copy(a.run.join(&from), &to)?;
     }
     Ok(changed)
 }
@@ -528,10 +538,14 @@ mod tests {
         let rec: toml::Table =
             toml::from_str(&fs::read_to_string(src.join("poses/R01.toml")).unwrap()).unwrap();
         assert_eq!(rec["approved"].as_bool(), Some(true));
+        // Row last-call-pose-cards-keep-picked-picture: the picked picture
+        // is kept where the repo keeps every approved pose's, kept/SHA.png,
+        // and not a second time among the pose's candidates.
         assert_eq!(
-            fs::read(src.join(format!("poses/R01/{}.png", c.sha256))).unwrap(),
+            fs::read(src.join(format!("kept/{}.png", c.sha256))).unwrap(),
             b"the cook, redrawn"
         );
+        assert!(!src.join(format!("poses/R01/{}.png", c.sha256)).exists());
         assert!(src.join("poses/R01.candidates.jsonl").is_file());
         assert!(!src.join("poses/R01/original.png").exists());
 
