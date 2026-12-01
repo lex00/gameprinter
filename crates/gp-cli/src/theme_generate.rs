@@ -895,7 +895,11 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
         ((f64::from(img.width) * k) as u32).max(1),
         ((f64::from(img.height) * k) as u32).max(1),
     );
-    let small = crate::theme_paper::scale_to(&img, iw, ih);
+    // Shrunk by area averaging, as fit shrinks (owner 2026-11-30, of the
+    // two beside each other: the averaged ones "do look cleaned up"). The
+    // nearest pixel took one of every few of the model's pixels, which
+    // left dotted outlines and specks along a sprite's edges.
+    let small = crate::theme_fit::area_scale(&img, iw, ih);
     let [cx, cy, cw, ch] = p.clear.unwrap_or(p.rect);
     let (cx, cy) = ((f64::from(cx) * sx) as u32, (f64::from(cy) * sy) as u32);
     let (cw, ch) = (
@@ -960,7 +964,7 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
                 (i64::from(bx) + (i64::from(bw) - i64::from(tw)) / 2).max(0) as u32,
                 by + (bh - th.min(bh)),
             );
-            let small = crate::theme_paper::scale_to(&fig, tw, th);
+            let small = crate::theme_fit::area_scale(&fig, tw, th);
             for yy in 0..th {
                 for xx in 0..tw {
                     let c = small.get(xx, yy);
