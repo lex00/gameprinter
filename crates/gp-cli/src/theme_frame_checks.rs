@@ -3,8 +3,10 @@
 //! judged only by eye: the outline match; key-colour pixels left; a light
 //! rim (edge pixels much lighter than those just inside); colours far from
 //! the character reference's (a part that changed colour, glasses added);
-//! and the picture shrunk to game size against the original's pens (a part
-//! gone or added). Fit prints them and puts a picture that fails one on its
+//! the picture shrunk to game size against the original's pens (a part
+//! gone or added); and near-white backdrop left where the original is clear
+//! and closed round by the figure (row frame-checks-enclosed-white-pocket).
+//! Fit prints them and puts a picture that fails one on its
 //! make-again list; it writes them to theme/frame-checks.txt, each with the
 //! picture's hash, and `gp theme look check` reports them while the picture
 //! is the one measured.
@@ -347,7 +349,78 @@ pub(crate) fn check(f: &Frame) -> Vec<Finding> {
             });
         }
     }
+
+    // The image model's white backdrop left in a pocket the figure closes
+    // round (between an arm and the body): game pixels the original leaves
+    // clear that no path of clear game pixels joins to the sprite's sides,
+    // and near-white drawn in them. White may be one of the figure's own
+    // colours (a shirt), so the colour check can't see it, and a pocket is
+    // too small a share of the figure for the pens check (row
+    // frame-checks-enclosed-white-pocket).
+    if let Some(pens) = f.pens.filter(|p| p.len() == small.len()) {
+        let pocket = enclosed_clear(pens, f.size);
+        let mut white = Vec::new();
+        for (i, _) in pocket.iter().enumerate().filter(|(_, e)| **e) {
+            let (gx, gy) = at(i);
+            for y in gy * s..(gy + 1) * s {
+                for x in gx * s..(gx + 1) * s {
+                    if x < img.width && y < img.height && is_backdrop_white(img.get(x, y)) {
+                        white.push((gx, gy));
+                    }
+                }
+            }
+        }
+        if white.len() >= LEAST.max((s * s / 4) as usize) {
+            out.push(Finding {
+                check: "pocket",
+                says: format!(
+                    "{} near-white pixels where the original is clear and closed round by the figure (the backdrop left in a pocket), in game pixels {}",
+                    white.len(),
+                    boxed(&white)
+                ),
+            });
+        }
+    }
     out
+}
+
+/// An opaque near-white pixel: the light backdrop an image model draws on.
+fn is_backdrop_white(p: [u8; 4]) -> bool {
+    let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+    p[3] >= 128 && lo >= 215 && hi - lo <= 40
+}
+
+/// The game pixels the original leaves clear (pen 0) that no path of clear
+/// game pixels, side by side, joins to the sprite's sides.
+fn enclosed_clear(pens: &[u8], size: [u32; 2]) -> Vec<bool> {
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let mut outside = vec![false; w * h];
+    let mut q = VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            if (x == 0 || y == 0 || x + 1 == w || y + 1 == h) && pens[y * w + x] == 0 {
+                outside[y * w + x] = true;
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < w && ny < h && !outside[ny * w + nx] && pens[ny * w + nx] == 0 {
+                outside[ny * w + nx] = true;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    pens.iter()
+        .zip(&outside)
+        .map(|(p, o)| *p == 0 && !o)
+        .collect()
 }
 
 /// A picture's file hash, as the record keeps it.
@@ -544,6 +617,46 @@ mod tests {
             "{:?}",
             check(&f)
         );
+    }
+
+    #[test]
+    fn a_white_pocket_where_the_original_is_clear_and_enclosed_fails() {
+        // The original leaves game pixel 3,4 clear, inside the face: the
+        // figure closes round it.
+        let (img, mut pens) = hilltop();
+        pens[4 * 8 + 3] = 0;
+        let paint = |c: [u8; 4], gx: u32, gy: u32| {
+            let mut p = img.clone();
+            for y in gy * 4..gy * 4 + 4 {
+                for x in gx * 4..gx * 4 + 4 {
+                    p.set(x, y, c);
+                }
+            }
+            p
+        };
+
+        // The fitted picture has the model's white backdrop there.
+        let white = paint([248, 246, 250, 255], 3, 4);
+        let f = frame(&white, Some(&pens), None);
+        let found = check(&f);
+        assert_eq!(checks(&f), ["pocket"], "{found:?}");
+        assert!(
+            found[0].says.contains("16 near-white pixels") && found[0].says.contains("3,4-3,4"),
+            "{found:?}"
+        );
+
+        // The same picture with the pocket clear passes.
+        let clear = paint([0; 4], 3, 4);
+        let f = frame(&clear, Some(&pens), None);
+        assert!(check(&f).is_empty(), "{:?}", check(&f));
+
+        // White in a notch the original leaves open to the outside is no
+        // pocket.
+        let (_, mut open) = hilltop();
+        open[4 * 8 + 1] = 0;
+        let notch = paint([248, 246, 250, 255], 1, 4);
+        let f = frame(&notch, Some(&open), None);
+        assert!(!checks(&f).contains(&"pocket"), "{:?}", check(&f));
     }
 
     #[test]
