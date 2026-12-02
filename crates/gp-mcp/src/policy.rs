@@ -453,6 +453,14 @@ pub const TABLE: &[Row] = &[
     // in the home's theme run, outside any repo; without it, a list only.
     // Never the ledger.
     r("theme pose prune", J, Write),
+    // Reads the approved poses' records and looks for the pictures their
+    // recipes name; writes nothing.
+    r("theme pose recipe-check", J, Read),
+    // With --write fills approved poses' recipes in their records, in the
+    // home's theme run, outside any repo; without it, a list only. No call.
+    r("theme pose recipe-fill", J, Write),
+    // Reads one pose's record and its recipe.
+    r("theme pose show", J, Read),
     // Writes the run's prompts/ folder and each layered pose's own parts
     // in its record, in the home's theme run, outside any repo.
     r("theme prompts migrate", J, Write),

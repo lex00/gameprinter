@@ -33,7 +33,14 @@
 //!   names (its face, its extra pictures), so the repo's copy of a layered
 //!   pose's record composes the prompt its picture was made with (GitHub
 //!   issue 112). A layer saved with no approval comes with the next
-//!   approval's card.
+//!   approval's card;
+//! - each picture the approval's recipe names by hash (the record's
+//!   `[approved_recipe]`; GitHub issue 114) that the repo doesn't have yet,
+//!   as `kept/SHA.png`: the look the picture was made with, the pose's own
+//!   earlier picture sent as `@own`, a file of the run's `refs/` as it was
+//!   when sent. A picture of the original's own art (its frame, its
+//!   outline, another pose's original) is named in the recipe by its hash
+//!   and never brought.
 //!
 //! The card is no question for the person (row
 //! approval-cards-one-a-pose-on-the-loops-yes): they approved the picture
@@ -463,6 +470,48 @@ fn sent_refs(run: &Path, cell: &str) -> Vec<String> {
     out
 }
 
+/// The pictures the pose's approved recipe names by hash (its record's
+/// `[approved_recipe]`) that a repo may keep: the look the approved picture
+/// was made with, the pose's own earlier picture sent as `@own`, and a file
+/// of the run's `refs/`, each as (where the run has those bytes, its place
+/// below the repo's `pose-run`: `kept/SHA.png`). A picture of the
+/// original's own art ([`gp_mcp::pose::SentRef::of_the_original`]) or one
+/// kept outside the run is left out: the recipe names it by hash only. One
+/// whose bytes the run no longer has is left out too (`gp theme pose
+/// recipe-check` says which).
+fn recipe_pictures(run: &Path, cell: &str) -> Vec<(String, String)> {
+    let refs = gp_mcp::pose::read(run, cell)
+        .and_then(|r| r.approved_recipe)
+        .and_then(|a| a.references.get().cloned())
+        .unwrap_or_default();
+    let is = |rel: &str, sha: &str| fs::read(run.join(rel)).is_ok_and(|b| sha_hex(&b) == sha);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for x in refs {
+        if x.of_the_original() || !matches!(x.from.as_str(), "look" | "own" | "file") {
+            continue;
+        }
+        let s = gp_mcp::pose::safe(&x.sha256);
+        let kept = format!("kept/{s}.png");
+        let from = [
+            kept.clone(),
+            format!(
+                "poses/{}/{}.png",
+                gp_mcp::pose::safe(&x.pose),
+                gp_mcp::pose::safe(&x.candidate)
+            ),
+            x.file.clone(),
+        ]
+        .into_iter()
+        .find(|f| !f.is_empty() && is(f, &x.sha256));
+        if let Some(f) = from
+            && !out.iter().any(|(_, to)| *to == kept)
+        {
+            out.push((f, kept));
+        }
+    }
+    out
+}
+
 /// Raises the approval's model gate card: `{ask, patch, files, after,
 /// holds}` (`holds`, the cards it took back and holds), or null when the
 /// approval changed nothing the repo doesn't have.
@@ -611,6 +660,17 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
         }
         fs::copy(a.run.join(&from), &to)?;
     }
+    // The pictures the recipe names, where the repo doesn't have them.
+    for (from, to) in recipe_pictures(a.run, a.cell) {
+        let to = src.join(&to);
+        if to.is_file() {
+            continue;
+        }
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::copy(a.run.join(&from), &to)?;
+    }
     Ok(changed)
 }
 
@@ -636,7 +696,7 @@ fn card(
         ),
     };
     let message = format!(
-        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand and the pictures of the run's refs folder the pose sends) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
+        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand, the pictures of the run's refs folder the pose sends and each picture its recipe names by hash that isn't the original's own art) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
         a.game,
         a.cell,
         a.theme,
@@ -1381,5 +1441,156 @@ mod tests {
             gp_mcp::asks::read(&home, &third).unwrap()["state"],
             "running"
         );
+    }
+
+    /// GitHub issue 114: the patch of an approval brings each picture its
+    /// recipe names by hash that the repo doesn't have (the look the
+    /// picture was made with, a file of the run's refs as it was when
+    /// sent), as kept/SHA.png, and names the original's own frame, its
+    /// outline and another pose's original by hash only.
+    #[test]
+    fn an_approvals_patch_brings_the_pictures_its_recipe_names_and_no_original_art() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("rooftop");
+        let repo_theme = gdir.join("themes/neon/theme");
+        fs::create_dir_all(&repo_theme).unwrap();
+        fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+        let copy = home.join("work/themes/neon");
+        fs::create_dir_all(copy.join("theme/art")).unwrap();
+        fs::write(copy.join("theme/art.txt"), "gp-art 1\n").unwrap();
+        let before = Before::of(&copy);
+
+        let run = pose::run_dir(&home, "rooftop", "neon");
+        let made = |words: &'static str| pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: words,
+            refs: vec![
+                "orig".into(),
+                "outline".into(),
+                "look".into(),
+                "face".into(),
+            ],
+        };
+        let put = |name: &str, bytes: &str| -> (std::path::PathBuf, String) {
+            let f = d.path().join(name);
+            fs::write(&f, bytes).unwrap();
+            (f, pose::sha_of(bytes))
+        };
+        // R02's candidate: the look R01's picture is made with.
+        let (f, look) = put("look.png", "the cook, standing");
+        pose::add_candidate(&run, "R02", &f, &made("Draw him.")).unwrap();
+        // What R01's call sends: the original's frame and outline, R02's
+        // candidate, a face of the run's refs, and another pose's original
+        // as the editor wrote it beside the pose.
+        fs::create_dir_all(run.join("refs")).unwrap();
+        fs::create_dir_all(run.join("poses/R01")).unwrap();
+        fs::write(run.join("refs/face.png"), "the face, first").unwrap();
+        fs::write(run.join("poses/R01/ref-R03.png"), "R03's original").unwrap();
+        let (orig, orig_sha) = put("orig.png", "the original's frame");
+        let (outline, outline_sha) = put("outline.png", "its outline");
+        let face_sha = pose::sha_of("the face, first");
+        let other_sha = pose::sha_of("R03's original");
+        let r = |tag: &str, f: &Path, sha: &str| pose::sent_ref(&run, "R01", tag, f, sha, None);
+        let sent = pose::Sent {
+            references: vec![
+                r("orig", &orig, &orig_sha),
+                r("outline", &outline, &outline_sha),
+                r("look", &pose::picture(&run, "R02", &look), &look),
+                r("face", &run.join("refs/face.png"), &face_sha),
+                r("other", &run.join("poses/R01/ref-R03.png"), &other_sha),
+            ],
+            ..pose::Sent::default()
+        };
+        let (pick, _) = put("pick.png", "the cook, stirring");
+        let c =
+            pose::add_candidate_sent(&run, "R01", &pick, &made("Draw him."), Some(&sent)).unwrap();
+        // The call kept the bytes it sent; the face in refs/ was drawn
+        // again since.
+        fs::create_dir_all(run.join("kept")).unwrap();
+        fs::write(
+            run.join("kept").join(format!("{face_sha}.png")),
+            "the face, first",
+        )
+        .unwrap();
+        fs::write(run.join("refs/face.png"), "the face, second").unwrap();
+        fs::write(pose::refs_path(&run, "R01"), r#"{"face":"face.png"}"#).unwrap();
+        pose::approve(&run, "R01", Some(&c.sha256)).unwrap();
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"fitted").unwrap();
+
+        let v = raise(&Approval {
+            home: &home,
+            game: "rooftop",
+            game_dir: &gdir,
+            theme: "neon",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "R01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        let card = gp_mcp::asks::read(&home, v["ask"].as_str().unwrap()).unwrap();
+        let patch = crate::serve::runner::card_patch(&home, "rooftop", &card).unwrap();
+        let wt = d.path().join("check");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        let pf = d.path().join("card.patch");
+        fs::write(&pf, &patch).unwrap();
+        sh(&wt, &["apply", "--binary", &pf.to_string_lossy()]);
+        let src = wt.join("rooftop/themes/neon-src/pose-run");
+        let kept = |sha: &str| src.join("kept").join(format!("{sha}.png"));
+
+        // The repo's record names every reference by its hash.
+        let rec = pose::read(&src, "R01").unwrap();
+        let recipe = rec
+            .approved_recipe
+            .expect("the recipe goes with the record");
+        let refs = recipe.references.get().unwrap();
+        let by: Vec<(&str, &str)> = refs
+            .iter()
+            .map(|x| (x.tag.as_str(), x.sha256.as_str()))
+            .collect();
+        assert_eq!(
+            by,
+            vec![
+                ("orig", orig_sha.as_str()),
+                ("outline", outline_sha.as_str()),
+                ("look", look.as_str()),
+                ("face", face_sha.as_str()),
+                ("other", other_sha.as_str()),
+            ]
+        );
+        // The look and the face as sent are there, by those hashes.
+        assert_eq!(fs::read(kept(&look)).unwrap(), b"the cook, standing");
+        assert_eq!(fs::read(kept(&face_sha)).unwrap(), b"the face, first");
+        assert_eq!(fs::read(kept(&c.sha256)).unwrap(), b"the cook, stirring");
+        // Nothing of the original's own art: by hash only.
+        for sha in [&orig_sha, &outline_sha, &other_sha] {
+            assert!(!kept(sha).exists(), "{sha}");
+        }
+        assert!(!src.join("poses/R01/ref-R03.png").exists());
+        assert!(!src.join("poses/R01/original.png").exists());
+        // In the repo's copy the check finds every picture the recipe
+        // names that a repo may keep.
+        let checked = pose::recipe_check(&src);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].missing, Vec::<String>::new());
     }
 }

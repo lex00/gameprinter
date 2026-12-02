@@ -1403,7 +1403,7 @@ async function poseReferences() {
     put(`pieces/${cell}.outline.png`, pic);
     put(`poses/${cell}.candidates.jsonl`, `${JSON.stringify({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig"], made_ms: 1 })}\n`);
   }
-  put("poses/R01.toml", `cell = "R01"\nprompt = ${JSON.stringify(prompt("stands, arms down"))}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(even)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
+  put("poses/R01.toml", `cell = "R01"\nprompt = ${JSON.stringify(prompt("stands, arms down"))}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(even)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n\n[approved_recipe]\ncandidate = "${sha(even)}"\nmodel = "seedream5.5"\nprompt = ${JSON.stringify(prompt("stands, arms down"))}\ncall = "enhance:R01@check"\ntask = "unknown"\ngp = "0.0.0"\nmade_ms = 2\napproved_ms = 3\noutline = 0.9\nfigure_box = "none"\npaste = "unknown"\nlayers = "none"\nown = "none"\n\n[approved_recipe.settings]\nratio = "auto_1k"\n\n[[approved_recipe.references]]\ntag = "orig"\nsha256 = "${sha(even)}"\nfrom = "orig"\n`);
   // R01 has an older candidate `gp theme pose prune` took: its line is
   // kept, marked, and its picture is gone (GitHub issue 113).
   const prunedSha = "0".repeat(64);
@@ -1656,6 +1656,45 @@ async function poseReferences() {
   for (const k of ["generate", "set", "field", "look"]) if (!dimmed(dim[k])) fail(`an approved pose's disabled ${k} isn't dimmed: ${JSON.stringify(dim[k])}`);
   if (dim.unlock.off || dim.unlock.opacity !== "1" || dim.unlock.cursor !== "pointer") fail(`UNLOCK, which is enabled, looks ${JSON.stringify(dim.unlock)}`);
   ok(`an approved pose's APPROVE is disabled, dimmed (opacity ${dim.approve.opacity}, cursor ${dim.approve.cursor}) and says "${dim.why}"; its GENERATE, its look and its figure box controls are dimmed too, and UNLOCK is not`);
+
+  // An approved pose has one line that opens its recipe, read-only
+  // (GitHub issue 114).
+  const recipe = await page.evaluate(() => {
+    const d = document.querySelector("#pose-recipe");
+    return d ? { line: d.querySelector("summary").textContent, open: d.open, text: d.querySelector("pre").textContent, fields: d.querySelectorAll("input, textarea, button").length } : null;
+  });
+  if (!recipe || recipe.line !== "made with seedream5.5, 1 reference" || recipe.open || recipe.fields || !recipe.text.includes("model: seedream5.5") || !recipe.text.includes("ratio auto_1k") || !recipe.text.includes("call: enhance:R01@check") || !recipe.text.includes("paste: unknown")) fail(`an approved pose's recipe line: ${JSON.stringify(recipe)}`);
+  await page.click("#pose-recipe summary");
+  await until("the recipe open", () => page.evaluate(() => document.querySelector("#pose-recipe").open && document.querySelector("#pose-recipe pre").offsetHeight > 0));
+  ok(`an approved pose says "${recipe.line}", which opens its recipe as text with nothing to edit`);
+  // R01 is a look anchor too (R02 takes its look from it), so it can send
+  // its own picked picture as @own (GitHub issue 110): not while approved.
+  // The removals above took R02's look off: the check names R01 as its
+  // look again, as the MATCH THE LOOK OF select does, and opens R01 anew.
+  const follows = await fetch(`${api}/R02/refs?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ look: "R01" }) });
+  if (follows.status !== 200) fail(`naming R01 as R02's look answered ${follows.status}`);
+  await page.click('#pose-list li button:has-text("ALL SPRITES")');
+  await openPose("R01");
+  await until("R01 as a look anchor", () => page.isVisible("#pose-anchor"));
+  const ownLocked = await page.evaluate(() => { const c = document.querySelector("#pose-own-on"); return c ? { on: c.checked, off: c.disabled, label: c.parentElement.textContent.trim() } : null; });
+  if (!ownLocked || ownLocked.on || !ownLocked.off || !ownLocked.label.startsWith("@own")) fail(`an approved look anchor's @own control: ${JSON.stringify(ownLocked)}`);
+  await page.click("#pose-unlock");
+  await until("R01 open again", () => page.evaluate(() => { const c = document.querySelector("#pose-own-on"); return !!c && !c.disabled; }));
+  if (await page.isVisible("#pose-recipe")) fail("an unlocked pose still shows a recipe line");
+  await page.check("#pose-own-on");
+  await until("@own among the references", async () => (await tags()).includes("own"));
+  if (!/\/R01\/refs(\?|$)/.test(posts.at(-1).url) || !same(lastBody(), { own: true })) fail(`turning @own on sent ${posts.at(-1).url} ${posts.at(-1).body}`);
+  const ownRef = await page.evaluate(() => { const f = document.querySelector('#pose-refs figure[data-ref="own"]'); return { caption: f.querySelector("figcaption").textContent, remove: !!f.querySelector("button.pose-ref-remove"), anchor: document.querySelector("#pose-anchor")?.textContent ?? "" }; });
+  if (ownRef.caption !== "@own: this pose's own picked picture" || !ownRef.remove || !ownRef.anchor.includes("goes as @own")) fail(`@own among the references: ${JSON.stringify(ownRef)}`);
+  const ownPic = await fetch(`${api}/R01/ref/own?look=${theme}`);
+  if (ownPic.status !== 200 || !Buffer.from(await ownPic.arrayBuffer()).equals(even)) fail(`the @own picture isn't R01's picked candidate (${ownPic.status})`);
+  await remove("own");
+  await until("@own gone", async () => !(await tags()).includes("own"));
+  if (!same(lastBody(), { own: false })) fail(`REMOVE on @own sent ${posts.at(-1).body}`);
+  // A pose with nothing picked can't turn it on: the route refuses.
+  const noOwn = await fetch(`${api}/R02/refs?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ own: true }) });
+  if (noOwn.status !== 409) fail(`@own on a pose with no picked picture answered ${noOwn.status}`);
+  ok(`a look anchor's @own is disabled while approved; unlocked, ticking it sent {"own":true}, listed "${ownRef.caption}" with its REMOVE (which sent {"own":false}), and a pose with nothing picked is refused 409`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
   if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
@@ -2084,7 +2123,7 @@ async function posePromptLayers() {
     older: [...document.querySelectorAll('#prompts-list li[data-key="character:baker"] .older-pose')].map((b) => b.dataset.cell),
     whole: [...document.querySelectorAll("#prompts-whole .whole-pose")].map((b) => b.dataset.cell),
   }));
-  const wantKeys = ["global", "ref:look", "ref:outline", "character:baker", "character:baker:look_features", "scene:yard:proportions", "scene:yard:only"];
+  const wantKeys = ["global", "game_draws", "ref:look", "ref:outline", "character:baker", "character:baker:look_features", "scene:yard:proportions", "scene:yard:only"];
   if (!same(listed.keys, wantKeys) || !listed.baker.startsWith("BAKER · 3 poses, 1 approved") || !same(listed.older, ["R03"]) || !same(listed.whole, ["S01"])) fail(`the PROMPTS list: ${JSON.stringify(listed)}`);
   await page.click('#prompts-list li[data-key="character:baker"] button.prompts-edit');
   await until("the layer editor under PROMPTS", () => page.isVisible("#prompts #layer-editor #layer-text"));
@@ -2179,6 +2218,36 @@ async function posePromptLayers() {
   await until("R02 the baker again", async () => (await bands()).some((b) => b.slot === "character"));
   if (posts.length !== m + 4 || (await read("R02")).prompt !== composed(poseOf.R02)) fail(`after the selects R02's prompt is ${(await read("R02")).prompt}`);
   ok("the SCENE and CHARACTER selects each send one field to own ({scene}, {character}); without a scene or a character the pose's bands lose those parts, and choosing them again composes the prompt as before");
+
+  // What the game draws itself (GitHub issue 110): the theme's words for
+  // it, saved once, are sent by a pose that names its thing, right after
+  // its pose sentence. The check saves the words itself, as the PROMPTS
+  // editor's SAVE does; the page then names R02's thing.
+  const draws = "Leave the {thing} out: the game draws it there itself.";
+  const savedDraws = await fetch(`${api}/prompts/save?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "game_draws", text: draws }) });
+  if (savedDraws.status !== 200) fail(`saving the game_draws words answered ${savedDraws.status}`);
+  if ((await read("R02")).prompt !== composed(poseOf.R02)) fail("the game_draws words changed a pose that names no thing");
+  await refocus();
+  await until("the part listed as one R02 doesn't send", () => page.isVisible('#pose-left-out li[data-slot="game_draws"] #pose-own-thing'));
+  const unnamed = await page.evaluate(() => document.querySelector('#pose-left-out li[data-slot="game_draws"]').firstChild.textContent);
+  if (!unnamed.startsWith("WHAT THE GAME DRAWS ITSELF: not sent, because this pose names no such thing.")) fail(`a pose that names no thing says: ${JSON.stringify(unnamed)}`);
+  m = posts.length;
+  await page.fill("#pose-own-thing", "tray");
+  await page.click('#pose-left-out li[data-slot="game_draws"] button.band-thing');
+  await until("R02's band for what the game draws", async () => (await bands()).some((b) => b.slot === "game_draws"));
+  if (posts.length !== m + 1 || pathOf(posts.at(-1)) !== "/R02/own" || !same(JSON.parse(posts.at(-1).body), { game_draws: "tray" })) fail(`SET on the thing's name sent ${JSON.stringify(posts.slice(m))}`);
+  const withThing = await bands();
+  const at = withThing.findIndex((b) => b.slot === "game_draws");
+  const saidDraws = "Leave the tray out: the game draws it there itself.";
+  if (withThing[at - 1]?.slot !== "pose" || withThing[at + 1]?.slot !== "scene.only" || withThing[at].text !== saidDraws || withThing[at].label !== "WHAT THE GAME DRAWS ITSELF · this pose's: tray · 1 pose" || withThing[at].own) fail(`the band for what the game draws: ${JSON.stringify(withThing.slice(at - 1, at + 2))}`);
+  const r2Draws = await read("R02");
+  if (!r2Draws.prompt.includes(`${words.pose(poseOf.R02)}\n${saidDraws}\n${words.only}`) || (await read("R01")).prompt.includes("tray")) fail(`R02's prompt with its thing named: ${r2Draws.prompt}`);
+  if (!(await page.isVisible(`${band("game_draws")} #pose-own-thing`)) || !(await page.isVisible(`${band("game_draws")} button.band-edit`))) fail("the band has no field for the thing's name or no EDIT FOR ALL");
+  await page.fill(`${band("game_draws")} #pose-own-thing`, "");
+  await page.click(`${band("game_draws")} button.band-thing`);
+  await until("the band gone with the name", async () => !(await bands()).some((b) => b.slot === "game_draws"));
+  if (!same(JSON.parse(posts.at(-1).body), { game_draws: "" }) || (await read("R02")).prompt !== composed(poseOf.R02)) fail(`clearing the thing's name sent ${posts.at(-1).body} and left ${(await read("R02")).prompt}`);
+  ok(`the words for what the game draws are sent by the pose that names its thing: SET sent {"game_draws":"tray"} to own alone, the band "${withThing[at].label}" stands after the pose sentence, no other pose's prompt changed, and an empty name takes it out again`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
   if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);

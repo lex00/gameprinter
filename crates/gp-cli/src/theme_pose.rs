@@ -8,6 +8,13 @@
 //! - `prune` lists, and with `--write` takes away, the pictures of each
 //!   approved pose's candidates made before its approved one (docs/theme-kit.md,
 //!   "Pruning old candidates"; GitHub issue 113; gp_mcp::pose::prune).
+//! - `show` prints one pose's record, and for an approved pose its recipe:
+//!   all that made its picture (docs/theme-kit.md, "An approved pose's
+//!   recipe"; GitHub issue 114). `recipe-check` lists each approved pose
+//!   with what its recipe lacks, and `recipe-fill` fills the recipes of
+//!   poses approved before it was kept from what the run still records.
+
+use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use clap::Subcommand;
@@ -71,6 +78,169 @@ pub enum PoseCmd {
         #[arg(long, value_name = "N", default_value_t = 0)]
         keep: usize,
     },
+    /// One pose of a theme's run as its record keeps it: whether it is
+    /// approved, its model, its candidates, and for an approved pose its
+    /// recipe, all that made the approved picture: the model and what it
+    /// was sent besides the prompt (ratio, quality, the result's size),
+    /// the prompt, each reference by its sha256 with what it was (the
+    /// original's frame, its outline, another pose's candidate as the look,
+    /// the pose's own earlier picture, a file of the run's refs folder),
+    /// the versions of the prompt layers it was composed from and the
+    /// pose's own parts, its figure box, where it was pasted, its outline
+    /// score, the paid call in the ledger and gp's version. A field nothing
+    /// recorded says unknown. Writes nothing.
+    Show {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The pose: a cell of the theme's sheet (R01).
+        cell: String,
+        /// A copy of the theme's run folder to read in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
+    /// List each approved pose of a theme's run with the state of its
+    /// recipe: complete, the fields that say unknown (a pose approved, or
+    /// a candidate made, before the recipe was kept), or a picture the
+    /// recipe names by hash that the run no longer has (the approved
+    /// picture, the look it was made with, its own earlier picture, a file
+    /// of the run's refs folder). A picture of the original's own art is
+    /// named by hash only and drawn again from your ROM, so it is not
+    /// looked for. Exits 1 when any recipe is not complete. Writes nothing.
+    RecipeCheck {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// A copy of the theme's run folder to read in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
+    /// Fill the recipes of a theme run's approved poses from what the run
+    /// still records, for poses approved before the recipe was kept: the
+    /// model, prompt and outline score from the approved candidate's line,
+    /// the paid call and its task from the ledger, the model's settings and
+    /// each reference's hash from the record the enhance run wrote beside
+    /// the pose's last result when that is still the approved picture, and
+    /// the prompt layers' versions from their history, by the words the
+    /// approved prompt holds. What nothing records is marked unknown.
+    /// Without --write it writes nothing: it lists what would be filled and
+    /// what stays unknown. No call is made.
+    RecipeFill {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// Write the recipes into the poses' records. Without it, a list
+        /// only.
+        #[arg(long)]
+        write: bool,
+    },
+}
+
+/// The run folder a command reads: the copy named, else the home's.
+fn run_of(paths: &Paths, game: &str, theme: &str, copy: Option<&PathBuf>) -> Result<PathBuf> {
+    let run = copy
+        .cloned()
+        .unwrap_or_else(|| pose::run_dir(&paths.home, game, theme));
+    if !std::fs::exists(&run).unwrap_or(false) {
+        bail!("{} is not there: no run of that theme", run.display());
+    }
+    Ok(run)
+}
+
+/// What `gp theme pose recipe-check` says: a line for each approved pose.
+fn check_text(all: &[pose::Checked]) -> String {
+    let mut t = String::new();
+    for c in all {
+        if c.complete() {
+            t.push_str(&format!("{}: recipe complete\n", c.cell));
+            continue;
+        }
+        if !c.unknown.is_empty() {
+            t.push_str(&format!("{}: unknown: {}\n", c.cell, c.unknown.join(", ")));
+        }
+        for m in &c.missing {
+            t.push_str(&format!("{}: no longer there: {m}\n", c.cell));
+        }
+    }
+    let whole = all.iter().filter(|c| c.complete()).count();
+    t.push_str(&if all.is_empty() {
+        "no approved pose in this run\n".to_owned()
+    } else {
+        format!(
+            "{whole} of {} approved poses have a complete recipe{}\n",
+            all.len(),
+            if whole == all.len() {
+                ""
+            } else {
+                "; gp theme pose recipe-fill fills what the run still records"
+            }
+        )
+    });
+    t
+}
+
+/// What `gp theme pose recipe-fill` says: a line for each approved pose.
+fn fill_text(all: &[pose::Filled], written: bool) -> String {
+    let mut t = String::new();
+    for f in all {
+        let got = if f.filled.is_empty() {
+            "nothing to fill".to_owned()
+        } else {
+            format!("filled {}", f.filled.join(", "))
+        };
+        let left = if f.unknown.is_empty() {
+            "nothing unknown".to_owned()
+        } else {
+            format!("unknown: {}", f.unknown.join(", "))
+        };
+        t.push_str(&format!("{}: {got}; {left}\n", f.cell));
+    }
+    let n = all.iter().filter(|f| !f.filled.is_empty()).count();
+    t.push_str(&if n == 0 {
+        format!("nothing to fill in {} approved poses\n", all.len())
+    } else if written {
+        format!("{n} poses' recipes written\n")
+    } else {
+        format!("{n} poses' recipes would be filled; nothing was written: give --write\n")
+    });
+    t
+}
+
+/// What `gp theme pose show` says of a pose.
+fn show_text(cell: &str, v: &serde_json::Value) -> String {
+    let n = v["candidates"].as_array().map_or(0, Vec::len);
+    let mut t = format!(
+        "{cell}: {}, {n} candidate{}, model {}\n",
+        if v["approved"] == true {
+            "approved"
+        } else {
+            "not approved"
+        },
+        if n == 1 { "" } else { "s" },
+        v["model"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or("not set"),
+    );
+    match v["approved_recipe_text"].as_str() {
+        Some(r) => t.push_str(&format!("\nTHE RECIPE OF ITS APPROVED PICTURE\n{r}")),
+        None if v["approved"] == true => t.push_str(
+            "\nIts record keeps no recipe: it was approved before the recipe was kept. gp theme pose recipe-fill fills what the run still records.\n",
+        ),
+        None => t.push_str(&format!(
+            "\nthe prompt its next call sends:\n{}\n",
+            v["prompt"].as_str().unwrap_or("")
+        )),
+    }
+    t
 }
 
 /// Bytes as a person reads them.
@@ -130,6 +300,41 @@ fn prune_text(p: &pose::Prune) -> String {
 
 pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
+        PoseCmd::Show {
+            game,
+            theme,
+            cell,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            if pose::read(&run, cell).is_none() && pose::candidates(&run, cell).is_empty() {
+                bail!(
+                    "{cell}: no pose of that name has a record or a candidate in {}",
+                    run.display()
+                );
+            }
+            let v = pose::show(&run, cell);
+            let text = show_text(cell, &v);
+            Ok(Outcome::ok(v, text))
+        }
+        PoseCmd::RecipeCheck { game, theme, run } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            let all = pose::recipe_check(&run);
+            let text = check_text(&all);
+            let whole = all.iter().all(pose::Checked::complete);
+            let mut o = Outcome::ok(json!({"run": run, "poses": all, "complete": whole}), text);
+            o.exit = u8::from(!whole);
+            Ok(o)
+        }
+        PoseCmd::RecipeFill { game, theme, write } => {
+            let run = run_of(paths, game, theme, None)?;
+            let all = pose::recipe_fill(&run, *write).map_err(|e| anyhow!("{e}"))?;
+            let text = fill_text(&all, *write);
+            Ok(Outcome::ok(
+                json!({"run": run, "poses": all, "written": write}),
+                text,
+            ))
+        }
         PoseCmd::Prune {
             game,
             theme,
@@ -302,6 +507,141 @@ mod tests {
             theme: "rooftop".into(),
             write: true,
             keep: 0,
+        };
+        assert!(super::run(&other, &paths).is_err());
+    }
+
+    /// GitHub issue 114: `show` prints an approved pose's recipe,
+    /// `recipe-check` lists each approved pose with what its recipe lacks
+    /// and exits 1 until all are complete, and `recipe-fill` lists without
+    /// --write and fills with it.
+    #[test]
+    fn the_commands_show_check_and_fill_an_approved_poses_recipe() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let paths = Paths {
+            store: home.join("store"),
+            roms: home.join("roms"),
+            home,
+        };
+        let run = pose::run_dir(&paths.home, "mosshop", "hilltop");
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: Some(0.91),
+            prompt: "Draw him.",
+            refs: vec!["orig".into()],
+        };
+        let f = d.path().join("a.png");
+        std::fs::write(&f, "the first try").unwrap();
+        let orig = d.path().join("orig.png");
+        std::fs::write(&orig, "the frame").unwrap();
+        let sent = pose::Sent {
+            settings: [("ratio".to_owned(), "auto_1k".to_owned())]
+                .into_iter()
+                .collect(),
+            references: vec![pose::sent_ref(
+                &run,
+                "R01",
+                "orig",
+                &orig,
+                &pose::sha_of("the frame"),
+                None,
+            )],
+            call: "enhance:R01@aa11".into(),
+            task: "task-1".into(),
+            ..pose::Sent::default()
+        };
+        pose::add_candidate_sent(&run, "R01", &f, &made, Some(&sent)).unwrap();
+        // R02 was approved before the recipe was kept.
+        let g = d.path().join("b.png");
+        std::fs::write(&g, "another try").unwrap();
+        let old = pose::add_candidate(&run, "R02", &g, &made).unwrap();
+        pose::approve(&run, "R02", None).unwrap();
+        let mut r = pose::read(&run, "R02").unwrap();
+        r.approved_recipe = None;
+        pose::write(&run, &r).unwrap();
+        std::fs::write(
+            run.join("ledger.jsonl"),
+            format!(
+                "{}\n",
+                json!({"event": "downloaded", "call": "enhance:R02", "key": "enhance:R02@bb22", "attempt": 0, "note": old.sha256})
+            ),
+        )
+        .unwrap();
+        let show = |cell: &str| PoseCmd::Show {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            cell: cell.into(),
+            run: None,
+        };
+        // An open pose: no recipe, the prompt its next call sends.
+        let o = super::run(&show("R01"), &paths).unwrap();
+        assert!(
+            o.text.contains("R01: not approved, 1 candidate"),
+            "{}",
+            o.text
+        );
+        assert!(!o.text.contains("RECIPE"), "{}", o.text);
+        pose::approve(&run, "R01", None).unwrap();
+        let o = super::run(&show("R01"), &paths).unwrap();
+        assert!(
+            o.text.contains("THE RECIPE OF ITS APPROVED PICTURE"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("model: seedream5.5"), "{}", o.text);
+        assert!(o.text.contains("ratio auto_1k"), "{}", o.text);
+        assert!(o.text.contains("@orig: "), "{}", o.text);
+        assert!(o.text.contains("enhance:R01@aa11"), "{}", o.text);
+        assert_eq!(o.json["approved_recipe"]["task"], "task-1");
+        let o = super::run(&show("R02"), &paths).unwrap();
+        assert!(o.text.contains("keeps no recipe"), "{}", o.text);
+        assert!(super::run(&show("R09"), &paths).is_err());
+
+        let check = PoseCmd::RecipeCheck {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            run: None,
+        };
+        let o = super::run(&check, &paths).unwrap();
+        assert_eq!(o.exit, 1);
+        assert!(o.text.contains("R02: unknown: every field"), "{}", o.text);
+        assert!(
+            o.text
+                .contains("0 of 2 approved poses have a complete recipe"),
+            "{}",
+            o.text
+        );
+        let fill = |write: bool| PoseCmd::RecipeFill {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            write,
+        };
+        let was = std::fs::read(pose::record_path(&run, "R02")).unwrap();
+        let o = super::run(&fill(false), &paths).unwrap();
+        assert!(o.text.contains("R02: filled recipe"), "{}", o.text);
+        assert!(o.text.contains("nothing was written"), "{}", o.text);
+        assert_eq!(std::fs::read(pose::record_path(&run, "R02")).unwrap(), was);
+        let o = super::run(&fill(true), &paths).unwrap();
+        assert!(o.text.contains("recipes written"), "{}", o.text);
+        let a = pose::read(&run, "R02").unwrap().approved_recipe.unwrap();
+        assert_eq!(a.call, "enhance:R02@bb22");
+        assert_eq!(a.model, "seedream5.5");
+        assert!(a.unknown().contains(&"references"));
+        let o = super::run(&check, &paths).unwrap();
+        assert_eq!(o.exit, 1);
+        assert!(o.text.contains("R02: unknown: "), "{}", o.text);
+        assert!(o.text.contains("references"), "{}", o.text);
+        // The approved picture gone: named as no longer there.
+        std::fs::remove_file(pose::picture(&run, "R02", &old.sha256)).unwrap();
+        let o = super::run(&check, &paths).unwrap();
+        assert!(o.text.contains("R02: no longer there: "), "{}", o.text);
+        // No run of that theme: an error.
+        let other = PoseCmd::RecipeCheck {
+            game: "mosshop".into(),
+            theme: "rooftop".into(),
+            run: None,
         };
         assert!(super::run(&other, &paths).is_err());
     }

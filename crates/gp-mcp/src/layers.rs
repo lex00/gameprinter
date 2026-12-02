@@ -4,7 +4,9 @@
 //!
 //! - `prompts/theme.toml`: the order of the parts, the `global` words every
 //!   pose sends, and one text per reference (`[refs]`: `face`, `outline`,
-//!   `look`), sent only when the call sends that reference;
+//!   `look`, `own`), sent only when the call sends that reference, and
+//!   `game_draws`, the words for a thing the game draws itself, sent by
+//!   each pose that names such a thing;
 //! - `prompts/scenes/NAME.toml`: a scene's framing (`proportions`, `only`);
 //! - `prompts/characters/NAME.toml`: a character's `description` and the
 //!   `look_features` that go where the look text says `{look_features}`;
@@ -28,23 +30,40 @@ use crate::pose;
 
 /// The parts of a composed prompt, in the order a theme sends them unless
 /// its file says another.
-pub const SLOTS: [&str; 9] = [
+pub const SLOTS: [&str; 11] = [
     "global",
     "character",
     "ref.face",
     "ref.outline",
     "scene.proportions",
     "ref.look",
+    "ref.own",
     "pose",
+    "game_draws",
     "scene.only",
     "extra",
 ];
+
+/// The parts a theme's own order may leave unnamed because it was written
+/// before they were parts, each with the part it follows: it goes right
+/// after that one, where the usual order has it, and not after the pose's
+/// additions.
+const LATER_SLOTS: [(&str, &str); 2] = [("ref.own", "ref.look"), ("game_draws", "pose")];
 
 /// The parts a pose owns: a worker's call may change these and no other.
 pub const POSE_SLOTS: [&str; 2] = ["pose", "extra"];
 
 /// Where a character's look features go in the look text.
 pub const LOOK_FEATURES: &str = "{look_features}";
+
+/// Where a pose's thing goes in the words for what the game draws itself.
+pub const THING: &str = "{thing}";
+
+/// The text for a pose's own earlier picture sent as `@own`, for a theme
+/// that keeps none (`[refs] own`). A look anchor can't name itself as
+/// `@look`, so this is what holds its style when it is made again (GitHub
+/// issue 110).
+pub const OWN_TEXT: &str = "@own is an earlier finished picture of him: match its rendering, shading and lighting exactly, and take only his look from it (his {look_features}, and the way he is drawn and lit); the pose and expression come from @orig.";
 
 /// `prompts/theme.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -55,6 +74,11 @@ pub struct Theme {
     /// The words every pose sends.
     #[serde(default)]
     pub global: String,
+    /// The words for something the game draws itself and the picture must
+    /// leave out, with `{thing}` where a pose's thing goes (its glass). A
+    /// pose that names a thing sends them; a pose that names none doesn't.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game_draws: String,
     /// One text per reference, by its tag, sent when the call sends it.
     #[serde(default)]
     pub refs: BTreeMap<String, String>,
@@ -108,6 +132,11 @@ pub struct PoseLayers {
     /// The pose's own additions, sent last.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub extra: String,
+    /// The thing in this pose that the game draws itself (its glass):
+    /// with a name, the pose sends the theme's `game_draws` words about it;
+    /// empty, that part is not sent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game_draws: String,
     /// Shared parts this pose doesn't send.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
@@ -121,7 +150,8 @@ pub struct PoseLayers {
 pub struct Part {
     pub slot: String,
     /// Where its words are kept: `global`, `character:NAME`, `scene:NAME`,
-    /// `ref:TAG` or `pose` (the pose's own, a replaced part among them).
+    /// `ref:TAG`, `game_draws` or `pose` (the pose's own, a replaced part
+    /// among them).
     pub layer: String,
     /// Whether the words are this pose's own.
     pub own: bool,
@@ -149,6 +179,7 @@ pub fn layer_of(slot: &str, p: &PoseLayers) -> String {
         "global" => "global".into(),
         "character" => format!("character:{}", p.character),
         "scene.proportions" | "scene.only" => format!("scene:{}", p.scene),
+        "game_draws" => "game_draws".into(),
         s if s.starts_with("ref.") => format!("ref:{}", &s[4..]),
         _ => "pose".into(),
     }
@@ -164,8 +195,11 @@ pub fn shared_text(l: &Layers, p: &PoseLayers, slot: &str) -> String {
         "character" => ch.map(|c| c.description.clone()).unwrap_or_default(),
         "scene.proportions" => scene.map(|s| s.proportions.clone()).unwrap_or_default(),
         "scene.only" => scene.map(|s| s.only.clone()).unwrap_or_default(),
+        // Nothing for a pose that names no thing.
+        "game_draws" if p.game_draws.trim().is_empty() => String::new(),
+        "game_draws" => l.theme.game_draws.replace(THING, p.game_draws.trim()),
         s if s.starts_with("ref.") => {
-            let t = l.theme.refs.get(&s[4..]).cloned().unwrap_or_default();
+            let t = ref_text(l, &s[4..]);
             t.replace(
                 LOOK_FEATURES,
                 ch.map(|c| c.look_features.trim()).unwrap_or(""),
@@ -175,10 +209,21 @@ pub fn shared_text(l: &Layers, p: &PoseLayers, slot: &str) -> String {
     }
 }
 
+/// The text kept for a reference's tag: the theme's, and for `own` in a
+/// theme that keeps none, [`OWN_TEXT`].
+fn ref_text(l: &Layers, tag: &str) -> String {
+    match l.theme.refs.get(tag) {
+        Some(t) => t.clone(),
+        None if tag == "own" => OWN_TEXT.to_owned(),
+        None => String::new(),
+    }
+}
+
 /// The parts in the order a theme sends them: its own order, each part
 /// once, with any part it leaves unnamed after them in the usual order, so
-/// no part's words are dropped by a short list. A name that is no part is
-/// passed over.
+/// no part's words are dropped by a short list. A part that came after
+/// such a list was written ([`LATER_SLOTS`]) goes right after the part it
+/// follows in the usual order. A name that is no part is passed over.
 pub fn order_of(l: &Layers) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for name in &l.theme.order {
@@ -186,6 +231,15 @@ pub fn order_of(l: &Layers) -> Vec<&'static str> {
             && !out.contains(s)
         {
             out.push(s);
+        }
+    }
+    if !out.is_empty() {
+        for (s, after) in LATER_SLOTS {
+            if !out.contains(&s)
+                && let Some(i) = out.iter().position(|x| *x == after)
+            {
+                out.insert(i + 1, s);
+            }
         }
     }
     for s in SLOTS {
@@ -199,8 +253,9 @@ pub fn order_of(l: &Layers) -> Vec<&'static str> {
 /// The prompt a pose sends: each part of the theme's order, one a line,
 /// empty ones left out. A reference's part goes only when the call sends
 /// that reference (`sent`: its tags), so no sentence is left naming a
-/// picture the model never gets. A part the pose switched off is left out,
-/// and one it replaced is its own words.
+/// picture the model never gets. The words for what the game draws itself
+/// go only for a pose that names such a thing. A part the pose switched off
+/// is left out, and one it replaced is its own words.
 pub fn compose(l: &Layers, p: &PoseLayers, sent: &[String]) -> Composed {
     let order = order_of(l);
     let mut out = Composed::default();
@@ -211,6 +266,9 @@ pub fn compose(l: &Layers, p: &PoseLayers, sent: &[String]) -> Composed {
         if let Some(tag) = slot.strip_prefix("ref.")
             && !sent.iter().any(|t| t == tag)
         {
+            continue;
+        }
+        if slot == "game_draws" && p.game_draws.trim().is_empty() {
             continue;
         }
         let (text, own) = match slot {
@@ -326,7 +384,7 @@ fn now_ms() -> u64 {
 /// One save of a layer, a line of `prompts/history.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Version {
-    /// The layer and the field of it saved: `global`, `ref:TAG`,
+    /// The layer and the field of it saved: `global`, `game_draws`, `ref:TAG`,
     /// `character:NAME`, `character:NAME:look_features`,
     /// `scene:NAME:proportions`, `scene:NAME:only`.
     pub layer: String,
@@ -384,6 +442,8 @@ pub fn text_of(l: &Layers, key: &str) -> Option<String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => Some(l.theme.global.clone()),
+        ["game_draws"] => Some(l.theme.game_draws.clone()),
+        ["ref", "own"] => Some(ref_text(l, "own")),
         ["ref", tag] => l.theme.refs.get(*tag).cloned(),
         ["character", name] => l.characters.get(*name).map(|c| c.description.clone()),
         ["character", name, "look_features"] => {
@@ -404,6 +464,7 @@ pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => l.theme.global = text,
+        ["game_draws"] => l.theme.game_draws = text,
         ["ref", tag] if !tag.is_empty() => {
             l.theme.refs.insert((*tag).to_owned(), text);
         }
@@ -553,11 +614,15 @@ pub fn with_draft(l: &Layers, run: &Path, key: &str) -> Result<Layers, String> {
     with_text(l, key, &t.text)
 }
 
-/// The layer keys a pose composes from: its global, its references' texts,
-/// its character's and its scene's.
+/// The layer keys a pose composes from: its global, the words for what the
+/// game draws itself, its references' texts, its character's and its
+/// scene's.
 pub fn keys_of(l: &Layers, p: &PoseLayers) -> Vec<String> {
-    let mut out = vec!["global".to_owned()];
+    let mut out = vec!["global".to_owned(), "game_draws".to_owned()];
     out.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
+    if !l.theme.refs.contains_key("own") {
+        out.push("ref:own".to_owned());
+    }
     if !p.character.is_empty() {
         out.push(format!("character:{}", p.character));
         out.push(format!("character:{}:look_features", p.character));
@@ -576,9 +641,15 @@ pub fn uses(p: &PoseLayers, key: &str) -> bool {
     let slot_free = |s: &str| !p.off.iter().any(|o| o == s) && !p.replace.contains_key(s);
     match parts.as_slice() {
         ["global"] => slot_free("global"),
+        // Only a pose that names a thing takes the words about it.
+        ["game_draws"] => slot_free("game_draws") && !p.game_draws.trim().is_empty(),
         ["ref", tag] => slot_free(&format!("ref.{tag}")),
         ["character", name] => p.character == *name && slot_free("character"),
-        ["character", name, "look_features"] => p.character == *name && slot_free("ref.look"),
+        // The look features go in the look text and in the text for the
+        // pose's own picture.
+        ["character", name, "look_features"] => {
+            p.character == *name && (slot_free("ref.look") || slot_free("ref.own"))
+        }
         ["scene", name, "proportions"] => p.scene == *name && slot_free("scene.proportions"),
         ["scene", name, "only"] => p.scene == *name && slot_free("scene.only"),
         _ => false,
@@ -595,12 +666,73 @@ pub fn uses(p: &PoseLayers, key: &str) -> bool {
 pub fn holds(p: &PoseLayers, key: &str, sent: &[String]) -> bool {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     let goes = |tag: &str| sent.iter().any(|t| t == tag);
+    let slot_free = |s: &str| !p.off.iter().any(|o| o == s) && !p.replace.contains_key(s);
     uses(p, key)
         && match parts.as_slice() {
             ["ref", tag] => goes(tag),
-            ["character", _, "look_features"] => goes("look"),
+            ["character", _, "look_features"] => {
+                (goes("look") && slot_free("ref.look")) || (goes("own") && slot_free("ref.own"))
+            }
             _ => true,
         }
+}
+
+/// One shared layer a prompt was composed from, by the sha256 of its words
+/// then: the `sha256` of that save in the layers' history
+/// ([`Version::sha256`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerVersion {
+    pub layer: String,
+    pub sha256: String,
+}
+
+/// The shared layers the prompt a pose composes takes words from, each
+/// with the sha256 of its words as `l` holds them: what a candidate keeps
+/// of the layers that made it (GitHub issue 114). A reference's text that
+/// names the character's look features counts those too. A part the pose
+/// words for itself or leaves out is no shared layer's.
+pub fn versions(l: &Layers, p: &PoseLayers, sent: &[String]) -> Vec<LayerVersion> {
+    let mut out: Vec<LayerVersion> = Vec::new();
+    for part in compose(l, p, sent).parts.iter().filter(|x| !x.own) {
+        let mut keys: Vec<String> = key_of(&part.slot, p).into_iter().collect();
+        if let Some(tag) = part.slot.strip_prefix("ref.")
+            && ref_text(l, tag).contains(LOOK_FEATURES)
+            && !p.character.is_empty()
+        {
+            keys.push(format!("character:{}:look_features", p.character));
+        }
+        for k in keys {
+            if let Some(t) = text_of(l, &k)
+                && !out.iter().any(|v| v.layer == k)
+            {
+                out.push(LayerVersion {
+                    layer: k,
+                    sha256: pose::sha_of(t.trim()),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What a call's prompt was composed from, when it is the prompt the pose
+/// composes from the run's layers (with `try_key`'s draft in place of its
+/// saved words, for a draft tried on the pose): the shared layers'
+/// versions and the pose's own parts. None for a pose that keeps a whole
+/// prompt, or when the call sent other words.
+pub fn made_from(
+    run: &Path,
+    cell: &str,
+    sent: &[String],
+    try_key: Option<&str>,
+    prompt: &str,
+) -> Option<(Vec<LayerVersion>, PoseLayers)> {
+    let (l, _, p) = of(run, cell)?;
+    let l = match try_key {
+        Some(k) => with_draft(&l, run, k).ok()?,
+        None => l,
+    };
+    (plain(&compose(&l, &p, sent).text) == plain(prompt)).then(|| (versions(&l, &p, sent), p))
 }
 
 // ---------------------------------------------------------------------
@@ -1071,6 +1203,7 @@ impl Migration {
             let k: Vec<&str> = key.splitn(3, ':').collect();
             let slot = match k.as_slice() {
                 ["global"] => "global".to_owned(),
+                ["game_draws"] => "game_draws".to_owned(),
                 ["ref", t] => format!("ref.{t}"),
                 ["character", _] => "character".to_owned(),
                 ["character", _, _] => "ref.look".to_owned(),
@@ -1103,6 +1236,11 @@ impl Migration {
             ));
         };
         layer("GLOBAL", "global", &self.layers.theme.global);
+        layer(
+            "WHAT THE GAME DRAWS ITSELF",
+            "game_draws",
+            &self.layers.theme.game_draws,
+        );
         for (tag, t) in &self.layers.theme.refs {
             layer(&format!("REFERENCE @{tag}"), &format!("ref:{tag}"), t);
         }
@@ -1223,6 +1361,7 @@ pub fn prompt_trying(
 pub fn key_of(slot: &str, p: &PoseLayers) -> Option<String> {
     match slot {
         "global" => Some("global".into()),
+        "game_draws" => Some("game_draws".into()),
         "character" if !p.character.is_empty() => Some(format!("character:{}", p.character)),
         "scene.proportions" | "scene.only" if !p.scene.is_empty() => {
             Some(format!("scene:{}:{}", p.scene, &slot[6..]))
@@ -1317,10 +1456,23 @@ pub fn view(
             let not_sent = s
                 .strip_prefix("ref.")
                 .is_some_and(|t| !sent.iter().any(|x| x == t));
-            (off || (!text.trim().is_empty())).then(|| {
+            // The theme has words for what the game draws itself and this
+            // pose names no such thing: listed, so the thing can be named.
+            let unnamed = *s == "game_draws"
+                && p.game_draws.trim().is_empty()
+                && !l.theme.game_draws.trim().is_empty();
+            let text = if unnamed {
+                l.theme.game_draws.clone()
+            } else {
+                text
+            };
+            // gp's own words for a pose's own picture are no part of a
+            // theme that keeps none, until a pose sends its own.
+            let silent = *s == "ref.own" && not_sent && !l.theme.refs.contains_key("own");
+            (off || (!text.trim().is_empty() && !silent)).then(|| {
                 json!({
                     "slot": s, "key": key_of(s, &p), "text": text,
-                    "why": if off { "off" } else if not_sent { "not sent" } else { "empty" },
+                    "why": if off { "off" } else if unnamed { "no thing" } else if not_sent { "not sent" } else { "empty" },
                 })
             })
         })
@@ -1335,6 +1487,7 @@ pub fn view(
         .unwrap_or_default();
     Some(json!({
         "scene": p.scene, "character": p.character, "pose": p.pose, "extra": p.extra,
+        "game_draws": p.game_draws,
         "off": p.off, "replace": p.replace,
         "text": c.text, "parts": parts, "left_out": left_out,
         "drafts": drafts, "older": older, "order": order,
@@ -1350,6 +1503,10 @@ pub struct Own {
     pub pose: Option<String>,
     #[serde(default)]
     pub extra: Option<String>,
+    /// The thing in the pose the game draws itself, by its name; empty
+    /// for none.
+    #[serde(default)]
+    pub game_draws: Option<String>,
     #[serde(default)]
     pub off: Option<Vec<String>>,
     #[serde(default)]
@@ -1381,6 +1538,9 @@ pub fn set_own(run: &Path, cell: &str, own: &Own) -> Result<pose::Record, String
     }
     if let Some(t) = &own.extra {
         p.extra = t.trim().to_owned();
+    }
+    if let Some(t) = &own.game_draws {
+        p.game_draws = t.trim().to_owned();
     }
     if let Some(off) = &own.off {
         if let Some(bad) = off.iter().find(|s| !shared(s)) {
@@ -1473,8 +1633,13 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
         .map(|r| (r.cell.as_str(), sent_of(&r.cell)))
         .collect();
     let d = drafts(run);
-    let mut keys = vec!["global".to_owned()];
+    let mut keys = vec!["global".to_owned(), "game_draws".to_owned()];
     keys.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
+    // The text for a pose's own picture, kept by the theme or not, once a
+    // pose sends its own.
+    if !l.theme.refs.contains_key("own") && sent.values().any(|s| s.iter().any(|t| t == "own")) {
+        keys.push("ref:own".to_owned());
+    }
     for n in l.characters.keys() {
         keys.push(format!("character:{n}"));
         keys.push(format!("character:{n}:look_features"));
@@ -1506,7 +1671,7 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
             let layer_name = |p: &PoseLayers| -> Vec<String> {
                 let k: Vec<&str> = key.splitn(3, ':').collect();
                 match k.as_slice() {
-                    ["character", _, _] => vec!["ref:look".into()],
+                    ["character", _, _] => vec!["ref:look".into(), "ref:own".into()],
                     ["scene", n, _] => vec![format!("scene:{n}")],
                     _ => vec![key.clone()],
                 }
@@ -1575,11 +1740,14 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
 /// What a worker's call for a layered pose sends: its composed prompt. A
 /// worker may change a pose's own slots and no other (GitHub issue 95): a
 /// whole prompt of its own (`whole`, `--enhance-words`) is refused, a pose
-/// with no pose sentence yet takes the call's (`made`'s), and a line it
-/// adds (`add`, `--enhance-add`) goes to the pose's additions. With `keep`
+/// with no pose sentence yet takes the call's (`made`'s), a line it
+/// adds (`add`, `--enhance-add`) goes to the pose's additions, and a thing
+/// it names as drawn by the game itself (`thing`, `--enhance-game-draws`)
+/// is the pose's, the words about it staying the theme's. With `keep`
 /// the record takes them. `Ok(None)` for a pose that composes from no
 /// layers, whose call is as it was. An approved pose's own slots are not
 /// written.
+#[allow(clippy::too_many_arguments)]
 pub fn worker_call(
     run: &Path,
     cell: &str,
@@ -1587,6 +1755,7 @@ pub fn worker_call(
     made: &str,
     whole: bool,
     add: Option<&str>,
+    thing: Option<&str>,
     keep: bool,
 ) -> Result<Option<String>, String> {
     let Some((l, r, mut p)) = of(run, cell) else {
@@ -1594,7 +1763,7 @@ pub fn worker_call(
     };
     if whole {
         return Err(format!(
-            "{cell} composes its prompt from the theme's layers, and a worker's call may change only the pose's own slots (its pose sentence and its additions): --enhance-words would replace the global, scene, character and reference words too. Change the pose sentence or add a line with --enhance-add; a change to a shared layer is the person's, in the pose editor's PROMPTS list"
+            "{cell} composes its prompt from the theme's layers, and a worker's call may change only the pose's own slots (its pose sentence, its additions and the thing the game draws itself): --enhance-words would replace the global, scene, character and reference words too. Change the pose sentence, add a line with --enhance-add or name the thing with --enhance-game-draws; a change to a shared layer is the person's, in the pose editor's PROMPTS list"
         ));
     }
     let mut changed = false;
@@ -1612,6 +1781,13 @@ pub fn worker_call(
         p.extra = format!("{} {a}", p.extra).trim().to_owned();
         changed = true;
     }
+    if !r.approved
+        && let Some(t) = thing.map(str::trim).filter(|t| !t.is_empty())
+        && p.game_draws != t
+    {
+        t.clone_into(&mut p.game_draws);
+        changed = true;
+    }
     if changed && keep {
         set_own(
             run,
@@ -1619,6 +1795,7 @@ pub fn worker_call(
             &Own {
                 pose: Some(p.pose.clone()),
                 extra: Some(p.extra.clone()),
+                game_draws: Some(p.game_draws.clone()),
                 ..Own::default()
             },
         )?;
@@ -1638,7 +1815,7 @@ pub fn apply(run: &Path, m: &Migration, replace: bool) -> Result<usize, String> 
         ));
     }
     write(run, &m.layers)?;
-    let mut keys = vec!["global".to_owned()];
+    let mut keys = vec!["global".to_owned(), "game_draws".to_owned()];
     keys.extend(m.layers.theme.refs.keys().map(|t| format!("ref:{t}")));
     for n in m.layers.characters.keys() {
         keys.push(format!("character:{n}"));
@@ -2600,7 +2777,17 @@ mod tests {
         let record = |c: &str| fs::read(pose::record_path(&run, c)).unwrap();
         // A whole prompt of the worker's own is refused, saying why.
         let was = record("R02");
-        let e = worker_call(&run, "R02", &sent(), "Draw a baker.", true, None, true).unwrap_err();
+        let e = worker_call(
+            &run,
+            "R02",
+            &sent(),
+            "Draw a baker.",
+            true,
+            None,
+            None,
+            true,
+        )
+        .unwrap_err();
         assert!(
             e.contains("--enhance-words") && e.contains("pose's own slots"),
             "{e}"
@@ -2608,7 +2795,7 @@ mod tests {
         assert_eq!(record("R02"), was);
         // A pose that has its pose sentence keeps it; the shared words are
         // the layers', whatever the call's own template says.
-        let p = worker_call(&run, "R02", &sent(), made, false, None, true)
+        let p = worker_call(&run, "R02", &sent(), made, false, None, None, true)
             .unwrap()
             .unwrap();
         assert_eq!(p, text(&run, "R02"));
@@ -2627,15 +2814,33 @@ mod tests {
         .unwrap();
         // A dry run keeps nothing.
         let dry = record("R02");
-        let p = worker_call(&run, "R02", &sent(), made, false, Some("No glow."), false)
-            .unwrap()
-            .unwrap();
+        let p = worker_call(
+            &run,
+            "R02",
+            &sent(),
+            made,
+            false,
+            Some("No glow."),
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
         assert!(p.contains("he kneads the dough") && p.ends_with("No glow."));
         assert_eq!(record("R02"), dry);
         for _ in 0..2 {
-            let p = worker_call(&run, "R02", &sent(), made, false, Some("No glow."), true)
-                .unwrap()
-                .unwrap();
+            let p = worker_call(
+                &run,
+                "R02",
+                &sent(),
+                made,
+                false,
+                Some("No glow."),
+                None,
+                true,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(p.matches("No glow.").count(), 1);
             assert!(p.contains(GLOBAL) && p.contains(BAKER) && p.contains(YARD_ONLY));
         }
@@ -2649,14 +2854,23 @@ mod tests {
         // An approved pose's parts are not written, nor its words changed.
         approve_now(&run, d.path(), "R01");
         let was = record("R01");
-        let p = worker_call(&run, "R01", &sent(), made, false, Some("No glow."), true)
-            .unwrap()
-            .unwrap();
+        let p = worker_call(
+            &run,
+            "R01",
+            &sent(),
+            made,
+            false,
+            Some("No glow."),
+            None,
+            true,
+        )
+        .unwrap()
+        .unwrap();
         assert!(!p.contains("No glow."));
         assert_eq!(record("R01"), was);
         // A pose that keeps a whole prompt is not this rule's.
         assert_eq!(
-            worker_call(&run, "S01", &sent(), made, true, None, true).unwrap(),
+            worker_call(&run, "S01", &sent(), made, true, None, None, true).unwrap(),
             None
         );
     }
@@ -2806,5 +3020,310 @@ mod tests {
             .find(|p| p["slot"] == "ref.face")
             .unwrap();
         assert_eq!(band["used_by"], 1);
+    }
+
+    const DRAWS: &str = "Leave the {thing} out: the game puts it there itself. Keep the green ground where @orig has the {thing}.";
+
+    /// GitHub issue 110: what the game draws itself is said once, in the
+    /// theme's `game_draws` words, and a pose sends them by naming its
+    /// thing. It is a shared layer like the others: composed after the pose
+    /// sentence, counted by the poses that hold it, drafted, saved,
+    /// restored, marked on an approved pose made with older words, left out
+    /// or worded by one pose, and a worker may name the thing and nothing
+    /// more. A theme with no such words composes as before.
+    #[test]
+    fn the_words_for_what_the_game_draws_go_to_the_poses_that_name_a_thing() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let sent_of = |_: &str| sent();
+        let before: Vec<String> = ["R01", "R02", "C01"].map(|c| text(&run, c)).into();
+        let theme_file = || fs::read_to_string(run.join("prompts/theme.toml")).unwrap();
+        assert!(!theme_file().contains("game_draws"), "{}", theme_file());
+        // A thing named in a theme with no words for it sends nothing.
+        let named = Own {
+            game_draws: Some("tray".into()),
+            ..Own::default()
+        };
+        set_own(&run, "R02", &named).unwrap();
+        assert_eq!(text(&run, "R02"), before[1]);
+        set_own(
+            &run,
+            "R02",
+            &Own {
+                game_draws: Some(String::new()),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !fs::read_to_string(pose::record_path(&run, "R02"))
+                .unwrap()
+                .contains("game_draws")
+        );
+
+        // The words saved, and no pose names a thing: every prompt as it
+        // was, and the pose's view lists the part as one it could send.
+        save(&run, "game_draws", DRAWS, "person").unwrap();
+        assert!(theme_file().contains("game_draws"));
+        assert_eq!(read(&run).unwrap().theme.game_draws, DRAWS);
+        for (c, was) in ["R01", "R02", "C01"].iter().zip(&before) {
+            assert_eq!(&text(&run, c), was, "{c}");
+        }
+        let v = view(&run, "R02", &sent_of).unwrap();
+        let left: Vec<(&str, &str)> = v["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x["slot"].as_str().unwrap(), x["why"].as_str().unwrap()))
+            .collect();
+        assert!(left.contains(&("game_draws", "no thing")), "{left:?}");
+
+        // R02 names its thing: the words with the name in them, after its
+        // pose sentence and before the scene's "only".
+        set_own(&run, "R02", &named).unwrap();
+        let said = "Leave the tray out: the game puts it there itself. Keep the green ground where @orig has the tray.";
+        let c = prompt(&run, "R02", &sent()).unwrap();
+        let slots: Vec<&str> = c.parts.iter().map(|p| p.slot.as_str()).collect();
+        let at = slots.iter().position(|s| *s == "game_draws").unwrap();
+        assert_eq!(slots[at - 1], "pose");
+        assert_eq!(slots[at + 1], "scene.only");
+        assert_eq!(c.parts[at].text, said);
+        assert_eq!(c.parts[at].layer, "game_draws");
+        assert!(!c.parts[at].own);
+        assert_eq!(
+            c.text,
+            before[1].replace(YARD_ONLY, &format!("{said}\n{YARD_ONLY}"))
+        );
+        assert_eq!(text(&run, "R01"), before[0]);
+        // A theme whose own order was written before the part has it right
+        // after the pose sentence all the same, and not after the additions.
+        let mut l = read(&run).unwrap();
+        l.theme.order = tags(&[
+            "global",
+            "character",
+            "ref.outline",
+            "ref.look",
+            "pose",
+            "scene.proportions",
+            "scene.only",
+            "extra",
+        ]);
+        let o = order_of(&l);
+        let i = o.iter().position(|s| *s == "game_draws").unwrap();
+        assert_eq!((o[i - 1], o[i + 1]), ("pose", "scene.proportions"));
+        let i = o.iter().position(|s| *s == "ref.own").unwrap();
+        assert_eq!(o[i - 1], "ref.look");
+
+        // Counted by the poses that hold it.
+        let p2 = pose::read(&run, "R02").unwrap().layers.unwrap();
+        let p1 = pose::read(&run, "R01").unwrap().layers.unwrap();
+        assert!(uses(&p2, "game_draws") && holds(&p2, "game_draws", &sent()));
+        assert!(!uses(&p1, "game_draws") && !holds(&p1, "game_draws", &sent()));
+        let row = |v: &serde_json::Value| -> serde_json::Value {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == "game_draws")
+                .cloned()
+                .unwrap()
+        };
+        let o = overview(&run, &sent_of).unwrap();
+        assert_eq!(row(&o)["used_by"], serde_json::json!(["R02"]));
+        assert_eq!(row(&o)["text"], DRAWS);
+        let v = view(&run, "R02", &sent_of).unwrap();
+        let part = v["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slot"] == "game_draws")
+            .cloned()
+            .unwrap();
+        assert_eq!(part["key"], "game_draws");
+        assert_eq!(part["used_by"], 1);
+        assert_eq!(v["game_draws"], "tray");
+        // The versions a candidate keeps name the layer by its history's sha.
+        let l = read(&run).unwrap();
+        let vs = versions(&l, &p2, &sent());
+        let kept = vs.iter().find(|x| x.layer == "game_draws").unwrap();
+        assert_eq!(
+            kept.sha256,
+            history(&run, Some("game_draws")).last().unwrap().sha256
+        );
+        assert!(
+            !versions(&l, &p1, &sent())
+                .iter()
+                .any(|x| x.layer == "game_draws")
+        );
+
+        // A draft tried on R02 changes its prompt for that call alone.
+        let draft = "The game draws the {thing}: leave green ground in its place.";
+        set_draft(&run, "game_draws", Some(draft), Some("R02")).unwrap();
+        let tried = prompt_trying(&run, "R02", &sent(), "game_draws")
+            .unwrap()
+            .text;
+        assert!(tried.contains("The game draws the tray: leave green ground in its place."));
+        assert!(text(&run, "R02").contains(said));
+        assert!(view(&run, "R02", &sent_of).unwrap()["drafts"]["game_draws"].is_object());
+
+        // An approved pose made with the first words is marked when they
+        // change, and the older words come back with RESTORE.
+        approve_now(&run, d.path(), "R02");
+        save(&run, "game_draws", draft, "person").unwrap();
+        assert_eq!(
+            view(&run, "R02", &sent_of).unwrap()["older"],
+            serde_json::json!(["game_draws"])
+        );
+        assert_eq!(
+            row(&overview(&run, &sent_of).unwrap())["older"],
+            serde_json::json!(["R02"])
+        );
+        let h = history(&run, Some("game_draws"));
+        assert_eq!(h.len(), 2);
+        restore(&run, "game_draws", &h[0].sha256, "person").unwrap();
+        assert_eq!(read(&run).unwrap().theme.game_draws, DRAWS);
+        assert_eq!(history(&run, Some("game_draws")).len(), 3);
+        assert_eq!(
+            view(&run, "R02", &sent_of).unwrap()["older"],
+            serde_json::json!([])
+        );
+
+        // A worker names the thing of an open pose, and the words stay the
+        // theme's; an approved pose keeps its own.
+        let made = "Some other template. Pose and expression, as in @orig: he stands.";
+        let p = worker_call(&run, "R01", &sent(), made, false, None, Some("mug"), true)
+            .unwrap()
+            .unwrap();
+        assert!(p.contains("Leave the mug out"), "{p}");
+        assert_eq!(
+            pose::read(&run, "R01").unwrap().layers.unwrap().game_draws,
+            "mug"
+        );
+        assert_eq!(read(&run).unwrap().theme.game_draws, DRAWS);
+        let p = worker_call(&run, "R02", &sent(), made, false, None, Some("cup"), true)
+            .unwrap()
+            .unwrap();
+        assert!(p.contains("the tray") && !p.contains("cup"), "{p}");
+
+        // One pose leaves the part out, or words it for itself.
+        set_own(
+            &run,
+            "R01",
+            &Own {
+                off: Some(tags(&["game_draws"])),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(text(&run, "R01"), before[0]);
+        set_own(
+            &run,
+            "R01",
+            &Own {
+                off: Some(Vec::new()),
+                replace: Some(
+                    [("game_draws".to_owned(), "No mug in his hand.".to_owned())]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        let c = prompt(&run, "R01", &sent()).unwrap();
+        let part = c.parts.iter().find(|p| p.slot == "game_draws").unwrap();
+        assert!(part.own && part.text == "No mug in his hand.");
+        let p1 = pose::read(&run, "R01").unwrap().layers.unwrap();
+        assert!(!uses(&p1, "game_draws"));
+    }
+
+    /// GitHub issue 110: a pose can send its own picked picture as `@own`,
+    /// with the theme's words for it or, where the theme keeps none, gp's.
+    /// The part goes where the look's goes and only when the call sends the
+    /// picture, with the character's look features in it.
+    #[test]
+    fn a_pose_that_sends_its_own_picture_says_so_in_the_themes_words_or_gps() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let l = read(&run).unwrap();
+        let p = pose::read(&run, "R01").unwrap().layers.unwrap();
+        let with_own = tags(&["orig", "outline", "own"]);
+        // Not sent: nothing of it, in the prompt or in the pose's view.
+        let plain_prompt = compose(&l, &p, &tags(&["orig", "outline"]));
+        assert!(!plain_prompt.text.contains("@own"));
+        let v = view(&run, "R01", &|_: &str| tags(&["orig", "outline"])).unwrap();
+        assert!(!v["left_out"].to_string().contains("ref.own"), "{v}");
+        assert!(!v["parts"].to_string().contains("ref.own"), "{v}");
+        // Sent: gp's words, with his look features, right where a look's
+        // text goes.
+        let c = compose(&l, &p, &with_own);
+        let slots: Vec<&str> = c.parts.iter().map(|x| x.slot.as_str()).collect();
+        let at = slots.iter().position(|s| *s == "ref.own").unwrap();
+        assert_eq!(
+            (slots[at - 1], slots[at + 1]),
+            ("scene.proportions", "pose")
+        );
+        assert_eq!(
+            c.parts[at].text,
+            OWN_TEXT.replace(LOOK_FEATURES, "hat, apron and face")
+        );
+        assert_eq!(c.parts[at].layer, "ref:own");
+        assert!(
+            c.parts[at]
+                .text
+                .starts_with("@own is an earlier finished picture of him")
+        );
+        // The look features are held through the pose's own picture too.
+        assert!(holds(&p, "character:baker:look_features", &with_own));
+        assert!(!holds(
+            &p,
+            "character:baker:look_features",
+            &tags(&["orig"])
+        ));
+        assert!(holds(&p, "ref:own", &with_own) && !holds(&p, "ref:own", &sent()));
+        assert!(
+            versions(&l, &p, &with_own)
+                .iter()
+                .any(|x| x.layer == "ref:own" && x.sha256 == pose::sha_of(OWN_TEXT))
+        );
+        // The PROMPTS list has its row once a pose sends its own.
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["key"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(!keys(&overview(&run, &|_: &str| sent()).unwrap()).contains(&"ref:own".to_owned()));
+        let sends = |c: &str| {
+            if c == "R01" {
+                tags(&["orig", "own"])
+            } else {
+                sent()
+            }
+        };
+        let o = overview(&run, &sends).unwrap();
+        let row = o["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == "ref:own")
+            .unwrap();
+        assert_eq!(row["text"], OWN_TEXT);
+        assert_eq!(row["used_by"], serde_json::json!(["R01"]));
+        // The theme's own words for it, once saved, with the words before
+        // them in the history.
+        save(
+            &run,
+            "ref:own",
+            "@own is him, finished: match it.",
+            "person",
+        )
+        .unwrap();
+        assert_eq!(history(&run, Some("ref:own")).len(), 2);
+        let c = prompt(&run, "R01", &with_own).unwrap();
+        assert!(c.text.contains("@own is him, finished: match it."));
+        assert!(!c.text.contains("earlier finished picture"));
     }
 }

@@ -293,8 +293,21 @@ fn show_layers(run: &Path) -> Result<Outcome> {
         order.join(", "),
         l.theme.global
     );
+    if !l.theme.game_draws.is_empty() {
+        text.push_str(&format!(
+            "\nWHAT THE GAME DRAWS ITSELF (sent by a pose that names such a thing, in place of {}):\n  {}\n",
+            layers::THING,
+            l.theme.game_draws
+        ));
+    }
     for (tag, t) in &l.theme.refs {
         text.push_str(&format!("\nREFERENCE @{tag}:\n  {t}\n"));
+    }
+    if !l.theme.refs.contains_key("own") {
+        text.push_str(&format!(
+            "\nREFERENCE @own (the theme keeps none, so gp's own words):\n  {}\n",
+            layers::OWN_TEXT
+        ));
     }
     for (n, c) in &l.characters {
         text.push_str(&format!("\nCHARACTER {n}:\n  {}\n", c.description));

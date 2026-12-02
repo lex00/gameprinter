@@ -685,7 +685,7 @@ Every result a call makes for a pose is kept as a candidate, its picture in `RUN
 |---|---|
 | The approved candidate and every candidate made after it | The pose's picture, and what was tried since |
 | The picture another pose's look resolves to now | That pose's next call sends it as `@look` |
-| The picture a look was when an approved pose's picture was made with it | Its approved references name `look`. The run keeps no record of which candidate that was, so it is the newest candidate of the look's pose made by then whose bytes the run kept as a sent reference (`RUN/kept/SHA.png`), else the newest made by then |
+| The picture a look was when an approved pose's picture was made with it | Its approved references name `look`. The pose's recipe names the candidate ("An approved pose's recipe"). Where a pose approved before the recipe was kept has no such record, it is the newest candidate of the look's pose made by then whose bytes the run kept as a sent reference (`RUN/kept/SHA.png`), else the newest made by then |
 | A candidate a file in `RUN/refs/` is a copy of, byte for byte | A face or an extra reference taken from it |
 | Every candidate of a pose that is not approved | Nothing is settled for it yet. A layer's draft is tried only on an open pose, so a try's picture is among these |
 | `ledger.jsonl`, `RUN/kept/` | What was paid stays on record, and a call can still be replayed from its kept references |
@@ -693,6 +693,83 @@ Every result a call makes for a pose is kept as a candidate, its picture in `RUN
 The command's output says each older candidate it leaves and why. A pruned candidate can be neither picked nor approved: `pose_show` and the pose editor carry its mark, the editor draws it with no picture and no way to pick it, and `pose_approve` and APPROVE refuse it. The next round's number still follows the last line. The pictures an approval brought into the games repo (`GAME/themes/NAME-src/pose-run/kept/`) are not pruned by this command: taking files out of the repo needs a card, and that part of issue 113 is open.
 
 The tests are `pose::tests::a_prune_takes_the_candidates_older_than_the_approved_one_unless_in_use` and `theme_pose::tests::the_command_lists_a_runs_old_candidates_and_takes_them_only_with_write`.
+
+### An approved pose's recipe
+
+An approved pose has to be made again later with the same result, so its record keeps all that made its picture, not only the prompt and the tags (GitHub issue 114). Before 2026-12-02 the record's `model` was only what the next call would use, the references were tags with no content (a look named a pose, and that pose's picked picture changes), the model's settings and the versions of the prompt layers were nowhere, and the ledger's line for the paid call was not tied to the pose.
+
+Each candidate's line in `poses/CELL.candidates.jsonl` now also has, from the call that made it:
+
+| Field | Holds |
+|---|---|
+| `settings` | What the model was sent besides the prompt and the references: `ratio`, `quality`, `background`, and `size`, the result's width and height |
+| `references` | Each reference sent: its `tag`, the `sha256` of its bytes, and `from`, what it was: `orig` (the original's frame), `outline` (cut from it, with the `figure_box` used), `look` (pose `pose`'s candidate `candidate`), `own` (the pose's own earlier candidate, sent as `@own`), `pose` (another pose's original), `file` (a file of the run folder, `refs/NAME.png` for a face or an extra picture), `outside` (a file kept outside the run) |
+| `layers` | For a pose composed from the theme's layers: each shared layer its prompt held, with the `sha256` of that version in `prompts/history.jsonl` |
+| `own` | The pose's own parts then (its `[layers]` table) |
+| `call`, `task` | The paid call's key in `ledger.jsonl` and the service's task |
+| `figure_box`, `gp` | The pose's figure box then, and gp's version |
+
+A line written before these fields still reads.
+
+APPROVE copies them into the record's `[approved_recipe]` table with the candidate's sha256, its model, its prompt, its outline score, when it was made and approved, and the paste (the cell's `rect`, the box its figure was fitted to, the placement). `approved_prompt` and `approved_refs` stay as they were. A field the candidate's line does not have is the word `unknown`, never left out, and a field that had nothing to say is `none` (a pose with no figure box, a whole-prompt pose's layers):
+
+```toml
+[approved_recipe]
+candidate = "5f0c...e1"
+model = "seedream5.5"
+prompt = "Redraw @orig in chalk. ..."
+call = "enhance:R02@8d21c4a07b3e5f19"
+task = "task-7"
+gp = "0.1.0"
+made_ms = 1796212345000
+approved_ms = 1796212399000
+outline = 0.93
+figure_box = [0, 64, 64, 64]
+
+[approved_recipe.settings]
+ratio = "auto_1k"
+size = "512x1024"
+
+[approved_recipe.paste]
+rect = [8, 8, 16, 32]
+fit_to = [8, 24, 16, 16]
+figure = true
+placement = "height"
+
+[[approved_recipe.references]]
+tag = "orig"
+sha256 = "a41b...07"
+from = "orig"
+
+[[approved_recipe.references]]
+tag = "look"
+sha256 = "c9d2...4e"
+from = "look"
+pose = "R01"
+candidate = "c9d2...4e"
+
+[[approved_recipe.layers]]
+layer = "global"
+sha256 = "17aa...b3"
+
+[approved_recipe.own]
+character = "baker"
+pose = "Pose and expression, as in @orig: he kneads."
+```
+
+The approval's patch brings each picture the recipe names by hash that the games repo does not have yet, to `GAME/themes/NAME-src/pose-run/kept/SHA.png`: the look the picture was made with, the pose's own earlier picture, a file of `refs/` as it was when sent (from `RUN/kept/SHA.png` when the file in `refs/` has changed since). A picture of the original's own art is named by its hash only and never brought: the original's frame, its outline, another pose's original, and any file of the run outside `refs/`. It is drawn again from the player's ROM.
+
+`gp theme pose prune` keeps the look an approved picture was made with by the candidate its recipe names, and the earlier picture a pose was made with as `@own`. Only a recipe with no such record falls back to the guess by time described under "Pruning old candidates".
+
+| Command | What it does |
+|---|---|
+| `gp theme pose show GAME THEME CELL` | Prints the pose and, for an approved one, its recipe. `--run DIR` reads a copy of the run, such as the repo's `pose-run` |
+| `gp theme pose recipe-check GAME THEME` | Lists each approved pose: recipe complete, the fields that say unknown, or a picture the recipe names that the run no longer has. Exits 1 until all are complete. Writes nothing. `--run DIR` as above |
+| `gp theme pose recipe-fill GAME THEME [--write]` | For poses approved before the recipe was kept: fills it from the candidate's line, the ledger (the call and task of the line that downloaded the picture), the record the enhance run wrote beside the pose's last result when that is still the approved picture (ratio, quality, each reference's hash) and the layers' history (the newest version of each layer whose words the approved prompt holds). The rest stays unknown. Without `--write` it lists what it would fill |
+
+The pose editor shows the recipe under an approved pose as one line, "made with MODEL, N references", which opens it as text.
+
+The tests are `pose::tests::an_approved_pose_keeps_the_whole_recipe_of_its_picture`, `pose::tests::a_recipe_is_checked_and_filled_from_what_the_run_still_records`, `pose::tests::a_prune_keeps_the_pictures_a_recipe_names`, `theme_generate::tests::a_candidate_made_by_a_run_keeps_what_its_call_sent`, `mechanic::approve_card::tests::an_approvals_patch_brings_the_pictures_its_recipe_names_and_no_original_art` and `theme_pose::tests::the_commands_show_check_and_fill_an_approved_poses_recipe`.
 
 ### Prompts in layers
 
@@ -702,17 +779,18 @@ The layers are files in the run folder, under `prompts/`:
 
 | File | Holds |
 |---|---|
-| `prompts/theme.toml` | `global`, the words every pose sends; `[refs]`, one text per reference by its tag (`face`, `outline`, `look`); `order`, the parts in the order they are sent, when it differs from the usual one |
+| `prompts/theme.toml` | `global`, the words every pose sends; `game_draws`, the words about a thing in a pose that the game draws itself, with `{thing}` where the thing's name goes; `[refs]`, one text per reference by its tag (`face`, `outline`, `look`, `own`); `order`, the parts in the order they are sent, when it differs from the usual one |
 | `prompts/scenes/NAME.toml` | A scene's framing: `proportions` (which parts of the body the picture holds) and `only` (what to leave out of the picture) |
 | `prompts/characters/NAME.toml` | A character's `description`, and its `look_features`, which go where the look text says `{look_features}` |
 | `prompts/history.jsonl` | Every save of a layer, a line each: the layer, its words, when, and who saved it (`person`, `worker`, `migration`) |
 | `prompts/drafts.json` | A layer's words being tried and not saved yet |
 
-A pose's record (`poses/CELL.toml`) names its scene and character under `[layers]` and keeps the parts that are its own: `pose` (the pose sentence), `extra` (its additions, sent last), `off` (shared parts it leaves out) and `replace` (shared parts it words for itself, by slot). A record with no `[layers]` keeps its whole prompt as before, and both kinds live in one run.
+A pose's record (`poses/CELL.toml`) names its scene and character under `[layers]` and keeps the parts that are its own: `pose` (the pose sentence), `extra` (its additions, sent last), `game_draws` (the name of the thing in it the game draws itself), `off` (shared parts it leaves out) and `replace` (shared parts it words for itself, by slot). A record with no `[layers]` keeps its whole prompt as before, and both kinds live in one run.
 
-The parts are sent in this order, one a line, empty ones left out: `global`, `character`, `ref.face`, `ref.outline`, `scene.proportions`, `ref.look`, `pose`, `scene.only`, `extra`. Four rules decide the text:
+The parts are sent in this order, one a line, empty ones left out: `global`, `character`, `ref.face`, `ref.outline`, `scene.proportions`, `ref.look`, `ref.own`, `pose`, `game_draws`, `scene.only`, `extra`. A theme whose own `order` was written before `ref.own` and `game_draws` existed has them right after `ref.look` and `pose`. Five rules decide the text:
 
 - A reference's part goes only when the call sends that reference, so a pose whose look was taken off sends no sentence about `@look`.
+- The `game_draws` part goes only for a pose that names its thing, with the name in place of `{thing}`.
 - A part in the pose's `off` is left out.
 - A part in the pose's `replace` is the pose's words in place of the layer's.
 - The same layers, the same record and the same references give the same text. `gp theme generate` and the pose editor both compose it with `layers::compose`, which also says which layer each part came from.
@@ -749,6 +827,12 @@ Where a part has several wordings, the most common becomes the layer's text. A p
 A worker's call (`gp theme generate --enhance` run by an agent) for a layered pose sends the composed prompt and may change only the pose's own slots. A pose with no pose sentence yet takes the call's, and a line given with `--enhance-add` joins the pose's additions. `--enhance-words` is refused for it, since a whole prompt would replace the global, scene, character and reference words too. A change to a shared layer is the person's, made in the pose editor ([docs/mechanic-page.md](mechanic-page.md), "The pose editor"). The person's own GENERATE there is never refused: a whole prompt typed for a layered pose makes it a whole-prompt pose again.
 
 A look anchor is a pose other poses take their look from: its character's `look` names it, or another pose's own `@look` does. It sends no `@look` itself, so only its words steer its style, and each pose that follows it sends its picked picture. `gp theme generate --enhance` makes one again only on its own. A run of more than one cell (several `--only`, a slot, a sheet, every cell, or `--again`'s list) leaves each anchor out and says why on a line of its own, in the dry run's plan too (`anchors_left_out` in plan.json). `--only CELL` on an anchor is refused with the reason unless `--anchor` is given, in a dry run as well. A worker's call on an anchor is refused with or without `--anchor`: the person makes it, in the pose editor (which asks first) or at a terminal. On 2026-12-01 a run of every pose made an anchor again with the same words and it came out in another style (GitHub issue 106).
+
+Some poses hold a thing the game draws itself: a glass the game puts in a hand, say. The words that tell the model to leave it out were written by hand in each such pose's additions, each wording a little different (GitHub issue 110). They are now one shared layer, `game_draws` in `prompts/theme.toml`, with `{thing}` where the name goes, and a pose sends it by naming its thing (`game_draws = "glass"` under its `[layers]`). An empty name sends nothing, and a theme with no `game_draws` words behaves as before. The layer is edited, drafted, tried, restored and marked on approved poses made with older words like every other shared layer, and a pose can leave it out or word it for itself. A worker may name the thing of an open pose with `--enhance-game-draws THING`; the words stay the person's.
+
+A look anchor could hold its style only with a picture copied by hand into `refs/` and a sentence about it in its additions. A pose can now send its own picked picture as `@own`: `"own": true` in its `poses/CELL.refs.json`, set in the pose editor, valid once the pose has a picked candidate. The picture is that candidate's, sent from `poses/CELL/SHA.png` with no copy in `refs/`. Its part of the prompt is `ref.own`, the theme's `[refs] own` text or, where the theme keeps none, gp's own: "@own is an earlier finished picture of him: match its rendering, shading and lighting exactly, and take only his look from it (his {look_features}, and the way he is drawn and lit); the pose and expression come from @orig." The rules of an anchor above are unchanged, and the recipe of a picture made this way names the candidate that `@own` was.
+
+The tests are `layers::tests::the_words_for_what_the_game_draws_go_to_the_poses_that_name_a_thing`, `layers::tests::a_pose_that_sends_its_own_picture_says_so_in_the_themes_words_or_gps` and `mechanic::server::tests::a_pose_sends_its_own_picked_picture_as_own_and_approve_keeps_the_recipe`.
 
 A layer's draft (`prompts/drafts.json`) changes no pose's prompt. The pose editor can try it on one pose, whose call then composes with the draft in place of the saved words, and afterwards save it for every pose, keep it for that pose alone (it becomes the pose's replaced part) or drop it.
 

@@ -5,10 +5,14 @@
 //!
 //! - `poses/CELL.candidates.jsonl`: every result a call made for it, one
 //!   line each (its sha256, round, model, credits, outline score, the
-//!   prompt sent and the references' tags), its picture kept as
+//!   prompt sent and the references' tags, and what else made it: the
+//!   model's settings, each reference by its bytes' sha256 with what it
+//!   was, the versions of the layers its prompt was composed from, the
+//!   ledger's call and gp's version), its picture kept as
 //!   `poses/CELL/SHA.png`, so a later round never overwrites one;
 //! - `poses/CELL.toml`: the pose's record (its prompt, model, references,
-//!   recipe, the picked candidate's sha256 and whether it is approved).
+//!   recipe, the picked candidate's sha256 and whether it is approved, and
+//!   for an approved pose `[approved_recipe]`, all that made its picture).
 //!
 //! An approved pose is locked: `gp theme generate` makes no call for it and
 //! `gp theme fit --large` leaves its pictures as they are. gp serve's
@@ -115,6 +119,13 @@ pub struct Record {
     /// The references that call sent, by tag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_refs: Vec<String>,
+    /// All that made the approved picture, kept at APPROVE from the picked
+    /// candidate's line and the run as it stood (GitHub issue 114), so the
+    /// pose can be made again later however its model, references and
+    /// layers have changed since. `approved_prompt` and `approved_refs`
+    /// stay for readers that know only those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_recipe: Option<ApprovedRecipe>,
     /// Where the pose's figure is in its original, `[x, y, w, h]` in the
     /// pixels of `poses/CELL/original.png`, leaving out what the game draws
     /// itself (an object above or beside the figure). With it the result's
@@ -133,6 +144,388 @@ pub struct Record {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// The word a recipe keeps for what nothing recorded.
+pub const UNKNOWN: &str = "unknown";
+
+/// The word a recipe keeps where there was none (no figure box, no layers).
+pub const NONE: &str = "none";
+
+/// gp's version, as a candidate's line and an approved recipe keep it.
+pub const GP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A field of an approved recipe: its value, or a word saying why there is
+/// none ([`UNKNOWN`] for a candidate made before the value was kept,
+/// [`NONE`] where the pose had none). Never left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Kept<T> {
+    Is(T),
+    Not(String),
+}
+
+impl<T> Kept<T> {
+    pub fn unknown() -> Self {
+        Kept::Not(UNKNOWN.to_owned())
+    }
+
+    pub fn none() -> Self {
+        Kept::Not(NONE.to_owned())
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Kept::Not(w) if w == UNKNOWN)
+    }
+
+    pub fn get(&self) -> Option<&T> {
+        match self {
+            Kept::Is(v) => Some(v),
+            Kept::Not(_) => None,
+        }
+    }
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Kept::unknown()
+    }
+}
+
+/// One reference a call sent, by its content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentRef {
+    pub tag: String,
+    /// The sha256 of the bytes sent; the run keeps them as `kept/SHA.png`.
+    pub sha256: String,
+    /// What it was: `orig` (the original's own frame), `outline` (cut from
+    /// that frame; `figure_box` the box it was cut from, when the pose had
+    /// one), `look` (pose `pose`'s candidate `candidate`), `own` (the
+    /// pose's own earlier candidate `candidate`), `pose` (pose `pose`'s
+    /// original), `file` (`file`, below the run folder: `refs/NAME.png`),
+    /// `outside` (a picture of the run's options kept elsewhere, `file` its
+    /// name) or `unknown`.
+    pub from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pose: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub candidate: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_box: Option<[u32; 4]>,
+}
+
+impl SentRef {
+    /// Whether the picture is the original's own art or made from it (its
+    /// frame, its outline, another pose's original, a file the editor
+    /// wrote from one): such a picture is named by its hash only and never
+    /// goes into a repo.
+    pub fn of_the_original(&self) -> bool {
+        matches!(self.from.as_str(), "orig" | "outline" | "pose")
+            || (self.from == "file" && !self.file.starts_with("refs/"))
+    }
+
+    /// The reference in a line's words.
+    pub fn words(&self) -> String {
+        let short = |s: &str| s[..s.len().min(12)].to_owned();
+        let what = match self.from.as_str() {
+            "orig" => "the original's frame".to_owned(),
+            "outline" => match self.figure_box {
+                Some([x, y, w, h]) => {
+                    format!("the outline cut from the original, figure box {x},{y} {w} by {h}")
+                }
+                None => "the outline cut from the original".to_owned(),
+            },
+            "look" => format!("pose {} @ {}", self.pose, short(&self.candidate)),
+            "own" => format!("its own earlier candidate {}", short(&self.candidate)),
+            "pose" => format!("pose {}'s original", self.pose),
+            "file" => self.file.clone(),
+            "outside" => format!("{}, kept outside the run", self.file),
+            other => other.to_owned(),
+        };
+        format!("@{}: {what} (sha256 {})", self.tag, short(&self.sha256))
+    }
+}
+
+/// What a sent reference was, read from its tag and the file it was sent
+/// from: `file` under the run folder `run`, for a call of pose `cell`.
+/// `figure_box` is the pose's figure box when the call was made, kept with
+/// its outline.
+pub fn sent_ref(
+    run: &Path,
+    cell: &str,
+    tag: &str,
+    file: &Path,
+    sha256: &str,
+    figure_box: Option<[u32; 4]>,
+) -> SentRef {
+    let mut r = SentRef {
+        tag: tag.to_owned(),
+        sha256: sha256.to_owned(),
+        from: UNKNOWN.to_owned(),
+        ..SentRef::default()
+    };
+    let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let rel = whole(file)
+        .strip_prefix(whole(run))
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    // A candidate's picture, `poses/CELL/SHA.png`: a look, or the pose's own.
+    let candidate = rel.as_deref().and_then(|p| {
+        let mut parts = p.split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("poses"), Some(c), Some(f), None) => {
+                let sha = f.strip_suffix(".png")?;
+                (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| (c.to_owned(), sha.to_owned()))
+            }
+            _ => None,
+        }
+    });
+    match (tag, candidate, rel) {
+        ("orig", _, _) => r.from = "orig".into(),
+        ("outline", _, _) => {
+            r.from = "outline".into();
+            r.figure_box = figure_box;
+        }
+        (_, Some((c, sha)), _) => {
+            r.from = if tag == "own" || c == safe(cell) {
+                "own".into()
+            } else {
+                "look".into()
+            };
+            // The pose by its cell's own name, where a record has it.
+            r.pose = cells_of(run)
+                .into_iter()
+                .find(|x| safe(x) == c)
+                .unwrap_or(c);
+            r.candidate = sha;
+        }
+        (t, _, _) if t.starts_with("pose_") => {
+            r.from = "pose".into();
+            r.pose = t["pose_".len()..].to_owned();
+        }
+        (_, _, Some(rel)) => {
+            r.from = "file".into();
+            r.file = rel;
+        }
+        (_, _, None) => {
+            r.from = "outside".into();
+            r.file = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+    }
+    r
+}
+
+/// Where an approved picture was pasted into its sheet and how it was
+/// fitted there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    /// The cell's part of the sheet's grid the result went into.
+    pub rect: [u32; 4],
+    /// Where the result's figure was fitted, when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_to: Option<[u32; 4]>,
+    /// Whether `fit_to` was the pose's own figure box.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub figure: bool,
+    /// The record's placement rule ([`Recipe::placement`]).
+    #[serde(default)]
+    pub placement: String,
+}
+
+/// All that made an approved picture (`[approved_recipe]` in the pose's
+/// record; GitHub issue 114). A field nothing recorded says `unknown`: a
+/// candidate made before its line kept the value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ApprovedRecipe {
+    /// The approved candidate's sha256.
+    pub candidate: String,
+    pub model: String,
+    pub prompt: String,
+    /// The paid call in the run's `ledger.jsonl`, by its key.
+    pub call: String,
+    /// The service's task for that call.
+    pub task: String,
+    /// gp's version when the candidate was made.
+    pub gp: String,
+    /// When the candidate was made and when it was approved, in ms since
+    /// the epoch.
+    pub made_ms: Kept<u64>,
+    pub approved_ms: u64,
+    /// The share of the original's outline the picture keeps.
+    pub outline: Kept<f64>,
+    /// The pose's figure box when it was approved.
+    pub figure_box: Kept<[u32; 4]>,
+    /// What the model was sent besides the prompt and the references: its
+    /// ratio, quality and background, and the result's size.
+    pub settings: Kept<std::collections::BTreeMap<String, String>>,
+    pub paste: Kept<Placed>,
+    /// Each reference sent, by content.
+    pub references: Kept<Vec<SentRef>>,
+    /// The shared layers the prompt was composed from, by version; `none`
+    /// for a whole prompt.
+    pub layers: Kept<Vec<crate::layers::LayerVersion>>,
+    /// The pose's own parts then; `none` for a whole prompt.
+    pub own: Kept<crate::layers::PoseLayers>,
+}
+
+impl ApprovedRecipe {
+    /// The fields that say `unknown`, by name.
+    pub fn unknown(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let word = |s: &str| s == UNKNOWN || s.is_empty();
+        if word(&self.model) {
+            out.push("model");
+        }
+        if word(&self.prompt) {
+            out.push("prompt");
+        }
+        if self.settings.is_unknown() {
+            out.push("settings");
+        }
+        if self.references.is_unknown() {
+            out.push("references");
+        }
+        if self.layers.is_unknown() {
+            out.push("layers");
+        }
+        if self.own.is_unknown() {
+            out.push("own");
+        }
+        if self.figure_box.is_unknown() {
+            out.push("figure_box");
+        }
+        if self.paste.is_unknown() {
+            out.push("paste");
+        }
+        if self.outline.is_unknown() {
+            out.push("outline");
+        }
+        if word(&self.call) {
+            out.push("call");
+        }
+        if word(&self.task) {
+            out.push("task");
+        }
+        if word(&self.gp) {
+            out.push("gp");
+        }
+        if self.made_ms.is_unknown() {
+            out.push("made_ms");
+        }
+        out
+    }
+
+    /// The line the page shows under an approved pose.
+    pub fn line(&self) -> String {
+        match &self.references {
+            Kept::Is(r) => format!(
+                "made with {}, {} reference{}",
+                self.model,
+                r.len(),
+                if r.len() == 1 { "" } else { "s" }
+            ),
+            Kept::Not(_) => format!("made with {}, references unknown", self.model),
+        }
+    }
+
+    /// The recipe as read-only text (`gp theme pose show`, and the page).
+    pub fn text(&self) -> String {
+        fn word<T>(k: &Kept<T>, f: impl Fn(&T) -> String) -> String {
+            match k {
+                Kept::Is(v) => f(v),
+                Kept::Not(w) => w.clone(),
+            }
+        }
+        let boxed = |b: &[u32; 4]| format!("{},{} {} by {}", b[0], b[1], b[2], b[3]);
+        let mut t = format!(
+            "candidate: {}\nmodel: {}\nsettings: {}\ncall: {}\ntask: {}\ngp: {}\nmade: {}\napproved: {} ms\noutline: {}\nfigure box: {}\npaste: {}\n",
+            self.candidate,
+            self.model,
+            word(&self.settings, |s| {
+                if s.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    s.iter()
+                        .map(|(k, v)| format!("{k} {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            }),
+            self.call,
+            self.task,
+            self.gp,
+            word(&self.made_ms, |m| format!("{m} ms")),
+            self.approved_ms,
+            word(&self.outline, |o| format!("{:.0}%", o * 100.0)),
+            word(&self.figure_box, boxed),
+            word(&self.paste, |p| format!(
+                "into {}, {}, placement {}",
+                boxed(&p.rect),
+                match &p.fit_to {
+                    Some(f) => format!(
+                        "its figure fitted to {}{}",
+                        boxed(f),
+                        if p.figure {
+                            " (the pose's figure box)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    None => "not fitted".to_owned(),
+                },
+                p.placement
+            )),
+        );
+        t.push_str("references:");
+        match &self.references {
+            Kept::Is(r) => {
+                for x in r {
+                    t.push_str(&format!("\n  {}", x.words()));
+                }
+                t.push('\n');
+            }
+            Kept::Not(w) => t.push_str(&format!(" {w}\n")),
+        }
+        t.push_str("layers:");
+        match &self.layers {
+            Kept::Is(l) => {
+                for v in l {
+                    t.push_str(&format!("\n  {} {}", v.layer, v.sha256));
+                }
+                t.push('\n');
+            }
+            Kept::Not(w) => t.push_str(&format!(" {w}\n")),
+        }
+        t.push_str("the pose's own parts:");
+        match &self.own {
+            Kept::Is(p) => {
+                let mut say = |k: &str, v: &str| {
+                    if !v.is_empty() {
+                        t.push_str(&format!("\n  {k}: {v}"));
+                    }
+                };
+                say("scene", &p.scene);
+                say("character", &p.character);
+                say("pose", &p.pose);
+                say("extra", &p.extra);
+                say("game_draws", &p.game_draws);
+                say("off", &p.off.join(", "));
+                for (s, w) in &p.replace {
+                    say(&format!("its own {s}"), w);
+                }
+                t.push('\n');
+            }
+            Kept::Not(w) => t.push_str(&format!(" {w}\n")),
+        }
+        t.push_str(&format!("prompt:\n{}\n", self.prompt));
+        t
+    }
 }
 
 /// How the one sentence of a prompt that is the pose's own begins, as `gp
@@ -572,6 +965,27 @@ pub fn look_of(run: &Path, cell: &str) -> Option<String> {
         .and_then(|c| c.look)
 }
 
+/// Whether the pose's own references say to send its own picked picture
+/// as `@own` (`"own": true` in `poses/CELL.refs.json`; GitHub issue 110).
+pub fn own_on(run: &Path, cell: &str) -> bool {
+    fs::read_to_string(refs_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["own"] == true)
+}
+
+/// The picture a pose sends as `@own`: its record's picked candidate (the
+/// one approved, which stays picked after UNLOCK), when its picture is
+/// there. None for a pose never approved, and for one whose picked picture
+/// was pruned.
+pub fn own_picture(run: &Path, cell: &str) -> Option<PathBuf> {
+    let sha = read(run, cell)
+        .map(|r| r.picked)
+        .filter(|p| !p.is_empty())?;
+    let f = picture(run, cell, &sha);
+    f.is_file().then_some(f)
+}
+
 /// The poses that take their look from `cell` ([`look_of`]), in the
 /// sheets' order: with any, `cell` is a look anchor. Its picture sends no
 /// `@look` itself, so only words steer its style, and every follower's next
@@ -673,6 +1087,33 @@ pub struct Candidate {
     /// line stays for its words, and it can be neither picked nor approved.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pruned: bool,
+    /// What the model was sent besides the prompt and references (its
+    /// ratio, quality, background) and the result's size. This and the
+    /// fields below are kept from the call that made it (GitHub issue 114);
+    /// a line written before them has none, and `gp` empty says so.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub settings: std::collections::BTreeMap<String, String>,
+    /// Each reference sent, by content.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<SentRef>,
+    /// The shared layers the prompt was composed from, by version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<crate::layers::LayerVersion>,
+    /// The pose's own parts the prompt was composed with; none for a whole
+    /// prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<crate::layers::PoseLayers>,
+    /// The paid call in the run's ledger, by its key, and its task.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    /// The pose's figure box when the call was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_box: Option<[u32; 4]>,
+    /// gp's version when the call was made.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gp: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -762,6 +1203,19 @@ pub struct Made<'a> {
     pub refs: Vec<String>,
 }
 
+/// The rest of what made a result, kept with its candidate so an approval
+/// has the whole recipe to copy (GitHub issue 114).
+#[derive(Debug, Clone, Default)]
+pub struct Sent {
+    pub settings: std::collections::BTreeMap<String, String>,
+    pub references: Vec<SentRef>,
+    pub layers: Vec<crate::layers::LayerVersion>,
+    pub own: Option<crate::layers::PoseLayers>,
+    pub call: String,
+    pub task: String,
+    pub figure_box: Option<[u32; 4]>,
+}
+
 /// Keeps a result made for the pose as a candidate: its picture as
 /// `poses/CELL/SHA.png` and a line in its candidates. The same picture
 /// kept again is the candidate it already is.
@@ -770,6 +1224,20 @@ pub fn add_candidate(
     cell: &str,
     result: &Path,
     made: &Made,
+) -> Result<Candidate, String> {
+    add_candidate_sent(run, cell, result, made, None)
+}
+
+/// [`add_candidate`], with the rest of what the call sent (`sent`), kept
+/// in the candidate's line with gp's version. Without it the line is as a
+/// gp before the recipe wrote it, and an approval says `unknown` for what
+/// it lacks.
+pub fn add_candidate_sent(
+    run: &Path,
+    cell: &str,
+    result: &Path,
+    made: &Made,
+    sent: Option<&Sent>,
 ) -> Result<Candidate, String> {
     let bytes = fs::read(result).map_err(|e| format!("reading {}: {e}", result.display()))?;
     let sha = {
@@ -808,6 +1276,14 @@ pub fn add_candidate(
         refs: made.refs.clone(),
         made_ms: now_ms(),
         pruned: false,
+        settings: sent.map(|s| s.settings.clone()).unwrap_or_default(),
+        references: sent.map(|s| s.references.clone()).unwrap_or_default(),
+        layers: sent.map(|s| s.layers.clone()).unwrap_or_default(),
+        own: sent.and_then(|s| s.own.clone()),
+        call: sent.map(|s| s.call.clone()).unwrap_or_default(),
+        task: sent.map(|s| s.task.clone()).unwrap_or_default(),
+        figure_box: sent.and_then(|s| s.figure_box),
+        gp: sent.map(|_| GP_VERSION.to_owned()).unwrap_or_default(),
     };
     let f = candidates_path(run, cell);
     let mut out = fs::OpenOptions::new()
@@ -900,6 +1376,12 @@ pub fn show_sent(run: &Path, cell: &str, sent: Option<&[String]>) -> Value {
         // An unlocked pose keeps them in its record and shows none.
         o.remove("approved_prompt");
         o.remove("approved_refs");
+        o.remove("approved_recipe");
+    }
+    // An approved pose's recipe as one line and as text to read.
+    if let Some(r) = rec.approved_recipe.as_ref().filter(|_| rec.approved) {
+        v["approved_recipe_line"] = json!(r.line());
+        v["approved_recipe_text"] = json!(r.text());
     }
     // Whether the approved prompt it copied has changed since.
     if !rec.copied_from.is_empty() {
@@ -1042,6 +1524,18 @@ fn seeded(run: &Path, cell: &str) -> Record {
 /// the record has none, the candidate as picked, and approved. Refused
 /// when the pose has no such candidate.
 pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, String> {
+    approve_placed(run, cell, sha, None)
+}
+
+/// [`approve`], with where the caller pasted the candidate (`placed`; the
+/// pose editor's APPROVE). Without it the recipe keeps the paste the run's
+/// last call kept for the pose (`poses/CELL/frame.json`).
+pub fn approve_placed(
+    run: &Path,
+    cell: &str,
+    sha: Option<&str>,
+    placed: Option<Placed>,
+) -> Result<Record, String> {
     let cands = candidates(run, cell);
     let c = match sha {
         Some(s) => cands.iter().find(|c| c.sha256 == s),
@@ -1075,8 +1569,376 @@ pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, Stri
     r.approved_ms = now_ms();
     r.approved_prompt.clone_from(&c.prompt);
     r.approved_refs.clone_from(&c.refs);
+    r.approved_recipe = Some(recipe_of(run, &r, Some(c), placed));
     write(run, &r)?;
     Ok(r)
+}
+
+/// The paste the run's last call kept for the pose
+/// (`poses/CELL/frame.json`), as a recipe keeps it.
+fn kept_paste(run: &Path, cell: &str) -> Option<Placed> {
+    let frame: Value =
+        serde_json::from_str(&fs::read_to_string(frame_path(run, cell)).ok()?).ok()?;
+    let side = |k: &str| serde_json::from_value::<[u32; 4]>(frame["paste"][k].clone()).ok();
+    Some(Placed {
+        rect: side("rect")?,
+        fit_to: side("fit_to"),
+        figure: frame["paste"]["figure"] == true,
+        placement: String::new(),
+    })
+}
+
+/// The recipe of an approval of `r` with candidate `c`, copied from the
+/// candidate's line and the record as they stand. `c` None (the picked
+/// candidate's line is gone) and every field a line written before the
+/// recipe lacks say `unknown`.
+fn recipe_of(
+    run: &Path,
+    r: &Record,
+    c: Option<&Candidate>,
+    placed: Option<Placed>,
+) -> ApprovedRecipe {
+    let word = |s: &str| {
+        if s.is_empty() {
+            UNKNOWN.to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    // A line with gp's version was written with the whole of what was sent.
+    let whole = c.filter(|c| !c.gp.is_empty());
+    let paste = placed.or_else(|| kept_paste(run, &r.cell)).map(|mut p| {
+        r.recipe.placement.clone_into(&mut p.placement);
+        p
+    });
+    ApprovedRecipe {
+        candidate: r.picked.clone(),
+        model: word(c.map_or("", |c| c.model.as_str())),
+        prompt: word(c.map_or(r.approved_prompt.as_str(), |c| c.prompt.as_str())),
+        call: word(whole.map_or("", |c| c.call.as_str())),
+        task: word(whole.map_or("", |c| c.task.as_str())),
+        gp: word(whole.map_or("", |c| c.gp.as_str())),
+        made_ms: c
+            .filter(|c| c.made_ms > 0)
+            .map_or_else(Kept::unknown, |c| Kept::Is(c.made_ms)),
+        approved_ms: r.approved_ms,
+        outline: match c {
+            Some(c) => c
+                .outline
+                .map_or_else(|| Kept::Not("not measured".to_owned()), Kept::Is),
+            None => Kept::unknown(),
+        },
+        figure_box: r.figure_box.map_or_else(Kept::none, Kept::Is),
+        settings: whole.map_or_else(Kept::unknown, |c| Kept::Is(c.settings.clone())),
+        paste: paste.map_or_else(Kept::unknown, Kept::Is),
+        references: whole.map_or_else(Kept::unknown, |c| Kept::Is(c.references.clone())),
+        layers: match whole {
+            Some(c) if c.own.is_some() => Kept::Is(c.layers.clone()),
+            Some(_) => Kept::none(),
+            None => Kept::unknown(),
+        },
+        own: match whole {
+            Some(c) => c.own.clone().map_or_else(Kept::none, Kept::Is),
+            None => Kept::unknown(),
+        },
+    }
+}
+
+/// One approved pose as `gp theme pose recipe-fill` leaves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Filled {
+    pub cell: String,
+    /// The fields filled now, by name; `recipe` for a recipe made whole.
+    pub filled: Vec<String>,
+    /// The fields that still say `unknown`.
+    pub unknown: Vec<String>,
+}
+
+/// The ledger's call that downloaded the picture `sha`, as (key, task):
+/// its `downloaded` line notes the result's sha256.
+fn ledger_call(run: &Path, sha: &str) -> Option<(String, String)> {
+    let text = fs::read_to_string(run.join("ledger.jsonl")).ok()?;
+    let lines: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let done = lines
+        .iter()
+        .find(|e| e["event"] == "downloaded" && e["note"] == sha)?;
+    let key = done["key"].as_str()?.to_owned();
+    let task = lines
+        .iter()
+        .rev()
+        .find(|e| {
+            e["key"] == done["key"] && e["attempt"] == done["attempt"] && e["task"].is_string()
+        })
+        .and_then(|e| e["task"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    Some((key, task))
+}
+
+/// The record `gp theme generate --enhance` wrote beside the pose's last
+/// result (`CELL.enhanced.json` under the run's sheets), when that result
+/// is still the picture `sha`: the call's ratio, quality and references.
+fn enhance_record(run: &Path, cell: &str, sha: &str) -> Option<Value> {
+    let name = format!("{}.enhanced.json", safe(cell));
+    let mut todo = vec![(run.join("sheets"), 0)];
+    while let Some((d, depth)) = todo.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() && depth < 3 {
+                todo.push((p, depth + 1));
+            } else if p.file_name().is_some_and(|n| n.to_string_lossy() == name)
+                && file_sha(&p.with_extension("png")).as_deref() == Some(sha)
+            {
+                return serde_json::from_str(&fs::read_to_string(&p).ok()?).ok();
+            }
+        }
+    }
+    None
+}
+
+/// The versions of the shared layers whose words the approved prompt
+/// `words` holds, for the layers pose `p` composes from: of each layer's
+/// saves the newest whose words are in the prompt, a `{...}` place in them
+/// standing for any words.
+fn layers_held(
+    run: &Path,
+    p: &crate::layers::PoseLayers,
+    words: &str,
+) -> Vec<crate::layers::LayerVersion> {
+    let Some(l) = crate::layers::read(run) else {
+        return Vec::new();
+    };
+    let had = plain(words);
+    let holds = |text: &str| {
+        let t = plain(text);
+        let mut pieces = Vec::new();
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find('{') {
+            pieces.push(&rest[..i]);
+            rest = rest[i..].find('}').map_or("", |j| &rest[i + j + 1..]);
+        }
+        pieces.push(rest);
+        !t.is_empty() && pieces.iter().all(|x| had.contains(x.trim()))
+    };
+    crate::layers::keys_of(&l, p)
+        .into_iter()
+        .filter(|k| crate::layers::uses(p, k))
+        .filter_map(|k| {
+            let v = crate::layers::history(run, Some(&k))
+                .into_iter()
+                .rev()
+                .find(|v| holds(&v.text))?;
+            Some(crate::layers::LayerVersion {
+                layer: k,
+                sha256: v.sha256,
+            })
+        })
+        .collect()
+}
+
+/// Fills approved poses' recipes from what the run still records (`gp
+/// theme pose recipe-fill`): a pose approved before the recipe was kept
+/// gets one from its picked candidate's line, and each field that says
+/// `unknown` is looked for: the call and its task in the ledger (the line
+/// that downloaded the picture), the settings and each reference's hash in
+/// the record the enhance run wrote beside the pose's last result when
+/// that result is still the approved picture, and the layers' versions in
+/// the history, by the words the approved prompt holds. What nothing
+/// records stays `unknown`. With `write` the records are written; without,
+/// nothing is and the reply says what would be.
+pub fn recipe_fill(run: &Path, write_it: bool) -> Result<Vec<Filled>, String> {
+    let mut out = Vec::new();
+    for cell in cells_of(run) {
+        let Some(mut r) = read(run, &cell).filter(|r| r.approved) else {
+            continue;
+        };
+        let line = candidates(run, &cell)
+            .into_iter()
+            .find(|c| c.sha256 == r.picked);
+        let mut filled: Vec<String> = Vec::new();
+        let mut a = match r.approved_recipe.clone() {
+            Some(a) => a,
+            None => {
+                filled.push("recipe".to_owned());
+                recipe_of(run, &r, line.as_ref(), None)
+            }
+        };
+        let was = a.clone();
+        if (a.call == UNKNOWN || a.task == UNKNOWN)
+            && let Some((key, task)) = ledger_call(run, &r.picked)
+        {
+            a.call = key;
+            if !task.is_empty() {
+                a.task = task;
+            }
+        }
+        if (a.settings.is_unknown() || a.references.is_unknown())
+            && let Some(rec) = enhance_record(run, &cell, &r.picked)
+        {
+            if a.settings.is_unknown() {
+                let mut s = std::collections::BTreeMap::new();
+                for k in ["ratio", "quality"] {
+                    if let Some(v) = rec[k].as_str() {
+                        s.insert(k.to_owned(), v.to_owned());
+                    }
+                }
+                a.settings = Kept::Is(s);
+            }
+            if a.references.is_unknown()
+                && let Some(refs) = rec["references"].as_array()
+            {
+                a.references = Kept::Is(
+                    refs.iter()
+                        .map(|x| {
+                            sent_ref(
+                                run,
+                                &cell,
+                                x["tag"].as_str().unwrap_or(""),
+                                Path::new(x["file"].as_str().unwrap_or("")),
+                                x["sha256"].as_str().unwrap_or(""),
+                                None,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+        }
+        if a.layers.is_unknown() || a.own.is_unknown() {
+            match &r.layers {
+                // Its own parts as the record has them, when the approved
+                // prompt holds each of them: the pose was locked since.
+                Some(p)
+                    if [&p.pose, &p.extra]
+                        .into_iter()
+                        .chain(p.replace.values())
+                        .all(|t| plain(&a.prompt).contains(&plain(t))) =>
+                {
+                    let held = layers_held(run, p, &a.prompt);
+                    if !held.is_empty() {
+                        a.layers = Kept::Is(held);
+                        a.own = Kept::Is(p.clone());
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    a.layers = Kept::none();
+                    a.own = Kept::none();
+                }
+            }
+        }
+        if a.model == UNKNOWN
+            && let Some(c) = &line
+        {
+            a.model.clone_from(&c.model);
+        }
+        for (k, same) in [
+            ("call", a.call == was.call),
+            ("task", a.task == was.task),
+            ("settings", a.settings == was.settings),
+            ("references", a.references == was.references),
+            ("layers", a.layers == was.layers),
+            ("own", a.own == was.own),
+            ("model", a.model == was.model),
+        ] {
+            if !same && !filled.iter().any(|f| f == "recipe") {
+                filled.push(k.to_owned());
+            }
+        }
+        let unknown = a.unknown().into_iter().map(str::to_owned).collect();
+        if write_it && r.approved_recipe.as_ref() != Some(&a) {
+            r.approved_recipe = Some(a);
+            write(run, &r)?;
+        }
+        out.push(Filled {
+            cell,
+            filled,
+            unknown,
+        });
+    }
+    Ok(out)
+}
+
+/// One approved pose as `gp theme pose recipe-check` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Checked {
+    pub cell: String,
+    /// Whether the record has a recipe at all.
+    pub recipe: bool,
+    /// The fields that say `unknown` (every field, with no recipe).
+    pub unknown: Vec<String>,
+    /// The pictures the recipe names that the run no longer has, each in
+    /// words.
+    pub missing: Vec<String>,
+}
+
+impl Checked {
+    pub fn complete(&self) -> bool {
+        self.recipe && self.unknown.is_empty() && self.missing.is_empty()
+    }
+}
+
+/// Whether the run still has the picture a recipe's reference names: its
+/// bytes kept by their hash (`kept/SHA.png`), the candidate it was, or the
+/// file it was sent from, still with those bytes.
+fn has_picture(run: &Path, x: &SentRef) -> bool {
+    let is = |f: PathBuf| file_sha(&f).as_deref() == Some(x.sha256.as_str());
+    run.join("kept")
+        .join(format!("{}.png", safe(&x.sha256)))
+        .is_file()
+        || (!x.candidate.is_empty() && is(picture(run, &x.pose, &x.candidate)))
+        || (x.from == "file" && is(run.join(&x.file)))
+}
+
+/// Each approved pose of the run with what its recipe lacks (`gp theme
+/// pose recipe-check`; GitHub issue 114): the fields that say `unknown`,
+/// and each picture it names by hash that the run no longer has. The
+/// approved picture itself, a look, the pose's own earlier picture and a
+/// file of the run's `refs/` are looked for; a picture of the original's
+/// own art (its frame, its outline, another pose's original) is named by
+/// hash only and drawn again from the player's ROM, so it is not. Reads
+/// only.
+pub fn recipe_check(run: &Path) -> Vec<Checked> {
+    cells_of(run)
+        .into_iter()
+        .filter_map(|cell| {
+            let r = read(run, &cell).filter(|r| r.approved)?;
+            let Some(a) = &r.approved_recipe else {
+                return Some(Checked {
+                    cell,
+                    recipe: false,
+                    unknown: vec!["every field: the record has no recipe".to_owned()],
+                    missing: Vec::new(),
+                });
+            };
+            let mut missing = Vec::new();
+            let mine = SentRef {
+                sha256: a.candidate.clone(),
+                pose: cell.clone(),
+                candidate: a.candidate.clone(),
+                ..SentRef::default()
+            };
+            if !has_picture(run, &mine) {
+                missing.push(format!(
+                    "the approved picture ({})",
+                    &a.candidate[..a.candidate.len().min(12)]
+                ));
+            }
+            for x in a.references.get().into_iter().flatten() {
+                if !x.of_the_original() && x.from != "outside" && !has_picture(run, x) {
+                    missing.push(x.words());
+                }
+            }
+            Some(Checked {
+                cell,
+                recipe: true,
+                unknown: a.unknown().into_iter().map(str::to_owned).collect(),
+                missing,
+            })
+        })
+        .collect()
 }
 
 /// Sets or clears the pruned mark on the pose's candidates `shas`, every
@@ -1199,12 +2061,43 @@ fn pictures_in_use(
 ) -> std::collections::BTreeMap<(String, String), String> {
     let mut out = std::collections::BTreeMap::new();
     for c in cells {
+        // The pictures the pose's approved recipe names as candidates:
+        // the look it was made with and its own earlier picture, by the
+        // sha256 the recipe recorded (GitHub issue 114).
+        let recorded: Vec<SentRef> = read(run, c)
+            .filter(|r| r.approved)
+            .and_then(|r| r.approved_recipe)
+            .and_then(|a| a.references.get().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| !x.candidate.is_empty())
+            .collect();
+        for x in &recorded {
+            out.entry((x.pose.clone(), x.candidate.clone()))
+                .or_insert_with(|| match x.from.as_str() {
+                    "own" => {
+                        format!("the earlier picture {c}'s approved one was made with as @own")
+                    }
+                    _ => format!("the look {c}'s approved picture was made with"),
+                });
+        }
+        // The pose's own picked picture, sent as `@own` at its next call.
+        if own_on(run, c)
+            && let Some(sha) = read(run, c).map(|r| r.picked).filter(|p| !p.is_empty())
+        {
+            out.entry((c.clone(), sha))
+                .or_insert_with(|| format!("{c} sends it as @own"));
+        }
         let Some(l) = look_of(run, c) else {
             continue;
         };
         if let Some(sha) = picked_or_last(run, &l) {
             out.entry((l.clone(), sha))
                 .or_insert_with(|| format!("{c}'s look"));
+        }
+        // The recipe says which candidate the look was: nothing to work out.
+        if recorded.iter().any(|x| x.from == "look") {
+            continue;
         }
         let Some(r) = read(run, c).filter(|r| r.approved) else {
             continue;
@@ -2422,5 +3315,521 @@ mod tests {
                 .round,
             6
         );
+    }
+
+    /// A made-up run for the recipe's tests: two poses of a baker, R01 the
+    /// one R02 takes its look from, with the theme's prompts in layers and
+    /// R02 composing from them. What R02's calls send, by tag.
+    fn recipe_run(d: &Path) -> (PathBuf, Vec<String>) {
+        use crate::layers;
+        let run = run_dir(d, "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[{"cell":"R01"},{"cell":"R02"},{"cell":"R03"}]}]}"#,
+        )
+        .unwrap();
+        let mut l = layers::Layers::default();
+        l.theme.global = "Redraw @orig in chalk.".into();
+        l.theme.refs.insert(
+            "look".into(),
+            "Match @look's shading (his {look_features}).".into(),
+        );
+        l.theme
+            .refs
+            .insert("outline".into(), "@outline is his shape: fill it.".into());
+        l.characters.insert(
+            "baker".into(),
+            layers::Words {
+                name: "baker".into(),
+                description: "He is a baker: a white hat.".into(),
+                look_features: "hat and apron".into(),
+            },
+        );
+        layers::write(&run, &l).unwrap();
+        layers::save(
+            &run,
+            "global",
+            "Redraw @orig in chalk. Keep the green ground.",
+            "person",
+        )
+        .unwrap();
+        layers::set_own(
+            &run,
+            "R02",
+            &layers::Own {
+                pose: Some("Pose and expression, as in @orig: he kneads.".into()),
+                character: Some("baker".into()),
+                ..layers::Own::default()
+            },
+        )
+        .unwrap();
+        fs::write(refs_path(&run, "R02"), r#"{"look":"R01"}"#).unwrap();
+        (run, vec!["orig".into(), "outline".into(), "look".into()])
+    }
+
+    /// A picture file with these bytes, and their sha256.
+    fn pic(d: &Path, bytes: &str) -> (PathBuf, String) {
+        let f = d.join(format!("{}.png", &sha_of(bytes)[..8]));
+        fs::write(&f, bytes).unwrap();
+        (f, sha_of(bytes))
+    }
+
+    /// What a call for R02 sent, as `gp theme generate --enhance` keeps it:
+    /// its look R01's candidate `look`.
+    fn sent_for(run: &Path, d: &Path, look: &str, tags: &[String], words: &str) -> Sent {
+        let (orig, orig_sha) = pic(d, "the original's frame");
+        let (outline, outline_sha) = pic(d, "its outline");
+        let look_file = picture(run, "R01", look);
+        let (versions, own) =
+            crate::layers::made_from(run, "R02", tags, None, words).expect("it composes");
+        Sent {
+            settings: [("ratio", "auto_1k"), ("size", "512x1024")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            references: vec![
+                sent_ref(run, "R02", "orig", &orig, &orig_sha, Some([0, 64, 64, 64])),
+                sent_ref(
+                    run,
+                    "R02",
+                    "outline",
+                    &outline,
+                    &outline_sha,
+                    Some([0, 64, 64, 64]),
+                ),
+                sent_ref(run, "R02", "look", &look_file, look, Some([0, 64, 64, 64])),
+            ],
+            layers: versions,
+            own: Some(own),
+            call: "enhance:R02@0123456789abcdef".into(),
+            task: "task-7".into(),
+            figure_box: Some([0, 64, 64, 64]),
+        }
+    }
+
+    /// GitHub issue 114, its own test: approve a candidate, then change the
+    /// pose's model, its look and a layer, and the record still says what
+    /// made the approved picture: the model and its settings, each reference
+    /// by content, the layers' versions and the pose's own parts, the figure
+    /// box, the paste, the outline score, the call and gp's version.
+    #[test]
+    fn an_approved_pose_keeps_the_whole_recipe_of_its_picture() {
+        use crate::layers;
+        let d = tempfile::tempdir().unwrap();
+        let (run, tags) = recipe_run(d.path());
+        // R01's picture, the look; R02's candidate made with it.
+        let (f, _) = pic(d.path(), "R01, drawn");
+        let look = add_candidate(&run, "R01", &f, &made("Draw him."))
+            .unwrap()
+            .sha256;
+        let words = layers::prompt(&run, "R02", &tags).unwrap().text;
+        let sent = sent_for(&run, d.path(), &look, &tags, &words);
+        set_figure_box(&run, "R02", Some([0, 64, 64, 64])).unwrap();
+        let (f, _) = pic(d.path(), "R02, drawn");
+        let m = Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: Some(0.93),
+            prompt: &words,
+            refs: tags.clone(),
+        };
+        let c = add_candidate_sent(&run, "R02", &f, &m, Some(&sent)).unwrap();
+        // The candidate's line has what was sent, and reads back.
+        assert_eq!(c.gp, GP_VERSION);
+        let back = candidates(&run, "R02");
+        assert_eq!(back, vec![c.clone()]);
+        assert_eq!(back[0].references[2].from, "look");
+        assert_eq!(back[0].references[2].pose, "R01");
+        assert_eq!(back[0].references[2].candidate, look);
+        assert_eq!(back[0].references[1].from, "outline");
+        assert_eq!(back[0].references[1].figure_box, Some([0, 64, 64, 64]));
+        assert!(back[0].references[0].of_the_original());
+        assert!(!back[0].references[2].of_the_original());
+        let placed = Placed {
+            rect: [8, 8, 16, 32],
+            fit_to: Some([8, 24, 16, 16]),
+            figure: true,
+            placement: String::new(),
+        };
+        let r = approve_placed(&run, "R02", Some(&c.sha256), Some(placed)).unwrap();
+        let recipe = r.approved_recipe.clone().expect("a recipe");
+        assert_eq!(recipe.unknown(), Vec::<&str>::new());
+        let record = fs::read_to_string(record_path(&run, "R02")).unwrap();
+        assert!(record.contains("[approved_recipe]"), "{record}");
+        assert!(
+            record.contains("[[approved_recipe.references]]"),
+            "{record}"
+        );
+        // The older fields stay for readers that know only those.
+        assert_eq!(r.approved_prompt, words);
+        assert_eq!(r.approved_refs, tags);
+
+        // Afterwards: another model on the record, another look, another
+        // candidate of the look's pose, and the global words saved again.
+        let global_then = layers::history(&run, Some("global"))
+            .last()
+            .unwrap()
+            .sha256
+            .clone();
+        let mut open = read(&run, "R02").unwrap();
+        open.model = "gen4_image".into();
+        write(&run, &open).unwrap();
+        fs::write(refs_path(&run, "R02"), r#"{"look":"R03"}"#).unwrap();
+        let (f, _) = pic(d.path(), "R01, drawn again");
+        add_candidate(&run, "R01", &f, &made("Draw him again.")).unwrap();
+        layers::save(&run, "global", "Redraw @orig in ink.", "person").unwrap();
+
+        let now = read(&run, "R02").unwrap();
+        assert_eq!(now.model, "gen4_image");
+        let a = now.approved_recipe.expect("still there");
+        assert_eq!(a, recipe);
+        assert_eq!(a.candidate, c.sha256);
+        assert_eq!(a.model, "seedream5.5");
+        assert_eq!(a.prompt, words);
+        assert_eq!(a.settings.get().unwrap()["ratio"], "auto_1k");
+        assert_eq!(a.settings.get().unwrap()["size"], "512x1024");
+        let refs = a.references.get().unwrap();
+        assert_eq!(refs.len(), 3);
+        assert_eq!(
+            (
+                refs[2].tag.as_str(),
+                refs[2].pose.as_str(),
+                &refs[2].candidate,
+                &refs[2].sha256
+            ),
+            ("look", "R01", &look, &look)
+        );
+        let vs = a.layers.get().unwrap();
+        let global = vs.iter().find(|v| v.layer == "global").unwrap();
+        assert_eq!(global.sha256, global_then);
+        assert_ne!(
+            global.sha256,
+            layers::history(&run, Some("global")).last().unwrap().sha256
+        );
+        // The version's words are still in the history, by that sha.
+        assert!(
+            layers::history(&run, Some("global"))
+                .iter()
+                .any(|v| v.sha256 == global.sha256 && v.text.contains("green ground"))
+        );
+        assert!(vs.iter().any(|v| v.layer == "ref:look"));
+        assert!(
+            vs.iter()
+                .any(|v| v.layer == "character:baker:look_features")
+        );
+        assert_eq!(
+            a.own.get().unwrap().pose,
+            "Pose and expression, as in @orig: he kneads."
+        );
+        assert_eq!(a.figure_box, Kept::Is([0, 64, 64, 64]));
+        let p = a.paste.get().unwrap();
+        assert_eq!(
+            (p.rect, p.fit_to, p.figure),
+            ([8, 8, 16, 32], Some([8, 24, 16, 16]), true)
+        );
+        assert_eq!(p.placement, "height");
+        assert_eq!(a.outline, Kept::Is(0.93));
+        assert_eq!(a.call, "enhance:R02@0123456789abcdef");
+        assert_eq!(a.task, "task-7");
+        assert_eq!(a.gp, GP_VERSION);
+        assert!(a.approved_ms > 0 && a.made_ms == Kept::Is(c.made_ms));
+        // The pose's reply carries it, with the line the page shows.
+        let v = show(&run, "R02");
+        assert_eq!(
+            v["approved_recipe_line"],
+            "made with seedream5.5, 3 references"
+        );
+        let text = v["approved_recipe_text"].as_str().unwrap();
+        assert!(
+            text.contains("model: seedream5.5") && text.contains("ratio auto_1k"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("@look: pose R01 @ {}", &look[..12])),
+            "{text}"
+        );
+        assert!(text.contains("figure box 0,64 64 by 64"), "{text}");
+        assert_eq!(v["approved_recipe"]["model"], "seedream5.5");
+
+        // A candidate made before its line kept these: every such field
+        // says unknown in the record, and none is dropped.
+        let old = json!({"sha256": sha_of("R03, drawn"), "round": 1, "model": "gen4_image",
+            "credits": 2, "prompt": "Draw him.", "refs": ["orig"], "made_ms": 5});
+        fs::write(candidates_path(&run, "R03"), format!("{old}\n")).unwrap();
+        fs::create_dir_all(picture(&run, "R03", "x").parent().unwrap()).unwrap();
+        fs::write(picture(&run, "R03", &sha_of("R03, drawn")), "R03, drawn").unwrap();
+        assert_eq!(candidates(&run, "R03").len(), 1, "an old line still reads");
+        let r = approve(&run, "R03", None).unwrap();
+        let a = r.approved_recipe.unwrap();
+        assert_eq!(a.model, "gen4_image");
+        assert_eq!(a.prompt, "Draw him.");
+        assert_eq!(
+            a.unknown(),
+            vec![
+                "settings",
+                "references",
+                "layers",
+                "own",
+                "paste",
+                "call",
+                "task",
+                "gp"
+            ]
+        );
+        assert_eq!(a.figure_box, Kept::none());
+        assert_eq!(a.outline, Kept::Not("not measured".into()));
+        let record = fs::read_to_string(record_path(&run, "R03")).unwrap();
+        for k in [
+            "settings",
+            "references",
+            "layers",
+            "own",
+            "paste",
+            "call",
+            "task",
+            "gp",
+        ] {
+            assert!(
+                record.contains(&format!("{k} = \"unknown\"")),
+                "{k}: {record}"
+            );
+        }
+        assert!(record.contains("figure_box = \"none\""), "{record}");
+        assert_eq!(read(&run, "R03").unwrap().approved_recipe.unwrap(), a);
+        assert_eq!(
+            show(&run, "R03")["approved_recipe_line"],
+            "made with gen4_image, references unknown"
+        );
+        // An unlocked pose shows no recipe; its record keeps it.
+        let mut r = read(&run, "R03").unwrap();
+        r.approved = false;
+        write(&run, &r).unwrap();
+        assert!(show(&run, "R03").get("approved_recipe").is_none());
+    }
+
+    /// GitHub issue 114: `recipe_check` reads each approved pose's recipe
+    /// (complete, fields unknown, a named picture gone), and `recipe_fill`
+    /// fills a pose approved before the recipe was kept from its candidate's
+    /// line, the ledger, the enhance run's record and the layers' history,
+    /// leaving what nothing records unknown; without the word to write it
+    /// only lists.
+    #[test]
+    fn a_recipe_is_checked_and_filled_from_what_the_run_still_records() {
+        use crate::layers;
+        let d = tempfile::tempdir().unwrap();
+        let (run, tags) = recipe_run(d.path());
+        let (f, _) = pic(d.path(), "R01, drawn");
+        let look = add_candidate(&run, "R01", &f, &made("Draw him."))
+            .unwrap()
+            .sha256;
+        // R02, approved as a gp before the recipe left it: a line with no
+        // more than the words and tags, and a record with no recipe.
+        let words = layers::prompt(&run, "R02", &tags).unwrap().text;
+        let (f, sha) = pic(d.path(), "R02, drawn");
+        let m = Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: Some(0.9),
+            prompt: &words,
+            refs: tags.clone(),
+        };
+        add_candidate(&run, "R02", &f, &m).unwrap();
+        approve(&run, "R02", None).unwrap();
+        let mut r = read(&run, "R02").unwrap();
+        r.approved_recipe = None;
+        write(&run, &r).unwrap();
+        let before = fs::read(record_path(&run, "R02")).unwrap();
+
+        let checked = recipe_check(&run);
+        assert_eq!(checked.len(), 1, "R01 isn't approved");
+        assert!(!checked[0].recipe && !checked[0].complete());
+
+        // What the run still records: the ledger's lines for the call, and
+        // the enhance run's record beside the result, which is still the
+        // approved picture.
+        fs::write(
+            run.join("ledger.jsonl"),
+            format!(
+                "{}\n{}\n{}\n",
+                json!({"event": "submitted", "call": "enhance:R02", "key": "enhance:R02@aa11", "attempt": 0, "task": "task-9"}),
+                json!({"event": "downloaded", "call": "enhance:R02", "key": "enhance:R02@aa11", "attempt": 0, "note": sha}),
+                json!({"event": "downloaded", "call": "enhance:R01", "key": "enhance:R01@bb22", "attempt": 0, "note": look}),
+            ),
+        )
+        .unwrap();
+        let out = run.join("sheets/results");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("R02.enhanced.png"), "R02, drawn").unwrap();
+        let (orig, orig_sha) = pic(d.path(), "the original's frame");
+        fs::write(
+            out.join("R02.enhanced.json"),
+            json!({"format": "gp-enhance 1", "cell": "R02", "model": "seedream5.5", "ratio": "auto_1k",
+                "quality": null, "references": [
+                    {"tag": "orig", "file": orig, "sha256": orig_sha},
+                    {"tag": "look", "file": picture(&run, "R01", &look), "sha256": look}]})
+            .to_string(),
+        )
+        .unwrap();
+
+        // A list only: nothing written.
+        let listed = recipe_fill(&run, false).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].filled, vec!["recipe"]);
+        // No frame was kept for this made-up pose, so its paste is unknown too.
+        assert_eq!(listed[0].unknown, vec!["paste", "gp"]);
+        assert_eq!(fs::read(record_path(&run, "R02")).unwrap(), before);
+
+        let filled = recipe_fill(&run, true).unwrap();
+        assert_eq!(filled, listed);
+        let a = read(&run, "R02").unwrap().approved_recipe.unwrap();
+        assert_eq!(a.model, "seedream5.5");
+        assert_eq!(a.prompt, words);
+        assert_eq!(a.call, "enhance:R02@aa11");
+        assert_eq!(a.task, "task-9");
+        assert_eq!(a.gp, UNKNOWN);
+        assert_eq!(a.settings.get().unwrap()["ratio"], "auto_1k");
+        let refs = a.references.get().unwrap();
+        assert_eq!(
+            (refs[0].from.as_str(), &refs[0].sha256),
+            ("orig", &orig_sha)
+        );
+        assert_eq!(
+            (
+                refs[1].from.as_str(),
+                refs[1].pose.as_str(),
+                &refs[1].candidate
+            ),
+            ("look", "R01", &look)
+        );
+        let vs = a.layers.get().unwrap();
+        assert_eq!(
+            vs.iter().find(|v| v.layer == "global").unwrap().sha256,
+            layers::history(&run, Some("global")).last().unwrap().sha256
+        );
+        assert!(a.own.get().is_some());
+        // Filled once: a second fill finds nothing more.
+        let again = recipe_fill(&run, true).unwrap();
+        assert_eq!(again[0].filled, Vec::<String>::new());
+
+        // The check: gp's version is all that is unknown, and the pictures
+        // are there until the look's picture goes.
+        let checked = recipe_check(&run);
+        assert!(checked[0].recipe);
+        assert_eq!(checked[0].unknown, vec!["paste", "gp"]);
+        assert_eq!(checked[0].missing, Vec::<String>::new());
+        fs::remove_file(picture(&run, "R01", &look)).unwrap();
+        let checked = recipe_check(&run);
+        assert_eq!(checked[0].missing.len(), 1, "{:?}", checked[0].missing);
+        assert!(checked[0].missing[0].contains("@look: pose R01"));
+        // The run's kept copy of the bytes counts as having it.
+        fs::create_dir_all(run.join("kept")).unwrap();
+        fs::write(run.join("kept").join(format!("{look}.png")), "R01, drawn").unwrap();
+        assert_eq!(recipe_check(&run)[0].missing, Vec::<String>::new());
+        // The original's own frame is named by hash and never looked for.
+        assert!(!run.join("kept").join(format!("{orig_sha}.png")).exists());
+    }
+
+    /// GitHub issue 114: a prune keeps the look an approved picture was
+    /// made with by the sha256 its recipe recorded, where the run's times
+    /// alone would have kept a newer candidate of the look's pose; and the
+    /// earlier picture a pose was made with as `@own`, and the one it sends
+    /// as `@own` next, stay too.
+    #[test]
+    fn a_prune_keeps_the_pictures_a_recipe_names() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, tags) = recipe_run(d.path());
+        // R01: three candidates, the third approved. R02's approved picture
+        // was made with the first as its look, after the second was made.
+        let mut r1 = Vec::new();
+        for n in 1..=3 {
+            let (f, _) = pic(d.path(), &format!("R01, try {n}"));
+            r1.push(
+                add_candidate(&run, "R01", &f, &made("Draw him."))
+                    .unwrap()
+                    .sha256,
+            );
+        }
+        let words = crate::layers::prompt(&run, "R02", &tags).unwrap().text;
+        let sent = sent_for(&run, d.path(), &r1[0], &tags, &words);
+        let (f, _) = pic(d.path(), "R02, drawn");
+        let m = Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: &words,
+            refs: tags.clone(),
+        };
+        add_candidate_sent(&run, "R02", &f, &m, Some(&sent)).unwrap();
+        approve(&run, "R02", None).unwrap();
+        approve(&run, "R01", Some(&r1[2])).unwrap();
+        let p = prune(&run, 0, false).unwrap();
+        let goes: Vec<&str> = p.goes.iter().map(|g| g.sha256.as_str()).collect();
+        assert_eq!(goes, vec![r1[1].as_str()], "{p:?}");
+        assert!(
+            p.in_use
+                .iter()
+                .any(|u| u.sha256 == r1[0] && u.why.contains("R02's approved picture")),
+            "{:?}",
+            p.in_use
+        );
+
+        // R03, a look anchor made again with its own earlier picture as
+        // @own: that picture stays, by the recipe.
+        let mut r3 = Vec::new();
+        for n in 1..=2 {
+            let (f, _) = pic(d.path(), &format!("R03, try {n}"));
+            r3.push(
+                add_candidate(&run, "R03", &f, &made("Draw him."))
+                    .unwrap()
+                    .sha256,
+            );
+        }
+        approve(&run, "R03", Some(&r3[0])).unwrap();
+        fs::write(refs_path(&run, "R03"), r#"{"own":true}"#).unwrap();
+        assert!(own_on(&run, "R03"));
+        assert_eq!(own_picture(&run, "R03"), Some(picture(&run, "R03", &r3[0])));
+        let mut open = read(&run, "R03").unwrap();
+        open.approved = false;
+        write(&run, &open).unwrap();
+        let own = sent_ref(
+            &run,
+            "R03",
+            "own",
+            &picture(&run, "R03", &r3[0]),
+            &r3[0],
+            None,
+        );
+        assert_eq!(
+            (own.from.as_str(), own.pose.as_str(), &own.candidate),
+            ("own", "R03", &r3[0])
+        );
+        let (f, _) = pic(d.path(), "R03, try 3");
+        let sent = Sent {
+            references: vec![own],
+            ..Sent::default()
+        };
+        let c = add_candidate_sent(&run, "R03", &f, &made("Draw him."), Some(&sent)).unwrap();
+        approve(&run, "R03", Some(&c.sha256)).unwrap();
+        fs::write(refs_path(&run, "R03"), r#"{"own":false}"#).unwrap();
+        let p = prune(&run, 0, true).unwrap();
+        let gone: Vec<(&str, &str)> = p
+            .goes
+            .iter()
+            .map(|g| (g.cell.as_str(), g.sha256.as_str()))
+            .collect();
+        assert_eq!(gone, vec![("R01", r1[1].as_str()), ("R03", r3[1].as_str())]);
+        assert!(picture(&run, "R03", &r3[0]).is_file());
+        assert!(
+            p.in_use
+                .iter()
+                .any(|u| u.sha256 == r3[0] && u.why.contains("@own"))
+        );
+        // A pose with no picked picture has none of its own to send.
+        assert!(own_picture(&run, "R02").is_some());
+        let mut never = read(&run, "R02").unwrap();
+        never.picked.clear();
+        write(&run, &never).unwrap();
+        assert_eq!(own_picture(&run, "R02"), None);
     }
 }

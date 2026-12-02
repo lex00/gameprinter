@@ -13,7 +13,7 @@
 
 /** The parts of a composed prompt in the order they are sent, when the
  *  reply names no order of its own. */
-export const SLOTS = ["global", "character", "ref.face", "ref.outline", "scene.proportions", "ref.look", "pose", "scene.only", "extra"];
+export const SLOTS = ["global", "character", "ref.face", "ref.outline", "scene.proportions", "ref.look", "ref.own", "pose", "game_draws", "scene.only", "extra"];
 
 /** The parts a pose owns. */
 export const POSE_SLOTS = ["pose", "extra"];
@@ -102,7 +102,8 @@ export function keysOfSlot(slot, layered) {
   if (slot === "global") return ["global"];
   if (slot === "character") return layered.character ? [`character:${layered.character}`] : [];
   if (slot === "scene.proportions" || slot === "scene.only") return layered.scene ? [`scene:${layered.scene}:${slot.slice(6)}`] : [];
-  if (slot === "ref.look") return ["ref:look", ...(layered.character ? [`character:${layered.character}:look_features`] : [])];
+  if (slot === "ref.look" || slot === "ref.own") return [`ref:${slot.slice(4)}`, ...(layered.character ? [`character:${layered.character}:look_features`] : [])];
+  if (slot === "game_draws") return ["game_draws"];
   if (slot.startsWith("ref.")) return [`ref:${slot.slice(4)}`];
   return [];
 }
@@ -111,6 +112,7 @@ export function keysOfSlot(slot, layered) {
 export function layerName(key) {
   const k = String(key ?? "").split(":");
   if (k[0] === "global") return "GLOBAL";
+  if (k[0] === "game_draws") return "WHAT THE GAME DRAWS ITSELF";
   if (k[0] === "ref") return `@${(k[1] ?? "").toUpperCase()}`;
   if (k[0] === "character") return k[2] === "look_features" ? `${k[1].toUpperCase()}, LOOK FEATURES` : k[1].toUpperCase();
   if (k[0] === "scene") return `SCENE ${k[1]}${k[2] ? `, ${k[2].toUpperCase()}` : ""}`;
@@ -126,6 +128,7 @@ export function bandLabel(part, layered) {
   if (part.own) return `THIS POSE'S OWN WORDS · in place of ${layerName(part.key ?? part.slot)}`;
   const n = count(part.used_by ?? 0, "pose");
   if (part.slot === "global") return `GLOBAL · ${n}`;
+  if (part.slot === "game_draws") return `WHAT THE GAME DRAWS ITSELF · this pose's: ${layered.game_draws ?? ""} · ${n}`;
   if (part.slot === "character") return `${String(layered.character ?? "").toUpperCase()} · ${n}`;
   if (part.slot.startsWith("ref.")) return `@${part.slot.slice(4).toUpperCase()} · sent · ${n}`;
   if (part.slot.startsWith("scene.")) return `SCENE ${layered.scene ?? ""} · ${part.slot.slice(6)} · ${n}`;
@@ -169,6 +172,13 @@ export function usedBy(row) {
 export function offChange(layered, slot, off) {
   const had = (layered.off ?? []).filter((s) => s !== slot);
   return { off: off ? [...had, slot] : had };
+}
+
+/** The body for api/poses/CELL/own that names the thing in this pose the
+ *  game draws itself (its glass), which sends the theme's words about such
+ *  a thing with the name in them; an empty name sends them no more. */
+export function thingChange(name) {
+  return { game_draws: String(name ?? "").trim() };
 }
 
 /** The body for api/poses/CELL/own that words a shared part for this pose
@@ -351,6 +361,9 @@ export function renderPose(v) {
       const li = el("li", { data: { slot: x.slot, why: x.why } });
       if (x.why === "off") {
         li.append(`${name}: left out for this pose. `, button("PUT BACK", () => void own(offChange(L, x.slot, false)), { className: "band-back", disabled: locked }));
+      } else if (x.why === "no thing") {
+        li.append(`${name}: not sent, because this pose names no such thing. `, thingField(L, locked), " ",
+          button("EDIT FOR ALL", () => void openEditor("game_draws", v.cell), { className: "band-edit", data: { key: "game_draws" }, title: "Change these words for every pose that names a thing. Saving makes no call." }));
       } else {
         li.append(`${name}: not sent, because this pose's call doesn't send @${x.slot.slice(4)} (its picture is chosen under REFERENCES SENT).`);
       }
@@ -362,6 +375,14 @@ export function renderPose(v) {
   if (editorNode && editing?.cell === v.cell) root.append(editorNode);
   for (const t of root.querySelectorAll("textarea")) fit(t);
   return true;
+}
+
+/** The small field for the name of the thing the game draws itself in this
+ *  pose, with SET: one change of the pose's own parts, no call. */
+function thingField(L, locked) {
+  const box = quiet(el("input", { type: "text", id: "pose-own-thing", size: 14, value: L.game_draws ?? "", placeholder: "its name", disabled: locked, title: "The thing in this pose the game draws itself, by its name: it goes in the shared words in place of {thing}" }));
+  return el("span", { className: "thing" }, "THE THING: ", box, " ",
+    button("SET", () => void own(thingChange(box.value)), { className: "band-thing", disabled: locked }));
 }
 
 /** One shared part of the pose's prompt: its words read-only, with the
@@ -401,6 +422,7 @@ function band(v, p, locked) {
     }
     tools.append(button("CHANGE FOR THIS POSE ONLY", () => { wording = { cell: v.cell, slot: p.slot, text: p.text }; drawn = ""; ctx.render(v); }, { className: "band-own", disabled: locked }));
   }
+  if (p.slot === "game_draws") tools.append(thingField(L, locked));
   tools.append(button("LEAVE OUT FOR THIS POSE", () => void own(offChange(L, p.slot, true)), { className: "band-off", disabled: locked }));
   words.append(tools);
   return li;

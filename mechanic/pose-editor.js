@@ -19,7 +19,7 @@
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -321,6 +321,23 @@ function render(v) {
     s.textContent = anchor;
     $("pose-cell").after(s);
   }
+  // An approved pose's recipe: one line that opens all that made its
+  // picture, read-only (GitHub issue 114).
+  const recipe = recipeOf(v);
+  if ($("pose-recipe")?.dataset.of !== `${v.cell} ${recipe?.text ?? ""}`) $("pose-recipe")?.remove();
+  if (recipe && !$("pose-recipe")) {
+    const d = document.createElement("details");
+    d.id = "pose-recipe";
+    d.dataset.of = `${v.cell} ${recipe.text}`;
+    d.style.cssText = "display:block;margin:6px 0";
+    const sum = document.createElement("summary");
+    sum.textContent = recipe.line;
+    const pre = document.createElement("pre");
+    pre.textContent = recipe.text;
+    pre.style.whiteSpace = "pre-wrap";
+    d.append(sum, pre);
+    $("pose-cell").after(d);
+  }
   const o = $("pose-original").querySelector("img");
   if (v.original) {
     o.src = `${api(`/${encodeURIComponent(v.cell)}/original.png`)}&t=${Date.now()}`;
@@ -442,6 +459,21 @@ function render(v) {
   opts.append("THIS POSE SENDS: @orig always; ");
   box("@outline (its silhouette)", v.outline_on, "outline", ["outline"]);
   if ((v.run_tags ?? []).length) box(`the run's pictures (${v.run_tags.map((t) => "@" + t).join(", ")})`, v.run_refs_on, "run_refs", v.run_tags);
+  // A look anchor's own picked picture as @own (GitHub issue 110).
+  const mineOwn = ownControl(v);
+  if (mineOwn) {
+    const l = document.createElement("label");
+    l.style.marginRight = "16px";
+    l.title = mineOwn.why;
+    const c = document.createElement("input");
+    c.type = "checkbox";
+    c.id = "pose-own-on";
+    c.checked = mineOwn.on;
+    c.disabled = mineOwn.disabled;
+    c.addEventListener("change", () => void changeRefs(mineOwn.body(c.checked), c.checked ? [] : mineOwn.tags));
+    l.append(c, ` ${mineOwn.label}${mineOwn.why && !v.approved ? ` (${mineOwn.why})` : ""}`);
+    opts.append(l);
+  }
   refs.after(opts);
   // MATCH THE LOOK OF: another pose's picked result sent as @look. The
   // dropdown chooses one; REMOVE on @look above takes it off.

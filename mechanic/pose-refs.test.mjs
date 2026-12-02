@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf } from "./pose-refs.js";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -105,4 +105,43 @@ test("a pose's figure box is drawn on the original's preview and read from its f
   assert.equal(typedBox(["0", "", "64", "64"]), null);
   assert.equal(typedBox(["0", "6.5", "64", "64"]), null);
   assert.equal(typedBox(["0", "64", "0", "64"]), null, "a box needs a width");
+});
+
+// GitHub issue 110: a look anchor can send its own picked picture as @own.
+test("a look anchor can send its own picked picture, which is a reference with its own REMOVE", () => {
+  const anchor = { cell: "R01", anchor_of: ["R02", "R03"], refs: ["orig"], own_on: false, own_can: true };
+  // A pose no other follows, and that sends none, has no such control.
+  assert.equal(ownControl({ cell: "R02", refs: ["orig"], own_on: false, own_can: true }), null);
+  const c = ownControl(anchor);
+  assert.equal(c.on, false);
+  assert.equal(c.disabled, false);
+  assert.deepEqual(c.body(true), { own: true });
+  assert.deepEqual(c.body(false), { own: false });
+  assert.match(c.label, /^@own/);
+  // Nothing picked yet: it can't be turned on, and says why.
+  const none = ownControl({ ...anchor, own_can: false });
+  assert.equal(none.disabled, true);
+  assert.match(none.why, /approve one first/);
+  // An approved pose changes no reference until UNLOCK.
+  assert.match(ownControl({ ...anchor, approved: true }).why, /UNLOCK/);
+  // Sent: listed with the references, taken off by one change of its own.
+  const on = { ...anchor, own_on: true, refs: ["orig", "own"] };
+  const ref = references(on).find((r) => r.tag === "own");
+  assert.equal(ref.what, "this pose's own picked picture");
+  assert.deepEqual(ref.remove.body, { own: false });
+  assert.deepEqual(removal("own", on).tags, ["own"]);
+  // A pose that sends it keeps the control after its followers are gone.
+  assert.equal(ownControl({ ...on, anchor_of: [] }).on, true);
+  // The anchor's line says which of the two holds its style.
+  assert.match(anchorWords(anchor), /only its words steer its style/);
+  assert.match(anchorWords(on), /goes as @own and holds its style/);
+});
+
+// GitHub issue 114: an approved pose has one line that opens its recipe.
+test("an approved pose shows the line of its recipe, and an open one none", () => {
+  const v = { cell: "R01", approved: true, approved_recipe_line: "made with seedream5.5, 3 references", approved_recipe_text: "model: seedream5.5\n" };
+  assert.deepEqual(recipeOf(v), { line: "made with seedream5.5, 3 references", text: "model: seedream5.5\n" });
+  assert.equal(recipeOf({ ...v, approved: false }), null);
+  assert.equal(recipeOf({ cell: "R02", approved: true }), null);
+  assert.equal(recipeOf(null), null);
 });

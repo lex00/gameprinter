@@ -17,6 +17,7 @@ export function removal(tag, v) {
   if (tag === "outline") return { body: { outline: false }, label: "REMOVE", tags: ["outline"] };
   if (tag === "look") return { body: { look: null }, label: "REMOVE", tags: ["look"] };
   if (tag === "face") return { body: { face: null }, label: "REMOVE", tags: ["face"] };
+  if (tag === "own") return { body: { own: false }, label: "REMOVE", tags: ["own"] };
   if (tag.startsWith("pose_") && (v.pose_refs ?? []).includes(tag.slice(5))) {
     return { body: { remove_pose: tag.slice(5) }, label: "REMOVE", tags: [tag] };
   }
@@ -37,6 +38,7 @@ export function what(tag, v) {
   if (tag === "outline") return "its silhouette";
   if (tag === "look") return `${v.look ?? "another pose"}'s picked result`;
   if (tag === "face") return `${v.face ?? "a face"}, from the run's refs`;
+  if (tag === "own") return "this pose's own picked picture";
   if (tag.startsWith("pose_")) return `${tag.slice(5)}'s original`;
   const extra = (v.extra ?? []).find((e) => String(e).split("=")[0] === tag);
   if (extra) return `${String(extra).split("=")[1]}, from the run's refs`;
@@ -58,7 +60,39 @@ export function followers(v) {
 export function anchorWords(v) {
   const f = followers(v);
   if (!f.length) return "";
-  return `LOOK ANCHOR: ${f.length} ${f.length === 1 ? "pose takes its" : "poses take their"} look from this (${f.join(", ")}). It sends no @look itself, so only its words steer its style. It is made again only here, on its own, and never in a run of several poses.`;
+  const style = v.own_on
+    ? "It sends no @look itself: its own picked picture goes as @own and holds its style."
+    : "It sends no @look itself, so only its words steer its style.";
+  return `LOOK ANCHOR: ${f.length} ${f.length === 1 ? "pose takes its" : "poses take their"} look from this (${f.join(", ")}). ${style} It is made again only here, on its own, and never in a run of several poses.`;
+}
+
+/**
+ * The control that sends a pose's own picked picture as @own (GitHub issue
+ * 110): shown for a look anchor, which can't name itself as @look, and for
+ * any pose that already sends it. `body` is what a change of it POSTs to
+ * api/poses/CELL/refs; `why` says why it can't be turned on. Null for a
+ * pose that has no use for it.
+ */
+export function ownControl(v) {
+  if (!v?.own_on && !followers(v).length) return null;
+  const why = v.approved ? "UNLOCK the pose to change its references"
+    : !v.own_on && !v.own_can ? "no approved or picked picture of its own yet: approve one first" : "";
+  return {
+    on: !!v.own_on,
+    disabled: !!why,
+    why,
+    label: "@own (its own picked picture, to hold its style when it is made again)",
+    body: (on) => ({ own: !!on }),
+    tags: ["own"],
+  };
+}
+
+/** The line under an approved pose that opens its recipe (GitHub issue
+ *  114): "made with MODEL, N references", and the recipe's text. Null for
+ *  an open pose and for one approved before the recipe was kept. */
+export function recipeOf(v) {
+  if (!v?.approved || !v.approved_recipe_line) return null;
+  return { line: v.approved_recipe_line, text: String(v.approved_recipe_text ?? "") };
 }
 
 /**

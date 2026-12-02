@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bandLabel, composeWith, draftOf, keysOfSlot, layerName, offChange, replaceChange,
-  saveStatement, sentenceDiff, sentences, signature, usedBy, wordDiff,
+  saveStatement, sentenceDiff, sentences, signature, thingChange, usedBy, wordDiff, SLOTS,
 } from "./pose-layers.js";
 
 const layered = {
@@ -105,4 +105,30 @@ test("the bands are drawn again only when the reply says something else of the p
   assert.equal(signature(v), signature({ ...v, making: { state: "done" }, candidates: [1] }));
   assert.notEqual(signature(v), signature({ ...v, refs: ["orig", "look"] }));
   assert.notEqual(signature(v), signature({ ...v, layered: { ...layered, extra: "x" } }));
+});
+
+// GitHub issue 110: what the game draws itself is one shared part, sent by
+// the poses that name their thing, right after the pose sentence.
+test("the words for what the game draws are a shared band with the pose's thing, and its own picture's words another", () => {
+  assert.equal(SLOTS[SLOTS.indexOf("pose") + 1], "game_draws");
+  assert.equal(SLOTS[SLOTS.indexOf("ref.look") + 1], "ref.own");
+  assert.deepEqual(keysOfSlot("game_draws", layered), ["game_draws"]);
+  assert.deepEqual(keysOfSlot("ref.own", layered), ["ref:own", "character:baker:look_features"]);
+  assert.deepEqual(keysOfSlot("ref.look", layered), ["ref:look", "character:baker:look_features"]);
+  assert.equal(layerName("game_draws"), "WHAT THE GAME DRAWS ITSELF");
+  assert.equal(layerName("ref:own"), "@OWN");
+  const draws = { slot: "game_draws", layer: "game_draws", own: false, text: "Leave the tray out: the game puts it there.", key: "game_draws", used_by: 2, approved: 1 };
+  const l = { ...layered, game_draws: "tray", parts: [...layered.parts.slice(0, 4), draws, layered.parts[4]] };
+  assert.equal(bandLabel(draws, l), "WHAT THE GAME DRAWS ITSELF · this pose's: tray · 2 poses");
+  assert.equal(bandLabel({ ...draws, own: true }, l), "THIS POSE'S OWN WORDS · in place of WHAT THE GAME DRAWS ITSELF");
+  assert.equal(bandLabel({ slot: "ref.own", used_by: 1 }, l), "@OWN · sent · 1 pose");
+  // With no order of the theme's own, it is sent after the pose sentence.
+  const lines = composeWith(l).split("\n");
+  assert.equal(lines[lines.indexOf(layered.pose) + 1], draws.text);
+  assert.equal(lines.at(-1), "Only him: no oven.");
+  // Naming the thing changes that one field of the pose's own parts.
+  assert.deepEqual(thingChange("  tray "), { game_draws: "tray" });
+  assert.deepEqual(thingChange(""), { game_draws: "" });
+  assert.deepEqual(thingChange(null), { game_draws: "" });
+  assert.notEqual(signature({ cell: "R01", layered }), signature({ cell: "R01", layered: l }));
 });

@@ -1886,6 +1886,10 @@ fn poses_route(
                 v["face"] = json!(f);
             }
             v["extra"] = json!(mine.extra);
+            // The pose's own picked picture as @own: whether it is sent,
+            // and whether the pose has one to send (GitHub issue 110).
+            v["own_on"] = json!(mine.own);
+            v["own_can"] = json!(pose::own_picture(&run, cell).is_some());
             v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
             v["run_refs_on"] = json!(mine.run_refs);
             v["run_tags"] = json!(run_tags);
@@ -2103,6 +2107,16 @@ fn poses_route(
             // The pose's own references, one change a call: only the field
             // named changes and the rest stay as kept ([`pose_refs_change`]).
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            // A pose's own picture is its picked candidate's: one never
+            // approved has none to send.
+            if v["own"] == true && pose::own_picture(&run, cell).is_none() {
+                return Response::error(
+                    409,
+                    &format!(
+                        "{cell} has no approved or picked picture of its own to send as @own: approve one first"
+                    ),
+                );
+            }
             match pose_refs_change(&run, cell, &v) {
                 Ok(said) => {
                     let mut s = show(cell);
@@ -2270,6 +2284,9 @@ pub(crate) fn pose_sent(run: &Path, cell: &str) -> Vec<String> {
     if mine.face.is_some() {
         refs.push("face".to_owned());
     }
+    if mine.own && gp_mcp::pose::own_picture(run, cell).is_some() {
+        refs.push("own".to_owned());
+    }
     for (tag, _) in mine.extra.iter().filter_map(|e| extra_file(run, e)) {
         refs.push(tag);
     }
@@ -2297,6 +2314,7 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
             .face
             .and_then(|f| face_file(run, &f))
             .and_then(|f| fs::read(f).ok()),
+        "own" => gp_mcp::pose::own_picture(run, cell).and_then(|f| fs::read(f).ok()),
         _ => {
             let a = enhance_args(run).ok()?;
             a.face
@@ -2598,6 +2616,8 @@ fn pose_refs_stored(run: &Path, cell: &str) -> serde_json::Map<String, Value> {
 /// - `look`: a pose with a picked result, or null to take it off (kept as
 ///   `false`, so a character's look anchor doesn't come back in its place).
 /// - `face`: a PNG in the run's `refs` folder, or null.
+/// - `own`: true to send the pose's own picked picture as `@own` (a look
+///   anchor can't name itself as `@look`; GitHub issue 110), false to stop.
 /// - `add_pose`, `remove_pose`: one other pose's original (`@pose_CELL`);
 ///   `poses`: the whole list.
 /// - `remove_extra`: one extra picture by its tag; `extra`: the whole list.
@@ -2681,6 +2701,12 @@ fn pose_refs_change(run: &Path, cell: &str, v: &Value) -> Result<Value, String> 
             off.push("face".into());
         }
         kept.insert("face".into(), json!(face));
+    }
+    if let Some(on) = v["own"].as_bool() {
+        kept.insert("own".into(), json!(on));
+        if !on {
+            off.push("own".into());
+        }
     }
     let mut extra = names(kept.get("extra").unwrap_or(&Value::Null));
     let tag_of = |e: &str| e.split_once('=').map_or(e, |x| x.0).to_owned();
@@ -2771,6 +2797,10 @@ struct PoseRefs {
     /// can the model was not shown; "ok try that approach", of sending the
     /// frame's own close look at the hand on the can).
     extra: Vec<String>,
+    /// Whether the pose's own picked picture goes as `@own`: what a look
+    /// anchor, which can't name itself as `@look`, holds its style with
+    /// when it is made again (GitHub issue 110).
+    own: bool,
 }
 
 fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
@@ -2798,6 +2828,7 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
             look: v["look"].as_str().map(str::to_owned),
             face: v["face"].as_str().map(str::to_owned),
             extra: list(&v["extra"]),
+            own: v["own"] == true,
         }
     };
     // A look taken off this pose (`false`) stays off, its character's
@@ -2830,7 +2861,7 @@ fn extra_file(run: &Path, setting: &str) -> Option<(String, PathBuf)> {
     let (tag, name) = setting.split_once('=')?;
     let word = !tag.is_empty()
         && tag.chars().all(|c| c.is_ascii_lowercase())
-        && !["orig", "outline", "look", "face"].contains(&tag);
+        && !["orig", "outline", "look", "face", "own"].contains(&tag);
     let f = face_file(run, name)?;
     word.then(|| (tag.to_owned(), f))
 }
@@ -3040,6 +3071,31 @@ fn prompts_overview(run: &Path) -> Value {
     gp_mcp::layers::overview(run, &|c| pose_sent(run, c)).unwrap_or_else(|| json!({"layers": null}))
 }
 
+/// The pictures a pose's own references add to its call, each as the
+/// TAG=FILE `gp theme generate --enhance` takes: its look (another pose's
+/// picked picture), its face, its own picked picture as `@own` (sent from
+/// where its candidate is kept, with no copy in the run's refs folder;
+/// GitHub issue 110) and its extra pictures.
+fn call_pictures(
+    run: &Path,
+    cell: &str,
+    mine: &PoseRefs,
+    a: &mut crate::theme_generate::GenerateArgs,
+) {
+    if let Some(f) = mine.look.as_deref().and_then(|l| picked_picture(run, l)) {
+        a.with.push(format!("look={}", f.display()));
+    }
+    if let Some(f) = mine.face.as_deref().and_then(|f| face_file(run, f)) {
+        a.face.push(format!("face={}", f.display()));
+    }
+    if let Some(f) = gp_mcp::pose::own_picture(run, cell).filter(|_| mine.own) {
+        a.with.push(format!("own={}", f.display()));
+    }
+    for (tag, f) in mine.extra.iter().filter_map(|e| extra_file(run, e)) {
+        a.with.push(format!("{tag}={}", f.display()));
+    }
+}
+
 /// GENERATE: the pose's whole prompt kept in its record (refused when a
 /// character's pose's prompt drops a shared line), then one call for it
 /// alone (`anchor`: the pose is a look anchor and the person said to make
@@ -3156,15 +3212,7 @@ fn pose_generate(
         a.shape.clear();
         a.with.clear();
     }
-    if let Some(f) = mine.look.as_deref().and_then(|l| picked_picture(run, l)) {
-        a.with.push(format!("look={}", f.display()));
-    }
-    if let Some(f) = mine.face.as_deref().and_then(|f| face_file(run, f)) {
-        a.face.push(format!("face={}", f.display()));
-    }
-    for (tag, f) in mine.extra.iter().filter_map(|e| extra_file(run, e)) {
-        a.with.push(format!("{tag}={}", f.display()));
-    }
+    call_pictures(run, cell, &mine, &mut a);
     for p in mine.poses {
         let f = run
             .join("poses")
@@ -3310,7 +3358,15 @@ fn pose_approve(
             fitted = Some((out.to_path_buf(), before));
         }
     }
-    pose::approve(run, cell, Some(&c.sha256))?;
+    // The approval keeps where the candidate was pasted with the rest of
+    // what made it (GitHub issue 114).
+    let placed = crate::theme_generate::paste_of(run, cell).map(|p| pose::Placed {
+        rect: p.rect,
+        fit_to: p.fit_to,
+        figure: p.figure,
+        placement: String::new(),
+    });
+    pose::approve_placed(run, cell, Some(&c.sha256), placed)?;
     let (Some((copy, before)), Some(r)) = (fitted, repo) else {
         return Ok(Value::Null);
     };
@@ -6281,5 +6337,142 @@ mod tests {
             "the page check doesn't check the older page's list on the screen page:\n{}",
             left.join("\n")
         );
+    }
+
+    /// GitHub issue 110: a pose sends its own picked picture as `@own` once
+    /// the person turns it on, which a pose with no picked picture can't;
+    /// the picture goes from where its candidate is kept, is listed with
+    /// the pose's references and is taken off by its own change. The
+    /// pose's followers are as they were. GitHub issue 114: APPROVE from
+    /// the page keeps the recipe with where the picture was pasted.
+    #[test]
+    fn a_pose_sends_its_own_picked_picture_as_own_and_approve_keeps_the_recipe() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let refs = |v: &Value| -> Vec<String> {
+            v["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let pose_of = |cell: &str| -> Value {
+            let (st, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
+            assert_eq!(st, 200);
+            serde_json::from_str(&b).unwrap()
+        };
+        // R02 takes its look from R01, so R01 is a look anchor.
+        fs::write(pose::refs_path(&run, "R02"), r#"{"look":"R01"}"#).unwrap();
+        assert_eq!(pose::followers(&run, "R01"), vec!["R02".to_owned()]);
+        // R01 has a candidate and none picked: nothing of its own to send.
+        let v = pose_of("R01");
+        assert_eq!(
+            (&v["own_on"], &v["own_can"]),
+            (&json!(false), &json!(false))
+        );
+        let (st, v) = post(&srv, "/api/poses/R01/refs?look=chalk", json!({"own": true}));
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("@own"), "{v}");
+        assert!(!pose::own_on(&run, "R01"));
+        // A tag of that name can't be an extra picture's.
+        fs::write(run.join("refs/own.png"), b"png").unwrap();
+        assert!(extra_file(&run, "own=own.png").is_none());
+
+        // Approved from the page: the record keeps the recipe, with the
+        // paste the frame was kept with.
+        let sheet = d.path().join("sheet-01.out.png");
+        fs::write(&sheet, gp_theme::pix::Rgba::new(64, 64).png()).unwrap();
+        fs::create_dir_all(run.join("poses/R01")).unwrap();
+        fs::write(
+            pose::frame_path(&run, "R01"),
+            json!({"size": [16, 16], "paste": {
+                "sheet": sheet, "rect": [8, 8, 16, 16], "grid": [64, 64], "fit_to": [8, 8, 16, 16],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let first = pose::candidates(&run, "R01")[0].sha256.clone();
+        fs::write(
+            pose::picture(&run, "R01", &first),
+            gp_theme::pix::Rgba::new(16, 16).png(),
+        )
+        .unwrap();
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/approve?look=chalk",
+            json!({"sha256": first}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let a = pose::read(&run, "R01")
+            .unwrap()
+            .approved_recipe
+            .expect("the page's APPROVE keeps the recipe");
+        assert_eq!(a.candidate, first);
+        let p = a.paste.get().expect("the paste is kept");
+        assert_eq!((p.rect, p.fit_to), ([8, 8, 16, 16], Some([8, 8, 16, 16])));
+        let v = pose_of("R01");
+        assert!(
+            v["approved_recipe_line"]
+                .as_str()
+                .unwrap()
+                .starts_with("made with seedream5.5"),
+            "{v}"
+        );
+        assert!(
+            v["approved_recipe_text"]
+                .as_str()
+                .unwrap()
+                .contains("paste: into 8,8 16 by 16")
+        );
+
+        // Opened again to be redone: its picked picture is its own to send.
+        let (st, _) = post(&srv, "/api/poses/R01/unlock?look=chalk", json!({}));
+        assert_eq!(st, 200);
+        let v = pose_of("R01");
+        assert_eq!((&v["own_on"], &v["own_can"]), (&json!(false), &json!(true)));
+        assert!(!refs(&v).contains(&"own".to_owned()));
+        let (st, v) = post(&srv, "/api/poses/R01/refs?look=chalk", json!({"own": true}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["own_on"], true);
+        assert!(refs(&v).contains(&"own".to_owned()), "{v}");
+        assert!(pose_sent(&run, "R01").contains(&"own".to_owned()));
+        let own = pose::picture(&run, "R01", &first);
+        assert_eq!(pose_ref(&run, "R01", "own"), fs::read(&own).ok());
+        // The call sends the candidate's own file: no copy in refs/.
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: crate::theme_generate::GenerateArgs,
+        }
+        let args = || {
+            <Cli as clap::Parser>::parse_from(["gp", "mosshop", "--style", "chalk", "--enhance"]).a
+        };
+        let mut a = args();
+        call_pictures(&run, "R01", &pose_settings(&run, "R01"), &mut a);
+        assert_eq!(a.with, vec![format!("own={}", own.display())]);
+        assert_eq!(fs::read_dir(run.join("refs")).unwrap().count(), 2);
+        // It is still the anchor of the pose that follows it, and that
+        // pose sends no @own.
+        assert_eq!(pose::followers(&run, "R01"), vec!["R02".to_owned()]);
+        assert_eq!(v["anchor_of"], json!(["R02"]));
+        let mut b = args();
+        call_pictures(&run, "R02", &pose_settings(&run, "R02"), &mut b);
+        assert_eq!(b.with, vec![format!("look={}", own.display())]);
+
+        // Taken off again by its own change, the other fields as kept.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/refs?look=chalk",
+            json!({"own": false}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["own_on"], false);
+        assert!(!refs(&v).contains(&"own".to_owned()), "{v}");
+        let mut a = args();
+        call_pictures(&run, "R01", &pose_settings(&run, "R01"), &mut a);
+        assert!(a.with.is_empty(), "{:?}", a.with);
     }
 }

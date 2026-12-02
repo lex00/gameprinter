@@ -227,6 +227,15 @@ pub struct GenerateArgs {
     /// --enhance-words, which replaces it, is refused when there is one.
     #[arg(long, value_name = "WORDS", requires = "enhance")]
     pub enhance_add: Option<String>,
+    /// With --enhance, for a pose that composes its prompt from the
+    /// theme's layers: the thing in the pose the game draws itself (its
+    /// glass), by its name. The pose then sends the theme's own words about
+    /// such a thing (prompts/theme.toml's game_draws) with the name in
+    /// them, and its record keeps the name. The words themselves are the
+    /// theme's, changed only by the person in the pose editor.
+    #[arg(long, value_name = "THING", requires = "enhance")]
+    #[serde(skip)]
+    pub enhance_game_draws: Option<String>,
     /// With --enhance: send the original's silhouette too (`@outline`, the
     /// figure in black on white), asking the figure to fill it exactly.
     #[arg(long, requires = "enhance")]
@@ -472,6 +481,64 @@ fn keep_ref(run: &Path, f: &Path, sha: &str) -> Option<PathBuf> {
         fs::copy(f, &to).ok()?;
     }
     Some(to)
+}
+
+/// The rest of what a pose's call sent, for its candidate's line (GitHub
+/// issue 114): the model's settings (its ratio, quality and background as
+/// the request had them, and the result's size), each reference by its
+/// bytes' sha256 with what it was, the versions of the layers the prompt
+/// was composed from (`try_layer`: the layer whose draft it was composed
+/// with), the pose's figure box, and the call's key and task in the ledger.
+pub(crate) fn sent_with(
+    run: &Path,
+    cell: &str,
+    c: &Call,
+    try_layer: Option<&str>,
+    key: &str,
+    task: &str,
+) -> gp_mcp::pose::Sent {
+    let mut settings = BTreeMap::new();
+    settings.insert("ratio".to_owned(), c.ratio.clone());
+    if let Some(q) = &c.quality {
+        settings.insert("quality".to_owned(), q.clone());
+    }
+    if let Some(b) = &c.background {
+        settings.insert("background".to_owned(), b.clone());
+    }
+    if let Some((w, h)) = png_size(&c.out) {
+        settings.insert("size".to_owned(), format!("{w}x{h}"));
+    }
+    let figure_box = gp_mcp::pose::read(run, cell).and_then(|r| r.figure_box);
+    let references = c
+        .refs
+        .iter()
+        .filter_map(|(tag, s)| match s {
+            Source::File(f) => {
+                let sha = fs::read(f)
+                    .map(|b| {
+                        use sha2::Digest as _;
+                        hex::encode(sha2::Sha256::digest(&b))
+                    })
+                    .unwrap_or_default();
+                Some(gp_mcp::pose::sent_ref(run, cell, tag, f, &sha, figure_box))
+            }
+            Source::Call(_) => None,
+        })
+        .collect();
+    let tags: Vec<String> = c.refs.iter().map(|(t, _)| t.clone()).collect();
+    let (layers, own) = match gp_mcp::layers::made_from(run, cell, &tags, try_layer, &c.prompt) {
+        Some((l, p)) => (l, Some(p)),
+        None => (Vec::new(), None),
+    };
+    gp_mcp::pose::Sent {
+        settings,
+        references,
+        layers,
+        own,
+        call: key.to_owned(),
+        task: task.to_owned(),
+        figure_box,
+    }
 }
 
 /// A cell's call made again from its record (`CELL.enhanced.json` beside
@@ -1588,6 +1655,10 @@ pub struct Pass {
     pub failed: Vec<(String, String)>,
     pub blocked: Vec<String>,
     pub stopped: Option<String>,
+    /// Each call made, by its id: its key in the ledger and the service's
+    /// task, for the candidate's line (GitHub issue 114).
+    #[serde(skip)]
+    pub made: BTreeMap<String, (String, String)>,
 }
 
 struct Live {
@@ -1994,6 +2065,7 @@ impl Runner<'_> {
                         Ok(()) => {
                             self.tasks.insert(c.id.clone(), task.clone());
                             self.say(format!("{}: done, {}", c.id, c.out.display()));
+                            out.made.insert(c.id.clone(), (key.clone(), task.clone()));
                             out.done.push(c.id.clone());
                             finished.insert(c.id.clone());
                         }
@@ -3517,6 +3589,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                         &c.prompt,
                         a.enhance_words.is_some(),
                         a.enhance_add.as_deref(),
+                        a.enhance_game_draws.as_deref(),
                         !a.dry_run,
                     )
                     .map_err(|e| anyhow!("{e}"))?
@@ -3995,7 +4068,11 @@ fn paid_run(
                     prompt: &c.prompt,
                     refs: c.refs.iter().map(|(t, _)| t.clone()).collect(),
                 };
-                if let Err(e) = gp_mcp::pose::add_candidate(run, cell, &c.out, &made) {
+                let (key, task) = first.made.get(&c.id).cloned().unwrap_or_default();
+                let sent = sent_with(run, cell, c, a.try_layer.as_deref(), &key, &task);
+                if let Err(e) =
+                    gp_mcp::pose::add_candidate_sent(run, cell, &c.out, &made, Some(&sent))
+                {
                     runner.say(format!("{}: not kept as a candidate: {e}", c.id));
                 }
             }
@@ -5669,5 +5746,132 @@ mod tests {
             refused_slots(&v),
             (vec!["entity.player".to_owned()], "warn".to_owned())
         );
+    }
+
+    /// GitHub issue 114: a pose's candidate made by a paid run keeps what
+    /// the call sent besides its prompt: the model's settings with the
+    /// result's size, each reference by its bytes' sha256 with what it was,
+    /// the call's key in the ledger and the service's task, and gp's
+    /// version. The service is a stand-in on this machine.
+    #[test]
+    fn a_candidate_made_by_a_run_keeps_what_its_call_sent() {
+        let game = tempfile::tempdir().unwrap();
+        let sheets = manifest_dir();
+        let home = tempfile::tempdir().unwrap();
+        let run_dir = home.path().join("run");
+        fs::create_dir_all(run_dir.join("pieces")).unwrap();
+        fs::create_dir_all(run_dir.join("refs")).unwrap();
+        let (api, _said) = fake_runway_that(None);
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+            "--enhance",
+            "--no-fit",
+            "--yes",
+        ])
+        .a;
+        a.api.clone_from(&api);
+        a.poll_ms = 1;
+        a.concurrency = 1;
+        let mut piece = Rgba::new(32, 32);
+        piece.pixels.fill([255, 0, 255, 255]);
+        for y in 4..28 {
+            for x in 4..28 {
+                piece.set(x, y, [90, 50, 30, 255]);
+            }
+        }
+        let pf = run_dir.join("pieces").join("R01.png");
+        let face = run_dir.join("refs").join("face.png");
+        let out = run_dir.join("R01.enhanced.png");
+        fs::write(&pf, piece.png()).unwrap();
+        fs::write(&face, Rgba::new(4, 4).png()).unwrap();
+        let sha = |f: &Path| {
+            use sha2::Digest as _;
+            hex::encode(sha2::Sha256::digest(fs::read(f).unwrap()))
+        };
+        let call = Call {
+            id: "enhance:R01".into(),
+            kind: "cell".into(),
+            model: "seedream5.5".into(),
+            ratio: "auto_1k".into(),
+            quality: Some("high".into()),
+            background: None,
+            prompt: "Redraw @orig with the face in @face.".into(),
+            refs: vec![
+                ("orig".into(), Source::File(pf.clone())),
+                ("face".into(), Source::File(face.clone())),
+            ],
+            out,
+            paste: None,
+            credits: 2,
+            slots: Vec::new(),
+            cells: vec!["R01".into()],
+        };
+        let key = rw::Key::new("test-key-12345", "the test").unwrap();
+        let client = Client::new(&api, key);
+        let manifest = Manifest::read(sheets.path(), "high").unwrap();
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            vec![call],
+            ledger,
+            10,
+            "",
+            2,
+            &BTreeSet::new(),
+            &client,
+        )
+        .unwrap();
+        let made = gp_mcp::pose::candidates(&run_dir, "R01");
+        assert_eq!(made.len(), 1, "{}", o.text);
+        let c = &made[0];
+        assert_eq!(c.model, "seedream5.5");
+        assert_eq!(c.settings["ratio"], "auto_1k");
+        assert_eq!(c.settings["quality"], "high");
+        assert_eq!(c.settings["size"], "8x8", "the stand-in's picture");
+        assert!(!c.settings.contains_key("background"));
+        assert_eq!(c.gp, gp_mcp::pose::GP_VERSION);
+        assert_eq!(c.task, "t1");
+        assert!(c.call.starts_with("enhance:R01@"), "{}", c.call);
+        // The key is the ledger's own for the call.
+        let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap();
+        assert!(ledger.contains(&format!("\"{}\"", c.call)), "{ledger}");
+        let refs: Vec<(&str, &str, &str, &str)> = c
+            .references
+            .iter()
+            .map(|r| {
+                (
+                    r.tag.as_str(),
+                    r.from.as_str(),
+                    r.file.as_str(),
+                    r.sha256.as_str(),
+                )
+            })
+            .collect();
+        let (orig_sha, face_sha) = (sha(&pf), sha(&face));
+        assert_eq!(
+            refs,
+            vec![
+                ("orig", "orig", "", orig_sha.as_str()),
+                ("face", "file", "refs/face.png", face_sha.as_str()),
+            ]
+        );
+        // Approved, the record's recipe has them.
+        let r = gp_mcp::pose::approve(&run_dir, "R01", None).unwrap();
+        let recipe = r.approved_recipe.unwrap();
+        assert_eq!(recipe.call, c.call);
+        assert_eq!(recipe.references.get().unwrap().len(), 2);
+        assert!(!recipe.unknown().contains(&"settings"));
     }
 }

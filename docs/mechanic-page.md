@@ -1026,6 +1026,30 @@ pointing at the figure in the game:
   control of a pose no other follows. On 2026-12-01 every pose of a
   theme was made again in one run and its anchor came out in another
   style (GitHub issue 106).
+- A look anchor's own picture: an anchor can't name itself as `@look`,
+  so THIS POSE SENDS has a box for it, "@own (its own picked picture, to
+  hold its style when it is made again)" (`#pose-own-on`,
+  `pose-refs.js` `ownControl`). Ticking it sends `POST
+  api/poses/CELL/refs` with `{"own": true}`, and the pose's picked
+  candidate then goes with its calls as `@own`, from where the candidate
+  is kept, with no copy in the run's refs folder. It is listed under
+  REFERENCES SENT like any other, with its own REMOVE (`{"own":
+  false}`). The route answers 409 for a pose with no picked picture, and
+  the box says so in place of being ticked. The box is shown for a pose
+  other poses follow and for any pose that already sends `@own`; the
+  pose's reply carries `own_on` and `own_can`. A layered pose's prompt
+  gains the `ref.own` part while it is sent (theme-kit.md, "Prompts in
+  layers"; GitHub issue 110).
+- An approved pose's recipe: under the pose's name one line, "made with
+  seedream5.5, 3 references" (`#pose-recipe`, the reply's
+  `approved_recipe_line`), opens all that made the approved picture as
+  read-only text (`approved_recipe_text`): the model and its settings,
+  each reference by content, the layers' versions, the pose's own
+  parts, the figure box, the paste, the outline score, the paid call
+  and gp's version. An open pose shows none, and a pose approved before
+  the recipe was kept shows none until `gp theme pose recipe-fill`
+  writes one (theme-kit.md, "An approved pose's recipe"; GitHub issue
+  114).
 - As the game draws it: beside the picked candidate at the game's size,
   the same picture cut into the figure's parts (the pose's `parts`, from
   the run's `sheets.json`; `part_size`, the board's sprite), each part
@@ -1120,6 +1144,18 @@ the bands the page lists the shared parts this pose doesn't send
 (`#pose-left-out`): one left out has PUT BACK, and a reference's text
 whose picture isn't sent says so. An approved pose's bands, boxes and
 selects are read-only.
+
+What the game draws itself is one of the shared bands (GitHub issue
+110). A theme that keeps words for it (`game_draws`, with `{thing}` where
+a name goes) lists the part under the bands for a pose that names no
+thing: "WHAT THE GAME DRAWS ITSELF: not sent, because this pose names no
+such thing", with a small field for the name (`#pose-own-thing`), SET and
+EDIT FOR ALL. SET posts `own` with `{game_draws: "tray"}`, and the band
+then stands right after the pose sentence, labelled "WHAT THE GAME DRAWS
+ITSELF · this pose's: tray · 1 pose", with the same three things as any
+shared band and the field to rename the thing. An empty name takes the
+band out again. In PROMPTS the layer has its row whether or not any pose
+uses it yet.
 
 The layer editor (`#layer-editor`) is the same from a band and from
 PROMPTS. It holds the layer's words in a box, the poses that use the
