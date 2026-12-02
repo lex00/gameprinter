@@ -67,6 +67,14 @@ test("saving a layer says how many open poses change and how many approved keep 
   assert.match(saveStatement({ used_by: ["a", "b", "c"], approved: ["a", "b"] }), /2 approved poses keep their pictures/);
 });
 
+test("a reference's text counts the poses that send the reference, and says how many more would", () => {
+  const face = { key: "ref:face", used_by: ["R02"], approved: [], would_use: ["R01", "C01"] };
+  assert.equal(usedBy(face), "1 pose, 0 approved; 2 more poses would with the reference sent");
+  assert.equal(usedBy({ used_by: ["R02"], approved: ["R02"], would_use: ["R01"] }), "1 pose, 1 approved; 1 more pose would with the reference sent");
+  assert.equal(usedBy({ used_by: ["R01"], approved: [], would_use: [] }), "1 pose, 0 approved");
+  assert.equal(saveStatement(face), "Saving changes the next call of 1 open pose. No approved pose uses it. Saving makes no call.");
+});
+
 test("words and sentences are compared with runs of space as one", () => {
   assert.deepEqual(sentences("One. Two!\nThree (as in @orig.) four"), ["One.", "Two!", "Three (as in @orig.)", "four"]);
   assert.deepEqual(sentenceDiff("Draw him.  Keep the green ground. He rests.", "Draw him. He rests. No glow."), { added: ["No glow."], dropped: ["Keep the green ground."] });

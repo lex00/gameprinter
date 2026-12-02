@@ -585,6 +585,24 @@ pub fn uses(p: &PoseLayers, key: &str) -> bool {
     }
 }
 
+/// Whether the prompt a pose composes holds the layer key's words when its
+/// call sends the references `sent`: it [`uses`] the layer, and for a
+/// reference's text (`ref:TAG`, and a character's look features, which go
+/// in the look text) its call sends that reference. A pose that uses a
+/// reference's text and doesn't send the reference would hold it, and
+/// doesn't (GitHub issue 111: the PROMPTS list counted 36 poses for a face
+/// text 4 composed prompts held).
+pub fn holds(p: &PoseLayers, key: &str, sent: &[String]) -> bool {
+    let parts: Vec<&str> = key.splitn(3, ':').collect();
+    let goes = |tag: &str| sent.iter().any(|t| t == tag);
+    uses(p, key)
+        && match parts.as_slice() {
+            ["ref", tag] => goes(tag),
+            ["character", _, "look_features"] => goes("look"),
+            _ => true,
+        }
+}
+
 // ---------------------------------------------------------------------
 // Migration: whole prompts into layers.
 
@@ -1247,16 +1265,30 @@ fn records(run: &Path) -> Vec<pose::Record> {
 /// poses use that layer, the shared parts it doesn't send (switched off, or
 /// a reference its call doesn't send), the drafts of the layers it uses,
 /// and for an approved pose the layers whose words changed since its
-/// picture was made. None for a pose that keeps a whole prompt.
-pub fn view(run: &Path, cell: &str, sent: &[String]) -> Option<serde_json::Value> {
+/// picture was made. None for a pose that keeps a whole prompt. `sent_of`
+/// gives the references a pose's call sends: a part's count is of the poses
+/// whose composed prompt holds its layer's words ([`holds`]).
+pub fn view(
+    run: &Path,
+    cell: &str,
+    sent_of: &dyn Fn(&str) -> Vec<String>,
+) -> Option<serde_json::Value> {
     use serde_json::json;
     let (l, r, p) = of(run, cell)?;
+    let sent = &sent_of(cell);
     let c = compose(&l, &p, sent);
-    let all = records(run);
+    let all: Vec<(pose::Record, Vec<String>)> = records(run)
+        .into_iter()
+        .map(|x| {
+            let s = sent_of(&x.cell);
+            (x, s)
+        })
+        .collect();
     let users = |key: &str| -> (usize, usize) {
         let u: Vec<&pose::Record> = all
             .iter()
-            .filter(|x| x.layers.as_ref().is_some_and(|pl| uses(pl, key)))
+            .filter(|(x, s)| x.layers.as_ref().is_some_and(|pl| holds(pl, key, s)))
+            .map(|(x, _)| x)
             .collect();
         (u.len(), u.iter().filter(|x| x.approved).count())
     };
@@ -1426,7 +1458,9 @@ pub fn flatten(run: &Path, cell: &str, prompt: &str) -> Result<pose::Record, Str
 }
 
 /// The theme's layers as the PROMPTS list shows them: each layer key with
-/// its words, its draft, the poses that use it (and which are approved),
+/// its words, its draft, the poses whose composed prompt holds it
+/// (`used_by`, [`holds`]; and which are approved), the poses that would
+/// hold a reference's text if their call sent the reference (`would_use`),
 /// the approved poses made with older words than it holds now, and its
 /// versions, each with how many approved pictures were made with it.
 /// `sent_of` gives the references a pose's call sends.
@@ -1434,6 +1468,10 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
     use serde_json::json;
     let l = read(run)?;
     let all = records(run);
+    let sent: BTreeMap<&str, Vec<String>> = all
+        .iter()
+        .map(|r| (r.cell.as_str(), sent_of(&r.cell)))
+        .collect();
     let d = drafts(run);
     let mut keys = vec!["global".to_owned()];
     keys.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
@@ -1452,10 +1490,17 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
     let rows: Vec<serde_json::Value> = keys
         .iter()
         .map(|key| {
-            let users: Vec<&pose::Record> = all
+            // The poses that take the layer's words, and of them those
+            // whose composed prompt holds the words: a reference's text
+            // goes only with its reference.
+            let (users, would): (Vec<&pose::Record>, Vec<&pose::Record>) = all
                 .iter()
                 .filter(|r| r.layers.as_ref().is_some_and(|p| uses(p, key)))
-                .collect();
+                .partition(|r| {
+                    r.layers
+                        .as_ref()
+                        .is_some_and(|p| holds(p, key, &sent[r.cell.as_str()]))
+                });
             // Approved poses whose picture was made with other words than
             // the layer holds now.
             let layer_name = |p: &PoseLayers| -> Vec<String> {
@@ -1474,7 +1519,7 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
                 .filter(|r| r.approved)
                 .filter(|r| {
                     let p = r.layers.as_ref().expect("a user is layered");
-                    let c = compose(&l, p, &sent_of(&r.cell));
+                    let c = compose(&l, p, &sent[r.cell.as_str()]);
                     approved_words(run, r).is_some_and(|w| {
                         let old = older_layers(&c, &w);
                         layer_name(p).iter().any(|n| old.contains(n))
@@ -1500,6 +1545,7 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
                 "key": key, "text": text, "draft": d.get(key).map(|x| x.text.as_str()),
                 "draft_cell": d.get(key).map(|x| x.cell.as_str()),
                 "used_by": users.iter().map(|r| r.cell.as_str()).collect::<Vec<_>>(),
+                "would_use": would.iter().map(|r| r.cell.as_str()).collect::<Vec<_>>(),
                 "approved": users.iter().filter(|r| r.approved).map(|r| r.cell.as_str()).collect::<Vec<_>>(),
                 "older": older, "versions": versions,
             })
@@ -2212,7 +2258,7 @@ mod tests {
         );
         assert_eq!(v["whole_prompt_poses"], serde_json::json!(["S01"]));
         // The editor's view of a pose counts the same users.
-        let r01 = view(&run, "R01", &sent()).unwrap();
+        let r01 = view(&run, "R01", &|_| sent()).unwrap();
         let part = |slot: &str| {
             r01["parts"]
                 .as_array()
@@ -2240,7 +2286,7 @@ mod tests {
         let made_with = approve_now(&run, d.path(), "R01");
         let rec = fs::read(pose::record_path(&run, "R01")).unwrap();
         let cands = fs::read(run.join("poses/R01.candidates.jsonl")).unwrap();
-        let older = |cell: &str| view(&run, cell, &sent()).unwrap()["older"].clone();
+        let older = |cell: &str| view(&run, cell, &|_| sent()).unwrap()["older"].clone();
         assert_eq!(older("R01"), serde_json::json!([]));
         save(
             &run,
@@ -2306,11 +2352,11 @@ mod tests {
         }
         assert_eq!(read(&run).unwrap(), chalk());
         assert_eq!(
-            view(&run, "R01", &sent()).unwrap()["drafts"][key],
+            view(&run, "R01", &|_| sent()).unwrap()["drafts"][key],
             serde_json::json!({"text": draft, "cell": "R01"})
         );
         assert!(
-            view(&run, "C01", &sent()).unwrap()["drafts"]
+            view(&run, "C01", &|_| sent()).unwrap()["drafts"]
                 .as_object()
                 .unwrap()
                 .is_empty()
@@ -2363,7 +2409,7 @@ mod tests {
         .unwrap();
         assert!(!text(&run, "R01").contains(YARD_ONLY));
         assert!(text(&run, "R02").contains(YARD_ONLY));
-        let v = view(&run, "R01", &sent()).unwrap();
+        let v = view(&run, "R01", &|_| sent()).unwrap();
         let left: Vec<(&str, &str)> = v["left_out"]
             .as_array()
             .unwrap()
@@ -2389,7 +2435,7 @@ mod tests {
             text(&run, "R01").contains("Keep his head large.") && !text(&run, "R01").contains(YARD)
         );
         assert!(text(&run, "R02").contains(YARD));
-        let v = view(&run, "R01", &sent()).unwrap();
+        let v = view(&run, "R01", &|_| sent()).unwrap();
         let part = v["parts"]
             .as_array()
             .unwrap()
@@ -2536,7 +2582,7 @@ mod tests {
         assert_eq!(read(&run).unwrap().theme.global, GLOBAL);
         assert!(text(&run, "R02").contains(GLOBAL));
         assert_eq!(
-            view(&run, "R01", &sent()).unwrap()["older"],
+            view(&run, "R01", &|_| sent()).unwrap()["older"],
             serde_json::json!([])
         );
         // Another layer's saves are its own history.
@@ -2613,5 +2659,152 @@ mod tests {
             worker_call(&run, "S01", &sent(), made, true, None, true).unwrap(),
             None
         );
+    }
+
+    /// GitHub issue 111, its first part: a layered pose's reply compares
+    /// the prompt it composes now with the words that made its approved
+    /// picture, not the whole prompt its record kept from before the
+    /// layers, and shows the composed prompt as its prompt.
+    #[test]
+    fn an_approved_layered_pose_is_compared_by_the_prompt_it_composes() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        // The record still keeps what the pose sent before the layers.
+        let stale = "Draw a baker the old way.";
+        let mut r = pose::read(&run, "R01").unwrap();
+        r.prompt = stale.into();
+        pose::write(&run, &r).unwrap();
+        let made_with = approve_now(&run, d.path(), "R01");
+        let v = pose::show(&run, "R01");
+        assert_eq!(v["approved_prompt"], made_with);
+        assert_eq!(v["approved_differs"], false, "{v}");
+        assert_eq!(
+            v["approved_diff"],
+            serde_json::json!({"added": [], "dropped": []})
+        );
+        assert_eq!(v["prompt"], made_with);
+        // The reply changes nothing of the record.
+        assert_eq!(pose::read(&run, "R01").unwrap().prompt, stale);
+        // A layer saved since: the picture was made with other words, and
+        // the reply names the sentence.
+        save(
+            &run,
+            "character:baker",
+            "He is a baker: a red hat.",
+            "person",
+        )
+        .unwrap();
+        let v = pose::show(&run, "R01");
+        assert_eq!(v["approved_differs"], true);
+        assert_eq!(v["approved_diff"]["dropped"], serde_json::json!([BAKER]));
+        assert_eq!(
+            v["approved_diff"]["added"],
+            serde_json::json!(["He is a baker: a red hat."])
+        );
+        // A caller that knows what the next call sends composes with that:
+        // a reference taken off since takes its text out.
+        save(&run, "character:baker", BAKER, "person").unwrap();
+        let v = pose::show_sent(&run, "R01", Some(&tags(&["orig", "look"])));
+        assert_eq!(v["approved_differs"], true);
+        assert_eq!(v["approved_diff"]["dropped"], serde_json::json!([OUTLINE]));
+        // A pose that keeps a whole prompt is compared by it, as before.
+        let v = pose::show(&run, "S01");
+        assert_eq!(v["prompt"], "Draw a sign.");
+    }
+
+    /// GitHub issue 111, its second part: a reference's text is used by the
+    /// poses whose composed prompt holds it, the ones whose call sends that
+    /// reference; the others are listed beside them as those that would.
+    #[test]
+    fn a_reference_text_is_used_by_the_poses_that_send_the_reference() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        // R02 alone sends a face, and the cat sends no look.
+        let sent_of = |c: &str| match c {
+            "R02" => tags(&["orig", "outline", "look", "face"]),
+            "C01" => tags(&["orig", "outline"]),
+            _ => sent(),
+        };
+        let v = overview(&run, &sent_of).unwrap();
+        let row = |key: &str| {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap_or_else(|| panic!("no row {key} in {v}"))
+                .clone()
+        };
+        let cells = |x: &serde_json::Value| -> Vec<String> {
+            x.as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(row("ref:face")["used_by"], serde_json::json!(["R02"]));
+        assert_eq!(
+            row("ref:face")["would_use"],
+            serde_json::json!(["R01", "C01"])
+        );
+        assert_eq!(
+            row("ref:look")["used_by"],
+            serde_json::json!(["R01", "R02"])
+        );
+        assert_eq!(row("ref:look")["would_use"], serde_json::json!(["C01"]));
+        assert_eq!(
+            row("character:cat:look_features")["used_by"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            row("character:cat:look_features")["would_use"],
+            serde_json::json!(["C01"])
+        );
+        // The words every pose sends are counted as before.
+        assert_eq!(
+            row("global")["used_by"],
+            serde_json::json!(["R01", "R02", "C01"])
+        );
+        assert_eq!(row("global")["would_use"], serde_json::json!([]));
+        assert_eq!(row("character:cat")["used_by"], serde_json::json!(["C01"]));
+        // The count is the composed prompts that hold the text.
+        for key in ["ref:face", "ref:look", "ref:outline"] {
+            let words = shared_text(&chalk(), &own("baker", "yard", ""), &key.replace(':', "."));
+            let start = words.split('{').next().unwrap();
+            let holding: Vec<String> = ["R01", "R02", "C01"]
+                .into_iter()
+                .filter(|c| prompt(&run, c, &sent_of(c)).unwrap().text.contains(start))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(cells(&row(key)["used_by"]), holding, "{key}");
+        }
+        // A pose that leaves the face text out for itself neither uses it
+        // nor would.
+        set_own(
+            &run,
+            "R01",
+            &Own {
+                off: Some(vec!["ref.face".into()]),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        let v = overview(&run, &sent_of).unwrap();
+        let face = v["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == "ref:face")
+            .unwrap();
+        assert_eq!(face["would_use"], serde_json::json!(["C01"]));
+        // The editor's band of the text counts the same poses.
+        let r02 = view(&run, "R02", &sent_of).unwrap();
+        let band = r02["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slot"] == "ref.face")
+            .unwrap();
+        assert_eq!(band["used_by"], 1);
     }
 }

@@ -1404,6 +1404,13 @@ async function poseReferences() {
     put(`poses/${cell}.candidates.jsonl`, `${JSON.stringify({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig"], made_ms: 1 })}\n`);
   }
   put("poses/R01.toml", `cell = "R01"\nprompt = ${JSON.stringify(prompt("stands, arms down"))}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(even)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
+  // R01 has an older candidate `gp theme pose prune` took: its line is
+  // kept, marked, and its picture is gone (GitHub issue 113).
+  const prunedSha = "0".repeat(64);
+  put("poses/R01.candidates.jsonl", [
+    { sha256: prunedSha, round: 1, model: "seedream5.5", credits: 2, outline: 0.8, prompt: prompt("stands"), refs: ["orig"], made_ms: 1, pruned: true },
+    { sha256: sha(even), round: 2, model: "seedream5.5", credits: 2, outline: 0.9, prompt: prompt("stands, arms down"), refs: ["orig"], made_ms: 2 },
+  ].map((c) => `${JSON.stringify(c)}\n`).join(""));
   put("poses/R01.refs.json", { look: "R02", face: "baker-head.png", outline: true, poses: ["R02"] });
   put("poses/R02.refs.json", { look: "R01", face: "baker-head.png", outline: true, poses: ["R01"] });
 
@@ -1622,6 +1629,14 @@ async function poseReferences() {
   const made = await page.evaluate(() => document.querySelector("#pose-approved-words")?.textContent ?? "");
   if (made !== "THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE") fail(`an approved pose whose prompt made its picture says: ${JSON.stringify(made)}`);
   ok(`an approved pose's ${locked.removes.length} REMOVEs, its ${locked.opts.length} other reference controls and GENERATE are disabled, its prompt read-only`);
+  // A pruned candidate keeps its line and has no picture and nothing to
+  // pick; the one with a picture is drawn as before (GitHub issue 113).
+  const candsShown = await page.evaluate(() => [...document.querySelectorAll("#pose-panel #pose-candidates [data-sha]")].map((li) => ({
+    sha: li.dataset.sha, pruned: li.dataset.pruned === "1", img: !!li.querySelector("img"), words: li.querySelector("span").textContent, tab: li.tabIndex, on: li.classList.contains("on"),
+  })));
+  const [prunedOne, keptOne] = candsShown;
+  if (candsShown.length !== 2 || prunedOne.sha !== prunedSha || !prunedOne.pruned || prunedOne.img || prunedOne.tab === 0 || prunedOne.on || !/round 1 .*PICTURE PRUNED/.test(prunedOne.words) || keptOne.pruned || !keptOne.img || !keptOne.on) fail(`a pose with a pruned candidate lists ${JSON.stringify(candsShown)}`);
+  ok(`a pruned candidate is listed with its round and no picture ("${prunedOne.words.slice(-37)}"), can't be picked, and the approved one is drawn`);
   // A disabled APPROVE looks disabled and says why (GitHub issue 107), and
   // so does every other disabled control of the pose.
   const dim = await page.evaluate(() => {

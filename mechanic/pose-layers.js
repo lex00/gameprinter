@@ -155,9 +155,13 @@ export function saveStatement(row) {
   return `${first}${second} Saving makes no call.`;
 }
 
-/** "25 poses, 24 approved" for a layer's row. */
+/** "25 poses, 24 approved" for a layer's row: the poses whose composed
+ *  prompt holds its words. A reference's text also says how many more
+ *  poses would hold it if their call sent that reference. */
 export function usedBy(row) {
-  return `${count(row?.used_by?.length ?? 0, "pose")}, ${row?.approved?.length ?? 0} approved`;
+  const would = row?.would_use?.length ?? 0;
+  const more = would ? `; ${count(would, "more pose")} would with the reference sent` : "";
+  return `${count(row?.used_by?.length ?? 0, "pose")}, ${row?.approved?.length ?? 0} approved${more}`;
 }
 
 /** The body for api/poses/CELL/own that leaves a shared part out of the

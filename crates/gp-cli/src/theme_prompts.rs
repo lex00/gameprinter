@@ -13,7 +13,7 @@
 //!   part labelled by the layer it came from.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -74,7 +74,11 @@ pub enum PromptsCmd {
         replace: bool,
     },
     /// A theme's prompt layers as they are kept, or with CELL one pose's
-    /// composed prompt, each part labelled by the layer it came from.
+    /// composed prompt, each part labelled by the layer it came from. With
+    /// --run it reads another copy of the run, such as the one approvals
+    /// bring into the games repo (GAME/themes/NAME-src/pose-run); there,
+    /// with no options of an enhance run kept, an approved pose is
+    /// composed with the references its approved picture was made with.
     Show {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -82,6 +86,10 @@ pub enum PromptsCmd {
         theme: String,
         /// A pose: a cell of the theme's sheet (R01).
         cell: Option<String>,
+        /// A copy of the theme's run folder to read in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
     },
 }
 
@@ -222,7 +230,14 @@ fn plan(run: &Path, a: &PlanArgs) -> Result<layers::Migration> {
 
 /// One pose's composed prompt, each part under the layer it came from.
 fn show_pose(run: &Path, cell: &str) -> Result<Outcome> {
-    let sent = crate::mechanic::server::pose_sent(run, cell);
+    // A copy with no enhance options kept (the games repo's) can't say what
+    // a next call would send: an approved pose is composed with the
+    // references its approved picture was made with (GitHub issue 112).
+    let made_with = pose::read(run, cell)
+        .filter(|r| r.approved && !r.approved_refs.is_empty())
+        .filter(|_| !crate::theme_generate::enhance_args_path(run).is_file())
+        .map(|r| r.approved_refs);
+    let sent = made_with.unwrap_or_else(|| crate::mechanic::server::pose_sent(run, cell));
     let Some(c) = layers::prompt(run, cell, &sent) else {
         let whole = pose::next_prompt(run, cell).unwrap_or_default();
         return Ok(Outcome::ok(
@@ -330,8 +345,15 @@ pub fn run(cmd: &PromptsCmd, paths: &Paths) -> Result<Outcome> {
                 ),
             ))
         }
-        PromptsCmd::Show { game, theme, cell } => {
-            let run = pose::run_dir(&paths.home, game, theme);
+        PromptsCmd::Show {
+            game,
+            theme,
+            cell,
+            run,
+        } => {
+            let run = run
+                .clone()
+                .unwrap_or_else(|| pose::run_dir(&paths.home, game, theme));
             if !fs::exists(&run).unwrap_or(false) {
                 bail!("{} is not there: no run of that theme", run.display());
             }
@@ -537,6 +559,7 @@ mod tests {
                 game: "hilltop".into(),
                 theme: "chalk".into(),
                 cell: Some("R03".into()),
+                run: None,
             },
             &p,
         )

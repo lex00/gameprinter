@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, boxOnPreview, typedBox } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox } from "./pose-refs.js";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -80,6 +80,20 @@ test("a disabled APPROVE says why, and an enabled one says nothing", () => {
   assert.equal(approveWhy({ approved: false, candidates: [] }), "no candidate yet");
   assert.equal(approveWhy({ approved: false }), "no candidate yet");
   assert.equal(approveWhy({ approved: false, candidates: [{}] }), "");
+});
+
+test("a pruned candidate keeps its line and can be neither drawn nor approved", () => {
+  const old = { sha256: "aa", round: 1, model: "seedream5.5", credits: 2, outline: 0.91, pruned: true };
+  const kept = { sha256: "bb", round: 2, model: "seedream5.5", credits: 2, outline: null };
+  const v = { approved: false, candidates: [old, kept] };
+  assert.deepEqual(withPicture(v), [kept]);
+  assert.deepEqual(withPicture({}), []);
+  assert.equal(candidateWords(old), "seedream5.5 · round 1 · 2 cr · outline 91% · PICTURE PRUNED: its words are kept");
+  assert.equal(candidateWords(kept), "seedream5.5 · round 2 · 2 cr · outline -");
+  assert.equal(approveWhy(v), "");
+  assert.equal(approveWhy(v, "bb"), "");
+  assert.equal(approveWhy(v, "aa"), "that candidate's picture was pruned: pick another");
+  assert.equal(approveWhy({ approved: false, candidates: [old] }), "every candidate's picture was pruned: GENERATE a new one");
 });
 
 test("a pose's figure box is drawn on the original's preview and read from its four fields", () => {

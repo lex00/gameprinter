@@ -836,7 +836,13 @@ pointing at the figure in the game:
   and its pose record; a changed cell's kept original and piece are cut
   again from the new parts.
 - The candidates: every result with its round, model, credits and outline
-  score; the person picks one.
+  score; the person picks one. A candidate `gp theme pose prune` took
+  (`"pruned": true` on its line; [docs/theme-kit.md](theme-kit.md),
+  "Pruning old candidates") is listed with its round and the words
+  PICTURE PRUNED and no picture: it can't be picked, the server's APPROVE
+  refuses it, and the newest candidate that still has a picture is the
+  one drawn and approved by default (`pose-refs.js`, `withPicture`,
+  `candidateWords`).
 - The recipe: how the picked candidate becomes the game's picture, as
   settings gp applies the same way every time (one even scale at the
   original's height; the model's own edge unless another is chosen; the
@@ -846,8 +852,9 @@ pointing at the figure in the game:
   with the pixels outside the original's outline and those short of it
   marked. APPROVE locks the pose and puts its picture on the page. A
   disabled APPROVE says why beside it (`#pose-approve-why`): "already
-  approved: UNLOCK first", or "no candidate yet"; the words go when it
-  can be pressed (`pose-refs.js`, `approveWhy`).
+  approved: UNLOCK first", "no candidate yet", or that every candidate's
+  picture was pruned; the words go when it can be pressed
+  (`pose-refs.js`, `approveWhy`).
 - A control that can't be used looks it: every disabled button, select
   and input of the page is dimmed (opacity 0.45) with the default cursor
   (`mechanic/screen.css`), the pose editor's as the cards'; `#record`
@@ -883,7 +890,14 @@ pointing at the figure in the game:
   lines, which the fit drops; row pose-approve-reverts-landed-theme-lines),
   and the pose's record (`poses/CELL.toml`, its candidates, refs,
   frame.json and the picked picture as `kept/SHA.png`, no picture of the
-  original's) into `GAME/themes/NAME-src/pose-run/`. The patch is kept in
+  original's) into `GAME/themes/NAME-src/pose-run/`, with the run's
+  prompt layers as they stand (`prompts/theme.toml`, each scene's and
+  character's file and `prompts/history.jsonl`; not the drafts) and each
+  picture of the run's `refs/` the pose's references file names (its
+  face, its extra pictures), so a layered pose's record composes its
+  approved prompt in the repo's copy
+  (`approve_card::tests::an_approvals_patch_brings_the_layers_its_prompt_composes_from`;
+  GitHub issue 112). The patch is kept in
   `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
   the card as `repo_card` (`{error}` when none could be made). The card
   asks the person nothing: they approved the picture in the editor and it
@@ -937,7 +951,12 @@ pointing at the figure in the game:
   reply carries them while it is approved, with `approved_differs` (the
   two prompts compared with each run of space as one) and
   `approved_diff` (`added` and `dropped`: the sentences the record's
-  prompt has and the picture's had not, and the other way round). For a
+  prompt has and the picture's had not, and the other way round). A
+  layered pose is compared by the prompt it composes now, with the
+  references its next call sends, and not by the whole prompt its record
+  kept from before the layers
+  (`layers::tests::an_approved_layered_pose_is_compared_by_the_prompt_it_composes`;
+  GitHub issue 111). For a
   pose approved before they were kept, the reply reads them from the
   picked candidate's line and writes nothing. Above the prompt box the
   page says THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE, or, where
@@ -1127,7 +1146,16 @@ an older one saves its words again as a new version; nothing is removed.
 PROMPTS (`#prompts-open`, beside POSES) lists every layer with its
 used-by count and EDIT, the approved poses made with older words than the
 layer now holds as thumbnails that open the pose, and the poses that keep
-a whole prompt of their own. For a theme with no layers it says so and
+a whole prompt of their own. A layer's count is of the poses whose
+composed prompt holds its words (`used_by`). A reference's text goes only
+with its reference, so its count is of the poses that send it, and the
+row adds how many more would hold the text with the reference sent
+(`would_use`): "4 poses, 3 approved; 32 more poses would with the
+reference sent". A band's count in the composed view is the same number.
+Until 2026-12-02 a reference's text counted every pose that had not left
+it out, 36 for a face text four prompts held (GitHub issue 111;
+`layers::tests::a_reference_text_is_used_by_the_poses_that_send_the_reference`).
+For a theme with no layers it says so and
 names `gp theme prompts plan`, which reports what would lift to which
 layer and writes nothing.
 

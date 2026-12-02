@@ -578,6 +578,15 @@ pub fn look_of(run: &Path, cell: &str) -> Option<String> {
 /// call copies whatever it becomes (GitHub issue 106: an anchor made again
 /// in a batch came out in another style).
 pub fn followers(run: &Path, cell: &str) -> Vec<String> {
+    cells_of(run)
+        .into_iter()
+        .filter(|c| c != cell && look_of(run, c).as_deref() == Some(cell))
+        .collect()
+}
+
+/// Every pose of the run: the cells of its sheets in their order, then any
+/// pose with a record and no cell in the sheets as they are now.
+fn cells_of(run: &Path) -> Vec<String> {
     let mut cells: Vec<String> = sheet_cells(&run.join("sheets"))
         .iter()
         .filter_map(|c| c["cell"].as_str().map(str::to_owned))
@@ -599,9 +608,6 @@ pub fn followers(run: &Path, cell: &str) -> Vec<String> {
         }
     }
     cells
-        .into_iter()
-        .filter(|c| c != cell && look_of(run, c).as_deref() == Some(cell))
-        .collect()
 }
 
 /// The whole prompt the pose's next call sends: a character's pose made of
@@ -663,6 +669,15 @@ pub struct Candidate {
     /// When it was made, in ms since the epoch.
     #[serde(default)]
     pub made_ms: u64,
+    /// Its picture was taken away by [`prune`] (`gp theme pose prune`): the
+    /// line stays for its words, and it can be neither picked nor approved.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pruned: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A name safe as a file's: letters, digits, `.`, `-` and `_`, the rest
@@ -766,6 +781,16 @@ pub fn add_candidate(
     };
     let have = candidates(run, cell);
     if let Some(c) = have.iter().find(|c| c.sha256 == sha) {
+        // The same picture made again after a prune took it: it is back.
+        if c.pruned {
+            let pic = picture(run, cell, &sha);
+            fs::write(&pic, &bytes).map_err(|e| format!("writing {}: {e}", pic.display()))?;
+            mark_pruned(run, cell, std::slice::from_ref(&sha), false)?;
+            return Ok(Candidate {
+                pruned: false,
+                ..c.clone()
+            });
+        }
         return Ok(c.clone());
     }
     let pic = picture(run, cell, &sha);
@@ -782,6 +807,7 @@ pub fn add_candidate(
         prompt: made.prompt.to_owned(),
         refs: made.refs.clone(),
         made_ms: now_ms(),
+        pruned: false,
     };
     let f = candidates_path(run, cell);
     let mut out = fs::OpenOptions::new()
@@ -796,8 +822,18 @@ pub fn add_candidate(
 
 /// The pose as the panel shows it: its record, or one seeded from its
 /// last candidate (the prompt its call sent, its model and references),
-/// with every candidate.
+/// with every candidate. A pose that composes its prompt from the theme's
+/// layers shows the composed prompt, with the references its approved
+/// picture was made with for an approved pose and its record's for any
+/// other ([`show_sent`] takes the references a caller knows).
 pub fn show(run: &Path, cell: &str) -> Value {
+    show_sent(run, cell, None)
+}
+
+/// [`show`], with the references the pose's next call sends, by tag, when
+/// the caller knows them (the page server does, from the run's options): a
+/// layered pose's prompt is composed with them.
+pub fn show_sent(run: &Path, cell: &str, sent: Option<&[String]>) -> Value {
     let cands = candidates(run, cell);
     let rec = read(run, cell).unwrap_or_else(|| {
         let last = cands.last();
@@ -822,22 +858,40 @@ pub fn show(run: &Path, cell: &str) -> Value {
             v["starts_from"] = json!(a.cell);
         }
     }
-    // An approved pose shows the words that made its picture beside its
-    // record's prompt, and how the two differ: the record's own, or, for
-    // one approved before they were kept, its picked candidate's line.
-    if rec.approved {
+    // The words that made an approved pose's picture and the references
+    // that call sent: the record's own, or, for one approved before they
+    // were kept, its picked candidate's line.
+    let made_with = rec.approved.then(|| {
         let line = cands.iter().find(|c| c.sha256 == rec.picked);
-        let (words, refs) = if rec.approved_prompt.is_empty() {
+        if rec.approved_prompt.is_empty() {
             (
                 line.map(|c| c.prompt.clone()).unwrap_or_default(),
                 line.map(|c| c.refs.clone()).unwrap_or_default(),
             )
         } else {
             (rec.approved_prompt.clone(), rec.approved_refs.clone())
+        }
+    });
+    // A layered pose's prompt is the one composed from the theme's layers
+    // as they are now: its record's `prompt` is only what it sent before,
+    // and comparing that with the approved words said nearly every approved
+    // layered pose was made with other words (GitHub issue 111).
+    let composed = rec.layers.as_ref().and_then(|p| {
+        let l = crate::layers::read(run)?;
+        let sent = match (sent, &made_with) {
+            (Some(s), _) => s.to_vec(),
+            (None, Some((_, refs))) => refs.clone(),
+            (None, None) => rec.refs.clone(),
         };
+        Some(crate::layers::compose(&l, p, &sent).text)
+    });
+    let now = composed.as_deref().unwrap_or(&rec.prompt);
+    // An approved pose shows the words that made its picture beside the
+    // prompt its next call would send, and how the two differ.
+    if let Some((words, refs)) = made_with {
         if !words.trim().is_empty() {
-            let d = changed_sentences(&words, &rec.prompt);
-            v["approved_differs"] = json!(plain(&words) != plain(&rec.prompt));
+            let d = changed_sentences(&words, now);
+            v["approved_differs"] = json!(plain(&words) != plain(now));
             v["approved_diff"] = json!({"added": d.added, "dropped": d.dropped});
             v["approved_prompt"] = json!(words);
             v["approved_refs"] = json!(refs);
@@ -861,6 +915,10 @@ pub fn show(run: &Path, cell: &str) -> Value {
         v["shared"] = json!(c.shared(cell).join("\n"));
         v["character_record"] = json!(c);
     }
+    if let Some(text) = &composed {
+        v["prompt"] = json!(text);
+    }
+    // Every candidate, a pruned one with its mark and no picture.
     v["candidates"] = json!(cands);
     // The poses that take their look from this one: with any it is a look
     // anchor, made again only on its own (GitHub issue 106).
@@ -993,6 +1051,12 @@ pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, Stri
         Some(s) => format!("{cell} has no candidate {s}"),
         None => format!("{cell} has no candidate to approve: make one first"),
     })?;
+    if c.pruned {
+        return Err(format!(
+            "{cell}: candidate {} was pruned, so its picture is gone and it can't be approved; its words are still in the pose's candidates",
+            c.sha256
+        ));
+    }
     let mut r = read(run, cell).unwrap_or_else(|| Record {
         cell: cell.to_owned(),
         ..Record::default()
@@ -1013,6 +1077,249 @@ pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, Stri
     r.approved_refs.clone_from(&c.refs);
     write(run, &r)?;
     Ok(r)
+}
+
+/// Sets or clears the pruned mark on the pose's candidates `shas`, every
+/// other line of `poses/CELL.candidates.jsonl` left byte for byte.
+fn mark_pruned(run: &Path, cell: &str, shas: &[String], on: bool) -> Result<(), String> {
+    let f = candidates_path(run, cell);
+    let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut out = String::new();
+    for l in text.lines() {
+        match serde_json::from_str::<Value>(l) {
+            Ok(mut v)
+                if v["sha256"]
+                    .as_str()
+                    .is_some_and(|s| shas.iter().any(|x| x == s)) =>
+            {
+                if on {
+                    v["pruned"] = json!(true);
+                } else if let Some(o) = v.as_object_mut() {
+                    o.remove("pruned");
+                }
+                out.push_str(&v.to_string());
+            }
+            _ => out.push_str(l),
+        }
+        out.push('\n');
+    }
+    // Whole or not at all: a reader never sees half a file.
+    let tmp = f.with_extension("jsonl.pruning");
+    fs::write(&tmp, out).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &f).map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+/// One candidate a prune takes away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Gone {
+    pub cell: String,
+    pub sha256: String,
+    pub round: u32,
+    /// Its picture's size, 0 when the file was gone already.
+    pub bytes: u64,
+}
+
+/// An older candidate a prune leaves because something uses its picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InUse {
+    pub cell: String,
+    pub sha256: String,
+    pub round: u32,
+    pub why: String,
+}
+
+/// What a prune takes and leaves ([`prune`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Prune {
+    /// The candidates whose pictures go, in the poses' order, oldest first.
+    pub goes: Vec<Gone>,
+    /// Their pictures' bytes together.
+    pub bytes: u64,
+    /// The older candidates left because their picture is in use.
+    pub in_use: Vec<InUse>,
+    /// How many approved poses were looked at.
+    pub approved: usize,
+    /// Whether anything was written (false: a list only).
+    pub written: bool,
+}
+
+fn file_sha(f: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = fs::read(f).ok()?;
+    Some(
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// The picture a pose gives as another's `@look`: its record's picked
+/// candidate, else its last.
+fn picked_or_last(run: &Path, cell: &str) -> Option<String> {
+    read(run, cell)
+        .map(|r| r.picked)
+        .filter(|p| !p.is_empty())
+        .or_else(|| candidates(run, cell).pop().map(|c| c.sha256))
+}
+
+/// The candidate of `look` that was its picture when a call made at `at_ms`
+/// sent it as `@look`, as near as the run records it: the newest made by
+/// then whose bytes the run kept as a reference a call sent
+/// (`RUN/kept/SHA.png`), else the newest made by then. None when the time
+/// isn't known.
+fn look_then(run: &Path, look: &str, at_ms: u64) -> Option<String> {
+    if at_ms == 0 {
+        return None;
+    }
+    let by_then: Vec<Candidate> = candidates(run, look)
+        .into_iter()
+        .filter(|c| c.made_ms <= at_ms && !c.pruned)
+        .collect();
+    let sent = |c: &&Candidate| {
+        run.join("kept")
+            .join(format!("{}.png", safe(&c.sha256)))
+            .is_file()
+    };
+    by_then
+        .iter()
+        .rev()
+        .find(sent)
+        .or(by_then.last())
+        .map(|c| c.sha256.clone())
+}
+
+/// The candidates' pictures something uses as a reference, each (pose,
+/// sha256) with why: the picture a pose's look resolves to now
+/// ([`look_of`]), and for an approved pose whose approved picture was made
+/// with a look, the picture that look was then ([`look_then`]).
+fn pictures_in_use(
+    run: &Path,
+    cells: &[String],
+) -> std::collections::BTreeMap<(String, String), String> {
+    let mut out = std::collections::BTreeMap::new();
+    for c in cells {
+        let Some(l) = look_of(run, c) else {
+            continue;
+        };
+        if let Some(sha) = picked_or_last(run, &l) {
+            out.entry((l.clone(), sha))
+                .or_insert_with(|| format!("{c}'s look"));
+        }
+        let Some(r) = read(run, c).filter(|r| r.approved) else {
+            continue;
+        };
+        let line = candidates(run, c)
+            .into_iter()
+            .find(|x| x.sha256 == r.picked);
+        let refs = if r.approved_refs.is_empty() {
+            line.as_ref().map(|x| x.refs.clone()).unwrap_or_default()
+        } else {
+            r.approved_refs.clone()
+        };
+        if refs.iter().any(|t| t == "look")
+            && let Some(sha) = look_then(run, &l, line.map_or(0, |x| x.made_ms))
+        {
+            out.entry((l, sha))
+                .or_insert_with(|| format!("the look {c}'s approved picture was made with"));
+        }
+    }
+    out
+}
+
+/// Takes away a theme run's old candidates (`gp theme pose prune`; GitHub
+/// issue 113): for each approved pose, the pictures of the candidates made
+/// before its approved one. With `write` each picture
+/// (`poses/CELL/SHA.png`) is removed and its line in
+/// `poses/CELL.candidates.jsonl` stays, marked `"pruned": true`, so the
+/// words every round sent are still on record; without it nothing is
+/// written and the reply lists what would go.
+///
+/// Left as they are: the approved candidate and every candidate made after
+/// it; the newest `keep` of the older ones; a picture another pose's look
+/// resolves to, or was when that pose's approved picture was made
+/// ([`pictures_in_use`]); a candidate whose bytes a file in the run's
+/// `refs/` holds (a face or an extra reference copied from it); and every
+/// candidate of a pose that isn't approved, a layer's draft tried on one
+/// among them, since a try is made only on an open pose. The run's
+/// `ledger.jsonl` and its `kept/` folder are never touched, so what was
+/// paid stays on record and a call can still be replayed.
+pub fn prune(run: &Path, keep: usize, write: bool) -> Result<Prune, String> {
+    let cells = cells_of(run);
+    let used = pictures_in_use(run, &cells);
+    // The run's reference files by their bytes' sha256.
+    let mut copies = std::collections::BTreeMap::new();
+    for e in fs::read_dir(run.join("refs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let (true, Some(sha)) = (e.path().is_file(), file_sha(&e.path())) {
+            copies
+                .entry(sha)
+                .or_insert_with(|| e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    let mut out = Prune {
+        written: write,
+        ..Prune::default()
+    };
+    for cell in &cells {
+        let Some(r) = read(run, cell).filter(|r| r.approved && !r.picked.is_empty()) else {
+            continue;
+        };
+        let cands = candidates(run, cell);
+        // A pose whose approved candidate isn't among its lines keeps all.
+        let Some(at) = cands.iter().position(|c| c.sha256 == r.picked) else {
+            continue;
+        };
+        out.approved += 1;
+        let older: Vec<&Candidate> = cands[..at].iter().filter(|c| !c.pruned).collect();
+        let mut gone = Vec::new();
+        for c in &older[..older.len().saturating_sub(keep)] {
+            let why = used
+                .get(&(cell.clone(), c.sha256.clone()))
+                .cloned()
+                .or_else(|| {
+                    copies
+                        .get(&c.sha256)
+                        .map(|n| format!("refs/{n} is a copy of it"))
+                });
+            if let Some(why) = why {
+                out.in_use.push(InUse {
+                    cell: cell.clone(),
+                    sha256: c.sha256.clone(),
+                    round: c.round,
+                    why,
+                });
+                continue;
+            }
+            let bytes = fs::metadata(picture(run, cell, &c.sha256)).map_or(0, |m| m.len());
+            out.bytes += bytes;
+            out.goes.push(Gone {
+                cell: cell.clone(),
+                sha256: c.sha256.clone(),
+                round: c.round,
+                bytes,
+            });
+            gone.push(c.sha256.clone());
+        }
+        if !write || gone.is_empty() {
+            continue;
+        }
+        // The mark first: a line marked with its picture still there is a
+        // leftover file, the other way round a candidate with no picture.
+        mark_pruned(run, cell, &gone, true)?;
+        for sha in &gone {
+            let f = picture(run, cell, sha);
+            match fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("removing {}: {e}", f.display())),
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The cells of a sheets folder's `sheets.json`, as JSON.
@@ -1952,5 +2259,168 @@ mod tests {
         assert!(marks("R04").is_empty());
         // The pose's reply carries them.
         assert_eq!(show(&run, "R01")["marks"][1]["mark"], marks("R01")[1].1);
+    }
+
+    /// GitHub issue 113: a prune takes the pictures of an approved pose's
+    /// candidates made before its approved one and keeps their lines,
+    /// marked; a picture in use as a reference, the approved candidate,
+    /// every later one and an open pose's all stay, and so does the ledger.
+    #[test]
+    fn a_prune_takes_the_candidates_older_than_the_approved_one_unless_in_use() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "rooftop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[{"cell":"R01"},{"cell":"R02"},{"cell":"R03"},{"cell":"R04"},{"cell":"R05"}]}]}"#,
+        )
+        .unwrap();
+        // A candidate made at `at`, its picture's bytes its own name.
+        let put = |cell: &str, round: u32, at: u64, refs: &[&str]| -> String {
+            let bytes = format!("{cell} picture {round}");
+            let sha = sha_of(&bytes);
+            let pic = picture(&run, cell, &sha);
+            fs::create_dir_all(pic.parent().unwrap()).unwrap();
+            fs::write(&pic, &bytes).unwrap();
+            let line = json!({"sha256": sha, "round": round, "model": "seedream5.5", "credits": 2,
+                "prompt": format!("Words of round {round}."), "refs": refs, "made_ms": at});
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(candidates_path(&run, cell))
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+            sha
+        };
+        let has = |cell: &str, sha: &str| picture(&run, cell, sha).is_file();
+        // R01: three older candidates, the fourth approved, a fifth after.
+        let r1: Vec<String> = (1..=5u32)
+            .map(|n| put("R01", n, u64::from(n) * 10, &["orig"]))
+            .collect();
+        approve(&run, "R01", Some(&r1[3])).unwrap();
+        // R02 takes its look from R01, and its approved picture was made
+        // when R01's picture was the second: a call sent it, so the run
+        // kept its bytes as a reference.
+        let r2 = put("R02", 1, 25, &["orig", "look"]);
+        fs::write(refs_path(&run, "R02"), r#"{"look":"R01"}"#).unwrap();
+        approve(&run, "R02", Some(&r2)).unwrap();
+        fs::create_dir_all(run.join("kept")).unwrap();
+        fs::write(
+            run.join("kept").join(format!("{}.png", r1[1])),
+            "R01 picture 2",
+        )
+        .unwrap();
+        // R03: its older candidate was copied into refs/ as a face.
+        let r3: Vec<String> = (1..=2u32)
+            .map(|n| put("R03", n, u64::from(n) * 10, &["orig"]))
+            .collect();
+        approve(&run, "R03", Some(&r3[1])).unwrap();
+        fs::create_dir_all(run.join("refs")).unwrap();
+        fs::write(run.join("refs/face.png"), "R03 picture 1").unwrap();
+        // R04 is open: nothing of it goes.
+        let r4: Vec<String> = (1..=3u32)
+            .map(|n| put("R04", n, u64::from(n) * 10, &["orig"]))
+            .collect();
+        // R05: three older candidates and nothing using them.
+        let r5: Vec<String> = (1..=4u32)
+            .map(|n| put("R05", n, u64::from(n) * 10, &["orig"]))
+            .collect();
+        approve(&run, "R05", Some(&r5[3])).unwrap();
+        fs::write(run.join("ledger.jsonl"), "{\"event\":\"downloaded\"}\n").unwrap();
+        let lines = |cell: &str| fs::read_to_string(candidates_path(&run, cell)).unwrap();
+        let was = (lines("R01"), lines("R04"));
+
+        // Without the word to write: the list and the bytes, nothing gone.
+        let listed = prune(&run, 0, false).unwrap();
+        let went = |p: &Prune| -> Vec<(String, String)> {
+            p.goes
+                .iter()
+                .map(|g| (g.cell.clone(), g.sha256.clone()))
+                .collect()
+        };
+        let all = vec![
+            ("R01".to_owned(), r1[0].clone()),
+            ("R01".to_owned(), r1[2].clone()),
+            ("R05".to_owned(), r5[0].clone()),
+            ("R05".to_owned(), r5[1].clone()),
+            ("R05".to_owned(), r5[2].clone()),
+        ];
+        assert_eq!(went(&listed), all);
+        assert_eq!(listed.bytes, 5 * "R01 picture 1".len() as u64);
+        assert_eq!(listed.approved, 4);
+        assert!(!listed.written);
+        assert_eq!((lines("R01"), lines("R04")), was);
+        assert!(r1.iter().all(|s| has("R01", s)));
+        let why: Vec<(&str, &str)> = listed
+            .in_use
+            .iter()
+            .map(|u| (u.cell.as_str(), u.why.as_str()))
+            .collect();
+        assert_eq!(
+            why,
+            [
+                ("R01", "the look R02's approved picture was made with"),
+                ("R03", "refs/face.png is a copy of it"),
+            ]
+        );
+        assert_eq!(listed.in_use[0].sha256, r1[1]);
+        // The newest of the older ones kept on request.
+        assert_eq!(
+            went(&prune(&run, 2, false).unwrap()),
+            [
+                ("R01".to_owned(), r1[0].clone()),
+                ("R05".to_owned(), r5[0].clone())
+            ]
+        );
+
+        // Written: the pictures go, the lines stay with their mark.
+        let done = prune(&run, 0, true).unwrap();
+        assert_eq!(went(&done), all);
+        assert!(done.written);
+        assert!(!has("R01", &r1[0]) && !has("R01", &r1[2]));
+        assert!(has("R01", &r1[1]), "another pose's look stays");
+        assert!(has("R01", &r1[3]), "the approved candidate stays");
+        assert!(has("R01", &r1[4]), "a candidate made after it stays");
+        assert!(has("R03", &r3[0]), "a picture refs/ holds a copy of stays");
+        assert!(r4.iter().all(|s| has("R04", s)), "an open pose keeps all");
+        assert!(r5[..3].iter().all(|s| !has("R05", s)) && has("R05", &r5[3]));
+        let c = candidates(&run, "R01");
+        assert_eq!(
+            c.iter().map(|x| x.pruned).collect::<Vec<_>>(),
+            [true, false, true, false, false]
+        );
+        assert_eq!(c[0].prompt, "Words of round 1.");
+        assert_eq!(c[0].round, 1);
+        assert_eq!(lines("R04"), was.1);
+        assert_eq!(
+            fs::read_to_string(run.join("ledger.jsonl")).unwrap(),
+            "{\"event\":\"downloaded\"}\n"
+        );
+        assert!(run.join("kept").join(format!("{}.png", r1[1])).is_file());
+        // The record is as it was, and its reply marks the pruned ones.
+        let rec = read(&run, "R01").unwrap();
+        assert!(rec.approved && rec.picked == r1[3]);
+        let v = show(&run, "R01");
+        assert_eq!(v["candidates"][0]["pruned"], true);
+        assert!(v["candidates"][1].get("pruned").is_none());
+        assert_eq!(v["candidates"].as_array().unwrap().len(), 5);
+        // Nothing more to take the second time.
+        let again = prune(&run, 0, true).unwrap();
+        assert!(again.goes.is_empty() && again.bytes == 0);
+        // A pruned candidate can't be approved, and the next round's number
+        // still follows the last.
+        let mut open = rec;
+        open.approved = false;
+        write(&run, &open).unwrap();
+        let e = approve(&run, "R01", Some(&r1[0])).unwrap_err();
+        assert!(e.contains("pruned"), "{e}");
+        let next = d.path().join("next.png");
+        fs::write(&next, b"a sixth").unwrap();
+        assert_eq!(
+            add_candidate(&run, "R01", &next, &made("More words."))
+                .unwrap()
+                .round,
+            6
+        );
     }
 }

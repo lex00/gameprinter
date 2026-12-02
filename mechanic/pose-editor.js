@@ -19,7 +19,7 @@
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, boxOnPreview, typedBox } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -176,7 +176,7 @@ function drawResult(v) {
   // A pose nobody has picked for yet has "" as its picked: its newest
   // candidate is drawn (with ?? the empty word won, and the figure stayed
   // blank until the pose was approved).
-  const sha = picked || v.picked || v.candidates?.at(-1)?.sha256;
+  const sha = picked || v.picked || withPicture(v).at(-1)?.sha256;
   if (!sha) return;
   const img = new Image();
   img.onload = () => {
@@ -525,7 +525,7 @@ function render(v) {
     li.append(frame, t);
     ol.append(li);
     // The frame takes the shape of the newest result's picture.
-    const last = (v.candidates ?? []).at(-1);
+    const last = withPicture(v).at(-1);
     if (last) {
       const probe = new Image();
       probe.onload = () => { frame.style.aspectRatio = `${probe.naturalWidth}/${probe.naturalHeight}`; };
@@ -539,6 +539,21 @@ function render(v) {
     li.dataset.model = c.model;
     li.dataset.credits = c.credits;
     li.dataset.outline = c.outline ?? "";
+    const t = document.createElement("span");
+    t.textContent = candidateWords(c);
+    // A candidate `gp theme pose prune` took: its line with no picture,
+    // and nothing to pick (GitHub issue 113).
+    if (c.pruned) {
+      li.dataset.pruned = "1";
+      li.title = "Its picture was pruned as older than the approved one. Its prompt is still in the pose's candidates.";
+      li.style.cssText = "max-width:200px;font-size:12px;opacity:0.6";
+      const gone = document.createElement("div");
+      gone.style.cssText = "height:64px;width:96px;border:1px dashed currentColor;display:flex;align-items:center;justify-content:center";
+      gone.textContent = "NO PICTURE";
+      li.append(gone, t);
+      ol.append(li);
+      continue;
+    }
     li.tabIndex = 0;
     li.classList.toggle("on", c.sha256 === (picked ?? v.picked));
     const img = new Image();
@@ -547,8 +562,6 @@ function render(v) {
     img.style.cssText = "height:256px;display:block";
     li.style.cssText = "cursor:pointer;max-width:200px;font-size:12px";
     li.style.outline = c.sha256 === (picked ?? v.picked) ? "3px solid #ff0" : "";
-    const t = document.createElement("span");
-    t.textContent = `${c.model} · round ${c.round} · ${c.credits} cr · outline ${c.outline == null ? "-" : `${Math.round(c.outline * 100)}%`}`;
     li.append(img, t);
     li.addEventListener("click", () => { picked = c.sha256; render(shown); });
     ol.append(li);
@@ -557,7 +570,7 @@ function render(v) {
   const m = v.making;
   $("pose-making").textContent = m?.state === "making" ? "MAKING..." : m?.state === "failed" ? `the last GENERATE failed: ${m.why ?? ""}` : "";
   $("pose-generate").disabled = !!v.approved || m?.state === "making";
-  const why = approveWhy(v);
+  const why = approveWhy(v, picked);
   $("pose-approve").disabled = !!why;
   // UNLOCK opens an approved pose again, to redo it.
   let u = $("pose-unlock");
@@ -950,7 +963,7 @@ $("pose-fb-clear").addEventListener("click", () => void sendFigureBox(null));
 $("pose-approve").addEventListener("click", async () => {
   if (!open) return;
   $("pose-making").textContent = "APPROVING: fitting it into the theme...";
-  const v = await post("approve", { sha256: picked ?? shown?.candidates?.at(-1)?.sha256 });
+  const v = await post("approve", { sha256: picked ?? withPicture(shown).at(-1)?.sha256 });
   if (v) { render(v); void list(); }
 });
 

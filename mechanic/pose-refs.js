@@ -80,10 +80,27 @@ export function anchorAsk(v) {
 
 /** The references a prompt names, each @tag once, in order. */
 /** Why APPROVE can't be pressed, said beside it; "" when it can. */
-export function approveWhy(v) {
+export function approveWhy(v, picked = null) {
   if (v?.approved) return "already approved: UNLOCK first";
-  if (!(v?.candidates ?? []).length) return "no candidate yet";
+  const all = v?.candidates ?? [];
+  if (!all.length) return "no candidate yet";
+  if (!withPicture(v).length) return "every candidate's picture was pruned: GENERATE a new one";
+  if (picked && all.find((c) => c.sha256 === picked)?.pruned) return "that candidate's picture was pruned: pick another";
   return "";
+}
+
+/** The pose's candidates that still have a picture. One `gp theme pose
+ *  prune` took keeps its line (its round, its words) and has none, so it
+ *  is neither drawn, picked nor approved. */
+export function withPicture(v) {
+  return (v?.candidates ?? []).filter((c) => !c.pruned);
+}
+
+/** The line under a candidate: its model, round, credits and outline
+ *  score, and for a pruned one that its picture is gone. */
+export function candidateWords(c) {
+  const made = `${c.model} · round ${c.round} · ${c.credits} cr · outline ${c.outline == null ? "-" : `${Math.round(c.outline * 100)}%`}`;
+  return c.pruned ? `${made} · PICTURE PRUNED: its words are kept` : made;
 }
 
 /** A pose's figure box ([x, y, w, h] in its original's own pixels) as the

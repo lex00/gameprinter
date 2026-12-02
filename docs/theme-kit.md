@@ -557,9 +557,12 @@ Donkey Kong with kitTK's sheets of 2026-11-03 (riso-site): 13 calls, 176 credits
 | `plan.json`, `estimate.txt` | The last plan and estimate |
 | `requests/` | The body of every request sent, with no key |
 | `run.lock` | The process id of the run using the folder; a second run on it is refused while the first is alive |
+| `piece-themes/PID-N/` | With `--enhance --theme`: the view of the theme holding only its cut rules that one call cuts its pieces through, a folder of that call's own, removed when its pieces are cut |
 | `theme/`, `contact.png` | The fitted theme and its contact sheet |
 
 Run the same command again to continue. A call whose result is downloaded is never made again (unless `--again`); a task that was in flight is polled, not made again; a task that succeeded and wasn't downloaded is fetched again for a fresh URL. A call that changed (a new prompt, a new reference) has a new key and is made. The one gap is a kill between the request and the line that names its task: the call is counted as held at its estimate and made again, so it may be paid twice. That window is the time of one HTTP reply.
+
+The pose editor's GENERATE runs each pose's call in a thread of gp serve, so calls for different poses of one run go at the same time; a second GENERATE of a pose still being made is refused. Until 2026-12-02 every call built its view of the theme in the one folder `RUN/piece-theme`, removing it first. Two calls started together took turns emptying and filling it, and the one that linked a file the other had just linked failed with only "File exists (os error 17)", after which the pose made alone worked (GitHub issue 104, six poses sent at once). Each call now has a folder of its own, and a failure there names the file. A GENERATE also leaves the run's kept options (`poses/enhance.json`) as they are: it used to write its pose's options there and put the run's back when it ended, so a GENERATE of another pose started in between read one pose's options as the run's. The test is `theme_generate::tests::calls_started_together_on_one_run_each_get_their_own_view_of_the_theme`.
 
 ### Approved characters
 
@@ -672,6 +675,25 @@ A pose can say where its figure is: `figure_box = [x, y, w, h]` in its record (`
 
 The tests are `theme_generate::tests::a_pose_with_a_figure_box_stands_its_figure_on_the_boxs_bottom_row` (a made-up piece three tiles tall, results with the figure drawn 3% high and 3% short; without the box the paste is byte for byte the point for point one), `a_pose_with_a_figure_box_has_its_outline_cut_and_scored_inside_the_box`, `pose::tests::a_poses_figure_box_is_kept_in_its_record_and_locked_with_it` and `mechanic::server::tests::a_poses_figure_box_is_set_from_the_page_and_approve_places_by_it`. The box does not change what `gp theme fit --large` cuts from the cell, and it is not used for a part sent alone with `--part-box` or for a frame cut with `--slices`.
 
+### Pruning old candidates
+
+Every result a call makes for a pose is kept as a candidate, its picture in `RUN/poses/CELL/SHA.png` and a line in `RUN/poses/CELL.candidates.jsonl`. Nothing cleared them: on 2026-12-02 one run held 249 candidate pictures (345 MB) for 36 poses, 202 of them (281 MB) older than their pose's approved picture (GitHub issue 113).
+
+`gp theme pose prune GAME THEME` lists, for each approved pose, the candidates made before its approved one, with each picture's size and the sum, and writes nothing. With `--write` it removes those pictures. A pruned candidate's line stays in the pose's candidates with `"pruned": true`, so the round, the model, the credits and the prompt every call sent are still on record; only the picture goes. `--keep N` leaves the newest N of the older candidates of each pose (0 unless given).
+
+| Left as it is | Why |
+|---|---|
+| The approved candidate and every candidate made after it | The pose's picture, and what was tried since |
+| The picture another pose's look resolves to now | That pose's next call sends it as `@look` |
+| The picture a look was when an approved pose's picture was made with it | Its approved references name `look`. The run keeps no record of which candidate that was, so it is the newest candidate of the look's pose made by then whose bytes the run kept as a sent reference (`RUN/kept/SHA.png`), else the newest made by then |
+| A candidate a file in `RUN/refs/` is a copy of, byte for byte | A face or an extra reference taken from it |
+| Every candidate of a pose that is not approved | Nothing is settled for it yet. A layer's draft is tried only on an open pose, so a try's picture is among these |
+| `ledger.jsonl`, `RUN/kept/` | What was paid stays on record, and a call can still be replayed from its kept references |
+
+The command's output says each older candidate it leaves and why. A pruned candidate can be neither picked nor approved: `pose_show` and the pose editor carry its mark, the editor draws it with no picture and no way to pick it, and `pose_approve` and APPROVE refuse it. The next round's number still follows the last line. The pictures an approval brought into the games repo (`GAME/themes/NAME-src/pose-run/kept/`) are not pruned by this command: taking files out of the repo needs a card, and that part of issue 113 is open.
+
+The tests are `pose::tests::a_prune_takes_the_candidates_older_than_the_approved_one_unless_in_use` and `theme_pose::tests::the_command_lists_a_runs_old_candidates_and_takes_them_only_with_write`.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).
@@ -696,6 +718,10 @@ The parts are sent in this order, one a line, empty ones left out: `global`, `ch
 - The same layers, the same record and the same references give the same text. `gp theme generate` and the pose editor both compose it with `layers::compose`, which also says which layer each part came from.
 
 Saving a layer writes its file and a line of the history. It makes no call and writes no pose's record. Every pose that uses the layer sends the new words at its next call. An approved pose keeps its picture, and the pose editor marks it as made with older words (the layers whose words are no longer in the prompt that made the picture).
+
+A layered pose's record still has a `prompt`, the whole prompt it sent before the layers, and nothing reads it as the pose's words. `pose_show` and the pose editor show the composed prompt, and `approved_differs` compares that with the words that made the approved picture. With no caller to say which references the next call sends (`pose_show`), an approved pose is composed with the references its approved picture was made with. Until 2026-12-02 the comparison was with the record's old `prompt`, and 23 of 24 approved layered poses of one run answered that their picture was made with other words when the composed prompt was the approved one (GitHub issue 111).
+
+An approval in the pose editor brings the layers to the games repo with the pose's record: the approval's patch carries `prompts/theme.toml`, each scene's and character's file and `prompts/history.jsonl` as they stand at that moment, and each picture of `RUN/refs/` the pose's references file names (its face, its extra pictures), into `GAME/themes/NAME-src/pose-run/`, beside `poses/`. The drafts stay in the home. Before 2026-12-02 only the record came, naming a character and a scene whose words were in the home's run alone, so a fresh checkout could compose no prompt (GitHub issue 112). A layer saved with no approval reaches the repo with the next approval's card.
 
 Three commands read and write them:
 

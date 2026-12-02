@@ -161,6 +161,14 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub try_layer: Option<String>,
+    /// Set by the pose editor's GENERATE, never by a flag: the options the
+    /// run keeps as its own (`poses/enhance.json`) are left as they are,
+    /// since this call's are one pose's (its look, its face, its cell),
+    /// and another pose's GENERATE started meanwhile reads the run's
+    /// (GitHub issue 104).
+    #[arg(skip)]
+    #[serde(skip)]
+    pub leave_args: bool,
     /// With --enhance: the model to redraw each frame on: seedream5.5 (the
     /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
     /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
@@ -2228,7 +2236,7 @@ fn enhance_calls(
         Some(t) => Some(cut_rules_only(t, run)?),
         None => None,
     };
-    let theme = piece_theme.as_deref();
+    let theme = piece_theme.as_ref().map(|t| t.0.as_path());
     let mut calls = Vec::new();
     let mut said = Vec::new();
     let pieces = run.join("pieces");
@@ -2652,11 +2660,27 @@ fn ratio_size(ratio: &str) -> (u32, u32) {
 
 /// A view of a large-art theme (`DIR/theme/art.txt`) holding only its cut
 /// rules (`#+ recolor`, and those fit switched off as `# fit-cut recolor`),
-/// with its scale and limit, in `RUN/piece-theme`: what `gp theme look piece
-/// --theme` cuts an enhance piece through, so the piece is the game's own
-/// sprites with the theme's cuts made and nothing of the theme drawn in. The
-/// theme's other files are linked, not copied.
-fn cut_rules_only(theme: &Path, run: &Path) -> Result<PathBuf> {
+/// with its scale and limit, in a folder of this call's own under
+/// `RUN/piece-themes`: what `gp theme look piece --theme` cuts an enhance
+/// piece through, so the piece is the game's own sprites with the theme's
+/// cuts made and nothing of the theme drawn in. The theme's other files are
+/// linked, not copied. The folder goes when the view is dropped.
+///
+/// Every call used to build the one folder `RUN/piece-theme`, removing it
+/// first: two calls for different poses of a run started together (the pose
+/// editor's GENERATE, each in its own thread) took turns removing and
+/// filling it, and the one that linked a file the other had just linked
+/// ended with only "File exists (os error 17)" (GitHub issue 104).
+struct PieceTheme(PathBuf);
+
+impl Drop for PieceTheme {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let src = theme.join("theme");
     let art = fs::read_to_string(src.join("art.txt"))
         .with_context(|| format!("reading {}", src.join("art.txt").display()))?;
@@ -2677,28 +2701,43 @@ fn cut_rules_only(theme: &Path, run: &Path) -> Result<PathBuf> {
             }
         })
         .collect();
-    let out = run.join("piece-theme");
+    // A folder no other call has: this process's id and a count of its
+    // own, so two threads of gp serve and two gp processes never share one.
+    let out = run.join("piece-themes").join(format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let dst = out.join("theme");
+    // One a process that ended left under the same name.
     if out.exists() {
-        fs::remove_dir_all(&out)?;
+        fs::remove_dir_all(&out).with_context(|| format!("removing {}", out.display()))?;
     }
-    fs::create_dir_all(&dst)?;
+    fs::create_dir_all(&dst).with_context(|| format!("making {}", dst.display()))?;
+    let view = PieceTheme(out.clone());
+    #[cfg(unix)]
+    let link = |from: PathBuf, to: PathBuf| {
+        std::os::unix::fs::symlink(&from, &to)
+            .with_context(|| format!("linking {} to {}", to.display(), from.display()))
+    };
     for e in fs::read_dir(&src)?.flatten() {
         let name = e.file_name();
         if name != "art.txt" {
             #[cfg(unix)]
-            std::os::unix::fs::symlink(e.path(), dst.join(&name))?;
+            link(e.path(), dst.join(&name))?;
         }
     }
     for e in fs::read_dir(theme)?.flatten() {
         let name = e.file_name();
         if name != "theme" {
             #[cfg(unix)]
-            std::os::unix::fs::symlink(e.path(), out.join(&name))?;
+            link(e.path(), out.join(&name))?;
         }
     }
-    fs::write(dst.join("art.txt"), kept.join("\n") + "\n")?;
-    Ok(out)
+    let art = dst.join("art.txt");
+    fs::write(&art, kept.join("\n") + "\n")
+        .with_context(|| format!("writing {}", art.display()))?;
+    Ok(view)
 }
 
 /// Scales a piece and its outline up, nearest-neighbour, by the largest
@@ -3702,7 +3741,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         std::env::var_os(k)
     })?;
     let key = rw::load_key(&paths.home)?;
-    if a.enhance {
+    if a.enhance && !a.leave_args {
         keep_enhance_args(a, &tdir, &run, &sheets)?;
     }
     let client = Client::new(&a.api, key);
@@ -4187,7 +4226,8 @@ mod tests {
         .unwrap();
         let run = d.path().join("run");
         fs::create_dir_all(&run).unwrap();
-        let out = cut_rules_only(&theme, &run).unwrap();
+        let view = cut_rules_only(&theme, &run).unwrap();
+        let out = view.0.clone();
         let art = fs::read_to_string(out.join("theme/art.txt")).unwrap();
         assert!(art.contains("scale 2"));
         assert!(art.contains("#+ recolor sprite-a-02 box=1,1,4,4 9=-"));
@@ -4204,6 +4244,67 @@ mod tests {
             "no prop of the theme's in the piece"
         );
         assert!(out.join("theme/look.txt").exists());
+    }
+
+    /// GitHub issue 104: each call cuts its pieces through a view of the
+    /// theme of its own, so calls for different poses of one run started
+    /// together neither remove each other's view nor fail linking a file
+    /// the other linked ("File exists (os error 17)"), and a view goes with
+    /// its call.
+    #[test]
+    fn calls_started_together_on_one_run_each_get_their_own_view_of_the_theme() {
+        let d = tempfile::tempdir().unwrap();
+        let theme = d.path().join("look");
+        fs::create_dir_all(theme.join("theme/art")).unwrap();
+        fs::write(theme.join("theme/look.txt"), "gp-look 1\nart art.txt\n").unwrap();
+        fs::write(theme.join("theme/art/a.png"), b"a").unwrap();
+        fs::write(theme.join("look.toml"), "name = \"look\"\n").unwrap();
+        fs::write(
+            theme.join("theme/art.txt"),
+            "gp-art 1\nscale 2\n#+ recolor sprite-a-02 box=1,1,4,4 9=-\n",
+        )
+        .unwrap();
+        let run = d.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        // One call's view is still there, whole, when the next is made.
+        let first = cut_rules_only(&theme, &run).unwrap();
+        let second = cut_rules_only(&theme, &run).unwrap();
+        assert_ne!(first.0, second.0);
+        for v in [&first, &second] {
+            assert!(v.0.join("theme/art.txt").is_file(), "{}", v.0.display());
+            assert!(v.0.join("theme/look.txt").exists());
+            assert!(v.0.join("look.toml").exists());
+        }
+        let gone = first.0.clone();
+        drop(first);
+        assert!(!gone.exists(), "a view goes with its call");
+        assert!(second.0.join("theme/art.txt").is_file());
+        drop(second);
+        // Many at the same moment, as the pose editor's GENERATE of several
+        // poses starts them: every one is made and read whole.
+        let made: Vec<Result<String>> = std::thread::scope(|s| {
+            let calls: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut art = String::new();
+                        for _ in 0..25 {
+                            let v = cut_rules_only(&theme, &run)?;
+                            art = fs::read_to_string(v.0.join("theme/art.txt"))?;
+                            fs::metadata(v.0.join("theme/look.txt"))?;
+                        }
+                        Ok(art)
+                    })
+                })
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        for m in made {
+            let art = m.unwrap_or_else(|e| panic!("a call failed: {e:#}"));
+            assert!(art.contains("#+ recolor sprite-a-02"));
+        }
+        // Nothing is left behind, and the theme is as it was.
+        assert_eq!(fs::read_dir(run.join("piece-themes")).unwrap().count(), 0);
+        assert!(theme.join("theme/art/a.png").is_file());
     }
 
     /// A sheets folder in `gp-sheets 1`, as gp theme sheet writes one.

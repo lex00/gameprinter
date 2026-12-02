@@ -25,7 +25,15 @@
 //!   `CELL/frame.json`, and the picked picture as `kept/SHA.png`, where
 //!   the repo keeps every approved pose's picture (from the run's
 //!   `kept/SHA.png`, or its candidate `poses/CELL/SHA.png`). The
-//!   original's own pictures (`original.png`, `ref-*.png`) stay out.
+//!   original's own pictures (`original.png`, `ref-*.png`) stay out;
+//! - the run's prompt layers as they stand at the approval, to the same
+//!   place (`prompts/theme.toml`, `prompts/scenes/*.toml`,
+//!   `prompts/characters/*.toml`, `prompts/history.jsonl`; not the drafts),
+//!   and each picture of the run's `refs/` the pose's references file
+//!   names (its face, its extra pictures), so the repo's copy of a layered
+//!   pose's record composes the prompt its picture was made with (GitHub
+//!   issue 112). A layer saved with no approval comes with the next
+//!   approval's card.
 //!
 //! The card is no question for the person (row
 //! approval-cards-one-a-pose-on-the-loops-yes): they approved the picture
@@ -391,10 +399,68 @@ fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<(String, String)> {
         format!("poses/{c}/frame.json"),
     ]
     .into_iter()
+    .chain(layer_files(run))
+    .chain(sent_refs(run, cell))
     .filter(|f| run.join(f).is_file())
     .map(|f| (f.clone(), f))
     .chain(picked)
     .collect()
+}
+
+/// The run's prompt layers as they stand (gp_mcp::layers), by their paths
+/// below the run folder: `prompts/theme.toml`, each scene's and character's
+/// file and the history of saves. A layered pose's record names a scene
+/// and a character and keeps only its own words, so without these the
+/// repo's copy of the record composes no prompt (GitHub issue 112). The
+/// drafts (`prompts/drafts.json`) are words being tried and stay home.
+fn layer_files(run: &Path) -> Vec<String> {
+    let mut out = vec![
+        "prompts/theme.toml".to_owned(),
+        "prompts/history.jsonl".to_owned(),
+    ];
+    for sub in ["scenes", "characters"] {
+        let mut names: Vec<String> = fs::read_dir(run.join("prompts").join(sub))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".toml"))
+            .collect();
+        names.sort();
+        out.extend(names.into_iter().map(|n| format!("prompts/{sub}/{n}")));
+    }
+    out
+}
+
+/// The pictures of the run's own `refs/` folder the pose's calls send, as
+/// its references file names them (`poses/CELL.refs.json`): its face, and
+/// each extra picture `TAG=NAME.png`. Only a PNG's plain file name counts,
+/// as the pose editor takes them.
+fn sent_refs(run: &Path, cell: &str) -> Vec<String> {
+    let f = gp_mcp::pose::refs_path(run, cell);
+    let v: Value = fs::read_to_string(f)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let plain = |n: &str| {
+        !n.is_empty() && n.ends_with(".png") && !n.contains(['/', '\\']) && !n.starts_with('.')
+    };
+    let mut names: Vec<&str> = v["face"].as_str().into_iter().collect();
+    names.extend(
+        v["extra"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_str()?.split_once('=').map(|x| x.1)),
+    );
+    let mut out: Vec<String> = Vec::new();
+    for n in names.into_iter().filter(|n| plain(n)) {
+        let rel = format!("refs/{n}");
+        if !out.contains(&rel) {
+            out.push(rel);
+        }
+    }
+    out
 }
 
 /// Raises the approval's model gate card: `{ask, patch, files, after,
@@ -570,7 +636,7 @@ fn card(
         ),
     };
     let message = format!(
-        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
+        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand and the pictures of the run's refs folder the pose sends) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
         a.game,
         a.cell,
         a.theme,
@@ -869,6 +935,180 @@ mod tests {
             sha_hex(&fs::read(theme2.join("art/sprite-cook-0f.png")).unwrap()),
             sha_hex(&sprite)
         );
+    }
+
+    /// GitHub issue 112: on a made-up theme whose repo has no source folder
+    /// yet, the patch of a layered pose's approval brings the run's prompt
+    /// layers and the pictures of `refs/` the pose sends, so composing in
+    /// the repo's copy gives the prompt that made the approved picture. The
+    /// drafts and a picture the pose doesn't send stay home.
+    #[test]
+    fn an_approvals_patch_brings_the_layers_its_prompt_composes_from() {
+        use gp_mcp::{layers, pose};
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("rooftop");
+        let repo_theme = gdir.join("themes/neon/theme");
+        fs::create_dir_all(&repo_theme).unwrap();
+        fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+        let copy = home.join("work/themes/neon");
+        fs::create_dir_all(copy.join("theme/art")).unwrap();
+        fs::write(copy.join("theme/art.txt"), "gp-art 1\n").unwrap();
+        let before = Before::of(&copy);
+
+        // The run: its layers, saved once since, a draft being tried, and a
+        // layered pose that sends a face and one extra picture.
+        let run = pose::run_dir(&home, "rooftop", "neon");
+        let mut l = layers::Layers::default();
+        l.theme.global = "Redraw @orig in neon.".into();
+        l.theme
+            .refs
+            .insert("face".into(), "Give him the face in @face.".into());
+        l.theme
+            .refs
+            .insert("look".into(), "Match @look's shading.".into());
+        l.characters.insert(
+            "cook".into(),
+            layers::Words {
+                name: "cook".into(),
+                description: "He is a cook: a tall hat.".into(),
+                look_features: String::new(),
+            },
+        );
+        l.scenes.insert(
+            "roof".into(),
+            layers::Scene {
+                name: "roof".into(),
+                proportions: "Keep @orig's proportions.".into(),
+                only: "Only him in the picture.".into(),
+            },
+        );
+        layers::write(&run, &l).unwrap();
+        layers::save(
+            &run,
+            "global",
+            "Redraw @orig in neon. Keep the dark sky.",
+            "person",
+        )
+        .unwrap();
+        layers::set_draft(&run, "character:cook", Some("A draft."), Some("R01")).unwrap();
+        layers::set_own(
+            &run,
+            "R01",
+            &layers::Own {
+                pose: Some("Pose and expression, as in @orig: he stirs.".into()),
+                scene: Some("roof".into()),
+                character: Some("cook".into()),
+                ..layers::Own::default()
+            },
+        )
+        .unwrap();
+        fs::create_dir_all(run.join("refs")).unwrap();
+        for n in ["face", "hand", "unused"] {
+            fs::write(
+                run.join("refs").join(format!("{n}.png")),
+                format!("the {n}"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            pose::refs_path(&run, "R01"),
+            r#"{"face":"face.png","extra":["hand=hand.png"],"poses":[]}"#,
+        )
+        .unwrap();
+        let sent: Vec<String> = ["orig", "face", "hand"].map(str::to_owned).into();
+        let words = layers::prompt(&run, "R01", &sent).unwrap().text;
+        assert!(words.contains("the dark sky") && words.contains("@face"));
+        assert!(!words.contains("@look"), "a reference not sent has no text");
+        let pick = d.path().join("pick.png");
+        fs::write(&pick, b"the cook, redrawn").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: &words,
+            refs: sent.clone(),
+        };
+        let c = pose::add_candidate(&run, "R01", &pick, &made).unwrap();
+        pose::approve(&run, "R01", Some(&c.sha256)).unwrap();
+        // What the fit wrote into the copy.
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"fitted").unwrap();
+
+        let v = raise(&Approval {
+            home: &home,
+            game: "rooftop",
+            game_dir: &gdir,
+            theme: "neon",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "R01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        let card = gp_mcp::asks::read(&home, v["ask"].as_str().unwrap()).unwrap();
+        let patch = crate::serve::runner::card_patch(&home, "rooftop", &card).unwrap();
+        let wt = d.path().join("check");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        let src = wt.join("rooftop/themes/neon-src/pose-run");
+        assert!(!src.exists(), "the tip has no source folder");
+        let pf = d.path().join("card.patch");
+        fs::write(&pf, &patch).unwrap();
+        sh(&wt, &["apply", "--binary", &pf.to_string_lossy()]);
+
+        // Composing there gives the approved prompt.
+        let rec = pose::read(&src, "R01").unwrap();
+        assert!(rec.approved && rec.layers.is_some());
+        assert_eq!(rec.approved_prompt, words);
+        assert_eq!(
+            layers::prompt(&src, "R01", &rec.approved_refs)
+                .expect("the repo's copy has the layers")
+                .text,
+            rec.approved_prompt
+        );
+        assert_eq!(pose::show(&src, "R01")["approved_differs"], false);
+        // gp theme prompts show reads the repo's copy with --run.
+        let shown = crate::theme_prompts::run(
+            &crate::theme_prompts::PromptsCmd::Show {
+                game: "rooftop".into(),
+                theme: "neon".into(),
+                cell: Some("R01".into()),
+                run: Some(src.clone()),
+            },
+            &gp_evidence::Paths {
+                store: home.join("store"),
+                roms: home.join("roms"),
+                home: home.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(shown.json["prompt"], words);
+        assert_eq!(shown.json["sent"], json!(["orig", "face", "hand"]));
+        assert_eq!(layers::read(&src), layers::read(&run));
+        assert_eq!(
+            fs::read(src.join("prompts/history.jsonl")).unwrap(),
+            fs::read(run.join("prompts/history.jsonl")).unwrap()
+        );
+        assert!(!src.join("prompts/drafts.json").exists());
+        assert!(run.join("prompts/drafts.json").is_file());
+        // The pictures the pose sends, and no other of the run's.
+        assert_eq!(fs::read(src.join("refs/face.png")).unwrap(), b"the face");
+        assert_eq!(fs::read(src.join("refs/hand.png")).unwrap(), b"the hand");
+        assert!(!src.join("refs/unused.png").exists());
     }
 
     /// The measure of row pose-approve-reverts-landed-theme-lines: on a

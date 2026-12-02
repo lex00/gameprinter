@@ -1862,15 +1862,17 @@ fn poses_route(
     let run = pose::run_dir(&paths.home, game, theme);
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     let show = |cell: &str| {
-        let mut v = pose::show(&run, cell);
         // The pictures the pose's next call sends, as the run's options
         // say now (owner 2026-11-29: the face was dropped but @server still
         // showed): @orig, @outline with --silhouette, and each TAG=FILE.
         let refs = pose_sent(&run, cell);
+        // A layered pose's approved words are compared with the prompt it
+        // composes with those references (GitHub issue 111).
+        let mut v = pose::show_sent(&run, cell, Some(&refs));
         // A pose that composes its prompt from the theme's layers (GitHub
         // issue 95): the prompt shown is the composed one, with each
         // part's layer beside it.
-        if let Some(view) = gp_mcp::layers::view(&run, cell, &refs) {
+        if let Some(view) = gp_mcp::layers::view(&run, cell, &|c| pose_sent(&run, c)) {
             v["prompt"] = view["text"].clone();
             v["layered"] = view;
         }
@@ -3204,9 +3206,11 @@ fn pose_generate(
     // gp theme generate keeps the options it ran with as the run's
     // (poses/enhance.json); a pose's own references must not become every
     // pose's (owner 2026-11-29: the cowboy's B01 sent the bartender's R01
-    // and R09), so the run's are put back as they were when it ends.
-    let kept_args = crate::theme_generate::enhance_args_path(&run);
-    let kept_text = fs::read(&kept_args).ok();
+    // and R09), so this call leaves the run's as they are. They were put
+    // back when the call ended, which let a GENERATE of another pose
+    // started meanwhile read this pose's options as the run's and put
+    // those back for good (GitHub issue 104).
+    a.leave_args = true;
     std::thread::spawn(move || {
         let mut failed = Vec::new();
         for m in &models {
@@ -3225,9 +3229,6 @@ fn pose_generate(
         } else {
             json!({"state": "failed", "why": failed.join("; "), "at_ms": now_ms()})
         };
-        if let Some(t) = &kept_text {
-            let _ = fs::write(&kept_args, t);
-        }
         let _ = fs::write(making_path(&run, &cell), v.to_string());
         making_set(&run, &cell, false);
     });
@@ -3259,6 +3260,13 @@ fn pose_approve(
         None => cands.last(),
     }
     .ok_or_else(|| format!("{cell} has no such candidate"))?;
+    // A pruned candidate has its words and no picture to fit.
+    if c.pruned {
+        return Err(format!(
+            "{cell}: candidate {} was pruned, so its picture is gone and it can't be approved",
+            c.sha256
+        ));
+    }
     let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
     // Where the frame's result goes, with the pose's figure box when its
     // record has one: the record's box wins over the kept paste, so a
@@ -4524,6 +4532,26 @@ mod tests {
             .unwrap();
         }
         run
+    }
+
+    /// GitHub issue 113: APPROVE refuses a candidate whose picture a prune
+    /// took, the pose stays open, and its reply marks the candidate.
+    #[test]
+    fn approve_refuses_a_candidate_whose_picture_was_pruned() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), false);
+        let c = pose::candidates(&run, "R01").remove(0);
+        let f = run.join("poses/R01.candidates.jsonl");
+        let mut line: Value = serde_json::from_str(fs::read_to_string(&f).unwrap().trim()).unwrap();
+        line["pruned"] = json!(true);
+        fs::write(&f, format!("{line}\n")).unwrap();
+        fs::remove_file(pose::picture(&run, "R01", &c.sha256)).unwrap();
+        let e = pose_approve(&run, "R01", Some(&c.sha256), None, None, None).unwrap_err();
+        assert!(e.contains("pruned"), "{e}");
+        assert!(!pose::approved(&run, "R01"));
+        assert_eq!(pose::show(&run, "R01")["candidates"][0]["pruned"], true);
     }
 
     /// GitHub issue 91, the pose editor's references: each is taken off by
