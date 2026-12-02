@@ -1445,6 +1445,7 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
             // for the gate that takes this patch into its batch.
             removes: a.removes_test.clone(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             from: crate::gate_hold::landing_from(),
         };
         Some(crate::gate_queue::Ticket::enter(
@@ -3295,6 +3296,7 @@ date +%s > '{times}/just.end'
             run: TOOL_RUN.into(),
             removes: Vec::new(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             from: String::new(),
         };
         let a = |p: &Item| ToolGateArgs {

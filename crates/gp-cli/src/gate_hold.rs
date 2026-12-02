@@ -147,6 +147,9 @@ pub(crate) fn step(name: &str, secs: f64, ok: bool, more: Value) {
             l.insert(k.clone(), v.clone());
         }
     }
+    if let Some(c) = COVERED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.add(secs);
+    }
     steps_line(&line);
 }
 
@@ -155,10 +158,65 @@ pub(crate) fn timed<T, E>(
     name: &str,
     f: impl FnOnce() -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
+    timed_by(name, |r| r.is_ok(), f)
+}
+
+/// [`timed`] for a piece whose result is no `Result`: `ok` says whether it
+/// passed (a list of problems that is empty, say).
+pub(crate) fn timed_by<T>(name: &str, ok: impl FnOnce(&T) -> bool, f: impl FnOnce() -> T) -> T {
     let t = std::time::Instant::now();
     let r = f();
-    step(name, t.elapsed().as_secs_f64(), r.is_ok(), json!({}));
+    step(name, t.elapsed().as_secs_f64(), ok(&r), json!({}));
     r
+}
+
+/// How much of a gate's run its steps cover: the clock since the gate took
+/// its lock and the seconds its steps logged. What is left is time no step
+/// names. On 2026-12-01 a model gate landing of 441 s had about 220 s of
+/// it, two package scans the steps file had no line for, and they were
+/// taken for a build of the game's module (GitHub issue 12). Steps must
+/// not be nested: one inside another is counted twice and hides as much
+/// untimed time.
+pub(crate) struct Covered {
+    since: std::time::Instant,
+    stepped: f64,
+}
+
+impl Covered {
+    pub(crate) fn start() -> Self {
+        Covered {
+            since: std::time::Instant::now(),
+            stepped: 0.0,
+        }
+    }
+
+    /// A step of `secs` seconds was logged.
+    pub(crate) fn add(&mut self, secs: f64) {
+        self.stepped += secs.max(0.0);
+    }
+
+    /// The seconds since the start, and those of them no step covers.
+    pub(crate) fn whole_and_untimed(&self) -> (f64, f64) {
+        let whole = self.since.elapsed().as_secs_f64();
+        (whole, whole - self.stepped)
+    }
+}
+
+/// The cover of the gate this process is, from when it took its lock
+/// ([`Hold::take`]); every [`step`] adds to it.
+static COVERED: Mutex<Option<Covered>> = Mutex::new(None);
+
+/// The seconds since this gate took its lock and those no step covers, to
+/// a tenth, for its last record; `None` for a gate that holds no lock.
+/// Read before the last record is logged, which covers the whole itself.
+pub(crate) fn whole_and_untimed() -> Option<(f64, f64)> {
+    let r = |s: f64| (s * 10.0).round() / 10.0;
+    COVERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(Covered::whole_and_untimed)
+        .map(|(w, u)| (r(w), r(u)))
 }
 
 /// A sign of work inside a long step (a clip scored): at most one line
@@ -457,6 +515,7 @@ impl Hold {
         }
         if let Some(s) = steps {
             *STEPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.to_owned());
+            *COVERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Covered::start());
             let mut more = turn.json();
             more["what"] = json!(what);
             step("lock", 0.0, true, more);

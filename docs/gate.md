@@ -24,15 +24,63 @@ In order, a try of a patch (or of a batch's patches, below) on the tip:
 | Hook | The try's patches are committed in the gate's tree with the hook skipped, then the ROM-blocking hook runs once over all of them: HEAD at the try's base and the last patch's tree staged, so it sees every patch's change (a `stack hook` step in the steps file). Only when it refuses, or when two of the patches change the same file (the later one's bytes would hide the earlier's), each patch goes through it alone, its parent as HEAD (a `patch hook` step each), and the first it refuses fails on its own and names itself; nothing is built or scored before the hook passes. Each run is a package scan of every package folder, 20 s to over two minutes, and the gate ran it three times a patch (before scoring, before each commit, and inside git commit) until 2026-11-30 (row gate-runs-the-commit-hook-once-a-stack). A refused patch's commit stays in the gate's tree and never lands |
 | Removed clips | A clip the patch removes from corpus.toml fails unless `--removes` names it |
 | Changed clips | A clip already in corpus.toml whose recipe the patch changes (its fields but `name` and `why`, or the contents of the presses files it reads) fails unless `--replaces` names it: a clip made shorter or played another way can still score 100% while it holds less |
-| Module | The game's module built for its hook code, once per hook code and kit |
-| Package scan | A needs-rewrite item the tip doesn't have is a FAIL |
+| Module | The game's module built for its hook code, once per hook code and kit: a patch that changes no hook file (a theme's pictures, model.toml, a clip) builds nothing, and the gate's lines say `module for hook code HASH reused`. The module is keyed by the hash of the files under the game's `ext/` and the kit's hash (`modules/KEY.wasm` in the gate's home), so no other tip's or build's module is taken for it; model.toml and themes are read when the game loads and are not in the module |
+| Package scan | A needs-rewrite item the tip doesn't have is a FAIL. The scan compares every file of the game's folder, a theme's pictures too, with the ROMs, which is minutes for a game with large pictures. The patched tree's scan (`scan patched`) always runs in full. The tip's (`scan tip`) is only the baseline, and it is kept ("The tip's scan is kept" below) |
 | Model | `gp model check` against the lifted assets (an arcade map's slots are held to the asset being there), and `gp model fmt --check`: model.toml and fidelity.toml stay in canonical form (the old guard.py's `models`) |
 | Loads | No ROM the package loads only to play (a `[[rom.entry]]` whose role isn't `scored`, or a template.toml `[[loads]]`) is named as template.toml's `[source]` or corpus.toml's `[target]` (the old `ju_rom.py`): no tool may score or gate on one |
 | Themes | Each theme's files against their pins |
+| Pictures | When the patch changes model.toml, a kind it leaves with no picture that had one at the tip or wasn't there is a FAIL naming it, unless `--unseen` names it ("Pictures" below) |
 | Hook tests | When the patch changes the hook crate (or the package's Cargo.lock), the crate's own tests, built from the kit in the build sandbox for this machine (`cargo test -p gp-ext-game`, about 12 s cold) |
 | Corpus | Every clip scored and compared with the tip's: a clip at 100% stays there, no bar a clip met is lost, no clip that scored stops scoring. A patch to the model's `present` sections and themes alone is held to the picture too. Every clip held worse is listed, and any one fails the change unless the game's `tolerate.toml` names it ("Tolerated" below) |
 | Approved | Each look the owner approved (the game's `approved.toml`) played again: no locked frame further from the original ("Approved looks" below) |
 | Land | Committed in the gate's worktree and fast-forwarded onto the branch, else the branch's ref is moved if it is still at the tip scored |
+
+### Timed steps
+
+Every stretch of a model gate is a step in `steps.jsonl` in the gate's home: `{"at", "run" (the gate's pid), "step", "secs", "ok"}`, with numbers of its own on some. The run ends with a `gate` line whose `secs` is the batch's time, `whole` the seconds since the gate took its lock, and `untimed` those of them no step logged. `untimed` should stay within a few seconds; more means a piece of the gate has no step, and it gets one (gate.rs test `every_stretch_of_a_model_gate_is_a_timed_step`). On 2026-12-01 a theme-only landing of 441 s had about 220 s in no step, and they were taken for a build of the game's module; they were the two package scans (GitHub issue 12).
+
+| Step | What |
+|---|---|
+| `lock` | The lock taken; `waited_s` is the wait for it, which is not in `whole` |
+| `kit`, `stack base`, `rom`, `read patches` | Before the batch: the kit a module is built from written, a stacked dry run's base found, the ROM read, the batch's patches read |
+| `ready` | The landing can happen: no git lock in the gate's tree, no checkout in the way |
+| `patch applies` | A patch tried alone on the tip, one step a patch |
+| `checkout tip`, `module tip`, `score tip`, `assets tip`, `scan tip` | The tip: its tree, its module, its score (`kept: true` when an earlier gate kept it, and then no `assets tip`), its package scan (`kept: true` when an earlier gate kept it; the time is then the reading of its key and file) |
+| `checkout base`, `patch apply`, `patch commit`, `stack hook`, `patch hook` | A try: the tree at its base, each patch applied with its removed and changed clips looked at, each commit, the hook |
+| `clip plays` | A dry run's `--clip` plays on the page |
+| `module patched`, `scan patched`, `scan keep`, `assets patched` | The patched game's module (reused unless its hook code changed), its package scan, that scan kept under its commit, and its lifted assets |
+| `model check`, `model fmt`, `loads`, `themes`, `pictures`, `hook tests` | The checks of the table above |
+| `score patched`, `locked looks` | The corpus scored, the approved looks played |
+| `curves commit` | The commit of curves measured again, through the hook |
+| `land`, `land reused` | The landing, or a passing dry run's commit landed with no scoring |
+
+Steps are never one inside another, so they add up.
+
+### The tip's scan is kept
+
+A package scan is decided by what it reads and nothing else, so the gate keeps the tip's baseline (the files of its needs-rewrite items by count, and the scan's exit) in `scans/` in its home, beside the kept scores, and the next gate on the same tree reads it: its lines say "the tip's scan kept from COMMIT, read with no scanning". A gate also keeps its patched tree's scan under the commit that tree is at, since once that commit lands it is the next gate's tip. A commit of curves measured again comes after the scan and is another commit, so it has no scan kept and the next gate scans. The newest 32 are kept.
+
+A kept scan is used only under the same key (gate.rs `ScanKey`):
+
+- the game's folder and the commit the gate's tree is at;
+- each file on disk in the folder, by path and size, since a picture in Git LFS is a pointer file until LFS writes it;
+- the gp that scans (its path, size and time);
+- the module compared, by the hash of its hook code and kit;
+- each ROM the scan compares with, by the hash its package names and the hash of its bytes.
+
+The gate keeps and reads nothing when the folder holds a file its commit doesn't (changed, untracked or ignored, except `target` folders, which the scan skips), or when the package or the ROMs don't read. A kept file that doesn't read or isn't in the kept form is passed over, and the gate scans. To force a scan, remove `scans/` from the gate's home; there is no flag for it, as there is none for the kept score.
+
+### Pictures
+
+An element added to a game's model comes with its picture, read from the player's own ROM when the game plays, like the rest of its art. A kind added with no picture draws nothing of its own, and nobody notices until someone plays that part of the game. So no patch may leave a new kind without one: a patch that adds a kind with none, or takes a kind's picture away, fails at this step (phase `pictures`), before anything is scored. The failure names each kind, says what it lacks and gives the model path to set: `entities.KIND.sprite`, or `entities.KIND.board_sprite` in a game with a `board-sprites` slot.
+
+A kind has a picture when its entity has a `sprite` or a `board_sprite`, or a state of its machine sets one. A kind with no component of an extension (nothing makes it walk, fly or touch) is never asked for one: it carries a hook, a clock or words, and has nothing to show. The model has no field that says a kind is meant to be unseen, so a body in play that should draw nothing (a box that only touches) reads as a kind missing its picture.
+
+So the refusal is never a dead end, `--unseen KIND` (repeated for each) names a kind the patch leaves with no picture on purpose, as `--removes` names a clip taken out: the step doesn't count it, and the gate's lines say "KIND draws nothing on purpose (--unseen)". A name that is no kind without a picture as the patch leaves the model is a line saying so and fails nothing. The flag is the call's: in a batch each patch brings its own, and a try of several patches lets through every kind any of them names. A pass kept for the YES is kept by the flag too, so a dry run with `--unseen` is used only by a landing that gives the same names.
+
+A kind already without a picture on the tip is not asked about again. The step compares the patched model's kinds with no picture with the tip's and refuses only the new ones, so every game is held, whatever its tip has, and a kind let through with `--unseen` changes nothing for later patches. A game the patch adds (no model at the tip) and a tip whose model doesn't read are not held, and a patch that changes no model.toml skips the step (gate.rs `pictures_problem`).
+
+Two known limits. A card with `--unseen` is answered as any other: the runner's own yes doesn't treat the flag as a judgment call. A game patch handed in to the train (`gp loop hand-in`) can't name one, so such a patch goes through a card.
 
 ### Tolerated
 

@@ -82,6 +82,14 @@ pub struct GateArgs {
     /// it holds less. With --import, the clips the import may change.
     #[arg(long = "replaces", value_name = "ID")]
     pub replaces: Vec<String>,
+    /// A kind the patch leaves with no picture on purpose: a body in play
+    /// that is meant to draw nothing, such as a box that only touches.
+    /// Repeat it for each. The Pictures step, which fails a patch that
+    /// leaves a kind with no picture in a game whose kinds all have one,
+    /// doesn't count a kind named here and says so in its lines; a name
+    /// that is no kind without a picture is said too and fails nothing.
+    #[arg(long = "unseen", value_name = "KIND")]
+    pub unseen: Vec<String>,
     /// With --import, import only this session's clips (repeat it for
     /// each), as `gp corpus import --session` does.
     #[arg(long = "session", value_name = "NAME", requires = "import")]
@@ -480,6 +488,7 @@ fn pass_key(item: &Item, rel: &str, onto: &str) -> Option<String> {
         item.patch.date.clone().unwrap_or_default(),
         item.removes.join("\n"),
         item.replaces.join("\n"),
+        item.unseen.join("\n"),
     ];
     for w in &words {
         h.update(&(w.len() as u64).to_le_bytes());
@@ -684,6 +693,230 @@ fn kept_tip(c: &Ctx, commit: &str) -> Option<(Rows, Vec<u8>)> {
     let v: Value = serde_json::from_slice(&b).ok()?;
     let rows = rows_of(&v).filter(|r| !r.is_empty())?;
     Some((rows, b))
+}
+
+/// A package scan's baseline: the files of its needs-rewrite items by
+/// count ([`rewrites`]) and its exit. All a try reads of the tip's scan.
+type ScanBase = (BTreeMap<String, u64>, u8);
+
+/// All that decides a package scan of a game's folder in the gate's tree.
+/// The scan is a function of these alone (package/scan.rs reads the
+/// folder, the ROMs found for the hashes its package names, the module
+/// given, and no flag, variable or file outside the folder as the gate
+/// calls it), so a scan kept under them is the scan that would be made
+/// again. Each part is here because the scan's result can change with it:
+struct ScanKey {
+    /// The game's folder in the repo: two games have two scans.
+    rel: String,
+    /// The commit the tree is at: every tracked file of the folder.
+    commit: String,
+    /// What is on disk in the folder, each file's path and size
+    /// ([`folder_mark`]). A commit doesn't say this: a picture kept in Git
+    /// LFS is its pointer, a few lines of text, until LFS writes the
+    /// picture, and the scan reads the file as it is.
+    files: String,
+    /// The gp that scans ([`gp_mark`]): a gp built again scans by its own
+    /// rules.
+    gp: String,
+    /// The module compared with the ROMs, by its file's name, which is the
+    /// hash of its hook code and kit ([`module_at`]); empty for none.
+    module: String,
+    /// Each ROM compared with, by the hash its package names it with and
+    /// the hash of its bytes, sorted. A ROM added to the machine later is
+    /// one more compared, and its items are new.
+    roms: Vec<String>,
+}
+
+impl ScanKey {
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for part in [
+            &self.rel,
+            &self.commit,
+            &self.files,
+            &self.gp,
+            &self.module,
+            &self.roms.join(","),
+        ] {
+            out.push_str(&format!("{}:{part}\n", part.len()));
+        }
+        out
+    }
+}
+
+/// Where the scan of `key` is kept: `<gate home>/scans/HASH.json`, beside
+/// the kept scores (`tips/`).
+fn scan_file(home: &Path, key: &ScanKey) -> PathBuf {
+    let h = blake3::hash(key.text().as_bytes()).to_hex();
+    home.join("scans").join(format!("{}.json", &h[..32]))
+}
+
+/// How many scans stay kept in `scans/`: the newest.
+const SCANS_KEPT: usize = 32;
+
+/// Keeps a scan's baseline under its key, for the next gate whose tip is
+/// that commit ([`kept_scan`]). On 2026-12-01 each model gate scanned the
+/// tip's folder for about 105 s to learn what the gate before it had just
+/// learned of the same tree (GitHub issue 12). Whole or not at all:
+/// written beside the file and renamed over it.
+fn keep_scan(home: &Path, key: &ScanKey, base: &ScanBase) {
+    let f = scan_file(home, key);
+    let Some(dir) = f.parent() else { return };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let v = json!({
+        "key": key.text(),
+        "commit": key.commit,
+        "at": crate::open::now_rfc3339(),
+        "rewrites": base.0,
+        "exit": base.1,
+    });
+    let tmp = f.with_extension(format!("tmp-{}", std::process::id()));
+    if fs::write(&tmp, v.to_string()).is_err() || fs::rename(&tmp, &f).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    let mut all: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, p) in all.into_iter().skip(SCANS_KEPT) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+/// The kept scan of `key` ([`keep_scan`]). None when none is kept, when the
+/// file doesn't read, or when anything in it is not as [`keep_scan`] writes
+/// it (the whole key's text, each count a number, the exit a byte): the
+/// gate then scans.
+fn kept_scan(home: &Path, key: &ScanKey) -> Option<ScanBase> {
+    let v: Value = serde_json::from_slice(&fs::read(scan_file(home, key)).ok()?).ok()?;
+    (v["key"].as_str()? == key.text()).then_some(())?;
+    let mut items = BTreeMap::new();
+    for (file, n) in v["rewrites"].as_object()? {
+        items.insert(file.clone(), n.as_u64()?);
+    }
+    Some((items, u8::try_from(v["exit"].as_u64()?).ok()?))
+}
+
+/// What is on disk under `dir`, for a scan's key: the hash of each file's
+/// path and size, sorted. `.git` and `target` folders are left out, as the
+/// scan leaves them out. None when the folder can't be walked.
+fn folder_mark(dir: &Path) -> Option<String> {
+    let mut all = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).ok()? {
+            let e = e.ok()?;
+            let kind = e.file_type().ok()?;
+            let name = e.file_name();
+            if kind.is_dir() {
+                if name != ".git" && name != "target" {
+                    stack.push(e.path());
+                }
+                continue;
+            }
+            let rel = e
+                .path()
+                .strip_prefix(dir)
+                .ok()?
+                .to_string_lossy()
+                .into_owned();
+            // A link is named, never followed.
+            let size = if kind.is_symlink() {
+                0
+            } else {
+                e.metadata().ok()?.len()
+            };
+            all.push(format!("{}:{rel}:{size}\n", rel.len()));
+        }
+    }
+    all.sort();
+    Some(blake3::hash(all.concat().as_bytes()).to_hex().to_string())
+}
+
+/// Whether a line of `git status --porcelain --ignored` is of a file the
+/// scan never reads: an ignored `target` folder or a file inside one.
+fn status_line_unread(line: &str) -> bool {
+    line.strip_prefix("!! ")
+        .is_some_and(|p| p.trim_matches('"').split('/').any(|part| part == "target"))
+}
+
+/// The key of a scan of the game in the gate's tree as it stands, with
+/// `module`. None, and then no scan is kept or reused, when any part of it
+/// can't be said: the folder holds a file its commit doesn't (changed,
+/// untracked or ignored, but for `target` folders, which the scan skips),
+/// the package or the ROMs don't read, the module has no name.
+fn scan_key(c: &Ctx, game: &Path, module: Option<&Path>) -> Option<ScanKey> {
+    let rel = c.rel.to_string_lossy().into_owned();
+    let commit = git(&c.tree, &["rev-parse", "HEAD"]).ok()?;
+    let status = git(&c.tree, &["status", "--porcelain", "--ignored", "--", &rel]).ok()?;
+    if status.lines().any(|l| !status_line_unread(l)) {
+        return None;
+    }
+    let module = match module {
+        Some(m) => m.file_name()?.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    let pkg = crate::package::Package::load(game).ok()?;
+    let found = crate::roms::find(&pkg.rom_hashes(), &[], &c.paths.roms).ok()?;
+    let roms = found
+        .iter()
+        .map(|(id, rom)| {
+            let mut h = blake3::Hasher::new();
+            h.update(&(rom.bytes.len() as u64).to_le_bytes());
+            h.update(&rom.bytes);
+            h.update(rom.data());
+            format!("{id}={}", h.finalize().to_hex())
+        })
+        .collect();
+    Some(ScanKey {
+        rel,
+        commit,
+        files: folder_mark(game)?,
+        gp: gp_mark(&this_gp().ok()?),
+        module,
+        roms,
+    })
+}
+
+/// The tip's scan, for a try to hold its patch to no new needs-rewrite
+/// item: the one kept under the tree's key when there is one, else made
+/// now (minutes for a game with large pictures) and kept. One `scan tip`
+/// step either way; `kept: true` on a kept one, whose time is the reading
+/// of the key and the file. Only this baseline is ever kept: the patched
+/// tree's scan, the guard on what lands, always runs in full.
+fn tip_scan(c: &Ctx, game: &Path, wasm: &[PathBuf], lines: &mut Vec<String>) -> Result<ScanBase> {
+    let t = std::time::Instant::now();
+    let key = scan_key(c, game, wasm.first().map(PathBuf::as_path));
+    if let Some(key) = &key
+        && let Some(base) = kept_scan(&c.home, key)
+    {
+        crate::gate_hold::step(
+            "scan tip",
+            t.elapsed().as_secs_f64(),
+            true,
+            json!({"kept": true}),
+        );
+        lines.push(format!(
+            "the tip's scan kept from {}, read with no scanning",
+            short(&key.commit)
+        ));
+        return Ok(base);
+    }
+    let scan = crate::gate_hold::timed("scan tip", || {
+        crate::package::scan::run(game, &[], wasm, &c.paths)
+    })?;
+    let base = (rewrites(&scan.json), scan.exit);
+    if let Some(key) = &key {
+        keep_scan(&c.home, key, &base);
+    }
+    Ok(base)
 }
 
 /// Where a patch's last dry-run pass is kept by the patch's own bytes:
@@ -1603,6 +1836,8 @@ pub(crate) struct Item {
     pub removes: Vec<String>,
     /// The clips already in the corpus it changes on purpose (`--replaces`).
     pub replaces: Vec<String>,
+    /// The kinds it leaves with no picture on purpose (`--unseen`).
+    pub unseen: Vec<String>,
     /// The files it changes, relative to the repo.
     pub files: Vec<String>,
 }
@@ -1678,6 +1913,55 @@ fn who(items: &[Item], i: usize) -> String {
     }
 }
 
+/// One patch staged on the tree, before its commit: applied (merged onto
+/// the tip when it no longer applies as it is), held to the game's folder,
+/// and its removed and changed clips named. Its files, or why it is refused
+/// and the phase. One step of the gate (`patch apply`): it reads the corpus
+/// and every presses file a changed clip names, on the tip and as patched.
+fn stage_item(
+    tree: &Path,
+    rel: &str,
+    item: &Item,
+    label: &str,
+    rebase: bool,
+    lines: &mut Vec<String>,
+) -> Result<std::result::Result<Vec<String>, (String, &'static str)>> {
+    match apply_how(tree, &item.patch.diff, rebase) {
+        Ok(Some(how)) => lines.push(format!("{label}{how}")),
+        Ok(None) => {}
+        Err(why) => return Ok(Err((why, "patch"))),
+    }
+    let files: Vec<String> = git(tree, &["diff", "--cached", "--name-only", "HEAD"])?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    if files.is_empty() {
+        return Ok(Err((
+            "the patch changes nothing on the tip: it is there already".into(),
+            "patch",
+        )));
+    }
+    if let Some(f) = files.iter().find(|f| !f.starts_with(&format!("{rel}/"))) {
+        return Ok(Err((
+            format!("the patch changes {f}, outside the game"),
+            "patch",
+        )));
+    }
+    let removed = removed_clips(tree, &files, |f| {
+        git(tree, &["show", &format!("HEAD:{f}")]).ok()
+    });
+    if let Some(why) = unnamed_removals(&removed, &item.removes) {
+        return Ok(Err((why, "removed clips")));
+    }
+    let changed = changed_clips(tree, &files, |f| {
+        git(tree, &["show", &format!("HEAD:{f}")]).ok()
+    });
+    if let Some(why) = unnamed_changes(&changed, &item.replaces) {
+        return Ok(Err((why, "changed clips")));
+    }
+    Ok(Ok(files))
+}
+
 /// `set`'s patches applied and committed on the clean tree in order, then
 /// the hook once over the stack ([`stack_hook`]), so a ROM's bytes never
 /// land: a stack the hook refuses fails before any build or score. Returns
@@ -1699,41 +1983,16 @@ fn apply_items(
     let refuse = |i: usize, why: String, phase: &'static str| Ok(Err((i, Failed { why, phase })));
     for &i in set {
         let item = &items[i];
-        match apply_how(tree, &item.patch.diff, !a.no_rebase) {
-            Ok(Some(how)) => lines.push(format!("{}{how}", who(items, i))),
-            Ok(None) => {}
-            Err(why) => return refuse(i, why, "patch"),
-        }
-        let files: Vec<String> = git(tree, &["diff", "--cached", "--name-only", "HEAD"])?
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        if files.is_empty() {
-            return refuse(
-                i,
-                "the patch changes nothing on the tip: it is there already".into(),
-                "patch",
-            );
-        }
-        if let Some(f) = files.iter().find(|f| !f.starts_with(&format!("{rel}/"))) {
-            return refuse(
-                i,
-                format!("the patch changes {f}, outside the game"),
-                "patch",
-            );
-        }
-        let removed = removed_clips(tree, &files, |f| {
-            git(tree, &["show", &format!("HEAD:{f}")]).ok()
-        });
-        if let Some(why) = unnamed_removals(&removed, &item.removes) {
-            return refuse(i, why, "removed clips");
-        }
-        let changed = changed_clips(tree, &files, |f| {
-            git(tree, &["show", &format!("HEAD:{f}")]).ok()
-        });
-        if let Some(why) = unnamed_changes(&changed, &item.replaces) {
-            return refuse(i, why, "changed clips");
-        }
+        let label = who(items, i);
+        let staged = crate::gate_hold::timed_by(
+            "patch apply",
+            |r| matches!(r, Ok(Ok(_))),
+            || stage_item(tree, &rel, item, &label, !a.no_rebase, lines),
+        )?;
+        let files = match staged {
+            Ok(files) => files,
+            Err((why, phase)) => return refuse(i, why, phase),
+        };
         let msg = item
             .message
             .clone()
@@ -1877,7 +2136,7 @@ fn free_trial(
     rom: &[u8],
     lines: &mut Vec<String>,
 ) -> Result<Tried> {
-    checkout(&c.repo, &c.tree, &base.commit)?;
+    crate::gate_hold::timed("checkout base", || checkout(&c.repo, &c.tree, &base.commit))?;
     let rel = c.rel.to_string_lossy().into_owned();
     let file = format!("{rel}/{}", crate::approved::FILE);
     let before = git(&c.tree, &["show", &format!("HEAD:{file}")])
@@ -1903,11 +2162,13 @@ fn free_trial(
     };
     let written = crate::approved::written(&before, &now);
     if !written.is_empty() {
-        let module = match module_at(c, &game, lines) {
+        let module = match crate::gate_hold::timed("module patched", || module_at(c, &game, lines))
+        {
             Ok(m) => m,
             Err(e) => return fail(format!("{e:#}"), "module"),
         };
-        let assets = assets_for(c, &game, rom)?;
+        let assets = crate::gate_hold::timed("assets patched", || assets_for(c, &game, rom))?;
+        // A step of its own (`locked looks`, crate::approved::check).
         let worse = crate::approved::check(
             &c.paths,
             &game,
@@ -1960,7 +2221,7 @@ fn trial(
     // No score to compare with: the patch adds the game, and its score is
     // the game's first baseline.
     let first = base.json.as_os_str().is_empty();
-    checkout(&c.repo, tree, &base.commit)?;
+    crate::gate_hold::timed("checkout base", || checkout(&c.repo, tree, &base.commit))?;
     let base_model = fs::read_to_string(game.join(gp_model::MODEL_FILE)).unwrap_or_default();
     let (commits, files) = match apply_items(c, a, items, set, lines)? {
         Ok(x) => x,
@@ -1972,17 +2233,39 @@ fn trial(
     // card goes up. A YES isn't refused for it.
     if a.dry_run
         && let Some(clip) = &a.clip
-        && let Some(why) = crate::clip_score::unplayable_on_page(&game, clip)
+        && let Some(why) = crate::gate_hold::timed_by("clip plays", Option::is_none, || {
+            crate::clip_score::unplayable_on_page(&game, clip)
+        })
     {
         return fail(format!("--clip {}: {why}", clip.trim()), "clip");
     }
-    let module = match module_at(c, &game, lines) {
+    // Built only for hook code and a kit no gate here built before
+    // (module_at): a patch that changes no hook file reuses the tip's.
+    let module = match crate::gate_hold::timed("module patched", || module_at(c, &game, lines)) {
         Ok(m) => m,
         Err(e) => return fail(format!("{e:#}"), "module"),
     };
     let wasm: Vec<PathBuf> = module.iter().cloned().collect();
-    let after = crate::package::scan::run(&game, &[], &wasm, &c.paths)?;
+    // Every file of the game's folder compared with the ROMs: minutes for a
+    // game with large theme pictures, and no line said so (issue 12).
+    let after = crate::gate_hold::timed("scan patched", || {
+        crate::package::scan::run(&game, &[], &wasm, &c.paths)
+    })?;
     let now = rewrites(&after.json);
+    // This tree's scan is the next gate's tip scan once its commit lands:
+    // kept under the commit the tree is at now, with every file of the
+    // folder as that commit has it (scan_key says no otherwise). A curves
+    // commit made after this is another commit, which has no scan kept.
+    // The scan above ran in full; keeping it changes nothing of this try.
+    crate::gate_hold::timed_by(
+        "scan keep",
+        |_| true,
+        || {
+            if let Some(key) = scan_key(c, &game, wasm.first().map(PathBuf::as_path)) {
+                keep_scan(&c.home, &key, &(now.clone(), after.exit));
+            }
+        },
+    );
     let new: Vec<String> = now
         .iter()
         .filter(|(f, n)| at.scan_before.0.get(*f).is_none_or(|b| *b < **n))
@@ -2003,8 +2286,11 @@ fn trial(
             "package scan",
         );
     }
-    let assets = assets_for(c, &game, at.rom)?;
-    let check = match crate::model::check(&game, Some(&assets)) {
+    let assets = crate::gate_hold::timed("assets patched", || assets_for(c, &game, at.rom))?;
+    let checked = crate::gate_hold::timed_by("model check", ran_clean, || {
+        crate::model::check(&game, Some(&assets))
+    });
+    let check = match checked {
         Ok(c) => c,
         Err(e) => return fail(format!("gp model check: {e:#}"), "model check"),
     };
@@ -2015,21 +2301,40 @@ fn trial(
         );
     }
     // The models guard: model.toml and fidelity.toml in canonical form.
-    match crate::model::fmt_check(&game) {
+    let canonical =
+        crate::gate_hold::timed_by("model fmt", ran_clean, || crate::model::fmt_check(&game));
+    match canonical {
         Ok(o) if o.exit == 0 => {}
         Ok(o) => return fail(format!("gp model fmt --check: {}", o.text.trim()), "models"),
         Err(e) => return fail(format!("gp model fmt --check: {e:#}"), "models"),
     }
-    let loads = loads_problems(&game);
+    let loads = crate::gate_hold::timed_by("loads", Vec::is_empty, || loads_problems(&game));
     if !loads.is_empty() {
         return fail(loads.join("; "), "loads");
     }
-    let themes = theme_problems(&game);
+    let themes = crate::gate_hold::timed_by("themes", Vec::is_empty, || theme_problems(&game));
     if !themes.is_empty() {
         return fail(
             format!("the game's themes: {}", themes.join("; ")),
             "themes",
         );
+    }
+    // The Pictures step: a clean game's kinds keep their pictures. Only a
+    // patch that changes the model is looked at.
+    // A kind any patch of the try names with --unseen is let through.
+    let unseen: Vec<String> = set
+        .iter()
+        .flat_map(|&i| items[i].unseen.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !unseen.is_empty() || files.iter().any(|f| f == &format!("{rel}/model.toml")) {
+        let patched = fs::read_to_string(game.join(gp_model::MODEL_FILE)).unwrap_or_default();
+        if let Some(why) = crate::gate_hold::timed_by("pictures", Option::is_none, || {
+            pictures_problem(&rel, &base_model, &patched, &unseen, lines)
+        }) {
+            return fail(why, "pictures");
+        }
     }
     // The data guard, for a game: its hook code's own tests, when it changed.
     if let Ok(Some(_)) = crate::package::hook_code(&game)
@@ -2038,7 +2343,10 @@ fn trial(
             .iter()
             .any(|f| f.starts_with(&format!("{rel}/{krate}/")) || f == &format!("{rel}/Cargo.lock"))
     {
-        match crate::module::test_hooks(&game, &c.kit) {
+        let tested = crate::gate_hold::timed_by("hook tests", ran_clean, || {
+            crate::module::test_hooks(&game, &c.kit)
+        });
+        match tested {
             Ok(o) if o.exit == 0 => lines.push(o.text),
             Ok(o) => return fail(o.text, "hook tests"),
             Err(e) => return fail(format!("{e:#}"), "hook tests"),
@@ -2111,6 +2419,7 @@ fn trial(
         Err(why) => return fail(why, "approved"),
     };
     if !looks.is_empty() {
+        // A step of its own (`locked looks`, crate::approved::check).
         let worse = crate::approved::check(
             &c.paths,
             &game,
@@ -2149,7 +2458,9 @@ fn trial(
             author: None,
             date: None,
         };
-        commit(tree, &msg, &plain, &this_gp()?)?;
+        let gp = this_gp()?;
+        // Through the hook, so as long as a hook's run.
+        crate::gate_hold::timed("curves commit", || commit(tree, &msg, &plain, &gp))?;
         lines.push(msg);
     }
     // Kept under its commit, since the next try reuses it as its base.
@@ -2184,6 +2495,11 @@ fn trial(
         commits: all,
         remeasured: base.remeasured || remeasured,
     }))
+}
+
+/// Whether a check ran and found nothing: what its step's `ok` says.
+fn ran_clean(r: &Result<Outcome>) -> bool {
+    matches!(r, Ok(o) if o.exit == 0)
 }
 
 /// The hook crate's folder a package names (`[hooks] crate`).
@@ -2258,6 +2574,111 @@ pub(crate) fn loads_problems(game: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether the model says what a kind draws: its entity has a `sprite` or a
+/// `board_sprite`, or a state of its machine sets one (a kind seen only in
+/// some of its states has a picture).
+fn kind_has_picture(e: &gp_model::model::Entity) -> bool {
+    let drawn =
+        |e: &gp_model::model::Entity| e.core.sprite.is_some() || e.core.board_sprite.is_some();
+    drawn(e)
+        || e.core.machine.as_ref().is_some_and(|m| {
+            m.states
+                .keys()
+                .any(|s| e.in_state(s).is_ok_and(|e| drawn(&e)))
+        })
+}
+
+/// The model's kinds that are a body in play with nothing to draw it: one
+/// with a component of an extension (it walks, flies, touches) and no
+/// picture ([`kind_has_picture`]). A kind with no component is not listed:
+/// it carries a hook, a clock or words and has nothing to show, and the
+/// model has no field that says a kind is meant to be unseen, so that is
+/// the only sign of one there is.
+fn kinds_without_picture(m: &gp_model::Model) -> Vec<&str> {
+    m.entities
+        .iter()
+        .filter(|(_, e)| {
+            let bare = e.platformer == Default::default() && e.topdown == Default::default();
+            !bare && !kind_has_picture(e)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// The Pictures step: no patch leaves a kind without a picture that had
+/// one at the tip or wasn't there. An element added to a model comes with
+/// its picture, read from the player's own ROM like the rest; a kind added
+/// without one draws nothing of its own, and nobody notices until someone
+/// plays that part of the game. A kind already without a picture at the
+/// tip is not asked about again, so every game is held, for new ones only,
+/// and a kind let through once changes nothing for later patches. A game
+/// the patch adds and a tip whose model doesn't read are not held. The
+/// words name each kind, what it lacks and the model path that gives it a
+/// picture.
+///
+/// A kind named in `unseen` (`--unseen KIND`) is meant to draw nothing and
+/// isn't counted, so the refusal is never a dead end for a box that only
+/// touches: `lines` gets a line for each one named, found or not.
+pub(crate) fn pictures_problem(
+    game: &str,
+    tip: &str,
+    patched: &str,
+    unseen: &[String],
+    lines: &mut Vec<String>,
+) -> Option<String> {
+    let now = gp_model::Model::parse(patched).ok()?;
+    let mut lacking = kinds_without_picture(&now);
+    for k in unseen {
+        if lacking.contains(&k.as_str()) {
+            lines.push(format!("{k} draws nothing on purpose (--unseen)"));
+        } else {
+            lines.push(format!(
+                "--unseen {k}: no kind of {game} by that name is without a picture as the patch leaves it, so it lets nothing through"
+            ));
+        }
+    }
+    lacking.retain(|k| !unseen.iter().any(|u| u == k));
+    let tip = gp_model::Model::parse(tip).ok()?;
+    let before = kinds_without_picture(&tip);
+    lacking.retain(|k| !before.contains(k));
+    if lacking.is_empty() {
+        return None;
+    }
+    // A board-drawn game's bodies are the board's own sprites.
+    let board = now
+        .assets
+        .values()
+        .any(|s| s.kind == gp_model::model::AssetKind::BoardSprites);
+    let each: Vec<String> = lacking
+        .iter()
+        .map(|k| {
+            let was = match tip.entities.get(*k) {
+                Some(e) if kind_has_picture(e) => "the patch takes its picture away",
+                // It carried only a hook, a clock or words until now.
+                Some(_) => "the patch makes it a body in play and gives it no picture",
+                None => "the patch adds it without one",
+            };
+            let set = if board {
+                format!(
+                    "set entities.{k}.board_sprite (its `slot`, a board-sprites slot, and where its `picture` and `flags` bytes come from)"
+                )
+            } else {
+                format!(
+                    "set entities.{k}.sprite (its `slot`, a tiles slot, its `tiles` or `frame`, `width` and `palette`)"
+                )
+            };
+            format!(
+                "kind `{k}` has no picture ({was}): no entities.{k}.sprite, no entities.{k}.board_sprite, and no state of its machine sets one; {set}, or, if it is meant to draw nothing (a box that only touches), gate it again with --unseen {k}"
+            )
+        })
+        .collect();
+    Some(format!(
+        "this change leaves {} of {game} with no picture, which the tip doesn't: {}. A kind comes with its picture, read from the player's own ROM like the rest; without one it draws nothing of its own, and nobody sees that until they play that part of the game",
+        if each.len() == 1 { "a kind" } else { "kinds" },
+        each.join("; ")
+    ))
+}
+
 /// Patches for people: "patch 4", "patches 1-3".
 fn what_of(set: &[usize]) -> String {
     let span = match set {
@@ -2324,6 +2745,25 @@ fn settle(
     settle(&mid, second, whole.then_some(why), verdicts, lines, try_set)
 }
 
+/// Whether `item`'s patch applies on `tip`, alone: the gate's tree checked
+/// out there, the patch applied and the tree cleaned again. One step of the
+/// gate (`patch applies`); the checkout is most of it when the tree was
+/// left at another commit.
+fn applies_on(
+    c: &Ctx,
+    item: &Item,
+    tip: &str,
+    rebase: bool,
+) -> Result<std::result::Result<(), Failed>> {
+    checkout_for_patch(&c.repo, &c.tree, tip)?;
+    let early = apply_how(&c.tree, &item.patch.diff, rebase).map_err(|why| Failed {
+        why,
+        phase: "patch",
+    });
+    clean(&c.tree);
+    Ok(early.map(|_| ()))
+}
+
 /// The gate's batch on the tip of the branch: each patch first alone on
 /// the tip (it applies), then the Markdown-only ones on their own
 /// checks, then the rest on top of them, settled by halves. Lands what
@@ -2377,7 +2817,9 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
         // pass's merge (which forgets the pass when it fails). A dry run
         // says first that its landing would wait on that checkout.
         let files: Vec<String> = items.iter().flat_map(|i| i.files.clone()).collect();
-        can_land(&c.repo, &c.tree, &c.onto, &files, !a.dry_run)?;
+        crate::gate_hold::timed("ready", || {
+            can_land(&c.repo, &c.tree, &c.onto, &files, !a.dry_run)
+        })?;
         if attempt == 1
             && a.dry_run
             && c.copy.is_none()
@@ -2412,12 +2854,11 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
         // here in seconds. The hook waits for the try's stack (stack_hook):
         // run here too, it was one more run a patch.
         for (i, item) in items.iter().enumerate() {
-            checkout_for_patch(&c.repo, &c.tree, &tip)?;
-            let early = apply_how(&c.tree, &item.patch.diff, !a.no_rebase).map_err(|why| Failed {
-                why,
-                phase: "patch",
-            });
-            clean(&c.tree);
+            let early = crate::gate_hold::timed_by(
+                "patch applies",
+                |r| matches!(r, Ok(Ok(()))),
+                || applies_on(c, item, &tip, !a.no_rebase),
+            )?;
             if let Err(f) = early {
                 lines.push(format!("{}FAIL ({}): {}", who(items, i), f.phase, f.why));
                 verdicts[i] = Some(Err(f));
@@ -2453,7 +2894,9 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
         } else {
             // The tip scored, with what the free patches add (no score
             // reads it), as the base of the rest.
-            checkout_for_patch(&c.repo, &c.tree, &mid.commit)?;
+            crate::gate_hold::timed("checkout tip", || {
+                checkout_for_patch(&c.repo, &c.tree, &mid.commit)
+            })?;
             let started = std::time::Instant::now();
             let tree_game = c.tree.join(&c.rel);
             let (base, scan_before) = if !tree_game.join("package.toml").is_file() {
@@ -2474,6 +2917,9 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
                 };
                 // The tip's score kept by the gate that landed it, or that
                 // scored it before (keep_tip); else scored, and kept.
+                // The kept score's own clock: the module's step is not
+                // counted in it a second time.
+                let reading = std::time::Instant::now();
                 let (rows, json) = match kept_tip(c, &tip) {
                     Some((rows, bytes)) => {
                         let dir = c.home.join("scores");
@@ -2482,7 +2928,7 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
                         fs::write(&f, bytes)?;
                         crate::gate_hold::step(
                             "score tip",
-                            started.elapsed().as_secs_f64(),
+                            reading.elapsed().as_secs_f64(),
                             true,
                             json!({"kept": true, "clips": rows.len()}),
                         );
@@ -2494,7 +2940,9 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
                         (rows, f)
                     }
                     None => {
-                        let assets = assets_for(c, &tree_game, rom)?;
+                        let assets = crate::gate_hold::timed("assets tip", || {
+                            assets_for(c, &tree_game, rom)
+                        })?;
                         let (rows, json) = score(
                             c,
                             &tree_game,
@@ -2516,13 +2964,14 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
                     }
                 };
                 let wasm: Vec<PathBuf> = module.iter().cloned().collect();
-                let scan = crate::package::scan::run(&tree_game, &[], &wasm, &c.paths)?;
+                // The tip's needs-rewrite items, to hold the patch to no new
+                // one: kept by the gate that scanned this tree before, else
+                // a scan of the whole folder, as long as the patched tree's
+                // (`scan patched`).
+                let scan = tip_scan(c, &tree_game, &wasm, &mut lines)?;
                 tip_json = Some(json.clone());
                 tip_rows = rows.clone();
-                (
-                    State { rows, json, ..mid },
-                    (rewrites(&scan.json), scan.exit),
-                )
+                (State { rows, json, ..mid }, scan)
             };
             let at = AtTip {
                 scan_before: &scan_before,
@@ -2862,6 +3311,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
                 run: a.run.clone(),
                 removes: a.removes.clone(),
                 replaces: a.replaces.clone(),
+                unseen: a.unseen.clone(),
                 from: crate::gate_hold::landing_from(),
             };
             ticket = Some(crate::gate_queue::Ticket::enter(
@@ -2904,10 +3354,9 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
     };
 
     let kit = home.join("kit");
-    let o = self_cmd(&home)?
-        .args(["--json", "game", "kit", "-o"])
-        .arg(&kit)
-        .output()?;
+    let mut kit_cmd = self_cmd(&home)?;
+    kit_cmd.args(["--json", "game", "kit", "-o"]).arg(&kit);
+    let o = crate::gate_hold::timed("kit", || kit_cmd.output())?;
     if !o.status.success() {
         bail!("gp game kit: {}", String::from_utf8_lossy(&o.stderr).trim());
     }
@@ -2920,7 +3369,10 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
     // dry runs' commits (stack_base), so it tests what will be there.
     let stack_on = if a.dry_run && !a.after.is_empty() && copy.is_none() && !a.score_only {
         let tip = git(&repo, &["rev-parse", &onto])?;
-        match stack_base(&repo, &home, &paths.home, &a.after, &tip) {
+        let stacked = crate::gate_hold::timed("stack base", || {
+            stack_base(&repo, &home, &paths.home, &a.after, &tip)
+        });
+        match stacked {
             Ok(top) => top,
             Err(why) => {
                 eprintln!("gp model gate: not stacked ({why}): this dry run is on the tip");
@@ -2948,7 +3400,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
         stack_on,
     };
     let rom = if c.copy.is_none() && !a.score_only && !on_tip(&c.repo, &c.onto, &c.rel) {
-        match new_game_rom(&c, a, &patch_file)? {
+        match crate::gate_hold::timed("rom", || new_game_rom(&c, a, &patch_file))? {
             Ok(rom) => rom,
             Err(why) => {
                 return Ok(Outcome {
@@ -2959,13 +3411,14 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
             }
         }
     } else {
-        rom_of(&c.paths, &game, None)?
+        crate::gate_hold::timed("rom", || rom_of(&c.paths, &game, None))?
     };
     if a.score_only {
         return score_only(&c, &rom);
     }
 
     // The batch: this gate's patch, then the waiting ones it takes in.
+    let reading = std::time::Instant::now();
     let claimed = ticket.as_ref().map(|t| t.claim()).unwrap_or_default();
     // Where the batch's patches came from, for the landed line.
     crate::gate_hold::set_batch_from(
@@ -2987,7 +3440,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
         patch_file.clone(),
         patch_file.display().to_string(),
         a.message.clone().or(import_msg),
-        (a.removes.clone(), a.replaces.clone()),
+        (a.removes.clone(), a.replaces.clone(), a.unseen.clone()),
     );
     let others = claimed.into_iter().map(|(name, r)| {
         (
@@ -2995,10 +3448,10 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
             r.patch,
             r.shown,
             r.message,
-            (r.removes, r.replaces),
+            (r.removes, r.replaces, r.unseen),
         )
     });
-    for (k, (name, file, shown, message, (removes, replaces))) in
+    for (k, (name, file, shown, message, (removes, replaces, unseen))) in
         std::iter::once(own).chain(others).enumerate()
     {
         let work = c.home.join("batch").join(k.to_string());
@@ -3023,10 +3476,17 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
             message,
             removes,
             replaces,
+            unseen,
             files,
         });
         asked.push(name);
     }
+    crate::gate_hold::step(
+        "read patches",
+        reading.elapsed().as_secs_f64(),
+        true,
+        json!({"patches": items.len()}),
+    );
     let gate_started = std::time::Instant::now();
     let outcomes = if items.is_empty() {
         Vec::new()
@@ -3044,11 +3504,19 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
     // What this run did, counted: the scoring passes it made. A landing
     // after its dry run passed, and a patch no score reads, make none.
     let scores = SCORES.load(std::sync::atomic::Ordering::Relaxed);
+    // Every stretch of a gate is a step: `whole` is the seconds since the
+    // lock was taken and `untimed` those of them no step logged, so a
+    // stretch nobody timed shows as a number and is not guessed at.
+    let mut record = json!({"scores": scores, "patches": items.len(), "dry_run": a.dry_run});
+    if let Some((whole, untimed)) = crate::gate_hold::whole_and_untimed() {
+        record["whole"] = json!(whole);
+        record["untimed"] = json!(untimed);
+    }
     crate::gate_hold::step(
         "gate",
         gate_started.elapsed().as_secs_f64(),
         outcomes.iter().all(|o| o.exit == 0),
-        json!({"scores": scores, "patches": items.len(), "dry_run": a.dry_run}),
+        record,
     );
     // Something landed: the games' hand-ins waiting for the train are
     // tried on the new tip (stale-hand-ins-go-back-on-landing).
@@ -3978,6 +4446,7 @@ mod tests {
             message: Some(message.into()),
             removes: Vec::new(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             files: vec!["g/model.toml".into()],
         };
         let mut lines = Vec::new();
@@ -4071,6 +4540,7 @@ mod tests {
             message: Some(message.into()),
             removes: Vec::new(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             files: vec!["g/model.toml".into()],
         };
         let end = State {
@@ -4208,6 +4678,7 @@ mod tests {
             message: Some("fix".into()),
             removes: Vec::new(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             files: vec!["g/model.toml".into()],
         };
         assert!(kept_tip(&c, &made).is_none(), "nothing kept before");
@@ -4271,6 +4742,7 @@ mod tests {
             message: Some("m".into()),
             removes: Vec::new(),
             replaces: Vec::new(),
+            unseen: Vec::new(),
             files: Vec::new(),
         };
         let k = pass_key(&item, "g", "main").unwrap();
@@ -4489,6 +4961,145 @@ mod tests {
         // A clip with no picture measured on one side isn't compared.
         assert_eq!(
             picture_worse(&with(8), &vec![("a".into(), row(10, 10))]),
+            None
+        );
+    }
+
+    /// The Pictures step, on the template game (every kind of Moss Hop has
+    /// a picture) and made-up kinds: a kind added with no picture fails a
+    /// game whose kinds all have one, and the words name it and the path to
+    /// set; a game whose tip already has such a kind is held for new ones
+    /// only, one let through with --unseen included; a kind added with its
+    /// picture passes, as does one with nothing to show.
+    #[test]
+    fn a_kind_with_no_picture_fails_a_game_whose_kinds_all_have_one() {
+        let clean = include_str!("../../../templates/mosshop/model.toml");
+        // The step with no kind named --unseen.
+        let step = |game: &str, tip: &str, patched: &str| {
+            pictures_problem(game, tip, patched, &[], &mut Vec::new())
+        };
+        // A body in play (it touches the player) with no picture.
+        let unseen = |k: &str| {
+            format!(
+                "\n[entities.{k}]\nrole = \"enemy\"\nsize = [16, 16]\n\n[entities.{k}.contact]\notherwise = \"kill-player\"\n\n[entities.{k}.hitbox]\nh = 16\nw = 16\nx = 0\ny = 0\n"
+            )
+        };
+        let sprite = |k: &str| {
+            format!(
+                "\n[entities.{k}.sprite]\npalette = 5\nslot = \"tiles\"\ntiles = [32, 33, 34, 35]\nwidth = 2\n"
+            )
+        };
+        assert_eq!(step("mosshop", clean, clean), None);
+
+        let why = step("mosshop", clean, &format!("{clean}{}", unseen("ghost")))
+            .expect("a kind with no picture fails a clean game");
+        assert!(why.contains("kind `ghost` has no picture"), "{why}");
+        assert!(why.contains("the patch adds it without one"), "{why}");
+        assert!(why.contains("set entities.ghost.sprite"), "{why}");
+        assert!(
+            !why.contains("`slug`") && !why.contains("`player`"),
+            "{why}"
+        );
+
+        assert!(why.contains("gate it again with --unseen ghost"), "{why}");
+
+        // Named with --unseen, the same kind is let through and the lines
+        // say so; a name that is no kind without a picture is only a line.
+        let mut lines = Vec::new();
+        let named = ["ghost".to_owned(), "slug".to_owned(), "nobody".to_owned()];
+        assert_eq!(
+            pictures_problem(
+                "mosshop",
+                clean,
+                &format!("{clean}{}", unseen("ghost")),
+                &named,
+                &mut lines
+            ),
+            None
+        );
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "ghost draws nothing on purpose (--unseen)");
+        assert!(
+            lines[1].starts_with("--unseen slug: no kind of mosshop"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[2].starts_with("--unseen nobody: no kind of mosshop"),
+            "{lines:?}"
+        );
+        // It lets through only the kind it names.
+        let two = format!("{clean}{}{}", unseen("ghost"), unseen("wall"));
+        let why = pictures_problem("mosshop", clean, &two, &named[..1], &mut Vec::new())
+            .expect("the kind not named still fails");
+        assert!(
+            why.contains("kind `wall`") && !why.contains("kind `ghost`"),
+            "{why}"
+        );
+
+        // A kind already without a picture at the tip is not asked about
+        // again: a patch that adds nothing new passes, and one that adds a
+        // second fails naming only the new one.
+        let tip = format!("{clean}{}", unseen("wall"));
+        let other = tip.replace("Two screens wide", "Two screens across");
+        assert_ne!(other, tip);
+        assert_eq!(step("mosshop", &tip, &other), None);
+        let more = format!("{tip}{}", unseen("ghost"));
+        let why = step("mosshop", &tip, &more).expect("a second kind with no picture fails");
+        assert!(
+            why.contains("kind `ghost`") && !why.contains("`wall`"),
+            "{why}"
+        );
+        // A kind let through with --unseen is then in the tip, and a later
+        // patch that adds another still fails.
+        let mut said = Vec::new();
+        let wall = ["wall".to_owned()];
+        assert_eq!(
+            pictures_problem("mosshop", clean, &tip, &wall, &mut said),
+            None
+        );
+        assert_eq!(said, ["wall draws nothing on purpose (--unseen)"]);
+        assert!(step("mosshop", &tip, &more).is_some());
+
+        // The kind comes with its picture, its own or one a state sets.
+        let with = format!("{clean}{}{}", unseen("ghost"), sprite("ghost"));
+        assert_eq!(step("mosshop", clean, &with), None);
+        let in_state = format!(
+            "{clean}{}\n[entities.ghost.machine]\ninitial = \"out\"\n\n[entities.ghost.machine.states.out]\n\n[entities.ghost.machine.states.seen.set.sprite]\npalette = 5\nslot = \"tiles\"\ntiles = [32, 33, 34, 35]\nwidth = 2\n",
+            unseen("ghost")
+        );
+        assert_eq!(step("mosshop", clean, &in_state), None);
+
+        // A kind with no component has nothing to show: a hook's carrier.
+        let carrier = format!(
+            "{clean}\n[entities.clock]\next = \"made_up_clock\"\nno_slot = true\nrole = \"npc\"\nsize = [1, 1]\n\n[entities.clock.hitbox]\nh = 1\nw = 1\nx = 0\ny = 0\n"
+        );
+        assert_eq!(step("mosshop", clean, &carrier), None);
+
+        // A picture taken off a kind is the same step back.
+        let start = clean
+            .find("[entities.slug.sprite]")
+            .expect("the slug's sprite");
+        let end = start + clean[start..].find("\n[").expect("a table after it");
+        let (mut bare, flat) = (
+            format!("{}{}", &clean[..start], &clean[end + 1..]),
+            "[entities.slug.machine.states.flat.set.sprite]",
+        );
+        let s = bare.find(flat).expect("the flat state's sprite");
+        let e = s + bare[s..].find("\n[").expect("a table after it");
+        bare.replace_range(s..=e, "");
+        let why = step("mosshop", clean, &bare).expect("a picture taken off fails");
+        assert!(why.contains("kind `slug` has no picture"), "{why}");
+        assert!(why.contains("the patch takes its picture away"), "{why}");
+
+        // A board-drawn game's kind is pointed at its board sprite; a game
+        // the patch adds has no tip to hold it to.
+        let board = "[model]\nschema = \"0.4\"\nname = \"made_up\"\ntitle = \"Made Up\"\nview = \"side\"\nframe_rate = \"60\"\nsystems = [\"rules\"]\n\n[model.extensions]\nplatformer = \"0.4\"\n\n[assets.sprites]\nkind = \"board-sprites\"\nrole = \"graphics\"\n\n[assets.sprites.from]\nsource = \"made_up\"\nasset = \"sprites\"\n\n[entities.player]\nrole = \"player\"\nsize = [16, 16]\n\n[entities.player.board_sprite]\nslot = \"sprites\"\npicture = { number = 1 }\n\n[entities.player.hitbox]\nh = 16\nw = 16\nx = 0\ny = 0\n\n[entities.player.contact]\notherwise = \"nothing\"\n";
+        gp_model::Model::parse(board).expect("the made-up board model reads");
+        let why = step("made_up", board, &format!("{board}{}", unseen("ghost")))
+            .expect("a board game's kind with no picture fails");
+        assert!(why.contains("set entities.ghost.board_sprite"), "{why}");
+        assert_eq!(
+            step("made_up", "", &format!("{board}{}", unseen("ghost"))),
             None
         );
     }
@@ -5461,6 +6072,316 @@ pub(crate) fn write_status(
     )?;
     fs::rename(&tmp, &file)?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod step_tests {
+    /// The text of gate.rs's function `name`, to its closing brace.
+    fn body(name: &str) -> &'static str {
+        let src = include_str!("gate.rs");
+        let at = [format!("\nfn {name}("), format!("\npub(crate) fn {name}(")]
+            .iter()
+            .find_map(|head| src.find(head.as_str()))
+            .unwrap_or_else(|| panic!("gate.rs has no fn {name}"));
+        let end = src[at..].find("\n}\n").expect("the function ends");
+        &src[at..at + end]
+    }
+
+    /// The calls of `slow` in the function `name` that no step is around:
+    /// a call counts as timed when `gate_hold::timed` is on its line or on
+    /// one of the three before it with no statement ending between.
+    fn untimed_calls(name: &str, slow: &[&str]) -> Vec<String> {
+        let lines: Vec<&str> = body(name).lines().collect();
+        let mut out = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for call in slow {
+                // The name as a whole word: `land(` is not `can_land(`.
+                let called = line.match_indices(call).any(|(at, _)| {
+                    !line[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                });
+                if !called {
+                    continue;
+                }
+                let mut timed = line.contains("gate_hold::timed");
+                for back in lines[n.saturating_sub(3)..n].iter().rev() {
+                    if timed || back.trim_end().ends_with(';') {
+                        break;
+                    }
+                    timed = back.contains("gate_hold::timed");
+                }
+                if !timed {
+                    out.push(format!("{name}: {}", line.trim()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Issue 12: a landing of 441 s had about 220 s in two package scans no
+    /// step timed, and they were taken for a build of the game's module.
+    ///
+    /// Two halves. The recorder: pieces run as steps leave no remainder,
+    /// and a piece run outside any step shows as one, so the gate record's
+    /// `untimed` says what no step covers. The landing path: each piece of
+    /// it that can take long is called inside a step, read from this file's
+    /// own text. It doesn't prove a real gate's steps add up (no test here
+    /// runs one with a ROM); the `untimed` of a real run's gate record does,
+    /// and a piece added later that is not in the list below is caught only
+    /// there.
+    #[test]
+    fn every_stretch_of_a_model_gate_is_a_timed_step() {
+        use std::time::{Duration, Instant};
+        let mut cover = crate::gate_hold::Covered::start();
+        for ms in [30, 20, 40] {
+            let t = Instant::now();
+            std::thread::sleep(Duration::from_millis(ms));
+            cover.add(t.elapsed().as_secs_f64());
+        }
+        let (whole, untimed) = cover.whole_and_untimed();
+        assert!(whole >= 0.09, "the whole is the three pieces: {whole}");
+        assert!(
+            (0.0..0.05).contains(&untimed),
+            "pieces all run as steps leave nothing untimed: {untimed}"
+        );
+        std::thread::sleep(Duration::from_millis(120));
+        let (_, untimed) = cover.whole_and_untimed();
+        assert!(
+            untimed >= 0.12,
+            "a piece outside any step shows as untimed: {untimed}"
+        );
+
+        // The pieces of a landing that read the tree, run a process or
+        // play the game. `score` and crate::approved::check log a step of
+        // their own, and so do a patch's commit and the hook.
+        let slow = [
+            "module_at(",
+            "scan::run(",
+            "assets_for(",
+            "model::check(",
+            "fmt_check(",
+            "loads_problems(",
+            "theme_problems(",
+            "pictures_problem(",
+            "test_hooks(",
+            "unplayable_on_page(",
+            "checkout(",
+            "checkout_for_patch(",
+            "apply_how(",
+            "applies_on(",
+            "stage_item(",
+            "removed_clips(",
+            "changed_clips(",
+            "can_land(",
+            "land(",
+            "commit(",
+            "stack_base(",
+            "new_game_rom(",
+            "rom_of(",
+            "kit_cmd.output(",
+        ];
+        let mut bare = Vec::new();
+        for name in [
+            "run",
+            "gate_batch",
+            "trial",
+            "free_trial",
+            "apply_items",
+            "tip_scan",
+        ] {
+            bare.extend(untimed_calls(name, &slow));
+        }
+        assert!(bare.is_empty(), "called outside any step: {bare:#?}");
+        // The check itself sees a bare call.
+        assert!(!untimed_calls("applies_on", &slow).is_empty());
+        for (name, step) in [
+            ("score", "gate_hold::step("),
+            ("stack_hook", "\"stack hook\""),
+            ("apply_items", "\"patch commit\""),
+            ("run", "record[\"untimed\"]"),
+        ] {
+            assert!(body(name).contains(step), "{name} logs {step}");
+        }
+        assert!(include_str!("approved.rs").contains("\"locked looks\""));
+        // Each of the two scans that went untimed has its step.
+        assert!(body("gate_batch").contains("tip_scan("));
+        assert!(body("tip_scan").contains("timed(\"scan tip\""));
+        assert!(body("trial").contains("timed(\"scan patched\""));
+    }
+}
+
+#[cfg(test)]
+mod scan_keep_tests {
+    use super::*;
+
+    fn key() -> ScanKey {
+        ScanKey {
+            rel: "rooftop".into(),
+            commit: "1111111111111111111111111111111111111111".into(),
+            files: "aaaa".into(),
+            gp: "/bin/gp 100 5".into(),
+            module: "abcd.wasm".into(),
+            roms: vec!["r1=h1".into(), "r2=h2".into()],
+        }
+    }
+
+    /// The tip's scan is a memo: read back only under the very key it was
+    /// kept with. Made-up keys and a made-up baseline in a made-up home; no
+    /// scan runs here and no ROM is read, so this holds the keeping and the
+    /// reading, not that [`scan_key`] names all a real scan reads (that is
+    /// read from package/scan.rs and said on [`ScanKey`]).
+    #[test]
+    fn a_tips_scan_is_kept_and_reused_only_for_the_same_tip_tools_and_roms() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let base: ScanBase = (
+            BTreeMap::from([
+                ("model.toml".to_owned(), 2),
+                ("ext/src/lib.rs".to_owned(), 1),
+            ]),
+            1,
+        );
+        assert!(kept_scan(home, &key()).is_none(), "nothing kept before");
+        keep_scan(home, &key(), &base);
+        assert_eq!(kept_scan(home, &key()), Some(base.clone()), "the same key");
+        // Any part of the key changed finds nothing, so the gate scans.
+        let changed: Vec<(&str, ScanKey)> = vec![
+            (
+                "the tip's commit",
+                ScanKey {
+                    commit: "2222222222222222222222222222222222222222".into(),
+                    ..key()
+                },
+            ),
+            (
+                "the tools build",
+                ScanKey {
+                    gp: "/bin/gp 100 6".into(),
+                    ..key()
+                },
+            ),
+            (
+                "the module",
+                ScanKey {
+                    module: "abce.wasm".into(),
+                    ..key()
+                },
+            ),
+            (
+                "no module",
+                ScanKey {
+                    module: String::new(),
+                    ..key()
+                },
+            ),
+            (
+                "a ROM's bytes",
+                ScanKey {
+                    roms: vec!["r1=h1".into(), "r2=h9".into()],
+                    ..key()
+                },
+            ),
+            (
+                "a ROM fewer",
+                ScanKey {
+                    roms: vec!["r1=h1".into()],
+                    ..key()
+                },
+            ),
+            (
+                "a ROM more",
+                ScanKey {
+                    roms: vec!["r1=h1".into(), "r2=h2".into(), "r3=h3".into()],
+                    ..key()
+                },
+            ),
+            (
+                "the files on disk",
+                ScanKey {
+                    files: "aaab".into(),
+                    ..key()
+                },
+            ),
+            (
+                "the game",
+                ScanKey {
+                    rel: "moss-hop".into(),
+                    ..key()
+                },
+            ),
+        ];
+        for (what, k) in &changed {
+            assert!(kept_scan(home, k).is_none(), "{what} changed: scan again");
+        }
+        // Parts never run into each other.
+        let joined = ScanKey {
+            rel: "rooftop\n40".into(),
+            ..key()
+        };
+        assert_ne!(joined.text(), key().text());
+        // A kept file that doesn't read, or isn't what keep_scan writes,
+        // is no kept scan.
+        let f = scan_file(home, &key());
+        for bad in [
+            "not json".to_owned(),
+            "{}".to_owned(),
+            json!({"key": key().text(), "rewrites": {"model.toml": "2"}, "exit": 0}).to_string(),
+            json!({"key": key().text(), "rewrites": {"model.toml": 2}, "exit": 999}).to_string(),
+            json!({"key": key().text(), "rewrites": [], "exit": 0}).to_string(),
+            json!({"key": key().text(), "rewrites": {}}).to_string(),
+            json!({"key": "another", "rewrites": {}, "exit": 0}).to_string(),
+        ] {
+            fs::write(&f, &bad).unwrap();
+            assert!(kept_scan(home, &key()).is_none(), "{bad}");
+        }
+        fs::write(&f, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(kept_scan(home, &key()).is_none(), "bytes that are no text");
+        // Kept again, it reads again; no half-written file is left.
+        keep_scan(home, &key(), &base);
+        assert_eq!(kept_scan(home, &key()), Some(base));
+        let left: Vec<String> = fs::read_dir(home.join("scans"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(left.iter().all(|n| n.ends_with(".json")), "{left:?}");
+
+        // The files on disk: a file added, or one of another size (an LFS
+        // pointer where the picture was), is another mark; a target folder
+        // is not read.
+        let g = t.path().join("game");
+        fs::create_dir_all(g.join("themes/dusk")).unwrap();
+        fs::write(g.join("model.toml"), "a = 1\n").unwrap();
+        fs::write(g.join("themes/dusk/sky.png"), [7u8; 400]).unwrap();
+        let mark = folder_mark(&g).unwrap();
+        fs::create_dir_all(g.join("ext/target")).unwrap();
+        fs::write(g.join("ext/target/built"), "x").unwrap();
+        assert_eq!(folder_mark(&g).unwrap(), mark, "target is skipped");
+        fs::write(g.join("themes/dusk/sky.png"), "version https://git-lfs\n").unwrap();
+        assert_ne!(folder_mark(&g).unwrap(), mark, "a pointer for the picture");
+        fs::write(g.join("themes/dusk/sky.png"), [7u8; 400]).unwrap();
+        assert_eq!(folder_mark(&g).unwrap(), mark);
+        fs::write(g.join("notes.txt"), "").unwrap();
+        assert_ne!(folder_mark(&g).unwrap(), mark, "a file added");
+        assert!(folder_mark(&t.path().join("none")).is_none());
+
+        // A tree with anything its commit doesn't hold has no key, but for
+        // an ignored target folder.
+        assert!(status_line_unread("!! rooftop/ext/target/"));
+        assert!(status_line_unread("!! rooftop/ext/target/debug/x"));
+        for held in [
+            "!! rooftop/.DS_Store",
+            "?? rooftop/new.toml",
+            " M rooftop/model.toml",
+            "!! rooftop/targets/x",
+        ] {
+            assert!(!status_line_unread(held), "{held}");
+        }
+    }
 }
 
 #[cfg(test)]
