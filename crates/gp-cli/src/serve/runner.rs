@@ -66,6 +66,11 @@ const LOOK_AT_STATE: Duration = Duration::from_secs(5);
 /// How often the runner looks at the steps.
 const LOOK: Duration = Duration::from_secs(5);
 
+/// How often gp serve's sweep removes ended workers' trees, a few a pass
+/// (crate::builds::remove_ended_worktrees): with 8 a pass that is 96 an
+/// hour, against some 8 workers ending in an hour on 2026-12-01.
+const TREES_EVERY: Duration = Duration::from_secs(300);
+
 /// How often the runner checks the loop's health for trouble that lasts.
 const HEALTH_EVERY: Duration = Duration::from_secs(300);
 
@@ -403,12 +408,26 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             // their files older than a day every hour; else they grow
             // with no limit (loop-clean-gate-score-cache: 47 GB).
             let gate = crate::gate::gate_home(None).ok();
+            let mut caches_at = Instant::now();
             loop {
-                crate::builds::clear_old_caches(&home, gate.as_deref());
-                // The branches of the worktrees that sweep removed, and of
-                // any removed before (crate::trees).
+                if Instant::now() >= caches_at {
+                    caches_at = Instant::now() + Duration::from_secs(60 * 60);
+                    crate::builds::clear_old_caches(&home, gate.as_deref());
+                }
+                // Ended workers' trees, a few a pass with their patch
+                // files kept first (GitHub issue 85): in this thread and
+                // not the look's, since a removal takes seconds and the
+                // look writes the heartbeat. The runner's own list of
+                // workers goes with it, read again before each removal: a
+                // step is on it before its worker's tree is made.
+                crate::builds::remove_ended_worktrees(
+                    &home,
+                    &running_ids,
+                    crate::builds::TREES_A_PASS,
+                );
+                // The branches of trees that went another way (crate::trees).
                 crate::trees::prune_branches(&home, &repos, gp_mcp::asks::now_ms(), false);
-                std::thread::sleep(Duration::from_secs(60 * 60));
+                std::thread::sleep(TREES_EVERY);
             }
         });
     }

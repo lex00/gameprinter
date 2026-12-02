@@ -44,11 +44,15 @@ pub enum LoopCmd {
     /// and the folders of $GP_HOME/work/regenerate no run touched in six
     /// hours, and of those still in use (the gate's home's too) the score
     /// cache files older than a day, and the worktrees
-    /// ($GP_HOME/work/loop/trees/STEP) of workers that ended a day ago
-    /// with no card open, holding a yes or running on their step (their
-    /// branches stay), and print what each freed. A live worker's build
+    /// ($GP_HOME/work/loop/trees/STEP) of workers that ended over six
+    /// hours ago, each with its loop/STEP branch, unless a card open,
+    /// holding a yes or running names its step, or a waiting hand-in or
+    /// a quest-log row names a file in it; and print what each freed.
+    /// The *.patch files at a tree's top are copied to
+    /// $GP_HOME/work/loop/tree-patches/STEP first. A live worker's build
     /// and worktree are kept. The branch (loop/STEP) of a worktree that
-    /// is gone is deleted too, unless a card of its step still waits.
+    /// went another way is deleted too, unless a card of its step still
+    /// waits.
     /// gp serve's runner removes a worker's build itself when its step
     /// ends; this is for what is left (gp loop health says PROBLEM under
     /// 20 GB free).

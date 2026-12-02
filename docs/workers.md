@@ -78,6 +78,7 @@ No regex crate is in the build (regex comes only with criterion's benches): matc
 
 - No `rm` in any form. List what should be deleted in your report; the person deletes it.
 - Remove a worktree with `git worktree remove`, adding `--force` once its patch has landed: the change is still uncommitted in it. Empty a build folder with `cargo clean --target-dir DIR`.
+- A loop worker leaves its worktree where it is: gp serve removes it and its `loop/ID` branch 6 hours after the worker ended, unless a card, a waiting hand-in or a quest-log row still names a file in it. The `*.patch` files at the tree's top are copied to `$GP_HOME/work/loop/tree-patches/ID/` first, so write a patch file there and not in a folder below ([loop.md](loop.md), "Its tree's end").
 - Never commit with `--no-verify`, and never push. A loop worker that runs `git push`, a gate from its shell, a gp_run call citing another step, or an edit of the person's games checkout is stopped by the runner as it runs ([loop.md](loop.md), "The runner's limits").
 - Never release gp: no `just release`, `just release-on-main`, `chant release cut --yes` or `chant release publish`, and no release tag pushed. The owner starts a release ([docs/release.md](release.md)); `just release-plan` is a dry run anyone may use.
 - Never open `$GP_HOME/sealed` or a sealed run's session.

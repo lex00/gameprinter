@@ -1,10 +1,11 @@
 //! The workers' branches, and the count of what the workers left (issue
 //! 52). Each worker gets a git worktree, `$GP_HOME/work/loop/trees/ID` on
 //! branch `loop/ID`, in the games checkout or gameprinter's. Its worktree
-//! goes a day after it ended (crate::builds::ended_worktrees, by `gp loop
-//! clean` and gp serve's hourly sweep), and its branch stays. This removes
-//! the branch once its tree is gone, and counts both for `gp loop health`:
-//! on 2026-11-26 the two repos held several hundred `loop/` branches.
+//! and its branch go some hours after it ended, its patch files kept
+//! (crate::builds::ended_worktrees, by `gp loop clean` and gp serve's
+//! sweep). This removes a branch whose tree went another way (by hand, or
+//! before the two went together), and counts both for `gp loop health`: on
+//! 2026-11-26 the two repos held several hundred `loop/` branches.
 //!
 //! A branch goes only when no tree of its step is left, its worker isn't
 //! at work, and no card of its step is open, holding a yes or running. A
@@ -87,9 +88,18 @@ pub(crate) fn prune_branches(
     };
     let mut gone = Vec::new();
     for repo in repos {
+        let mut pruned = false;
         for id in branches(repo) {
             if kept(&id) {
                 continue;
+            }
+            // Git refuses to delete a branch it still lists a worktree
+            // for, and a tree whose folder was removed by hand is listed
+            // until a prune. A prune drops only records whose folder is
+            // gone; one being made is locked against it.
+            if !dry_run && !pruned {
+                let _ = git(repo, &["worktree", "prune"]);
+                pruned = true;
             }
             if dry_run || git(repo, &["branch", "-D", &branch_of(&id)]).is_ok() {
                 gone.push(json!({"repo": repo, "id": id}));
@@ -113,34 +123,43 @@ pub(crate) fn words(gone: &[Value], dry_run: bool) -> Option<String> {
 
 /// Past this many trees or branches that the cleaning should have removed
 /// already, gp loop health says PROBLEM. All the trees and branches left
-/// are no measure: a tree is kept a day after its worker ended, so their
-/// count is a day's workers (trouble-worker-trees-and-loop-branches-are-left-f27083:
+/// are no measure: a tree is kept some hours after its worker ended, so
+/// their count is those hours' workers (trouble-worker-trees-and-loop-branches-are-left-f27083:
 /// 201 of each with 190 workers ended that day, and 5 trees overdue).
+/// Nor are the trees due: the sweep removes a few a pass, so a backlog is
+/// due for a while with nothing wrong. The measure is the trees still
+/// there a day after their worker ended (crate::builds::TREE_LATE), which
+/// the sweep should have reached many passes ago.
 pub(crate) const OVERDUE: usize = 50;
 
 /// gp loop health's line on the trees and branches left: how many of each
-/// (branches counted over `repos`) and how many of them `gp loop clean`
-/// would remove now, a problem past [`OVERDUE`] of those.
+/// (branches counted over `repos`), how many of them `gp loop clean`
+/// would remove now, and a problem past [`OVERDUE`] branches due or trees
+/// due for so long that the sweep can't be removing them.
 pub(crate) fn health_line(home: &Path, repos: &[PathBuf]) -> Result<String, String> {
     let branches: usize = repos.iter().map(|r| branches(r).len()).sum();
-    let late_trees = crate::builds::ended_worktrees(home, &Default::default()).len();
+    let none = Default::default();
+    let due_trees = crate::builds::ended_worktrees(home, &none).len();
+    let late_trees =
+        crate::builds::ended_worktrees_after(home, &none, crate::builds::TREE_LATE).len();
     let late_branches = prune_branches(home, repos, gp_mcp::asks::now_ms(), true).len();
-    health_words(trees(home), branches, late_trees, late_branches)
+    health_words(trees(home), branches, due_trees, late_trees, late_branches)
 }
 
 fn health_words(
     trees: usize,
     branches: usize,
+    due_trees: usize,
     late_trees: usize,
     late_branches: usize,
 ) -> Result<String, String> {
     if late_trees > OVERDUE || late_branches > OVERDUE {
         return Err(format!(
-            "{late_trees} worker trees of workers that ended over a day ago and {late_branches} loop/ branches whose tree is gone are left (over {OVERDUE}; {trees} trees and {branches} branches in all): gp serve's hourly sweep isn't removing them. gp loop clean removes them, their logs and records kept (--dry-run lists them)."
+            "{late_trees} worker trees of workers that ended over a day ago and {late_branches} loop/ branches whose tree is gone are left (over {OVERDUE}; {trees} trees and {branches} branches in all): gp serve's sweep isn't removing them. gp loop clean removes them, their patch files, logs and records kept (--dry-run lists them)."
         ));
     }
     Ok(format!(
-        "{trees} worker tree(s) and {branches} loop/ branch(es) left, {late_trees} tree(s) and {late_branches} branch(es) of them due to be cleaned"
+        "{trees} worker tree(s) and {branches} loop/ branch(es) left, {due_trees} tree(s) and {late_branches} branch(es) of them due to be cleaned"
     ))
 }
 
@@ -231,20 +250,20 @@ mod tests {
     #[test]
     fn health_counts_the_trees_and_branches_left() {
         assert_eq!(
-            health_words(3, 5, 1, 0).unwrap(),
+            health_words(3, 5, 1, 0, 0).unwrap(),
             "3 worker tree(s) and 5 loop/ branch(es) left, 1 tree(s) and 0 branch(es) of them due to be cleaned"
         );
         assert!(
-            health_words(201, 201, 5, 0).is_ok(),
-            "a day's trees, few overdue, are no problem"
+            health_words(201, 201, 150, 5, 0).is_ok(),
+            "a backlog due, few of them a day late, is no problem"
         );
-        let p = health_words(260, 270, OVERDUE + 1, 2).unwrap_err();
+        let p = health_words(260, 270, 80, OVERDUE + 1, 2).unwrap_err();
         assert!(
             p.contains("51 worker trees of workers that ended over a day ago")
                 && p.contains("gp loop clean"),
             "{p}"
         );
-        assert!(health_words(0, 300, 0, OVERDUE + 1).is_err());
+        assert!(health_words(0, 300, 0, 0, OVERDUE + 1).is_err());
         let t = tempfile::tempdir().unwrap();
         fs::create_dir_all(trees_dir(t.path()).join("s00000000cc01")).unwrap();
         fs::create_dir_all(trees_dir(t.path()).join("not-a-step")).unwrap();
@@ -255,17 +274,19 @@ mod tests {
     }
 
     /// trouble-worker-trees-and-loop-branches-are-left-f27083: a tree is
-    /// overdue once its worker ended over a day ago; a fresh one isn't.
+    /// due some hours after its worker ended (crate::builds::TREE_IDLE); a
+    /// fresh one isn't.
     #[test]
-    fn health_counts_a_tree_overdue_only_a_day_after_its_worker_ended() {
+    fn health_counts_a_tree_due_some_hours_after_its_worker_ended() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path();
         let now = gp_mcp::asks::now_ms();
-        let day = 24 * 3_600_000;
+        let hour = 3_600_000;
         fs::create_dir_all(gp_mcp::steps::workers_dir(home)).unwrap();
         for (id, last) in [
-            ("s00000000dd01", now - 2 * day),
+            ("s00000000dd01", now - 48 * hour),
             ("s00000000dd02", now - 60_000),
+            ("s00000000dd03", now - 7 * hour),
         ] {
             fs::create_dir_all(trees_dir(home).join(id)).unwrap();
             fs::write(
@@ -276,7 +297,7 @@ mod tests {
         }
         assert_eq!(
             health_line(home, &[]).unwrap(),
-            "2 worker tree(s) and 0 loop/ branch(es) left, 1 tree(s) and 0 branch(es) of them due to be cleaned"
+            "3 worker tree(s) and 0 loop/ branch(es) left, 2 tree(s) and 0 branch(es) of them due to be cleaned"
         );
     }
 }

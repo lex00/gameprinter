@@ -166,19 +166,63 @@ pub(crate) fn ended_loop_builds(home: &Path, live: &BTreeSet<String>) -> Vec<Pat
 }
 
 /// An ended worker's worktree is kept this long after its worker's last
-/// word, for a look at what it did.
-const TREE_IDLE: Duration = CACHE_AGE;
+/// word. The owner looks into a recent tree when a card of its step went
+/// wrong, and that happens in the sitting the worker ended in; a card
+/// still open, holding a yes or running keeps its tree however old it is.
+/// It was a day: on 2026-12-01 211 trees stood under work/loop/trees, 198
+/// of workers that ended in the last 24 hours and 42 in the last 6
+/// (GitHub issue 85).
+pub(crate) const TREE_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Past this long after its worker ended, a tree still standing with
+/// nothing keeping it is one the sweep failed to remove: gp loop health's
+/// measure of a problem (crate::trees). Also how long a tree with no
+/// worker record stands untouched before it goes.
+pub(crate) const TREE_LATE: Duration = CACHE_AGE;
+
+/// How many trees one pass of gp serve's sweep removes
+/// ([`remove_ended_worktrees`]): a removal walks a whole checkout and
+/// takes seconds, so a backlog goes a few at a time.
+pub(crate) const TREES_A_PASS: usize = 8;
+
+/// Where the patch files of removed trees are kept, a folder per step:
+/// `work/loop/tree-patches/ID/NAME.patch`.
+pub(crate) fn kept_patches_dir(home: &Path) -> PathBuf {
+    gp_mcp::steps::loop_dir(home).join("tree-patches")
+}
 
 /// The worktrees (work/loop/trees/ID, crate::serve::runner's worktree) of
-/// workers that ended over [`TREE_IDLE`] ago: their record's state isn't a
-/// live one, their step isn't in `live`, and no card open, holding a yes or
-/// running names their step (a card's patch file is in its worker's tree).
-/// None was ever removed: on 2026-11-26 there were 725 of them, 22 GB, with
-/// the disk at 11.9 GB free (trouble-the-home-s-disk-has-gb-free-under-gb-
-/// gp-8546ab). A tree with no worker record is left alone; its branch stays.
+/// workers that ended over [`TREE_IDLE`] ago and that nothing still uses
+/// ([`ended_worktrees_after`]).
 pub(crate) fn ended_worktrees(home: &Path, live: &BTreeSet<String>) -> Vec<PathBuf> {
+    ended_worktrees_after(home, live, TREE_IDLE)
+}
+
+/// The worktrees of workers that ended over `idle` ago: their record's
+/// state isn't a live one (a worker working, attempting, waiting for a yes
+/// or between tries keeps its tree), and their step isn't in `live` (the
+/// runner's own list, which has a step before its tree is made). A tree is
+/// kept, however old, while something still reads from it:
+///
+/// - a card open, holding a yes or running that names its step anywhere
+///   (its `step`, a `--patch` file or a look's folder in its argv): on
+///   2026-12-01 three cards' patches were lost with their trees;
+/// - a hand-in waiting for the train whose record names a path in it;
+/// - a quest-log row still in a game's log whose text names a path in it
+///   (a note, or its clip's `look_dir`, which the page draws from).
+///
+/// A tree with no worker record goes once nothing was added to or taken
+/// from its top folder for [`TREE_LATE`]: its record is gone, so nothing
+/// starts a worker on it. None was ever removed before 2026-11-26: there
+/// were 725 of them, 22 GB, with the disk at 11.9 GB free
+/// (trouble-the-home-s-disk-has-gb-free-under-gb-gp-8546ab).
+pub(crate) fn ended_worktrees_after(
+    home: &Path,
+    live: &BTreeSet<String>,
+    idle: Duration,
+) -> Vec<PathBuf> {
     let now = gp_mcp::asks::now_ms();
-    let idle_ms = TREE_IDLE.as_millis() as u64;
+    let idle_ms = idle.as_millis() as u64;
     let cards: Vec<String> = gp_mcp::asks::all(home)
         .iter()
         .filter(|a| {
@@ -188,8 +232,33 @@ pub(crate) fn ended_worktrees(home: &Path, live: &BTreeSet<String>) -> Vec<PathB
         })
         .map(|a| a.to_string())
         .collect();
+    // The waiting hand-ins' records and each game's quest log, as text: a
+    // path into a tree reads `.../trees/ID/...` wherever it is written.
+    let json_in = |dir: PathBuf| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+    };
+    let pointers: Vec<String> = json_in(gp_mcp::steps::loop_dir(home).join("train"))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .chain(json_in(home.join("mechanics")).map(|g| g.join("queue.json")))
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .collect();
     let trees = gp_mcp::steps::loop_dir(home).join("trees");
-    let mut out: Vec<PathBuf> = gp_mcp::steps::workers(home)
+    let used = |id: &str| {
+        let path = format!("trees/{id}");
+        cards.iter().any(|c| c.contains(id)) || pointers.iter().any(|t| t.contains(&path))
+    };
+    let workers = gp_mcp::steps::workers(home);
+    let recorded: BTreeSet<&str> = workers
+        .iter()
+        .filter_map(|w| w["step"]["id"].as_str())
+        .collect();
+    // A step can have had several records' worth of states over its runs,
+    // but one record: a live one keeps the tree.
+    let mut out: Vec<PathBuf> = workers
         .iter()
         .filter(|w| !gp_mcp::steps::LIVE.contains(&w["state"].as_str().unwrap_or("")))
         .filter(|w| {
@@ -200,11 +269,27 @@ pub(crate) fn ended_worktrees(home: &Path, live: &BTreeSet<String>) -> Vec<PathB
             now.saturating_sub(last) >= idle_ms
         })
         .filter_map(|w| w["step"]["id"].as_str())
-        .filter(|id| step_id_ok(id) && !live.contains(*id))
-        .filter(|id| !cards.iter().any(|c| c.contains(*id)))
+        .filter(|id| step_id_ok(id) && !live.contains(*id) && !used(id))
         .map(|id| trees.join(id))
         .filter(|p| p.is_dir())
         .collect();
+    let late = SystemTime::now().checked_sub(TREE_LATE.max(idle));
+    out.extend(
+        fs::read_dir(&trees)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                step_id_ok(&n) && !recorded.contains(n.as_str()) && !live.contains(&n) && !used(&n)
+            })
+            .map(|e| e.path())
+            .filter(|p| p.join(".git").is_file())
+            .filter(|p| {
+                let touched = fs::metadata(p).and_then(|m| m.modified()).ok();
+                matches!((touched, late), (Some(t), Some(l)) if t <= l)
+            }),
+    );
     out.sort();
     out.dedup();
     out
@@ -217,10 +302,41 @@ fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
     Some(tree.join(d))
 }
 
-/// Removes worktree `tree` with `git worktree remove --force` in the
-/// checkout it was made from, else removes the folder and prunes the
-/// checkout's record of it; its branch stays. The bytes it held.
-fn remove_tree(tree: &Path) -> u64 {
+/// Copies each `*.patch` file at the top of worktree `tree` to
+/// [`kept_patches_dir`]`/ID/`, where a later reader finds it once the tree
+/// is gone: a worker makes its patch there (`git diff > NAME.patch`) and
+/// its card names that file. The files copied; an error when one couldn't
+/// be, and then the tree must stay.
+pub(crate) fn keep_patches(home: &Path, tree: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let Some(id) = tree.file_name() else {
+        return Ok(Vec::new());
+    };
+    let to = kept_patches_dir(home).join(id);
+    let mut kept = Vec::new();
+    for e in fs::read_dir(tree)?.flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "patch") && p.is_file() {
+            fs::create_dir_all(&to)?;
+            let dest = to.join(e.file_name());
+            fs::copy(&p, &dest)?;
+            kept.push(dest);
+        }
+    }
+    kept.sort();
+    Ok(kept)
+}
+
+/// Removes worktree `tree`, its patch files kept first ([`keep_patches`];
+/// a tree whose patches couldn't be copied stays): `git worktree remove
+/// --force` in the checkout it was made from (the games checkout's or
+/// gameprinter's, read from its `.git` file), else the folder is removed
+/// and the checkout's record of it pruned; then its `loop/ID` branch is
+/// deleted, so a worker started on the step later gets a tree made anew
+/// from main and not one on a branch from an old tip. The bytes it held.
+fn remove_tree(home: &Path, tree: &Path) -> u64 {
+    if keep_patches(home, tree).is_err() {
+        return 0;
+    }
     // DIR is CHECKOUT/.git/worktrees/NAME.
     let common = worktree_gitdir(tree)
         .and_then(|d| Some(d.parent()?.parent()?.to_owned()))
@@ -244,15 +360,42 @@ fn remove_tree(tree: &Path) -> u64 {
             ],
         );
     }
-    if fs::symlink_metadata(tree).is_ok() {
-        if fs::remove_dir_all(tree).is_err() {
-            return 0;
-        }
-        if let Some(c) = &common {
-            git(c, &["worktree".as_ref(), "prune".as_ref()]);
+    if fs::symlink_metadata(tree).is_ok() && fs::remove_dir_all(tree).is_err() {
+        return 0;
+    }
+    if let Some(c) = &common {
+        git(c, &["worktree".as_ref(), "prune".as_ref()]);
+        if let Some(id) = tree.file_name().and_then(|n| n.to_str())
+            && step_id_ok(id)
+        {
+            let branch = format!("loop/{id}");
+            git(c, &["branch".as_ref(), "-D".as_ref(), branch.as_ref()]);
         }
     }
     n
+}
+
+/// gp serve's sweep, every few minutes: removes up to `max` of the trees
+/// [`ended_worktrees`] lists. Each is looked up again just before it
+/// goes, so a card raised or a worker started on its step since the list
+/// was made keeps it. The trees removed.
+pub(crate) fn remove_ended_worktrees(
+    home: &Path,
+    live: &dyn Fn() -> BTreeSet<String>,
+    max: usize,
+) -> Vec<PathBuf> {
+    let due = ended_worktrees(home, &live());
+    let mut gone = Vec::new();
+    for tree in due.into_iter().take(max) {
+        if !ended_worktrees(home, &live()).contains(&tree) {
+            continue;
+        }
+        remove_tree(home, &tree);
+        if !tree.exists() {
+            gone.push(tree);
+        }
+    }
+    gone
 }
 
 /// The work/regenerate folders: the home's, and the gate's home's when
@@ -350,9 +493,9 @@ pub(crate) fn compile_cache(home: &Path) -> PathBuf {
 /// use, the home's and the gate's home's, and the compile cache
 /// ([`compile_cache`]) lose their cache files older than [`CACHE_AGE`],
 /// the module kits no gp used in a day go ([`idle_module_kits`]), and so
-/// do the worktrees of workers that ended a day ago ([`ended_worktrees`])
-/// and the builds of replay trials that ended ([`ended_replay_builds`]).
-/// The bytes freed.
+/// do the builds of replay trials that ended ([`ended_replay_builds`]).
+/// Ended workers' worktrees go on the sweep's own, shorter clock, a few a
+/// pass ([`remove_ended_worktrees`]). The bytes freed.
 pub(crate) fn clear_old_caches(home: &Path, gate_cache: Option<&Path>) -> u64 {
     let caches: u64 = regenerate_roots(home, gate_cache)
         .iter()
@@ -364,10 +507,6 @@ pub(crate) fn clear_old_caches(home: &Path, gate_cache: Option<&Path>) -> u64 {
         + idle_module_kits(home)
             .iter()
             .map(|k| remove(k))
-            .sum::<u64>()
-        + ended_worktrees(home, &BTreeSet::new())
-            .iter()
-            .map(|t| remove_tree(t))
             .sum::<u64>()
         + ended_replay_builds(home)
             .iter()
@@ -725,7 +864,8 @@ fn prune_crate(krate: &Path, now: SystemTime) -> u64 {
 }
 
 /// What gp loop clean can clear, each with its bytes, biggest first:
-/// ended workers' builds, the worktrees of workers that ended a day ago,
+/// ended workers' builds, the worktrees of workers that ended over
+/// [`TREE_IDLE`] ago and nothing still uses,
 /// module kits no gp used in a day, idle
 /// regenerate folders and the cache files
 /// older than a day of those in use (the home's, and with `gate_cache`
@@ -791,13 +931,20 @@ pub(crate) fn clean(
     let mut skipped = Vec::new();
     let trees = gp_mcp::steps::loop_dir(home).join("trees");
     for c in clearable(home, live, None, gate_cache) {
+        // A tree something began to use since the list was made stays.
+        if c.path.parent() == Some(trees.as_path())
+            && !ended_worktrees(home, live).contains(&c.path)
+        {
+            skipped.push(format!("{}: in use again", c.path.display()));
+            continue;
+        }
         if c.old_files {
             let bytes = remove_old_cache(&c.path);
             done.push(Clear { bytes, ..c });
             continue;
         }
         let bytes = if c.path.parent() == Some(trees.as_path()) {
-            remove_tree(&c.path)
+            remove_tree(home, &c.path)
         } else {
             remove(&c.path)
         };
@@ -888,7 +1035,7 @@ pub(crate) fn disk_line(home: &Path) -> Option<Result<String, String>> {
         .map(|c| c.line())
         .collect();
     Some(Err(format!(
-        "The home's disk has {} free, under {}. gp loop clean clears ended workers' builds, old regenerate folders, and module kits, score cache files and ended workers' worktrees older than a day (--gate also the gate's builds){}",
+        "The home's disk has {} free, under {}. gp loop clean clears ended workers' builds, old regenerate folders, and module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds){}",
         gb(free),
         gb(LOW_DISK),
         if top.is_empty() {
@@ -1041,13 +1188,157 @@ mod tests {
         for id in [fresh, carded, working, "s0000000000b5"] {
             assert!(trees.join(id).exists(), "{id} kept");
         }
-        // The checkout forgot the worktree; its branch stays.
+        // The checkout forgot the worktree, and its branch went with it.
         let list = git(&repo, &["worktree", "list", "--porcelain"]);
         assert!(!list.contains(old), "{list}");
         assert!(list.contains(fresh), "{list}");
-        git(
-            &repo,
-            &["rev-parse", "--verify", &format!("refs/heads/loop/{old}")],
+        let left = git(&repo, &["branch", "--list", "loop/*"]);
+        assert!(!left.contains(old), "{left}");
+        assert!(left.contains(fresh) && left.contains(carded), "{left}");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// GitHub issue 85: an ended worker's tree and branch go some hours
+    /// after it ended, a few a pass, and the patch files at its top are
+    /// kept first. A tree stays while a worker is live on it, the runner
+    /// has its step, a card that waits names a file in it, a waiting
+    /// hand-in or a quest-log row points into it, or it ended a minute
+    /// ago. On 2026-12-01 three cards' patches were lost with their trees.
+    #[test]
+    fn an_ended_workers_tree_is_removed_and_its_patches_kept() {
+        if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let home = tmp("tree-end");
+        // Two checkouts, as the tools' and the games': a tree of either
+        // goes in the checkout it was made from.
+        let (tools, games) = (home.join("tools"), home.join("games"));
+        let git = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {o:?}");
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        for repo in [&tools, &games] {
+            fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            fs::write(repo.join("a.txt"), "a").unwrap();
+            git(repo, &["add", "a.txt"]);
+            git(repo, &["commit", "-q", "-m", "a"]);
+        }
+        let trees = gp_mcp::steps::loop_dir(&home).join("trees");
+        let workers = gp_mcp::steps::workers_dir(&home);
+        fs::create_dir_all(&workers).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        let hour = 60 * 60 * 1000;
+        let ended = "s0000000000c1"; // ended 7 hours ago: goes
+        let game_row = "s0000000000c2"; // the same, a tree of the games checkout: goes
+        let carded = "s0000000000c3"; // an open card's --patch is in it: kept
+        let working = "s0000000000c4"; // its worker is live: kept
+        let minute = "s0000000000c5"; // ended a minute ago: kept
+        let handed = "s0000000000c6"; // a waiting hand-in points into it: kept
+        let rowed = "s0000000000c7"; // a quest-log row's clip draws from it: kept
+        let starting = "s0000000000c8"; // the runner has its step again: kept
+        let unrecorded = "s0000000000c9"; // no record, untouched two days: goes
+        for (id, repo, state, last) in [
+            (ended, &tools, "done", now - 7 * hour),
+            (game_row, &games, "stopped", now - 7 * hour),
+            (carded, &tools, "done", now - 7 * hour),
+            (working, &tools, "working", now - 7 * hour),
+            (minute, &tools, "done", now - 60 * 1000),
+            (handed, &tools, "done", now - 7 * hour),
+            (rowed, &games, "done", now - 7 * hour),
+            (starting, &tools, "done", now - 7 * hour),
+            (unrecorded, &tools, "", 0),
+        ] {
+            let t = trees.join(id);
+            let branch = format!("loop/{id}");
+            let at = t.to_string_lossy().into_owned();
+            git(repo, &["worktree", "add", "-q", "-b", &branch, &at, "main"]);
+            fs::write(t.join("fix.patch"), format!("the patch of {id}\n")).unwrap();
+            if !state.is_empty() {
+                let w = serde_json::json!({"state": state, "last_ms": last, "step": {"id": id}});
+                fs::write(workers.join(format!("{id}.json")), w.to_string()).unwrap();
+            }
+        }
+        let aged = fs::File::open(trees.join(unrecorded)).unwrap();
+        aged.set_modified(SystemTime::now() - 2 * TREE_LATE)
+            .unwrap();
+        // The card names the patch file only: its step is another's.
+        let asks = gp_mcp::asks::dir(&home);
+        fs::create_dir_all(&asks).unwrap();
+        let card = serde_json::json!({"id": "c1", "state": "open", "made_ms": now,
+            "argv": ["tool", "gate", "--patch", trees.join(carded).join("fix.patch")]});
+        fs::write(asks.join("c1.json"), card.to_string()).unwrap();
+        let train = gp_mcp::steps::loop_dir(&home).join("train");
+        fs::create_dir_all(&train).unwrap();
+        let hand_in = serde_json::json!({"id": "1-rooftop-row", "game": "rooftop",
+            "from": trees.join(handed).join("fix.patch")});
+        fs::write(train.join("1-rooftop-row.json"), hand_in.to_string()).unwrap();
+        let log = home.join("mechanics").join("hilltop");
+        fs::create_dir_all(&log).unwrap();
+        let rows = serde_json::json!([{"mechanic": "a", "status": "next",
+            "clip": {"n": 1, "look": "neon", "look_dir": trees.join(rowed).join("themes/neon")}}]);
+        fs::write(log.join("queue.json"), rows.to_string()).unwrap();
+        let live = || BTreeSet::from([starting.to_owned()]);
+
+        let mut due = ended_worktrees(&home, &live());
+        due.sort();
+        assert_eq!(
+            due,
+            [ended, game_row, unrecorded].map(|id| trees.join(id)),
+            "what is due"
+        );
+        // A pass removes only so many.
+        let first = remove_ended_worktrees(&home, &live, 1);
+        assert_eq!(first, vec![trees.join(ended)]);
+        assert!(trees.join(game_row).exists(), "the next pass's");
+        let rest = remove_ended_worktrees(&home, &live, TREES_A_PASS);
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        assert!(remove_ended_worktrees(&home, &live, TREES_A_PASS).is_empty());
+
+        let branches = git(&tools, &["branch", "--list", "loop/*"])
+            + &git(&games, &["branch", "--list", "loop/*"]);
+        let listed = git(&tools, &["worktree", "list", "--porcelain"])
+            + &git(&games, &["worktree", "list", "--porcelain"]);
+        for id in [ended, game_row, unrecorded] {
+            assert!(!trees.join(id).exists(), "{id}'s tree is gone");
+            assert!(!branches.contains(id), "{id}'s branch is gone: {branches}");
+            assert!(!listed.contains(id), "{id} is forgotten: {listed}");
+            let kept = kept_patches_dir(&home).join(id).join("fix.patch");
+            assert_eq!(
+                fs::read_to_string(&kept).unwrap_or_default(),
+                format!("the patch of {id}\n"),
+                "{id}'s patch is kept"
+            );
+        }
+        for id in [carded, working, minute, handed, rowed, starting] {
+            assert!(
+                trees.join(id).join("fix.patch").is_file(),
+                "{id}'s tree is kept"
+            );
+            assert!(branches.contains(id), "{id}'s branch is kept: {branches}");
+            assert!(
+                !kept_patches_dir(&home).join(id).exists(),
+                "{id}: nothing copied"
+            );
+        }
+        // The card answered and used, its tree is due as any other.
+        fs::remove_file(asks.join("c1.json")).unwrap();
+        assert_eq!(
+            remove_ended_worktrees(&home, &live, TREES_A_PASS),
+            vec![trees.join(carded)]
+        );
+        assert!(
+            kept_patches_dir(&home)
+                .join(carded)
+                .join("fix.patch")
+                .is_file()
         );
         let _ = fs::remove_dir_all(&home);
     }
