@@ -88,6 +88,25 @@ No regex crate is in the build (regex comes only with criterion's benches): matc
 - Write outputs in your own folder.
 - Do one task, then stop with a report: what changed, the numbers you checked, and what is left.
 
+## Rules the owner set
+
+These came from the owner while working with agent sessions, and lived only in the sessions' notes until 2026-12-01. They hold for a session at the keyboard as much as for a loop worker. [The audit](research/skills-memory-audit.md) lists each with the code that holds it, or says that nothing does yet. Rules the owner set that have a better home are said there: the train, the in-progress branch and parked rows in [loop.md](loop.md), themes in [theme-kit.md](theme-kit.md), releases in [release.md](release.md), publishing an arcade game in [packages.md](packages.md).
+
+- 2026-11-15. Make a small change directly, in the working branch, and run the test that covers it. Add no survey, extra agent, second validation or status message the owner did not ask for.
+- 2026-11-15. The tools know no ported game. Code, checks, tests and schemas name none, and what is true of one game lives in that game's folder of the games repo, read by code that works for any game.
+- 2026-11-15. The tools' checks read no ROM and no games checkout. The one game they build is the template game, from its source. A game is checked by the games repo's own gate when its files change.
+- 2026-11-15. The owner's registry carries only the owner's own themes. Another maker hosts their own page and registry ([host-your-own.md](host-your-own.md)).
+- 2026-11-18. Write one idea a sentence. Do not tack a clause onto a short sentence after a comma. This holds in replies, commit messages, docs and comments.
+- 2026-11-19. Run a gp command that writes the games repo, a corpus or a registry dry first and read what it would change. If it would replace, shorten or remove something already there, ask before writing.
+- 2026-11-20. Report at milestones, in a few lines: what the person can now see in the game, how to see it, and what comes next. Send no message for each worker or card event. Fix trouble with the loop or the tools without a report unless it costs the person something.
+- 2026-11-21. One ported game is carried deep to check the tools. A trial port of another ROM stops at its first model step, lands nothing in the games repo and puts no rows in the loop. What it finds goes to the tools' issues.
+- 2026-11-22. When the owner says to stop or to drop a piece of work, stop it at once and then say what was done. A cost they may not have seen gets one line after stopping.
+- 2026-11-22. A model fix whose gate dry run measures its clip closer to the original, with every approved look held, lands with no question to the person. A card that copies an open card is refused. The person is shown the looks to confirm and the fixes that are a real judgment.
+- 2026-11-22. A fix to the page is checked on the page the person reported it on before it is called fixed.
+- 2026-11-29. A rule or step that lives only in a skill, a note or a session becomes gp code: a command, a check or a test. A step done by hand gets an issue for gp to do it or check it.
+- 2026-12-01. Tools work is tracked in GitHub issues. Quest-log rows are for a game's own work.
+- 2026-12-01. Close an issue when its tools code lands, naming the commit and the test. A step left over, such as a release, a push or a long run on a ROM, is filed on its own.
+
 ## Taking a task
 
 1. Make a worktree and run the setup above.

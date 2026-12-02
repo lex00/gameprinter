@@ -369,28 +369,25 @@ mod tests {
         }
     }
 
-    /// The audit of what the prompts and the sessions' memory notes ask of
-    /// an agent (row skills-memory-audit): a rule only words hold works only
-    /// while an agent reads and follows them, so each is held by code, or a
-    /// row is filed to put it in code.
+    /// The audit of what the skills, the prompts, the worker's brief and
+    /// the session notes ask of an agent (GitHub issue 87; the owner's
+    /// rule of 2026-11-29): a rule only words hold works only while an
+    /// agent reads and follows them, so each is tied to the code that
+    /// holds it, to a GitHub issue that will, or is marked not held. The
+    /// first audit tied a rule to a quest-log row; tools work moved to
+    /// GitHub issues on 2026-12-01, so the document names issues, and
+    /// the test below keeps "or_a_row" in its name for history.
     const AUDIT: &str = include_str!("../../../docs/research/skills-memory-audit.md");
 
-    /// The audit's rules table: each line `| ID | FROM | RULE | HELD BY |
-    /// LEFT |`, LEFT what the code doesn't hold yet.
-    fn audit_rules() -> Vec<[String; 5]> {
-        AUDIT
-            .lines()
-            .filter(|l| l.starts_with("| ") && !l.starts_with("| ID "))
-            .filter_map(|l| {
-                let cells: Vec<String> = l
-                    .trim()
-                    .trim_matches('|')
-                    .split(" | ")
-                    .map(|c| c.trim().to_owned())
-                    .collect();
-                <[String; 5]>::try_from(cells).ok()
-            })
-            .collect()
+    /// The head of each of the audit's rule tables.
+    const AUDIT_HEAD: &str = "| ID | Rule | Said in | Held by |";
+
+    /// One row of the audit's tables.
+    struct AuditRule {
+        id: String,
+        rule: String,
+        said: String,
+        held: String,
     }
 
     /// The `code` spans of a cell.
@@ -398,50 +395,242 @@ mod tests {
         cell.split('`').skip(1).step_by(2).collect()
     }
 
-    #[test]
-    fn every_skill_rule_is_held_by_code_or_a_row() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let rules = audit_rules();
-        assert!(
-            rules.len() >= 10,
-            "the audit's table has {} rules",
-            rules.len()
-        );
-        assert_eq!(
-            rules.len(),
-            AUDIT.lines().filter(|l| l.starts_with("| ")).count() - 1,
-            "a line of the audit's table hasn't five cells"
-        );
-        let mut ids = std::collections::BTreeSet::new();
-        for [id, from, rule, held, _] in &rules {
-            assert!(ids.insert(id.clone()), "rule {id} is listed twice");
-            assert!(!rule.is_empty(), "rule {id} says nothing");
-            let known = SOURCES.iter().any(|s| s.name == from) || from.starts_with("memory ");
-            assert!(known, "rule {id} is from {from}: no prompt or memory note");
-            if let Some(code) = held.strip_prefix("code ") {
-                let paths = spans(code);
-                assert!(!paths.is_empty(), "rule {id}: code names no file");
-                for p in paths {
-                    assert!(root.join(p).exists(), "rule {id}: no file {p}");
-                }
-            } else if let Some(row) = held.strip_prefix("row ") {
-                let names = spans(row);
-                assert!(!names.is_empty(), "rule {id}: names no row");
-                for n in names {
-                    let kebab = !n.is_empty()
-                        && n.chars()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-                    assert!(kebab, "rule {id}: {n} is not a row's name");
-                }
-            } else {
-                panic!("rule {id} is held by neither code nor a row: {held}");
+    /// The rows of every rule table in `text`, and a fault for each line of
+    /// such a table that is not four cells.
+    fn audit_rules(text: &str) -> (Vec<AuditRule>, Vec<String>) {
+        let (mut rules, mut faults) = (Vec::new(), Vec::new());
+        let mut in_table = false;
+        for l in text.lines() {
+            let l = l.trim();
+            if l == AUDIT_HEAD {
+                in_table = true;
+                continue;
+            }
+            if !l.starts_with('|') {
+                in_table = false;
+                continue;
+            }
+            if !in_table || l.starts_with("|--") {
+                continue;
+            }
+            let cells: Vec<&str> = l.trim_matches('|').split(" | ").map(str::trim).collect();
+            match cells[..] {
+                [id, rule, said, held] => rules.push(AuditRule {
+                    id: id.to_owned(),
+                    rule: rule.to_owned(),
+                    said: said.to_owned(),
+                    held: held.to_owned(),
+                }),
+                _ => faults.push(format!("a table line hasn't four cells: {l}")),
             }
         }
+        (rules, faults)
+    }
+
+    /// What is wrong with a span naming a file of the repo, `FILE` or
+    /// `FILE::NAME`: the file is gone, or NAME is not in it.
+    fn span_fault(root: &std::path::Path, span: &str) -> Option<String> {
+        let (path, name) = match span.split_once("::") {
+            Some((p, n)) => (p, Some(n)),
+            None => (span, None),
+        };
+        let file = root.join(path);
+        if path.is_empty() || path.starts_with('/') || path.contains("..") || !file.exists() {
+            return Some(format!("no file {path} in the repo"));
+        }
+        let name = name?;
+        match std::fs::read_to_string(&file) {
+            Ok(t) if !name.is_empty() && t.contains(name) => None,
+            _ => Some(format!("{path} has no {name}")),
+        }
+    }
+
+    /// Everything wrong with the audit `text`, read against the repo at
+    /// `root`: a row with no id, rule, place or holder, an id used twice, a
+    /// file or a name that is gone, a holder that is none of the three
+    /// forms, and a skill or prompt with no row.
+    fn audit_faults(text: &str, root: &std::path::Path) -> Vec<String> {
+        let (rules, mut faults) = audit_rules(text);
+        let mut ids = std::collections::BTreeSet::new();
+        for r in &rules {
+            let id = &r.id;
+            let mut chars = id.chars();
+            let lettered = chars.next().is_some_and(|c| c.is_ascii_uppercase())
+                && id.len() > 1
+                && chars.all(|c| c.is_ascii_digit());
+            if !lettered {
+                faults.push(format!("`{id}` is not an id (a letter and a number)"));
+            }
+            if !ids.insert(id.clone()) {
+                faults.push(format!("rule {id} is listed twice"));
+            }
+            if r.rule.is_empty() {
+                faults.push(format!("rule {id} says nothing"));
+            }
+            match spans(&r.said).first() {
+                Some(f) if root.join(f).is_file() => {}
+                Some(f) => faults.push(format!("rule {id} is said in {f}, which is no file")),
+                None => faults.push(format!("rule {id} names no file that says it")),
+            }
+            let held = r.held.as_str();
+            let named = spans(held);
+            if let Some(why) = held.strip_prefix("not held:") {
+                if why.trim().is_empty() {
+                    faults.push(format!("rule {id} is not held, with no word on what would"));
+                }
+            } else if let Some(n) = held.strip_prefix("issue ") {
+                let digits: String = n.chars().take_while(char::is_ascii_digit).collect();
+                if !digits.parse::<u32>().is_ok_and(|n| n > 0) {
+                    faults.push(format!("rule {id} names no issue's number: {held}"));
+                }
+            } else if !held.starts_with('`') || named.is_empty() {
+                faults.push(format!(
+                    "rule {id} is held by no file, no issue and no `not held:` line: {held}"
+                ));
+            }
+            for s in named {
+                if let Some(why) = span_fault(root, s) {
+                    faults.push(format!("rule {id}: {why}"));
+                }
+            }
+        }
+        let said_in = |file: &str| rules.iter().any(|r| spans(&r.said).contains(&file));
+        for s in SOURCES {
+            // A skill is the file under skills/, which plugin/skills links to.
+            let file = if s.path.starts_with("plugin/skills/") {
+                s.path.trim_start_matches("plugin/")
+            } else {
+                s.path
+            };
+            if !said_in(file) {
+                faults.push(format!("the prompt {} ({file}) has no rule", s.name));
+            }
+        }
+        let mut skills: Vec<String> = std::fs::read_dir(root.join("skills"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().join("SKILL.md").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        skills.sort();
+        if skills.is_empty() {
+            faults.push("no skill found under skills/".to_owned());
+        }
+        for name in skills {
+            if !said_in(&format!("skills/{name}/SKILL.md")) {
+                faults.push(format!("the skill {name} has no rule"));
+            }
+        }
+        faults
+    }
+
+    fn repo_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// GitHub issue 87. The name's "a_row" is from the first audit, when
+    /// the work that would hold a rule was a quest-log row; it is a GitHub
+    /// issue now.
+    #[test]
+    fn every_skill_rule_is_held_by_code_or_a_row() {
+        let faults = audit_faults(AUDIT, &repo_root());
+        assert!(
+            faults.is_empty(),
+            "docs/research/skills-memory-audit.md:\n{}",
+            faults.join("\n")
+        );
+        let (rules, _) = audit_rules(AUDIT);
+        assert!(rules.len() >= 50, "the audit has {} rules", rules.len());
+        // The session notes' rules are in it, each said in a document of
+        // the repo and not only in a note.
+        let notes: Vec<&AuditRule> = rules.iter().filter(|r| r.id.starts_with('M')).collect();
+        assert!(notes.len() >= 10, "{} session-note rules", notes.len());
+        for r in notes {
+            assert!(
+                spans(&r.said)
+                    .first()
+                    .is_some_and(|f| f.starts_with("docs/")),
+                "rule {} is not said in a document under docs/: {}",
+                r.id,
+                r.said
+            );
+        }
+    }
+
+    /// The audit's check fails when a file it names is renamed away, a
+    /// name is gone from its file, or a holder is none of the three forms.
+    #[test]
+    fn the_audits_check_names_a_holder_that_is_gone() {
+        let root = repo_root();
+        // The real sources' rows, so only the row under test is at fault.
+        let (real, _) = audit_rules(AUDIT);
+        let base: String = real
+            .iter()
+            .map(|r| format!("| {} | {} | {} | {} |\n", r.id, r.rule, r.said, r.held))
+            .collect();
+        let faults_of = |held: &str| {
+            let text = format!(
+                "{AUDIT_HEAD}\n|----|\n{base}| Z1 | A made-up rule. | `AGENTS.md`, nowhere | {held} |\n"
+            );
+            audit_faults(&text, &root)
+        };
+        for good in [
+            "`crates/gp-mcp/src/prompts.rs`",
+            "`crates/gp-mcp/src/prompts.rs::audit_faults`. A note",
+            "issue 87",
+            "issue 87: one of its pieces",
+            "not held: a check would hold it",
+            "not held: `crates/gp-mcp/src/prompts.rs::SOURCES` holds a part",
+        ] {
+            assert_eq!(faults_of(good), Vec::<String>::new(), "{good}");
+        }
+        // A name this file doesn't hold, put together here so that it doesn't.
+        let gone_name = format!("`crates/gp-mcp/src/prompts.rs::no_such_{}`", "name_here");
+        for (bad, why) in [
+            ("`crates/gp-mcp/src/renamed_away.rs`", "no file"),
+            (
+                "`crates/gp-mcp/src/renamed_away.rs::audit_faults`",
+                "no file",
+            ),
+            (gone_name.as_str(), "has no"),
+            (
+                "not held: `crates/gp-mcp/src/renamed_away.rs` helps",
+                "no file",
+            ),
+            ("`../outside.rs`", "no file"),
+            ("", "held by no file"),
+            ("somewhere in the code", "held by no file"),
+            ("issue", "held by no file"),
+            ("issue soon", "no issue's number"),
+            ("not held:", "no word on what would"),
+        ] {
+            let faults = faults_of(bad);
+            assert!(
+                faults.len() == 1 && faults[0].contains(why),
+                "`{bad}` should fail with `{why}`: {faults:?}"
+            );
+        }
+        // An id used twice, a row said nowhere, and a skill with no row.
+        let twice = format!("{AUDIT_HEAD}\n{base}{base}");
+        assert!(
+            audit_faults(&twice, &root)
+                .iter()
+                .any(|f| f.contains("listed twice"))
+        );
+        let nowhere = format!("{AUDIT_HEAD}\n{base}| Z1 | A rule. | nowhere | issue 87 |\n");
+        assert!(
+            audit_faults(&nowhere, &root)
+                .iter()
+                .any(|f| f.contains("names no file that says it"))
+        );
+        let one = format!("{AUDIT_HEAD}\n| Z1 | A rule. | `AGENTS.md` | issue 87 |\n");
+        let faults = audit_faults(&one, &root);
         for s in SOURCES {
             assert!(
-                rules.iter().any(|[_, from, ..]| from == s.name),
-                "{}: none of its rules is in the audit",
-                s.path
+                faults.iter().any(|f| f.contains(s.name)),
+                "{}: {faults:?}",
+                s.name
             );
         }
     }
