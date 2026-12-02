@@ -87,6 +87,288 @@ pub struct Record {
     /// per pose.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pose_line: String,
+    /// The approved pose of the same character whose prompt this pose's was
+    /// copied from, with only the pose sentence changed (GitHub issue 91:
+    /// prompts written afresh for a character's later poses dropped and
+    /// added sentences, and the pictures showed it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copied_from: String,
+    /// The sha256 of that approved prompt as it was copied, so a later
+    /// change to it shows which poses are behind it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copied_sha256: String,
+    /// The sha256 of the prompt the person set in the pose editor. While
+    /// the pose's prompt is still that one, it is the person's own words
+    /// and no worker's call is held to the approved prompt for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person_sha256: String,
+    /// When the pose was approved, in ms since the epoch (0 for one
+    /// approved before this was kept): the newest approved pose of a
+    /// character is the one a new pose's prompt starts from.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub approved_ms: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// How the one sentence of a prompt that is the pose's own begins, as `gp
+/// theme generate --enhance` writes it ("Pose and expression, as in @orig:
+/// ..."). Every other sentence of a character's prompt is the same in all
+/// its poses.
+pub const POSE_SLOT: &str = "Pose and expression";
+
+/// Where each sentence of `text` is, as byte ranges without the space
+/// around them. A sentence ends at a full stop, `!` or `?` that space or
+/// the text's end follows (a closing quote or bracket after it is the
+/// sentence's), and at a line's end.
+pub fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut it = text.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '\n' {
+            if let Some(s) = start.take() {
+                out.push((s, text[..i].trim_end().len()));
+            }
+            continue;
+        }
+        if start.is_none() {
+            if c.is_whitespace() {
+                continue;
+            }
+            start = Some(i);
+        }
+        if matches!(c, '.' | '!' | '?') {
+            let mut end = i + c.len_utf8();
+            while let Some(&(j, q)) = it.peek() {
+                if matches!(q, '"' | '\'' | ')' | ']') {
+                    end = j + q.len_utf8();
+                    it.next();
+                } else {
+                    break;
+                }
+            }
+            if it.peek().is_none_or(|&(_, n)| n.is_whitespace())
+                && let Some(s) = start.take()
+            {
+                out.push((s, end));
+            }
+        }
+    }
+    if let Some(s) = start {
+        out.push((s, text.trim_end().len()));
+    }
+    out.retain(|(a, b)| b > a);
+    out
+}
+
+/// The sentences of `text`, in order.
+pub fn sentences(text: &str) -> Vec<&str> {
+    sentence_spans(text)
+        .into_iter()
+        .map(|(a, b)| &text[a..b])
+        .collect()
+}
+
+/// A sentence with each run of space as one, so the same words on another
+/// line or with two spaces between them are the same sentence.
+fn plain(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_pose_sentence(s: &str) -> bool {
+    s.trim_start().starts_with(POSE_SLOT)
+}
+
+/// The prompt's pose sentence: its first that begins [`POSE_SLOT`].
+pub fn pose_sentence(prompt: &str) -> Option<&str> {
+    sentences(prompt).into_iter().find(|s| is_pose_sentence(s))
+}
+
+/// `text` without the sentences at `spans` (in order), each taken out with
+/// the space after it, so the sentences either side stay apart as they were.
+fn cut_spans(text: &str, spans: &[(usize, usize)]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for &(a, b) in spans {
+        out.push_str(&text[at..a]);
+        let rest = &text[b..];
+        at = b + (rest.len() - rest.trim_start_matches([' ', '\t']).len());
+        // A sentence alone on its line takes the line with it.
+        if (out.is_empty() || out.ends_with('\n')) && text[at..].starts_with('\n') {
+            at += 1;
+        }
+    }
+    out.push_str(&text[at..]);
+    out.trim().to_owned()
+}
+
+/// The approved prompt with its pose sentence changed to `pose` (a whole
+/// sentence), every other word as it is: where a new pose of the character
+/// starts. With no `pose` the pose sentence is taken out, since the
+/// approved pose's own would describe the wrong pose; an approved prompt
+/// with no pose sentence gets `pose` at its end.
+pub fn with_pose_sentence(approved: &str, pose: Option<&str>) -> String {
+    let slot = sentence_spans(approved)
+        .into_iter()
+        .find(|&(a, b)| is_pose_sentence(&approved[a..b]));
+    match (slot, pose.map(str::trim).filter(|p| !p.is_empty())) {
+        (Some((a, b)), Some(p)) => format!("{}{p}{}", &approved[..a], &approved[b..]),
+        (Some(s), None) => cut_spans(approved, &[s]),
+        (None, Some(p)) => format!("{} {p}", approved.trim_end()),
+        (None, None) => approved.to_owned(),
+    }
+}
+
+/// The sentences by which `prompt` differs from `approved` outside the
+/// pose sentence: those it adds and those it drops, in the prompt's and
+/// the approved prompt's order. Only each prompt's first pose sentence is
+/// the slot, so a second one is an added sentence; where neither prompt
+/// has a pose sentence, one sentence changed for one other is taken as it.
+/// Both empty: the prompt is the approved one with at most its pose
+/// sentence changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outside {
+    pub added: Vec<String>,
+    pub dropped: Vec<String>,
+}
+
+impl Outside {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.dropped.is_empty()
+    }
+
+    /// A line for each sentence, as a refusal lists them.
+    pub fn lines(&self) -> Vec<String> {
+        self.added
+            .iter()
+            .map(|s| format!("added: \"{s}\""))
+            .chain(self.dropped.iter().map(|s| format!("dropped: \"{s}\"")))
+            .collect()
+    }
+}
+
+pub fn outside_slot(approved: &str, prompt: &str) -> Outside {
+    let rest = |text: &str| -> Vec<String> {
+        let mut slot = false;
+        sentences(text)
+            .into_iter()
+            .filter(|s| {
+                let first = is_pose_sentence(s) && !slot;
+                slot |= first;
+                !first
+            })
+            .map(plain)
+            .collect()
+    };
+    let (a, b) = (rest(approved), rest(prompt));
+    // The longest run of sentences both keep, in order; the rest of each
+    // side is what was dropped and what was added.
+    let mut l = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            l[i][j] = if a[i] == b[j] {
+                l[i + 1][j + 1] + 1
+            } else {
+                l[i + 1][j].max(l[i][j + 1])
+            };
+        }
+    }
+    let mut out = Outside::default();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+        } else if l[i + 1][j] >= l[i][j + 1] {
+            out.dropped.push(a[i].clone());
+            i += 1;
+        } else {
+            out.added.push(b[j].clone());
+            j += 1;
+        }
+    }
+    out.dropped.extend(a[i..].iter().cloned());
+    out.added.extend(b[j..].iter().cloned());
+    // Where neither marks its pose sentence (a game's own template with the
+    // pose's words inside a sentence of its own), one sentence changed for
+    // one other is the pose sentence.
+    if pose_sentence(approved).is_none()
+        && pose_sentence(prompt).is_none()
+        && out.added.len() == 1
+        && out.dropped.len() == 1
+    {
+        return Outside::default();
+    }
+    out
+}
+
+fn tag_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Whether `text` names the reference `@tag` (and not a longer tag that
+/// starts with it).
+pub fn names_tag(text: &str, tag: &str) -> bool {
+    let at = format!("@{tag}");
+    text.match_indices(&at)
+        .any(|(i, _)| !text[i + at.len()..].starts_with(tag_char))
+}
+
+/// The references a prompt names, each `@tag` once, in order.
+pub fn tags_named(prompt: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, _) in prompt.match_indices('@') {
+        // An address (name@place) is no tag.
+        if prompt[..i].chars().next_back().is_some_and(tag_char) {
+            continue;
+        }
+        let tag: String = prompt[i + 1..]
+            .chars()
+            .take_while(|c| tag_char(*c))
+            .collect();
+        if tag.starts_with(|c: char| c.is_ascii_alphabetic()) && !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    out
+}
+
+/// The references `prompt` names that the pose's call doesn't send
+/// (`sent`: the tags it sends): a sentence left behind when its reference
+/// was taken off asks the model for a picture it never gets.
+pub fn dangling(prompt: &str, sent: &[String]) -> Vec<String> {
+    tags_named(prompt)
+        .into_iter()
+        .filter(|t| !sent.contains(t))
+        .collect()
+}
+
+/// `prompt` without each sentence that names `@tag`, and the sentences
+/// taken out. A sentence is the text from the end of the one before it to
+/// its own end ([`sentence_spans`]).
+pub fn without_tag(prompt: &str, tag: &str) -> (String, Vec<String>) {
+    let spans: Vec<(usize, usize)> = sentence_spans(prompt)
+        .into_iter()
+        .filter(|&(a, b)| names_tag(&prompt[a..b], tag))
+        .collect();
+    let gone = spans
+        .iter()
+        .map(|&(a, b)| prompt[a..b].to_owned())
+        .collect();
+    (cut_spans(prompt, &spans), gone)
+}
+
+/// The sha256 of a prompt's words, in hex.
+pub fn sha_of(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// What every pose of one character sends, kept once
@@ -437,6 +719,24 @@ pub fn show(run: &Path, cell: &str) -> Value {
         }
     });
     let mut v = serde_json::to_value(&rec).unwrap_or(Value::Null);
+    // A pose with no words yet starts from its character's newest approved
+    // prompt, the pose sentence its own (GitHub issue 91).
+    if rec.prompt.trim().is_empty() && rec.character.is_empty() {
+        let sheets = run.join("sheets");
+        if let Some(a) = newest_approved(run, &same_character(&sheets, cell)) {
+            v["prompt"] = json!(with_pose_sentence(
+                &a.prompt,
+                cell_pose_sentence(&sheets, cell).as_deref()
+            ));
+            v["starts_from"] = json!(a.cell);
+        }
+    }
+    // Whether the approved prompt it copied has changed since.
+    if !rec.copied_from.is_empty() {
+        v["copied_behind"] = json!(
+            read(run, &rec.copied_from).is_none_or(|a| sha_of(&a.prompt) != rec.copied_sha256)
+        );
+    }
     // A character's pose shows the prompt its next call sends, made of its
     // character's words now, and those words apart (shown, not edited, per
     // pose).
@@ -544,8 +844,260 @@ pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, Stri
     }
     r.picked.clone_from(&c.sha256);
     r.approved = true;
+    r.approved_ms = now_ms();
     write(run, &r)?;
     Ok(r)
+}
+
+/// The cells of a sheets folder's `sheets.json`, as JSON.
+fn sheet_cells(sheets: &Path) -> Vec<Value> {
+    let v: Value = fs::read_to_string(sheets.join("sheets.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    v["sheets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s["cells"].as_array().into_iter().flatten().cloned())
+        .collect()
+}
+
+/// The other cells of the sheets folder that show the same character as
+/// `cell`, as the pose editor groups a sprite's poses: the cells of its
+/// cast member where the cells name theirs; else those whose pose words
+/// start with the same name (the words before their first colon, shared by
+/// two cells or more); else those of its label, or of its slot when it has
+/// no label.
+pub fn same_character(sheets: &Path, cell: &str) -> Vec<String> {
+    let cells = sheet_cells(sheets);
+    let name = |c: &Value| -> String {
+        let w = c["pose"].as_str().unwrap_or("");
+        match w.find(':') {
+            Some(i) if i > 0 && i < 90 => w[..i].to_owned(),
+            _ => String::new(),
+        }
+    };
+    let key = |c: &Value| -> String {
+        if let Some(m) = c["member"].as_str().filter(|m| !m.is_empty()) {
+            return format!("member:{m}");
+        }
+        let n = name(c);
+        if !n.is_empty() && cells.iter().filter(|x| name(x) == n).count() > 1 {
+            return format!("name:{n}");
+        }
+        let label = c["label"].as_str().unwrap_or("");
+        if label.is_empty() {
+            format!("slot:{}", c["slot"].as_str().unwrap_or("other"))
+        } else {
+            format!("label:{label}")
+        }
+    };
+    let Some(mine) = cells.iter().find(|c| c["cell"] == cell).map(key) else {
+        return Vec::new();
+    };
+    cells
+        .iter()
+        .filter(|c| c["cell"] != cell && key(c) == mine)
+        .filter_map(|c| c["cell"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The pose sentence `gp theme generate --enhance` writes for a cell from
+/// its pose words in the sheets folder, when it has any.
+pub fn cell_pose_sentence(sheets: &Path, cell: &str) -> Option<String> {
+    let cells = sheet_cells(sheets);
+    let c = cells.iter().find(|c| c["cell"] == cell)?;
+    let pose = c["pose"]
+        .as_str()?
+        .trim()
+        .trim_end_matches(", the whole figure in one picture");
+    (!pose.is_empty()).then(|| format!("{POSE_SLOT}, as in @orig: {pose}."))
+}
+
+/// The newest approved pose among `cells` that has a prompt: by when it
+/// was approved, or, for one approved before that was kept, when its
+/// record was last written.
+pub fn newest_approved(run: &Path, cells: &[String]) -> Option<Record> {
+    cells
+        .iter()
+        .filter_map(|c| read(run, c))
+        .filter(|r| r.approved && !r.prompt.trim().is_empty())
+        .max_by_key(|r| {
+            if r.approved_ms > 0 {
+                r.approved_ms
+            } else {
+                fs::metadata(record_path(run, &r.cell))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as u64)
+            }
+        })
+}
+
+/// What a worker's call for a pose sends, held to the character's approved
+/// prompt (GitHub issue 91; the owner, 2026-11-30: a new pose of a
+/// character copies its approved poses' prompt nearly verbatim, and only
+/// the pose sentence changes). `same` is the other cells of the pose's
+/// character ([`same_character`]) and `made` the prompt the call would
+/// send without this rule: only its pose sentence is read, unless it is
+/// the worker's own `whole` prompt (`--enhance-words`). `add` is a line
+/// the worker adds (`--enhance-add`).
+///
+/// - No approved pose of the character with a prompt, a pose of a kept
+///   character record (its shared words are held by that record), or a
+///   prompt the person set in the pose editor and nobody changed since:
+///   `Ok(None)`, the call is as it was.
+/// - A record's prompt, a `whole` prompt or an `add` that differs from the
+///   approved prompt outside the pose sentence: refused, each differing
+///   sentence listed.
+/// - Else the prompt to send, which is the approved one with only the
+///   pose sentence changed; with `keep` the pose's record takes it and
+///   names the approved pose it copies.
+pub fn worker_prompt(
+    run: &Path,
+    cell: &str,
+    same: &[String],
+    made: &str,
+    whole: bool,
+    add: Option<&str>,
+    keep: bool,
+) -> Result<Option<String>, String> {
+    if character_of(run, cell).is_some() {
+        return Ok(None);
+    }
+    let Some(from) = newest_approved(run, same) else {
+        return Ok(None);
+    };
+    let rec = read(run, cell).filter(|r| !r.prompt.trim().is_empty());
+    if let Some(r) = &rec
+        && r.person_sha256 == sha_of(&r.prompt)
+    {
+        return Ok(None);
+    }
+    let prompt = match &rec {
+        Some(r) => r.prompt.clone(),
+        None if whole => made.to_owned(),
+        // Neither marks its pose sentence: the call's own words, held to
+        // the approved ones but for one sentence.
+        None if pose_sentence(made).is_none() && pose_sentence(&from.prompt).is_none() => {
+            made.to_owned()
+        }
+        None => {
+            let p = with_pose_sentence(&from.prompt, pose_sentence(made));
+            match add.map(str::trim).filter(|l| !l.is_empty()) {
+                Some(l) => format!("{p} {l}"),
+                None => p,
+            }
+        }
+    };
+    let out = outside_slot(&from.prompt, &prompt);
+    if !out.is_empty() {
+        return Err(format!(
+            "{cell} shows the same character as {a}, which is approved, so its prompt is {a}'s approved prompt with only the pose sentence (the one that begins \"{POSE_SLOT}\") changed. This one differs outside that sentence:\n  {}\nStart from {a}'s prompt ({}), change the pose sentence alone and run again; --enhance-add and --enhance-words add words outside it. The person may change any word in the pose editor, and a prompt they set there is kept",
+            out.lines().join("\n  "),
+            record_path(run, &from.cell).display(),
+            a = from.cell,
+        ));
+    }
+    if keep {
+        let mut r = rec.unwrap_or_else(|| seeded(run, cell));
+        r.prompt.clone_from(&prompt);
+        r.copied_from.clone_from(&from.cell);
+        r.copied_sha256 = sha_of(&from.prompt);
+        r.person_sha256.clear();
+        write(run, &r)?;
+    }
+    Ok(Some(prompt))
+}
+
+/// Marks the pose's prompt as the person's own, set in the pose editor:
+/// no worker's call is held to the approved prompt for it while it stays
+/// as it is. `same` is the other cells of its character: where the prompt
+/// is still an approved one's with only the pose sentence changed, the
+/// record keeps which; else it copies none.
+pub fn by_person(run: &Path, cell: &str, same: &[String]) -> Result<(), String> {
+    let Some(mut r) = read(run, cell) else {
+        return Ok(());
+    };
+    r.person_sha256 = sha_of(&r.prompt);
+    match newest_approved(run, same).filter(|a| outside_slot(&a.prompt, &r.prompt).is_empty()) {
+        Some(a) => {
+            r.copied_sha256 = sha_of(&a.prompt);
+            r.copied_from = a.cell;
+        }
+        None => {
+            r.copied_from.clear();
+            r.copied_sha256.clear();
+        }
+    }
+    write(run, &r)
+}
+
+/// Takes out of the pose's kept words each sentence that names one of the
+/// references `tags` (a reference taken off in the pose editor): out of
+/// its pose line for a character's pose, whose other words are its
+/// character's, else out of its prompt. The sentences taken out. Refused
+/// for an approved pose and where nothing would be left; a prompt the
+/// person set stays theirs.
+pub fn remove_tag_sentences(
+    run: &Path,
+    cell: &str,
+    tags: &[String],
+) -> Result<Vec<String>, String> {
+    // A pose with no record yet has its last call's words, as the editor
+    // shows them.
+    let mut r = read(run, cell).unwrap_or_else(|| {
+        let mut r = seeded(run, cell);
+        r.prompt = candidates(run, cell)
+            .pop()
+            .map(|c| c.prompt)
+            .unwrap_or_default();
+        r
+    });
+    if r.prompt.trim().is_empty() {
+        return Err(format!(
+            "{cell} has no prompt kept yet to take a sentence out of"
+        ));
+    }
+    if r.approved {
+        return Err(format!("{cell} is approved, so locked: UNLOCK it first"));
+    }
+    let character = character_of(run, cell);
+    let was = if character.is_some() {
+        r.pose_line.clone()
+    } else {
+        r.prompt.clone()
+    };
+    let mut now = was.clone();
+    let mut gone = Vec::new();
+    for t in tags {
+        let (rest, g) = without_tag(&now, t);
+        now = rest;
+        gone.extend(g);
+    }
+    if gone.is_empty() {
+        return Ok(gone);
+    }
+    if now.trim().is_empty() {
+        return Err(format!(
+            "{cell}: taking those sentences out would leave no words; change them by hand"
+        ));
+    }
+    let mine = r.person_sha256 == sha_of(&r.prompt);
+    match character {
+        Some(c) => {
+            r.pose_line = now;
+            r.prompt = c.prompt(cell, &r.pose_line);
+        }
+        None => r.prompt = now,
+    }
+    if mine {
+        r.person_sha256 = sha_of(&r.prompt);
+    }
+    write(run, &r)?;
+    Ok(gone)
 }
 
 /// The cells of the run's sheets (`RUN/sheets/sheets.json`), each with
@@ -706,5 +1258,210 @@ mod tests {
             .collect();
         assert_eq!(cells, ["R01", "S01"]);
         assert_eq!(v["poses"][0]["approved"], false);
+    }
+
+    /// A made-up character's approved prompt: four sentences, the third
+    /// its pose sentence.
+    const APPROVED: &str = "@orig is 8-bit art; redraw it as a chalk drawing. Keep the green background, do not change it to white. Pose and expression, as in @orig: the baker stands, arms down. Match @look's shading exactly: soft chalk, no outline.";
+
+    /// A run with R01 approved on [`APPROVED`] and R02, R03 other poses of
+    /// the same character (one label), S01 another figure.
+    fn baker(d: &Path) -> (PathBuf, Vec<String>) {
+        let run = run_dir(d, "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[
+                {"cell":"R01","slot":"entity.baker","label":"baker","pose":"stands, arms down"},
+                {"cell":"R02","slot":"entity.baker","label":"baker","pose":"kneads the dough"},
+                {"cell":"R03","slot":"entity.baker","label":"baker","pose":""},
+                {"cell":"S01","slot":"entity.cat","label":"cat","pose":"sleeps"}]}]}"#,
+        )
+        .unwrap();
+        let pic = d.join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        add_candidate(&run, "R01", &pic, &made(APPROVED)).unwrap();
+        approve(&run, "R01", None).unwrap();
+        let same = same_character(&run.join("sheets"), "R02");
+        assert_eq!(same, ["R01", "R03"]);
+        (run, same)
+    }
+
+    /// GitHub issue 91: a worker's new pose of a character with an approved
+    /// pose takes the approved prompt with only the pose sentence changed,
+    /// and its record names the approved pose; a prompt that adds or drops
+    /// a sentence outside the pose sentence is refused, naming it; the
+    /// person's own prompt is never held to it.
+    #[test]
+    fn a_workers_new_pose_copies_the_characters_approved_prompt() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, same) = baker(d.path());
+        let ask = |cell: &str, made: &str, whole: bool, add: Option<&str>| {
+            worker_prompt(&run, cell, &same, made, whole, add, true)
+        };
+        // The call's own words give only the pose sentence.
+        let made = "Some other template. Pose and expression, as in @orig: the baker kneads the dough. A line of the template's.";
+        let want = APPROVED.replace("the baker stands, arms down", "the baker kneads the dough");
+        assert_eq!(ask("R02", made, false, None).unwrap(), Some(want.clone()));
+        let r = read(&run, "R02").unwrap();
+        assert_eq!(
+            (r.prompt.as_str(), r.copied_from.as_str()),
+            (want.as_str(), "R01")
+        );
+        assert_eq!(r.copied_sha256, sha_of(APPROVED));
+        assert_eq!(next_prompt(&run, "R02").unwrap(), want);
+        assert_eq!(show(&run, "R02")["copied_behind"], false);
+        // Run again, the record's prompt passes as it is.
+        assert_eq!(ask("R02", made, false, None).unwrap(), Some(want.clone()));
+
+        // A sentence added outside the pose sentence: refused, named,
+        // nothing kept.
+        let e = ask("R03", made, false, Some("His left hand is an open clamp.")).unwrap_err();
+        assert!(
+            e.contains("added: \"His left hand is an open clamp.\""),
+            "{e}"
+        );
+        assert!(e.contains("R01"), "{e}");
+        assert!(read(&run, "R03").is_none());
+        // A record's prompt (a worker wrote the file) that drops one.
+        let dropped = want.replace(" Keep the green background, do not change it to white.", "");
+        let mut rec = read(&run, "R02").unwrap();
+        rec.prompt.clone_from(&dropped);
+        write(&run, &rec).unwrap();
+        let e = ask("R02", made, false, None).unwrap_err();
+        assert!(
+            e.contains("dropped: \"Keep the green background, do not change it to white.\""),
+            "{e}"
+        );
+        assert!(!e.contains("added:"), "{e}");
+        // A whole prompt of the worker's own is held the same way.
+        let e = ask(
+            "R03",
+            "Draw a baker. Pose and expression: waving.",
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("added: \"Draw a baker.\"") && e.contains("dropped:"),
+            "{e}"
+        );
+        // With no pose sentence marked in either, one changed sentence
+        // is the pose's; a second changed one is refused.
+        let plain = "Draw him in chalk. He stands still. Keep the green ground.";
+        assert!(
+            outside_slot(
+                plain,
+                "Draw him in chalk. He kneads dough. Keep the green ground."
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            outside_slot(
+                plain,
+                "Draw him in ink. He kneads dough. Keep the green ground."
+            )
+            .added
+            .len(),
+            2
+        );
+        // A second pose sentence is a sentence added.
+        let two = format!("{want} Pose and expression: and a long tale of each hand.");
+        assert_eq!(
+            outside_slot(APPROVED, &two).added,
+            ["Pose and expression: and a long tale of each hand."]
+        );
+
+        // The person set the same words in the pose editor: theirs, kept.
+        by_person(&run, "R02", &same).unwrap();
+        assert_eq!(ask("R02", made, false, None).unwrap(), None);
+        let r = read(&run, "R02").unwrap();
+        assert_eq!((r.prompt, r.copied_from.as_str()), (dropped, ""));
+        // Another figure, with no approved pose of its own, is as it was.
+        let cat = same_character(&run.join("sheets"), "S01");
+        assert!(cat.is_empty());
+        assert_eq!(
+            worker_prompt(&run, "S01", &cat, "Draw a cat.", true, None, true).unwrap(),
+            None
+        );
+        // The approved prompt changes: the pose that copied it is behind.
+        let mut a = read(&run, "R01").unwrap();
+        a.prompt.push_str(" No glow.");
+        write(&run, &a).unwrap();
+        fs::remove_file(record_path(&run, "R03")).ok();
+        ask("R03", made, false, None).unwrap();
+        assert_eq!(show(&run, "R03")["copied_behind"], false);
+        a.prompt.push_str(" No rim.");
+        write(&run, &a).unwrap();
+        assert_eq!(show(&run, "R03")["copied_behind"], true);
+    }
+
+    /// A pose with no words yet shows its character's approved prompt with
+    /// its own pose sentence; one with no pose words gets none.
+    #[test]
+    fn a_new_pose_starts_from_the_approved_prompt_in_the_editor() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, _) = baker(d.path());
+        let v = show(&run, "R02");
+        assert_eq!(v["starts_from"], "R01");
+        assert_eq!(
+            v["prompt"],
+            APPROVED.replace(
+                "Pose and expression, as in @orig: the baker stands, arms down.",
+                "Pose and expression, as in @orig: kneads the dough."
+            )
+        );
+        assert_eq!(
+            show(&run, "R03")["prompt"],
+            APPROVED.replace(
+                " Pose and expression, as in @orig: the baker stands, arms down.",
+                ""
+            )
+        );
+        assert!(show(&run, "S01").get("starts_from").is_none());
+    }
+
+    /// A reference taken off takes its sentence with it: the sentence is
+    /// the text from the end of the one before to its own end, and a
+    /// longer tag that starts the same is another reference.
+    #[test]
+    fn a_removed_references_sentence_goes_and_a_left_one_is_flagged() {
+        let (rest, gone) = without_tag(APPROVED, "look");
+        assert_eq!(
+            gone,
+            ["Match @look's shading exactly: soft chalk, no outline."]
+        );
+        assert_eq!(
+            rest,
+            "@orig is 8-bit art; redraw it as a chalk drawing. Keep the green background, do not change it to white. Pose and expression, as in @orig: the baker stands, arms down."
+        );
+        let lines = "First line of @orig.\nGive him the face in @face: the same eyes.\nLast, @pose_R01's hat (not @pose_R011).";
+        assert_eq!(
+            without_tag(lines, "face").0,
+            "First line of @orig.\nLast, @pose_R01's hat (not @pose_R011)."
+        );
+        assert_eq!(without_tag(lines, "pose_R0").1, Vec::<String>::new());
+        assert_eq!(tags_named(lines), ["orig", "face", "pose_R01", "pose_R011"]);
+        assert_eq!(
+            tags_named("write to me@place.example, 50% @ 2x"),
+            Vec::<String>::new()
+        );
+        let sent = vec!["orig".to_owned(), "pose_R01".to_owned()];
+        assert_eq!(dangling(lines, &sent), ["face", "pose_R011"]);
+
+        // On a pose's record: the sentence goes from its kept prompt.
+        let d = tempfile::tempdir().unwrap();
+        let (run, same) = baker(d.path());
+        assert!(remove_tag_sentences(&run, "R02", &["look".into()]).is_err());
+        set_prompt(&run, "R02", APPROVED).unwrap();
+        by_person(&run, "R02", &same).unwrap();
+        let gone = remove_tag_sentences(&run, "R02", &["look".into(), "face".into()]).unwrap();
+        assert_eq!(gone.len(), 1);
+        let r = read(&run, "R02").unwrap();
+        assert!(!r.prompt.contains("@look") && r.prompt.contains("Keep the green"));
+        // Still the person's own words.
+        assert_eq!(r.person_sha256, sha_of(&r.prompt));
+        // An approved pose keeps its words.
+        assert!(remove_tag_sentences(&run, "R01", &["look".into()]).is_err());
     }
 }

@@ -6,7 +6,14 @@
 // picked one at the game's own size. GENERATE keeps the edited prompt as
 // the pose's and makes it again alone through gp theme generate (the same
 // ledger); APPROVE puts the picked candidate into the theme and locks it.
+// REFERENCES SENT gives each reference its own REMOVE, and a prompt that
+// names a reference the call doesn't send is said before GENERATE
+// (pose-refs.js); the picked candidate is also shown cut into the figure's
+// parts as the game draws them (pose-parts.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
+
+import { references, tagsNamed, danglingWords, cutSentences } from "./pose-refs.js";
+import { compose, words as partsWords } from "./pose-parts.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,6 +27,11 @@ function theme() {
 
 const api = (rest = "") => `api/poses${rest}?look=${encodeURIComponent(theme())}`;
 let open = null, picked = null, shown = null;
+// The prompt box against the server's words for it: an edit the person
+// hasn't sent yet (the box differs from the words last loaded for this
+// pose) stays through every render, so a reference changed mid-edit
+// doesn't throw the edit away.
+let boxCell = null, boxServer = "";
 
 function say(text) { $("pose-says").textContent = text; }
 
@@ -36,7 +48,7 @@ function thumb(cell, h) {
   return img;
 }
 
-function card(pic, text, onClick) {
+function card(pic, text, onClick, data = {}) {
   const b = document.createElement("button");
   b.type = "button";
   b.style.cssText = "display:inline-flex;flex-direction:column;align-items:center;gap:4px;margin:4px;padding:6px;min-width:96px;vertical-align:top";
@@ -46,6 +58,7 @@ function card(pic, text, onClick) {
   b.addEventListener("click", onClick);
   const li = document.createElement("li");
   li.style.display = "inline-block";
+  Object.assign(li.dataset, data);
   li.append(b);
   return li;
 }
@@ -87,7 +100,7 @@ async function list() {
   for (const [label, ps] of order) {
     const first = ps.find((p) => p.candidates) ?? ps[0];
     const done = ps.filter((p) => p.approved).length;
-    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps)));
+    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps), { group: label }));
   }
 }
 
@@ -108,7 +121,7 @@ function poses(label, ps) {
     o.style.cssText = "height:128px;image-rendering:pixelated;background:#f0f";
     o.onerror = () => { o.style.visibility = "hidden"; };
     pair.append(o, thumb(p.cell, 128));
-    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell)));
+    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell), { cell: p.cell }));
   }
 }
 
@@ -146,9 +159,12 @@ function drawResult(v) {
   c.style.width = `${w * 4}px`;
   c.style.height = `${h * 4}px`;
   c.style.imageRendering = "pixelated";
-  box.querySelector("canvas")?.remove();
+  for (const old of box.querySelectorAll("canvas, #pose-parts-says")) old.remove();
   box.append(c);
-  const sha = picked ?? v.picked ?? v.candidates?.at(-1)?.sha256;
+  // A pose nobody has picked for yet has "" as its picked: its newest
+  // candidate is drawn (with ?? the empty word won, and the figure stayed
+  // blank until the pose was approved).
+  const sha = picked || v.picked || v.candidates?.at(-1)?.sha256;
   if (!sha) return;
   const img = new Image();
   img.onload = () => {
@@ -157,8 +173,107 @@ function drawResult(v) {
     const dw = img.naturalWidth * k, dh = img.naturalHeight * k;
     g.imageSmoothingEnabled = true;
     g.drawImage(img, (w - dw) / 2, h - dh, dw, dh);
+    drawParts(v, img, box);
   };
   img.src = api(`/${encodeURIComponent(v.cell)}/${sha}.png`);
+}
+
+/** The picked candidate beside itself as the game will draw it: cut into
+ *  the figure's parts, a part that is another's picture flipped drawn from
+ *  that part mirrored (pose-parts.js), with words when the picture's own
+ *  pixels there differ. Placed as the picture above is, 4 picture pixels to
+ *  a game pixel; nothing for a pose of one part. */
+function drawParts(v, img, box) {
+  const parts = Array.isArray(v.parts) ? v.parts : [];
+  if (parts.length < 2) return;
+  const [w, h] = Array.isArray(v.size) ? v.size : [32, 32];
+  const K = 4;
+  const c = document.createElement("canvas");
+  c.id = "pose-as-drawn";
+  c.width = w * K;
+  c.height = h * K;
+  c.style.cssText = `width:${w * K}px;height:${h * K}px;image-rendering:pixelated;margin-left:12px`;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  const k = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
+  const dw = img.naturalWidth * k, dh = img.naturalHeight * k;
+  g.drawImage(img, (c.width - dw) / 2, c.height - dh, dw, dh);
+  const says = document.createElement("div");
+  says.id = "pose-parts-says";
+  says.style.cssText = "display:block;margin:6px 0";
+  try {
+    const data = g.getImageData(0, 0, c.width, c.height);
+    const r = compose(data.data, c.width, c.height, parts, (v.part_size ?? [32])[0], K);
+    data.data.set(r.pixels);
+    g.putImageData(data, 0, 0);
+    says.textContent = partsWords(parts, r.derived);
+    says.dataset.mismatch = r.derived.some((d) => d.mismatch) ? "1" : "";
+    if (says.dataset.mismatch) says.style.cssText += ";font-weight:bold;border-left:4px solid #f80;padding-left:6px";
+  } catch (e) {
+    says.textContent = `AS THE GAME DRAWS IT: could not be drawn here (${e.message ?? e})`;
+  }
+  box.append(c, says);
+}
+
+/** The whole prompt the box stands for: a character's pose's box holds its
+ *  pose line alone, after the character's shared words. */
+function wholePrompt() {
+  const box = $("pose-prompt").value;
+  return shown?.character_record ? `${shown.shared ?? ""}\n${box}` : box;
+}
+
+/** Says, before GENERATE, a reference the prompt names and the call
+ *  doesn't send. It stops nothing. */
+function flagDangling() {
+  let d = $("pose-dangling");
+  if (!d) {
+    d = document.createElement("div");
+    d.id = "pose-dangling";
+    d.setAttribute("aria-live", "polite");
+    d.style.cssText = "display:block;margin:6px 0;font-weight:bold;border-left:4px solid #f80;padding-left:6px";
+    $("pose-refs").before(d);
+  }
+  const text = shown?.refs ? danglingWords(wholePrompt(), shown.refs) : "";
+  d.textContent = text;
+  d.hidden = !text;
+}
+
+/** One change to the pose's references, sent alone (the server leaves
+ *  every other as kept), the pose shown again from the reply. `gone` is
+ *  the tags it takes off: where the prompt still names one, the person is
+ *  asked first whether its sentence goes too. */
+async function changeRefs(body, gone = []) {
+  $("pose-ref-ask")?.remove();
+  const named = gone.filter((t) => tagsNamed(wholePrompt()).includes(t));
+  if (named.length && !("sentence" in body)) {
+    const ask = document.createElement("div");
+    ask.id = "pose-ref-ask";
+    ask.style.cssText = "display:block;margin:8px 0;padding:8px;border:2px solid #f80";
+    const names = named.map((t) => `@${t}`).join(", ");
+    ask.append(`The prompt names ${names}. `);
+    const button = (text, then) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.style.marginRight = "8px";
+      b.addEventListener("click", then);
+      ask.append(b);
+      return b;
+    };
+    button("REMOVE IT AND ITS SENTENCE", () => void changeRefs({ ...body, sentence: true }, gone)).dataset.sentence = "1";
+    button("REMOVE IT, KEEP THE SENTENCE", () => void changeRefs({ ...body, sentence: false }, gone));
+    button("CANCEL", () => { ask.remove(); if (shown) render(shown); });
+    $("pose-refs").after(ask);
+    return;
+  }
+  const { sentence, ...change } = body;
+  const r = await post("refs", sentence ? { ...change, sentence: true } : change);
+  if (!r) return;
+  const p = $("pose-prompt");
+  // An edited box keeps its edit and loses only the sentences taken out.
+  if (r.removed_sentences?.length && p.value !== boxServer) p.value = cutSentences(p.value, r.removed_sentences);
+  render(r);
+  if (r.sentence_kept) $("pose-making").textContent = `the reference is off; its sentence stays: ${r.sentence_kept}`;
+  else if (r.removed_sentences?.length) $("pose-making").textContent = `taken out of the prompt: ${r.removed_sentences.join(" ")}`;
 }
 
 function render(v) {
@@ -193,7 +308,24 @@ function render(v) {
   // every pose of the character.
   const ch = v.character_record;
   sharedBox(v);
-  if (document.activeElement !== p) p.value = (ch ? v.pose_line : v.prompt) ?? "";
+  const serverWords = (ch ? v.pose_line : v.prompt) ?? "";
+  const edited = boxCell === v.cell && p.value !== boxServer && !v.approved;
+  if (!edited) p.value = serverWords;
+  boxCell = v.cell;
+  boxServer = serverWords;
+  // Where the prompt came from: its character's approved prompt, the pose
+  // sentence its own (GitHub issue 91).
+  $("pose-copied")?.remove();
+  const from = v.copied_from || v.starts_from;
+  if (from) {
+    const s = document.createElement("div");
+    s.id = "pose-copied";
+    s.style.cssText = "display:block;margin:6px 0";
+    s.textContent = v.copied_from
+      ? `THIS PROMPT IS ${from}'S APPROVED PROMPT WITH ITS OWN POSE SENTENCE${v.copied_behind ? `; ${from}'s prompt has changed since it was copied` : ""}`
+      : `STARTED FROM ${from}'S APPROVED PROMPT: change the pose sentence, or any word you like`;
+    p.closest("label").before(s);
+  }
   p.closest("label").firstChild.textContent = ch
     ? `THIS POSE'S OWN LINE (the rest is ${ch.name}'s, the same in every pose)`
     : "THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS";
@@ -215,21 +347,37 @@ function render(v) {
     });
     $("pose-generate").before(b);
   }
-  // The pictures the call sends, each by its tag, as the prompt names them.
+  // The pictures the call sends, each by its tag, as the prompt names
+  // them, and each with its own REMOVE (pose-refs.js): one change sent
+  // alone, so no control sends a value read earlier for another reference.
   const refs = $("pose-refs");
   refs.replaceChildren(`REFERENCES SENT: `);
-  for (const t of v.refs ?? []) {
+  for (const ref of references(v)) {
+    const t = ref.tag;
     const f = document.createElement("figure");
-    f.style.cssText = "display:inline-block;margin:0 10px 0 0;text-align:center";
+    f.dataset.ref = t;
+    f.style.cssText = "display:inline-block;margin:0 10px 0 0;text-align:center;vertical-align:top";
     const i = new Image();
-    i.src = api(`/${encodeURIComponent(v.cell)}/ref/${encodeURIComponent(t)}`);
+    i.src = `${api(`/${encodeURIComponent(v.cell)}/ref/${encodeURIComponent(t)}`)}&t=${Date.now()}`;
     i.alt = `@${t}`;
-    i.style.cssText = "height:160px;image-rendering:pixelated;display:block";
+    i.style.cssText = "height:160px;image-rendering:pixelated;display:block;margin:0 auto";
     const c = document.createElement("figcaption");
-    c.textContent = `@${t}`;
+    c.textContent = `@${t}: ${ref.what}`;
     f.append(i, c);
+    if (ref.remove) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pose-ref-remove";
+      b.dataset.body = JSON.stringify(ref.remove.body);
+      b.textContent = ref.remove.label;
+      b.disabled = !!v.approved;
+      b.title = v.approved ? "UNLOCK the pose to change its references" : `Stop sending @${t} with this pose's calls`;
+      b.addEventListener("click", () => void changeRefs(ref.remove.body, ref.remove.tags));
+      f.append(b);
+    }
     refs.append(f);
   }
+  flagDangling();
   // Other original poses of the same sprite, sent as references too
   // (@pose_R01): click one to add it, click an added one to take it off.
   const chosen = new Set(v.pose_refs ?? []);
@@ -241,39 +389,50 @@ function render(v) {
   const opts = document.createElement("div");
   opts.id = "pose-ref-opts";
   opts.style.cssText = "display:block;margin:8px 0";
-  const box = (label, on, key) => {
+  const box = (label, on, key, tags) => {
     const l = document.createElement("label");
     l.style.marginRight = "16px";
     const c = document.createElement("input");
     c.type = "checkbox";
     c.checked = !!on;
     c.disabled = !!v.approved;
-    c.addEventListener("change", async () => {
-      const r = await post("refs", { [key]: c.checked });
-      if (r) render(r);
-    });
+    c.addEventListener("change", () => void changeRefs({ [key]: c.checked }, c.checked ? [] : tags));
     l.append(c, ` ${label}`);
     opts.append(l);
   };
   opts.append("THIS POSE SENDS: @orig always; ");
-  box("@outline (its silhouette)", v.outline_on, "outline");
-  if ((v.run_tags ?? []).length) box(`the run's pictures (${v.run_tags.map((t) => "@" + t).join(", ")})`, v.run_refs_on, "run_refs");
+  box("@outline (its silhouette)", v.outline_on, "outline", ["outline"]);
+  if ((v.run_tags ?? []).length) box(`the run's pictures (${v.run_tags.map((t) => "@" + t).join(", ")})`, v.run_refs_on, "run_refs", v.run_tags);
   refs.after(opts);
-  // MATCH THE LOOK OF: another pose's picked result sent as @look.
+  // MATCH THE LOOK OF: another pose's picked result sent as @look. The
+  // dropdown chooses one; REMOVE on @look above takes it off.
   const lookable = allPoses.filter((x) => x.cell !== v.cell && mine && x.group === mine.group && (x.candidates ?? 0) > 0);
-  if (lookable.length) {
+  if (lookable.length || v.look) {
     const l = document.createElement("label");
     l.style.marginLeft = "16px";
     const sel = document.createElement("select");
+    sel.id = "pose-look";
     sel.disabled = !!v.approved;
-    sel.append(new Option("none", ""));
+    sel.append(new Option(v.look ? "no look (the same as REMOVE on @look)" : "no look sent", ""));
     for (const x of lookable) sel.append(new Option(`${x.cell}${x.approved ? " (approved)" : ""}`, x.cell));
+    if (v.look && !lookable.some((x) => x.cell === v.look)) sel.append(new Option(v.look, v.look));
     sel.value = v.look ?? "";
-    sel.addEventListener("change", async () => {
-      const r = await post("refs", { look: sel.value || null });
-      if (r) render(r);
-    });
+    sel.addEventListener("change", () => void (sel.value ? changeRefs({ look: sel.value }) : changeRefs({ look: null }, ["look"])));
     l.append("MATCH THE LOOK OF (its picked result goes as @look): ", sel);
+    opts.append(l);
+  }
+  // THE FACE: a picture in the run's refs folder sent as @face.
+  if ((v.ref_files ?? []).length || v.face) {
+    const l = document.createElement("label");
+    l.style.marginLeft = "16px";
+    const sel = document.createElement("select");
+    sel.id = "pose-face";
+    sel.disabled = !!v.approved;
+    sel.append(new Option(v.face ? "no face (the same as REMOVE on @face)" : "no face sent", ""));
+    for (const n of v.ref_files ?? []) sel.append(new Option(n, n));
+    sel.value = v.face ?? "";
+    sel.addEventListener("change", () => void (sel.value ? changeRefs({ face: sel.value }) : changeRefs({ face: null }, ["face"])));
+    l.append("THE FACE (a picture in the run's refs folder, sent as @face): ", sel);
     opts.append(l);
   }
   $("pose-more-refs")?.remove();
@@ -294,11 +453,12 @@ function render(v) {
       i.src = api(`/${encodeURIComponent(x.cell)}/orig.png`);
       i.style.cssText = "height:96px;image-rendering:pixelated;display:block";
       b.append(i, x.cell);
-      b.addEventListener("click", async () => {
-        if (chosen.has(x.cell)) chosen.delete(x.cell); else chosen.add(x.cell);
-        const r = await post("refs", { poses: [...chosen] });
-        if (r) render(r);
-      });
+      // One pose added or taken off, by name: never the whole list as
+      // this page read it earlier.
+      b.disabled = !!v.approved;
+      b.addEventListener("click", () => void (chosen.has(x.cell)
+        ? changeRefs({ remove_pose: x.cell }, [`pose_${x.cell}`])
+        : changeRefs({ add_pose: x.cell })));
       row.append(b);
     }
     opts.after(row);
@@ -425,6 +585,7 @@ async function fetchPose(cell) {
 async function openPose(cell) {
   open = cell;
   picked = null;
+  $("pose-ref-ask")?.remove();
   render(await fetchPose(cell));
 }
 
@@ -448,12 +609,28 @@ async function post(what, body) {
   return v;
 }
 
+/** The open pose read again from the server. A page left open while the
+ *  pose changed elsewhere (another page, an agent's call) showed and then
+ *  acted on what it had loaded: on 2026-12-01 a look cleared on a pose came
+ *  back from such a page. Coming back to the page reads the pose again; an
+ *  edit in the prompt box that hasn't been sent stays. */
+async function reread() {
+  if (!open || $("poses").hidden || $("pose-panel").hidden) return;
+  const cell = open;
+  const v = await fetchPose(cell);
+  if (open === cell) render(v);
+}
+window.addEventListener("focus", () => void reread());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void reread(); });
+
 // Keys typed in the prompt are the prompt's, not the game's controls
 // (owner 2026-11-29: typing in the prompt box was broken; screen.js reads
 // every key on the window).
 for (const k of ["keydown", "keyup", "keypress"]) {
   $("pose-prompt").addEventListener(k, (ev) => ev.stopPropagation());
 }
+// The flag follows the prompt as it is typed.
+$("pose-prompt").addEventListener("input", () => flagDangling());
 
 $("poses-open").addEventListener("click", () => {
   const s = $("poses");

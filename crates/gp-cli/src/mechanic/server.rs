@@ -1130,6 +1130,12 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/pose-editor.js") => {
             page("pose-editor.js", "text/javascript; charset=utf-8")
         }
+        // The pose editor's own modules: each reference's control and the
+        // prompt's left-behind tags, and a pose cut into its parts.
+        ("GET" | "HEAD", "/pose-refs.js") => page("pose-refs.js", "text/javascript; charset=utf-8"),
+        ("GET" | "HEAD", "/pose-parts.js") => {
+            page("pose-parts.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/api/themes") => Ok(Response::json(&themes(s))),
         // THEMES's own routes (crate::theme_serve).
         (_, p) if p.starts_with("/api/themes/") && s.rebuild.is_some() => {
@@ -1890,8 +1896,18 @@ fn poses_route(
             for p in pose_refs(&run, cell) {
                 refs.push(format!("pose_{p}"));
             }
+            // A reference the prompt names and the call doesn't send (a
+            // sentence left when its reference was taken off), said before
+            // GENERATE; it stops nothing.
+            v["dangling"] = json!(pose::dangling(v["prompt"].as_str().unwrap_or(""), &refs));
             v["refs"] = json!(refs);
         }
+        // The figure's parts, for the editor's picture of the pose as the
+        // game draws it (a part can be another part's picture flipped).
+        let (parts, part_size) = pose_parts(&run, cell);
+        v["parts"] = parts;
+        v["part_size"] = part_size;
+        v["ref_files"] = json!(ref_files(&run));
         v["pose_refs"] = json!(pose_refs(&run, cell));
         v["shared_pictures"] = json!(pose_shared(&run, cell));
         v["making"] = fs::read_to_string(making_path(&run, cell))
@@ -2000,49 +2016,18 @@ fn poses_route(
             }
         }
         ("POST", [cell, "refs"]) => {
-            // Other original poses sent with this pose's calls as references
-            // (owner 2026-11-29: R11 and R12 may need one of his other
-            // original poses to help).
+            // The pose's own references, one change a call: only the field
+            // named changes and the rest stay as kept ([`pose_refs_change`]).
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let had = pose_settings(&run, cell);
-            let poses: Vec<String> = match v["poses"].as_array() {
-                Some(a) => a
-                    .iter()
-                    .filter_map(|p| p.as_str().map(str::to_owned))
-                    .filter(|p| p != cell && pose_thumb(&run, p).is_some())
-                    .collect(),
-                None => had.poses,
-            };
-            let outline = v["outline"].as_bool().or(had.outline);
-            let run_refs = v["run_refs"].as_bool().unwrap_or(had.run_refs);
-            let look = if v.get("look").is_some() {
-                v["look"]
-                    .as_str()
-                    .filter(|l| *l != *cell && picked_picture(&run, l).is_some())
-                    .map(str::to_owned)
-            } else {
-                had.look
-            };
-            let face = if v.get("face").is_some() {
-                v["face"]
-                    .as_str()
-                    .filter(|f| face_file(&run, f).is_some())
-                    .map(str::to_owned)
-            } else {
-                had.face
-            };
-            let extra: Vec<String> = match v["extra"].as_array() {
-                Some(a) => a
-                    .iter()
-                    .filter_map(|p| p.as_str().map(str::to_owned))
-                    .filter(|p| extra_file(&run, p).is_some())
-                    .collect(),
-                None => had.extra,
-            };
-            let keep = json!({"poses": poses, "outline": outline, "run_refs": run_refs, "look": look, "face": face, "extra": extra});
-            match fs::write(pose_refs_path(&run, cell), keep.to_string()) {
-                Ok(()) => Response::json(&show(cell)),
-                Err(e) => Response::error(500, &e.to_string()),
+            match pose_refs_change(&run, cell, &v) {
+                Ok(said) => {
+                    let mut s = show(cell);
+                    for (k, x) in said.as_object().into_iter().flatten() {
+                        s[k] = x.clone();
+                    }
+                    Response::json(&s)
+                }
+                Err(e) => Response::error(500, &e),
             }
         }
         ("POST", [cell, "unlock"]) => {
@@ -2427,6 +2412,179 @@ fn pose_refs_path(run: &Path, cell: &str) -> PathBuf {
         .join(format!("{}.refs.json", gp_mcp::pose::safe(cell)))
 }
 
+/// The pose's references as kept (`poses/CELL.refs.json`), a table; the
+/// first form, a bare list of poses, is its `poses`.
+fn pose_refs_stored(run: &Path, cell: &str) -> serde_json::Map<String, Value> {
+    match fs::read_to_string(pose_refs_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        Some(Value::Object(m)) => m,
+        Some(Value::Array(a)) => [("poses".to_owned(), Value::Array(a))]
+            .into_iter()
+            .collect(),
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// One change to a pose's references (`POST api/poses/CELL/refs`). Only
+/// the fields the body names change; every other is left as kept, so a
+/// page opened before another change can't put back what that change took
+/// off (GitHub issue 91: a look cleared on a pose was set again by a page
+/// still open from before, which sent it with another change).
+///
+/// - `outline`, `run_refs`: true or false.
+/// - `look`: a pose with a picked result, or null to take it off (kept as
+///   `false`, so a character's look anchor doesn't come back in its place).
+/// - `face`: a PNG in the run's `refs` folder, or null.
+/// - `add_pose`, `remove_pose`: one other pose's original (`@pose_CELL`);
+///   `poses`: the whole list.
+/// - `remove_extra`: one extra picture by its tag; `extra`: the whole list.
+/// - `sentence: true`: each sentence of the pose's kept words that names a
+///   reference this call takes off goes too
+///   ([`gp_mcp::pose::remove_tag_sentences`]).
+///
+/// What it says besides the pose: `removed_sentences`, or `sentence_kept`
+/// with why none could be taken out.
+fn pose_refs_change(run: &Path, cell: &str, v: &Value) -> Result<Value, String> {
+    let mut kept = pose_refs_stored(run, cell);
+    let names = |x: &Value| -> Vec<String> {
+        x.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    let pose_ok = |p: &str| p != cell && pose_thumb(run, p).is_some();
+    // The tags this call takes off, for their sentences.
+    let mut off: Vec<String> = Vec::new();
+    let mut poses = names(kept.get("poses").unwrap_or(&Value::Null));
+    if v["poses"].is_array() {
+        let now: Vec<String> = names(&v["poses"])
+            .into_iter()
+            .filter(|p| pose_ok(p))
+            .collect();
+        off.extend(
+            poses
+                .iter()
+                .filter(|p| !now.contains(p))
+                .map(|p| format!("pose_{p}")),
+        );
+        poses = now;
+    }
+    if let Some(p) = v["add_pose"].as_str()
+        && pose_ok(p)
+        && !poses.iter().any(|x| x == p)
+    {
+        poses.push(p.to_owned());
+    }
+    if let Some(p) = v["remove_pose"].as_str() {
+        poses.retain(|x| x != p);
+        off.push(format!("pose_{p}"));
+    }
+    kept.insert("poses".into(), json!(poses));
+    if let Some(on) = v["outline"].as_bool() {
+        kept.insert("outline".into(), json!(on));
+        if !on {
+            off.push("outline".into());
+        }
+    }
+    if let Some(on) = v["run_refs"].as_bool() {
+        kept.insert("run_refs".into(), json!(on));
+        if !on && let Ok(a) = enhance_args(run) {
+            off.extend(
+                a.face
+                    .iter()
+                    .chain(&a.character)
+                    .chain(&a.shape)
+                    .chain(&a.with)
+                    .filter_map(|kv| kv.split_once('=').map(|(t, _)| t.to_owned())),
+            );
+        }
+    }
+    if v.get("look").is_some() {
+        match v["look"]
+            .as_str()
+            .filter(|l| *l != cell && picked_picture(run, l).is_some())
+        {
+            Some(l) => kept.insert("look".into(), json!(l)),
+            None => {
+                off.push("look".into());
+                kept.insert("look".into(), json!(false))
+            }
+        };
+    }
+    if v.get("face").is_some() {
+        let face = v["face"].as_str().filter(|f| face_file(run, f).is_some());
+        if face.is_none() {
+            off.push("face".into());
+        }
+        kept.insert("face".into(), json!(face));
+    }
+    let mut extra = names(kept.get("extra").unwrap_or(&Value::Null));
+    let tag_of = |e: &str| e.split_once('=').map_or(e, |x| x.0).to_owned();
+    if v["extra"].is_array() {
+        let now: Vec<String> = names(&v["extra"])
+            .into_iter()
+            .filter(|p| extra_file(run, p).is_some())
+            .collect();
+        off.extend(extra.iter().filter(|e| !now.contains(e)).map(|e| tag_of(e)));
+        extra = now;
+    }
+    if let Some(t) = v["remove_extra"].as_str() {
+        extra.retain(|e| tag_of(e) != t);
+        off.push(t.to_owned());
+    }
+    kept.insert("extra".into(), json!(extra));
+    let f = pose_refs_path(run, cell);
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    fs::write(&f, Value::Object(kept).to_string()).map_err(|e| format!("{}: {e}", f.display()))?;
+    if v["sentence"] != true || off.is_empty() {
+        return Ok(json!({}));
+    }
+    Ok(match gp_mcp::pose::remove_tag_sentences(run, cell, &off) {
+        Ok(gone) => json!({"removed_sentences": gone}),
+        Err(e) => json!({"sentence_kept": e}),
+    })
+}
+
+/// The PNGs in the run's `refs` folder, by name: the pictures a pose can
+/// send as its face.
+fn ref_files(run: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(run.join("refs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| face_file(run, n).is_some())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A pose's figure as the run's sheets list it: its parts (each `picture`,
+/// its `at` in the figure in game pixels, and `flip` where the board draws
+/// it flipped) and a part's size, the board's sprite. Null parts for a
+/// pose of one picture or none.
+fn pose_parts(run: &Path, cell: &str) -> (Value, Value) {
+    let parts = fs::read_to_string(run.join("sheets/sheets.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|sheets| {
+            sheets["sheets"]
+                .as_array()?
+                .iter()
+                .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+                .find(|c| c["cell"].as_str() == Some(cell))
+                .map(|c| c["parts"].clone())
+        })
+        .filter(|p| p.as_array().is_some_and(|a| !a.is_empty()))
+        .unwrap_or(Value::Null);
+    (parts, json!(gp_look::board::SPRITE_SIZE))
+}
+
 /// A pose's own references (owner 2026-11-29: the references sent should
 /// be individualized per pose): whether its @outline goes, whether the
 /// run's own pictures (--face, --character, --shape, --ref) go, and the
@@ -2481,10 +2639,13 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
             extra: list(&v["extra"]),
         }
     };
+    // A look taken off this pose (`false`) stays off, its character's
+    // anchor or not: a look removed in the editor came back.
+    let look_off = v["look"] == false;
     // A character's pose sends its character's look anchor and outline
     // choice where it sets none of its own (character-description-in-every-pose).
     if let Some(c) = gp_mcp::pose::character_of(run, cell) {
-        if out.look.is_none() && c.sends_look(cell) {
+        if out.look.is_none() && !look_off && c.sends_look(cell) {
             out.look.clone_from(&c.look);
         }
         out.outline = out.outline.or(c.outline);
@@ -2751,7 +2912,12 @@ fn pose_generate(
         Words::Prompt(p) => pose::set_prompt(run, cell, p)?,
         Words::PoseLine(c, l) => pose::set_pose_line(run, cell, c, l)?,
     };
+    // The words are the person's: kept as theirs, so no worker's call is
+    // held to the character's approved prompt for them, and the call below
+    // is theirs too (GitHub issue 91: the person may edit anything).
+    pose::by_person(run, cell, &pose::same_character(&run.join("sheets"), cell))?;
     let mut a = enhance_args(run)?;
+    a.person = true;
     a.only = vec![cell.to_owned()];
     let mine = pose_settings(run, cell);
     a.silhouette = mine.outline.unwrap_or(a.silhouette);
@@ -3848,6 +4014,294 @@ mod tests {
             gp_mcp::pose::read(&run, "R02").unwrap().pose_line,
             "Pose: digging, angry."
         );
+    }
+
+    /// A made-up theme's run for the pose tests: R01 with a picked result
+    /// and its original kept, R02 another pose of the same figure, drawn
+    /// from four parts whose top right is its top left flipped, and a face
+    /// picture in the run's refs. With `enhance`, the options of a first
+    /// enhance round are kept, so a pose's references are known.
+    fn pose_run(srv: &Server, d: &Path, enhance: bool) -> PathBuf {
+        use gp_mcp::pose;
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::create_dir_all(run.join("refs")).unwrap();
+        let sheets = json!({"sheets": [{"id": "sheet-01", "cells": [
+            {"cell": "R01", "slot": "entity.baker", "label": "baker", "pose": "stands, arms down"},
+            {"cell": "R02", "slot": "entity.baker", "label": "baker", "pose": "kneads the dough",
+             "size": [64, 64], "parts": [
+                {"picture": "sprite-baker-01", "at": [0, 0]},
+                {"picture": "sprite-baker-01", "at": [32, 0], "flip": true},
+                {"picture": "sprite-baker-02", "at": [0, 32]},
+                {"picture": "sprite-baker-03", "at": [32, 32]},
+            ]},
+        ]}]});
+        fs::write(run.join("sheets/sheets.json"), sheets.to_string()).unwrap();
+        fs::write(run.join("refs/baker-head.png"), b"png").unwrap();
+        let pic = d.join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let made = |prompt: &'static str| pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt,
+            refs: vec!["orig".into()],
+        };
+        pose::add_candidate(
+            &run,
+            "R01",
+            &pic,
+            &made("Redraw @orig in chalk. Keep the green ground. Pose and expression, as in @orig: stands, arms down."),
+        )
+        .unwrap();
+        fs::write(pose::original_path(&run, "R01"), b"png").unwrap();
+        if enhance {
+            #[derive(clap::Parser)]
+            struct Cli {
+                #[command(flatten)]
+                a: crate::theme_generate::GenerateArgs,
+            }
+            let a = <Cli as clap::Parser>::parse_from([
+                "gp",
+                "mosshop",
+                "--style",
+                "chalk",
+                "--enhance",
+                "--silhouette",
+            ])
+            .a;
+            fs::write(
+                crate::theme_generate::enhance_args_path(&run),
+                serde_json::to_string(&a).unwrap(),
+            )
+            .unwrap();
+        }
+        run
+    }
+
+    /// GitHub issue 91, the pose editor's references: each is taken off by
+    /// a change that names it alone and leaves the others as kept (a page
+    /// open from before can't put a removed one back), a prompt sentence
+    /// naming a reference that isn't sent is flagged in the reply, and a
+    /// removal can take its sentence with it. The pose also lists its
+    /// figure's parts, for the picture of it as the game draws it.
+    #[test]
+    fn a_poses_references_are_removed_one_by_one_and_a_left_sentence_is_flagged() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let pic = d.path().join("b.png");
+        fs::write(&pic, b"second").unwrap();
+        let prompt = "Redraw @orig in chalk. Match @look's shading exactly: soft chalk. Give him the face in @face: the same eyes. Keep the green ground.";
+        pose::add_candidate(
+            &run,
+            "R02",
+            &pic,
+            &pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt,
+                refs: vec!["orig".into()],
+            },
+        )
+        .unwrap();
+        let refs = |v: &Value| -> Vec<String> {
+            v["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let change = |body: Value| -> Value {
+            let (st, v) = post(&srv, "/api/poses/R02/refs?look=chalk", body);
+            assert_eq!(st, 200, "{v}");
+            v
+        };
+        // Neither reference is sent yet: both sentences are flagged.
+        let (_, b) = get(&srv, "/api/poses/R02?look=chalk");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(refs(&v), ["orig", "outline"]);
+        assert_eq!(v["dangling"], json!(["look", "face"]));
+        // Its figure's parts, the second flipped.
+        assert_eq!(v["parts"].as_array().unwrap().len(), 4);
+        assert_eq!(v["parts"][1]["flip"], true);
+        assert_eq!(v["part_size"], json!(gp_look::board::SPRITE_SIZE));
+        assert_eq!(v["ref_files"], json!(["baker-head.png"]));
+
+        change(json!({"look": "R01"}));
+        change(json!({"face": "baker-head.png"}));
+        let v = change(json!({"add_pose": "R01"}));
+        assert_eq!(refs(&v), ["orig", "outline", "look", "face", "pose_R01"]);
+        assert_eq!(v["dangling"], json!([]));
+        // The face's control: {face: null}. The face is no longer sent,
+        // every other reference is, and its sentence is flagged.
+        let v = change(json!({"face": null}));
+        assert_eq!(refs(&v), ["orig", "outline", "look", "pose_R01"]);
+        assert_eq!(v["dangling"], json!(["face"]));
+        assert!(v["prompt"].as_str().unwrap().contains("@face"));
+        // The look's, with its sentence.
+        let v = change(json!({"look": null, "sentence": true}));
+        assert_eq!(refs(&v), ["orig", "outline", "pose_R01"]);
+        assert_eq!(
+            v["removed_sentences"],
+            json!(["Match @look's shading exactly: soft chalk."])
+        );
+        assert_eq!(
+            v["prompt"],
+            "Redraw @orig in chalk. Give him the face in @face: the same eyes. Keep the green ground."
+        );
+        // A page open since before the look was taken off changes another
+        // reference: the look and the face stay off.
+        let v = change(json!({"outline": false}));
+        assert_eq!(refs(&v), ["orig", "pose_R01"]);
+        assert!(v.get("look").is_none() && v.get("face").is_none(), "{v}");
+        let v = change(json!({"remove_pose": "R01"}));
+        assert_eq!(refs(&v), ["orig"]);
+        assert_eq!(v["pose_refs"], json!([]));
+    }
+
+    /// A look taken off a character's pose stays off: the character's look
+    /// anchor doesn't come back in its place.
+    #[test]
+    fn a_look_taken_off_a_characters_pose_stays_off() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        pose_run(&srv, d.path(), true);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/characters/baker?look=chalk",
+            json!({"template": "Redraw @orig in chalk.", "description": "He is a baker.",
+                   "look_line": "Match @look's shading.", "look": "R01"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/line?look=chalk",
+            json!({"character": "baker", "pose_line": "Pose: kneading."}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["look"], "R01");
+        let (_, v) = post(
+            &srv,
+            "/api/poses/R02/refs?look=chalk",
+            json!({"look": null}),
+        );
+        assert!(v.get("look").is_none(), "{v}");
+        assert!(!v["refs"].to_string().contains("look"), "{v}");
+        // Another change after it leaves it off.
+        let (_, v) = post(
+            &srv,
+            "/api/poses/R02/refs?look=chalk",
+            json!({"outline": true}),
+        );
+        assert!(v.get("look").is_none(), "{v}");
+    }
+
+    /// GitHub issue 91, the prompt: a worker's call for a new pose of a
+    /// character with an approved pose is held to the approved prompt but
+    /// for its pose sentence, and the person in the pose editor is not:
+    /// their GENERATE keeps any words, and those words stay theirs for a
+    /// worker's later call.
+    #[test]
+    fn the_person_may_set_any_pose_prompt_where_a_worker_copies_the_approved_one() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), false);
+        pose::approve(&run, "R01", None).unwrap();
+        let approved = pose::read(&run, "R01").unwrap().prompt;
+        let same = pose::same_character(&run.join("sheets"), "R02");
+        assert_eq!(same, ["R01"]);
+        // The editor offers the approved prompt with the pose's own sentence.
+        let (_, b) = get(&srv, "/api/poses/R02?look=chalk");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["starts_from"], "R01");
+        let offered = approved.replace("stands, arms down", "kneads the dough");
+        assert_eq!(v["prompt"], json!(offered));
+        // A worker's call as gp theme generate makes it: its own added line
+        // is refused, named; without it the approved prompt is copied.
+        let made = "A template of the run's. Pose and expression, as in @orig: kneads the dough.";
+        let e = pose::worker_prompt(
+            &run,
+            "R02",
+            &same,
+            made,
+            false,
+            Some("Each hand is a clamp."),
+            true,
+        )
+        .unwrap_err();
+        assert!(e.contains("added: \"Each hand is a clamp.\""), "{e}");
+        assert_eq!(
+            pose::worker_prompt(&run, "R02", &same, made, false, None, true).unwrap(),
+            Some(offered)
+        );
+        assert_eq!(pose::read(&run, "R02").unwrap().copied_from, "R01");
+        // The person's GENERATE with words all their own: kept, and refused
+        // only for the run's missing first round, never for the words.
+        let mine = "Draw him my way. No sentence of the approved prompt.";
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/generate?look=chalk",
+            json!({"prompt": mine}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("enhance.json"), "{v}");
+        let r = pose::read(&run, "R02").unwrap();
+        assert_eq!((r.prompt.as_str(), r.copied_from.as_str()), (mine, ""));
+        assert_eq!(r.person_sha256, pose::sha_of(mine));
+        // A worker's later call sends the person's words as they are.
+        assert_eq!(
+            pose::worker_prompt(&run, "R02", &same, made, false, None, true).unwrap(),
+            None
+        );
+        assert_eq!(pose::next_prompt(&run, "R02").unwrap(), mine);
+    }
+
+    /// The pose editor's own modules (mechanic/pose-refs.test.mjs and
+    /// mechanic/pose-parts.test.mjs; GitHub issue 91): each reference's
+    /// control and the flag for a prompt naming one that isn't sent, and a
+    /// pose cut into its parts with a flipped part drawn from its twin
+    /// mirrored. The page imports both, so the server gives them. Skipped
+    /// where there is no node.
+    #[test]
+    fn the_pose_editor_removes_each_reference_and_shows_a_pose_by_its_parts() {
+        for name in ["pose-refs", "pose-parts"] {
+            let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../mechanic")
+                .join(format!("{name}.test.mjs"));
+            match std::process::Command::new("node")
+                .arg("--test")
+                .arg(&test)
+                .output()
+            {
+                Ok(o) => assert!(
+                    o.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(_) => eprintln!("skipped: no node"),
+            }
+            let d = tempfile::tempdir().unwrap();
+            let srv = server(d.path());
+            fs::write(
+                d.path().join(format!("repo/mechanic/{name}.js")),
+                "the module",
+            )
+            .unwrap();
+            let (status, _, body) = call(&srv, "GET", &format!("/{name}.js"), None);
+            assert_eq!((status, body.as_str()), (200, "the module"));
+        }
+        // The page imports what the server gives.
+        let page = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/pose-editor.js"),
+        )
+        .unwrap();
+        assert!(page.contains("\"./pose-refs.js\"") && page.contains("\"./pose-parts.js\""));
     }
 
     /// A server over a temp home with the session `walk` open and a quest

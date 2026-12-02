@@ -1,0 +1,89 @@
+// The pose editor's references (GitHub issue 91). REFERENCES SENT listed a
+// pose's references and gave no way to take one off: the face had no
+// control at all, and the look only a dropdown whose "none" didn't read as
+// remove. Each reference now has its own REMOVE, which sends one change to
+// api/poses/CELL/refs; the server changes only the field named, so no
+// control sends a value it read earlier for a field it isn't changing. A
+// prompt that names a reference the call doesn't send is said before
+// GENERATE (the sentence left behind when its reference was taken off).
+
+/**
+ * How the reference `tag` of the pose `v` (api/poses/CELL's reply) is taken
+ * off: the body to POST to api/poses/CELL/refs, the button's words, and
+ * the tags that go with it (whose sentences the prompt may still hold).
+ * Null for one that can't be (@orig, which every call sends).
+ */
+export function removal(tag, v) {
+  if (tag === "outline") return { body: { outline: false }, label: "REMOVE", tags: ["outline"] };
+  if (tag === "look") return { body: { look: null }, label: "REMOVE", tags: ["look"] };
+  if (tag === "face") return { body: { face: null }, label: "REMOVE", tags: ["face"] };
+  if (tag.startsWith("pose_") && (v.pose_refs ?? []).includes(tag.slice(5))) {
+    return { body: { remove_pose: tag.slice(5) }, label: "REMOVE", tags: [tag] };
+  }
+  if ((v.extra ?? []).some((e) => String(e).split("=")[0] === tag)) {
+    return { body: { remove_extra: tag }, label: "REMOVE", tags: [tag] };
+  }
+  // The run's own pictures go or stay together.
+  const run = v.run_tags ?? [];
+  if (v.run_refs_on && run.includes(tag)) {
+    return { body: { run_refs: false }, label: run.length > 1 ? `REMOVE THE RUN'S ${run.length} PICTURES` : "REMOVE", tags: run };
+  }
+  return null;
+}
+
+/** What the reference `tag` is, in a few words, for its caption. */
+export function what(tag, v) {
+  if (tag === "orig") return "the original frame, always sent";
+  if (tag === "outline") return "its silhouette";
+  if (tag === "look") return `${v.look ?? "another pose"}'s picked result`;
+  if (tag === "face") return `${v.face ?? "a face"}, from the run's refs`;
+  if (tag.startsWith("pose_")) return `${tag.slice(5)}'s original`;
+  const extra = (v.extra ?? []).find((e) => String(e).split("=")[0] === tag);
+  if (extra) return `${String(extra).split("=")[1]}, from the run's refs`;
+  return "one of the run's own pictures";
+}
+
+/** The pose's references, each with what it is and how it is taken off. */
+export function references(v) {
+  return (v.refs ?? []).map((tag) => ({ tag, what: what(tag, v), remove: removal(tag, v) }));
+}
+
+/** The references a prompt names, each @tag once, in order. */
+export function tagsNamed(prompt) {
+  const out = [];
+  for (const m of String(prompt ?? "").matchAll(/(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]*)/g)) {
+    if (!out.includes(m[2])) out.push(m[2]);
+  }
+  return out;
+}
+
+/** The references `prompt` names that aren't among those sent (`refs`). */
+export function dangling(prompt, refs) {
+  return tagsNamed(prompt).filter((t) => !(refs ?? []).includes(t));
+}
+
+/** The words that say so, or "" when every reference named is sent. */
+export function danglingWords(prompt, refs) {
+  const d = dangling(prompt, refs);
+  if (!d.length) return "";
+  const names = d.map((t) => `@${t}`).join(", ");
+  return `THE PROMPT NAMES ${names}, WHICH ${d.length === 1 ? "IS" : "ARE"} NOT SENT: take ${d.length === 1 ? "its sentence" : "their sentences"} out of the prompt, or send ${d.length === 1 ? "it" : "them"}. GENERATE still works.`;
+}
+
+/**
+ * `text` without each of `sentences` (the server's removed_sentences), for
+ * a prompt box the person has edited since it was loaded: their edit stays
+ * and only those sentences go.
+ */
+export function cutSentences(text, sentences) {
+  let out = String(text ?? "");
+  for (const s of sentences ?? []) {
+    const i = out.indexOf(s);
+    if (i < 0) continue;
+    let end = i + s.length;
+    while (out[end] === " " || out[end] === "\t") end++;
+    if ((i === 0 || out[i - 1] === "\n") && out[end] === "\n") end++;
+    out = out.slice(0, i) + out.slice(end);
+  }
+  return out.trim();
+}

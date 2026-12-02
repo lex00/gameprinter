@@ -868,12 +868,58 @@ pointing at the figure in the game:
   each pose's latest approval, and approvals made close together land in
   one gate. A card that stood on one replaced stands on the card that
   replaced it (row approval-cards-one-a-pose-on-the-loops-yes).
+- The references: REFERENCES SENT lists every picture the pose's next
+  call sends, by its tag (`@orig`, `@outline`, `@look`, `@face`, each
+  `@pose_CELL`, the run's own pictures and the pose's extra ones), and
+  each but `@orig` has its own REMOVE (`mechanic/pose-refs.js`). A REMOVE
+  sends one change to `POST api/poses/CELL/refs` (`{"face": null}`,
+  `{"look": null}`, `{"outline": false}`, `{"remove_pose": "R01"}`,
+  `{"remove_extra": "grip"}`, `{"run_refs": false}`), and the server
+  changes only the field the body names, leaving every other as kept
+  (`pose_refs_change`), so a page opened before another change can't put
+  back what that change took off; the page draws the pose again from the
+  reply. A look taken off is kept as `false`, so a character's look
+  anchor doesn't come back in its place. Two dropdowns choose a look
+  (another pose's picked result) and a face (a PNG in the run's `refs`
+  folder), and `{"add_pose": "R01"}` adds one other pose's original. The
+  pose's reply lists `dangling`: each `@tag` its prompt names that the
+  call doesn't send. The page says so above the references before
+  GENERATE, as the prompt is typed, and stops nothing. Where the prompt
+  names a reference being removed, the page asks first whether its
+  sentence goes too; with `"sentence": true` the server takes each
+  sentence naming it out of the pose's kept words
+  (`gp_mcp::pose::without_tag`: a sentence runs from the end of the one
+  before to its own full stop, `!`, `?` or line end) and the reply names
+  them (`removed_sentences`, or `sentence_kept` with why not: an approved
+  pose, or nothing would be left). An edit in the prompt box that hasn't
+  been sent stays through these changes. The page also reads the open pose
+  again when the person comes back to it (the window's focus), so a page
+  left open shows what changed elsewhere. `poseReferences()` in
+  `scripts/web/check-mechanic.mjs` drives all of this in a headless
+  browser on a made-up run of Moss Hop, and never presses GENERATE (`just
+  mechanic-page`; `--only poses` runs it alone). The owner, 2026-12-01, could not
+  take `@face` or `@look` off a pose, a look cleared by hand came back
+  from a page still open, and its sentence stayed in the prompt (GitHub
+  issue 91).
+- As the game draws it: beside the picked candidate at the game's size,
+  the same picture cut into the figure's parts (the pose's `parts`, from
+  the run's `sheets.json`; `part_size`, the board's sprite), each part
+  that is another part's picture flipped drawn from that part mirrored,
+  as `gp theme fit --large` cuts it (`mechanic/pose-parts.js`,
+  `compose`). Under it the page says which part is which mirrored, and
+  where the picture's own pixels there differ from the mirror (more than
+  2% of the part), in what share: those pixels are never shown. It is
+  placed as the picture beside it is (one even scale, standing on the
+  bottom), which is the page's own placing and not the fit's. On
+  2026-12-01 four poses approved from the whole picture had a body
+  shifted at the shoulder in the game: a quarter of each mirrored part
+  differed.
   A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off. A pose can send other pictures of the run's own the same way, `{"extra": ["grip=hand-on-can.png"]}`: each `TAG=NAME.png` in `refs` goes with its calls as `@TAG`, for the pose's prompt to speak of (a close look at a hand on the thing it holds, which the pose's own sprites don't show).
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
 model, references, recipe, the picked candidate's sha256 and whether it is
-approved. A pose of a character names it (`character`) and keeps only its
+approved (and `approved_ms`, when). A pose of a character names it (`character`) and keeps only its
 own `pose_line`: the character's shared words are kept once in
 `RUN/poses/characters/NAME.toml` (its `template`, with `{description}`
 where its `description` goes, the `look_line` every pose but the look
@@ -883,7 +929,29 @@ again on every call, so a new description reaches every pose. The editor
 shows the shared words read-only, edits the pose line per pose and the
 description once for all (`GET`/`POST api/poses/characters/NAME`,
 `POST api/poses/CELL/line` with `{character, pose_line}`), and a whole
-prompt set for such a pose that drops a shared line is refused. A fit made
+prompt set for such a pose that drops a shared line is refused.
+
+A new pose of a character that has an approved pose starts from that
+pose's prompt (the newest approved pose among the cells of the same cast
+member, pose name, or label, as the editor groups a sprite's poses), with
+only the pose sentence its own: the sentence that begins "Pose and
+expression", as `gp theme generate --enhance` writes it. The editor shows
+that prompt for a pose with no words yet (`starts_from` in its reply). A
+worker's `gp theme generate --enhance` call (an agent runs gp: `GP_CALLER`,
+`AI_AGENT` or `CLAUDECODE`) sends it, and is refused, before anything is
+paid and in a dry run too, when the pose's kept prompt, `--enhance-words`
+or `--enhance-add` differs from the approved prompt outside the pose
+sentence, each added and dropped sentence listed
+(`gp_mcp::pose::worker_prompt`, `outside_slot`). The pose's record names
+the approved pose it copied (`copied_from`, and `copied_sha256`, the
+approved prompt's hash then; the reply's `copied_behind` says the approved
+prompt has changed since). The person is never held to this: GENERATE in
+the editor keeps any words, marks them theirs (`person_sha256`), and a
+worker's later call sends them as they are. A pose of a kept character
+record is left to that record. On 2026-12-01 workers' prompts for a
+character's later poses were 0.63 to 0.71 like its approved one, dropped
+the sentence that keeps the background and added lines that contradicted
+each other (GitHub issue 91). A fit made
 again from it gives the same picture, and an approved
 pose is left out of every later round and fit. The MCP tools `pose_show`,
 `pose_generate`, `pose_fit` and `pose_approve` read and write the same

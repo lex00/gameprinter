@@ -138,6 +138,13 @@ pub struct GenerateArgs {
     /// refused --enhance: its theme never sends the original.
     #[arg(long)]
     pub enhance: bool,
+    /// Set by the pose editor's GENERATE, never by a flag: the call is the
+    /// person's, who may send any words, so a worker's rule (a new pose of
+    /// a character sends its approved prompt with only the pose sentence
+    /// changed) isn't held against it.
+    #[arg(skip)]
+    #[serde(skip)]
+    pub person: bool,
     /// With --enhance: the model to redraw each frame on: seedream5.5 (the
     /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
     /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
@@ -3199,10 +3206,35 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     // A pose whose whole prompt the pose editor set (RUN/poses/CELL.toml)
     // sends that prompt word for word, in place of the one made here.
     if a.enhance && !a.replay && a.part_box.is_none() {
+        // A worker's call (an agent runs gp, and it isn't the person's
+        // GENERATE in the pose editor) for a pose of a character that has
+        // an approved pose sends that approved prompt with only the pose
+        // sentence changed, and is refused words of its own outside it
+        // (GitHub issue 91: prompts written afresh for a character's later
+        // poses dropped the line that keeps the background and added
+        // lines that contradicted each other).
+        let worker = !a.person && agent_caller(&|k| std::env::var_os(k)).is_some();
         for c in &mut calls {
             let Some(cell) = c.id.strip_prefix("enhance:") else {
                 continue;
             };
+            if worker && !cell.contains('#') {
+                let same = gp_mcp::pose::same_character(&sheets, cell);
+                if let Some(p) = gp_mcp::pose::worker_prompt(
+                    &run,
+                    cell,
+                    &same,
+                    &c.prompt,
+                    a.enhance_words.is_some(),
+                    a.enhance_add.as_deref(),
+                    !a.dry_run,
+                )
+                .map_err(|e| anyhow!("{e}"))?
+                {
+                    eprintln!("{cell}: its character's approved prompt, the pose sentence its own");
+                    c.prompt = p;
+                }
+            }
             if let Some(r) = pose_prompt(&run, cell) {
                 eprintln!(
                     "{cell}: the pose editor's own prompt ({})",

@@ -30,6 +30,7 @@
 //
 // Exit codes: 0 passed, 1 a check failed, 2 couldn't run.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -48,6 +49,7 @@ const arcadeRom = opt("arcade-rom"), arcadeWasm = opt("arcade-wasm");
 // --only arcade: the arcade run and the ROM set picker alone (they need no
 // Moss Hop run before them).
 // --only journeys: the first screen, the copies and their tabs alone.
+// --only poses: the pose editor's reference controls alone.
 const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
 // --arcade-game DIR: the arcade game's folder (the games repo's justfile
 // passes it): its name and roms.toml say what to play.
@@ -1325,12 +1327,255 @@ async function poseEditor(game) {
   await page.close();
 }
 
+/** A PNG w by h whose pixel at x, y is `at(x, y)` ([r, g, b, a]), made
+ * here (nothing from a ROM). */
+function pngOf(w, h, at) {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(at(x, y), y * (w * 4 + 1) + 1 + x * 4);
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlibCrc32(Buffer.concat([Buffer.from(type), data])));
+    return Buffer.concat([len, Buffer.from(type), data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/** The pose editor's references, flags and parts picture (GitHub issue
+ * 91), in the browser, on a made-up theme run of Moss Hop written here
+ * (no ROM's picture, no call to an image model, GENERATE never pressed):
+ * two poses of one made-up figure, R01 approved, R02 drawn from four
+ * parts whose top right is its top left flipped, each with a look, a face
+ * and its outline, and prompts that name @look and @face.
+ *
+ * REFERENCES SENT lists each reference with its REMOVE, all but the
+ * original; the picked candidate is drawn again cut into its parts, with
+ * words naming the mirrored part the picture doesn't match; a tag the
+ * prompt names and the call doesn't send is said as it is typed and no
+ * longer once it is taken out; Enter in the prompt box is a new line and
+ * sends nothing; words typed there stay through a reference's change and
+ * through the pose being read again (as its poll and a return to the page
+ * read it), which shows a change made elsewhere; REMOVE on a reference
+ * the prompt names asks first, and each answer does what it says, the
+ * request naming that reference alone; a look taken off is still off
+ * after the page is loaded again; and an approved pose's controls are
+ * disabled. No request goes to a generate route. */
+async function poseReferences() {
+  const theme = "chalk-check";
+  const run = join(home, "work", "theme-runs", GAME, theme);
+  const put = (rel, data) => {
+    const f = join(run, rel);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+  };
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const ground = [255, 0, 255, 255];
+  // R02's picture: a figure whose right half is no mirror of its left (a
+  // bar on the left only), so its mirrored part doesn't match.
+  const lopsided = pngOf(64, 64, (x, y) => (x >= 8 && x < 20 && y >= 6 && y < 58) || (y >= 40 && y < 58 && x >= 8 && x < 56) ? [40, 60, 200, 255] : ground);
+  const even = pngOf(32, 32, (x, y) => (x - 16) ** 2 + (y - 16) ** 2 < 120 ? [200, 160, 40, 255] : ground);
+  const look = "Match @look's shading exactly: soft chalk.";
+  const face = "Give him the face in @face: the same eyes.";
+  const prompt = (pose) => `Redraw @orig in chalk. ${look} ${face} Keep the green ground. Pose and expression, as in @orig: ${pose}.`;
+  put("sheets/sheets.json", { sheets: [{ id: "sheet-01", cells: [
+    { cell: "R01", slot: "entity.baker", label: "baker", pose: "stands, arms down", size: [32, 32] },
+    { cell: "R02", slot: "entity.baker", label: "baker", pose: "kneads the dough", size: [64, 64], parts: [
+      { picture: "sprite-baker-01", at: [0, 0] },
+      { picture: "sprite-baker-01", at: [32, 0], flip: true },
+      { picture: "sprite-baker-02", at: [0, 32] },
+      { picture: "sprite-baker-03", at: [32, 32] },
+    ] },
+  ] }] });
+  // The options a first enhance round keeps (RUN/poses/enhance.json), as
+  // gp theme generate writes them: with them a pose's references are known.
+  put("poses/enhance.json", { game: GAME, style: theme, only: [], picture: null, prompt: null, ratio: null, model: null, pieces: null, with: [], shape: [], character: [], face: [], swap: [], enhance: true, enhance_model: "seedream5.5", sheet: null, theme: null, leave_out: [], outline: 0.85, slices: 1, rotate: 0, gray: false, enhance_words: null, enhance_add: null, silhouette: true, replay: false, part_box: null, budget: null, dry_run: false, yes: false, sheets: null, logo: null, run: null, concurrency: 2, retries: 2, quality: "high", again: false, no_fit: false, rom: null, rom_guides: false, api: "http://127.0.0.1:9/", poll_ms: 2000 });
+  put("refs/baker-head.png", even);
+  for (const [cell, pic, size, words] of [["R01", even, [32, 32], prompt("stands, arms down")], ["R02", lopsided, [64, 64], prompt("kneads the dough")]]) {
+    put(`poses/${cell}/${sha(pic)}.png`, pic);
+    put(`poses/${cell}/original.png`, pic);
+    put(`poses/${cell}/frame.json`, { size, paste: null });
+    put(`pieces/${cell}.outline.png`, pic);
+    put(`poses/${cell}.candidates.jsonl`, `${JSON.stringify({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig"], made_ms: 1 })}\n`);
+  }
+  put("poses/R01.toml", `cell = "R01"\nprompt = ${JSON.stringify(prompt("stands, arms down"))}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(even)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
+  put("poses/R01.refs.json", { look: "R02", face: "baker-head.png", outline: true, poses: ["R02"] });
+  put("poses/R02.refs.json", { look: "R01", face: "baker-head.png", outline: true, poses: ["R01"] });
+
+  const base = await gpServe(games);
+  const api = `${base}mechanic/${GAME}/api/poses`;
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  // Every request the page makes to the pose routes that isn't a read.
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && r.url().includes("/api/poses")) posts.push({ url: r.url(), body: r.postData() ?? "" });
+  });
+  const lastBody = () => JSON.parse(posts.at(-1).body);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const openPose = async (cell) => {
+    if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
+    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="baker"] button'));
+    await page.click('#pose-list [data-group="baker"] button');
+    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await page.click(`#pose-list [data-cell="${cell}"] button`);
+    await until(`${cell}'s panel`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-refs figure[data-ref]").length > 0, cell));
+  };
+  const refs = () => page.evaluate(() => [...document.querySelectorAll("#pose-refs figure[data-ref]")].map((f) => ({ tag: f.dataset.ref, remove: !!f.querySelector("button.pose-ref-remove"), off: !!f.querySelector("button.pose-ref-remove")?.disabled })));
+  const tags = async () => (await refs()).map((r) => r.tag);
+  const box = () => page.inputValue("#pose-prompt");
+  const flag = () => page.evaluate(() => { const d = document.querySelector("#pose-dangling"); return d && !d.hidden ? d.textContent : ""; });
+  const remove = (tag) => page.click(`#pose-refs figure[data-ref="${tag}"] button.pose-ref-remove`);
+  const asked = () => page.evaluate(() => [...document.querySelectorAll("#pose-ref-ask button")].map((b) => b.textContent));
+  const answer = (text) => page.click(`#pose-ref-ask button:text-is("${text}")`);
+
+  await page.goto(`${base}mechanic/${GAME}/?look=${theme}`);
+  await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
+  await openPose("R02");
+
+  // Each reference with its REMOVE, all but the original.
+  const listed = await refs();
+  if (!same(listed.map((r) => r.tag), ["orig", "outline", "look", "face", "pose_R01"])) fail(`REFERENCES SENT lists ${JSON.stringify(listed)}`);
+  for (const r of listed) if (r.remove !== (r.tag !== "orig") || r.off) fail(`@${r.tag}'s REMOVE: ${JSON.stringify(r)}`);
+  const pictures = await until("each reference's picture", () => page.evaluate(() => { const i = [...document.querySelectorAll("#pose-refs figure[data-ref] img")]; return i.every((x) => x.complete) && i.map((x) => x.naturalWidth); }));
+  if (pictures.some((w) => !w)) fail(`a reference shows no picture: ${pictures}`);
+  ok(`REFERENCES SENT lists ${listed.map((r) => "@" + r.tag).join(", ")}, each with its picture and each but @orig with a REMOVE`);
+
+  // The picked candidate cut into its parts, the flipped one from its twin.
+  const parts = await until("the pose as the game draws it", () => page.evaluate(() => {
+    const c = document.querySelector("#pose-result canvas#pose-as-drawn"), s = document.querySelector("#pose-parts-says");
+    if (!c || !s?.textContent) return null;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    const at = (x, y) => [...d.slice((y * c.width + x) * 4, (y * c.width + x) * 4 + 4)];
+    let mirrored = true, solid = 0;
+    for (let y = 0; y < c.height / 2; y++) for (let x = 0; x < c.width / 2; x++) {
+      const a = at(x, y), b = at(c.width - 1 - x, y);
+      if (a[3]) solid++;
+      if (a.some((v, i) => Math.abs(v - b[i]) > 2)) mirrored = false;
+    }
+    return { size: [c.width, c.height], says: s.textContent, flagged: s.dataset.mismatch, mirrored, solid };
+  }));
+  if (!parts.solid || !parts.mirrored) fail(`the parts picture's top right isn't its top left mirrored: ${JSON.stringify(parts)}`);
+  if (!/the part at 32,0 is the part at 0,0 mirrored, and THE PICTURE DOES NOT MATCH THERE/.test(parts.says) || !parts.flagged) fail(`the parts picture's words don't name the mirrored part: ${parts.says}`);
+  ok(`the picked candidate is drawn again by its parts (${parts.size.join("x")}), its top right the top left mirrored, and says so: ${parts.says.slice(0, 110)}...`);
+  await shot(page, "pose-references");
+
+  // A tag the prompt names and the call doesn't send, as it is typed.
+  const first = await box();
+  if (first !== prompt("kneads the dough")) fail(`R02's box isn't its last call's prompt: ${first}`);
+  if (await flag()) fail(`a flag with every named reference sent: ${await flag()}`);
+  await page.fill("#pose-prompt", `${first} Hold the spoon as in @grip.`);
+  const said = await until("the flag for @grip", flag);
+  if (!said.includes("@grip") || !said.includes("NOT SENT")) fail(`the flag doesn't name @grip: ${said}`);
+  await page.fill("#pose-prompt", first);
+  await until("the flag gone with the tag", async () => !(await flag()));
+  ok(`a prompt naming @grip, which isn't sent, is flagged as it is typed ("${said.slice(0, 60)}..."), and no longer once the tag is out of the text`);
+
+  // Enter is a new line of the prompt and sends nothing.
+  const before = posts.length;
+  await page.click("#pose-prompt");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("My own words, not sent yet.");
+  const typed = await box();
+  if (typed !== `${first}\nMy own words, not sent yet.`) fail(`Enter and typing in the prompt box gave: ${JSON.stringify(typed)}`);
+  await new Promise((r) => setTimeout(r, 300));
+  if (posts.length !== before) fail(`Enter in the prompt box sent ${JSON.stringify(posts.slice(before))}`);
+  ok("Enter in the prompt box makes a new line and sends nothing");
+
+  // The typed words stay through a reference's change, and through the
+  // pose read again, which shows a change made elsewhere.
+  await remove("pose_R01");
+  await until("@pose_R01 gone", async () => !(await tags()).includes("pose_R01"));
+  if (!same(lastBody(), { remove_pose: "R01" })) fail(`REMOVE on @pose_R01 sent ${posts.at(-1).body}`);
+  if ((await box()) !== typed) fail(`a reference's change lost the typed words: ${JSON.stringify(await box())}`);
+  const elsewhere = await fetch(`${api}/R02/refs?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ outline: false }) });
+  if (!elsewhere.ok) fail(`a change from elsewhere: ${elsewhere.status}`);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await until("the pose read again, without its outline", async () => !(await tags()).includes("outline"));
+  if ((await box()) !== typed) fail(`the pose read again lost the typed words: ${JSON.stringify(await box())}`);
+  ok("words typed in the prompt box stay through a reference's change (sent as {remove_pose} alone) and through the pose read again, which shows a change made elsewhere");
+
+  // REMOVE on the face asks first; each answer does what it says.
+  let n = posts.length;
+  await remove("face");
+  const choices = await until("the question about the face's sentence", async () => { const a = await asked(); return a.length === 3 && a; });
+  if (!same(choices, ["REMOVE IT AND ITS SENTENCE", "REMOVE IT, KEEP THE SENTENCE", "CANCEL"])) fail(`the question's answers: ${JSON.stringify(choices)}`);
+  if (posts.length !== n) fail(`REMOVE on a named reference sent ${posts.at(-1).body} before its answer`);
+  await answer("CANCEL");
+  await until("the question gone", async () => !(await asked()).length);
+  if (posts.length !== n || !(await tags()).includes("face")) fail(`CANCEL changed something: ${JSON.stringify(posts.slice(n))} ${await tags()}`);
+  await remove("face");
+  await until("the question again", async () => (await asked()).length === 3);
+  await answer("REMOVE IT, KEEP THE SENTENCE");
+  await until("@face gone", async () => !(await tags()).includes("face"));
+  if (!same(lastBody(), { face: null })) fail(`REMOVE IT, KEEP THE SENTENCE sent ${posts.at(-1).body}`);
+  if ((await box()) !== typed) fail(`keeping the sentence changed the box: ${JSON.stringify(await box())}`);
+  if (!(await until("the flag for @face", flag)).includes("@face")) fail(`the kept sentence isn't flagged: ${await flag()}`);
+  // The face chosen again from its dropdown, then removed with its sentence.
+  await page.selectOption("#pose-face", "baker-head.png");
+  await until("@face back", async () => (await tags()).includes("face"));
+  if (!same(lastBody(), { face: "baker-head.png" })) fail(`choosing a face sent ${posts.at(-1).body}`);
+  if (await flag()) fail(`a flag with the face sent again: ${await flag()}`);
+  n = posts.length;
+  await remove("face");
+  await until("the question a third time", async () => (await asked()).length === 3);
+  await answer("REMOVE IT AND ITS SENTENCE");
+  await until("@face gone with its sentence", async () => !(await tags()).includes("face") && !(await box()).includes("@face"));
+  if (posts.length !== n + 1 || !same(lastBody(), { face: null, sentence: true })) fail(`REMOVE IT AND ITS SENTENCE sent ${JSON.stringify(posts.slice(n))}`);
+  const cut = typed.replace(`${face} `, "");
+  if ((await box()) !== cut) fail(`the box after the face's sentence went:\n${await box()}\n---\n${cut}`);
+  if (await flag()) fail(`a flag after the sentence went: ${await flag()}`);
+  ok("REMOVE on @face asks about its sentence: CANCEL sends nothing, KEEP THE SENTENCE sends {face: null} alone and the sentence is flagged, AND ITS SENTENCE sends {face: null, sentence: true} and the sentence leaves the box, the typed words kept");
+
+  // A look taken off stays off when the page is loaded again.
+  await remove("look");
+  await until("the question about the look", async () => (await asked()).length === 3);
+  await answer("REMOVE IT AND ITS SENTENCE");
+  await until("@look gone", async () => !(await tags()).includes("look"));
+  if (!same(lastBody(), { look: null, sentence: true })) fail(`REMOVE on @look sent ${posts.at(-1).body}`);
+  await page.reload();
+  await until("POSES after the reload", () => page.isVisible("#poses-open"), 240000);
+  await openPose("R02");
+  const again = await tags();
+  const kept = await (await fetch(`${api}/R02?look=${theme}`)).json();
+  if (again.includes("look") || again.includes("face") || kept.look || (await page.inputValue("#pose-look")) !== "") fail(`the look came back after a reload: ${again} ${JSON.stringify(kept.look)}`);
+  if (!same(again, ["orig"])) fail(`after the reload R02 sends ${again}`);
+  const stored = await box();
+  if (stored.includes("@look") || stored.includes("@face") || !stored.includes("Keep the green ground.")) fail(`the kept prompt after both sentences went: ${stored}`);
+  ok(`a look taken off with its sentence is still off after the page is loaded again (R02 sends ${again.map((t) => "@" + t).join(", ")}), and the kept prompt names neither reference`);
+
+  // An approved pose's controls are disabled.
+  await page.click('#pose-list li button:has-text("ALL SPRITES")');
+  await openPose("R01");
+  const locked = await page.evaluate(() => ({
+    title: document.querySelector("#pose-cell").textContent,
+    removes: [...document.querySelectorAll("#pose-refs button.pose-ref-remove")].map((b) => b.disabled),
+    opts: [...document.querySelectorAll("#pose-ref-opts input, #pose-ref-opts select, #pose-more-refs button")].map((b) => b.disabled),
+    generate: document.querySelector("#pose-generate").disabled,
+    readOnly: document.querySelector("#pose-prompt").readOnly,
+  }));
+  if (!locked.title.includes("APPROVED") || locked.removes.length !== 4 || locked.opts.length < 4 || [...locked.removes, ...locked.opts].some((d) => !d) || !locked.generate || !locked.readOnly) fail(`an approved pose's controls aren't all disabled: ${JSON.stringify(locked)}`);
+  ok(`an approved pose's ${locked.removes.length} REMOVEs, its ${locked.opts.length} other reference controls and GENERATE are disabled, its prompt read-only`);
+
+  const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
+  if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
+  if (errors.length) fail(`the pose editor threw: ${errors.join("; ")}`);
+  ok(`the pose editor's reference controls made ${posts.length} requests, none to a generate route, and the page threw nothing`);
+  await page.close();
+}
+
 let code = 0;
 try {
   if (only === "arcade") {
     browser = await chromium.launch({ executablePath: browserPath, args: ["--no-sandbox"] });
     await arcade();
   } else if (only === "journeys") await journeysOnly();
+  else if (only === "poses") {
+    await main();
+    await poseReferences();
+  }
   else await whole();
   console.log(`mechanic-page: passed in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 } catch (e) {
@@ -1364,5 +1609,6 @@ async function whole() {
   await besideTheOriginal();
   await copyTabs();
   await onTheScreenPage();
+  await poseReferences();
   await arcade();
 }
