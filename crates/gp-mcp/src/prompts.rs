@@ -237,9 +237,7 @@ mod tests {
     /// maker name the tools in theme/made-from.txt (`made-with TOOL...` or
     /// `made-with none`), and is done when `gp theme look check ... --ship`
     /// finds no problem, the check gp registry publish runs on a theme.
-    /// Ignored until row theme-ship-check gives look check its --ship.
     #[test]
-    #[ignore = "waits on row theme-ship-check: look check has no --ship yet"]
     fn the_theme_skills_step_9_is_done_by_the_ship_check() {
         let skill = body(find("theme-generation").unwrap());
         let start = skill.find("## 9. ").expect("no step 9");

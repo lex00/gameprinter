@@ -102,6 +102,19 @@ pub(crate) fn check(root: &Path, theme: &Path, game_dir: &Path, name: Option<&st
         ));
     }
 
+    // Not a repository of its own: a theme is a folder of the games
+    // repo, its pictures in that repo's Git LFS (the owner, 2026-11-15:
+    // never a repo per theme).
+    if root_real.join(".git").exists() {
+        out.push(problem(
+            None,
+            format!(
+                "{} is a git repository of its own: a theme is a folder of the games repo, never a repo per theme. Remove its .git and commit the folder in the games checkout",
+                root_real.display()
+            ),
+        ));
+    }
+
     // Its row in GAME/themes/README.md.
     let readme = themes.join("README.md");
     let list = fs::read_to_string(&readme).unwrap_or_default();
@@ -428,6 +441,37 @@ mod tests {
         );
         let p = problems(&neon);
         assert!(p.len() == 1 && p[0].contains("Git LFS pointer"), "{p:?}");
+    }
+
+    /// GitHub issue 86 (theme-folder-in-the-games-repo-with-lfs): a
+    /// shipped theme is a folder of the games repo with its pictures in
+    /// that repo's Git LFS. One that is a git repository of its own fails,
+    /// and so does one whose pictures the repo keeps out of LFS.
+    #[test]
+    fn a_shipped_theme_is_in_the_games_repo_with_its_pictures_in_lfs() {
+        let d = tempfile::tempdir().unwrap();
+        let neon = shipped(d.path());
+        assert!(problems(&neon).is_empty(), "{:?}", problems(&neon));
+        // A repository of its own inside the games checkout.
+        git(&neon, &["init", "-q"]);
+        let p = problems(&neon);
+        assert!(
+            p.iter()
+                .any(|t| t.contains("is a git repository of its own")),
+            "{p:?}"
+        );
+        fs::remove_dir_all(neon.join(".git")).unwrap();
+        assert!(problems(&neon).is_empty(), "{:?}", problems(&neon));
+        // Pictures the repo doesn't keep in LFS.
+        put(
+            &d.path().join("games/.gitattributes"),
+            b"*/themes/**/*.wav filter=lfs diff=lfs merge=lfs -text\n",
+        );
+        let p = problems(&neon);
+        assert!(
+            p.len() == 1 && p[0].contains("doesn't keep in Git LFS (theme/art/hero.png)"),
+            "{p:?}"
+        );
     }
 
     #[test]

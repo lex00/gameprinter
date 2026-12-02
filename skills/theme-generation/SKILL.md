@@ -90,7 +90,9 @@ Done when: every cell has an approved picture.
 
 The theme goes in `GAME/themes/NAME/` in the games repo, pictures and sound in Git LFS (the repo's `.gitattributes` covers `*/themes/**/*.png` and `.wav`), with a row in `GAME/themes/README.md`. The owner publishes from that folder (`gp registry publish git:REGISTRY GAME/themes/NAME --kind content --for lex00/GAME ...`) and reindexes; `gp registry check https://raw.githubusercontent.com/lex00/gp-registry/main --for lex00/GAME --theme NAME` says whether the page offers it. Someone else's theme is theirs to host (site/src/content/docs/host-your-own.md); the owner's registry carries only the owner's themes. To take one down: `gp registry yank ... --severity security`, then `gp registry reindex --keep --drop NAME@VERSION`.
 
-If an AI tool made any of it, name the tool in the README, and make sure its terms let the person share the result.
+Say what made the pictures and sound in `theme/made-from.txt`: a line `made-with TOOL...` naming each tool (the image model, a paint program), or `made-with none` when a person drew it all by hand. If an AI tool made any of it, name the tool in the README too, and make sure its terms let the person share the result.
+
+Done when: `gp theme look check GAME/themes/NAME --game GAME --ship` finds no problem. `gp registry publish` runs the same check on a theme and refuses one that fails it.
 
 ## Paying for calls
 
