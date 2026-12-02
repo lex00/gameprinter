@@ -2112,6 +2112,29 @@ fn poses_route(
                 Err(e) => Response::error(500, &e),
             }
         }
+        ("POST", [cell, "figure-box"]) => {
+            // Where the pose's figure is in its original (`{"box": [x, y,
+            // w, h]}` in the original's own pixels, or `{"box": null}` to
+            // clear it): its next call and its next APPROVE place the
+            // figure by it. No call is made. Refused on an approved pose.
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let to = match &v["box"] {
+                Value::Null if v.get("box").is_some() => None,
+                b => match serde_json::from_value::<[u32; 4]>(b.clone()) {
+                    Ok(b) => Some(b),
+                    Err(_) => {
+                        return Response::error(
+                            400,
+                            "say the figure's box as {\"box\": [x, y, w, h]} in the original's pixels, or {\"box\": null} to clear it",
+                        );
+                    }
+                },
+            };
+            match pose::set_figure_box(&run, cell, to) {
+                Ok(_) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
         ("POST", [cell, "unlock"]) => {
             // An approved pose opened again to be redone (owner 2026-11-29:
             // how can i redo one that is already approved); its history and
@@ -3191,7 +3214,9 @@ fn pose_generate(
             a.enhance_model.clone_from(m);
             match crate::theme_generate::run(&a, &paths) {
                 Ok(o) if o.exit == 0 => {}
-                Ok(o) => failed.push(format!("{m}: {}", o.text)),
+                // Each failed call with its own reason, the service's
+                // words for one it rejected (GitHub issue 108).
+                Ok(o) => failed.push(format!("{m}: {}", crate::theme_generate::failure(&o))),
                 Err(e) => failed.push(format!("{m}: {e:#}")),
             }
         }
@@ -3234,12 +3259,11 @@ fn pose_approve(
         None => cands.last(),
     }
     .ok_or_else(|| format!("{cell} has no such candidate"))?;
-    let frame: Value = fs::read_to_string(pose::frame_path(run, cell))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
     let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
-    if let Ok(p) = serde_json::from_value::<crate::theme_generate::Paste>(frame["paste"].clone()) {
+    // Where the frame's result goes, with the pose's figure box when its
+    // record has one: the record's box wins over the kept paste, so a
+    // candidate made before the box was set is placed by it.
+    if let Some(p) = crate::theme_generate::paste_of(run, cell) {
         crate::theme_generate::paste(&pose::picture(run, cell, &c.sha256), &p)
             .map_err(|e| format!("{cell}: pasting the candidate into its sheet: {e:#}"))?;
         if let Ok(a) = enhance_args(run)
@@ -4101,6 +4125,121 @@ mod tests {
         );
         assert_eq!(st, 409, "{v}");
         assert!(v.to_string().contains("locked"), "{v}");
+    }
+
+    /// GitHub issue 109: a pose's figure box is set and cleared from the
+    /// page, carried in the pose's reply, used by APPROVE of a candidate
+    /// made before it was set (the record's box wins over the kept paste),
+    /// and refused once the pose is approved.
+    #[test]
+    fn a_poses_figure_box_is_set_from_the_page_and_approve_places_by_it() {
+        use gp_mcp::pose;
+        use gp_theme::pix::Rgba;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("poses").join("R01")).unwrap();
+        // The frame as an enhance run kept it: a piece 16 by 48 game pixels
+        // (three tiles, an object in the top one, the figure in the middle
+        // one), pasted at 8,8 of a 64 by 64 grid, its fit box the box of
+        // all its solid pixels, object included.
+        let sheet = d.path().join("sheet-01.out.png");
+        fs::write(&sheet, Rgba::new(256, 256).png()).unwrap();
+        fs::write(
+            pose::frame_path(&run, "R01"),
+            json!({"size": [16, 48], "paste": {
+                "sheet": sheet, "rect": [8, 8, 16, 48], "grid": [64, 64], "fit_to": [8, 8, 16, 32],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        // A candidate in the piece's own shape, its figure drawn 3% high:
+        // its bottom edge at row 191 of 300 where the original's is 200.
+        let mut pic = Rgba::new(100, 300);
+        pic.pixels.fill([255, 0, 255, 255]);
+        for y in 91..191 {
+            for x in 20..80 {
+                pic.set(x, y, [20, 60, 200, 255]);
+            }
+        }
+        let f = d.path().join("a.png");
+        fs::write(&f, pic.png()).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "draw him",
+            refs: vec!["orig".into()],
+        };
+        let c = pose::add_candidate(&run, "R01", &f, &made).unwrap();
+        let (st, b) = get(&srv, "/api/poses/R01?look=chalk");
+        assert_eq!(st, 200);
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert!(v.get("figure_box").is_some_and(Value::is_null), "{v}");
+        // A box that is no box is refused, and nothing is kept.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": [1, 2]}),
+        );
+        assert_eq!(st, 400, "{v}");
+        let (st, v) = post(&srv, "/api/poses/R01/figure-box?look=chalk", json!({}));
+        assert_eq!(st, 400, "{v}");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": [0, 64, 64, 200]}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("leaves its original"), "{v}");
+        // The middle tile of the 64 by 192 original.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": [0, 64, 64, 64]}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["figure_box"], json!([0, 64, 64, 64]));
+        // Cleared, and set again.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": null}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["figure_box"], Value::Null);
+        assert_eq!(pose::read(&run, "R01").unwrap().figure_box, None);
+        post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": [0, 64, 64, 64]}),
+        );
+        // APPROVE of the candidate made before the box: no new call, and
+        // its figure stands on the box's bottom row. The box is rows 24 to
+        // 40 of the grid, 96 to 160 of the sheet at 4 pixels a grid pixel.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/approve?look=chalk",
+            json!({"sha256": c.sha256}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let s = Rgba::load(&sheet).unwrap();
+        let lowest = (0..256)
+            .rev()
+            .find(|&y| (0..256).any(|x| s.get(x, y) == [20, 60, 200, 255]));
+        assert_eq!(lowest, Some(159), "the figure's bottom row in the sheet");
+        // An approved pose is locked: its box changes only after UNLOCK.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/figure-box?look=chalk",
+            json!({"box": null}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(v.to_string().contains("approved"), "{v}");
+        assert_eq!(
+            pose::read(&run, "R01").unwrap().figure_box,
+            Some([0, 64, 64, 64])
+        );
     }
 
     /// The row shared-picture-has-one-pose: a pose shows each game picture

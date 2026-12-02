@@ -115,6 +115,14 @@ pub struct Record {
     /// The references that call sent, by tag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_refs: Vec<String>,
+    /// Where the pose's figure is in its original, `[x, y, w, h]` in the
+    /// pixels of `poses/CELL/original.png`, leaving out what the game draws
+    /// itself (an object above or beside the figure). With it the result's
+    /// figure is fitted onto this box, `@outline` is cut from it and the
+    /// outline score is measured inside it (GitHub issue 109). Without it
+    /// the pose is placed as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_box: Option<[u32; 4]>,
     /// The pose's own parts of a prompt composed from the theme's layers
     /// (`[layers]`; crate::layers): with them its next call sends the
     /// composed prompt, and `prompt` is only what it sent before.
@@ -868,7 +876,49 @@ pub fn show(run: &Path, cell: &str) -> Value {
         .unwrap_or(Value::Null);
     v["size"] = frame["size"].clone();
     v["original"] = json!(original_path(run, cell).is_file());
+    v["figure_box"] = json!(rec.figure_box);
     v
+}
+
+/// The size of the pose's original (`poses/CELL/original.png`) in its own
+/// pixels, 4 a game pixel, from the frame `gp theme generate --enhance`
+/// kept; None when no frame is kept yet.
+pub fn original_size(run: &Path, cell: &str) -> Option<[u32; 2]> {
+    let frame: Value =
+        serde_json::from_str(&fs::read_to_string(frame_path(run, cell)).ok()?).ok()?;
+    let side = |k: usize| frame["size"][k].as_u64().map(|n| n as u32 * 4);
+    Some([side(0)?, side(1)?]).filter(|s| s[0] > 0 && s[1] > 0)
+}
+
+/// Sets or clears where the pose's figure is in its original
+/// ([`Record::figure_box`]), keeping the rest of its record. Refused for an
+/// approved pose, for a box with no width or height, and for one that
+/// leaves the original when its size is known.
+pub fn set_figure_box(run: &Path, cell: &str, to: Option<[u32; 4]>) -> Result<Record, String> {
+    let mut r = seeded(run, cell);
+    if r.approved {
+        return Err(format!(
+            "{cell} is approved, so locked: UNLOCK it to change its figure box"
+        ));
+    }
+    if let Some([x, y, w, h]) = to {
+        if w == 0 || h == 0 {
+            return Err(format!(
+                "{cell}: a figure box needs a width and a height, and {w} by {h} has none"
+            ));
+        }
+        if let Some([ow, oh]) = original_size(run, cell)
+            && (u64::from(x) + u64::from(w) > u64::from(ow)
+                || u64::from(y) + u64::from(h) > u64::from(oh))
+        {
+            return Err(format!(
+                "{cell}: the box {x},{y} {w} by {h} leaves its original, which is {ow} by {oh} pixels"
+            ));
+        }
+    }
+    r.figure_box = to;
+    write(run, &r)?;
+    Ok(r)
 }
 
 /// `poses/CELL/frame.json`: the frame's size in game pixels and where its
@@ -1425,6 +1475,46 @@ mod tests {
         fs::write(refs_path(&run, "R03"), r#"{"look": "R02"}"#).unwrap();
         assert_eq!(followers(&run, "R01"), ["R02", "S01"]);
         assert_eq!(followers(&run, "R02"), ["R03"]);
+    }
+
+    #[test]
+    fn a_poses_figure_box_is_kept_in_its_record_and_locked_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        fs::create_dir_all(run.join("poses").join("R01")).unwrap();
+        fs::write(frame_path(run, "R01"), r#"{"size": [16, 48]}"#).unwrap();
+        // A record written before the box was kept reads as having none,
+        // and is written back without the key.
+        write(
+            run,
+            &Record {
+                cell: "R01".into(),
+                prompt: "a baker".into(),
+                ..Record::default()
+            },
+        )
+        .unwrap();
+        let text = fs::read_to_string(record_path(run, "R01")).unwrap();
+        assert!(!text.contains("figure_box"), "{text}");
+        assert_eq!(show(run, "R01")["figure_box"], Value::Null);
+        // The original is 64 by 192: the middle tile is the figure.
+        let r = set_figure_box(run, "R01", Some([0, 64, 64, 64])).unwrap();
+        assert_eq!(r.prompt, "a baker", "the rest of the record stays");
+        assert_eq!(read(run, "R01").unwrap().figure_box, Some([0, 64, 64, 64]));
+        assert_eq!(show(run, "R01")["figure_box"], json!([0, 64, 64, 64]));
+        // A box outside the original, or with no height, is refused.
+        assert!(set_figure_box(run, "R01", Some([0, 160, 64, 64])).is_err());
+        assert!(set_figure_box(run, "R01", Some([0, 0, 64, 0])).is_err());
+        // An approved pose is locked.
+        let mut r = read(run, "R01").unwrap();
+        r.approved = true;
+        write(run, &r).unwrap();
+        let e = set_figure_box(run, "R01", None).unwrap_err();
+        assert!(e.contains("approved"), "{e}");
+        r.approved = false;
+        write(run, &r).unwrap();
+        set_figure_box(run, "R01", None).unwrap();
+        assert_eq!(read(run, "R01").unwrap().figure_box, None);
     }
 
     #[test]

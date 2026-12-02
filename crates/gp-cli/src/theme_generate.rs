@@ -603,6 +603,60 @@ pub struct Paste {
     /// the piece), whatever margin the model left around it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fit_to: Option<[u32; 4]>,
+    /// `fit_to` is the pose's own figure box (gp_mcp::pose's `figure_box`,
+    /// set by the person), so the result's figure is fitted onto it even
+    /// when the result has the piece's own shape.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub figure: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A pose's figure box, `[x, y, w, h]` in its original's pixels (`orig`,
+/// the original's size), as a box of the sheet's grid: the piece covers
+/// the paste's `rect`, so each edge is the same share of it.
+fn box_in_rect(rect: [u32; 4], orig: [u32; 2], b: [u32; 4]) -> [u32; 4] {
+    let at = |v: u32, of: u32, side: u32| {
+        (f64::from(v) / f64::from(of.max(1)) * f64::from(side)).round() as u32
+    };
+    let (x0, x1) = (
+        at(b[0], orig[0], rect[2]),
+        at(b[0] + b[2], orig[0], rect[2]),
+    );
+    let (y0, y1) = (
+        at(b[1], orig[1], rect[3]),
+        at(b[1] + b[3], orig[1], rect[3]),
+    );
+    [
+        rect[0] + x0,
+        rect[1] + y0,
+        (x1 - x0).max(1),
+        (y1 - y0).max(1),
+    ]
+}
+
+/// Where a pose's result is pasted: what `gp theme generate --enhance` kept
+/// for it (`poses/CELL/frame.json`'s `paste`), and, when the pose's record
+/// has a figure box, the result's figure fitted onto that box. The record
+/// is read each time, so APPROVE of a candidate made before the box was
+/// set uses it with no new call, and a box cleared is the kept paste
+/// again. None when no frame is kept.
+pub fn paste_of(run: &Path, cell: &str) -> Option<Paste> {
+    let frame: Value =
+        serde_json::from_str(&fs::read_to_string(gp_mcp::pose::frame_path(run, cell)).ok()?)
+            .ok()?;
+    let mut p: Paste = serde_json::from_value(frame["paste"].clone()).ok()?;
+    if let (Some(b), Some(orig)) = (
+        gp_mcp::pose::read(run, cell).and_then(|r| r.figure_box),
+        gp_mcp::pose::original_size(run, cell),
+    ) {
+        p.fit_to = Some(box_in_rect(p.rect, orig, b));
+        p.figure = true;
+    }
+    Some(p)
 }
 
 impl Call {
@@ -944,6 +998,7 @@ impl Manifest {
                 grid: *grid,
                 clear: None,
                 fit_to: None,
+                figure: false,
             }),
             credits: 2,
             slots: vec![c.slot.clone()],
@@ -1035,8 +1090,12 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
         && h > 0
         && ((f64::from(cw0) / f64::from(ch0)) / (f64::from(w) / f64::from(h)) - 1.0).abs() < 0.03;
     // The result's figure (its solid pixels' box) onto the original's
-    // figure's place, when the piece said where that is.
-    if let Some([fx, fy, fw, fh]) = p.fit_to.filter(|_| !same_shape) {
+    // figure's place, when the piece said where that is. A pose with a
+    // figure box of its own is fitted so whatever the result's shape: its
+    // original holds something the game draws itself, so the model's
+    // placement of the figure is not held by the piece (GitHub issue 109:
+    // over nine tries its bottom edge drifted by up to 5% of the frame).
+    if let Some([fx, fy, fw, fh]) = p.fit_to.filter(|_| !same_shape || p.figure) {
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
         for yy in 0..img.height {
             for xx in 0..img.width {
@@ -1829,8 +1888,11 @@ impl Runner<'_> {
                             hold = Instant::now() + wait;
                             queue.push_front(i);
                         } else {
-                            out.failed
-                                .push((c.id.clone(), format!("HTTP {st}: {}", r.body)));
+                            // The service's own reason, said in the run's
+                            // text and kept as why the call failed.
+                            let why = self.client.redact(&rw::refusal(st, &r.body));
+                            self.say(format!("{}: the service rejected the call: {why}", c.id));
+                            out.failed.push((c.id.clone(), why));
                             lost.insert(c.id.clone());
                         }
                     }
@@ -1985,6 +2047,59 @@ pub(crate) fn outline_of(img: &Rgba, gray: bool) -> Rgba {
         };
     }
     sil
+}
+
+/// A piece's `@outline` cut from the pose's figure box alone (`within`,
+/// `[x, y, w, h]` in the piece's pixels): everything outside the box is
+/// backdrop, so what the game draws itself is not in the silhouette. With
+/// no box, the whole piece's outline.
+pub(crate) fn outline_in(img: &Rgba, gray: bool, within: Option<[u32; 4]>) -> Rgba {
+    let mut sil = outline_of(img, gray);
+    if let Some([bx, by, bw, bh]) = within {
+        for y in 0..sil.height {
+            for x in 0..sil.width {
+                if x < bx || y < by || x >= bx + bw || y >= by + bh {
+                    sil.set(x, y, [255, 255, 255, 255]);
+                }
+            }
+        }
+    }
+    sil
+}
+
+/// Where a box of a picture `w` by `h` is once the picture is turned `deg`
+/// degrees clockwise, as [`turn`] turns it.
+fn turn_box(b: [u32; 4], (w, h): (u32, u32), deg: u32) -> [u32; 4] {
+    let [x, y, bw, bh] = b;
+    match deg % 360 {
+        90 => [h.saturating_sub(y + bh), x, bh, bw],
+        180 => [w.saturating_sub(x + bw), h.saturating_sub(y + bh), bw, bh],
+        270 => turn_box(turn_box(b, (w, h), 180), (w, h), 90),
+        _ => b,
+    }
+}
+
+/// A pose's figure box (`b`, in its original's pixels, the original `orig`
+/// pixels) as shares of its piece as sent, `[x0, y0, x1, y1]` from 0 to 1:
+/// the piece is the original's shape, or that shape padded with backdrop,
+/// centred, to the `sent` size's shape.
+fn figure_region(orig: [u32; 2], b: [u32; 4], sent: (u32, u32)) -> [f64; 4] {
+    let (ow, oh) = (f64::from(orig[0].max(1)), f64::from(orig[1].max(1)));
+    let own = ow / oh;
+    let padded = f64::from(sent.0.max(1)) / f64::from(sent.1.max(1));
+    // The original's share of the padded picture, across and down.
+    let (kx, ky) = if padded > own {
+        (own / padded, 1.0)
+    } else {
+        (1.0, padded / own)
+    };
+    let (ox, oy) = ((1.0 - kx) / 2.0, (1.0 - ky) / 2.0);
+    [
+        ox + f64::from(b[0]) / ow * kx,
+        oy + f64::from(b[1]) / oh * ky,
+        ox + f64::from(b[0] + b[2]) / ow * kx,
+        oy + f64::from(b[1] + b[3]) / oh * ky,
+    ]
 }
 
 /// The cells on the make-again list `gp theme fit --large` wrote into the
@@ -2256,8 +2371,26 @@ fn enhance_calls(
         {
             said.push(format!("{id}: the pose editor's original not kept: {e}"));
         }
+        // The pose's own figure box, when its record has one (GitHub issue
+        // 109): the result's figure goes onto it, and `@outline` is cut
+        // from it. The frame kept above holds the paste without it, so a
+        // box cleared later is the old placement again. `fig` is the box
+        // in the piece's pixels, followed through the turn and the padding.
+        let mut fig: Option<[u32; 4]> = None;
+        if part_box.is_none()
+            && let Some(b) = gp_mcp::pose::read(run, &id).and_then(|r| r.figure_box)
+            && let Some((pw, ph)) = png_size(&piece)
+        {
+            let orig = [(pw / piece_k).max(1) * 4, (ph / piece_k).max(1) * 4];
+            if let Some(p) = call.paste.as_mut() {
+                p.fit_to = Some(box_in_rect(p.rect, orig, b));
+                p.figure = true;
+            }
+            fig = Some(b.map(|v| v * piece_k / 4));
+        }
         if rotate != 0 || gray {
             let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+            fig = fig.map(|b| turn_box(b, (img.width, img.height), rotate));
             let mut t = turn(&img, rotate);
             if gray {
                 for p in &mut t.pixels {
@@ -2328,6 +2461,7 @@ fn enhance_calls(
                         out.set(ox + x, oy + y, img.get(x, y));
                     }
                 }
+                fig = fig.map(|[x, y, w, h]| [x + ox, y + oy, w, h]);
                 fs::write(&piece, out.png())?;
             }
         }
@@ -2336,7 +2470,7 @@ fn enhance_calls(
         // outline as a flat black shape on white, the same size.
         let outline = pieces.join(format!("{}.outline.png", safe(&tag)));
         if let Ok(img) = Rgba::load(&piece) {
-            fs::write(&outline, outline_of(&img, gray).png())?;
+            fs::write(&outline, outline_in(&img, gray, fig).png())?;
         }
         // The piece and its outline at the output's own size, each pixel a
         // block of whole pixels, so Runway never enlarges a small sprite
@@ -2734,8 +2868,15 @@ fn turn(img: &Rgba, deg: u32) -> Rgba {
 /// where they aren't their flat backdrop (the piece's exact magenta; the
 /// frame's keyed as `gp theme fit` keys it), shrunk to the piece's game
 /// size (a cell solid when half its area is), and their overlap over their
-/// union. With whether that is at least `least`.
-fn outline_match(piece: &Path, frame: &Path, least: f64) -> Option<(f64, bool)> {
+/// union. With whether that is at least `least`. With `within` (a pose's
+/// figure box as shares of the piece, [`figure_region`]) only the cells
+/// whose middle is inside it count, in the piece and in the frame.
+fn outline_match(
+    piece: &Path,
+    frame: &Path,
+    least: f64,
+    within: Option<[f64; 4]>,
+) -> Option<(f64, bool)> {
     let p = Rgba::load(piece).ok()?;
     let f = crate::theme_fit::clear_background(&Rgba::load(frame).ok()?);
     // The piece is the game's sprite enlarged k times; find k by its
@@ -2762,7 +2903,13 @@ fn outline_match(piece: &Path, frame: &Path, least: f64) -> Option<(f64, bool)> 
                         }
                     }
                 }
-                out[(gy * gw + gx) as usize] = on * 2 >= n.max(1);
+                let (mx, my) = (
+                    (f64::from(gx) + 0.5) / f64::from(gw.max(1)),
+                    (f64::from(gy) + 0.5) / f64::from(gh.max(1)),
+                );
+                let inside = within
+                    .is_none_or(|[x0, y0, x1, y1]| mx >= x0 && mx < x1 && my >= y0 && my < y1);
+                out[(gy * gw + gx) as usize] = inside && on * 2 >= n.max(1);
             }
         }
         out
@@ -3566,6 +3713,27 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     res.map_err(|e| anyhow!("{}", client.redact(&format!("{e:#}"))))
 }
 
+/// Why a run that ended with a failure failed, for the pose editor's
+/// `poses/CELL.making.json`: each failed call with its reason (the
+/// service's own words for a call it rejected or failed) and why the run
+/// stopped, else the run's whole text.
+pub fn failure(o: &Outcome) -> String {
+    let mut why: Vec<String> = o.json["pass"]["failed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some(format!("{}: {}", f[0].as_str()?, f[1].as_str()?)))
+        .collect();
+    if let Some(s) = o.json["pass"]["stopped"].as_str() {
+        why.push(format!("stopped: {s}"));
+    }
+    if why.is_empty() {
+        o.text.clone()
+    } else {
+        why.join("; ")
+    }
+}
+
 /// The most the run folder's ledger may hold when this run ends: what it
 /// holds already (`paid`) and what this run may spend, `--budget` or the
 /// estimate of the calls still to make (`todo`) and a quarter more. A cap
@@ -3760,10 +3928,26 @@ fn paid_run(
             if !c.out.is_file() {
                 continue;
             }
-            let matched = outline_match(piece, &c.out, a.outline);
+            // A call that failed in this run made no picture: the file
+            // there is an earlier candidate's, and its score read as why
+            // the call failed (GitHub issue 108).
+            if first.failed.iter().any(|(id, _)| id == &c.id) {
+                continue;
+            }
+            let cell = c.id.trim_start_matches("enhance:");
+            // A pose with a figure box is scored inside it.
+            let within = (!cell.contains('#'))
+                .then(|| {
+                    Some(figure_region(
+                        gp_mcp::pose::original_size(run, cell)?,
+                        gp_mcp::pose::read(run, cell)?.figure_box?,
+                        png_size(piece)?,
+                    ))
+                })
+                .flatten();
+            let matched = outline_match(piece, &c.out, a.outline, within);
             // A whole frame this run made is one more candidate of its pose
             // (gp_mcp::pose), kept apart, so a later round overwrites none.
-            let cell = c.id.trim_start_matches("enhance:");
             if !cell.contains('#') && first.done.iter().any(|d| d == &c.id) {
                 let made = gp_mcp::pose::Made {
                     model: &c.model,
@@ -4158,6 +4342,7 @@ mod tests {
                 grid: [1024, 1024],
                 clear: None,
                 fit_to: None,
+                figure: false,
             },
         )
         .unwrap();
@@ -4170,6 +4355,193 @@ mod tests {
         assert_eq!(s.get(118, 93), [1, 2, 3, 255]);
         assert_eq!(s.get(126, 99), [255, 0, 255, 255]);
         assert_eq!(s.get(10, 10), [0, 0, 0, 0]);
+    }
+
+    /// A made-up pose three tiles tall, 16 by 48 game pixels: the top tile
+    /// holds an object the game draws itself, the figure is the middle
+    /// tile. Its run folder with the frame an enhance run kept (the piece
+    /// pasted at 8,8 of a 64 by 64 grid, a sheet of 512 pixels a side, the
+    /// fit box the box of all its solid pixels, object included), and the
+    /// sheet's file.
+    fn tall_pose(d: &Path) -> (PathBuf, PathBuf) {
+        let run = d.join("run");
+        fs::create_dir_all(run.join("poses").join("R01")).unwrap();
+        let sheet = d.join("sheet-01.out.png");
+        fs::write(&sheet, Rgba::new(512, 512).png()).unwrap();
+        fs::write(
+            gp_mcp::pose::frame_path(&run, "R01"),
+            json!({"size": [16, 48], "paste": {
+                "sheet": sheet, "rect": [8, 8, 16, 48], "grid": [64, 64], "fit_to": [8, 8, 16, 32],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        (run, sheet)
+    }
+
+    /// A result in the piece's own shape, 200 by 600, its figure the rows
+    /// `rows` on flat magenta, with nothing drawn where the object is.
+    fn tall_result(f: &Path, rows: std::ops::Range<u32>) {
+        let mut img = Rgba::new(200, 600);
+        img.pixels.fill([255, 0, 255, 255]);
+        for y in rows {
+            for x in 40..160 {
+                img.set(x, y, [20, 60, 200, 255]);
+            }
+        }
+        fs::write(f, img.png()).unwrap();
+    }
+
+    /// The first and last rows of a sheet that hold the figure's colour.
+    fn figure_rows(sheet: &Path) -> (u32, u32) {
+        let s = Rgba::load(sheet).unwrap();
+        let has = |y: u32| (0..s.width).any(|x| s.get(x, y) == [20, 60, 200, 255]);
+        (
+            (0..s.height).find(|&y| has(y)).unwrap(),
+            (0..s.height).rev().find(|&y| has(y)).unwrap(),
+        )
+    }
+
+    /// GitHub issue 109: a pose whose original holds something the game
+    /// draws itself says where its figure is, and a result in the piece's
+    /// own shape is fitted onto that box, standing on its bottom row,
+    /// wherever the model drew the figure. Without a box the paste is the
+    /// point for point one it was.
+    #[test]
+    fn a_pose_with_a_figure_box_stands_its_figure_on_the_boxs_bottom_row() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, sheet) = tall_pose(d.path());
+        // The original's figure ends at row 400 of 600 (two thirds). One
+        // result draws it 3% of the frame high, one 3% short.
+        let (high, short) = (d.path().join("high.png"), d.path().join("short.png"));
+        tall_result(&high, 182..382);
+        tall_result(&short, 200..382);
+        // No box in the record: the paste kept in the frame, as it was, and
+        // a same-shape result goes point for point, its fit box unused.
+        let kept = paste_of(&run, "R01").unwrap();
+        assert!(!kept.figure);
+        assert_eq!(kept.fit_to, Some([8, 8, 16, 32]));
+        assert!(!serde_json::to_string(&kept).unwrap().contains("figure"));
+        paste(&high, &kept).unwrap();
+        let before = fs::read(&sheet).unwrap();
+        fs::write(&sheet, Rgba::new(512, 512).png()).unwrap();
+        paste(
+            &high,
+            &Paste {
+                fit_to: None,
+                ..kept.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(&sheet).unwrap(),
+            before,
+            "with no figure box a same-shape result is pasted as it was, byte for byte"
+        );
+        // The cell is rows 64 to 448 of the sheet; the figure's box, the
+        // middle tile, rows 192 to 320. Point for point the high figure
+        // ends above the box's bottom row, 319: the gap the issue reports.
+        let (_, bottom) = figure_rows(&sheet);
+        assert!(bottom < 312, "{bottom}");
+        // The box, in the original's pixels (64 by 192): the middle tile.
+        gp_mcp::pose::set_figure_box(&run, "R01", Some([0, 64, 64, 64])).unwrap();
+        let boxed = paste_of(&run, "R01").unwrap();
+        assert_eq!(boxed.fit_to, Some([8, 24, 16, 16]));
+        assert!(boxed.figure);
+        for f in [&high, &short] {
+            paste(f, &boxed).unwrap();
+            assert_eq!(figure_rows(&sheet), (192, 319), "{}", f.display());
+            // The rest of the cell is the backdrop: the object's tile, the
+            // tile under the figure, and nothing of an earlier paste.
+            let s = Rgba::load(&sheet).unwrap();
+            for (x, y) in [(128, 100), (128, 191), (128, 320), (128, 440), (70, 250)] {
+                assert_eq!(s.get(x, y), [255, 0, 255, 255], "{x},{y}");
+            }
+        }
+        // Cleared, the kept paste again.
+        gp_mcp::pose::set_figure_box(&run, "R01", None).unwrap();
+        assert_eq!(
+            serde_json::to_value(paste_of(&run, "R01").unwrap()).unwrap(),
+            serde_json::to_value(&kept).unwrap()
+        );
+    }
+
+    /// GitHub issue 109: `@outline` for a pose with a figure box is cut
+    /// from the box alone, turned and padded as the piece is, and the
+    /// outline score is measured inside the box.
+    #[test]
+    fn a_pose_with_a_figure_box_has_its_outline_cut_and_scored_inside_the_box() {
+        let d = tempfile::tempdir().unwrap();
+        // The piece at 4 pixels a game pixel, 64 by 192: an object in the
+        // top tile, the figure in the middle one.
+        let mut piece = Rgba::new(64, 192);
+        piece.pixels.fill([255, 0, 255, 255]);
+        for y in 8..40 {
+            for x in 16..48 {
+                piece.set(x, y, [200, 180, 40, 255]);
+            }
+        }
+        for y in 64..128 {
+            for x in 8..56 {
+                piece.set(x, y, [90, 50, 30, 255]);
+            }
+        }
+        let fig = [0, 64, 64, 64];
+        let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+        let whole = outline_in(&piece, false, None);
+        assert_eq!(whole.png(), outline_of(&piece, false).png());
+        assert_eq!(
+            whole.get(20, 20),
+            black,
+            "the object is in the whole outline"
+        );
+        let cut = outline_in(&piece, false, Some(fig));
+        assert_eq!(cut.get(20, 20), white, "the object is outside the box");
+        assert_eq!(cut.get(20, 80), black);
+        assert_eq!(cut.get(2, 80), white);
+        assert_eq!(
+            cut.pixels.iter().filter(|p| **p == black).count(),
+            48 * 64,
+            "the figure and nothing else"
+        );
+        // The box follows the piece through a turn.
+        for deg in [90, 180, 270] {
+            let turned = turn(&piece, deg);
+            let b = turn_box(fig, (64, 192), deg);
+            assert_eq!(
+                outline_in(&turned, false, Some(b)).png(),
+                turn(&cut, deg).png(),
+                "turned {deg}"
+            );
+        }
+        // The box as shares of the piece as sent: its own shape, and
+        // padded to a square, centred.
+        let third = 1.0 / 3.0;
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9);
+        let own = figure_region([64, 192], fig, (64, 192));
+        assert!(near(own, [0.0, third, 1.0, 2.0 * third]), "{own:?}");
+        let padded = figure_region([64, 192], fig, (192, 192));
+        assert!(
+            near(padded, [third, third, 2.0 * third, 2.0 * third]),
+            "{padded:?}"
+        );
+        // A result with the figure where the original's is and no object,
+        // as the prompt asks: over the whole piece the missing object
+        // counts against it; inside the box it matches.
+        let mut frame = Rgba::new(64, 192);
+        frame.pixels.fill([255, 0, 255, 255]);
+        for y in 64..128 {
+            for x in 8..56 {
+                frame.set(x, y, [20, 60, 200, 255]);
+            }
+        }
+        let (pf, ff) = (d.path().join("piece.png"), d.path().join("frame.png"));
+        fs::write(&pf, piece.png()).unwrap();
+        fs::write(&ff, frame.png()).unwrap();
+        let (all, ok) = outline_match(&pf, &ff, 0.85, None).unwrap();
+        assert!(all < 0.8 && !ok, "{all}");
+        let (inside, ok) = outline_match(&pf, &ff, 0.85, Some(own)).unwrap();
+        assert!(inside > 0.99 && ok, "{inside}");
     }
 
     #[test]
@@ -4880,6 +5252,14 @@ mod tests {
     /// on the channel (method and path), each text_to_image a new task
     /// that has succeeded at once, its output a small PNG served here.
     fn fake_runway() -> (String, std::sync::mpsc::Receiver<String>) {
+        fake_runway_that(None)
+    }
+
+    /// The same stand-in; with `reject` it answers every text_to_image
+    /// with HTTP 400 and that body, and starts no task.
+    fn fake_runway_that(
+        reject: Option<&'static str>,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::Read as _;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -4926,6 +5306,14 @@ mod tests {
                     words.next().unwrap_or("").to_owned(),
                 );
                 let _ = tx.send(format!("{method} {path}"));
+                if let (Some(b), "POST") = (reject, method.as_str()) {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    );
+                    continue;
+                }
                 let (kind, body): (&str, Vec<u8>) = if method == "POST" {
                     tasks += 1;
                     (
@@ -5070,6 +5458,103 @@ mod tests {
         );
         assert_eq!(posts(), 2, "the two it hadn't made, and no more");
         assert!(o.text.contains("2 done"), "{}", o.text);
+    }
+
+    /// GitHub issue 108: a call the service rejects ends in a failure that
+    /// gives the service's reason. The pose's earlier candidate is still
+    /// in the call's place, and its outline score is not said as if it
+    /// were why this call failed.
+    #[test]
+    fn a_call_the_service_rejects_fails_with_the_services_reason_and_no_outline_line() {
+        let game = tempfile::tempdir().unwrap();
+        let sheets = manifest_dir();
+        let home = tempfile::tempdir().unwrap();
+        let run_dir = home.path().join("run");
+        fs::create_dir_all(run_dir.join("pieces")).unwrap();
+        const BODY: &str = r#"{"error":"Validation of body failed","issues":[{"code":"too_big","maximum":4000,"path":["promptText"],"message":"Too big: expected string to have <=4000 characters"}]}"#;
+        let (api, said) = fake_runway_that(Some(BODY));
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+            "--enhance",
+            "--no-fit",
+            "--yes",
+        ])
+        .a;
+        a.api.clone_from(&api);
+        a.poll_ms = 1;
+        a.concurrency = 1;
+        // The piece, and in the call's place an earlier candidate that
+        // keeps little of its outline.
+        let mut piece = Rgba::new(32, 32);
+        piece.pixels.fill([255, 0, 255, 255]);
+        let mut earlier = piece.clone();
+        for y in 4..28 {
+            for x in 4..28 {
+                piece.set(x, y, [90, 50, 30, 255]);
+            }
+        }
+        for y in 4..28 {
+            for x in 4..14 {
+                earlier.set(x, y, [20, 60, 200, 255]);
+            }
+        }
+        let pf = run_dir.join("pieces").join("R01.png");
+        let out = run_dir.join("R01.enhanced.png");
+        fs::write(&pf, piece.png()).unwrap();
+        fs::write(&out, earlier.png()).unwrap();
+        assert_eq!(
+            outline_match(&pf, &out, 0.85, None).map(|m| m.1),
+            Some(false)
+        );
+        let call = Call {
+            id: "enhance:R01".into(),
+            kind: "cell".into(),
+            model: "seedream5.5".into(),
+            ratio: "auto_1k".into(),
+            quality: None,
+            background: None,
+            prompt: "Redraw @orig. ".repeat(300),
+            refs: vec![("orig".into(), Source::File(pf))],
+            out,
+            paste: None,
+            credits: 2,
+            slots: Vec::new(),
+            cells: vec!["R01".into()],
+        };
+        let key = rw::Key::new("test-key-12345", "the test").unwrap();
+        let client = Client::new(&api, key);
+        let manifest = Manifest::read(sheets.path(), "high").unwrap();
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            vec![call],
+            ledger,
+            10,
+            "",
+            2,
+            &BTreeSet::new(),
+            &client,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert_eq!(said.try_iter().filter(|r| r.starts_with("POST")).count(), 1);
+        let reason = "HTTP 400: promptText: Too big: expected string to have <=4000 characters";
+        assert_eq!(failure(&o), format!("enhance:R01: {reason}"));
+        assert!(o.text.contains(reason), "{}", o.text);
+        assert!(!o.text.contains("outline"), "{}", o.text);
+        assert!(gp_mcp::pose::candidates(&run_dir, "R01").is_empty());
     }
 
     #[test]

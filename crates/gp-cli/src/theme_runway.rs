@@ -417,12 +417,51 @@ pub fn ratios(model: &str) -> &'static [&'static str] {
     }
 }
 
-/// The longest prompt a model takes (UTF-16 units for Gen-4).
+/// The longest prompt a model takes (UTF-16 units for Gen-4). seedream5.5
+/// takes 4,000: the service answered a longer one with HTTP 400,
+/// "promptText: Too big: expected string to have <=4000 characters"
+/// (GitHub issue 108, 2026-12-02).
 pub fn prompt_limit(model: &str) -> usize {
     match model {
-        "gpt_image_2" | "nano_banana_2.1" | "seedream5.5" | "gemini_image3.1_flash" => 32_000,
+        "gpt_image_2" | "nano_banana_2.1" | "gemini_image3.1_flash" => 32_000,
+        "seedream5.5" => 4000,
         _ => 1000,
     }
+}
+
+/// Why the service rejected a request, from its reply: the status, then
+/// each issue of the body with the field it names (`promptText: Too big:
+/// expected string to have <=4000 characters`), else the body's `error`,
+/// else the start of the body as it came.
+pub fn refusal(status: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let issues: Vec<String> = v["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            let msg = i["message"].as_str()?;
+            let path: Vec<String> = i["path"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
+                .collect();
+            Some(if path.is_empty() {
+                msg.to_owned()
+            } else {
+                format!("{}: {msg}", path.join("."))
+            })
+        })
+        .collect();
+    let why = if !issues.is_empty() {
+        issues.join("; ")
+    } else if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
+        e.to_owned()
+    } else {
+        body.trim().chars().take(300).collect()
+    };
+    format!("HTTP {status}: {why}")
 }
 
 /// The most reference images a model takes, and the fewest it needs.
@@ -670,6 +709,25 @@ mod tests {
             assert!(k.source.ends_with("runway"));
             assert!(!format!("{k:?}").contains("key_from_file"));
         }
+    }
+
+    /// GitHub issue 108: the service takes 4,000 characters for
+    /// seedream5.5, and its reply to a longer prompt is read for its reason.
+    #[test]
+    fn seedream_takes_four_thousand_characters_and_a_refusal_gives_the_services_reason() {
+        assert_eq!(prompt_limit("seedream5.5"), 4000);
+        assert_eq!(prompt_limit("gpt_image_2"), 32_000);
+        assert_eq!(prompt_limit("gen4_image"), 1000);
+        let body = r#"{"error":"Validation of body failed","issues":[{"origin":"string","code":"too_big","maximum":4000,"inclusive":true,"path":["promptText"],"message":"Too big: expected string to have <=4000 characters"}]}"#;
+        assert_eq!(
+            refusal(400, body),
+            "HTTP 400: promptText: Too big: expected string to have <=4000 characters"
+        );
+        assert_eq!(
+            refusal(400, r#"{"error":"No such model"}"#),
+            "HTTP 400: No such model"
+        );
+        assert_eq!(refusal(413, "too large\n"), "HTTP 413: too large");
     }
 
     #[test]

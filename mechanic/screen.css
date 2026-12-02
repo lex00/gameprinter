@@ -20,6 +20,11 @@ header { display: flex; gap: 8px 16px; align-items: center; justify-content: cen
 .pick { display: flex; gap: 6px; align-items: center; font: bold 12px var(--mono); color: var(--muted); }
 .pick[hidden] { display: none; }
 select, button { font: bold 12px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 8px; cursor: pointer; }
+/* A control that can't be used looks it, wherever it is on the page (GitHub
+   issue 107: a disabled APPROVE looked like an enabled one and read as
+   broken). The cursor is marked important because many rules below give
+   their own buttons a pointer by id. #record keeps its own muted look. */
+button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default !important; }
 select { padding: 1px 4px; }
 #views { display: flex; }
 #views button + button { border-left: 0; }
@@ -36,7 +41,7 @@ select { padding: 1px 4px; }
 #follow.following { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 #follow.you { color: var(--gold); border-color: var(--gold); }
 #follow.off, #follow.idle { color: var(--muted); }
-#record:disabled { color: var(--muted); border-color: var(--muted); cursor: default; }
+#record:disabled { color: var(--muted); border-color: var(--muted); cursor: default; opacity: 1; }
 main { padding: 12px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 #screens { display: flex; gap: 12px; justify-content: center; align-items: flex-start; max-width: 100%; }
 #screens figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -379,6 +384,14 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 
 /* The pose editor (pose-editor.js). An approved pose's own words: the
    prompt that made its picture, against the prompt in the box. */
+/* Why APPROVE can't be pressed, beside it. */
+#pose-approve-why { margin-left: 8px; color: var(--muted); }
+/* The pose's figure box (GitHub issue 109): four numbers under the
+   original, and the box drawn over the original's picture. */
+#pose-original { position: relative; }
+#pose-figure-rect { position: absolute; box-sizing: border-box; border: 2px solid #ff0; pointer-events: none; }
+#pose-figure-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; max-width: 80ch; }
+#pose-figure-box input { width: 6ch; font: 12px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 4px; }
 #pose-approved-words { display: block; margin: 6px 0; max-width: 80ch; }
 #pose-approved-words[data-differs="1"] { border-left: 4px solid #f80; padding-left: 6px; }
 #pose-approved-words .head { font-weight: bold; }

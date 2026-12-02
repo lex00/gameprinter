@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, boxOnPreview, typedBox } from "./pose-refs.js";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -73,4 +73,22 @@ test("a look anchor says how many poses follow it, and its GENERATE asks first",
   assert.match(ask.question, /R01 is the look anchor of 2 poses: R02, R03\./);
   assert.deepEqual(ask.body, { anchor: true }, "the yes sends what the server asks for");
   assert.deepEqual([ask.yes, ask.no], ["MAKE THE ANCHOR AGAIN (PAID)", "CANCEL"]);
+});
+
+test("a disabled APPROVE says why, and an enabled one says nothing", () => {
+  assert.equal(approveWhy({ approved: true, candidates: [{}] }), "already approved: UNLOCK first");
+  assert.equal(approveWhy({ approved: false, candidates: [] }), "no candidate yet");
+  assert.equal(approveWhy({ approved: false }), "no candidate yet");
+  assert.equal(approveWhy({ approved: false, candidates: [{}] }), "");
+});
+
+test("a pose's figure box is drawn on the original's preview and read from its four fields", () => {
+  // The original 64 by 192 pixels, shown 128 wide at 10,20 of its frame.
+  assert.deepEqual(boxOnPreview([0, 64, 64, 64], 64, 128, [10, 20]), { left: 10, top: 148, width: 128, height: 128 });
+  assert.equal(boxOnPreview(null, 64, 128), null);
+  assert.equal(boxOnPreview([0, 64, 64, 64], 0, 0), null, "no picture loaded yet");
+  assert.deepEqual(typedBox(["0", " 64", "64", "64"]), [0, 64, 64, 64]);
+  assert.equal(typedBox(["0", "", "64", "64"]), null);
+  assert.equal(typedBox(["0", "6.5", "64", "64"]), null);
+  assert.equal(typedBox(["0", "64", "0", "64"]), null, "a box needs a width");
 });

@@ -19,7 +19,7 @@
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, boxOnPreview, typedBox } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -326,6 +326,7 @@ function render(v) {
     o.src = `${api(`/${encodeURIComponent(v.cell)}/original.png`)}&t=${Date.now()}`;
     o.hidden = false;
   } else o.hidden = true;
+  drawFigureBox(v);
   const p = $("pose-prompt");
   // A character's pose (character-description-in-every-pose): its shared
   // words are its character's, shown here and not edited per pose; the box
@@ -556,7 +557,8 @@ function render(v) {
   const m = v.making;
   $("pose-making").textContent = m?.state === "making" ? "MAKING..." : m?.state === "failed" ? `the last GENERATE failed: ${m.why ?? ""}` : "";
   $("pose-generate").disabled = !!v.approved || m?.state === "making";
-  $("pose-approve").disabled = !!v.approved || !(v.candidates ?? []).length;
+  const why = approveWhy(v);
+  $("pose-approve").disabled = !!why;
   // UNLOCK opens an approved pose again, to redo it.
   let u = $("pose-unlock");
   if (!u) {
@@ -573,6 +575,52 @@ function render(v) {
     $("pose-approve").after(u);
   }
   u.hidden = !v.approved;
+  // A disabled APPROVE says why beside it (GitHub issue 107: pressed on an
+  // approved pose it did nothing and read as broken).
+  $("pose-approve-why")?.remove();
+  if (why) {
+    const w = document.createElement("span");
+    w.id = "pose-approve-why";
+    w.textContent = why;
+    u.after(w);
+  }
+}
+
+// The figure box the server last gave for the pose shown: the four fields
+// are filled from it when the pose or its box changes, and what the person
+// is typing stays through a redraw of the same pose.
+let boxShown = null;
+const boxFields = () => ["x", "y", "w", "h"].map((k) => $(`pose-fb-${k}`));
+
+/** The rectangle of the pose's figure box over the original's picture. */
+function placeFigureRect() {
+  const rect = $("pose-figure-rect");
+  const img = $("pose-original").querySelector("img");
+  const at = shown?.original && !img.hidden ? boxOnPreview(shown.figure_box, img.naturalWidth, img.clientWidth, [img.offsetLeft, img.offsetTop]) : null;
+  rect.hidden = !at;
+  if (!at) return;
+  for (const k of ["left", "top", "width", "height"]) rect.style[k] = `${at[k]}px`;
+}
+
+/** The pose's figure box (GitHub issue 109): its four numbers under the
+ *  original with SET and CLEAR, and the box drawn on the original. */
+function drawFigureBox(v) {
+  const key = `${v.cell}:${JSON.stringify(v.figure_box ?? null)}`;
+  if (key !== boxShown) {
+    boxShown = key;
+    boxFields().forEach((f, k) => { f.value = v.figure_box ? String(v.figure_box[k]) : ""; });
+    $("pose-fb-says").textContent = v.figure_box
+      ? "the result's figure is fitted onto this box"
+      : "none: the figure is placed by the whole original";
+  }
+  const off = !!v.approved || !v.original;
+  for (const f of boxFields()) {
+    f.disabled = off;
+    f.title = v.approved ? "UNLOCK the pose to change its figure box" : "";
+  }
+  $("pose-fb-set").disabled = off;
+  $("pose-fb-clear").disabled = off || !v.figure_box;
+  placeFigureRect();
 }
 
 // The height fitBox last gave the prompt box: a box the person dragged to
@@ -880,6 +928,25 @@ $("pose-generate").addEventListener("click", async () => {
     if (v) { render(v); void follow(open); }
   });
 });
+$("pose-original").querySelector("img").addEventListener("load", placeFigureRect);
+window.addEventListener("resize", placeFigureRect);
+// Keys typed in the box's fields are theirs, as in the prompt.
+for (const f of boxFields()) {
+  for (const k of ["keydown", "keyup", "keypress"]) f.addEventListener(k, (ev) => ev.stopPropagation());
+}
+/** Sends the pose's figure box (null clears it); no call is made. */
+async function sendFigureBox(box) {
+  if (!open) return;
+  const v = await post("figure-box", { box });
+  if (v) render(v);
+  else $("pose-fb-says").textContent = $("pose-making").textContent;
+}
+$("pose-fb-set").addEventListener("click", () => {
+  const box = typedBox(boxFields().map((f) => f.value));
+  if (!box) { $("pose-fb-says").textContent = "four whole numbers: left, top, width and height, in the original's pixels"; return; }
+  void sendFigureBox(box);
+});
+$("pose-fb-clear").addEventListener("click", () => void sendFigureBox(null));
 $("pose-approve").addEventListener("click", async () => {
   if (!open) return;
   $("pose-making").textContent = "APPROVING: fitting it into the theme...";

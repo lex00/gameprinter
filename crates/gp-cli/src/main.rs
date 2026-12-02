@@ -224,6 +224,7 @@ mod theme_paper;
 mod theme_picture;
 mod theme_pieces;
 mod theme_play;
+mod theme_pose;
 mod theme_prompts;
 mod theme_publish;
 mod theme_run;

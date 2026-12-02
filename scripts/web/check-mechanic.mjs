@@ -1572,6 +1572,41 @@ async function poseReferences() {
   if (stored.includes("@look") || stored.includes("@face") || !stored.includes("Keep the green ground.")) fail(`the kept prompt after both sentences went: ${stored}`);
   ok(`a look taken off with its sentence is still off after the page is loaded again (R02 sends ${again.map((t) => "@" + t).join(", ")}), and the kept prompt names neither reference`);
 
+  // The pose's figure box (GitHub issue 109): four numbers under the
+  // original, SET and CLEAR, the box drawn on the original, and no call.
+  const figure = () => page.evaluate(() => {
+    const r = document.querySelector("#pose-figure-rect");
+    const img = document.querySelector("#pose-original img");
+    return {
+      fields: ["x", "y", "w", "h"].map((k) => document.querySelector(`#pose-fb-${k}`).value),
+      rect: r.hidden ? null : [r.offsetLeft - img.offsetLeft, r.offsetTop - img.offsetTop, r.offsetWidth, r.offsetHeight].map((n) => Math.round(n * img.naturalWidth / img.clientWidth)),
+      clearOff: document.querySelector("#pose-fb-clear").disabled,
+      approveOff: document.querySelector("#pose-approve").disabled,
+      why: document.querySelector("#pose-approve-why")?.textContent ?? null,
+      says: document.querySelector("#pose-fb-says").textContent,
+    };
+  });
+  const noBox = await figure();
+  if (noBox.rect || !noBox.clearOff || noBox.fields.join("") !== "" || noBox.approveOff || noBox.why !== null) fail(`a pose with no figure box and a candidate shows ${JSON.stringify(noBox)}`);
+  await page.fill("#pose-fb-x", "8");
+  await page.fill("#pose-fb-y", "4");
+  await page.fill("#pose-fb-w", "");
+  await page.fill("#pose-fb-h", "12");
+  const sentBefore = posts.length;
+  await page.click("#pose-fb-set");
+  if (posts.length !== sentBefore || !(await figure()).says.includes("four whole numbers")) fail(`SET with a field empty sent ${posts.length - sentBefore} requests and says ${(await figure()).says}`);
+  await page.fill("#pose-fb-w", "16");
+  await page.click("#pose-fb-set");
+  await until("the figure box drawn", async () => (await figure()).rect !== null);
+  const boxed = await figure();
+  const keptBox = (await (await fetch(`${api}/R02?look=${theme}`)).json()).figure_box;
+  if (!/\/figure-box(\?|$)/.test(posts.at(-1).url) || !same(lastBody(), { box: [8, 4, 16, 12] }) || !same(keptBox, [8, 4, 16, 12]) || !same(boxed.rect, [8, 4, 16, 12]) || boxed.clearOff) fail(`SET sent ${posts.at(-1).url} ${posts.at(-1).body}, the pose keeps ${JSON.stringify(keptBox)} and the page shows ${JSON.stringify(boxed)}`);
+  await page.click("#pose-fb-clear");
+  await until("the figure box gone", async () => (await figure()).rect === null);
+  const cleared = (await (await fetch(`${api}/R02?look=${theme}`)).json()).figure_box;
+  if (!same(lastBody(), { box: null }) || cleared !== null || (await figure()).fields.join("") !== "") fail(`CLEAR sent ${posts.at(-1).body}, the pose keeps ${JSON.stringify(cleared)} and the fields hold ${(await figure()).fields}`);
+  ok(`a pose's figure box is set from its four fields (SET sent {"box":[8,4,16,12]}), drawn on the original at ${boxed.rect.join(",")}, and cleared (CLEAR sent {"box":null}); SET with a field empty sent nothing`);
+
   // An approved pose's controls are disabled.
   await page.click('#pose-list li button:has-text("ALL SPRITES")');
   await openPose("R01");
@@ -1587,6 +1622,25 @@ async function poseReferences() {
   const made = await page.evaluate(() => document.querySelector("#pose-approved-words")?.textContent ?? "");
   if (made !== "THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE") fail(`an approved pose whose prompt made its picture says: ${JSON.stringify(made)}`);
   ok(`an approved pose's ${locked.removes.length} REMOVEs, its ${locked.opts.length} other reference controls and GENERATE are disabled, its prompt read-only`);
+  // A disabled APPROVE looks disabled and says why (GitHub issue 107), and
+  // so does every other disabled control of the pose.
+  const dim = await page.evaluate(() => {
+    const look = (e) => { const c = getComputedStyle(e); return { off: e.disabled, opacity: c.opacity, cursor: c.cursor }; };
+    return {
+      approve: look(document.querySelector("#pose-approve")),
+      why: document.querySelector("#pose-approve-why")?.textContent ?? null,
+      generate: look(document.querySelector("#pose-generate")),
+      set: look(document.querySelector("#pose-fb-set")),
+      field: look(document.querySelector("#pose-fb-x")),
+      look: look(document.querySelector("#pose-look")),
+      unlock: look(document.querySelector("#pose-unlock")),
+    };
+  });
+  const dimmed = (l) => l.off && l.opacity === "0.45" && l.cursor === "default";
+  if (!dimmed(dim.approve) || dim.why !== "already approved: UNLOCK first") fail(`an approved pose's APPROVE: ${JSON.stringify(dim.approve)}, beside it ${JSON.stringify(dim.why)}`);
+  for (const k of ["generate", "set", "field", "look"]) if (!dimmed(dim[k])) fail(`an approved pose's disabled ${k} isn't dimmed: ${JSON.stringify(dim[k])}`);
+  if (dim.unlock.off || dim.unlock.opacity !== "1" || dim.unlock.cursor !== "pointer") fail(`UNLOCK, which is enabled, looks ${JSON.stringify(dim.unlock)}`);
+  ok(`an approved pose's APPROVE is disabled, dimmed (opacity ${dim.approve.opacity}, cursor ${dim.approve.cursor}) and says "${dim.why}"; its GENERATE, its look and its figure box controls are dimmed too, and UNLOCK is not`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
   if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);

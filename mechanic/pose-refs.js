@@ -79,6 +79,31 @@ export function anchorAsk(v) {
 }
 
 /** The references a prompt names, each @tag once, in order. */
+/** Why APPROVE can't be pressed, said beside it; "" when it can. */
+export function approveWhy(v) {
+  if (v?.approved) return "already approved: UNLOCK first";
+  if (!(v?.candidates ?? []).length) return "no candidate yet";
+  return "";
+}
+
+/** A pose's figure box ([x, y, w, h] in its original's own pixels) as the
+ *  original's preview draws it: the box in the preview's pixels, for a
+ *  picture `natural` pixels wide shown `shown` pixels wide at `at` in its
+ *  frame. null with no box or no picture yet. */
+export function boxOnPreview(box, natural, shown, at = [0, 0]) {
+  if (!Array.isArray(box) || box.length !== 4 || !(natural > 0) || !(shown > 0)) return null;
+  const k = shown / natural;
+  return { left: at[0] + box[0] * k, top: at[1] + box[1] * k, width: box[2] * k, height: box[3] * k };
+}
+
+/** The four numbers typed for a figure box, as the box to send; null when
+ *  one is missing, not a whole number, or the box has no width or height. */
+export function typedBox(values) {
+  const n = values.map((t) => (/^\d+$/.test(String(t).trim()) ? Number(t) : NaN));
+  if (n.length !== 4 || n.some(Number.isNaN) || n[2] < 1 || n[3] < 1) return null;
+  return n;
+}
+
 export function tagsNamed(prompt) {
   const out = [];
   for (const m of String(prompt ?? "").matchAll(/(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]*)/g)) {

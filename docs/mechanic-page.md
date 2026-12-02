@@ -812,6 +812,18 @@ pointing at the figure in the game:
   outline, the pose played over every game frame it stands for, and the
   map of the game's sprites it covers with the theme's cut boxes (the
   glass, the tap) drawn on.
+- The figure's box: under the original, four numbers (X, Y, W, H, in the
+  original's own pixels, 4 a game pixel) with SET and CLEAR, for a pose
+  whose original also holds something the game draws itself. SET posts
+  `{"box": [x, y, w, h]}` to `POST api/poses/CELL/figure-box` and CLEAR
+  posts `{"box": null}`; neither makes a call, and an approved pose
+  answers 409 until it is unlocked. The pose's reply carries
+  `figure_box` (null with none), and the box is drawn as a rectangle on
+  the original (`#pose-figure-rect`; `mechanic/pose-refs.js`,
+  `boxOnPreview`). With a box, the pose's next call and its next APPROVE
+  fit the result's figure onto it, and `@outline` and the outline score
+  keep to it (theme-kit.md, "A pose's figure box"; GitHub issue 109).
+  There is no dragging on the picture yet: the numbers are typed.
 - The prompt: the whole prompt the pose's next call sends, seeded from the
   game's shared template and editable for this pose alone, with the
   references it sends (the original's piece, its outline, the face), the
@@ -832,7 +844,24 @@ pointing at the figure in the game:
   no hand cleanup: the point is a picture made in one go.
 - The result at the game's size on the screen, played beside the original,
   with the pixels outside the original's outline and those short of it
-  marked. APPROVE locks the pose and puts its picture on the page.
+  marked. APPROVE locks the pose and puts its picture on the page. A
+  disabled APPROVE says why beside it (`#pose-approve-why`): "already
+  approved: UNLOCK first", or "no candidate yet"; the words go when it
+  can be pressed (`pose-refs.js`, `approveWhy`).
+- A control that can't be used looks it: every disabled button, select
+  and input of the page is dimmed (opacity 0.45) with the default cursor
+  (`mechanic/screen.css`), the pose editor's as the cards'; `#record`
+  keeps its own muted look. On 2026-12-02 APPROVE on an approved pose
+  looked like any button, did nothing when pressed and read as broken
+  (GitHub issue 107). `scripts/web/check-mechanic.mjs --only poses`
+  reads an approved pose's APPROVE in the browser: disabled, dimmed,
+  with its reason.
+- A GENERATE that failed says why under the button, from
+  `poses/CELL.making.json`'s `why`: each failed call with its own
+  reason, which for a call the service rejected is the service's words
+  ("HTTP 400: promptText: Too big: expected string to have <=4000
+  characters"). Before 2026-12-02 a rejected call ended with the outline
+  score of the pose's earlier candidate (GitHub issue 108).
   Its colour bank comes from the board: `gp theme look sheet`'s
   names.toml lists in `[banks]` every bank the game showed each sprite
   in. A pose whose body is shown in one bank (one figure's code) is
@@ -943,7 +972,10 @@ pointing at the figure in the game:
   (`#pose-tags`, in the page's monospace) names each `@tag` the prompt
   names as sent or NOT SENT, and a count (`#pose-length`) gives the
   prompt's length with the limit of each ticked model ("1,518 characters ·
-  gpt_image_2 takes 32,000"). The limits are the pose's reply's `limits`,
+  gpt_image_2 takes 32,000"; seedream5.5 takes 4,000, which is what the
+  service enforces: it answered a longer prompt with HTTP 400 on
+  2026-12-02, when gp still said 32,000, GitHub issue 108). The limits
+  are the pose's reply's `limits`,
   one for each model the editor offers, from
   `theme_runway::prompt_limit`; the page holds no number of its own. A
   model whose limit the prompt passes is unticked and disabled, with

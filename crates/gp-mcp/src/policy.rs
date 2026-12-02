@@ -446,6 +446,9 @@ pub const TABLE: &[Row] = &[
     r("theme picture propose", J, Read),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // Writes one pose's record (its figure box) in the home's theme run,
+    // outside any repo; makes no call.
+    r("theme pose figure-box", J, Write),
     // Writes the run's prompts/ folder and each layered pose's own parts
     // in its record, in the home's theme run, outside any repo.
     r("theme prompts migrate", J, Write),
