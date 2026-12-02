@@ -60,8 +60,16 @@ release-build OUT *ARGS:
 release-check ARCHIVE *ARGS:
     bash scripts/release/check-archive.sh {{quote(ARCHIVE)}} {{ARGS}}
 
-# Start a release of gp (chant.config.ts, docs/release.md): dispatch
-# .github/workflows/release.yml from main. It takes main's head once its
+# Start a release of gp (chant.config.ts, docs/release.md): after the
+# preflight, dispatch .github/workflows/release.yml from main. The preflight
+# is `gp tool preflight LABEL` (crates/gp-cli/src/tool_preflight.rs), run
+# from a copy of this checkout's gp, since its `just check` builds gp again
+# in target/: the tree is committed and at main, main is origin's main, the
+# dry run of the cut passes (the commit is green on GitHub and CHANGELOG.md
+# has the version's section, which the workflow checks only after every
+# build), then `just check` with the slow tests and `just check-web`, which
+# the tool gate leaves out. When it refuses, nothing is dispatched. The
+# workflow takes main's head once its
 # checks on GitHub are green, builds gp on each platform's runner, cuts the
 # release v<version>, stamps the version into crates/gp-cli/Cargo.toml and
 # the plugin's manifests, and publishes the GitHub release (notes from
@@ -79,6 +87,10 @@ release label="auto":
     #!/usr/bin/env bash
     set -euo pipefail
     bash scripts/release/person-only.sh "just release"
+    just --no-deps build
+    mkdir -p {{quote(target / "preflight-bin")}}
+    cp {{quote(gp)}} {{quote(target / "preflight-bin" / "gp")}}
+    {{quote(target / "preflight-bin" / "gp")}} tool preflight {{quote(label)}}
     before="$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
     gh workflow run release.yml --ref main -f label={{quote(label)}}
     run=""

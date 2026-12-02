@@ -500,12 +500,12 @@ impl Group {
     }
 }
 
-/// The files of the page and its checks, the paths that make GitHub run
-/// `just check-web` (.github/workflows/check-web.yml's paths, which a test
-/// holds to this list): a tools patch that changes one makes the train run
-/// `just check-web` on its stack (row train-runs-check-web-for-page-patches).
+/// The paths that make GitHub run `just check-web`
+/// (.github/workflows/check-web.yml's paths, which a test holds to this
+/// list): the page's files, the checks themselves, and everything a page
+/// check could read, gp serve's whole source and the justfile among them.
 /// A pattern's `**` is any path under it, its `*` any part of one name.
-pub(crate) const PAGE_PATHS: &[&str] = &[
+pub(crate) const CI_PAGE_PATHS: &[&str] = &[
     "scripts/web/**",
     "scripts/inspector/**",
     "editor/**",
@@ -518,6 +518,33 @@ pub(crate) const PAGE_PATHS: &[&str] = &[
     "crates/gp-cli/src/mechanic/**",
     "justfile",
     ".github/workflows/check-web.yml",
+];
+
+/// The page's own files: a tools patch that changes one makes the train
+/// run `just check-web` on its stack (row
+/// train-runs-check-web-for-page-patches). Narrower than
+/// [`CI_PAGE_PATHS`] on purpose (the owner, 2026-12-01, GitHub issue 85):
+/// with GitHub's list, 14 of 30 hand-ins set off a check-web of about 4.5
+/// minutes a stack and a half, nearly all for gp serve's Rust (the
+/// runner, the cards, the train itself) or a justfile recipe, which the
+/// tool gate's own tests hold. Here are what a browser runs and what
+/// drives it: the page's scripts, styles and markup (mechanic/, editor/),
+/// the page checks and the browser's driver (scripts/web/,
+/// scripts/inspector/) and the crates built to wasm for the page (the
+/// players and gp-web's), which nothing but check-web builds that way.
+/// What only GitHub's list has still gets check-web after the push and in
+/// the release's preflight (crate::tool_preflight). Every pattern here is
+/// one of GitHub's, which a test holds, so the train never skips a file
+/// GitHub would not check either.
+pub(crate) const PAGE_PATHS: &[&str] = &[
+    "scripts/web/**",
+    "scripts/inspector/**",
+    "editor/**",
+    "mechanic/**",
+    "crates/gp-play/**",
+    "crates/gp-web/**",
+    "crates/gp-web-*/**",
+    "crates/gp-arcade-play/**",
 ];
 
 /// One name of a path against one name of a pattern, `*` any run of
@@ -562,18 +589,38 @@ fn patch_files(text: &str) -> Vec<String> {
     out
 }
 
-/// The page's files (by [`PAGE_PATHS`]) that `items`' patches change.
-fn page_files(items: &[HandIn]) -> Vec<String> {
+/// The files under one of `paths`' patterns that `items`' patches change.
+fn files_under(paths: &[&str], items: &[HandIn]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for h in items {
         let text = fs::read_to_string(&h.patch).unwrap_or_default();
         for f in patch_files(&text) {
-            if PAGE_PATHS.iter().any(|p| path_matches(p, &f)) && !out.contains(&f) {
+            if paths.iter().any(|p| path_matches(p, &f)) && !out.contains(&f) {
                 out.push(f);
             }
         }
     }
     out
+}
+
+/// The page's files (by [`PAGE_PATHS`]) that `items`' patches change.
+fn page_files(items: &[HandIn]) -> Vec<String> {
+    files_under(PAGE_PATHS, items)
+}
+
+/// The train's line for a stack that changes files GitHub's check-web
+/// runs for ([`CI_PAGE_PATHS`]) and none of the page's own
+/// ([`PAGE_PATHS`]), so the train runs no check-web: it says so, and
+/// where those files do get it. None when the stack changes no such file.
+fn left_to_github(items: &[HandIn]) -> Option<String> {
+    let ci = files_under(CI_PAGE_PATHS, items);
+    if ci.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "just check-web is not run for {}: no page file by the train's list (loop_train.rs PAGE_PATHS). GitHub's check-web runs for it after the push, and gp tool preflight before a release",
+        some_files(&ci)
+    ))
 }
 
 /// Up to three of `files`, and how many more.
@@ -1146,6 +1193,12 @@ fn gate_items(
         Vec::new()
     };
     if page.is_empty() {
+        if *group == Group::Tools
+            && !proved
+            && let Some(line) = left_to_github(&s.kept)
+        {
+            eprintln!("gp loop train: {line}");
+        }
         let r = (checks.gate)(&b);
         return Ok((s, Some(r)));
     }
@@ -2904,10 +2957,10 @@ mod tests {
         Ok(())
     }
 
-    /// The page's paths are the ones GitHub's check-web runs on, push and
-    /// pull request alike, so the two lists can't drift apart.
+    /// GitHub's list is the one its check-web workflow runs on, push and
+    /// pull request alike, so the two can't drift apart.
     #[test]
-    fn the_page_paths_are_check_web_workflow_s() {
+    fn the_ci_page_paths_are_check_web_workflow_s() {
         let wf = include_str!("../../../.github/workflows/check-web.yml");
         let mut lists: Vec<Vec<&str>> = Vec::new();
         let mut cur: Option<Vec<&str>> = None;
@@ -2925,21 +2978,139 @@ mod tests {
         lists.extend(cur);
         assert_eq!(lists.len(), 2, "push and pull_request each list paths");
         for l in &lists {
-            assert_eq!(l.as_slice(), PAGE_PATHS);
+            assert_eq!(l.as_slice(), CI_PAGE_PATHS);
         }
+    }
+
+    /// The owner, 2026-12-01 (GitHub issue 85): the train runs just
+    /// check-web only for the page's own files, a narrower list than
+    /// GitHub's, since gp serve's Rust and the justfile set it off for 14
+    /// of 30 hand-ins. Every pattern of the train's is one of GitHub's, so
+    /// the lists can only differ the safe way: the train never skips a
+    /// file for which GitHub would not run check-web either. A hand-in
+    /// that changes only gp serve's source goes to the gate with no
+    /// check-web, and the train says where it does get one; a page file
+    /// beside it still runs it.
+    #[test]
+    fn the_train_runs_check_web_only_for_page_files() {
+        for p in PAGE_PATHS {
+            assert!(
+                CI_PAGE_PATHS.contains(p),
+                "{p} is no path of .github/workflows/check-web.yml: add it there too"
+            );
+        }
+        assert!(PAGE_PATHS.len() < CI_PAGE_PATHS.len());
+        let page = |f: &str| PAGE_PATHS.iter().any(|p| path_matches(p, f));
+        let ci = |f: &str| CI_PAGE_PATHS.iter().any(|p| path_matches(p, f));
+        for f in [
+            "mechanic/screen.js",
+            "mechanic/screen.css",
+            "editor/src/main.ts",
+            "scripts/web/check-mechanic.mjs",
+            "scripts/inspector/fetch-browser.sh",
+            "crates/gp-play/src/lib.rs",
+            "crates/gp-web-player/src/lib.rs",
+        ] {
+            assert!(page(f) && ci(f), "{f}");
+        }
+        for f in [
+            "crates/gp-cli/src/serve/runner.rs",
+            "crates/gp-cli/src/mechanic/session.rs",
+            "justfile",
+            ".github/workflows/check-web.yml",
+        ] {
+            assert!(!page(f) && ci(f), "{f}");
+        }
+
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("crates/gp-cli/src/serve/runner.rs", "one")],
+        );
+        hand(&paths, "one", &p);
+        let said = left_to_github(&pending(&paths.home)).unwrap();
+        assert!(
+            said.starts_with("just check-web is not run for crates/gp-cli/src/serve/runner.rs"),
+            "{said}"
+        );
+        assert!(said.contains("gp tool preflight"), "{said}");
+        let mut gates = 0;
+        let mut gate = |_: &Batch| {
+            gates += 1;
+            Ok("abc1234".to_owned())
+        };
+        let mut web = |_: &Path| -> std::result::Result<(), String> {
+            panic!("check-web ran for a patch of gp serve's source alone")
+        };
+        let fates = train(
+            &paths,
+            &repos(&repo),
+            false,
+            &mut Checks {
+                compile: &mut compiles,
+                gate: &mut gate,
+                web: &mut web,
+                check_web: true,
+                stop: &NO_STOP,
+            },
+        )
+        .unwrap()
+        .fates;
+        assert_eq!(gates, 1, "the landing gate alone");
+        assert_eq!(fates[0].1, Fate::Landed("abc1234".into()));
+
+        // With a page file on the stack, check-web runs as before.
+        let p = patch_of(
+            d.path(),
+            &repo,
+            "two",
+            &[
+                ("crates/gp-cli/src/serve/pages.rs", "two"),
+                ("mechanic/screen.js", "two"),
+            ],
+        );
+        hand(&paths, "two", &p);
+        assert_eq!(left_to_github(&[]), None);
+        let mut web_runs = 0;
+        let mut web = |_: &Path| {
+            web_runs += 1;
+            Ok(())
+        };
+        let mut gate = |_: &Batch| Ok("def5678".to_owned());
+        train(
+            &paths,
+            &repos(&repo),
+            false,
+            &mut Checks {
+                compile: &mut compiles,
+                gate: &mut gate,
+                web: &mut web,
+                check_web: true,
+                stop: &NO_STOP,
+            },
+        )
+        .unwrap();
+        assert_eq!(web_runs, 1);
     }
 
     #[test]
     fn page_paths_match_by_folder_and_name() {
         let page = |f: &str| PAGE_PATHS.iter().any(|p| path_matches(p, f));
+        let ci = |f: &str| CI_PAGE_PATHS.iter().any(|p| path_matches(p, f));
         assert!(page("scripts/web/check-page.mjs"));
         assert!(page("crates/gp-web-player/src/lib.rs"));
-        assert!(page("crates/gp-cli/src/serve/page.rs"));
-        assert!(page("justfile"));
-        assert!(!page("crates/gp-cli/src/loop_train.rs"));
-        assert!(!page("crates/gp-webby"));
-        assert!(!page("scripts/web"));
-        assert!(!page("docs/web.md"));
+        // gp serve's source and the justfile are GitHub's alone now.
+        assert!(!page("crates/gp-cli/src/serve/page.rs"));
+        assert!(ci("crates/gp-cli/src/serve/page.rs"));
+        assert!(!page("justfile"));
+        assert!(ci("justfile"));
+        assert!(!ci("crates/gp-cli/src/loop_train.rs"));
+        assert!(!ci("crates/gp-webby"));
+        assert!(!ci("scripts/web"));
+        assert!(!ci("docs/web.md"));
         let p = "diff --git a/scripts/web/a.mjs b/scripts/web/a.mjs\n--- a/x\n+++ b/x\ndiff --git a/old.txt b/editor/new.txt\n";
         assert_eq!(
             patch_files(p),

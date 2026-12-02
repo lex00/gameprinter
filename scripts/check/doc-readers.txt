@@ -31,6 +31,7 @@ crates/gp-cli/src/theme_kit.rs
 crates/gp-cli/src/theme_look.rs
 crates/gp-cli/src/theme_look/ship.rs
 crates/gp-cli/src/tool_gate.rs
+crates/gp-cli/src/tool_preflight.rs
 crates/gp-cli/src/tool_guard.rs
 crates/gp-cli/tests/host_your_own.rs
 crates/gp-cli/tests/release_builds.rs

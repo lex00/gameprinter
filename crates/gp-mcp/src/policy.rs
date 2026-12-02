@@ -686,6 +686,9 @@ pub const TABLE: &[Row] = &[
     r("testroms fetch", D, DOWNLOAD),
     r("testroms run", D, Rule::Ask(Ask::Download, &["offline"])),
     r("tool gate", D, Rule::Ask(Ask::Publish, DRY_RUN)),
+    // The checks before a release or a push: it runs just check and just
+    // check-web in the checkout and lands, pushes and publishes nothing.
+    r("tool preflight", D, Read),
     // A release of gp (release-ask-has-no-card): the card the person says
     // yes to, which scripts/release/person-only.sh takes.
     r("tool release", D, Rule::Ask(Ask::Publish, DRY_RUN)),
@@ -769,6 +772,8 @@ pub const LONG: &[(&str, u64)] = &[
     // The gates (their dry runs and score-only runs are free).
     ("model gate", 3600),
     ("tool gate", 3600),
+    // just check with the slow tests, then just check-web.
+    ("tool preflight", 3600),
     // A release waits for its run on GitHub.
     ("tool release", 3600),
 ];

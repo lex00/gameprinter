@@ -745,10 +745,13 @@ fn tests_cmd(c: &Cx, no_roms: &Path, extra: &[String]) -> Command {
 }
 
 /// The lane of the tests, on their own: the patch can't remove them by
-/// changing the justfile. The workspace's tests in the gate's profile with
-/// the slow ones on (GP_SLOW_TESTS=1), built once, then each slow test in a
-/// run of its own beside a run of the rest ([`test_runs`]), in their own
-/// target folder ([`tests_target`]).
+/// changing the justfile. The workspace's tests in the gate's profile,
+/// built once and run in their own target folder ([`tests_target`]), with
+/// the slow ones off (GP_SLOW_TESTS unset), so a change lands in minutes.
+/// The slow tests run before a push or a release, in `gp tool preflight`
+/// (crate::tool_preflight, the owner's decision of 2026-12-01, GitHub
+/// issue 85), and on GitHub after the push; this lane says how many it
+/// leaves out.
 fn tests_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, String> {
     progress("cargo test");
     let since = std::time::SystemTime::now();
@@ -766,13 +769,10 @@ fn tests_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, Str
         },
         Result::is_ok,
     )?;
-    // The slow tests (GP_SLOW_TESTS) are CI's: the gate runs the rest, so a
-    // change lands in minutes.
+    // The slow tests (GP_SLOW_TESTS) are the preflight's and GitHub's:
+    // the gate runs the rest, so a change lands in minutes.
     let runs = test_runs(&[]);
-    progress(format!(
-        "cargo test: the {} slow tests are left to CI",
-        slow_tests(&c.tree).len()
-    ));
+    progress(left_out_line(slow_tests(&c.tree).len()));
     let test = &test;
     let fails: Vec<String> = std::thread::scope(|s| {
         let runs: Vec<_> = runs
@@ -867,6 +867,14 @@ fn changed_since(tree: &Path, since: std::time::SystemTime) -> Vec<String> {
         }
     }
     out.into_iter().collect()
+}
+
+/// The tests lane's line for the `n` slow tests it leaves out: where they
+/// do run, so nobody reads a gate's pass as theirs.
+fn left_out_line(n: usize) -> String {
+    format!(
+        "cargo test: the {n} slow tests are left to gp tool preflight (before a push or a release) and to GitHub's check"
+    )
 }
 
 /// The tests that start with the slow-test switch
@@ -2626,6 +2634,75 @@ date +%s > '{times}/just.end'
         }
         let (rc, text) = check("// Cited as rooftopdis@7e8e9777, hook rooftop_crow.\n");
         assert_eq!(rc, 0, "{text}");
+    }
+
+    /// The owner, 2026-12-01 (GitHub issue 85): the slow tests run before
+    /// a push or a release, in gp tool preflight, not in the gate.
+    /// docs/gate.md and docs/workers.md said the gate ran them, with
+    /// GP_SLOW_TESTS=1; the gate's own line and both docs now say where
+    /// they do run.
+    #[test]
+    fn the_gate_and_its_docs_say_where_the_slow_tests_run() {
+        let line = left_out_line(7);
+        assert!(line.contains("the 7 slow tests are left to gp tool preflight"));
+        assert!(!line.contains("CI"), "{line}");
+        let gate = include_str!("../../../docs/gate.md");
+        assert!(!gate.contains("with the slow tests on (`GP_SLOW_TESTS=1`)"));
+        assert!(gate.contains("with the slow tests off (`GP_SLOW_TESTS` unset)"));
+        assert!(gate.contains("`gp tool preflight`"));
+        assert!(!gate.contains("five lanes"), "just check has two lanes");
+        let workers = include_str!("../../../docs/workers.md");
+        assert!(!workers.contains("and `gp tool gate` run every test, the slow ones included"));
+        assert!(workers.contains("`gp tool gate` runs the rest and leaves the slow ones out"));
+    }
+
+    /// The real name check scans the justfile and .github/workflows/ too
+    /// (GitHub issue 85: neither was scanned, and both are code every
+    /// check and every push reads). A recipe or a workflow line that names
+    /// an old game fails with its file and line, by git's search and by
+    /// plain grep's (a tree that is no git repository); made-up names
+    /// pass. The words are built here from parts, so this file doesn't
+    /// trip the check itself.
+    #[test]
+    fn the_name_check_scans_the_justfile_and_the_workflows() {
+        let old = concat!("sm", "b1");
+        let check = |file: &str, body: &str, in_git: bool| -> (i32, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("scripts/check/no-game-names.sh");
+            script(&at, include_str!("../../../scripts/check/no-game-names.sh"));
+            let f = dir.path().join(file);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(&f, body).unwrap();
+            if in_git {
+                git_in(dir.path(), &["init", "-q", "-b", "main"]);
+            }
+            let o = Command::new("bash")
+                .arg(&at)
+                .env_remove("GP_GAMES_DIR")
+                // Outside git's reach, so the plain grep is what runs.
+                .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            (o.status.code().unwrap_or(-1), text)
+        };
+        for in_git in [true, false] {
+            for file in ["justfile", ".github/workflows/check.yml"] {
+                let (rc, text) = check(file, &format!("# first\n# as {old} did it\n"), in_git);
+                assert_eq!(rc, 1, "{file} (git {in_git}): {text}");
+                assert!(text.contains(&format!("{file}:2:")), "{text}");
+                let (rc, text) = check(file, "# as rooftop did it\n", in_git);
+                assert_eq!(rc, 0, "{file} (git {in_git}): {text}");
+                assert!(
+                    text.contains("the justfile and .github/workflows/"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     fn dry_run(c: &Cx, patch: &Patch) -> Outcome {

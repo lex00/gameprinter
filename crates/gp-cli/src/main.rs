@@ -240,6 +240,7 @@ mod theme_where;
 mod theme_words;
 mod tool_gate;
 mod tool_guard;
+mod tool_preflight;
 mod tool_release;
 mod trace;
 mod track;
@@ -746,6 +747,17 @@ enum ToolCmd {
     /// it. In the person's own shell it is `just release`. Example: gp tool
     /// release 0.2.0
     Release(tool_release::ToolReleaseArgs),
+    /// The checks before a release of gp, which `just release` runs first
+    /// (docs/release.md): the tree is committed and at main, main is
+    /// origin's main, the dry run of the release's cut passes (the
+    /// commit's checks on GitHub are green and the changelog has the
+    /// version's section), then `just check` with the slow tests and `just
+    /// check-web`, which the tool gate leaves out. It stops at the first
+    /// that fails, naming the failed step and tests, and dispatches,
+    /// builds for upload and pushes nothing. A check whose program isn't
+    /// on PATH is skipped with a line. Example: gp tool preflight
+    /// --before-push
+    Preflight(tool_preflight::ToolPreflightArgs),
 }
 
 #[derive(Subcommand)]
@@ -1637,6 +1649,9 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Tool {
             cmd: ToolCmd::Release(a),
         } => tool_release::run(a),
+        Cmd::Tool {
+            cmd: ToolCmd::Preflight(a),
+        } => tool_preflight::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Itself { cmd } => publish::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Clip { cmd } => clip_score::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Rule { cmd } => rule_refine::run(cmd, &gp_evidence::Paths::from_env()?),

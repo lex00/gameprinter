@@ -167,7 +167,8 @@ pub enum LoopCmd {
     /// stack is split in halves (dry runs) to find
     /// the patch at fault, whose row goes back to next with the gate's
     /// words while the rest land. When the tools' patches change the page
-    /// or a page check (the paths of .github/workflows/check-web.yml), the
+    /// or a page check (the page's own files, a narrower list than the
+    /// paths of .github/workflows/check-web.yml), the
     /// stack runs just check-web after the tool gate's dry pass and before
     /// it lands, a failure handled as the gate's. Each landed row is set
     /// done with the commit. One line a row. Only the person runs it.

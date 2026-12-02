@@ -1,6 +1,9 @@
 #!/bin/bash
-# The tools are game-agnostic: crates/, mechanic/, plugin/ and scripts/ name
-# no ported game (a folder of lex00/games). Tests use made-up games
+# The tools are game-agnostic: crates/, mechanic/, plugin/, scripts/, the
+# justfile and .github/workflows/ name no ported game (a folder of
+# lex00/games). The justfile and the workflows are code too, read on every
+# check and every push, and went unscanned until 2026-12-01 (GitHub issue
+# 85). Tests use made-up games
 # (rooftop, hilltop, made-up) and comments cite a quest-log row by its name
 # alone, never as GAME/ROW. Fails with each line that names one. gp tool
 # gate runs it first, right after the patch applies, before it builds. The ported games are
@@ -30,8 +33,8 @@ old=(smb1 smb mm2)
 pattern="$pattern|smb1|mm2|(^|[^a-z0-9_])smb([^a-z0-9_]|\$)"
 
 dirs=()
-for d in crates mechanic plugin scripts; do
-    [ -d "$d" ] && dirs+=("$d")
+for d in crates mechanic plugin scripts justfile .github/workflows; do
+    [ -e "$d" ] && dirs+=("$d")
 done
 set +e
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -53,4 +56,4 @@ if [ -n "$hits" ]; then
     echo "no-game-names: the tools name a ported game (${games[*]}) or an old one (${old[*]}) above: use a made-up game (rooftop, hilltop) in tests, cite a quest-log row by its name alone (never GAME/ROW), and name no game's theme" >&2
     exit 1
 fi
-echo "no-game-names: crates/, mechanic/, plugin/ and scripts/ name no ported game (${games[*]}) and no old one (${old[*]})"
+echo "no-game-names: crates/, mechanic/, plugin/, scripts/, the justfile and .github/workflows/ name no ported game (${games[*]}) and no old one (${old[*]})"

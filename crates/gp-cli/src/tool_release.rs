@@ -7,7 +7,9 @@
 //! the loop's runner (or gp_run, called again with the ask's id) runs it
 //! with the ask's id in [`gp_mcp::asks::ASK_ENV`]. It then runs `just
 //! release LABEL` in the gameprinter checkout it is run in, with
-//! GP_RELEASE_ASK set to that id, so person-only.sh finds the yes.
+//! GP_RELEASE_ASK set to that id, so person-only.sh finds the yes. `just
+//! release` runs `gp tool preflight LABEL` (crate::tool_preflight) before
+//! it dispatches anything, and stops when that refuses.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,7 +34,7 @@ pub struct ToolReleaseArgs {
 
 /// A label `just release` takes: auto, or a version's letters, digits,
 /// dots and dashes, not starting with a dash.
-fn label_ok(l: &str) -> bool {
+pub(crate) fn label_ok(l: &str) -> bool {
     !l.is_empty()
         && l.len() <= 32
         && !l.starts_with('-')
