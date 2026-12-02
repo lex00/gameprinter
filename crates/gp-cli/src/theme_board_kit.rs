@@ -3197,22 +3197,24 @@ screen = "stage"
         );
     }
 
-    /// GitHub issue 105: `gp theme fit --large --only R01` of a figure whose
-    /// cup another figure's cell lists too (the guest's, by the same code
-    /// under its own name), on a board where a third entity, the shelf,
-    /// shows the cup's code and none of the figure's other pictures. An
-    /// earlier fit of R01 placed the cup under the shelf's name
-    /// (made-from.txt's `placed` line, a plain `pic` line). Fitting R01
-    /// again, twice, makes that copy again each time: the shelf's plain
-    /// `pic` line stays, its file is the new picture, and the record says
-    /// `placed`. Before, the second fit wrote `not placed` and took the
-    /// line away with nothing in its place, so the game drew the original's
-    /// cup there.
-    #[test]
-    fn a_pose_fitted_again_keeps_the_copy_of_a_part_another_figure_shares() {
+    /// A made-up board for GitHub issue 105 and a rooftop theme of it with
+    /// `art` as its art.txt and `rec` as its made-from.txt: the player's
+    /// cell R01 and the guest's cell B01 each list the cup, sprite code 03,
+    /// under their own name, and a third entity, the shelf, shows the cup's
+    /// code and no other picture of either figure. Gives the game, the
+    /// sheets, the theme's folder and the paths.
+    fn shared_cup_theme(
+        d: &std::path::Path,
+        art: &str,
+        rec: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        gp_evidence::Paths,
+    ) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
-        let d = tempfile::tempdir().unwrap();
-        let game = d.path().join("cab");
+        let game = d.join("cab");
         std::fs::create_dir_all(&game).unwrap();
         let entity = |name: &str, number: u32| {
             format!(
@@ -3229,7 +3231,7 @@ screen = "stage"
         );
         Model::parse(&model).unwrap_or_else(|e| panic!("the model: {e}"));
         std::fs::write(game.join(gp_model::MODEL_FILE), &model).unwrap();
-        let home = d.path().join("home");
+        let home = d.join("home");
         let paths = crate::test_paths(&home);
         let ldir = crate::theme_kit::local_dir(&paths, "cab");
         std::fs::create_dir_all(&ldir).unwrap();
@@ -3254,36 +3256,14 @@ screen = "stage"
         )
         .unwrap();
 
-        // The rooftop theme as an earlier fit of R01 left it: the cup under
-        // the shelf's name too, an old blank picture.
-        let out = d.path().join("rooftop");
+        // The rooftop theme as it stands before the fit.
+        let out = d.join("rooftop");
         std::fs::create_dir_all(out.join("theme/art")).unwrap();
         std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
-        let art_path = out.join("theme/art.txt");
-        std::fs::write(
-            &art_path,
-            "gp-art 1\n\
-             pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
-             pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
-             pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0\n",
-        )
-        .unwrap();
-        let blank = gp_theme::pix::Rgba::new(32, 32).png();
-        for n in ["sprite-player-02", "sprite-player-03", "sprite-shelf-03"] {
-            std::fs::write(out.join(format!("theme/art/{n}.png")), &blank).unwrap();
-        }
-        let rec_path = out.join("theme/made-from.txt");
-        std::fs::write(
-            &rec_path,
-            "gp-made-from 1\n\
-             sheets /nowhere/sheets.json\n\
-             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
-             placed sprite-shelf-03\n\
-             fit model sprite-player-02 sprite-player-03 sprite-shelf-03\n",
-        )
-        .unwrap();
+        std::fs::write(out.join("theme/art.txt"), art).unwrap();
+        std::fs::write(out.join("theme/made-from.txt"), rec).unwrap();
 
-        let sheets = d.path().join("sheets");
+        let sheets = d.join("sheets");
         std::fs::create_dir_all(&sheets).unwrap();
         let mut img = gp_theme::pix::Rgba::new(32, 66);
         for y in 0..66 {
@@ -3365,6 +3345,43 @@ screen = "stage"
         )
         .unwrap();
 
+        (game, sheets, out, paths)
+    }
+
+    /// GitHub issue 105: `gp theme fit --large --only R01` of a figure whose
+    /// cup another figure's cell lists too (the guest's, by the same code
+    /// under its own name), on a board where a third entity, the shelf,
+    /// shows the cup's code and none of the figure's other pictures. An
+    /// earlier fit of R01 placed the cup under the shelf's name
+    /// (made-from.txt's `placed` line, a plain `pic` line). Fitting R01
+    /// again, twice, makes that copy again each time: the shelf's plain
+    /// `pic` line stays, its file is the new picture, and the record says
+    /// `placed`. Before, the second fit wrote `not placed` and took the
+    /// line away with nothing in its place, so the game drew the original's
+    /// cup there.
+    #[test]
+    fn a_pose_fitted_again_keeps_the_copy_of_a_part_another_figure_shares() {
+        let d = tempfile::tempdir().unwrap();
+        // The theme as an earlier fit of R01 left it: the cup under the
+        // shelf's name too, an old blank picture.
+        let (game, sheets, out, paths) = shared_cup_theme(
+            d.path(),
+            "gp-art 1\n\
+             pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
+             pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
+             pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0\n",
+            "gp-made-from 1\n\
+             sheets /nowhere/sheets.json\n\
+             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+             placed sprite-shelf-03\n\
+             fit model sprite-player-02 sprite-player-03 sprite-shelf-03\n",
+        );
+        let art_path = out.join("theme/art.txt");
+        let rec_path = out.join("theme/made-from.txt");
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        for n in ["sprite-player-02", "sprite-player-03", "sprite-shelf-03"] {
+            std::fs::write(out.join(format!("theme/art/{n}.png")), &blank).unwrap();
+        }
         let only = ["R01".to_owned()];
         for time in ["first", "second"] {
             crate::theme_fit_large::fit_large(
@@ -3412,6 +3429,128 @@ screen = "stage"
             assert!(
                 art.lines().all(|l| !l.starts_with("pic sprite-guest-03 ")),
                 "{art}"
+            );
+        }
+    }
+
+    /// GitHub issue 105, the rest: a fit of one pose takes no plain `pic`
+    /// line away. The theme has four plain lines for the cup that were put
+    /// in by hand, none with a `placed` record: under the shelf's name, plain
+    /// and in colour bank 3, each with a file of its own, and under the
+    /// player's own name of it and the guest's in bank 3, each naming the
+    /// picture the fit makes. Fitting the guest's pose B01 into bank 3 and
+    /// the player's pose R01, each twice, leaves the four lines: the fit
+    /// writes each figure's own cup held to its figure (`#+ with`), which
+    /// draws only where that figure is, and makes no copy for the shelf, so
+    /// the shelf's lines and files are as they were and the figures' plain
+    /// lines draw the fit's new picture. Before, the first fit took out the
+    /// plain line of each name it wrote held and of each name it didn't
+    /// place, and the game drew the original's cup there.
+    #[test]
+    fn a_fit_keeps_the_plain_lines_written_by_hand_for_a_part_figures_share() {
+        let d = tempfile::tempdir().unwrap();
+        // The shelf's: no fit writes these names.
+        let shelf = [
+            "pic sprite-shelf-03 art/hand/shelf-cup.png 32 32 0 0",
+            "pic sprite-shelf-03@3 art/hand/shelf-cup-3.png 32 32 0 0",
+        ];
+        // The figures' own: beside the held line, as what draws elsewhere.
+        let own = [
+            "pic sprite-player-03 art/sprite-player-03.png 32 32 0 0",
+            "pic sprite-guest-03@3 art/sprite-guest-03-bank3.png 32 32 0 0",
+        ];
+        let (game, sheets, out, paths) = shared_cup_theme(
+            d.path(),
+            &format!(
+                "gp-art 1\n\
+                 pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
+                 #+ with sprite-player-02 pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
+                 pic sprite-guest-05@3 art/sprite-guest-05-bank3.png 32 32 0 0\n\
+                 #+ with sprite-guest-05@3 pic sprite-guest-03@3 art/sprite-guest-03-bank3.png 32 32 0 0\n\
+                 {}\n{}\n",
+                shelf.join("\n"),
+                own.join("\n")
+            ),
+            // Earlier fits made each pose's own pictures; nothing says
+            // `placed` for the shelf's names.
+            "gp-made-from 1\n\
+             sheets /nowhere/sheets.json\n\
+             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+             fit model sprite-player-02 sprite-player-03\n\
+             cell sheet-01 B01 sprite-guest-05@3 sprite-guest-03@3\n\
+             fit model sprite-guest-05@3 sprite-guest-03@3\n",
+        );
+        let art_path = out.join("theme/art.txt");
+        let rec_path = out.join("theme/made-from.txt");
+        let file_of = |line: &str| out.join("theme").join(line.split(' ').nth(2).unwrap());
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        for n in ["sprite-player-02", "sprite-guest-05-bank3"] {
+            std::fs::write(out.join(format!("theme/art/{n}.png")), &blank).unwrap();
+        }
+        for line in &own {
+            std::fs::write(file_of(line), &blank).unwrap();
+        }
+        // The shelf's pictures, a colour each.
+        std::fs::create_dir_all(out.join("theme/art/hand")).unwrap();
+        for (i, line) in shelf.iter().enumerate() {
+            let mut img = gp_theme::pix::Rgba::new(32, 32);
+            img.set(1, 1, [200, 10 * (i as u8 + 1), 0, 255]);
+            std::fs::write(file_of(line), img.png()).unwrap();
+        }
+        let before: Vec<Vec<u8>> = shelf
+            .iter()
+            .map(|l| std::fs::read(file_of(l)).unwrap())
+            .collect();
+
+        for (time, cell, bank, held, plain) in [
+            ("first", "B01", Some(3), "sprite-guest-05@3", own[1]),
+            ("second", "B01", Some(3), "sprite-guest-05@3", own[1]),
+            ("first", "R01", None, "sprite-player-02", own[0]),
+            ("second", "R01", None, "sprite-player-02", own[0]),
+        ] {
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                crate::theme_fit_large::FitBy::default(),
+                bank,
+                &[cell.to_owned()],
+                None,
+                None,
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("the {time} fit of {cell}: {e:#}"));
+            let art = std::fs::read_to_string(&art_path).unwrap();
+            let rec = std::fs::read_to_string(&rec_path).unwrap();
+            for line in shelf.iter().chain(&own) {
+                assert_eq!(
+                    art.lines().filter(|l| l == line).count(),
+                    1,
+                    "the {time} fit of {cell} and `{line}`:\n{art}\n{rec}"
+                );
+            }
+            for (line, was) in shelf.iter().zip(&before) {
+                assert_eq!(
+                    &std::fs::read(file_of(line)).unwrap(),
+                    was,
+                    "the {time} fit of {cell} changed the file of `{line}`"
+                );
+            }
+            // The fit wrote its own figure's cup, held to the figure, and
+            // the plain line beside it draws the same new picture.
+            assert!(
+                art.lines()
+                    .any(|l| l == plain.replacen("pic ", &format!("#+ with {held} pic "), 1)),
+                "the {time} fit of {cell}:\n{art}\n{rec}"
+            );
+            let pic = gp_theme::pix::Rgba::load(&file_of(plain)).unwrap();
+            assert_eq!(
+                pic.get(16, 16),
+                [0, 200, 0, 255],
+                "the {time} fit of {cell}:\n{art}\n{rec}"
             );
         }
     }

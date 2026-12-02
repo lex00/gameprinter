@@ -1529,7 +1529,8 @@ pub(crate) enum CopyTo {
 /// name, beside every drinker of that bank). Elsewhere a held part's copy
 /// names this figure's pictures and their copies in that entity, and isn't
 /// made where that entity shows none of them. The fit itself still makes
-/// such a copy again where an earlier fit placed it (GitHub issue 105).
+/// such a copy again where an earlier fit placed it, and where no copy is
+/// made a plain line the theme has for the name stays (GitHub issue 105).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_for(
     to: &str,
@@ -1577,10 +1578,11 @@ pub(crate) fn copy_for(
 pub(crate) type BesideLine = (String, Vec<String>, ([u32; 2], [i64; 2]), String);
 
 /// The theme's rules after a fit: `old`'s lines with each drawn picture's
-/// `pic` and `#+ recolor` lines left out (and the `pic` lines of names an
-/// earlier fit copied a part to that this one doesn't, `not_copied`) and
-/// the scale set, then a `pic` line for each drawn picture (`drawn`, its
-/// size and offset; `files`, its art), under its own name: a picture in one
+/// `pic` and `#+ recolor` lines left out (but the plain `pic` line of a
+/// picture written held to its figure, which stays as what draws where the
+/// figure isn't) and the scale set, then a `pic` line for each drawn
+/// picture (`drawn`, its size and offset; `files`, its art), under its own
+/// name: a picture in one
 /// colour bank under its banked name (`sprite-ENTITY-CODE@BANK`), so its
 /// code's picture in the other banks keeps its lines (row
 /// board-picture-by-colour-bank). A part several cast members share
@@ -1596,20 +1598,36 @@ fn fitted_rules(
     files: &BTreeMap<String, String>,
     with_of: &BTreeMap<String, Vec<String>>,
     beside: &[BesideLine],
-    not_copied: &BTreeSet<String>,
     from_cells: bool,
 ) -> Result<String> {
     let mut text = String::new();
     let mut wrote_scale = false;
     for l in old.lines() {
         let t = l.trim_start();
-        if let Some(rest) = t.strip_prefix("pic ")
-            && rest
-                .split_whitespace()
-                .next()
-                .is_some_and(|b| drawn.contains_key(b) || not_copied.contains(b))
-        {
-            continue;
+        if let Some(rest) = t.strip_prefix("pic ") {
+            let mut w = rest.split_whitespace();
+            if let Some(b) = w.next()
+                && let Some((size, offset)) = drawn.get(b)
+            {
+                // A picture written below held to its figure (`#+ with`)
+                // draws only where that figure is: the plain line the theme
+                // has for its name is what draws everywhere else, and stays
+                // (GitHub issue 105: without it the game drew the original's
+                // sprite there). One naming the file this fit writes takes
+                // this fit's size and offset with the picture.
+                if with_of.contains_key(b) {
+                    if w.next() == Some(files[b].as_str()) {
+                        let _ = writeln!(
+                            text,
+                            "pic {b} {} {} {} {} {}",
+                            files[b], size[0], size[1], offset[0], offset[1]
+                        );
+                    } else {
+                        let _ = writeln!(text, "{l}");
+                    }
+                }
+                continue;
+            }
         }
         // A shared part's `#+ with` lines an earlier fit wrote for the same
         // figure (naming one of the pictures it names now): written again
@@ -2290,9 +2308,6 @@ pub(crate) fn fit_large(
     // A held part's copy beside another figure's own picture of that name:
     // its name, the pictures its `#+ with` line names, its picture.
     let mut beside: Vec<(String, Vec<String>, Drawn)> = Vec::new();
-    // Names an earlier fit copied a part to that this one doesn't: their
-    // old unheld lines go.
-    let mut not_copied: BTreeSet<String> = BTreeSet::new();
     if let Some(l) = local.as_ref() {
         let own = own_pictures(&theme, &rules);
         let named = |n: &str| {
@@ -2389,15 +2404,15 @@ pub(crate) fn fit_large(
                 } else {
                     to
                 };
-                let asked = n.clone();
                 let (n, held, by_other) = match to {
                     CopyTo::Name(to, held) => (to, held, false),
                     CopyTo::Beside(to, held) => (to, held, true),
+                    // No copy under this name: a plain line the theme has
+                    // for it stays as it is, its file too, whoever wrote it
+                    // (GitHub issue 105: a line put back by hand, with no
+                    // record, went at the next fit).
                     CopyTo::Not => {
                         record.push(format!("not placed {n} (not {name}'s figure)"));
-                        if !fitted_before.contains(&n) {
-                            not_copied.insert(n);
-                        }
                         continue;
                     }
                 };
@@ -2420,9 +2435,6 @@ pub(crate) fn fit_large(
                     uncut: d.uncut,
                 };
                 if by_other {
-                    if asked != n && !fitted_before.contains(&asked) {
-                        not_copied.insert(asked);
-                    }
                     record.push(format!("placed {n} with {}", held.join(" ")));
                     beside.push((n, held, copy));
                 } else {
@@ -2479,7 +2491,6 @@ pub(crate) fn fit_large(
         &files,
         &with_of,
         &beside,
-        &not_copied,
         !manifest.sheets.is_empty(),
     )
     .map_err(|e| anyhow::anyhow!("{}: {e}", art_path.display()))?;
@@ -3592,18 +3603,7 @@ mod tests {
             files["sprite-player-1e@0"],
             "art/sprite-player-1e-bank0.png"
         );
-        let text = fitted_rules(
-            old,
-            true,
-            2,
-            &drawn,
-            &files,
-            &BTreeMap::new(),
-            &[],
-            &BTreeSet::new(),
-            true,
-        )
-        .unwrap();
+        let text = fitted_rules(old, true, 2, &drawn, &files, &BTreeMap::new(), &[], true).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert!(
             lines.contains(&"pic sprite-player-1e@0 art/sprite-player-1e-bank0.png 32 32 0 0"),
@@ -3651,18 +3651,7 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let text = fitted_rules(
-            old,
-            true,
-            2,
-            &drawn,
-            &files,
-            &with_of,
-            &[],
-            &BTreeSet::new(),
-            true,
-        )
-        .unwrap();
+        let text = fitted_rules(old, true, 2, &drawn, &files, &with_of, &[], true).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert!(!text.contains("art/old.png"), "{text}");
         assert!(
