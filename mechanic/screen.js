@@ -49,6 +49,7 @@
 import { NesPlayer } from "./nesplayer.js";
 import { waitForModel } from "./model-load.js";
 import { cardGame, ofThisGame, gamePage } from "./card-game.js";
+import { answerBody, boxKey, boxHint } from "./card-answer.js";
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
@@ -2040,8 +2041,9 @@ async function tell(e) {
 const ASK_DONE_SHOWS_MS = 60 * 1000;
 const asksOpen = new Set();
 // The cards whose box for words is open, and what is typed in each, kept
-// across redraws: the words go with YES or NO (POST /api/asks/ID, words)
-// to the card's row, as the person's turn.
+// across redraws: the words go only with the button pressed (LAND IT or
+// YES, DON'T LAND IT YET, NO; POST /api/asks/ID, words, card-answer.js) to
+// the card's row, as the person's turn. The box has no send of its own.
 const asksWording = new Set();
 const askWords = new Map();
 // Why an answer to a card didn't save (the server refused it, or wasn't
@@ -2129,7 +2131,7 @@ function groupHead(g, members) {
         const r = await fetch(`/api/asks/${encodeURIComponent(x.id)}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ answer: "yes" }),
+          body: JSON.stringify(answerBody("yes")),
         });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) refused(x.id, `${out.error ?? r.status}`);
@@ -2177,7 +2179,7 @@ async function refreshAsks() {
   list.forEach((a, i) => { if (a.group && !groupAt.has(a.group.id)) groupAt.set(a.group.id, i); });
   const placed = (a, i) => (a.group ? groupAt.get(a.group.id) : i);
   list = list.map((a, i) => [a, i]).sort(([x, i], [y, j]) => placed(x, i) - placed(y, j) || i - j).map(([a]) => a);
-  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null, a.group?.id ?? null, a.group?.n ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
+  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.came_back?.at_ms ?? null, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null, a.group?.id ?? null, a.group?.n ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
   if (key === asksDrawn) { drawYourTurn(); return; }
   asksDrawn = key;
   const box = $("asks");
@@ -2205,7 +2207,8 @@ async function refreshAsks() {
       // A yes the gate or the loop said itself names who said it (a pose
       // approval's card, approval-cards-one-a-pose-on-the-loops-yes).
       ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${turn.length}` : `${a.answered_by ? String(a.answered_by).toUpperCase() : "YOU"} SAID YES: WAITS, ${at + 1} OF ${turn.length}`)
-      : a.ran ? RAN[a.ran.state] ?? a.ran.state.toUpperCase() : "YOUR AGENT ASKS";
+      // A yes nothing ran is asked again (asks.rs reopen_unrun_yeses).
+      : a.ran ? RAN[a.ran.state] ?? a.ran.state.toUpperCase() : a.came_back ? "YOUR YES WAS NOT RUN: ANSWER AGAIN" : "YOUR AGENT ASKS";
     // Another game's card says so on its first line: the owner asked why a
     // card about another game was on this one's page.
     const other = ofPage(a) ? null : cardGame(a);
@@ -2259,6 +2262,8 @@ async function refreshAsks() {
     // Another row's card or hand-in changes the same lines (serve/overlap.rs).
     if (a.overlap_says) card.append(el("span", "ask-overlap", a.overlap_says));
     if (askRefused.has(a.id)) card.append(el("span", "ask-refused", askRefused.get(a.id)));
+    // Why it is open again: its yes was not run in the time a yes holds.
+    if (a.came_back?.why && asking(a)) card.append(el("span", "ask-refused", a.came_back.why));
     // The quest-log row it is for: its step's (row:GAME/ROW), which a
     // click opens; a card with no step was raised outside the loop.
     // The server names it (`row`, from the step's worker record) even after
@@ -2308,40 +2313,25 @@ async function refreshAsks() {
     } else if (a.state === "yes") {
       card.append(el("span", "ask-detail", "The loop's runner runs the yeses one at a time, in the order you said them, while it is on."));
     } else {
-      // The answer box, always open on the card: what the person wants to
-      // say about what the card shows. ANSWER sends the words alone to the
-      // card's row (its talk, as the person's turn) and leaves the card
-      // open; YES and NO send them with the answer.
+      // The box for words, always open on the card: what the person wants
+      // to say about what the card shows. It has no send of its own, no
+      // ANSWER and no Enter: the words go with the button pressed, in the
+      // request that answers the card (card-answer.js; GitHub issue 85:
+      // words sent alone went to the row, which went back to a worker, and
+      // the card stayed up). To say something without answering, the
+      // person writes on the card's row, which FOR ROW opens.
       const t = el("input", "ask-words");
-      const pressed = cardButtons(a).map(([word]) => word);
-      t.placeholder = `Say anything about this (ANSWER sends it; ${pressed.join(" and ")} send it too)`;
-      t.setAttribute("aria-label", "Your answer on this card");
+      t.placeholder = boxHint(cardButtons(a).map(([word]) => word), askRow(a));
+      t.title = t.placeholder;
+      t.setAttribute("aria-label", "Your words on this card, sent with the button you press");
       t.value = askWords.get(a.id) ?? "";
       t.addEventListener("input", () => askWords.set(a.id, t.value));
       t.addEventListener("click", (ev) => ev.stopPropagation());
-      const w = el("button", "ask-words-send", "ANSWER");
-      w.type = "button";
-      w.title = `Sends what you wrote to this card's row, for its agent to read; the card stays for your ${pressed.join(" or ")}`;
-      const sendWords = async () => {
-        const text = t.value.trim();
-        if (!text) { t.focus(); return; }
-        const m = askRow(a);
-        w.disabled = true;
-        try {
-          if (m) await talk({ text: withSeen(`On the card "${cardLine(a.says)}": ${text}`), clips: [], mechanic: m });
-          else throw new Error("this card has no row to carry your words: press NO with them");
-          t.value = "";
-          askWords.delete(a.id);
-          note(`Your answer went to ${m}'s agent.`, 5000);
-        } catch (err) {
-          fault(`Your answer didn't save: ${unsaved(err)}`, 8000);
-        } finally { w.disabled = false; }
-      };
-      w.addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); void sendWords(); });
       t.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
-        if (ev.code === "Escape") t.blur();
-        if (ev.code === "Enter") { ev.preventDefault(); void sendWords(); }
+        const does = boxKey(ev.code);
+        if (does === "leave") t.blur();
+        if (does === "stay") ev.preventDefault();
       });
       // A gate's card says what its buttons do: LAND IT runs the checks and
       // lands (half an hour, other landings wait); DON'T LAND IT YET
@@ -2356,14 +2346,11 @@ async function refreshAsks() {
           e.currentTarget.blur();
           for (const x of card.querySelectorAll("button")) x.disabled = true;
           const words = t.value.trim() ? withSeen(t.value.trim()) : "";
-          const body = { answer: val === "keep" ? "no" : val };
-          if (val === "keep") body.keep_going = true;
-          if (words) body.words = words;
           try {
             const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
+              body: JSON.stringify(answerBody(val, words)),
             });
             const out = await r.json().catch(() => ({}));
             if (!r.ok) refused(a.id, `${out.error ?? r.status}`);
@@ -2373,7 +2360,9 @@ async function refreshAsks() {
               asksWording.delete(a.id);
               if (out.talk_error) fault(`Your answer saved, but your words didn't reach the row: ${out.talk_error}`, 8000);
               else if (out.on_main) note(`Nothing to land: ${out.on_main}. The card is closed.`, 8000);
-              else if (val === "keep") note("Nothing lands. Its row stays as it is until you press LAND IT on it.", 6000);
+              else if (val === "keep") note(words && out.row
+                ? `Nothing lands, and the change is kept. Your words are on ${out.row.split("/").slice(1).join("/")}, which waits until you press LAND IT on it.`
+                : "Nothing lands. Its row stays as it is until you press LAND IT on it.", 6000);
               else if (val === "yes" && isGate(a)) note("Landing it: the checks run first, about half an hour, and other landings wait.", 6000);
               else if (words && out.row) note(`Your words went to ${out.row.split("/").slice(1).join("/")}.`, 5000);
             }
@@ -2408,13 +2397,11 @@ async function refreshAsks() {
           if (!other) return;
           for (const x of card.querySelectorAll("button, select")) x.disabled = true;
           const words = t.value.trim() ? withSeen(t.value.trim()) : "";
-          const body = { answer: "no", duplicate_of: other };
-          if (words) body.words = words;
           try {
             const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
+              body: JSON.stringify(answerBody("no", words, { duplicateOf: other })),
             });
             const out = await r.json().catch(() => ({}));
             if (!r.ok) refused(a.id, `${out.error ?? r.status}`);
@@ -2432,7 +2419,7 @@ async function refreshAsks() {
         });
         card.append(d);
       }
-      card.append(t, w);
+      card.append(t);
     }
     (asking(a) ? box : said).append(card);
     if (typing === a.id) card.querySelector(".ask-words")?.focus();

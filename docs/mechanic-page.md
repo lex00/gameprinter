@@ -19,7 +19,7 @@ JavaScript. Its pages:
 
 | Address | Files | What |
 |---|---|---|
-| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, screen.css, model-load.js, card-game.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
+| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, screen.css, model-load.js, card-game.js, card-answer.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
 | `/start/` | start.html, style.css, journeys/, picture-card.js, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
 | `gp mechanic watch`'s page | watch.html, watch.js, style.css | The agent's status, pins, problems, talk and log, for a person watching an agent work |
 | `/refine` | refine.html, refine.js, refine.css, style.css | The refinement view: the rule `gp rule` found and the last `gp model refine` run, for developers |
@@ -527,9 +527,9 @@ does). It leads with progress (owner, loop-page-progress-first):
   game with no scoreboard says so in one line only once an answer came
   with no lines.
 - YOUR TURN, the screen page's, under it: each card still asking, with its
-  clip and its box for words open (no WORDS to press), and each row's
-  question with its clip and its ANSWER box; NOTHING NEEDS YOU when there
-  is none.
+  clip and its box for words open (no WORDS to press; the words go with
+  the card's button, below), and each row's question with its clip and its
+  ANSWER box; NOTHING NEEDS YOU when there is none.
 - WHAT THE AGENTS ARE DOING, one heading, folded until clicked (kept in the
   browser), with the counts on it: rows in work, rows waiting, rows done
   today (`done_ms` on the scoreboard's endpoint). Open, it holds CARDS YOU
@@ -690,6 +690,21 @@ and a quest-log row of the page never borrows its clip
 another game's page, looked its clip up in the page's game's corpus ("no
 such corpus clip"), then failed to start the card's model, and both were
 shown to the owner as errors.
+
+A card's box for words has no send of its own: no ANSWER button, and
+Enter in it sends nothing. What is written goes with the button the person
+presses (LAND IT or YES, DON'T LAND IT YET, NO, or DUPLICATE OF), in the
+one request that answers the card (mechanic/card-answer.js), and the empty
+box says so. To say something without answering, the person writes on the
+card's row: FOR ROW on the card opens it in the quest log, where its
+comment box is. Words on a row whose card is still in play are kept in the
+row's talk and start no worker (docs/loop.md, "The runner runs a yes"). On
+2026-12-01 the owner sent words from five cards' boxes with no button
+pressed, "YES" and "acceptable" among them: each went to its row's talk,
+the row went back to a worker, and the card stayed up with its buttons
+(GitHub issue 85). A card whose yes nothing ran in the 30 minutes a yes
+holds is back in YOUR TURN, headed YOUR YES WAS NOT RUN: ANSWER AGAIN, with
+why under it (`came_back` on the ask).
 
 A row asking about a look in the game's own pictures (`look` game) also
 has CONFIRM: IT LOOKS RIGHT in the quest log and in YOUR TURN. Such a row

@@ -260,6 +260,35 @@ pub(crate) fn answered_row(r: &mut Value, words: &str) {
     o.remove("blocker");
 }
 
+/// Whether row `row` of `game` has a card in play: its newest card waits
+/// for the person's answer, holds their yes or runs on it
+/// (crate::serve::runner::card_stands).
+pub(crate) fn card_in_play(home: &Path, game: &str, row: &str) -> bool {
+    crate::serve::runner::row_card(home, game, row, gp_mcp::asks::now_ms())
+        .is_some_and(|(_, stands)| stands == "in play")
+}
+
+/// Row `r` after the person wrote `words` in its talk while its card is in
+/// play and nobody works on it: its status, note and park stay as they
+/// are, so no worker starts, and its plain line says the words are kept
+/// and the card still waits. On 2026-12-01 the owner wrote "YES" and
+/// "acceptable" about two cards this way: each row went to next, a worker
+/// took up a change that only waited for its button, and nothing landed
+/// (GitHub issue 85). The card's NO sends the row back with words, its YES
+/// lands it; the words here wait in the talk for whoever works the row
+/// next.
+fn said_beside_card(r: &mut Value, words: &str) {
+    if let Some(o) = r.as_object_mut() {
+        o.insert(
+            "plain".into(),
+            json!(format!(
+                "You said \"{}\": it is kept in this row's talk. Its card still waits for your answer, and no worker starts on your words until you answer it.",
+                crate::next::cut(words, 120)
+            )),
+        );
+    }
+}
+
 /// The mechanic the person has open in the page.
 pub(crate) fn current(paths: &Paths, game: &str) -> Result<String> {
     let f = game_dir(paths, game)?.join("current");
@@ -632,6 +661,13 @@ impl Session {
             && r["status"] != json!("done")
         {
             if by_player && self.home().is_some_and(|h| nobody_on(h, game, r)) {
+                // Its card still in play is what the person answers: their
+                // words are in the talk, and the row stays for the card to
+                // settle (words-on-a-card's-row, GitHub issue 85).
+                if self.home().is_some_and(|h| card_in_play(h, game, me)) {
+                    said_beside_card(r, words);
+                    return;
+                }
                 answered_row(r, words);
                 return;
             }
@@ -1227,6 +1263,78 @@ mod tests {
             .unwrap();
         assert_eq!(row("held")["status"], "agent working");
         assert_eq!(row("held")["note"], "h");
+    }
+
+    /// GitHub issue 85 (2026-12-01): the owner wrote on rows whose cards
+    /// were open ("YES", "acceptable"), and each row went to next for a
+    /// worker while its card stayed up with its buttons. Words on a row
+    /// whose card is in play are kept in its talk and start no worker: the
+    /// row's status and note stay, and its plain line says the card still
+    /// waits. Once the card is answered, words on the row go to the loop's
+    /// next worker as before.
+    #[test]
+    fn words_on_a_row_with_an_open_card_start_no_worker() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        fs::write(p.home.join("loop.toml"), "[runner]\non = true\n").unwrap();
+        let qf = queue_file(&p, "rooftop").unwrap();
+        let rows = [
+            json!({"mechanic": "chimney", "status": "in line", "note": "Its card is on your page: press LAND IT"}),
+            json!({"mechanic": "gutter", "status": "in line", "note": "Its card is on your page: press LAND IT"}),
+        ];
+        write_queue(&qf, &rows).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        let card = |n: u64, row: &str, extra: Value| {
+            crate::serve::runner::test_card(&p.home, n, now, "rooftop", row, extra);
+        };
+        card(1, "chimney", json!({"state": "open"}));
+        // The person's yes on its card, the runner running it.
+        card(
+            2,
+            "gutter",
+            json!({"state": "running", "answered_ms": now,
+                "ran": {"by": "runner", "state": "running", "at_ms": now}}),
+        );
+        let row = |m: &str| {
+            read_queue(&qf)
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap()
+        };
+        for m in ["chimney", "gutter"] {
+            let s = Session::create(&p, "rooftop", m, None, "ab").unwrap();
+            s.turn_once(json!({"by": "player", "text": "YES", "clips": []}))
+                .unwrap();
+            assert_eq!(s.turns().unwrap()[0]["text"], "YES", "kept in the talk");
+            let r = row(m);
+            assert_eq!(r["status"], "in line", "{r}");
+            assert_eq!(r["note"], rows[0]["note"]);
+            assert!(r.get("answered").is_none(), "{r}");
+            let plain = r["plain"].as_str().unwrap();
+            assert!(
+                plain.contains("\"YES\"") && plain.contains("card still waits"),
+                "{plain}"
+            );
+        }
+        // No step for a worker: neither row is next or agent working.
+        assert!(
+            !read_queue(&qf)
+                .iter()
+                .any(|r| r["status"] == json!("next") || r["status"] == json!("agent working"))
+        );
+        // The card answered NO and settled: words on the row now go to the
+        // loop's next worker.
+        card(
+            1,
+            "chimney",
+            json!({"state": "no", "answered_ms": now, "row_settled": true}),
+        );
+        let s = Session::open_or_make(&p, "rooftop", "chimney").unwrap();
+        s.turn(json!({"by": "player", "text": "make the smoke thinner"}))
+            .unwrap();
+        let r = row("chimney");
+        assert_eq!(r["status"], "next", "{r}");
+        assert_eq!(r["answered"], "make the smoke thinner");
     }
 
     #[test]

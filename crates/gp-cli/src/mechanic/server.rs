@@ -1033,6 +1033,10 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         }
         // screen.js imports it: which game a card is for.
         ("GET" | "HEAD", "/card-game.js") => page("card-game.js", "text/javascript; charset=utf-8"),
+        // screen.js imports it: how a card's words are sent.
+        ("GET" | "HEAD", "/card-answer.js") => {
+            page("card-answer.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/theme-change.js") => {
             page("theme-change.js", "text/javascript; charset=utf-8")
         }
@@ -4698,6 +4702,40 @@ mod tests {
         .unwrap();
         let (status, _, body) = call(&srv, "GET", "/card-game.js", None);
         assert_eq!((status, body.as_str()), (200, "the card's game"));
+    }
+
+    /// A card's words (mechanic/card-answer.test.mjs): the box on a card
+    /// has no send of its own, no ANSWER and no Enter; the words go with
+    /// LAND IT or YES, DON'T LAND IT YET or NO, in the request that answers
+    /// the card (GitHub issue 85: on 2026-12-01 words sent alone, "YES"
+    /// among them, went to the row's talk, the row went back to a worker
+    /// and the card stayed open). Skipped where there is no node.
+    #[test]
+    fn the_page_sends_a_cards_words_only_with_its_answer() {
+        let test =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/card-answer.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(
+            d.path().join("repo/mechanic/card-answer.js"),
+            "the card's words",
+        )
+        .unwrap();
+        let (status, _, body) = call(&srv, "GET", "/card-answer.js", None);
+        assert_eq!((status, body.as_str()), (200, "the card's words"));
     }
 
     /// A theme being made (mechanic/theme-change.test.mjs): the screen

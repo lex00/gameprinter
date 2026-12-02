@@ -7,7 +7,8 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their YES or NO |
+//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their YES or NO |
+//! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
 //! | `$GP_HOME/work/serve/page.json` | `{pid, port}`: the gp serve that answers the cards for this home, written when it starts |
 //!
 //! The yes guards against a careless agent, not a hostile one: a program
@@ -171,10 +172,14 @@ pub fn all(home: &Path) -> Vec<Value> {
     out
 }
 
-/// Whether an ask still waits for the person.
+/// Whether an ask still waits for the person. A card whose yes nothing ran
+/// ([`reopen_unrun_yeses`]) waits its week from when it came back.
 pub fn is_open(v: &Value, now: u64) -> bool {
-    v["state"] == json!("open")
-        && now.saturating_sub(v["made_ms"].as_u64().unwrap_or(0)) < OPEN_FOR_MS
+    let since = v["made_ms"]
+        .as_u64()
+        .unwrap_or(0)
+        .max(v["came_back"]["at_ms"].as_u64().unwrap_or(0));
+    v["state"] == json!("open") && now.saturating_sub(since) < OPEN_FOR_MS
 }
 
 /// Whether an ask holds a yes not yet used and not too old. A yes the
@@ -375,8 +380,73 @@ pub fn answer_with(home: &Path, id: &str, a: Answer, words: &str) -> Result<Valu
             Answer::No => "no",
         });
         v["answered_ms"] = json!(now_ms());
+        // Answered again after its yes came back unrun: it no longer says so.
+        if let Some(o) = v.as_object_mut() {
+            o.remove("came_back");
+        }
         Ok(v.clone())
     })
+}
+
+/// Why a card whose yes nothing ran is open again, said on the card.
+pub const CAME_BACK: &str = "Your yes to this was not run. A yes holds for 30 minutes, and in that time nothing took it up: the loop's runner was off, gp serve was not running, or the agent that asked never called for it. Nothing was done. Answer it again to run it now.";
+
+/// Each yes nothing ran within [`YES_FOR_MS`] comes back as an open card
+/// that says why (`came_back` {at_ms, said_ms, why: [`CAME_BACK`]}), for
+/// the person to answer again. Before, such a yes stopped showing and was
+/// dropped with no word (GitHub issue 85). Returns the ids that came back.
+///
+/// Only an ask in state `yes` is looked at, and its age is counted from
+/// [`yes_seen_ms`]. So none of these is "nobody ran it": a yes the runner
+/// took is `running` from its claim, however long its gate then stands in
+/// line for a lock or runs (5 to 40 minutes, a train longer); a yes the
+/// runner holds for the cards it stands on (`after_held_ms`) is renewed on
+/// each of its passes; one put back after a failure outside its patch
+/// waits a minute (`kept_until_ms`). What is left is a yes with no runner
+/// and no agent's call for half an hour.
+pub fn reopen_unrun_yeses(home: &Path) -> Vec<String> {
+    let now = now_ms();
+    let unrun = |v: &Value| {
+        v["state"] == json!("yes")
+            && v["ran"].is_null()
+            && now.saturating_sub(yes_seen_ms(v)) >= YES_FOR_MS
+    };
+    let mut out = Vec::new();
+    for v in all(home) {
+        if !unrun(&v) {
+            continue;
+        }
+        let id = v["id"].as_str().unwrap_or("").to_owned();
+        // Read again under the card's lock: a yes taken since is left.
+        let back = update(home, &id, |v| {
+            if !unrun(v) {
+                return Err(format!("ask {id} was taken up"));
+            }
+            let said = v["answered_ms"].clone();
+            v["state"] = json!("open");
+            v["came_back"] = json!({"at_ms": now, "said_ms": said, "why": CAME_BACK});
+            if let Some(o) = v.as_object_mut() {
+                // Who said the yes and what kept it alive go with it; the
+                // person's words beside it stay on the card.
+                for k in [
+                    "answered_ms",
+                    "answered_by",
+                    "answered_why",
+                    "after_held_ms",
+                    "after_waits",
+                    "kept_until_ms",
+                    "settles_ms",
+                ] {
+                    o.remove(k);
+                }
+            }
+            Ok(())
+        });
+        if back.is_ok() {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// What the runner finds for a call that needs a yes.
@@ -518,10 +588,33 @@ pub fn run_files(home: &Path, id: &str) -> (PathBuf, PathBuf) {
 /// The pid of the command the runner started for a yes (`ran.child`), so
 /// a server that starts after this one stopped can wait for it.
 pub fn set_child(home: &Path, id: &str, pid: u32) -> Result<(), String> {
+    // When it started, so a later look can tell it from another process
+    // given its pid once it has ended ([`child_runs`]).
+    let started = crate::proc::started_ms(u64::from(pid));
     update(home, id, |v| {
         v["ran"]["child"] = json!(pid);
+        if let Some(s) = started {
+            v["ran"]["child_started_ms"] = json!(s);
+        }
         Ok(())
     })
+}
+
+/// Whether the command the runner started for a yes (`ran.child`) still
+/// runs: its pid is a live process, and that process started when the
+/// command did (`ran.child_started_ms`, when [`set_child`] could tell), so
+/// another process that got the pid later doesn't keep the card running.
+fn child_runs(ran: &Value) -> bool {
+    let Some(pid) = ran["child"].as_u64() else {
+        return false;
+    };
+    if !crate::proc::alive(pid) {
+        return false;
+    }
+    match ran["child_started_ms"].as_u64() {
+        Some(s) => crate::proc::started_ms(pid).is_none_or(|now| now == s),
+        None => true,
+    }
 }
 
 /// What a run of a yes came to from its output, with its last lines: `ok`
@@ -566,7 +659,11 @@ const DIED: &str = "its run was cut off: gp serve stopped while it ran";
 /// was written (gp serve stopped, or moved onto a new build, while one
 /// ran): each ask left `running` that `live` doesn't name, whose server
 /// (`ran.pid`) is gone or is this one. A command it started that still
-/// runs (`ran.child`, up to [`RUNNING_SHOWS_MS`]) is waited for. One that
+/// runs (`ran.child`, [`child_runs`]) is waited for however long it takes,
+/// and never queued a second time: a train or a gate standing in line can
+/// run past [`RUNNING_SHOWS_MS`], and its yes put back then started a
+/// second run that failed on the first one's lock, marked the card failed
+/// and deleted the first one's output (GitHub issue 85). One that
 /// ended with its whole JSON in its [`run_files`] ends the card as that
 /// says. Else the run was cut off, and the yes is a yes again for the
 /// runner to run again (yes-survives-restart); once it was cut off
@@ -593,9 +690,7 @@ pub fn end_dead_runs(home: &Path, live: impl Fn(&str) -> bool) -> Vec<String> {
             continue;
         }
         let at = ran["at_ms"].as_u64().unwrap_or(0);
-        if ran["child"].as_u64().is_some_and(crate::proc::alive)
-            && now.saturating_sub(at) < RUNNING_SHOWS_MS
-        {
+        if child_runs(ran) {
             continue;
         }
         let (out_f, err_f) = run_files(home, &id);
@@ -820,8 +915,57 @@ pub fn make(home: &Path, n: &New) -> Result<Value, String> {
     {
         v["step"] = json!(s.trim());
     }
+    // Its own copy of its patch, which its yes's run reads ([`run_argv`]).
+    let id = v["id"].as_str().unwrap_or_default().to_owned();
+    if let Some(copy) = keep_patch(home, &id, n.argv) {
+        v["patch"] = json!(copy);
+    }
     write(home, &v)?;
     Ok(v)
+}
+
+/// Where card `id` keeps its own copy of its patch.
+pub fn patch_copy(home: &Path, id: &str) -> PathBuf {
+    dir(home).join(format!("{id}.patch"))
+}
+
+/// The value of the first `--patch` in `argv`, with its place.
+fn patch_arg(argv: &[String]) -> Option<(usize, &str)> {
+    let i = argv.iter().position(|a| a == "--patch")?;
+    argv.get(i + 1).map(|p| (i + 1, p.as_str()))
+}
+
+/// Copies the file a new card's `--patch` names to [`patch_copy`] and
+/// returns the copy's path; None for a call with no `--patch`, or whose
+/// file can't be read here (the card is made all the same, and its run
+/// reads the file where the call named it). A card pointed at a file in
+/// its worker's worktree, and three cards' patches were lost with their
+/// trees: each landing then failed (GitHub issues 85 and 86).
+fn keep_patch(home: &Path, id: &str, argv: &[String]) -> Option<String> {
+    let (_, from) = patch_arg(argv)?;
+    let to = patch_copy(home, id);
+    std::fs::create_dir_all(dir(home)).ok()?;
+    std::fs::copy(from, &to).ok()?;
+    Some(to.to_string_lossy().into_owned())
+}
+
+/// The arguments a yes's run of card `a` gets: its `argv`, with the file
+/// its `--patch` names replaced by the card's own copy (`patch`,
+/// [`keep_patch`]) while that copy is there. The ask keeps the argv it was
+/// made with, since its key is that exact call's.
+pub fn run_argv(a: &Value) -> Vec<String> {
+    let mut argv: Vec<String> = a["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect();
+    if let Some(copy) = a["patch"].as_str().filter(|c| Path::new(c).is_file())
+        && let Some((i, _)) = patch_arg(&argv)
+    {
+        argv[i] = copy.to_owned();
+    }
+    argv
 }
 
 /// A model gate call's clip (its clip, frames and look), as the page reads
@@ -1566,6 +1710,126 @@ mod tests {
         assert!(a["ran"]["lines"][0].as_str().unwrap().starts_with(DIED));
         // Once ended, it isn't ended again.
         assert!(end_dead_runs(home, |id| id == "c-3").is_empty());
+    }
+
+    /// GitHub issue 85: a yes not taken in 30 minutes stopped showing and
+    /// was dropped with no word. It comes back as an open card that says
+    /// why, to answer again. A yes still in hand stays a yes: a fresh one,
+    /// one the runner holds for the cards it stands on, one put back for a
+    /// minute. A yes the runner took is running, not a yes, however long
+    /// its gate takes; and a run whose command is still alive is waited
+    /// for past any time, never made a yes again to run beside itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_nobody_ran_comes_back_as_an_open_card() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let now = now_ms();
+        let old = now - YES_FOR_MS - 1000;
+        let yes = |id: &str, extra: Value| {
+            let mut v = json!({"id": id, "made_ms": old - 5000, "state": "yes",
+                "answered_ms": old, "words": "the roof first"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            write(home, &v).unwrap();
+        };
+        yes("a-1", json!({"answered_by": "the gate"}));
+        yes("b-2", json!({"answered_ms": now - 60_000}));
+        yes("c-3", json!({"after_held_ms": now - 5000}));
+        yes("d-4", json!({"kept_until_ms": now + 30_000}));
+        // Taken by the runner 3 hours ago, its server gone, its command (a
+        // gate in line behind another) still alive: this test's own process.
+        let me = u64::from(std::process::id());
+        let long = now - 3 * 60 * 60 * 1000;
+        let run = json!({"id": "e-5", "made_ms": long, "state": "running", "answered_ms": long,
+            "ran": {"by": "runner", "state": "running", "at_ms": long, "child": me}});
+        write(home, &run).unwrap();
+        // Before: a-1 was no yes and no open card, on no page and in no list.
+        assert!(!shown(home).iter().any(|v| v["id"] == json!("a-1")));
+        assert_eq!(reopen_unrun_yeses(home), ["a-1"]);
+        let a = read(home, "a-1").unwrap();
+        assert!(is_open(&a, now_ms()), "{a}");
+        assert_eq!(a["came_back"]["why"], CAME_BACK);
+        assert_eq!(a["came_back"]["said_ms"], old);
+        assert!(a["answered_ms"].is_null() && a["answered_by"].is_null());
+        assert_eq!(a["words"], "the roof first");
+        assert!(shown(home).iter().any(|v| v["id"] == json!("a-1")));
+        assert!(pending(home).iter().any(|v| v["id"] == json!("a-1")));
+        for id in ["b-2", "c-3", "d-4"] {
+            let v = read(home, id).unwrap();
+            assert!(is_yes(&v, now_ms()) && v["came_back"].is_null(), "{v}");
+        }
+        // It came back once; answered again it is a yes with no such word.
+        assert!(reopen_unrun_yeses(home).is_empty());
+        let a = answer(home, "a-1", Answer::Yes).unwrap();
+        assert!(is_yes(&a, now_ms()) && a["came_back"].is_null(), "{a}");
+        // A card made a week ago waits its week again from when it came back.
+        let week = json!({"id": "f-6", "made_ms": now - OPEN_FOR_MS - 1000, "state": "yes",
+            "answered_ms": old});
+        write(home, &week).unwrap();
+        assert_eq!(reopen_unrun_yeses(home), ["f-6"]);
+        assert!(is_open(&read(home, "f-6").unwrap(), now_ms()));
+        // The run still alive: left running by the look for dead runs, and
+        // by this one, so nothing queues it a second time.
+        assert!(end_dead_runs(home, |_| false).is_empty());
+        let e = read(home, "e-5").unwrap();
+        assert_eq!(
+            (&e["state"], &e["ran"]["state"]),
+            (&json!("running"), &json!("running"))
+        );
+        assert!(claim_for_runner(home, "e-5").is_none());
+        // Its pid given to another process since (the start doesn't match):
+        // the run is over, and its yes is the runner's to run again.
+        mark(
+            home,
+            "e-5",
+            "ran",
+            json!({"by": "runner", "state": "running", "at_ms": long,
+            "child": me, "child_started_ms": 1}),
+        )
+        .unwrap();
+        assert_eq!(end_dead_runs(home, |_| false), ["e-5"]);
+        assert!(is_yes(&read(home, "e-5").unwrap(), now_ms()));
+    }
+
+    /// GitHub issues 85 and 86: a card named a patch in its worker's
+    /// worktree, the tree was removed, and the landing failed (three cards).
+    /// A card keeps its own copy from the moment it is made, and its yes's
+    /// run reads that; the ask keeps the call's own arguments, which its
+    /// key is made of.
+    #[test]
+    fn a_cards_patch_outlives_its_workers_tree() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let tree = d.path().join("trees/s1");
+        std::fs::create_dir_all(&tree).unwrap();
+        let patch = tree.join("fix.patch");
+        let text = "--- a/rooftop/model.toml\n+++ b/rooftop/model.toml\n@@ -1 +1 @@\n-a\n+b\n";
+        std::fs::write(&patch, text).unwrap();
+        let p = patch.to_string_lossy().into_owned();
+        let argv = vec!["rooftop".to_owned(), "--patch".to_owned(), p.clone()];
+        let vals = vec![("game".to_owned(), "rooftop".to_owned())];
+        let a = make(&home, &new(&argv, &vals)).unwrap();
+        let id = a["id"].as_str().unwrap();
+        let copy = patch_copy(&home, id);
+        assert_eq!(a["patch"], json!(copy.to_string_lossy()));
+        assert_eq!(a["argv"], json!(argv), "the call's own arguments");
+        assert_eq!(a["key"], json!(key("registry publish", &argv)));
+        // The worker's tree goes.
+        std::fs::remove_dir_all(&tree).unwrap();
+        let run = run_argv(&read(&home, id).unwrap());
+        assert_eq!(run, ["rooftop", "--patch", copy.to_string_lossy().as_ref()]);
+        assert_eq!(std::fs::read_to_string(&run[2]).unwrap(), text);
+        // The copy is no card: the list of asks is as before.
+        assert_eq!(all(&home).len(), 1);
+        // A card with no patch, and one whose copy is gone, run as called.
+        let plain = vec!["--target".to_owned(), "/tmp/r".to_owned()];
+        let b = make(&home, &new(&plain, &[])).unwrap();
+        assert!(b["patch"].is_null());
+        assert_eq!(run_argv(&b), plain);
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(run_argv(&read(&home, id).unwrap()), argv);
     }
 
     /// Row trouble-card-failed-in-the-last-hour-283280: a card whose

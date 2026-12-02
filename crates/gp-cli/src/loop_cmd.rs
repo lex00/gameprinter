@@ -1794,9 +1794,13 @@ pub(crate) fn runner_takes(
     } else {
         ""
     };
-    if let Err(why) =
-        crate::steps::row_open(&s, game, &r, || crate::steps::talk_of(paths, game, row).0)
-    {
+    if let Err(why) = crate::steps::row_open(
+        &s,
+        game,
+        &r,
+        || crate::steps::talk_of(paths, game, row).0,
+        || crate::mechanic::session::card_in_play(&paths.home, game, row),
+    ) {
         return format!("won't take it: {why}.{train}");
     }
     if let Some(h) = crate::wrong::halt(home) {

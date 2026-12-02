@@ -200,8 +200,7 @@ body.loop-page #input-set { display: none; }
 .asks .ask-keep { color: var(--gold); background: transparent; border: 2px solid var(--gold); }
 /* A NO naming the open card this one duplicates. */
 .asks .ask-duplicate { color: var(--fg); background: var(--bg); border: 2px solid var(--muted); font: 11px var(--mono); max-width: 14em; }
-/* A card's answer box, open: the person's words, sent alone or with YES or NO. */
-.asks .ask-words-send { order: 5; color: var(--bg); background: var(--gold); border: 2px solid var(--gold); font-size: 11px; }
+/* A card's box for words, open: sent only with the button pressed. */
 .asks .ask-card.wording { flex-wrap: wrap; }
 .asks .ask-words { flex: 1 1 16em; order: 4; min-width: 0; font: 13px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--gold); padding: 2px 6px; }
 /* Comments on a quest-log row or a clip, and the talk they go into. */

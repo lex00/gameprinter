@@ -456,6 +456,10 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(id)
             });
+            // A yes nothing ran in its half hour (the runner off, gp serve
+            // stopped) is an open card again that says so, not dropped
+            // (GitHub issue 85).
+            gp_mcp::asks::reopen_unrun_yeses(&ctx.paths.home);
             settle_card_rows(&ctx.paths.home);
             // A landed change to a game's theme goes on the page's copy of
             // it (restage-copy-after-a-theme-landing).
@@ -668,13 +672,9 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                         .split(' ')
                         .map(str::to_owned)
                         .collect();
-                    call.extend(
-                        a["argv"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|x| x.as_str().map(str::to_owned)),
-                    );
+                    // Its patch is read from the card's own copy, so the
+                    // worker's tree that wrote it may be gone.
+                    call.extend(gp_mcp::asks::run_argv(&a));
                     call
                 }
             };
@@ -1596,10 +1596,7 @@ fn settle_row_by_card_rows(
         o.insert("blocker".into(), json!("iterating"));
         o.remove("waits_on");
         o.remove("waits_since");
-        o.insert(
-            "plain".into(),
-            json!("You said it looks good: nothing landed, and it waits for your LAND IT."),
-        );
+        o.insert("plain".into(), json!(kept_going_plain(words)));
     }
     if let Some(d) = &dup {
         // Parked from now: words the person wrote before don't wake it.
@@ -1684,6 +1681,20 @@ fn kept_going_note(what: &str, words: Option<&str>) -> String {
         n.push_str(&format!(" You wrote: \"{w}\"."));
     }
     n
+}
+
+/// The row's plain words after DON'T LAND IT YET on its card. With words
+/// they carry them, and say the change is kept and waits: on 2026-12-01
+/// the owner wrote what was still wrong beside it and the row read "You
+/// said it looks good" (GitHub issue 85).
+fn kept_going_plain(words: Option<&str>) -> String {
+    match words {
+        Some(w) => format!(
+            "You said DON'T LAND IT YET and wrote \"{}\": the change is kept, nothing landed, and it waits for your LAND IT.",
+            crate::next::cut(w, 200)
+        ),
+        None => "You said it looks good: nothing landed, and it waits for your LAND IT.".to_owned(),
+    }
 }
 
 /// A card the person refused as a duplicate of another: the other card's
@@ -3300,9 +3311,10 @@ fn restage_for_card(
     json!(out)
 }
 
-/// A card's patch: the file its `--patch` names, else the copy its look
-/// kept (crate::mechanic::ask_look) once the worker's tree that wrote it
-/// is gone.
+/// A card's patch: the file its `--patch` names, else the card's own copy
+/// (`patch`, gp_mcp::asks::patch_copy) or the copy its look kept
+/// (crate::mechanic::ask_look) once the worker's tree that wrote it is
+/// gone.
 pub(crate) fn card_patch(home: &Path, game: &str, a: &Value) -> Result<Vec<u8>, String> {
     let Some(p) = arg_values(a, "--patch").pop() else {
         return Err("its card names no --patch".into());
@@ -3315,6 +3327,7 @@ pub(crate) fn card_patch(home: &Path, game: &str, a: &Value) -> Result<Vec<u8>, 
         .join(id)
         .join("ask.patch");
     fs::read(&p)
+        .or_else(|e| a["patch"].as_str().map_or(Err(e), fs::read))
         .or_else(|_| fs::read(&kept))
         .map_err(|e| format!("its patch {p} can't be read: {e}"))
 }
@@ -5733,6 +5746,64 @@ mod tests {
         let w = row("clear-mugs");
         assert_eq!(w["status"], "in line");
         assert!(crate::mechanic::is_parked(&w));
+    }
+
+    /// The owner's case (2026-12-01, GitHub issue 85): DON'T LAND IT YET
+    /// with words naming what was still wrong left the row saying "You
+    /// said it looks good". The row's plain words and note carry what they
+    /// wrote and say the change is kept and waits; the row is parked
+    /// iterating as before. With no words the plain line is as it was.
+    #[test]
+    fn dont_land_it_yet_with_words_says_them_and_not_looks_good() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let f = home.join("mechanics/rooftop/queue.json");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(
+            &f,
+            json!([
+                {"mechanic": "chimney-smoke", "status": "in line", "note": "Its card waits for your YES"},
+                {"mechanic": "gutter", "status": "in line", "note": "Its card waits for your YES"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let now = gp_mcp::asks::now_ms();
+        let said = "the smoke rises now, but only its lower half fades";
+        test_card(
+            home,
+            1,
+            now - 1000,
+            "rooftop",
+            "chimney-smoke",
+            json!({"state": "no", "answered_ms": now, "keep_going": true, "words": said}),
+        );
+        test_card(
+            home,
+            2,
+            now - 999,
+            "rooftop",
+            "gutter",
+            json!({"state": "no", "answered_ms": now, "keep_going": true}),
+        );
+        settle_card_rows(home);
+        let q = crate::mechanic::session::read_queue(&f);
+        let plain = q[0]["plain"].as_str().unwrap();
+        assert!(!plain.contains("looks good"), "{plain}");
+        assert!(
+            plain.contains(said) && plain.contains("is kept") && plain.contains("waits"),
+            "{plain}"
+        );
+        let note = q[0]["note"].as_str().unwrap();
+        assert!(
+            note.contains(said) && note.contains("stays where it is"),
+            "{note}"
+        );
+        // What the button does to the row is as before.
+        assert_eq!(q[0]["status"], "in line");
+        assert_eq!(q[0]["iterating"], KEPT_GOING);
+        assert!(crate::mechanic::is_parked(&q[0]));
+        assert!(q[1]["plain"].as_str().unwrap().contains("looks good"));
     }
 
     /// The owner's case (2026-11-22): refusing a duplicate card sent its row

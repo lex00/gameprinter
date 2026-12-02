@@ -439,12 +439,17 @@ pub(crate) fn for_the_train(r: &Value) -> bool {
 /// test [`row_steps`] makes a step by and `gp mechanic queue` reports by.
 /// Ok with whether the person's turn woke it, else why not in words.
 /// `last` reads the last turn of the row's talk, only when the cheaper
-/// reasons don't settle it.
+/// reasons don't settle it. `card_in_play` says whether the row's card
+/// still waits for the person, holds their yes or runs on it, asked only
+/// of a row their words alone would open: such words start no worker, the
+/// card is theirs to answer first (GitHub issue 85: words on five rows
+/// with open cards sent each to a worker and left the cards up).
 pub(crate) fn row_open(
     s: &gp_mcp::steps::Settings,
     g: &str,
     r: &Value,
     last: impl FnOnce() -> Option<Value>,
+    card_in_play: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
     if !(s.games.is_empty() || s.games.iter().any(|x| x == g)) {
         return Err(format!(
@@ -493,6 +498,12 @@ pub(crate) fn row_open(
             "its status is {}: the runner takes rows that are next, or that the person answered in their talk",
             if status.is_empty() { "unset" } else { status }
         ));
+    }
+    if answered && !matches!(status, "next" | "agent working") && card_in_play() {
+        return Err(
+            "its card is in play: the person's words wait in its talk until the card is answered and settled"
+                .into(),
+        );
     }
     Ok(answered)
 }
@@ -555,12 +566,18 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             // Open by the one test (row_open); the talk is read only when
             // the cheaper reasons don't settle it.
             let mut talk = None;
-            let Ok(answered) = row_open(&s, g, &r, || {
-                let t = talk_of(paths, g, row);
-                let last = t.0.clone();
-                talk = Some(t);
-                last
-            }) else {
+            let Ok(answered) = row_open(
+                &s,
+                g,
+                &r,
+                || {
+                    let t = talk_of(paths, g, row);
+                    let last = t.0.clone();
+                    talk = Some(t);
+                    last
+                },
+                || crate::mechanic::session::card_in_play(&paths.home, g, row),
+            ) else {
                 continue;
             };
             let (last, turns) = talk.unwrap_or_else(|| talk_of(paths, g, row));
@@ -796,6 +813,16 @@ mod tests {
         assert!(named().is_empty(), "parked after the comment");
         std::fs::write(&talk, format!("{}{}", turn(2000), turn(4000))).unwrap();
         assert_eq!(named(), ["row:g/parked"], "a second comment");
+        // While the row's card is in play the comment starts no worker
+        // (words_on_a_row_with_an_open_card_start_no_worker); once the
+        // card is answered no, it does again.
+        let now = gp_mcp::asks::now_ms();
+        crate::serve::runner::test_card(&p.home, 1, now, "g", "parked", json!({"state": "open"}));
+        assert!(named().is_empty(), "its card is open");
+        let no = json!({"state": "no", "answered_ms": now});
+        crate::serve::runner::test_card(&p.home, 1, now, "g", "parked", no);
+        assert_eq!(named(), ["row:g/parked"], "its card was refused");
+        std::fs::remove_dir_all(gp_mcp::asks::dir(&p.home)).unwrap();
         // A row set in line with no park time of its own is parked now.
         let next = json!({"mechanic": "parked", "status": "next", "note": "card up"});
         write_queue(&q, std::slice::from_ref(&next)).unwrap();
