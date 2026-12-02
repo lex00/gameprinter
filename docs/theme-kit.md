@@ -575,7 +575,7 @@ The owner's rule for a ported game's characters (2026-11-28): each frame starts 
 | `approved/NAME.json` | `gp-approved 1`: `name`, `file`, `sha256`, `approved` (seconds since 1970); `from`: the picture it was copied from, its `cell`, the `run` and `sheets` folders, and, from the cell's enhance record beside it, the `prompt`, the `model` and the whole record as `made`; `replaced`: the picture it replaced (its kept `file` and `sha256`) and that one's record, or null |
 | `approved/replaced/NAME-SECONDS.png` | A picture an approval replaced, by the time it had been approved |
 
-Approving the same picture again changes nothing. `gp theme generate --enhance` then sends each cell's member's approved picture with its call, tagged by the member's name (lowercase, `_` for anything else; `@character` where that isn't a tag), with the line asking for the same character with only the pose changed. A cell from sheets written before cells named their member takes the approved member whose name starts its pose words. `--character TAG=FILE` overrides it: given, only its pictures go. A pose whose whole prompt the pose editor set keeps that prompt word for word, as with `--character`; the approved picture still goes with it. When an agent runs the call (`GP_CALLER`, `AI_AGENT` or `CLAUDECODE` set) and the cell's character has a pose approved in the pose editor, the cell's prompt is that approved pose's prompt with only the pose sentence (the one beginning "Pose and expression") changed: a pose with no prompt kept gets it, with the pose sentence gp wrote for the cell, and its record (`RUN/poses/CELL.toml`) names the approved pose as `copied_from`; a kept prompt, `--enhance-words` or `--enhance-add` that adds or drops a sentence outside the pose sentence is refused with each sentence listed, in a dry run too. A prompt the person set in the pose editor is theirs and is sent as it is ([the pose editor](mechanic-page.md#the-pose-editor-not-built-yet); `gp_mcp::pose::worker_prompt`). The code is `crates/gp-cli/src/theme_approve.rs`; `theme_approve::tests::an_approved_character_goes_with_each_of_its_frames` checks it.
+Approving the same picture again changes nothing. `gp theme generate --enhance` then sends each cell's member's approved picture with its call, tagged by the member's name (lowercase, `_` for anything else; `@character` where that isn't a tag), with the line asking for the same character with only the pose changed. A cell from sheets written before cells named their member takes the approved member whose name starts its pose words. `--character TAG=FILE` overrides it: given, only its pictures go. A pose whose whole prompt the pose editor set keeps that prompt word for word, as with `--character`; the approved picture still goes with it. When an agent runs the call (`GP_CALLER`, `AI_AGENT` or `CLAUDECODE` set) and the cell's character has a pose approved in the pose editor, the cell's prompt is that approved pose's prompt with only the pose sentence (the one beginning "Pose and expression") changed: a pose with no prompt kept gets it, with the pose sentence gp wrote for the cell, and its record (`RUN/poses/CELL.toml`) names the approved pose as `copied_from`; a kept prompt, `--enhance-words` or `--enhance-add` that adds or drops a sentence outside the pose sentence is refused with each sentence listed, in a dry run too. An approved pose's record also keeps the prompt and references of the call that made its picked picture (`approved_prompt`, `approved_refs`), so a prompt edited after approval is never taken for the picture's own. A prompt the person set in the pose editor is theirs and is sent as it is ([the pose editor](mechanic-page.md#the-pose-editor); `gp_mcp::pose::worker_prompt`). The code is `crates/gp-cli/src/theme_approve.rs`; `theme_approve::tests::an_approved_character_goes_with_each_of_its_frames` checks it.
 
 ### Errors and refunds
 
@@ -656,6 +656,58 @@ gp theme approve GAME --character roofer A01 --style chalk               # the p
 The state is `RUN/characters/NAME/state.json` (RUN is generate's run folder, `$GP_HOME/work/theme-runs/GAME/STYLE` unless `--run`; the sheets are `RUN/sheets` unless `--sheets`). Each run starts at the first step not done, or at `--from STEP`, which does that step and every later one again. One member that stops doesn't stop the next. The plan's `--again` and `--kind` are refused without a plan, and the flow's `--theme`, `--style`, `--sheets`, `--run`, `--rom`, `--from` and `--bank` with one. Tests: `theme_character::tests::a_character_goes_from_its_original_to_the_page_one_resumable_step_at_a_time` (two cast members of a made-up game and a stand-in image model: the steps in order, each reference's approval stop and the run that goes on from the state file, a frame with the key colour left made again within the budget, and coverage clean for both) and `a_frame_that_keeps_failing_is_left_to_the_person_and_the_budget_holds`.
 
 Each member also has a row in the game's quest log, `theme-STYLE-NAME`, so the loop's runner can drive the cast a member at a time. A run files the row unless the log has it (in the same way as `gp mechanic propose`), with what would measure it: the member's `state.json` with the coverage step done and none of its cells on the sheets' make-again list. The run then moves the row with the flow. While the flow stops at the reference (the cost's yes or the approval, both the person's), the row is parked in line on `later`, and it goes back to next once the flow is past that. When the measure reads done, the run sets the row done; it leaves a done row as it is, and a dry run files no row. Test: `a_cast_files_one_quest_row_per_member_closed_by_its_flow`.
+
+### Prompts in layers
+
+A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).
+
+The layers are files in the run folder, under `prompts/`:
+
+| File | Holds |
+|---|---|
+| `prompts/theme.toml` | `global`, the words every pose sends; `[refs]`, one text per reference by its tag (`face`, `outline`, `look`); `order`, the parts in the order they are sent, when it differs from the usual one |
+| `prompts/scenes/NAME.toml` | A scene's framing: `proportions` (which parts of the body the picture holds) and `only` (what to leave out of the picture) |
+| `prompts/characters/NAME.toml` | A character's `description`, and its `look_features`, which go where the look text says `{look_features}` |
+| `prompts/history.jsonl` | Every save of a layer, a line each: the layer, its words, when, and who saved it (`person`, `worker`, `migration`) |
+| `prompts/drafts.json` | A layer's words being tried and not saved yet |
+
+A pose's record (`poses/CELL.toml`) names its scene and character under `[layers]` and keeps the parts that are its own: `pose` (the pose sentence), `extra` (its additions, sent last), `off` (shared parts it leaves out) and `replace` (shared parts it words for itself, by slot). A record with no `[layers]` keeps its whole prompt as before, and both kinds live in one run.
+
+The parts are sent in this order, one a line, empty ones left out: `global`, `character`, `ref.face`, `ref.outline`, `scene.proportions`, `ref.look`, `pose`, `scene.only`, `extra`. Four rules decide the text:
+
+- A reference's part goes only when the call sends that reference, so a pose whose look was taken off sends no sentence about `@look`.
+- A part in the pose's `off` is left out.
+- A part in the pose's `replace` is the pose's words in place of the layer's.
+- The same layers, the same record and the same references give the same text. `gp theme generate` and the pose editor both compose it with `layers::compose`, which also says which layer each part came from.
+
+Saving a layer writes its file and a line of the history. It makes no call and writes no pose's record. Every pose that uses the layer sends the new words at its next call. An approved pose keeps its picture, and the pose editor marks it as made with older words (the layers whose words are no longer in the prompt that made the picture).
+
+Three commands read and write them:
+
+| Command | What it does |
+|---|---|
+| `gp theme prompts plan GAME THEME` | Prints how the run's whole prompts lift into layers and writes nothing |
+| `gp theme prompts migrate GAME THEME` | Writes that plan. Refused when the run has layers already, unless `--replace` |
+| `gp theme prompts show GAME THEME [CELL]` | Prints the layers, or one pose's composed prompt with each part under the layer it came from |
+
+`plan` and `migrate` take the same arguments. `--character NAME=CELLS` and `--scene NAME=CELLS` (each repeated) say which poses are whose: CELLS is a comma list of cells, and `R*` is every cell that starts with R. A pose no flag names takes its character from the sheets as the pose editor groups sprites (its cast member, else the name its pose words share with another cell's, else its label, else its slot) and its label as its scene. `--global-add SENTENCE` puts a sentence last in the global words.
+
+The plan reads each prompt sentence by sentence:
+
+1. The sentences a pose begins with that most poses have, and that every character's poses say, are the global words.
+2. A sentence that names `@face`, `@outline` or `@look` is that reference's text. The look text of the two characters with the most poses gives the shared text, with `{look_features}` where they differ.
+3. Before the pose sentence, a character's own sentences are its description, and the ones two characters share are the scene's proportions.
+4. After the pose sentence, what a scene's poses say first (two poses or more) is the scene's `only`, and the rest are the pose's additions.
+
+With poses of one character only, rule 1 has nothing to tell the theme's words from that character's description, since every sentence most poses begin with is said by the one character. All of them go to the global words, the plan's report says so, and the description is moved to the character's own words by hand before a second character is added.
+
+Where a part has several wordings, the most common becomes the layer's text. A pose with another wording keeps it as a replaced part and is listed, so the person can clean them one at a time. Nothing is unified without being said. Each layered pose must then compose to exactly the prompt it has today, runs of space counted as one. A pose that does not (its sentences are in another order, or it names a reference its call does not send) keeps its whole prompt and is listed with why. The sentence given with `--global-add` is added after that check, and the plan says so: every layered pose's next call gains it, and a pose that had it among its own additions no longer repeats it.
+
+`migrate` writes the `prompts/` folder and, in each layered pose's record, its `[layers]` table. It leaves every record's `prompt`, picked candidate and approval as they are, and touches no picture and no candidate file. It makes no call.
+
+A worker's call (`gp theme generate --enhance` run by an agent) for a layered pose sends the composed prompt and may change only the pose's own slots. A pose with no pose sentence yet takes the call's, and a line given with `--enhance-add` joins the pose's additions. `--enhance-words` is refused for it, since a whole prompt would replace the global, scene, character and reference words too. A change to a shared layer is the person's, made in the pose editor ([docs/mechanic-page.md](mechanic-page.md), "The pose editor"). The person's own GENERATE there is never refused: a whole prompt typed for a layered pose makes it a whole-prompt pose again.
+
+A layer's draft (`prompts/drafts.json`) changes no pose's prompt. The pose editor can try it on one pose, whose call then composes with the draft in place of the saved words, and afterwards save it for every pose, keep it for that pose alone (it becomes the pose's replaced part) or drop it.
 
 ### Tests
 

@@ -1136,6 +1136,11 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/pose-parts.js") => {
             page("pose-parts.js", "text/javascript; charset=utf-8")
         }
+        // The composed view, the layer editor and the PROMPTS list (GitHub
+        // issue 95).
+        ("GET" | "HEAD", "/pose-layers.js") => {
+            page("pose-layers.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/api/themes") => Ok(Response::json(&themes(s))),
         // THEMES's own routes (crate::theme_serve).
         (_, p) if p.starts_with("/api/themes/") && s.rebuild.is_some() => {
@@ -1861,41 +1866,27 @@ fn poses_route(
         // The pictures the pose's next call sends, as the run's options
         // say now (owner 2026-11-29: the face was dropped but @server still
         // showed): @orig, @outline with --silhouette, and each TAG=FILE.
+        let refs = pose_sent(&run, cell);
+        // A pose that composes its prompt from the theme's layers (GitHub
+        // issue 95): the prompt shown is the composed one, with each
+        // part's layer beside it.
+        if let Some(view) = gp_mcp::layers::view(&run, cell, &refs) {
+            v["prompt"] = view["text"].clone();
+            v["layered"] = view;
+        }
         if let Ok(a) = enhance_args(&run) {
             let mine = pose_settings(&run, cell);
-            let mut refs = vec!["orig".to_owned()];
-            if mine.outline.unwrap_or(a.silhouette) {
-                refs.push("outline".to_owned());
-            }
-            let run_tags: Vec<String> = a
-                .face
-                .iter()
-                .chain(&a.character)
-                .chain(&a.shape)
-                .chain(&a.with)
-                .filter_map(|kv| kv.split_once('=').map(|(t, _)| t.to_owned()))
-                .collect();
-            if mine.run_refs {
-                refs.extend(run_tags.iter().cloned());
-            }
+            let run_tags = run_ref_tags(&a);
             if let Some(l) = &mine.look {
-                refs.push("look".to_owned());
                 v["look"] = json!(l);
             }
             if let Some(f) = &mine.face {
-                refs.push("face".to_owned());
                 v["face"] = json!(f);
-            }
-            for (tag, _) in mine.extra.iter().filter_map(|e| extra_file(&run, e)) {
-                refs.push(tag);
             }
             v["extra"] = json!(mine.extra);
             v["outline_on"] = json!(mine.outline.unwrap_or(a.silhouette));
             v["run_refs_on"] = json!(mine.run_refs);
             v["run_tags"] = json!(run_tags);
-            for p in pose_refs(&run, cell) {
-                refs.push(format!("pose_{p}"));
-            }
             // A reference the prompt names and the call doesn't send (a
             // sentence left when its reference was taken off), said before
             // GENERATE; it stops nothing.
@@ -1908,6 +1899,13 @@ fn poses_route(
         v["parts"] = parts;
         v["part_size"] = part_size;
         v["ref_files"] = json!(ref_files(&run));
+        // The longest prompt each model the editor offers takes, so the
+        // page counts against gp's own numbers and keeps none of its own.
+        v["limits"] = POSE_MODELS
+            .iter()
+            .map(|m| ((*m).to_owned(), json!(crate::theme_runway::prompt_limit(m))))
+            .collect::<serde_json::Map<String, Value>>()
+            .into();
         v["pose_refs"] = json!(pose_refs(&run, cell));
         v["shared_pictures"] = json!(pose_shared(&run, cell));
         v["making"] = fs::read_to_string(making_path(&run, cell))
@@ -1962,6 +1960,56 @@ fn poses_route(
                 Err(e) => Response::error(409, &e),
             }
         }
+        // The theme's prompt layers (GitHub issue 95; gp_mcp::layers): the
+        // PROMPTS list, a layer saved for every pose that uses it, a draft
+        // kept or dropped, older words brought back. None of them makes a
+        // call: a pose composes from the new words at its next GENERATE.
+        ("GET" | "HEAD", ["prompts"]) => Response::json(&prompts_overview(&run)),
+        ("POST", ["prompts", what @ ("save" | "draft" | "restore")]) => {
+            use gp_mcp::layers;
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let Some(key) = v["key"].as_str().filter(|k| !k.is_empty()) else {
+                return Response::error(400, "say which layer (key)");
+            };
+            let done = match *what {
+                "save" => match v["text"].as_str() {
+                    Some(t) => layers::save(&run, key, t, "person")
+                        // A saved layer's draft is done with.
+                        .and_then(|_| layers::set_draft(&run, key, None, None)),
+                    None => Err("say the layer's words (text)".to_owned()),
+                },
+                "draft" => layers::set_draft(&run, key, v["text"].as_str(), v["cell"].as_str()),
+                _ => match v["sha256"].as_str() {
+                    Some(sha) => layers::restore(&run, key, sha, "person").map(|_| ()),
+                    None => Err("say which version (sha256)".to_owned()),
+                },
+            };
+            match done {
+                Ok(()) => Response::json(&prompts_overview(&run)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
+        ("POST", [cell, "own"]) => {
+            // The pose's own parts of its composed prompt: its pose
+            // sentence, its additions, the shared parts it leaves out or
+            // words for itself, its scene and character.
+            match serde_json::from_slice::<gp_mcp::layers::Own>(body)
+                .map_err(|e| format!("the pose's own parts: {e}"))
+                .and_then(|own| gp_mcp::layers::set_own(&run, cell, &own))
+            {
+                Ok(_) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
+        ("POST", [cell, "keep-draft"]) => {
+            // KEEP FOR THIS POSE ONLY: a layer's draft becomes this pose's
+            // own wording of that part, and the draft is dropped.
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match gp_mcp::layers::keep_draft_for(&run, cell, v["key"].as_str().unwrap_or("")) {
+                Ok(_) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
         ("POST", [cell, "line"]) => {
             // The pose's own words, the one part of a character's pose
             // edited per pose.
@@ -1996,7 +2044,20 @@ fn poses_route(
                 .collect();
             // A character's pose sends its pose line alone; its prompt is
             // made of its character's words and that line.
+            // A pose composed from the theme's layers sends its own parts
+            // (its pose sentence and additions), and `try` names a layer
+            // whose draft this one call composes with.
+            let layered = gp_mcp::layers::of(&run, cell).is_some();
             let words = match v["pose_line"].as_str() {
+                _ if layered => Words::Own {
+                    pose: v["pose"].as_str().map(str::to_owned),
+                    extra: v["extra"].as_str().map(str::to_owned),
+                    prompt: v["prompt"].as_str().map(str::to_owned),
+                    try_layer: v["try"]
+                        .as_str()
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned),
+                },
                 Some(l) => Words::PoseLine(
                     v["character"].as_str().map_or_else(
                         || {
@@ -2115,6 +2176,61 @@ fn poses_route(
         }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+/// The models the pose editor's GENERATE offers (mechanic/pose-editor.js,
+/// MODELS).
+const POSE_MODELS: [&str; 6] = [
+    "gpt_image_2",
+    "nano_banana_2.1",
+    "seedream5.5",
+    "gemini_image3.1_flash",
+    "gen4_image",
+    "gen4_image_turbo",
+];
+
+/// The tags of the run's own reference pictures (`--face`, `--character`,
+/// `--shape`, `--with`), as its last enhance run named them.
+fn run_ref_tags(a: &crate::theme_generate::GenerateArgs) -> Vec<String> {
+    a.face
+        .iter()
+        .chain(&a.character)
+        .chain(&a.shape)
+        .chain(&a.with)
+        .filter_map(|kv| kv.split_once('=').map(|(t, _)| t.to_owned()))
+        .collect()
+}
+
+/// The references a pose's next call sends, by tag, as the run's options
+/// and the pose's own settings say now: @orig always, @outline with
+/// --silhouette, the run's pictures, its look, its face, its extra
+/// pictures and each other pose it sends. `["orig"]` for a run with no
+/// enhance options kept.
+pub(crate) fn pose_sent(run: &Path, cell: &str) -> Vec<String> {
+    let mut refs = vec!["orig".to_owned()];
+    let Ok(a) = enhance_args(run) else {
+        return refs;
+    };
+    let mine = pose_settings(run, cell);
+    if mine.outline.unwrap_or(a.silhouette) {
+        refs.push("outline".to_owned());
+    }
+    if mine.run_refs {
+        refs.extend(run_ref_tags(&a));
+    }
+    if mine.look.is_some() {
+        refs.push("look".to_owned());
+    }
+    if mine.face.is_some() {
+        refs.push("face".to_owned());
+    }
+    for (tag, _) in mine.extra.iter().filter_map(|e| extra_file(run, e)) {
+        refs.push(tag);
+    }
+    for p in pose_refs(run, cell) {
+        refs.push(format!("pose_{p}"));
+    }
+    refs
 }
 
 /// A reference picture a pose's call sends, by its tag (owner
@@ -2866,6 +2982,20 @@ fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, Strin
 enum Words {
     Prompt(String),
     PoseLine(String, String),
+    /// A layered pose's GENERATE: its own parts where given, a whole
+    /// prompt where the page sent one, and the layer whose draft is tried.
+    Own {
+        pose: Option<String>,
+        extra: Option<String>,
+        prompt: Option<String>,
+        try_layer: Option<String>,
+    },
+}
+
+/// The PROMPTS list of a run: its layers with who uses each, or `{"layers":
+/// null}` for a run whose prompts are not in layers.
+fn prompts_overview(run: &Path) -> Value {
+    gp_mcp::layers::overview(run, &|c| pose_sent(run, c)).unwrap_or_else(|| json!({"layers": null}))
 }
 
 /// GENERATE: the pose's whole prompt kept in its record (refused when a
@@ -2908,16 +3038,69 @@ fn pose_generate(
                 .into(),
         );
     }
+    let mut try_layer = None;
+    // Whether the pose still composes from the layers after these words.
+    let mut composed = false;
     match words {
-        Words::Prompt(p) => pose::set_prompt(run, cell, p)?,
-        Words::PoseLine(c, l) => pose::set_pose_line(run, cell, c, l)?,
-    };
+        Words::Prompt(p) => {
+            pose::set_prompt(run, cell, p)?;
+        }
+        Words::PoseLine(c, l) => {
+            pose::set_pose_line(run, cell, c, l)?;
+        }
+        Words::Own {
+            pose: sentence,
+            extra,
+            prompt,
+            try_layer: t,
+        } => {
+            use gp_mcp::layers;
+            composed = true;
+            if sentence.is_some() || extra.is_some() {
+                layers::set_own(
+                    run,
+                    cell,
+                    &layers::Own {
+                        pose: sentence.clone(),
+                        extra: extra.clone(),
+                        ..layers::Own::default()
+                    },
+                )?;
+            } else if let Some(p) = prompt {
+                // A whole prompt typed for a layered pose: the composed
+                // words again change nothing; any other words become the
+                // pose's own whole prompt (the person is never refused).
+                let now = layers::prompt(run, cell, &pose_sent(run, cell))
+                    .map(|c| c.text)
+                    .unwrap_or_default();
+                if layers::plain(p) != layers::plain(&now) {
+                    if p.trim().is_empty() {
+                        return Err(format!("{cell}: an empty prompt sends nothing to draw"));
+                    }
+                    layers::flatten(run, cell, p)?;
+                    composed = false;
+                }
+            }
+            if composed {
+                try_layer.clone_from(t);
+                // A draft that can't be tried on this pose is said before
+                // anything is paid.
+                if let Some(k) = t {
+                    layers::prompt_trying(run, cell, &pose_sent(run, cell), k)?;
+                }
+            }
+        }
+    }
     // The words are the person's: kept as theirs, so no worker's call is
     // held to the character's approved prompt for them, and the call below
-    // is theirs too (GitHub issue 91: the person may edit anything).
-    pose::by_person(run, cell, &pose::same_character(&run.join("sheets"), cell))?;
+    // is theirs too (GitHub issue 91: the person may edit anything). A
+    // pose composed from the layers has no whole prompt to mark.
+    if !composed {
+        pose::by_person(run, cell, &pose::same_character(&run.join("sheets"), cell))?;
+    }
     let mut a = enhance_args(run)?;
     a.person = true;
+    a.try_layer = try_layer;
     a.only = vec![cell.to_owned()];
     let mine = pose_settings(run, cell);
     a.silhouette = mine.outline.unwrap_or(a.silhouette);
@@ -3828,6 +4011,28 @@ mod tests {
         assert_eq!(get(&srv, "/api/screen/sprite-runs").0, 400);
     }
 
+    /// GitHub issue 95, landing 3: a pose's reply names the longest
+    /// prompt each model the editor offers takes, from gp's own numbers,
+    /// so the page disables a model the prompt is too long for.
+    #[test]
+    fn a_poses_reply_names_each_models_prompt_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let (st, body) = get(&srv, "/api/poses/R01?look=chalk");
+        assert_eq!(st, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let limits = v["limits"].as_object().unwrap();
+        assert_eq!(limits.len(), POSE_MODELS.len());
+        for m in POSE_MODELS {
+            assert_eq!(
+                limits[m],
+                json!(crate::theme_runway::prompt_limit(m)),
+                "{m}"
+            );
+        }
+        assert!(limits["gen4_image"].as_u64().unwrap() < limits["seedream5.5"].as_u64().unwrap());
+    }
+
     /// The pose editor's routes (pose-editor): a pose's original at 4x,
     /// GENERATE refused before the run's first enhance round, APPROVE
     /// locking the picked candidate, and GENERATE refused once it is locked.
@@ -4269,7 +4474,7 @@ mod tests {
     /// where there is no node.
     #[test]
     fn the_pose_editor_removes_each_reference_and_shows_a_pose_by_its_parts() {
-        for name in ["pose-refs", "pose-parts"] {
+        for name in ["pose-refs", "pose-parts", "pose-layers"] {
             let test = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../mechanic")
                 .join(format!("{name}.test.mjs"));
@@ -4301,11 +4506,417 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/pose-editor.js"),
         )
         .unwrap();
-        assert!(page.contains("\"./pose-refs.js\"") && page.contains("\"./pose-parts.js\""));
+        assert!(
+            page.contains("\"./pose-refs.js\"")
+                && page.contains("\"./pose-parts.js\"")
+                && page.contains("\"./pose-layers.js\"")
+        );
     }
 
     /// A server over a temp home with the session `walk` open and a quest
     /// log, its page in `page/` and no player built.
+    /// A made-up run whose prompts are in layers (GitHub issue 95): two
+    /// poses of a baker and one of a cat, each record holding its own parts
+    /// under `[layers]`, R01 approved on a picture made with the words the
+    /// layers hold now.
+    fn layered_run(srv: &Server, d: &Path) -> PathBuf {
+        use gp_mcp::{layers, pose};
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        let sheets = json!({"sheets": [{"id": "sheet-01", "cells": [
+            {"cell": "R01", "slot": "entity.baker", "label": "baker", "pose": "stands, arms down"},
+            {"cell": "R02", "slot": "entity.baker", "label": "baker", "pose": "kneads the dough"},
+            {"cell": "S01", "slot": "entity.cat", "label": "cat", "pose": "sleeps"},
+        ]}]});
+        fs::write(run.join("sheets/sheets.json"), sheets.to_string()).unwrap();
+        let mut l = layers::Layers::default();
+        l.theme.global = "@orig is 8-bit art; redraw it in chalk.".into();
+        l.theme
+            .refs
+            .insert("outline".into(), "@outline is his silhouette.".into());
+        for (name, words) in [
+            ("baker", "He is a baker: a tall white hat, a blue apron."),
+            ("cat", "It is a cat: grey, curled up."),
+        ] {
+            l.characters.insert(
+                name.into(),
+                layers::Words {
+                    name: name.into(),
+                    description: words.into(),
+                    look_features: String::new(),
+                },
+            );
+        }
+        l.scenes.insert(
+            "bakery".into(),
+            layers::Scene {
+                name: "bakery".into(),
+                proportions: "Keep @orig's proportions.".into(),
+                only: "Only him in the picture.".into(),
+            },
+        );
+        layers::write(&run, &l).unwrap();
+        for (cell, character, words) in [
+            ("R01", "baker", "Pose and expression, as in @orig: stands."),
+            ("R02", "baker", "Pose and expression, as in @orig: kneads."),
+            ("S01", "cat", "Pose and expression, as in @orig: sleeps."),
+        ] {
+            let r = pose::Record {
+                cell: cell.into(),
+                model: "seedream5.5".into(),
+                layers: Some(layers::PoseLayers {
+                    scene: "bakery".into(),
+                    character: character.into(),
+                    pose: words.into(),
+                    ..layers::PoseLayers::default()
+                }),
+                ..pose::Record::default()
+            };
+            pose::write(&run, &r).unwrap();
+        }
+        // R01's approved picture, made with the words the layers hold now.
+        let made_with = layers::prompt(&run, "R01", &["orig".to_owned()])
+            .unwrap()
+            .text;
+        let pic = d.join("layered.png");
+        fs::write(&pic, b"approved picture").unwrap();
+        pose::add_candidate(
+            &run,
+            "R01",
+            &pic,
+            &pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: &made_with,
+                refs: vec!["orig".into()],
+            },
+        )
+        .unwrap();
+        pose::approve(&run, "R01", None).unwrap();
+        run
+    }
+
+    /// What a test reads of a run to see that nothing was made: its
+    /// candidates and whether any pose has a GENERATE's marker.
+    fn nothing_made(run: &Path) -> (usize, bool) {
+        use gp_mcp::pose;
+        let cands = ["R01", "R02", "S01"]
+            .iter()
+            .map(|c| pose::candidates(run, c).len())
+            .sum();
+        let making = ["R01", "R02", "S01"]
+            .iter()
+            .any(|c| making_path(run, c).exists());
+        (cands, making)
+    }
+
+    /// GitHub issue 95, landing 5: a character's words saved once change
+    /// the prompt of every pose of his, the open one and the approved one
+    /// alike, and of no other character's; the save makes no call, adds no
+    /// candidate and leaves the approved pose's picture and record words;
+    /// the approved pose is listed as made with older words; the PROMPTS
+    /// list counts who uses the layer.
+    #[test]
+    fn saving_a_characters_words_changes_every_open_pose_of_his_and_makes_no_call() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = layered_run(&srv, d.path());
+        let pose_of = |cell: &str| -> Value {
+            let (st, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
+            assert_eq!(st, 200, "{b}");
+            serde_json::from_str(&b).unwrap()
+        };
+        let prompt = |cell: &str| pose_of(cell)["prompt"].as_str().unwrap().to_owned();
+        let (one, two, cat) = (prompt("R01"), prompt("R02"), prompt("S01"));
+        assert_eq!(
+            two,
+            "@orig is 8-bit art; redraw it in chalk.\nHe is a baker: a tall white hat, a blue apron.\nKeep @orig's proportions.\nPose and expression, as in @orig: kneads.\nOnly him in the picture."
+        );
+        let before = nothing_made(&run);
+        let approved_before = pose::read(&run, "R01").unwrap();
+
+        let (st, b) = get(&srv, "/api/poses/prompts?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let list: Value = serde_json::from_str(&b).unwrap();
+        let row = |v: &Value, key: &str| -> Value {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap_or_else(|| panic!("no {key} in {v}"))
+                .clone()
+        };
+        assert_eq!(
+            row(&list, "character:baker")["used_by"],
+            json!(["R01", "R02"])
+        );
+        assert_eq!(row(&list, "character:baker")["approved"], json!(["R01"]));
+        assert_eq!(row(&list, "global")["used_by"].as_array().unwrap().len(), 3);
+        assert_eq!(row(&list, "character:baker")["older"], json!([]));
+
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/save?look=chalk",
+            json!({"key": "character:baker", "text": "He is a baker: a tall white hat, a red apron."}),
+        );
+        assert_eq!(st, 200, "{v}");
+        for (cell, was) in [("R01", &one), ("R02", &two)] {
+            assert_eq!(
+                prompt(cell),
+                was.replace("a blue apron", "a red apron"),
+                "{cell}"
+            );
+        }
+        assert_eq!(prompt("S01"), cat);
+        // No call, no candidate, and the approved pose as it was.
+        assert_eq!(nothing_made(&run), before);
+        assert_eq!(pose::read(&run, "R01").unwrap(), approved_before);
+        // The approved picture was made with the older words, and says so.
+        assert_eq!(row(&v, "character:baker")["older"], json!(["R01"]));
+        assert_eq!(
+            pose_of("R01")["layered"]["older"],
+            json!(["character:baker"])
+        );
+        assert_eq!(pose_of("R02")["layered"]["older"], json!([]));
+        // The save is in the layer's history, after the words it replaced.
+        let versions = row(&v, "character:baker")["versions"].clone();
+        assert_eq!(versions.as_array().unwrap().len(), 2, "{versions}");
+        assert_eq!(versions[0]["approved_made_with"], 1);
+        assert_eq!(versions[1]["current"], true);
+
+        // Older words brought back are a new version, and the approved
+        // pose is no longer behind.
+        let old = versions[0]["sha256"].as_str().unwrap();
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/restore?look=chalk",
+            json!({"key": "character:baker", "sha256": old}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(
+            row(&v, "character:baker")["versions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(row(&v, "character:baker")["older"], json!([]));
+        assert_eq!(prompt("R02"), two);
+        // Refusals say why: no key, an unknown layer, empty global words.
+        let (st, _) = post(
+            &srv,
+            "/api/poses/prompts/save?look=chalk",
+            json!({"text": "x"}),
+        );
+        assert_eq!(st, 400);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/save?look=chalk",
+            json!({"key": "weather", "text": "rain"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/save?look=chalk",
+            json!({"key": "global", "text": "  "}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(nothing_made(&run), before);
+        // A theme whose prompts are in no layers has no list.
+        let (st, b) = get(&srv, "/api/poses/prompts?look=ink");
+        assert_eq!(st, 200, "{b}");
+        assert!(serde_json::from_str::<Value>(&b).unwrap()["layers"].is_null());
+    }
+
+    /// GitHub issue 95, landing 7: a layer's draft changes no pose's prompt
+    /// while it is a draft; tried on one pose it composes that pose's
+    /// prompt alone; saved, it is every user's words and the draft is gone.
+    /// Keeping or dropping a draft makes no call.
+    #[test]
+    fn a_draft_tried_on_one_pose_changes_no_other_until_saved() {
+        use gp_mcp::layers;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = layered_run(&srv, d.path());
+        let pose_of = |cell: &str| -> Value {
+            let (_, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
+            serde_json::from_str(&b).unwrap()
+        };
+        let prompt = |cell: &str| pose_of(cell)["prompt"].as_str().unwrap().to_owned();
+        let (one, two) = (prompt("R01"), prompt("R02"));
+        let before = nothing_made(&run);
+        let draft = "He is a baker: a tall white hat, a green apron.";
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/draft?look=chalk",
+            json!({"key": "character:baker", "text": draft, "cell": "R02"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let row = v["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == "character:baker")
+            .unwrap();
+        assert_eq!(row["draft"], draft);
+        assert_eq!(row["draft_cell"], "R02");
+        assert!(row["text"].as_str().unwrap().contains("a blue apron"));
+        // No pose's prompt changed, and each pose of his shows the draft.
+        assert_eq!((prompt("R01"), prompt("R02")), (one.clone(), two.clone()));
+        assert_eq!(
+            pose_of("R02")["layered"]["drafts"]["character:baker"],
+            json!({"text": draft, "cell": "R02"})
+        );
+        assert!(pose_of("S01")["layered"]["drafts"]["character:baker"].is_null());
+        // Tried on R02: that call's words have the draft, and still no
+        // other pose's do.
+        let sent = pose_sent(&run, "R02");
+        let tried = layers::prompt_trying(&run, "R02", &sent, "character:baker").unwrap();
+        assert_eq!(tried.text, two.replace("a blue apron", "a green apron"));
+        assert_eq!(layers::prompt(&run, "R02", &sent).unwrap().text, two);
+        assert_eq!(prompt("R01"), one);
+        // The cat uses no baker's words: its draft can't be tried there.
+        assert!(layers::prompt_trying(&run, "S01", &sent, "character:baker").is_err());
+        // A draft that names no layer is refused.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/draft?look=chalk",
+            json!({"key": "weather", "text": "rain"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        // Saved: every pose of his has the words, and the draft is gone.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/save?look=chalk",
+            json!({"key": "character:baker", "text": draft}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(prompt("R01"), one.replace("a blue apron", "a green apron"));
+        assert_eq!(prompt("R02"), two.replace("a blue apron", "a green apron"));
+        assert!(layers::drafts(&run).is_empty());
+        // Another draft, dropped: nothing changes.
+        let (st, _) = post(
+            &srv,
+            "/api/poses/prompts/draft?look=chalk",
+            json!({"key": "global", "text": "Redraw @orig in ink."}),
+        );
+        assert_eq!(st, 200);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prompts/draft?look=chalk",
+            json!({"key": "global", "text": null}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert!(layers::drafts(&run).is_empty());
+        assert!(prompt("R02").starts_with("@orig is 8-bit art; redraw it in chalk."));
+        assert_eq!(nothing_made(&run), before);
+    }
+
+    /// GitHub issue 95, landing 8: a pose switches a shared part off for
+    /// itself, words one for itself, and keeps a layer's draft for itself
+    /// alone; the other poses and the layers stay as they are, an approved
+    /// pose's own parts are locked, and none of it makes a call.
+    #[test]
+    fn a_pose_can_switch_off_a_shared_part_for_itself_from_the_page() {
+        use gp_mcp::layers;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = layered_run(&srv, d.path());
+        let prompt = |cell: &str| -> String {
+            let (_, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
+            serde_json::from_str::<Value>(&b).unwrap()["prompt"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (one, two, cat) = (prompt("R01"), prompt("R02"), prompt("S01"));
+        let before = nothing_made(&run);
+        let kept = layers::read(&run).unwrap();
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/own?look=chalk",
+            json!({"off": ["scene.only"], "extra": "Flour on his hands."}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let now = v["prompt"].as_str().unwrap();
+        assert!(!now.contains("Only him in the picture."), "{now}");
+        assert!(now.ends_with("Flour on his hands."), "{now}");
+        let left: Vec<&str> = v["layered"]["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["why"] == "off")
+            .filter_map(|x| x["slot"].as_str())
+            .collect();
+        assert_eq!(left, ["scene.only"]);
+        // Its own wording of the scene's proportions; the pose sentence
+        // and the additions given before stay.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/own?look=chalk",
+            json!({"replace": {"scene.proportions": "Keep his head large."}}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let now = v["prompt"].as_str().unwrap();
+        assert!(now.contains("Keep his head large.") && !now.contains("Keep @orig's proportions."));
+        assert!(now.contains("as in @orig: kneads.") && now.ends_with("Flour on his hands."));
+        // A layer's draft kept for this pose only.
+        let (st, _) = post(
+            &srv,
+            "/api/poses/prompts/draft?look=chalk",
+            json!({"key": "character:baker", "text": "He is a baker with a beard."}),
+        );
+        assert_eq!(st, 200);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/keep-draft?look=chalk",
+            json!({"key": "character:baker"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert!(
+            v["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("He is a baker with a beard.")
+        );
+        assert_eq!(
+            v["layered"]["replace"]["character"],
+            "He is a baker with a beard."
+        );
+        assert!(layers::drafts(&run).is_empty());
+        // No other pose and no layer changed.
+        assert_eq!((prompt("R01"), prompt("S01")), (one, cat));
+        assert_eq!(layers::read(&run).unwrap(), kept);
+        // Back on: the pose sends the shared words again.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/own?look=chalk",
+            json!({"off": [], "replace": {}, "extra": ""}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["prompt"].as_str().unwrap(), two);
+        // Refused: a slot that is the pose's own, a scene the theme doesn't
+        // keep, an approved pose, a draft that isn't there.
+        for (cell, body) in [
+            ("R02", json!({"off": ["pose"]})),
+            ("R02", json!({"scene": "cellar"})),
+            ("R01", json!({"extra": "A new hat."})),
+        ] {
+            let (st, v) = post(&srv, &format!("/api/poses/{cell}/own?look=chalk"), body);
+            assert_eq!(st, 409, "{cell}: {v}");
+        }
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/keep-draft?look=chalk",
+            json!({"key": "global"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(nothing_made(&run), before);
+    }
+
     fn server(d: &Path) -> Server {
         let p = paths(d);
         let repo = d.join("repo");

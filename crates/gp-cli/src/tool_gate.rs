@@ -287,13 +287,29 @@ fn tail_text(what: &str, all: &str) -> String {
     )
 }
 
-/// The tests cargo's output says failed, by their paths, so a FAIL line
-/// names them.
+/// The start of the line a failed lane's command ends its words with:
+/// the two files its whole output is kept in.
+pub(crate) const KEPT_IN: &str = "its whole output is kept in ";
+
+/// The tests cargo's output says failed, by their paths, each once, so a
+/// FAIL line names them: `test PATH ... FAILED`, and `PATH --- FAILED`,
+/// which is how a quiet run (`cargo test -q`, the gate's own) words it.
+/// Reading only the first, the gate's FAIL for a failing test named none
+/// (GitHub issue 93).
 pub(crate) fn failed_tests(out: &str) -> Vec<String> {
-    out.lines()
-        .filter_map(|l| l.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
-        .map(str::to_owned)
-        .collect()
+    let mut names: Vec<String> = Vec::new();
+    for l in out.lines() {
+        let name = l
+            .strip_prefix("test ")
+            .and_then(|r| r.strip_suffix(" ... FAILED"))
+            .or_else(|| l.strip_suffix(" --- FAILED"));
+        if let Some(n) = name
+            && !names.iter().any(|o| o == n)
+        {
+            names.push(n.to_owned());
+        }
+    }
+    names
 }
 
 fn path_with_locked(c: &Cx) -> Result<std::ffi::OsString> {
@@ -498,7 +514,8 @@ fn players(c: &Cx, lines: &mut Vec<String>) -> Result<()> {
 /// `<log>.out` and `<log>.err` (files, not pipes: a grandchild that
 /// outlives a stopped lane can't hold a pipe open), and stops the whole
 /// group when `stop` is set. `Ok((stdout, stderr))` when it exits 0, else
-/// `Err` with its last lines.
+/// `Err` with its last lines and, when it ran to a failing end, a last
+/// line naming those two files ([`KEPT_IN`]).
 fn run_killable(
     cmd: &mut Command,
     what: &str,
@@ -537,7 +554,12 @@ fn run_killable(
         }
         None => Err(format!("{what} stopped: another lane failed")),
         Some(st) if st.success() => Ok((stdout, stderr)),
-        Some(_) => Err(tail_text(what, &format!("{stdout}\n{stderr}"))),
+        Some(_) => Err(format!(
+            "{}\n{KEPT_IN}{} and {}",
+            tail_text(what, &format!("{stdout}\n{stderr}")),
+            out.display(),
+            err.display()
+        )),
     }
 }
 
@@ -2294,6 +2316,28 @@ mod tests {
     fn the_failed_tests_are_read_from_cargos_output() {
         let out = "running 3 tests\ntest a::b ... ok\ntest serve::agent::tests::slow ... FAILED\ntest c ... FAILED\n\nfailures:\n";
         assert_eq!(failed_tests(out), ["serve::agent::tests::slow", "c"]);
+        // A quiet run's words, as the gate's own cargo test -q gives them,
+        // with the name once though the failures list has it again.
+        let quiet = "running 2 tests\n. 1/2\nshelf::tests::holds_a_jar --- FAILED\n\nfailures:\n\n---- shelf::tests::holds_a_jar stdout ----\n\nfailures:\n    shelf::tests::holds_a_jar\n\ntest result: FAILED. 1 passed; 1 failed\n";
+        assert_eq!(failed_tests(quiet), ["shelf::tests::holds_a_jar"]);
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("logs/test-rest");
+        let why = run_killable(
+            Command::new("sh").args(["-c", "printf 'x::y --- FAILED\\n'; exit 101"]),
+            "cargo test (rest)",
+            &AtomicBool::new(false),
+            &log,
+        )
+        .unwrap_err();
+        assert!(why.starts_with("cargo test (rest) failed (x::y):"), "{why}");
+        assert!(
+            why.ends_with(&format!(
+                "{KEPT_IN}{} and {}",
+                log.with_extension("out").display(),
+                log.with_extension("err").display()
+            )),
+            "{why}"
+        );
         let why = run_step(
             Command::new("sh").args(["-c", "printf 'test x::y ... FAILED\\n'; exit 101"]),
             "cargo test",

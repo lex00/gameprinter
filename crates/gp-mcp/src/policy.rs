@@ -446,6 +446,11 @@ pub const TABLE: &[Row] = &[
     r("theme picture propose", J, Read),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // Writes the run's prompts/ folder and each layered pose's own parts
+    // in its record, in the home's theme run, outside any repo.
+    r("theme prompts migrate", J, Write),
+    r("theme prompts plan", J, Read),
+    r("theme prompts show", J, Read),
     r("theme publish", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("theme recheck", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("theme room draft", J, Write),

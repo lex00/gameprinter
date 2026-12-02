@@ -866,7 +866,10 @@ fn only_adds(base: &Path, other: &Path) -> bool {
 }
 
 /// The conflicted files of a 3-way apply kept with both sides' lines, when
-/// each side only added lines to the base there. Err with why not.
+/// each side only added lines to the base there. Err with why not. A file
+/// with no base, which the patch and a patch before it each create, is not
+/// kept so: each side is a whole file, and both kept is a file neither row
+/// wrote, its two texts one after the other (GitHub issue 92).
 fn keep_both(tree: &Path, scratch: &Path) -> std::result::Result<(), String> {
     let (_, out, _) = git_try(tree, &["diff", "--name-only", "--diff-filter=U"]);
     let files: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
@@ -875,6 +878,12 @@ fn keep_both(tree: &Path, scratch: &Path) -> std::result::Result<(), String> {
     }
     fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
     for f in &files {
+        let (has_base, _, _) = git_try(tree, &["cat-file", "-e", &format!(":1:{f}")]);
+        if !has_base {
+            return Err(format!(
+                "it changes the same file as a patch before it: each creates {f}"
+            ));
+        }
         let stage = |n: u8| {
             let (ok, text, _) = git_try(tree, &["show", &format!(":{n}:{f}")]);
             if ok { text } else { String::new() }
@@ -2584,12 +2593,7 @@ fn gate_with(gp: &Path, b: &Batch, stop: &AtomicBool) -> std::result::Result<Str
         String::from_utf8_lossy(&o.stderr)
     );
     if !o.status.success() {
-        let fail = said
-            .lines()
-            .find(|l| l.trim_start().starts_with("FAIL"))
-            .map(str::trim)
-            .map(str::to_owned);
-        return Err(fail.unwrap_or_else(|| last_lines(&said, 6)));
+        return Err(gate_failure(&said));
     }
     if b.dry_run {
         return Ok("passed".into());
@@ -2597,6 +2601,49 @@ fn gate_with(gp: &Path, b: &Batch, stop: &AtomicBool) -> std::result::Result<Str
     // The branch it landed on, not the gate tree's HEAD (see tip_of): the
     // in-progress branch, while one is set, for the tools.
     git(b.repo, &["rev-parse", "--short", b.branch]).map_err(|e| format!("{e:#}"))
+}
+
+/// What a failed gate said, for a row's note: its first FAIL line, else
+/// its last lines. A FAIL of the tests has more lines than the first, which
+/// read "FAIL (tests): cargo test (rest) failed:" and named no test, so the
+/// row's next worker ran every test to find which (GitHub issue 93): the
+/// tests the gate's whole output says failed
+/// ([`crate::tool_gate::failed_tests`]) that the line doesn't name already,
+/// up to eight, and the files the gate kept the run's output in (its
+/// [`crate::tool_gate::KEPT_IN`] lines) are said after it.
+fn gate_failure(said: &str) -> String {
+    let Some(fail) = said.lines().map(str::trim).find(|l| l.starts_with("FAIL")) else {
+        return last_lines(said, 6);
+    };
+    if !fail.starts_with("FAIL (tests)") {
+        return fail.to_owned();
+    }
+    let mut words = fail.trim_end_matches(':').to_owned();
+    let tests: Vec<String> = crate::tool_gate::failed_tests(said)
+        .into_iter()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !fail.contains(t.as_str()))
+        .collect();
+    if !tests.is_empty() {
+        let more = match tests.len().saturating_sub(8) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        let shown = &tests[..tests.len().min(8)];
+        words.push_str(&format!(
+            "; the test{} that failed: {}{more}",
+            if tests.len() == 1 { "" } else { "s" },
+            shown.join(", ")
+        ));
+    }
+    let logs: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(crate::tool_gate::KEPT_IN))
+        .collect();
+    if !logs.is_empty() {
+        words.push_str(&format!("; the gate's log to read: {}", logs.join(", ")));
+    }
+    words
 }
 
 /// `just check-web` on the scratch worktree `tree`, with the train's own
@@ -3148,6 +3195,71 @@ mod tests {
         );
         assert_eq!(row(&paths, "one")["status"], json!("in line"));
         assert_eq!(pending(&paths.home).len(), 1, "its hand-in waits");
+    }
+
+    /// GitHub issue 93: a row the gate fails for a test goes back with the
+    /// test's name and the gate's log in its note. The gate's FAIL line
+    /// alone read "FAIL (tests): cargo test (rest) failed:", so the row's
+    /// next worker ran every test to find which. The names are read from
+    /// the gate's whole output, as cargo's quiet run words them, and a name
+    /// the FAIL line has already is not said twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_row_sent_back_for_a_failing_test_names_the_test() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let p = patch_of(d.path(), &repo, "one", &[("one.txt", "one")]);
+        hand(&paths, "one", &p);
+        let log = "/made-up/gate/tool/logs/test-rest";
+        let gp = d.path().join("gp");
+        fs::write(
+            &gp,
+            format!(
+                "#!/bin/sh\ncat <<'SAID'\ntool gate: step build: 3.0 s\nFAIL (tests): cargo test (rest) failed:\nrunning 2 tests\n. 1/2\nshelf::tests::holds_a_jar --- FAILED\nfailures:\n    shelf::tests::holds_a_jar\ntest result: FAILED. 1 passed; 1 failed; 0 ignored\n{}{log}.out and {log}.err\nSAID\nexit 1\n",
+                crate::tool_gate::KEPT_IN
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gp, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut gate = |b: &Batch| gate_with(&gp, b, &NO_STOP);
+        let fates = train_t(&paths, &repos(&repo), false, &mut gate).unwrap();
+        let Fate::Back(why) = &fates[0].1 else {
+            panic!("sent back: {:?}", fates[0].1);
+        };
+        assert!(why.starts_with("FAIL (tests): cargo test (rest) failed"));
+        let one = row(&paths, "one");
+        assert_eq!(one["status"], "next");
+        let note = one["note"].as_str().unwrap();
+        assert!(
+            note.contains("shelf::tests::holds_a_jar"),
+            "names the test: {note}"
+        );
+        assert!(
+            note.contains(&format!("{log}.out")),
+            "names the gate's log: {note}"
+        );
+        assert!(!note.contains("failed:."), "no bare colon: {note}");
+
+        // A FAIL line that names the test already has it once.
+        let said = format!(
+            "FAIL (tests): cargo test (rest) failed (shelf::tests::holds_a_jar):\nshelf::tests::holds_a_jar --- FAILED\n{}{log}.out and {log}.err\n",
+            crate::tool_gate::KEPT_IN
+        );
+        let words = gate_failure(&said);
+        assert_eq!(
+            words.matches("shelf::tests::holds_a_jar").count(),
+            1,
+            "{words}"
+        );
+        assert!(words.contains(&format!("{log}.out")), "{words}");
+        // A failure of another phase keeps its line as it is.
+        assert_eq!(
+            gate_failure(
+                "tool gate: step fmt: 1.0 s\nFAIL (fmt): cargo fmt would change src/shelf.rs\n"
+            ),
+            "FAIL (fmt): cargo fmt would change src/shelf.rs"
+        );
     }
 
     /// Row batch-rows-hand-in: a batch's hand-ins are held in line while a
@@ -3816,6 +3928,66 @@ mod tests {
         assert!(
             matches!(f[3], Fate::Back(w) if w.contains("same lines of list.txt")),
             "{f:?}"
+        );
+    }
+
+    /// GitHub issue 92: two hand-ins that each create the same new file are
+    /// not kept both, as two additions to a list are. The second goes back
+    /// as changing the same file as a patch before it, and the dry run says
+    /// so too; before, it went on the stack and the file landed with both
+    /// texts one after the other.
+    #[test]
+    fn two_hand_ins_that_create_the_same_file_do_not_stack() {
+        let d = tempfile::tempdir().unwrap();
+        let (paths, repo) = rig(d.path());
+        let one = patch_of(
+            d.path(),
+            &repo,
+            "one",
+            &[("notes/attic.md", "# The attic\n\nOne's account of it.\n")],
+        );
+        let two = patch_of(
+            d.path(),
+            &repo,
+            "two",
+            &[("notes/attic.md", "# Attic\n\nTwo wrote this instead.\n")],
+        );
+        hand(&paths, "one", &one);
+        hand(&paths, "two", &two);
+        let clash = |f: &Fate| {
+            matches!(f, Fate::Back(w) if w.contains("the same file as a patch before it")
+                && w.contains("notes/attic.md"))
+        };
+
+        let fates = train_t(&paths, &repos(&repo), true, &mut |_: &Batch| Ok("x".into())).unwrap();
+        assert_eq!(fates[0].1, Fate::WouldGate("the tool gate".into()));
+        assert!(clash(&fates[1].1), "the dry run says so: {:?}", fates[1].1);
+        assert!(
+            !fate_line(&fates[1].0, &fates[1].1).contains("applies"),
+            "the dry run's line: {}",
+            fate_line(&fates[1].0, &fates[1].1)
+        );
+        assert_eq!(row(&paths, "two")["status"], "in line");
+        assert_eq!(pending(&paths.home).len(), 2, "a dry run changes nothing");
+
+        let mut got = String::new();
+        let mut rows = Vec::new();
+        let fates = train_t(&paths, &repos(&repo), false, &mut |b: &Batch| {
+            got = fs::read_to_string(b.patch).unwrap();
+            rows.push(b.rows.clone());
+            Ok("feed123".into())
+        })
+        .unwrap();
+        assert_eq!(rows, [["rooftop/one"]], "only the first is on the stack");
+        assert!(got.contains("+One's account of it."), "{got}");
+        assert!(!got.contains("Two wrote this instead."), "{got}");
+        assert_eq!(fates[0].1, Fate::Landed("feed123".into()));
+        assert!(clash(&fates[1].1), "{:?}", fates[1].1);
+        let two = row(&paths, "two");
+        assert_eq!(two["status"], "next");
+        assert!(
+            two["note"].as_str().unwrap().contains("notes/attic.md"),
+            "{two}"
         );
     }
 

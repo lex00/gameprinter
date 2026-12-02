@@ -107,6 +107,19 @@ pub struct Record {
     /// character is the one a new pose's prompt starts from.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub approved_ms: u64,
+    /// The prompt that made the approved picture: the picked candidate's
+    /// own line, kept at APPROVE, so a later change to `prompt` never
+    /// passes for the words the picture was made with (GitHub issue 95).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approved_prompt: String,
+    /// The references that call sent, by tag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_refs: Vec<String>,
+    /// The pose's own parts of a prompt composed from the theme's layers
+    /// (`[layers]`; crate::layers): with them its next call sends the
+    /// composed prompt, and `prompt` is only what it sent before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<crate::layers::PoseLayers>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -264,9 +277,24 @@ pub fn outside_slot(approved: &str, prompt: &str) -> Outside {
             .map(plain)
             .collect()
     };
-    let (a, b) = (rest(approved), rest(prompt));
-    // The longest run of sentences both keep, in order; the rest of each
-    // side is what was dropped and what was added.
+    let out = sentence_diff(&rest(approved), &rest(prompt));
+    // Where neither marks its pose sentence (a game's own template with the
+    // pose's words inside a sentence of its own), one sentence changed for
+    // one other is the pose sentence.
+    if pose_sentence(approved).is_none()
+        && pose_sentence(prompt).is_none()
+        && out.added.len() == 1
+        && out.dropped.len() == 1
+    {
+        return Outside::default();
+    }
+    out
+}
+
+/// The sentences `b` adds to `a` and those it drops, each list in its own
+/// side's order: what is left of each outside the longest run of sentences
+/// both keep in order.
+fn sentence_diff(a: &[String], b: &[String]) -> Outside {
     let mut l = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -293,17 +321,14 @@ pub fn outside_slot(approved: &str, prompt: &str) -> Outside {
     }
     out.dropped.extend(a[i..].iter().cloned());
     out.added.extend(b[j..].iter().cloned());
-    // Where neither marks its pose sentence (a game's own template with the
-    // pose's words inside a sentence of its own), one sentence changed for
-    // one other is the pose sentence.
-    if pose_sentence(approved).is_none()
-        && pose_sentence(prompt).is_none()
-        && out.added.len() == 1
-        && out.dropped.len() == 1
-    {
-        return Outside::default();
-    }
     out
+}
+
+/// The sentences `now` adds to `was` and those it drops, every sentence
+/// counted (the pose sentence too), runs of space as one.
+pub fn changed_sentences(was: &str, now: &str) -> Outside {
+    let all = |t: &str| sentences(t).into_iter().map(plain).collect::<Vec<_>>();
+    sentence_diff(&all(was), &all(now))
 }
 
 fn tag_char(c: char) -> bool {
@@ -731,6 +756,31 @@ pub fn show(run: &Path, cell: &str) -> Value {
             v["starts_from"] = json!(a.cell);
         }
     }
+    // An approved pose shows the words that made its picture beside its
+    // record's prompt, and how the two differ: the record's own, or, for
+    // one approved before they were kept, its picked candidate's line.
+    if rec.approved {
+        let line = cands.iter().find(|c| c.sha256 == rec.picked);
+        let (words, refs) = if rec.approved_prompt.is_empty() {
+            (
+                line.map(|c| c.prompt.clone()).unwrap_or_default(),
+                line.map(|c| c.refs.clone()).unwrap_or_default(),
+            )
+        } else {
+            (rec.approved_prompt.clone(), rec.approved_refs.clone())
+        };
+        if !words.trim().is_empty() {
+            let d = changed_sentences(&words, &rec.prompt);
+            v["approved_differs"] = json!(plain(&words) != plain(&rec.prompt));
+            v["approved_diff"] = json!({"added": d.added, "dropped": d.dropped});
+            v["approved_prompt"] = json!(words);
+            v["approved_refs"] = json!(refs);
+        }
+    } else if let Some(o) = v.as_object_mut() {
+        // An unlocked pose keeps them in its record and shows none.
+        o.remove("approved_prompt");
+        o.remove("approved_refs");
+    }
     // Whether the approved prompt it copied has changed since.
     if !rec.copied_from.is_empty() {
         v["copied_behind"] = json!(
@@ -746,6 +796,9 @@ pub fn show(run: &Path, cell: &str) -> Value {
         v["character_record"] = json!(c);
     }
     v["candidates"] = json!(cands);
+    // Which of its sentences other poses share, read from the prompts as
+    // they are kept.
+    v["marks"] = json!(sentence_marks(run, cell));
     // The frame `gp theme generate --enhance` drew for it: its size in
     // game pixels and whether its 4x original is kept.
     let frame: Value = fs::read_to_string(frame_path(run, cell))
@@ -845,6 +898,8 @@ pub fn approve(run: &Path, cell: &str, sha: Option<&str>) -> Result<Record, Stri
     r.picked.clone_from(&c.sha256);
     r.approved = true;
     r.approved_ms = now_ms();
+    r.approved_prompt.clone_from(&c.prompt);
+    r.approved_refs.clone_from(&c.refs);
     write(run, &r)?;
     Ok(r)
 }
@@ -1098,6 +1153,92 @@ pub fn remove_tag_sentences(
     }
     write(run, &r)?;
     Ok(gone)
+}
+
+/// One sentence of a pose's kept prompt with how many of the run's poses
+/// send the same sentence (GitHub issue 95, landing 2): what the person
+/// would change in every pose at once, were it kept once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Mark {
+    pub text: String,
+    /// The poses of the run whose prompt has the sentence, this one among
+    /// them, of `of` poses that have a prompt.
+    pub poses: usize,
+    pub of: usize,
+    /// The same among the poses of this pose's character.
+    pub character: usize,
+    pub of_character: usize,
+    /// The words the page shows beside the sentence.
+    pub mark: String,
+}
+
+/// The prompt a pose keeps: its character's words and its pose line, its
+/// record's prompt, or its last call's.
+fn kept_prompt(run: &Path, cell: &str) -> String {
+    next_prompt(run, cell)
+        .or_else(|| candidates(run, cell).pop().map(|c| c.prompt))
+        .unwrap_or_default()
+}
+
+/// Each sentence of the pose's kept prompt, marked by how many poses share
+/// it: "in all N poses", "in all of this character's (K poses)", "in M of N
+/// poses" or "this pose only", the first that holds. Two sentences are the
+/// same with each run of space as one. The poses are the cells of the run's
+/// sheets that have a prompt, and the character's are [`same_character`]'s
+/// with the pose itself; a character of one pose gets no character mark.
+pub fn sentence_marks(run: &Path, cell: &str) -> Vec<Mark> {
+    let mine = kept_prompt(run, cell);
+    if mine.trim().is_empty() {
+        return Vec::new();
+    }
+    let sheets = run.join("sheets");
+    let same = same_character(&sheets, cell);
+    // Every other pose's sentences, and whether it is of this character.
+    let others: Vec<(bool, std::collections::HashSet<String>)> = sheet_cells(&sheets)
+        .iter()
+        .filter_map(|c| c["cell"].as_str())
+        .filter(|c| *c != cell)
+        .filter_map(|c| {
+            let p = kept_prompt(run, c);
+            (!p.trim().is_empty()).then(|| {
+                (
+                    same.iter().any(|s| s == c),
+                    sentences(&p).into_iter().map(plain).collect(),
+                )
+            })
+        })
+        .collect();
+    let of = others.len() + 1;
+    let of_character = others.iter().filter(|(s, _)| *s).count() + 1;
+    sentences(&mine)
+        .into_iter()
+        .map(|text| {
+            let key = plain(text);
+            let poses = others.iter().filter(|(_, set)| set.contains(&key)).count() + 1;
+            let character = others
+                .iter()
+                .filter(|(s, set)| *s && set.contains(&key))
+                .count()
+                + 1;
+            let mark = if of > 1 && poses == of {
+                format!("in all {of} poses")
+            } else if of_character > 1 && character == of_character {
+                format!("in all of this character's ({of_character} poses)")
+            } else if poses > 1 {
+                format!("in {poses} of {of} poses")
+            } else {
+                "this pose only".to_owned()
+            };
+            Mark {
+                text: text.to_owned(),
+                poses,
+                of,
+                character,
+                of_character,
+                mark,
+            }
+        })
+        .collect()
 }
 
 /// The cells of the run's sheets (`RUN/sheets/sheets.json`), each with
@@ -1463,5 +1604,148 @@ mod tests {
         assert_eq!(r.person_sha256, sha_of(&r.prompt));
         // An approved pose keeps its words.
         assert!(remove_tag_sentences(&run, "R01", &["look".into()]).is_err());
+    }
+
+    /// GitHub issue 95, landing 1: an approved pose keeps the prompt and
+    /// references of the call that made its picture, whatever its record's
+    /// prompt becomes after; a record approved before that was kept shows
+    /// its picked candidate's line, and nothing is written to show it.
+    #[test]
+    fn an_approved_pose_keeps_the_prompt_that_made_its_picture() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "rooftop", "chalk");
+        let (a, b) = (d.path().join("a.png"), d.path().join("b.png"));
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        let made_with = "Redraw @orig in chalk. Keep the green ground. He waves.";
+        let one = add_candidate(&run, "R01", &a, &made(made_with)).unwrap();
+        add_candidate(&run, "R01", &b, &made("Redraw @orig in ink.")).unwrap();
+        // The record's prompt is other words than the picked picture's.
+        set_prompt(&run, "R01", "Redraw @orig in ink.").unwrap();
+        let r = approve(&run, "R01", Some(&one.sha256)).unwrap();
+        assert_eq!(r.approved_prompt, made_with);
+        assert_eq!(r.approved_refs, ["orig", "outline"]);
+        assert_eq!(r.prompt, "Redraw @orig in ink.");
+        // The prompt edited after approval, as a hand edit of the file did.
+        let mut r = read(&run, "R01").unwrap();
+        r.prompt = "Redraw @orig  in chalk.\nHe waves. No glow.".into();
+        write(&run, &r).unwrap();
+        let v = show(&run, "R01");
+        assert_eq!(v["approved_prompt"], made_with);
+        assert_eq!(v["approved_refs"], json!(["orig", "outline"]));
+        assert_eq!(v["approved_differs"], true);
+        assert_eq!(
+            v["approved_diff"]["dropped"],
+            json!(["Keep the green ground."])
+        );
+        assert_eq!(v["approved_diff"]["added"], json!(["No glow."]));
+        // The same words on other lines are the same words.
+        r.prompt = "Redraw @orig in chalk.\nKeep the green   ground. He waves.".into();
+        write(&run, &r).unwrap();
+        let v = show(&run, "R01");
+        assert_eq!(v["approved_differs"], false);
+        assert_eq!(v["approved_diff"], json!({"added": [], "dropped": []}));
+        // A record approved before the words were kept: the picked
+        // candidate's line is shown, and the record is not written.
+        r.approved_prompt.clear();
+        r.approved_refs.clear();
+        r.prompt = "Redraw @orig in ink.".into();
+        write(&run, &r).unwrap();
+        let before = fs::read_to_string(record_path(&run, "R01")).unwrap();
+        let v = show(&run, "R01");
+        assert_eq!(v["approved_prompt"], made_with);
+        assert_eq!(v["approved_refs"], json!(["orig", "outline"]));
+        assert_eq!(v["approved_differs"], true);
+        assert_eq!(
+            fs::read_to_string(record_path(&run, "R01")).unwrap(),
+            before
+        );
+        // Approving again with another candidate takes that one's words.
+        r.approved = false;
+        write(&run, &r).unwrap();
+        let r = approve(&run, "R01", None).unwrap();
+        assert_eq!(r.approved_prompt, "Redraw @orig in ink.");
+        // A pose not approved shows none.
+        let mut open = r;
+        open.approved = false;
+        write(&run, &open).unwrap();
+        assert!(show(&run, "R01").get("approved_prompt").is_none());
+    }
+
+    /// GitHub issue 95, landing 2: each sentence of a pose's kept prompt
+    /// is marked by how many poses of the run share it, read from the
+    /// whole prompts as they are.
+    #[test]
+    fn a_prompts_sentences_are_marked_by_how_many_poses_share_them() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[
+                {"cell":"R01","slot":"entity.baker","label":"baker","pose":"stands"},
+                {"cell":"R02","slot":"entity.baker","label":"baker","pose":"kneads"},
+                {"cell":"R03","slot":"entity.baker","label":"baker","pose":"waves"},
+                {"cell":"R04","slot":"entity.baker","label":"baker","pose":"sleeps"},
+                {"cell":"S01","slot":"entity.cat","label":"cat","pose":"sleeps"},
+                {"cell":"S02","slot":"entity.cat","label":"cat","pose":"jumps"},
+                {"cell":"T01","slot":"entity.owl","label":"owl","pose":"sits"}]}]}"#,
+        )
+        .unwrap();
+        let all = "Redraw @orig in chalk.";
+        let baker = "He is a baker: a tall white hat.";
+        let ground = "Keep the green ground.";
+        set_prompt(&run, "R01", &format!("{all} {baker} {ground} He stands.")).unwrap();
+        // The same sentences on lines of their own and with wider space.
+        set_prompt(
+            &run,
+            "R02",
+            &format!("Redraw  @orig in chalk.\n{baker}\n{ground}\nHe kneads."),
+        )
+        .unwrap();
+        set_prompt(&run, "R03", &format!("{all} {baker} He waves.")).unwrap();
+        // R04 has no prompt and is not counted. S02 has only its last
+        // call's words.
+        set_prompt(&run, "S01", &format!("{all} It is a cat. {ground}")).unwrap();
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        add_candidate(&run, "S02", &pic, &made(&format!("{all} It is a cat."))).unwrap();
+        set_prompt(&run, "T01", &format!("{all} It is an owl.")).unwrap();
+
+        let marks = |cell: &str| -> Vec<(String, String)> {
+            sentence_marks(&run, cell)
+                .into_iter()
+                .map(|m| (m.text, m.mark))
+                .collect()
+        };
+        let pair = |t: &str, m: &str| (t.to_owned(), m.to_owned());
+        assert_eq!(
+            marks("R01"),
+            [
+                pair(all, "in all 6 poses"),
+                pair(baker, "in all of this character's (3 poses)"),
+                pair(ground, "in 3 of 6 poses"),
+                pair("He stands.", "this pose only"),
+            ]
+        );
+        let m = &sentence_marks(&run, "R02")[2];
+        assert_eq!(
+            (m.poses, m.of, m.character, m.of_character),
+            (3, 6, 2, 3),
+            "{m:?}"
+        );
+        assert_eq!(m.text, ground);
+        assert_eq!(
+            marks("S02"),
+            [
+                pair(all, "in all 6 poses"),
+                pair("It is a cat.", "in all of this character's (2 poses)"),
+            ]
+        );
+        // A character of one pose gets no character mark.
+        assert_eq!(marks("T01")[1], pair("It is an owl.", "this pose only"));
+        assert!(marks("R04").is_empty());
+        // The pose's reply carries them.
+        assert_eq!(show(&run, "R01")["marks"][1]["mark"], marks("R01")[1].1);
     }
 }

@@ -49,7 +49,8 @@ const arcadeRom = opt("arcade-rom"), arcadeWasm = opt("arcade-wasm");
 // --only arcade: the arcade run and the ROM set picker alone (they need no
 // Moss Hop run before them).
 // --only journeys: the first screen, the copies and their tabs alone.
-// --only poses: the pose editor's reference controls alone.
+// --only poses: the pose editor's reference controls, its prompt box and
+// its prompts in layers alone.
 const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
 // --arcade-game DIR: the arcade game's folder (the games repo's justfile
 // passes it): its name and roms.toml say what to play.
@@ -1557,12 +1558,538 @@ async function poseReferences() {
     readOnly: document.querySelector("#pose-prompt").readOnly,
   }));
   if (!locked.title.includes("APPROVED") || locked.removes.length !== 4 || locked.opts.length < 4 || [...locked.removes, ...locked.opts].some((d) => !d) || !locked.generate || !locked.readOnly) fail(`an approved pose's controls aren't all disabled: ${JSON.stringify(locked)}`);
+  // Its picture's own words are said above the box (issue 95, landing 1).
+  const made = await page.evaluate(() => document.querySelector("#pose-approved-words")?.textContent ?? "");
+  if (made !== "THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE") fail(`an approved pose whose prompt made its picture says: ${JSON.stringify(made)}`);
   ok(`an approved pose's ${locked.removes.length} REMOVEs, its ${locked.opts.length} other reference controls and GENERATE are disabled, its prompt read-only`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
   if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
   if (errors.length) fail(`the pose editor threw: ${errors.join("; ")}`);
   ok(`the pose editor's reference controls made ${posts.length} requests, none to a generate route, and the page threw nothing`);
+  await page.close();
+}
+
+/** The pose editor's prompt box (GitHub issue 95, landings 1 to 3), in
+ * the browser, on a made-up theme run of Moss Hop written here (no ROM's
+ * picture, no call to an image model, GENERATE never pressed): three poses
+ * of one made-up figure. R01's kept prompt is long prose (over 1,000
+ * characters, more than 20 lines at the box's width), R02 shares some of
+ * its sentences, and R03 is approved on a picture made with other words
+ * than its record's prompt now has.
+ *
+ * The box is set in a proportional face at 16px and shows the whole
+ * prompt, or is as tall as 60% of the window; the count under it is the
+ * prompt's length with each ticked model's limit; the two models that take
+ * 1,000 characters are disabled with the reason and the other four are
+ * not, and a prompt cut under 1,000 enables them without ticking them;
+ * the strip names each reference as sent or not; the sentences are marked
+ * by how many poses share them; Enter is a new line and sends nothing;
+ * FULL HEIGHT covers the panel and Esc brings the box back, the typed
+ * words kept both ways and Esc not reaching the page's own keys; an edit
+ * stays through the pose read again; an approved pose made with other
+ * words says so with the sentences and the whole approved prompt. No
+ * request goes to a generate route. */
+async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
+  const theme = "box-check";
+  const run = join(home, "work", "theme-runs", GAME, theme);
+  const put = (rel, data) => {
+    const f = join(run, rel);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+  };
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const pic = pngOf(32, 32, (x, y) => (x - 16) ** 2 + (y - 16) ** 2 < 120 ? [60, 140, 90, 255] : [255, 0, 255, 255]);
+  const all = "Redraw @orig as a chalk drawing on slate, with soft edges and no outline.";
+  const mason = "He is a mason: a flat grey cap, a long leather apron, rolled sleeves and heavy boots.";
+  const look = "Match @look's shading exactly: soft chalk, three tones.";
+  // Prose of the pose's own, long enough to pass 1,000 characters.
+  const own = Array.from({ length: 20 }, (_, i) => `He sets stone ${i + 1} on the wall with both hands and looks along the course to see that it lies true.`).join(" ");
+  const long = `${all} ${mason} ${look} Pose and expression, as in @orig: he lays a stone. ${own}`;
+  if (long.length <= 1000) fail(`the made-up prompt is ${long.length} characters, not over 1,000`);
+  const short = `${all} ${mason} Pose and expression, as in @orig: he lifts a stone.`;
+  const approvedWith = `${all} ${mason} Keep the green ground. Pose and expression, as in @orig: he rests.`;
+  const approvedNow = `${all} ${mason} Pose and expression, as in @orig: he rests. No glow.`;
+  put("sheets/sheets.json", { sheets: [{ id: "sheet-01", cells: [
+    { cell: "R01", slot: "entity.mason", label: "mason", pose: "lays a stone", size: [32, 32] },
+    { cell: "R02", slot: "entity.mason", label: "mason", pose: "lifts a stone", size: [32, 32] },
+    { cell: "R03", slot: "entity.mason", label: "mason", pose: "rests", size: [32, 32] },
+  ] }] });
+  put("poses/enhance.json", { game: GAME, style: theme, only: [], picture: null, prompt: null, ratio: null, model: null, pieces: null, with: [], shape: [], character: [], face: [], swap: [], enhance: true, enhance_model: "seedream5.5", sheet: null, theme: null, leave_out: [], outline: 0.85, slices: 1, rotate: 0, gray: false, enhance_words: null, enhance_add: null, silhouette: true, replay: false, part_box: null, budget: null, dry_run: false, yes: false, sheets: null, logo: null, run: null, concurrency: 2, retries: 2, quality: "high", again: false, no_fit: false, rom: null, rom_guides: false, api: "http://127.0.0.1:9/", poll_ms: 2000 });
+  for (const [cell, words] of [["R01", long], ["R02", short], ["R03", approvedWith]]) {
+    put(`poses/${cell}/${sha(pic)}.png`, pic);
+    put(`poses/${cell}/original.png`, pic);
+    put(`poses/${cell}/frame.json`, { size: [32, 32], paste: null });
+    put(`pieces/${cell}.outline.png`, pic);
+    put(`poses/${cell}.candidates.jsonl`, `${JSON.stringify({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig", "outline"], made_ms: 1 })}\n`);
+  }
+  // R03's record: approved before the picture's words were kept, its
+  // prompt edited since.
+  put("poses/R03.toml", `cell = "R03"\nprompt = ${JSON.stringify(approvedNow)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(pic)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
+
+  const base = await gpServe(games);
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && r.url().includes("/api/poses")) posts.push({ url: r.url(), body: r.postData() ?? "" });
+  });
+  const openPose = async (cell) => {
+    if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
+    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="mason"] button'));
+    await page.click('#pose-list [data-group="mason"] button');
+    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await page.click(`#pose-list [data-cell="${cell}"] button`);
+    await until(`${cell}'s panel`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-refs figure[data-ref]").length > 0, cell));
+  };
+  const box = () => page.inputValue("#pose-prompt");
+  const models = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#pose-models label")].map((l) => {
+    const c = l.querySelector("input");
+    return [c.value, { off: c.disabled, on: c.checked, why: l.querySelector(".why").textContent, title: l.title }];
+  })));
+  const count = () => page.evaluate(() => ({ n: Number(document.querySelector("#pose-length").dataset.n), says: document.querySelector("#pose-length").textContent }));
+
+  await page.goto(`${base}mechanic/${GAME}/?look=${theme}`);
+  await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
+  await openPose("R01");
+
+  // The face, the size and the whole prompt in sight.
+  if ((await box()) !== long) fail(`R01's box isn't its last call's prompt: ${await box()}`);
+  const look1 = await page.evaluate(() => {
+    const p = document.querySelector("#pose-prompt"), cs = getComputedStyle(p);
+    return { family: cs.fontFamily, size: cs.fontSize, line: parseFloat(cs.lineHeight), client: p.clientHeight, scroll: p.scrollHeight, outer: p.offsetHeight, win: window.innerHeight, pad: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) };
+  });
+  if (/mono|courier|menlo|consolas/i.test(look1.family)) fail(`the prompt box is set in a monospace face: ${look1.family}`);
+  if (look1.size !== "16px") fail(`the prompt box's font size is ${look1.size}`);
+  const lines = Math.round((look1.scroll - look1.pad) / look1.line);
+  if (lines < 20) fail(`the made-up prompt wraps to ${lines} lines, not 20 or more: ${JSON.stringify(look1)}`);
+  const whole = look1.scroll <= look1.client, capped = Math.abs(look1.outer - Math.round(look1.win * 0.6)) <= 2;
+  if (!whole && !capped) fail(`the box neither shows the whole prompt nor stands at 60% of the window: ${JSON.stringify(look1)}`);
+  ok(`the prompt box is set in ${look1.family.split(",")[0]} at ${look1.size} and ${whole ? `shows all ${lines} lines of the prompt` : `stands at 60% of the window over ${lines} lines`}`);
+
+  // The length, and the models it is too long for.
+  const c1 = await count();
+  if (c1.n !== long.length || !c1.says.includes(`${long.length.toLocaleString("en-US")} characters`) || !c1.says.includes("gpt_image_2 takes 32,000")) fail(`the count says ${JSON.stringify(c1)} for ${long.length} characters`);
+  const m1 = await models();
+  for (const m of ["gen4_image", "gen4_image_turbo"]) if (!m1[m]?.off || m1[m].on || !m1[m].why.includes("over its 1,000 characters") || !m1[m].title.includes("1,000")) fail(`${m} over its limit: ${JSON.stringify(m1[m])}`);
+  for (const m of ["gpt_image_2", "nano_banana_2.1", "seedream5.5", "gemini_image3.1_flash"]) if (!m1[m] || m1[m].off || m1[m].why) fail(`${m} under its limit: ${JSON.stringify(m1[m])}`);
+  ok(`the count says "${c1.says}", gen4_image and gen4_image_turbo are disabled as over their 1,000 characters, and the other four are not`);
+
+  // The references the prompt names, each as sent or not.
+  const strip = await page.evaluate(() => [...document.querySelectorAll("#pose-tags span")].map((s) => s.textContent));
+  if (JSON.stringify(strip) !== JSON.stringify(["@orig sent", "@look NOT SENT"])) fail(`the strip under the box says ${JSON.stringify(strip)}`);
+  const family = await page.evaluate(() => getComputedStyle(document.querySelector("#pose-tags")).fontFamily);
+  if (!/mono/i.test(family)) fail(`the strip of tags isn't in the page's monospace: ${family}`);
+  // The sentences, by how many poses share them.
+  const marks = await page.evaluate(() => ({ summary: document.querySelector("#pose-marks summary").textContent, rows: [...document.querySelectorAll("#pose-marks li")].map((li) => [li.querySelector(".mark").textContent, li.querySelector(".text").textContent]) }));
+  const want = [["in all 3 poses", all], ["in all 3 poses", mason], ["this pose only", look]];
+  if (JSON.stringify(marks.rows.slice(0, 3)) !== JSON.stringify(want) || marks.summary !== "WHICH SENTENCES ARE SHARED (of the kept prompt)") fail(`the marks under the box: ${JSON.stringify(marks).slice(0, 600)}`);
+  ok(`under the box: ${strip.join(", ")}; and its ${marks.rows.length} sentences marked (${marks.rows.slice(0, 3).map((r) => r[0]).join("; ")}; ...)`);
+  await shot(page, "pose-prompt-box");
+
+  // Enter is a new line of the prompt and sends nothing.
+  let n = posts.length;
+  await page.click("#pose-prompt");
+  // The caret at the text's end (Control+End doesn't move it there on
+  // every platform's browser, and a click lands mid-text in a tall box).
+  await page.evaluate(() => { const p = document.querySelector("#pose-prompt"); p.setSelectionRange(p.value.length, p.value.length); });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("My own words, not sent yet.");
+  const typed = `${long}\nMy own words, not sent yet.`;
+  if ((await box()) !== typed) fail(`Enter and typing in the prompt box gave: ${JSON.stringify((await box()).slice(-80))}}`);
+  await new Promise((r) => setTimeout(r, 300));
+  if (posts.length !== n) fail(`Enter in the prompt box sent ${JSON.stringify(posts.slice(n))}`);
+  if ((await count()).n !== typed.length) fail(`the count didn't follow the typing: ${JSON.stringify(await count())}`);
+  const unsent = await page.evaluate(() => document.querySelector("#pose-marks summary").textContent);
+  if (!unsent.includes("haven't been sent")) fail(`with an unsent edit the marks' summary says: ${unsent}`);
+  ok("Enter in the prompt box makes a new line and sends nothing; the count follows the typing and the marks say they are of the kept prompt");
+
+  // FULL HEIGHT and back, by Esc and by the button, the typed words kept.
+  await page.evaluate(() => { window.__esc = 0; window.addEventListener("keydown", (e) => { if (e.key === "Escape") window.__esc++; }); });
+  await page.click("#pose-full");
+  const full = await page.evaluate(() => {
+    const b = document.querySelector("#pose-box"), p = document.querySelector("#pose-prompt"), r = b.getBoundingClientRect(), s = document.querySelector("#poses").getBoundingClientRect();
+    return { on: b.classList.contains("full"), fixed: getComputedStyle(b).position, h: Math.round(r.height), w: Math.round(r.width), panel: Math.round(s.width), box: p.clientHeight, win: window.innerHeight, focus: document.activeElement === p, pressed: document.querySelector("#pose-full").getAttribute("aria-pressed") };
+  });
+  if (!full.on || full.fixed !== "fixed" || full.h < 240 || !full.focus || full.pressed !== "true") fail(`FULL HEIGHT: ${JSON.stringify(full)}`);
+  if ((await box()) !== typed) fail("FULL HEIGHT lost the typed words");
+  await page.keyboard.type(" More, typed at full height.");
+  await page.keyboard.press("Escape");
+  const back = await page.evaluate(() => ({ on: document.querySelector("#pose-box").classList.contains("full"), focus: document.activeElement === document.querySelector("#pose-prompt"), esc: window.__esc }));
+  const typed2 = `${typed} More, typed at full height.`;
+  if (back.on || !back.focus || back.esc !== 0) fail(`Esc at full height: ${JSON.stringify(back)}`);
+  if ((await box()) !== typed2) fail(`Esc lost the typed words: ${JSON.stringify((await box()).slice(-80))}`);
+  await page.click("#pose-full");
+  await page.click("#pose-full");
+  if (await page.evaluate(() => document.querySelector("#pose-box").classList.contains("full")) || (await box()) !== typed2) fail("the button pressed twice didn't bring the box back with its words");
+  // The pose read again keeps the edit.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await new Promise((r) => setTimeout(r, 600));
+  if ((await box()) !== typed2) fail(`the pose read again lost the typed words: ${JSON.stringify((await box()).slice(-80))}`);
+  if (posts.length !== n) fail(`FULL HEIGHT, Esc or the reread sent ${JSON.stringify(posts.slice(n))}`);
+  ok(`FULL HEIGHT puts the box over the panel (${full.w}x${full.h} of a ${full.win} window), Esc and the button bring it back, the focus stays in the box, Esc reaches no other key handler, and the typed words stay through all of it and through the pose read again`);
+
+  // Under 1,000 characters the two models can be ticked again.
+  await page.fill("#pose-prompt", short);
+  const m2 = await until("the two models enabled", async () => { const m = await models(); return !m.gen4_image.off && !m.gen4_image_turbo.off && m; });
+  if (m2.gen4_image.on || m2.gen4_image_turbo.on || m2.gen4_image.why) fail(`a model enabled again was ticked or kept its reason: ${JSON.stringify(m2.gen4_image)}`);
+  await page.check('#pose-models input[value="gen4_image"]');
+  const c2 = await count();
+  if (c2.n !== short.length || !c2.says.includes("gen4_image takes 1,000")) fail(`the count for the short prompt with gen4_image ticked: ${JSON.stringify(c2)}`);
+  await page.fill("#pose-prompt", long);
+  const m3 = await until("gen4_image off again", async () => { const m = await models(); return m.gen4_image.off && m; });
+  if (m3.gen4_image.on || !m3.gpt_image_2.on) fail(`a prompt grown past 1,000 left gen4_image ticked, or unticked another: ${JSON.stringify(m3)}`);
+  const shrunk = await page.evaluate(() => { const p = document.querySelector("#pose-prompt"); return { client: p.clientHeight, scroll: p.scrollHeight }; });
+  ok(`a prompt of ${short.length} characters enables gen4_image and gen4_image_turbo without ticking them ("${c2.says}"), and one grown past 1,000 unticks and disables the one ticked (the box ${shrunk.client}px for ${shrunk.scroll}px of text)`);
+
+  // An approved pose made with other words than its prompt now has.
+  await page.click('#pose-list li button:has-text("ALL SPRITES")');
+  await openPose("R03");
+  const made = await page.evaluate(() => {
+    const d = document.querySelector("#pose-approved-words");
+    return d && { differs: d.dataset.differs, head: d.querySelector(".head")?.textContent, items: [...d.querySelectorAll("li")].map((li) => li.textContent), whole: d.querySelector("details pre")?.textContent, readOnly: document.querySelector("#pose-prompt").readOnly };
+  });
+  if (!made || made.differs !== "1" || made.head !== "THE APPROVED PICTURE WAS MADE WITH OTHER WORDS THAN THE PROMPT BELOW" || JSON.stringify(made.items) !== JSON.stringify(["Keep the green ground.", "No glow."]) || made.whole !== approvedWith || !made.readOnly) fail(`an approved pose made with other words says: ${JSON.stringify(made)}`);
+  if ((await box()) !== approvedNow) fail(`the approved pose's box isn't its record's prompt: ${await box()}`);
+  ok(`an approved pose whose prompt was edited since says its picture was made with other words, lists "${made.items.join('" and "')}", and holds the whole approved prompt; its box shows the record's prompt, read-only`);
+
+  const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
+  if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
+  if (errors.length) fail(`the pose editor threw: ${errors.join("; ")}`);
+  ok(`the prompt box's checks made ${posts.length} requests to the pose routes, none to a generate route, and the page threw nothing`);
+  await page.close();
+}
+
+/** Prompts in layers on the page (GitHub issue 95, landings 5 to 9), in the
+ * browser, on a made-up theme run of Moss Hop written here: a baker in a
+ * yard, three poses that compose from the theme's layers (R03 approved,
+ * with a picture made before the baker's words changed) and a cat that
+ * keeps a whole prompt. No ROM's picture, no call to an image model, and no
+ * request to a generate route: TRY ON THIS POSE and MAKE IT AGAIN are never
+ * pressed, and a draft is kept through its own route.
+ *
+ * A layered pose shows its prompt as bands in send order, each labelled
+ * with its layer and how many poses use it; words typed in THIS POSE stay
+ * through a reread; EDIT FOR ALL opens the layer with its users, the words
+ * that change and what saving does, and SAVE FOR ALL changes every open
+ * pose's composed prompt and makes no call; a draft changes no pose and is
+ * said on the pose it was tried on; a part is worded or left out for one
+ * pose and put back; the approved pose is marked as made with older words;
+ * a layer's history lists its versions and RESTORE makes a new one; and a
+ * pose with no layers still has the plain prompt box. */
+async function posePromptLayers() {
+  const theme = "layers-check";
+  const run = join(home, "work", "theme-runs", GAME, theme);
+  const put = (rel, data) => {
+    const f = join(run, rel);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+  };
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const pic = pngOf(32, 32, (x, y) => (x - 16) ** 2 + (y - 16) ** 2 < 120 ? [220, 200, 150, 255] : [255, 0, 255, 255]);
+  const words = {
+    global: "Redraw @orig as a chalk drawing on slate.",
+    baker: "He is a baker: a tall white hat and a floury apron.",
+    bakerOld: "He is a baker: a tall white hat.",
+    bakerNew: "He is a baker: a tall white hat, a floury apron and rolled sleeves.",
+    outline: "@outline is his silhouette: he fills it exactly.",
+    look: "Match @look's shading (his {look_features}).",
+    proportions: "Keep @orig's proportions exactly.",
+    only: "Only him in the picture: no oven.",
+    pose: (p) => `Pose and expression, as in @orig: ${p}.`,
+    cat: "Redraw @orig in chalk. It is a grey cat. Pose and expression, as in @orig: it sleeps.",
+  };
+  const q = JSON.stringify;
+  put("prompts/theme.toml", `global = ${q(words.global)}\n\n[refs]\nlook = ${q(words.look)}\noutline = ${q(words.outline)}\n`);
+  put("prompts/scenes/yard.toml", `name = "yard"\nproportions = ${q(words.proportions)}\nonly = ${q(words.only)}\n`);
+  put("prompts/characters/baker.toml", `name = "baker"\ndescription = ${q(words.baker)}\nlook_features = "hat and apron"\n`);
+  put("sheets/sheets.json", { sheets: [{ id: "sheet-01", cells: [
+    { cell: "R01", slot: "entity.baker", label: "baker", pose: "he kneads the dough", size: [32, 32] },
+    { cell: "R02", slot: "entity.baker", label: "baker", pose: "he lifts a tray", size: [32, 32] },
+    { cell: "R03", slot: "entity.baker", label: "baker", pose: "he rests", size: [32, 32] },
+    { cell: "S01", slot: "entity.cat", label: "cat", pose: "it sleeps", size: [32, 32] },
+  ] }] });
+  put("poses/enhance.json", { game: GAME, style: theme, only: [], picture: null, prompt: null, ratio: null, model: null, pieces: null, with: [], shape: [], character: [], face: [], swap: [], enhance: true, enhance_model: "seedream5.5", sheet: null, theme: null, leave_out: [], outline: 0.85, slices: 1, rotate: 0, gray: false, enhance_words: null, enhance_add: null, silhouette: true, replay: false, part_box: null, budget: null, dry_run: false, yes: false, sheets: null, logo: null, run: null, concurrency: 2, retries: 2, quality: "high", again: false, no_fit: false, rom: null, rom_guides: false, api: "http://127.0.0.1:9/", poll_ms: 2000 });
+  const composed = (pose, baker = words.baker, extra = "") => [words.global, baker, words.outline, words.proportions, words.pose(pose), words.only, extra].filter(Boolean).join("\n");
+  const poseOf = { R01: "he kneads the dough", R02: "he lifts a tray", R03: "he rests" };
+  const madeWith = composed(poseOf.R03, words.bakerOld);
+  for (const cell of ["R01", "R02", "R03", "S01"]) {
+    const sent = cell === "S01" ? words.cat : cell === "R03" ? madeWith : composed(poseOf[cell]);
+    put(`poses/${cell}/${sha(pic)}.png`, pic);
+    put(`poses/${cell}/original.png`, pic);
+    put(`poses/${cell}/frame.json`, { size: [32, 32], paste: null });
+    put(`pieces/${cell}.outline.png`, pic);
+    put(`poses/${cell}.candidates.jsonl`, `${q({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: sent, refs: ["orig", "outline"], made_ms: 1 })}\n`);
+    if (cell === "S01") continue;
+    const approved = cell === "R03";
+    put(`poses/${cell}.toml`, `cell = "${cell}"\nprompt = ${q(sent)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${approved ? sha(pic) : ""}"\napproved = ${approved}\n${approved ? `approved_prompt = ${q(madeWith)}\napproved_refs = ["orig", "outline"]\n` : ""}\n[recipe]\nplacement = "height"\nedge = "model"\n\n[layers]\nscene = "yard"\ncharacter = "baker"\npose = ${q(words.pose(poseOf[cell]))}\n`);
+  }
+
+  const base = await gpServe(games);
+  const api = `${base}mechanic/${GAME}/api/poses`;
+  const read = async (cell) => (await fetch(`${api}/${cell}?look=${theme}`)).json();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && r.url().includes("/api/poses")) posts.push({ url: r.url(), body: r.postData() ?? "" });
+  });
+  const last = () => ({ path: new URL(posts.at(-1).url).pathname.split("/api/poses")[1], body: JSON.parse(posts.at(-1).body) });
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const openPose = async (cell) => {
+    if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
+    else if (await page.isVisible('#pose-list li button:has-text("ALL SPRITES")')) await page.click('#pose-list li button:has-text("ALL SPRITES")');
+    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="baker"] button'));
+    await page.click('#pose-list [data-group="baker"] button');
+    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await page.click(`#pose-list [data-cell="${cell}"] button`);
+    await until(`${cell}'s bands`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-bands .band").length > 0, cell));
+  };
+  const bands = () => page.evaluate(() => [...document.querySelectorAll("#pose-bands .band")].map((b) => ({
+    slot: b.dataset.slot, own: b.dataset.own, label: b.querySelector(".label").textContent,
+    text: b.querySelector(".text")?.textContent ?? b.querySelector("textarea")?.value ?? "",
+  })));
+  const band = (slot) => `#pose-bands .band[data-slot="${slot}"]`;
+  const count = () => page.evaluate(() => Number(document.querySelector("#pose-length").dataset.n));
+  const refocus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  // The server's own view first: the page is built on these fields.
+  const first = await read("R01");
+  if (!first.layered || first.prompt !== composed(poseOf.R01)) fail(`R01's reply isn't a layered pose composed from the made-up layers: ${JSON.stringify(first.layered ?? first.prompt).slice(0, 400)}`);
+
+  await page.goto(`${base}mechanic/${GAME}/?look=${theme}`);
+  await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
+  await openPose("R01");
+
+  // a_pose_composes_from_its_layers_in_the_themes_order, as the page shows it.
+  const b1 = await bands();
+  const wantLabels = ["GLOBAL · 3 poses", "BAKER · 3 poses", "@OUTLINE · sent · 3 poses", "SCENE yard · proportions · 3 poses", "THIS POSE · its pose sentence", "SCENE yard · only · 3 poses", "THIS POSE · its additions"];
+  if (!same(b1.map((b) => b.label), wantLabels)) fail(`R01's bands are labelled ${JSON.stringify(b1.map((b) => b.label))}`);
+  const wantTexts = [words.global, words.baker, words.outline, words.proportions, words.pose(poseOf.R01), words.only, ""];
+  if (!same(b1.map((b) => b.text), wantTexts)) fail(`R01's bands hold ${JSON.stringify(b1.map((b) => b.text))}`);
+  const plainBox = await page.evaluate(() => ({ label: document.querySelector("#pose-box label").hidden, shown: !!document.querySelector("#pose-prompt").offsetParent, full: document.querySelector("#pose-full").hidden }));
+  if (!plainBox.label || plainBox.shown || !plainBox.full) fail(`a layered pose still shows the whole-prompt box: ${JSON.stringify(plainBox)}`);
+  if ((await count()) !== composed(poseOf.R01).length) fail(`the count is ${await count()} for a composed prompt of ${composed(poseOf.R01).length} characters`);
+  // a_reference_sentence_goes_only_when_its_reference_is_sent: no look is
+  // sent, so its part is listed as not sent and is in no band.
+  const out1 = await page.evaluate(() => [...document.querySelectorAll("#pose-left-out li")].map((li) => [li.dataset.slot, li.dataset.why, li.textContent]));
+  if (out1.length !== 1 || out1[0][0] !== "ref.look" || out1[0][1] !== "not sent" || !out1[0][2].includes("@LOOK")) fail(`the parts R01 doesn't send: ${JSON.stringify(out1)}`);
+  const font = await page.evaluate(() => { const cs = getComputedStyle(document.querySelector("#pose-own-pose")); return [cs.fontFamily, cs.fontSize]; });
+  if (/mono|courier|menlo|consolas/i.test(font[0]) || font[1] !== "16px") fail(`THIS POSE's box is set in ${font}`);
+  ok(`a layered pose shows its prompt as ${b1.length} bands in send order (${wantLabels.slice(0, 3).join("; ")}; ...), the look's part listed as not sent, and no whole-prompt box`);
+  await shot(page, "pose-layers");
+
+  // Words typed in THIS POSE stay through a reread, and count.
+  let n = posts.length;
+  await page.click("#pose-own-extra");
+  await page.keyboard.type("No flour on the ground.");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("His hands are white.");
+  const typed = "No flour on the ground.\nHis hands are white.";
+  if ((await page.inputValue("#pose-own-extra")) !== typed) fail(`typing in the additions gave ${JSON.stringify(await page.inputValue("#pose-own-extra"))}`);
+  if ((await count()) !== composed(poseOf.R01, words.baker, typed).length) fail(`the count doesn't follow the words typed: ${await count()}`);
+  await refocus();
+  await new Promise((r) => setTimeout(r, 500));
+  if ((await page.inputValue("#pose-own-extra")) !== typed) fail(`a reread lost the words typed in THIS POSE: ${JSON.stringify(await page.inputValue("#pose-own-extra"))}`);
+  if (posts.length !== n) fail(`typing and Enter in THIS POSE sent ${JSON.stringify(posts.slice(n))}`);
+  ok("words typed in THIS POSE's additions, Enter among them, send nothing, are counted, and stay through the pose read again");
+
+  // saving_a_characters_words_changes_every_open_pose_of_his_and_makes_no_call
+  await page.click(`${band("character")} button.band-edit`);
+  await until("the layer editor", () => page.isVisible("#layer-editor #layer-text"));
+  const ed = await page.evaluate(() => ({
+    key: document.querySelector("#layer-editor").dataset.key, text: document.querySelector("#layer-text").value,
+    counts: document.querySelector("#layer-counts").textContent, users: [...document.querySelectorAll("#layer-users button")].map((b) => [b.dataset.cell, b.dataset.approved]),
+    save: document.querySelector("#layer-save").textContent, saveOff: document.querySelector("#layer-save").disabled, tryIt: !!document.querySelector("#layer-try"),
+  }));
+  if (ed.key !== "character:baker" || ed.text !== words.baker || ed.counts !== "3 poses, 1 approved" || !same(ed.users, [["R01", ""], ["R02", ""], ["R03", "1"]]) || ed.save !== "SAVE FOR ALL 3" || !ed.saveOff || !ed.tryIt) fail(`the layer editor opened as ${JSON.stringify(ed)}`);
+  await page.fill("#layer-text", words.bakerNew);
+  const said = await page.evaluate(() => ({ statement: document.querySelector("#layer-statement").textContent, added: [...document.querySelectorAll("#layer-diff ins")].map((x) => x.textContent), dropped: [...document.querySelectorAll("#layer-diff del")].map((x) => x.textContent), saveOff: document.querySelector("#layer-save").disabled }));
+  if (!said.statement.startsWith("Saving changes the next call of 2 open poses. 1 approved pose keeps its picture and will be marked as made with older words.") || !said.added.join(" ").includes("rolled sleeves.") || !said.dropped.length || said.saveOff) fail(`the editor says of the change: ${JSON.stringify(said)}`);
+  n = posts.length;
+  await page.click("#layer-save");
+  await until("the saved words in R01's band", async () => (await bands()).find((b) => b.slot === "character")?.text === words.bakerNew);
+  const saves = posts.slice(n).map((p) => new URL(p.url).pathname.split("/api/poses")[1]);
+  if (!same(saves, ["/prompts/save"]) || !same(JSON.parse(posts[n].body), { key: "character:baker", text: words.bakerNew })) fail(`SAVE FOR ALL sent ${JSON.stringify(posts.slice(n))}`);
+  const other = await read("R02");
+  if (other.prompt !== composed(poseOf.R02, words.bakerNew)) fail(`R02's composed prompt after the save: ${other.prompt}`);
+  if ((await page.inputValue("#pose-own-extra")) !== typed) fail("saving a layer lost the words typed in THIS POSE");
+  ok(`EDIT FOR ALL on the baker's band opens his words with "${ed.counts}", the words that change and "${said.statement.slice(0, 48)}..."; SAVE FOR ALL 3 sends {key, text} to prompts/save alone and R02's prompt is composed from the new words`);
+  await shot(page, "pose-layer-editor");
+  await page.click("#layer-close");
+  await until("the editor closed", async () => !(await page.isVisible("#layer-editor")));
+
+  // a_draft_tried_on_one_pose_changes_no_other_until_saved. The draft is
+  // kept through its own route, as TRY ON THIS POSE keeps it before its
+  // call; the call itself is never made here.
+  const draft = "Redraw @orig as an ink drawing on paper.";
+  const kept = await fetch(`${api}/prompts/draft?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "global", text: draft, cell: "R01" }) });
+  if (!kept.ok) fail(`keeping a draft of the global words: ${kept.status} ${await kept.text()}`);
+  await refocus();
+  const mark = await until("the draft said on R01's global band", () => page.evaluate(() => document.querySelector('#pose-bands .band[data-slot="global"] .draft')?.textContent ?? null));
+  if (!mark.includes("DRAFT of GLOBAL, not saved")) fail(`the draft's words on the band: ${mark}`);
+  if ((await bands())[0].text !== words.global) fail(`a draft changed R01's own composed words: ${(await bands())[0].text}`);
+  const r2 = await read("R02");
+  if (r2.prompt !== composed(poseOf.R02, words.bakerNew)) fail(`a draft changed R02's prompt: ${r2.prompt}`);
+  const d2 = r2.layered?.drafts?.global;
+  if (!d2 || typeof d2 === "string" || d2.cell !== "R01") fail(`R02's reply doesn't say which pose the draft was tried on (layered.drafts.global should be {text, cell}): ${JSON.stringify(d2)}`);
+  await openPose("R02");
+  if (await page.evaluate(() => !!document.querySelector('#pose-bands .band[data-slot="global"] .draft'))) fail("the draft is said on R02, which it was not tried on");
+  const dropped = await fetch(`${api}/prompts/draft?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "global", text: null }) });
+  if (!dropped.ok) fail(`dropping the draft: ${dropped.status}`);
+  ok("a draft of the global words changes no pose's composed prompt, is said on R01, where it was tried, and not on R02");
+
+  // a_pose_can_switch_off_a_shared_part_for_itself, and word one for itself.
+  const mine = "Only him in the picture: no oven, no tray rack.";
+  await page.click(`${band("scene.only")} button.band-own`);
+  await until("the box for this pose's own words", () => page.isVisible("#pose-own-words"));
+  if ((await page.inputValue("#pose-own-words")) !== words.only) fail(`CHANGE FOR THIS POSE ONLY starts from ${await page.inputValue("#pose-own-words")}`);
+  await page.fill("#pose-own-words", mine);
+  await page.click(`${band("scene.only")} button.band-own-save`);
+  await until("R02's own words in the band", async () => { const b = (await bands()).find((x) => x.slot === "scene.only"); return b?.text === mine && !!b.own; });
+  if (last().path !== "/R02/own" || !same(last().body, { replace: { "scene.only": mine } })) fail(`KEEP THESE WORDS FOR THIS POSE ONLY sent ${JSON.stringify(last())}`);
+  const ownBand = (await bands()).find((b) => b.slot === "scene.only");
+  if (ownBand.label !== "THIS POSE'S OWN WORDS · in place of SCENE yard, ONLY" || !ownBand.own) fail(`the replaced band is labelled ${JSON.stringify(ownBand)}`);
+  if ((await read("R01")).prompt.includes("tray rack")) fail("R02's own words reached R01");
+  await page.click(`${band("scene.only")} button.band-shared`);
+  await until("the shared words again", async () => (await bands()).find((b) => b.slot === "scene.only")?.text === words.only);
+  if (!same(last().body, { replace: {} })) fail(`USE THE SHARED WORDS AGAIN sent ${JSON.stringify(last())}`);
+  await page.click(`${band("scene.proportions")} button.band-off`);
+  await until("the proportions out of R02's bands", async () => !(await bands()).some((b) => b.slot === "scene.proportions"));
+  if (!same(last().body, { off: ["scene.proportions"] })) fail(`LEAVE OUT FOR THIS POSE sent ${JSON.stringify(last())}`);
+  if ((await read("R02")).prompt.includes(words.proportions)) fail("a part left out is still in R02's composed prompt");
+  await page.click('#pose-left-out li[data-slot="scene.proportions"] button.band-back');
+  await until("the proportions back", async () => (await bands()).some((b) => b.slot === "scene.proportions"));
+  if (!same(last().body, { off: [] })) fail(`PUT BACK sent ${JSON.stringify(last())}`);
+  ok("CHANGE FOR THIS POSE ONLY words the scene's part for R02 alone ({replace}) and USE THE SHARED WORDS AGAIN undoes it; LEAVE OUT FOR THIS POSE takes a part out of its prompt ({off}) and PUT BACK returns it");
+
+  // an_approved_pose_made_with_older_words_is_marked_and_keeps_its_picture
+  await openPose("R03");
+  const old = await page.evaluate(() => ({
+    head: document.querySelector("#pose-older .head")?.textContent ?? "",
+    again: document.querySelector("#pose-older-again")?.textContent ?? "",
+    changed: [...document.querySelectorAll("#pose-older details li")].map((li) => li.textContent),
+    readOnly: document.querySelector("#pose-own-pose").readOnly,
+    tools: [...document.querySelectorAll("#pose-bands .band-own, #pose-bands .band-off, #pose-layer-of select")].map((b) => b.disabled),
+    title: document.querySelector("#pose-cell").textContent,
+  }));
+  if (old.head !== "OLDER WORDS: BAKER" || !old.again.includes("PAID") || !old.changed.includes(words.bakerOld) || !old.changed.includes(words.bakerNew)) fail(`the approved pose's mark: ${JSON.stringify(old)}`);
+  if (!old.title.includes("APPROVED") || !old.readOnly || !old.tools.length || old.tools.some((d) => !d)) fail(`an approved layered pose isn't read-only: ${JSON.stringify(old)}`);
+  const pictureKept = (await read("R03")).picked === sha(pic);
+  if (!pictureKept) fail("the approved pose's picked picture changed");
+  ok(`the approved R03 says "${old.head}", lists the sentence its picture was made with and today's, offers "${old.again}" for this one pose, keeps its picture, and its bands are read-only`);
+
+  // restoring_a_layers_older_words_makes_a_new_version, from the PROMPTS list.
+  await page.click("#prompts-open");
+  await until("the PROMPTS list", () => page.isVisible('#prompts-list li[data-key="character:baker"]'));
+  const listed = await page.evaluate(() => ({
+    keys: [...document.querySelectorAll("#prompts-list li")].map((li) => li.dataset.key),
+    baker: document.querySelector('#prompts-list li[data-key="character:baker"] .label').textContent,
+    older: [...document.querySelectorAll('#prompts-list li[data-key="character:baker"] .older-pose')].map((b) => b.dataset.cell),
+    whole: [...document.querySelectorAll("#prompts-whole .whole-pose")].map((b) => b.dataset.cell),
+  }));
+  const wantKeys = ["global", "ref:look", "ref:outline", "character:baker", "character:baker:look_features", "scene:yard:proportions", "scene:yard:only"];
+  if (!same(listed.keys, wantKeys) || !listed.baker.startsWith("BAKER · 3 poses, 1 approved") || !same(listed.older, ["R03"]) || !same(listed.whole, ["S01"])) fail(`the PROMPTS list: ${JSON.stringify(listed)}`);
+  await page.click('#prompts-list li[data-key="character:baker"] button.prompts-edit');
+  await until("the layer editor under PROMPTS", () => page.isVisible("#prompts #layer-editor #layer-text"));
+  if (await page.evaluate(() => !!document.querySelector("#layer-try") || !!document.querySelector("#layer-keep"))) fail("the editor opened from PROMPTS offers TRY ON THIS POSE with no pose");
+  const versions = () => page.evaluate(() => [...document.querySelectorAll("#layer-history li")].map((li) => ({ text: li.querySelector(".text").textContent, current: li.dataset.current, restore: !!li.querySelector(".layer-restore"), meta: li.querySelector(".meta").textContent })));
+  const v2 = await versions();
+  if (v2.length !== 2 || v2[0].text !== words.bakerNew || !v2[0].current || v2[0].restore || v2[1].text !== words.baker || !v2[1].restore || !v2[1].meta.includes("approved picture")) fail(`the baker's history: ${JSON.stringify(v2)}`);
+  await page.evaluate(() => { document.querySelector("#layer-history").open = true; });
+  n = posts.length;
+  await page.click("#layer-history li:nth-child(2) button.layer-restore");
+  await until("a third version", async () => (await versions()).length === 3);
+  const v3 = await versions();
+  if (new URL(posts[n].url).pathname.split("/api/poses")[1] !== "/prompts/restore" || JSON.parse(posts[n].body).key !== "character:baker" || v3[0].text !== words.baker || !v3[0].current) fail(`RESTORE sent ${JSON.stringify(posts.slice(n))} and left ${JSON.stringify(v3)}`);
+  if ((await read("R01")).prompt !== composed(poseOf.R01)) fail("after RESTORE R01 isn't composed from the restored words");
+  ok(`PROMPTS lists the theme's ${listed.keys.length} layers with their poses, R03 under the baker's older words and S01 as keeping a whole prompt; the baker's history has 2 versions and RESTORE makes the older one a third, newest`);
+  await shot(page, "pose-prompts-list");
+
+  // A pose with no layers is as it was: the plain prompt box.
+  await page.click('#prompts-whole .whole-pose[data-cell="S01"]');
+  await until("S01's panel", () => page.evaluate(() => document.querySelector("#pose-cell")?.textContent.startsWith("S01") && !document.querySelector("#pose-panel").hidden));
+  const cat = await page.evaluate(() => ({ box: document.querySelector("#pose-prompt").value, shown: !!document.querySelector("#pose-prompt").offsetParent, layers: document.querySelector("#pose-layers")?.hidden ?? true, full: document.querySelector("#pose-full").hidden }));
+  if (cat.box !== words.cat || !cat.shown || !cat.layers || cat.full) fail(`the whole-prompt pose shows ${JSON.stringify(cat)}`);
+  ok("a pose that keeps a whole prompt, opened from PROMPTS, still shows the plain prompt box with its words and no bands");
+
+  // Leaving the layer editor with unsaved words asks first, in the page.
+  await openPose("R02");
+  const pathOf = (p) => new URL(p.url).pathname.split("/api/poses")[1];
+  let m = posts.length;
+  await page.click(`${band("character")} button.band-edit`);
+  await until("the baker's editor", () => page.isVisible("#layer-editor #layer-text"));
+  const tall = "He is a baker: a tall white hat.";
+  await page.fill("#layer-text", tall);
+  await page.click("#layer-close");
+  await until("the question about unsaved words", () => page.isVisible("#layer-leave-ask"));
+  await page.click('#layer-leave-ask button:text-is("KEEP EDITING")');
+  if ((await page.isVisible("#layer-leave-ask")) || (await page.inputValue("#layer-text")) !== tall) fail("KEEP EDITING didn't keep the editor and its words");
+  await page.click("#layer-close");
+  await until("the question again", () => page.isVisible("#layer-leave-ask"));
+  await page.click("#layer-leave-drop");
+  await until("the editor gone", async () => !(await page.isVisible("#layer-editor")));
+  if (posts.length !== m) fail(`leaving the editor sent ${JSON.stringify(posts.slice(m))}`);
+  if ((await read("R02")).prompt !== composed(poseOf.R02)) fail("dropped words changed R02's prompt");
+  ok("CLOSE on the layer editor with unsaved words asks in the page: KEEP EDITING keeps them, DROP MY CHANGES closes it, and nothing is sent");
+
+  // KEEP FOR THIS POSE ONLY: the words become R02's own, the layer stays.
+  await page.click(`${band("character")} button.band-edit`);
+  await until("the baker's editor again", () => page.isVisible("#layer-editor #layer-text"));
+  await page.fill("#layer-text", tall);
+  m = posts.length;
+  await page.click("#layer-keep");
+  await until("R02's own description", async () => { const b = (await bands()).find((x) => x.slot === "character"); return b?.text === tall && !!b.own; });
+  const sentKeep = posts.slice(m).map((p) => [pathOf(p), JSON.parse(p.body)]);
+  if (!same(sentKeep, [["/prompts/draft", { key: "character:baker", text: tall, cell: "R02" }], ["/R02/keep-draft", { key: "character:baker" }]])) fail(`KEEP FOR THIS POSE ONLY sent ${JSON.stringify(sentKeep)}`);
+  const afterKeep = await (await fetch(`${api}/prompts?look=${theme}`)).json();
+  const bakerRow = afterKeep.layers.find((r) => r.key === "character:baker");
+  if (bakerRow.text !== words.baker || bakerRow.draft != null || bakerRow.used_by.includes("R02")) fail(`after KEEP FOR THIS POSE ONLY the baker's layer is ${JSON.stringify(bakerRow).slice(0, 300)}`);
+  if ((await read("R01")).prompt !== composed(poseOf.R01)) fail("R02's kept words reached R01");
+  await page.click(`${band("character")} button.band-shared`);
+  await until("the baker's shared words again", async () => (await bands()).find((x) => x.slot === "character")?.text === words.baker);
+  ok("KEEP FOR THIS POSE ONLY sends the draft with its pose and then keep-draft: R02 words its character for itself, the layer and R01 stay, no draft is left, and USE THE SHARED WORDS AGAIN undoes it");
+
+  // DISCARD drops a draft and leaves the saved words.
+  const drafted = await fetch(`${api}/prompts/draft?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "character:baker", text: tall, cell: "R02" }) });
+  if (!drafted.ok) fail(`drafting the baker's words: ${drafted.status}`);
+  await refocus();
+  await until("the draft said on R02", () => page.isVisible(`${band("character")} .draft`));
+  await page.click(`${band("character")} button.band-edit`);
+  await until("the editor with the draft", async () => (await page.isVisible("#layer-editor #layer-text")) && (await page.inputValue("#layer-text")) === tall);
+  m = posts.length;
+  await page.click("#layer-discard");
+  await until("the saved words back in the editor", async () => (await page.isVisible("#layer-text")) && (await page.inputValue("#layer-text")) === words.baker);
+  const sentDrop = posts.slice(m).map((p) => [pathOf(p), JSON.parse(p.body)]);
+  if (!same(sentDrop, [["/prompts/draft", { key: "character:baker", text: null }]])) fail(`DISCARD sent ${JSON.stringify(sentDrop)}`);
+  const afterDrop = (await (await fetch(`${api}/prompts?look=${theme}`)).json()).layers.find((r) => r.key === "character:baker");
+  if (afterDrop.draft != null || afterDrop.text !== words.baker) fail(`after DISCARD the baker's layer is ${JSON.stringify(afterDrop).slice(0, 300)}`);
+  await page.click("#layer-close");
+  await until("the editor closed", async () => !(await page.isVisible("#layer-editor")));
+  ok("DISCARD sends {key, text: null} to prompts/draft alone: the draft is gone and the editor holds the saved words");
+
+  // The pose's scene and character, each a select that sends one field.
+  m = posts.length;
+  await page.selectOption("#pose-own-scene", "");
+  await until("R02 with no scene", async () => !(await bands()).some((b) => b.slot.startsWith("scene.")));
+  if (pathOf(posts.at(-1)) !== "/R02/own" || !same(JSON.parse(posts.at(-1).body), { scene: "" })) fail(`choosing no scene sent ${posts.at(-1).body}`);
+  await page.selectOption("#pose-own-scene", "yard");
+  await until("R02 in the yard again", async () => (await bands()).some((b) => b.slot === "scene.only"));
+  if (!same(JSON.parse(posts.at(-1).body), { scene: "yard" })) fail(`choosing the yard sent ${posts.at(-1).body}`);
+  await page.selectOption("#pose-own-character", "");
+  await until("R02 with no character", async () => !(await bands()).some((b) => b.slot === "character"));
+  if (!same(JSON.parse(posts.at(-1).body), { character: "" })) fail(`choosing no character sent ${posts.at(-1).body}`);
+  await page.selectOption("#pose-own-character", "baker");
+  await until("R02 the baker again", async () => (await bands()).some((b) => b.slot === "character"));
+  if (posts.length !== m + 4 || (await read("R02")).prompt !== composed(poseOf.R02)) fail(`after the selects R02's prompt is ${(await read("R02")).prompt}`);
+  ok("the SCENE and CHARACTER selects each send one field to own ({scene}, {character}); without a scene or a character the pose's bands lose those parts, and choosing them again composes the prompt as before");
+
+  const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
+  if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
+  if (errors.length) fail(`the layered prompt view threw: ${errors.join("; ")}`);
+  ok(`prompts in layers made ${posts.length} requests from the page, none to a generate route, and the page threw nothing`);
   await page.close();
 }
 
@@ -1575,6 +2102,8 @@ try {
   else if (only === "poses") {
     await main();
     await poseReferences();
+    await the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing();
+    await posePromptLayers();
   }
   else await whole();
   console.log(`mechanic-page: passed in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -1610,5 +2139,7 @@ async function whole() {
   await copyTabs();
   await onTheScreenPage();
   await poseReferences();
+  await the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing();
+  await posePromptLayers();
   await arcade();
 }

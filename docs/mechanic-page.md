@@ -801,7 +801,7 @@ runs now and which wait (RUNNING NOW, 1 OF 3; WAITS, 2 OF 3), and one it
 finished says LANDED, DONE or FAILED with its last line, then leaves a
 minute later.
 
-### The pose editor (not built yet)
+### The pose editor
 
 For a theme whose figures are made by `gp theme generate --enhance` from
 an arcade game's own frames, one panel per pose (a cell of the theme's
@@ -901,6 +901,64 @@ pointing at the figure in the game:
   take `@face` or `@look` off a pose, a look cleared by hand came back
   from a page still open, and its sentence stayed in the prompt (GitHub
   issue 91).
+- The approved words: an approved pose's record keeps the prompt and the
+  references of the call that made its picked picture (`approved_prompt`,
+  `approved_refs`, written by APPROVE from the picked candidate's line;
+  UNLOCK leaves them and a later APPROVE writes them again). The pose's
+  reply carries them while it is approved, with `approved_differs` (the
+  two prompts compared with each run of space as one) and
+  `approved_diff` (`added` and `dropped`: the sentences the record's
+  prompt has and the picture's had not, and the other way round). For a
+  pose approved before they were kept, the reply reads them from the
+  picked candidate's line and writes nothing. Above the prompt box the
+  page says THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE, or, where
+  they differ, THE APPROVED PICTURE WAS MADE WITH OTHER WORDS THAN THE
+  PROMPT BELOW with each differing sentence and the whole approved prompt
+  to open and copy. It refuses nothing, and the box shows the record's
+  prompt as before. On 2026-12-01 fourteen approved poses of one run
+  showed a prompt edited after approval (GitHub issue 95;
+  `pose::tests::an_approved_pose_keeps_the_prompt_that_made_its_picture`).
+- Which sentences are shared: the pose's reply carries `marks`, one for
+  each sentence of its kept prompt (its record's, its character's words
+  with its pose line, or its last call's), with how many of the run's
+  poses that have a prompt send the same sentence (`poses` of `of`), how
+  many of its character's do (`character` of `of_character`), and the
+  words shown: "in all N poses", "in all of this character's (K poses)",
+  "in M of N poses" or "this pose only", the first that holds. Two
+  sentences are the same with each run of space as one; a character of
+  one pose gets no character mark (`gp_mcp::pose::sentence_marks`). Under
+  the prompt box the page lists them, closed until opened, read-only, and
+  says they are of the kept prompt while the box holds words that haven't
+  been sent (GitHub issue 95;
+  `pose::tests::a_prompts_sentences_are_marked_by_how_many_poses_share_them`).
+- The prompt box (`#pose-box`, `#pose-prompt`): a prompt is prose, so
+  the box and the character's description are set in the system's
+  proportional face at 16px with a line height of 1.5, at most 80
+  characters wide, wrapped at words (`mechanic/screen.css`). The box is as
+  tall as its text, from 6 lines to 60% of the window, where it scrolls,
+  and can be dragged taller; a box the person dragged keeps their height
+  until another pose opens. FULL HEIGHT (`#pose-full`) puts it over the
+  pose panel's part of the window; Esc or the button brings it back, with
+  the text, an unsent edit and the focus kept. Under the box a strip
+  (`#pose-tags`, in the page's monospace) names each `@tag` the prompt
+  names as sent or NOT SENT, and a count (`#pose-length`) gives the
+  prompt's length with the limit of each ticked model ("1,518 characters ·
+  gpt_image_2 takes 32,000"). The limits are the pose's reply's `limits`,
+  one for each model the editor offers, from
+  `theme_runway::prompt_limit`; the page holds no number of its own. A
+  model whose limit the prompt passes is unticked and disabled, with
+  "over its 1,000 characters" beside it; once the prompt is short enough
+  it can be ticked again, and the page doesn't tick it. All of this
+  follows the words in the box as they are typed, an unsent edit too.
+  Enter is a new line, and no key sends, saves or generates.
+  `the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing()` in
+  `scripts/web/check-mechanic.mjs` drives the box, the marks and the
+  approved words in a headless browser on a made-up run and never
+  presses GENERATE (GitHub issue 95;
+  `server::tests::a_poses_reply_names_each_models_prompt_limit`). A model
+  stays disabled for as long as the prompt is over its limit, which for
+  a run whose prompts are all longer is always; the other models are
+  never disabled by this.
 - As the game draws it: beside the picked candidate at the game's size,
   the same picture cut into the figure's parts (the pose's `parts`, from
   the run's `sheets.json`; `part_size`, the board's sprite), each part
@@ -919,7 +977,7 @@ pointing at the figure in the game:
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
 model, references, recipe, the picked candidate's sha256 and whether it is
-approved (and `approved_ms`, when). A pose of a character names it (`character`) and keeps only its
+approved (and `approved_ms`, when, with `approved_prompt` and `approved_refs`, the words and references of the call that made the picked picture). A pose of a character names it (`character`) and keeps only its
 own `pose_line`: the character's shared words are kept once in
 `RUN/poses/characters/NAME.toml` (its `template`, with `{description}`
 where its `description` goes, the `look_line` every pose but the look
@@ -959,6 +1017,86 @@ record. `poseEditor()` in `scripts/web/check-mechanic.mjs` is its check,
 on the arcade game the games repo's check passes, against a stand-in for
 Runway's API; it prints a skip line until the panel is built (row
 pose-editor).
+
+### Prompts in layers
+
+A theme can keep its pose prompts in layers (GitHub issue 95;
+`gp_mcp::layers`): the words every pose sends (`global`), each
+character's, each scene's proportions and "only" sentences, and one text
+for each reference tag, with each pose keeping its own pose sentence and
+additions. Such a pose's reply carries `layered`, and its prompt is
+composed from those parts on every call. `mechanic/pose-layers.js` draws
+all of this section; its decisions are tested by
+`mechanic/pose-layers.test.mjs`. A pose without `layered` has the prompt
+box described above, with nothing changed.
+
+The composed view (`#pose-layers`, `#pose-bands`) stands in place of the
+prompt box. It shows the prompt as bands in the order sent, each with its
+layer at the left edge and how many poses use it: "GLOBAL · 25 poses",
+"BAKER · 3 poses", "@LOOK · sent · 12 poses", "SCENE yard · only · 3
+poses". THIS POSE has two boxes, the pose sentence (`#pose-own-pose`) and
+its additions (`#pose-own-extra`), which grow with their text and keep
+words that haven't been sent through every render and reread. The length
+count, the strip of tags, the dangling flag, the models over their limit
+and COPY PROMPT all read the composed text with the words typed in those
+two boxes. GENERATE sends `{pose, extra, models}`. Two selects name the
+pose's character and scene (`POST api/poses/CELL/own` with `{character}`
+or `{scene}`).
+
+A shared band is read-only and offers three things. EDIT FOR ALL n opens
+the layer editor. CHANGE FOR THIS POSE ONLY opens a box holding the shared
+words; KEEP THESE WORDS FOR THIS POSE ONLY saves them as the pose's own
+(`own` with `{replace: {SLOT: text}}`), the band then reads THIS POSE'S
+OWN WORDS, and USE THE SHARED WORDS AGAIN takes them off. LEAVE OUT FOR
+THIS POSE drops the part from this pose's prompt (`{off: [SLOT]}`). Under
+the bands the page lists the shared parts this pose doesn't send
+(`#pose-left-out`): one left out has PUT BACK, and a reference's text
+whose picture isn't sent says so. An approved pose's bands, boxes and
+selects are read-only.
+
+The layer editor (`#layer-editor`) is the same from a band and from
+PROMPTS. It holds the layer's words in a box, the poses that use the
+layer as thumbnails with a count ("25 poses, 24 approved"), the words
+that change against the saved text as they are typed, and what saving
+does: "Saving changes the next call of 1 open pose. 24 approved poses
+keep their pictures and will be marked as made with older words." SAVE
+FOR ALL n posts `api/poses/prompts/save` with `{key, text}` and makes no
+call. Opened from a pose it also has TRY ON THIS POSE, which keeps the
+words as the layer's draft (`prompts/draft`) and makes that one pose with
+them (`generate` with `try: KEY`, a paid call for each model ticked);
+KEEP FOR THIS POSE ONLY, which makes the draft the pose's own words
+(`CELL/keep-draft`); and DISCARD, which drops the draft. A draft changes
+no pose's composed prompt. The band of the pose it was tried on says
+"DRAFT of GLOBAL, not saved: tried on this pose only" with a button that
+opens it.
+Closing the editor with words that aren't saved asks in the page (KEEP
+EDITING, DROP MY CHANGES).
+
+HISTORY in the editor lists the layer's versions newest first, each with
+its date, who saved it and how many approved pictures it made. RESTORE on
+an older one saves its words again as a new version; nothing is removed.
+
+PROMPTS (`#prompts-open`, beside POSES) lists every layer with its
+used-by count and EDIT, the approved poses made with older words than the
+layer now holds as thumbnails that open the pose, and the poses that keep
+a whole prompt of their own. For a theme with no layers it says so and
+names `gp theme prompts plan`, which reports what would lift to which
+layer and writes nothing.
+
+An approved pose keeps the prompt that made its picture. When a layer it
+uses has changed since, the pose says OLDER WORDS with the layers' names
+(`#pose-older`), shows on demand the sentences its picture's prompt had
+and today's prompt has, and offers MAKE IT AGAIN WITH TODAY'S WORDS. That
+button says it is paid and asks once more in the page; it unlocks the
+pose and generates that pose alone. No button on the page generates more
+than one pose.
+
+`posePromptLayers()` in `scripts/web/check-mechanic.mjs` drives the
+bands, the layer editor, a draft, the per-pose words and left-out parts,
+the older-words mark, the history and PROMPTS in a headless browser on a
+made-up run, and sends nothing to a generate route. Not driven there:
+TRY ON THIS POSE, MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and the question
+on leaving with unsaved words.
 
 ## Routes
 

@@ -1,0 +1,2617 @@
+//! A theme's pose prompts in layers (docs/theme-kit.md, "Prompts in
+//! layers"; GitHub issue 95). A pose's prompt is composed from parts kept
+//! once each in the run folder (`$GP_HOME/work/theme-runs/GAME/THEME`):
+//!
+//! - `prompts/theme.toml`: the order of the parts, the `global` words every
+//!   pose sends, and one text per reference (`[refs]`: `face`, `outline`,
+//!   `look`), sent only when the call sends that reference;
+//! - `prompts/scenes/NAME.toml`: a scene's framing (`proportions`, `only`);
+//! - `prompts/characters/NAME.toml`: a character's `description` and the
+//!   `look_features` that go where the look text says `{look_features}`;
+//! - `prompts/history.jsonl`: every save of a layer, one line each;
+//! - `prompts/drafts.json`: a layer's words being tried, not saved yet.
+//!
+//! A pose's record (`poses/CELL.toml`) names its scene and character and
+//! keeps its own words under `[layers]`: its pose sentence, its additions,
+//! the parts it switches off and the parts it replaces for itself.
+//! [`compose`] is the one place the text is put together, and it says which
+//! layer each part of the text came from.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::pose;
+
+/// The parts of a composed prompt, in the order a theme sends them unless
+/// its file says another.
+pub const SLOTS: [&str; 9] = [
+    "global",
+    "character",
+    "ref.face",
+    "ref.outline",
+    "scene.proportions",
+    "ref.look",
+    "pose",
+    "scene.only",
+    "extra",
+];
+
+/// The parts a pose owns: a worker's call may change these and no other.
+pub const POSE_SLOTS: [&str; 2] = ["pose", "extra"];
+
+/// Where a character's look features go in the look text.
+pub const LOOK_FEATURES: &str = "{look_features}";
+
+/// `prompts/theme.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Theme {
+    /// The parts in the order they are sent ([`SLOTS`] when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    /// The words every pose sends.
+    #[serde(default)]
+    pub global: String,
+    /// One text per reference, by its tag, sent when the call sends it.
+    #[serde(default)]
+    pub refs: BTreeMap<String, String>,
+}
+
+/// `prompts/scenes/NAME.toml`: a scene's framing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    #[serde(default)]
+    pub name: String,
+    /// Which parts of the body the picture holds, and how they keep the
+    /// original's sizes.
+    #[serde(default)]
+    pub proportions: String,
+    /// What to leave out of the picture.
+    #[serde(default)]
+    pub only: String,
+}
+
+/// `prompts/characters/NAME.toml`: what every pose of a character says of
+/// him.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Words {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What the look text names of him, where it says `{look_features}`.
+    #[serde(default)]
+    pub look_features: String,
+}
+
+/// A run's layers, read whole.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layers {
+    pub theme: Theme,
+    pub scenes: BTreeMap<String, Scene>,
+    pub characters: BTreeMap<String, Words>,
+}
+
+/// A pose's own part of its prompt, `[layers]` in its record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PoseLayers {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scene: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character: String,
+    /// The pose sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pose: String,
+    /// The pose's own additions, sent last.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra: String,
+    /// Shared parts this pose doesn't send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// Shared parts this pose words for itself, by slot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replace: BTreeMap<String, String>,
+}
+
+/// One part of a composed prompt.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Part {
+    pub slot: String,
+    /// Where its words are kept: `global`, `character:NAME`, `scene:NAME`,
+    /// `ref:TAG` or `pose` (the pose's own, a replaced part among them).
+    pub layer: String,
+    /// Whether the words are this pose's own.
+    pub own: bool,
+    /// Its bytes in the composed text.
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// A composed prompt: the text a call sends and where each part came from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Composed {
+    pub text: String,
+    pub parts: Vec<Part>,
+}
+
+/// A text with each run of space as one.
+pub fn plain(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The layer a slot's shared words are kept in for a pose.
+pub fn layer_of(slot: &str, p: &PoseLayers) -> String {
+    match slot {
+        "global" => "global".into(),
+        "character" => format!("character:{}", p.character),
+        "scene.proportions" | "scene.only" => format!("scene:{}", p.scene),
+        s if s.starts_with("ref.") => format!("ref:{}", &s[4..]),
+        _ => "pose".into(),
+    }
+}
+
+/// The shared words of a slot for a pose, as its layer keeps them now
+/// (nothing of the pose's own off or replace).
+pub fn shared_text(l: &Layers, p: &PoseLayers, slot: &str) -> String {
+    let scene = l.scenes.get(&p.scene);
+    let ch = l.characters.get(&p.character);
+    match slot {
+        "global" => l.theme.global.clone(),
+        "character" => ch.map(|c| c.description.clone()).unwrap_or_default(),
+        "scene.proportions" => scene.map(|s| s.proportions.clone()).unwrap_or_default(),
+        "scene.only" => scene.map(|s| s.only.clone()).unwrap_or_default(),
+        s if s.starts_with("ref.") => {
+            let t = l.theme.refs.get(&s[4..]).cloned().unwrap_or_default();
+            t.replace(
+                LOOK_FEATURES,
+                ch.map(|c| c.look_features.trim()).unwrap_or(""),
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// The parts in the order a theme sends them: its own order, each part
+/// once, with any part it leaves unnamed after them in the usual order, so
+/// no part's words are dropped by a short list. A name that is no part is
+/// passed over.
+pub fn order_of(l: &Layers) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for name in &l.theme.order {
+        if let Some(s) = SLOTS.iter().find(|s| **s == name.as_str())
+            && !out.contains(s)
+        {
+            out.push(s);
+        }
+    }
+    for s in SLOTS {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// The prompt a pose sends: each part of the theme's order, one a line,
+/// empty ones left out. A reference's part goes only when the call sends
+/// that reference (`sent`: its tags), so no sentence is left naming a
+/// picture the model never gets. A part the pose switched off is left out,
+/// and one it replaced is its own words.
+pub fn compose(l: &Layers, p: &PoseLayers, sent: &[String]) -> Composed {
+    let order = order_of(l);
+    let mut out = Composed::default();
+    for slot in order {
+        if p.off.iter().any(|o| o == slot) {
+            continue;
+        }
+        if let Some(tag) = slot.strip_prefix("ref.")
+            && !sent.iter().any(|t| t == tag)
+        {
+            continue;
+        }
+        let (text, own) = match slot {
+            "pose" => (p.pose.clone(), true),
+            "extra" => (p.extra.clone(), true),
+            s => match p.replace.get(s) {
+                Some(t) => (t.clone(), true),
+                None => (shared_text(l, p, s), false),
+            },
+        };
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        if !out.text.is_empty() {
+            out.text.push('\n');
+        }
+        let start = out.text.len();
+        out.text.push_str(&text);
+        out.parts.push(Part {
+            slot: slot.to_owned(),
+            layer: if own {
+                "pose".into()
+            } else {
+                layer_of(slot, p)
+            },
+            own,
+            start,
+            end: out.text.len(),
+            text,
+        });
+    }
+    out
+}
+
+/// The shared layers of a composed prompt whose words `approved` (the
+/// prompt that made a pose's approved picture) doesn't hold: the layers
+/// that changed since, so the picture was made with older words.
+pub fn older_layers(c: &Composed, approved: &str) -> Vec<String> {
+    let had = plain(approved);
+    let mut out: Vec<String> = Vec::new();
+    for part in c.parts.iter().filter(|p| !p.own) {
+        if !had.contains(&plain(&part.text)) && !out.contains(&part.layer) {
+            out.push(part.layer.clone());
+        }
+    }
+    out
+}
+
+fn dir(run: &Path) -> PathBuf {
+    run.join("prompts")
+}
+
+fn theme_path(run: &Path) -> PathBuf {
+    dir(run).join("theme.toml")
+}
+
+fn scene_path(run: &Path, name: &str) -> PathBuf {
+    dir(run)
+        .join("scenes")
+        .join(format!("{}.toml", pose::safe(name)))
+}
+
+fn character_path(run: &Path, name: &str) -> PathBuf {
+    dir(run)
+        .join("characters")
+        .join(format!("{}.toml", pose::safe(name)))
+}
+
+fn read_all<T: for<'a> Deserialize<'a>>(d: &Path) -> Vec<T> {
+    let mut files: Vec<PathBuf> = fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .filter_map(|f| toml::from_str(&fs::read_to_string(f).ok()?).ok())
+        .collect()
+}
+
+/// The run's layers, when it has any (`prompts/theme.toml` is there).
+pub fn read(run: &Path) -> Option<Layers> {
+    let theme: Theme = toml::from_str(&fs::read_to_string(theme_path(run)).ok()?).ok()?;
+    let scenes: Vec<Scene> = read_all(&dir(run).join("scenes"));
+    let characters: Vec<Words> = read_all(&dir(run).join("characters"));
+    Some(Layers {
+        theme,
+        scenes: scenes.into_iter().map(|s| (s.name.clone(), s)).collect(),
+        characters: characters
+            .into_iter()
+            .map(|c| (c.name.clone(), c))
+            .collect(),
+    })
+}
+
+fn put(f: &Path, text: &str) -> Result<(), String> {
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    fs::write(f, text).map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// One save of a layer, a line of `prompts/history.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Version {
+    /// The layer and the field of it saved: `global`, `ref:TAG`,
+    /// `character:NAME`, `character:NAME:look_features`,
+    /// `scene:NAME:proportions`, `scene:NAME:only`.
+    pub layer: String,
+    pub sha256: String,
+    pub text: String,
+    pub at_ms: u64,
+    /// `person` (the editor) or `worker`, or `migration`.
+    pub who: String,
+}
+
+fn history_path(run: &Path) -> PathBuf {
+    dir(run).join("history.jsonl")
+}
+
+/// Every save of the run's layers, oldest first; `layer` narrows it to one.
+pub fn history(run: &Path, layer: Option<&str>) -> Vec<Version> {
+    fs::read_to_string(history_path(run))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Version>(l).ok())
+        .filter(|v| layer.is_none_or(|l| v.layer == l))
+        .collect()
+}
+
+fn remember(run: &Path, layer: &str, text: &str, who: &str) -> Result<(), String> {
+    // The same words saved again are no new version.
+    if history(run, Some(layer))
+        .last()
+        .is_some_and(|v| v.text == text)
+    {
+        return Ok(());
+    }
+    let v = Version {
+        layer: layer.to_owned(),
+        sha256: pose::sha_of(text),
+        text: text.to_owned(),
+        at_ms: now_ms(),
+        who: who.to_owned(),
+    };
+    let f = history_path(run);
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let mut out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&f)
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    let line = serde_json::to_string(&v).map_err(|e| e.to_string())?;
+    writeln!(out, "{line}").map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+/// The text a layer key ([`Version::layer`]) holds now.
+pub fn text_of(l: &Layers, key: &str) -> Option<String> {
+    let parts: Vec<&str> = key.splitn(3, ':').collect();
+    match parts.as_slice() {
+        ["global"] => Some(l.theme.global.clone()),
+        ["ref", tag] => l.theme.refs.get(*tag).cloned(),
+        ["character", name] => l.characters.get(*name).map(|c| c.description.clone()),
+        ["character", name, "look_features"] => {
+            l.characters.get(*name).map(|c| c.look_features.clone())
+        }
+        ["scene", name, "proportions"] => l.scenes.get(*name).map(|s| s.proportions.clone()),
+        ["scene", name, "only"] => l.scenes.get(*name).map(|s| s.only.clone()),
+        _ => None,
+    }
+}
+
+/// `l` with the layer key's text set to `text`. A character or scene the
+/// key names is made when the run has none of that name. An unknown key is
+/// refused.
+pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
+    let mut l = l.clone();
+    let text = text.trim().to_owned();
+    let parts: Vec<&str> = key.splitn(3, ':').collect();
+    match parts.as_slice() {
+        ["global"] => l.theme.global = text,
+        ["ref", tag] if !tag.is_empty() => {
+            l.theme.refs.insert((*tag).to_owned(), text);
+        }
+        ["character", name] | ["character", name, "look_features"] if !name.is_empty() => {
+            let c = l
+                .characters
+                .entry((*name).to_owned())
+                .or_insert_with(|| Words {
+                    name: (*name).to_owned(),
+                    ..Words::default()
+                });
+            if parts.len() == 3 {
+                c.look_features = text;
+            } else {
+                c.description = text;
+            }
+        }
+        ["scene", name, field @ ("proportions" | "only")] if !name.is_empty() => {
+            let s = l.scenes.entry((*name).to_owned()).or_insert_with(|| Scene {
+                name: (*name).to_owned(),
+                ..Scene::default()
+            });
+            if *field == "only" {
+                s.only = text;
+            } else {
+                s.proportions = text;
+            }
+        }
+        _ => return Err(format!("{key} names no layer of a theme's prompts")),
+    }
+    Ok(l)
+}
+
+/// Writes the whole of `l` to the run folder, each file in canonical form.
+/// Nothing of any pose's record is touched.
+pub fn write(run: &Path, l: &Layers) -> Result<(), String> {
+    put(
+        &theme_path(run),
+        &toml::to_string(&l.theme).map_err(|e| e.to_string())?,
+    )?;
+    for (n, s) in l.scenes.iter().filter(|(n, _)| !n.is_empty()) {
+        put(
+            &scene_path(run, n),
+            &toml::to_string(s).map_err(|e| e.to_string())?,
+        )?;
+    }
+    for (n, c) in l.characters.iter().filter(|(n, _)| !n.is_empty()) {
+        put(
+            &character_path(run, n),
+            &toml::to_string(c).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(())
+}
+
+/// Saves one layer's words (`key` as [`Version::layer`]) and keeps the save
+/// in the history. It makes no call and writes no pose's record: every pose
+/// that uses the layer composes from the new words at its next call.
+pub fn save(run: &Path, key: &str, text: &str, who: &str) -> Result<Layers, String> {
+    let had = read(run).unwrap_or_default();
+    if key == "global" && text.trim().is_empty() {
+        return Err("empty global words would leave every pose without its style".into());
+    }
+    let l = with_text(&had, key, text)?;
+    // The words as they were, kept first when the history has none of them.
+    if let Some(was) = text_of(&had, key)
+        && !was.trim().is_empty()
+        && history(run, Some(key)).is_empty()
+    {
+        remember(run, key, was.trim(), "before")?;
+    }
+    write(run, &l)?;
+    remember(run, key, text.trim(), who)?;
+    Ok(l)
+}
+
+/// Saves a layer's older words again as its newest version (`sha` of the
+/// version to bring back).
+pub fn restore(run: &Path, key: &str, sha: &str, who: &str) -> Result<Layers, String> {
+    let v = history(run, Some(key))
+        .into_iter()
+        .rev()
+        .find(|v| v.sha256 == sha)
+        .ok_or_else(|| format!("{key} has no version {sha}"))?;
+    save(run, key, &v.text, who)
+}
+
+fn drafts_path(run: &Path) -> PathBuf {
+    dir(run).join("drafts.json")
+}
+
+/// A layer's words being tried and not saved, with the pose they were
+/// tried on (empty when drafted from the PROMPTS list).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub text: String,
+    #[serde(default)]
+    pub cell: String,
+}
+
+/// The layers' words being tried and not saved, by layer key.
+pub fn drafts(run: &Path) -> BTreeMap<String, Draft> {
+    fs::read_to_string(drafts_path(run))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps (or with `None` drops) a layer's draft, with the pose it is tried
+/// on when there is one. A draft changes no pose's prompt until it is
+/// saved.
+pub fn set_draft(
+    run: &Path,
+    key: &str,
+    text: Option<&str>,
+    cell: Option<&str>,
+) -> Result<(), String> {
+    let mut d = drafts(run);
+    match text {
+        Some(t) => {
+            with_text(&Layers::default(), key, t)?;
+            d.insert(
+                key.to_owned(),
+                Draft {
+                    text: t.to_owned(),
+                    cell: cell.unwrap_or("").to_owned(),
+                },
+            );
+        }
+        None => {
+            d.remove(key);
+        }
+    }
+    put(
+        &drafts_path(run),
+        &serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?,
+    )
+}
+
+/// `l` with one layer's draft in place of its saved words: what a pose
+/// composes from when the draft is tried on it.
+pub fn with_draft(l: &Layers, run: &Path, key: &str) -> Result<Layers, String> {
+    let d = drafts(run);
+    let t = d
+        .get(key)
+        .ok_or_else(|| format!("{key} has no draft to try"))?;
+    with_text(l, key, &t.text)
+}
+
+/// The layer keys a pose composes from: its global, its references' texts,
+/// its character's and its scene's.
+pub fn keys_of(l: &Layers, p: &PoseLayers) -> Vec<String> {
+    let mut out = vec!["global".to_owned()];
+    out.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
+    if !p.character.is_empty() {
+        out.push(format!("character:{}", p.character));
+        out.push(format!("character:{}:look_features", p.character));
+    }
+    if !p.scene.is_empty() {
+        out.push(format!("scene:{}:proportions", p.scene));
+        out.push(format!("scene:{}:only", p.scene));
+    }
+    out
+}
+
+/// Whether a pose's composed prompt takes words from the layer key: it
+/// uses the layer, and neither switched its slot off nor replaced it.
+pub fn uses(p: &PoseLayers, key: &str) -> bool {
+    let parts: Vec<&str> = key.splitn(3, ':').collect();
+    let slot_free = |s: &str| !p.off.iter().any(|o| o == s) && !p.replace.contains_key(s);
+    match parts.as_slice() {
+        ["global"] => slot_free("global"),
+        ["ref", tag] => slot_free(&format!("ref.{tag}")),
+        ["character", name] => p.character == *name && slot_free("character"),
+        ["character", name, "look_features"] => p.character == *name && slot_free("ref.look"),
+        ["scene", name, "proportions"] => p.scene == *name && slot_free("scene.proportions"),
+        ["scene", name, "only"] => p.scene == *name && slot_free("scene.only"),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Migration: whole prompts into layers.
+
+/// A pose as the migration reads it.
+#[derive(Debug, Clone, Default)]
+pub struct PoseIn {
+    pub cell: String,
+    /// Its whole prompt today.
+    pub prompt: String,
+    /// The references its call sends, by tag.
+    pub sent: Vec<String>,
+    pub character: String,
+    pub scene: String,
+    pub approved: bool,
+}
+
+/// What the migration makes of one pose.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PoseOut {
+    /// It composes from the layers to exactly its prompt today.
+    Layered(PoseLayers),
+    /// It keeps its whole prompt, with why.
+    Whole(String),
+}
+
+/// A migration's plan: the layers, what each pose becomes, and for the
+/// report what was added to the global words after the equality check.
+#[derive(Debug, Clone, Default)]
+pub struct Migration {
+    pub layers: Layers,
+    pub poses: Vec<(PoseIn, PoseOut)>,
+    pub global_added: Option<String>,
+}
+
+fn first_words(s: &str, n: usize) -> String {
+    s.split_whitespace()
+        .take(n)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Whether two sentences begin with the same three words: wordings of one
+/// thing.
+fn alike(a: &str, b: &str) -> bool {
+    let (x, y) = (first_words(a, 3), first_words(b, 3));
+    x.split(' ').count() == 3 && x == y
+}
+
+fn ref_slot(s: &str) -> Option<&'static str> {
+    [
+        ("face", "ref.face"),
+        ("outline", "ref.outline"),
+        ("look", "ref.look"),
+    ]
+    .into_iter()
+    .find(|(t, _)| pose::names_tag(s, t))
+    .map(|(_, slot)| slot)
+}
+
+/// The most common of `texts` (the first seen wins a tie), with how many
+/// have it.
+fn commonest(texts: &[String]) -> Option<(String, usize)> {
+    let mut best: Option<(String, usize)> = None;
+    for t in texts {
+        let n = texts.iter().filter(|x| *x == t).count();
+        if best.as_ref().is_none_or(|(_, b)| n > *b) {
+            best = Some((t.clone(), n));
+        }
+    }
+    best
+}
+
+/// The longest prefix and suffix two texts share, cut at a word's edge and
+/// never overlapping.
+fn shared_ends(a: &str, b: &str) -> (String, String) {
+    let mut p = a
+        .char_indices()
+        .zip(b.chars())
+        .take_while(|((_, x), y)| x == y)
+        .last()
+        .map_or(0, |((i, c), _)| i + c.len_utf8());
+    while p > 0 && !a[..p].ends_with([' ', '(']) {
+        p -= a[..p].chars().next_back().map_or(1, char::len_utf8);
+    }
+    let (ra, rb) = (&a[p..], &b[p..]);
+    let mut s = ra
+        .chars()
+        .rev()
+        .zip(rb.chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    while s > 0 && !ra[ra.len() - s..].starts_with([' ', ')', ',', ';', '.']) {
+        s -= ra[ra.len() - s..].chars().next().map_or(1, char::len_utf8);
+    }
+    (a[..p].to_owned(), ra[ra.len() - s..].to_owned())
+}
+
+/// One pose's sentences, each with the slot it was read into.
+struct Parsed {
+    slots: Vec<(&'static str, String)>,
+}
+
+impl Parsed {
+    fn text(&self, slot: &str) -> String {
+        self.slots
+            .iter()
+            .filter(|(s, _)| *s == slot)
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Lifts whole prompts into layers. A sentence most poses begin with goes
+/// to the global words; one that names a reference to that reference's
+/// text; before the pose sentence, a character's own sentences to its
+/// description and those poses of two characters share to the scene's
+/// proportions; after it, the sentences a scene's poses share first to the
+/// scene's `only`, and the rest are the pose's additions. Where a part has
+/// several wordings the most common becomes the layer's text and a pose
+/// with another keeps its own as a replaced part. A pose whose parts don't
+/// compose to exactly its prompt today (runs of space as one) keeps its
+/// whole prompt. `global_add` is a sentence put last in the global words
+/// after that check; a pose that had it among its additions loses it there.
+pub fn migrate(poses: &[PoseIn], global_add: Option<&str>) -> Migration {
+    let sents: Vec<Vec<String>> = poses
+        .iter()
+        .map(|p| {
+            pose::sentences(&p.prompt)
+                .into_iter()
+                .map(plain)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let n = poses.len();
+    // A pose with no prompt yet says nothing, and counts for nothing.
+    let worded = sents.iter().filter(|s| !s.is_empty()).count();
+    let has = |i: usize, s: &str| sents[i].iter().any(|x| x == s);
+    let count = |s: &str| (0..n).filter(|&i| has(i, s)).count();
+    let characters_of = |s: &str| {
+        let mut c: Vec<&str> = (0..n)
+            .filter(|&i| has(i, s))
+            .map(|i| poses[i].character.as_str())
+            .collect();
+        c.sort_unstable();
+        c.dedup();
+        c.len()
+    };
+    let is_pose = |s: &str| s.trim_start().starts_with(pose::POSE_SLOT);
+    // The global run: the sentences a pose begins with that most poses
+    // have and every character's poses say (a description most poses share
+    // because one character has most of the poses is that character's).
+    let everyone = |s: &str| {
+        let mut all: Vec<&str> = (0..n)
+            .filter(|&i| !sents[i].is_empty())
+            .map(|i| poses[i].character.as_str())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        characters_of(s) == all.len()
+    };
+    let global_len = |i: usize| {
+        sents[i]
+            .iter()
+            .take_while(|s| {
+                count(s) * 2 > worded && everyone(s) && ref_slot(s).is_none() && !is_pose(s)
+            })
+            .count()
+    };
+    // Where each pose's before-the-pose part ends: at its pose sentence, or
+    // with none after its last sentence that names a reference or that two
+    // characters share.
+    let split = |i: usize| -> (usize, Option<usize>) {
+        if let Some(k) = sents[i].iter().position(|s| is_pose(s)) {
+            return (k, Some(k));
+        }
+        let g = global_len(i);
+        let last = sents[i]
+            .iter()
+            .enumerate()
+            .skip(g)
+            .filter(|(_, s)| ref_slot(s).is_some() || characters_of(s) > 1)
+            .map(|(k, _)| k + 1)
+            .next_back();
+        (last.unwrap_or(sents[i].len()), None)
+    };
+    // The sentences two characters share before the pose sentence: framing.
+    let mut framing: Vec<String> = Vec::new();
+    for i in 0..n {
+        let (end, _) = split(i);
+        for s in &sents[i][global_len(i).min(end)..end] {
+            if ref_slot(s).is_none() && characters_of(s) > 1 && !framing.contains(s) {
+                framing.push(s.clone());
+            }
+        }
+    }
+    // After the pose sentence: what each scene's poses say first.
+    let after = |i: usize| -> &[String] {
+        let (end, pose_at) = split(i);
+        &sents[i][pose_at.map_or(end, |k| k + 1)..]
+    };
+    let mut scene_only: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let scenes: Vec<String> = {
+        let mut s: Vec<String> = poses.iter().map(|p| p.scene.clone()).collect();
+        s.sort();
+        s.dedup();
+        s
+    };
+    for sc in &scenes {
+        let mine: Vec<usize> = (0..n).filter(|&i| poses[i].scene == *sc).collect();
+        let mut run: Vec<String> = Vec::new();
+        loop {
+            let with_run: Vec<usize> = mine
+                .iter()
+                .copied()
+                .filter(|&i| after(i).starts_with(&run))
+                .collect();
+            let next: Vec<String> = with_run
+                .iter()
+                .filter_map(|&i| after(i).get(run.len()).cloned())
+                .collect();
+            let Some((t, k)) = commonest(&next) else {
+                break;
+            };
+            // The first must be said by two poses or more; each one after
+            // it by more than half of those that say the run so far.
+            let enough = if run.is_empty() {
+                k >= 2
+            } else {
+                k * 2 > with_run.len()
+            };
+            if !enough {
+                break;
+            }
+            run.push(t);
+        }
+        scene_only.insert(sc.clone(), run);
+    }
+
+    let parsed: Vec<Parsed> = (0..n)
+        .map(|i| {
+            let mut slots: Vec<(&'static str, String)> = Vec::new();
+            let g = global_len(i);
+            let (end, pose_at) = split(i);
+            for s in &sents[i][..g.min(end)] {
+                slots.push(("global", s.clone()));
+            }
+            let mut state: &'static str = "character";
+            for s in &sents[i][g.min(end)..end] {
+                let slot = if let Some(r) = ref_slot(s) {
+                    r
+                } else if characters_of(s) > 1 || framing.iter().any(|f| alike(f, s)) {
+                    "scene.proportions"
+                } else {
+                    match state {
+                        "ref.outline" => "scene.proportions",
+                        other => other,
+                    }
+                };
+                state = slot;
+                slots.push((slot, s.clone()));
+            }
+            if let Some(k) = pose_at {
+                slots.push(("pose", sents[i][k].clone()));
+            }
+            let rest = after(i);
+            let canon = &scene_only[&poses[i].scene];
+            let took = if !canon.is_empty() && rest.starts_with(canon) {
+                canon.len()
+            } else if let (Some(c), Some(f)) = (canon.first(), rest.first())
+                && alike(c, f)
+            {
+                1
+            } else {
+                0
+            };
+            for (k, s) in rest.iter().enumerate() {
+                slots.push((if k < took { "scene.only" } else { "extra" }, s.clone()));
+            }
+            Parsed { slots }
+        })
+        .collect();
+
+    // Each layer's text: the most common wording among the poses it serves.
+    let texts = |slot: &str, of: &dyn Fn(usize) -> bool| -> Vec<String> {
+        (0..n)
+            .filter(|&i| of(i))
+            .map(|i| parsed[i].text(slot))
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+    let common = |slot: &str, of: &dyn Fn(usize) -> bool| -> String {
+        commonest(&texts(slot, of))
+            .map(|(t, _)| t)
+            .unwrap_or_default()
+    };
+    let mut layers = Layers::default();
+    layers.theme.global = common("global", &|_| true);
+    for tag in ["face", "outline"] {
+        let t = common(&format!("ref.{tag}"), &|_| true);
+        if !t.is_empty() {
+            layers.theme.refs.insert(tag.to_owned(), t);
+        }
+    }
+    let names: Vec<String> = {
+        let mut c: Vec<String> = poses.iter().map(|p| p.character.clone()).collect();
+        c.sort();
+        c.dedup();
+        c
+    };
+    // The look text: what the two characters with the most poses that have
+    // one share, with `{look_features}` where they differ.
+    let mut looks: Vec<(String, String, usize)> = names
+        .iter()
+        .filter_map(|c| {
+            let of = |i: usize| poses[i].character == *c;
+            commonest(&texts("ref.look", &of)).map(|(t, k)| (c.clone(), t, k))
+        })
+        .collect();
+    looks.sort_by_key(|a| std::cmp::Reverse(a.2));
+    let mut features: BTreeMap<String, String> = BTreeMap::new();
+    match looks.as_slice() {
+        [] => {}
+        [(c, t, _)] => {
+            layers.theme.refs.insert("look".into(), t.clone());
+            features.insert(c.clone(), String::new());
+        }
+        [(_, a, _), (_, b, _), ..] => {
+            let (pre, suf) = shared_ends(a, b);
+            if a == b {
+                // Two characters with one look text: it names no features.
+                layers.theme.refs.insert("look".into(), a.clone());
+                for (c, t, _) in &looks {
+                    if t == a {
+                        features.insert(c.clone(), String::new());
+                    }
+                }
+            } else if pre.is_empty() && suf.is_empty() {
+                layers.theme.refs.insert("look".into(), a.clone());
+            } else {
+                layers
+                    .theme
+                    .refs
+                    .insert("look".into(), format!("{pre}{LOOK_FEATURES}{suf}"));
+                for (c, t, _) in &looks {
+                    if t.len() >= pre.len() + suf.len() && t.starts_with(&pre) && t.ends_with(&suf)
+                    {
+                        features.insert(c.clone(), t[pre.len()..t.len() - suf.len()].to_owned());
+                    }
+                }
+            }
+        }
+    }
+    for c in names.iter().filter(|c| !c.is_empty()) {
+        let of = |i: usize| poses[i].character == *c;
+        layers.characters.insert(
+            c.clone(),
+            Words {
+                name: c.clone(),
+                description: common("character", &of),
+                look_features: features.get(c).cloned().unwrap_or_default(),
+            },
+        );
+    }
+    for sc in scenes.iter().filter(|s| !s.is_empty()) {
+        let of = |i: usize| poses[i].scene == *sc;
+        layers.scenes.insert(
+            sc.clone(),
+            Scene {
+                name: sc.clone(),
+                proportions: common("scene.proportions", &of),
+                only: scene_only[sc].join(" "),
+            },
+        );
+    }
+
+    let add = global_add.map(plain).filter(|a| !a.is_empty());
+    let mut out = Vec::new();
+    for (i, p) in poses.iter().enumerate() {
+        let mut pl = PoseLayers {
+            scene: p.scene.clone(),
+            character: p.character.clone(),
+            pose: parsed[i].text("pose"),
+            extra: parsed[i].text("extra"),
+            ..PoseLayers::default()
+        };
+        let mut why: Option<String> = None;
+        for slot in SLOTS {
+            if POSE_SLOTS.contains(&slot) {
+                continue;
+            }
+            let mine = parsed[i].text(slot);
+            let tag = slot.strip_prefix("ref.");
+            let goes = tag.is_none_or(|t| p.sent.iter().any(|s| s == t));
+            if !mine.is_empty() && !goes {
+                why = Some(format!(
+                    "its prompt names @{}, which its call does not send",
+                    tag.unwrap_or("")
+                ));
+            }
+            let shared = plain(&shared_text(&layers, &pl, slot));
+            if mine.is_empty() {
+                if goes && !shared.is_empty() {
+                    pl.off.push(slot.to_owned());
+                }
+            } else if mine != shared {
+                pl.replace.insert(slot.to_owned(), mine);
+            }
+        }
+        let composed = compose(&layers, &pl, &p.sent);
+        if why.is_none() && plain(&composed.text) != plain(&p.prompt) {
+            why = Some(
+                "its sentences are in another order than the theme's parts, so its parts don't compose to its prompt"
+                    .into(),
+            );
+        }
+        if p.prompt.trim().is_empty() {
+            why = Some("it has no prompt yet".into());
+        }
+        match why {
+            Some(w) => out.push((p.clone(), PoseOut::Whole(w))),
+            None => {
+                if let Some(a) = &add {
+                    let kept: Vec<String> = pose::sentences(&pl.extra)
+                        .into_iter()
+                        .map(plain)
+                        .filter(|s| s != a)
+                        .collect();
+                    pl.extra = kept.join(" ");
+                }
+                out.push((p.clone(), PoseOut::Layered(pl)));
+            }
+        }
+    }
+    if let Some(a) = &add
+        && !pose::sentences(&layers.theme.global)
+            .into_iter()
+            .any(|s| plain(s) == *a)
+    {
+        layers.theme.global = format!("{} {a}", layers.theme.global.trim_end());
+    }
+    Migration {
+        layers,
+        poses: out,
+        global_added: add,
+    }
+}
+
+impl Migration {
+    /// The plan in words: each layer's text and how many poses use it, each
+    /// pose's own parts, and each pose that keeps its whole prompt with why.
+    pub fn report(&self) -> String {
+        let mut o = String::new();
+        let layered: Vec<(&PoseIn, &PoseLayers)> = self
+            .poses
+            .iter()
+            .filter_map(|(p, out)| match out {
+                PoseOut::Layered(l) => Some((p, l)),
+                PoseOut::Whole(_) => None,
+            })
+            .collect();
+        // A pose uses a layer when its composed prompt takes words from it.
+        let takes = |p: &PoseIn, l: &PoseLayers, key: &str| {
+            let k: Vec<&str> = key.splitn(3, ':').collect();
+            let slot = match k.as_slice() {
+                ["global"] => "global".to_owned(),
+                ["ref", t] => format!("ref.{t}"),
+                ["character", _] => "character".to_owned(),
+                ["character", _, _] => "ref.look".to_owned(),
+                ["scene", _, f] => format!("scene.{f}"),
+                _ => String::new(),
+            };
+            uses(l, key)
+                && compose(&self.layers, l, &p.sent)
+                    .parts
+                    .iter()
+                    .any(|x| x.slot == slot && !x.own)
+        };
+        let used = |key: &str| layered.iter().filter(|(p, l)| takes(p, l, key)).count();
+        let approved = |key: &str| {
+            layered
+                .iter()
+                .filter(|(p, l)| p.approved && takes(p, l, key))
+                .count()
+        };
+        let mut layer = |name: &str, key: &str, text: &str| {
+            if text.trim().is_empty() {
+                return;
+            }
+            o.push_str(&format!(
+                "{name} ({} poses, {} approved; {} characters):\n  {}\n\n",
+                used(key),
+                approved(key),
+                text.chars().count(),
+                text
+            ));
+        };
+        layer("GLOBAL", "global", &self.layers.theme.global);
+        for (tag, t) in &self.layers.theme.refs {
+            layer(&format!("REFERENCE @{tag}"), &format!("ref:{tag}"), t);
+        }
+        for (n, c) in &self.layers.characters {
+            layer(
+                &format!("CHARACTER {n}"),
+                &format!("character:{n}"),
+                &c.description,
+            );
+            layer(
+                &format!("CHARACTER {n}, look features"),
+                &format!("character:{n}:look_features"),
+                &c.look_features,
+            );
+        }
+        for (n, s) in &self.layers.scenes {
+            layer(
+                &format!("SCENE {n}, proportions"),
+                &format!("scene:{n}:proportions"),
+                &s.proportions,
+            );
+            layer(
+                &format!("SCENE {n}, only"),
+                &format!("scene:{n}:only"),
+                &s.only,
+            );
+        }
+        o.push_str(&format!(
+            "{} of {} poses compose from these layers to exactly their prompt today (runs of space as one).\n",
+            layered.len(),
+            self.poses.len()
+        ));
+        if self.layers.characters.len() <= 1 {
+            o.push_str("These poses are of one character, so nothing shows which of the words most poses begin with are the theme's and which describe the character: all of them are in the global words. Move the description to the character's own words by hand if the theme will have a second character.\n");
+        }
+        if let Some(a) = &self.global_added {
+            o.push_str(&format!(
+                "After that check the global words gain, as their last sentence: \"{a}\". Every layered pose's next call sends it; an approved pose keeps its picture and is marked as made with older words; a pose that had the sentence among its own additions no longer repeats it.\n"
+            ));
+        }
+        o.push_str("\nPOSES WITH PARTS OF THEIR OWN (listed to clean one at a time; nothing is unified):\n");
+        for (p, l) in &layered {
+            if l.off.is_empty() && l.replace.is_empty() {
+                continue;
+            }
+            o.push_str(&format!("  {} ({}, {}):\n", p.cell, l.character, l.scene));
+            for s in &l.off {
+                o.push_str(&format!("    leaves out {s}\n"));
+            }
+            for (s, t) in &l.replace {
+                o.push_str(&format!("    its own {s}: {t}\n"));
+            }
+        }
+        o.push_str("\nPOSES THAT KEEP THEIR WHOLE PROMPT:\n");
+        let mut none = true;
+        for (p, out) in &self.poses {
+            if let PoseOut::Whole(w) = out {
+                none = false;
+                o.push_str(&format!("  {}: {w}\n", p.cell));
+            }
+        }
+        if none {
+            o.push_str("  none\n");
+        }
+        o.push_str("\nEACH LAYERED POSE (character, scene; its pose sentence; its additions):\n");
+        for (p, l) in &layered {
+            o.push_str(&format!(
+                "  {} ({}, {}){}\n    pose: {}\n",
+                p.cell,
+                l.character,
+                l.scene,
+                if p.approved { ", approved" } else { "" },
+                if l.pose.is_empty() { "(none)" } else { &l.pose }
+            ));
+            if !l.extra.is_empty() {
+                o.push_str(&format!("    additions: {}\n", l.extra));
+            }
+        }
+        o
+    }
+}
+
+// ---------------------------------------------------------------------
+// A pose's record and its layers.
+
+/// The pose's record and own parts, when the run has layers and the pose
+/// composes from them.
+pub fn of(run: &Path, cell: &str) -> Option<(Layers, pose::Record, PoseLayers)> {
+    let r = pose::read(run, cell)?;
+    let p = r.layers.clone()?;
+    Some((read(run)?, r, p))
+}
+
+/// The prompt a layered pose's call sends (`sent`: the references it
+/// sends, by tag). None for a pose that keeps a whole prompt.
+pub fn prompt(run: &Path, cell: &str, sent: &[String]) -> Option<Composed> {
+    let (l, _, p) = of(run, cell)?;
+    Some(compose(&l, &p, sent))
+}
+
+/// The prompt a layered pose sends with one layer's draft in place of its
+/// saved words: a draft tried on this pose alone. No other pose's prompt
+/// changes until the draft is saved.
+pub fn prompt_trying(
+    run: &Path,
+    cell: &str,
+    sent: &[String],
+    key: &str,
+) -> Result<Composed, String> {
+    let (l, _, p) = of(run, cell).ok_or_else(|| format!("{cell} composes from no layers"))?;
+    if !keys_of(&l, &p).iter().any(|k| k == key) {
+        return Err(format!("{cell} doesn't use {key}"));
+    }
+    Ok(compose(&with_draft(&l, run, key)?, &p, sent))
+}
+
+/// The layer key a pose's slot takes its shared words from.
+pub fn key_of(slot: &str, p: &PoseLayers) -> Option<String> {
+    match slot {
+        "global" => Some("global".into()),
+        "character" if !p.character.is_empty() => Some(format!("character:{}", p.character)),
+        "scene.proportions" | "scene.only" if !p.scene.is_empty() => {
+            Some(format!("scene:{}:{}", p.scene, &slot[6..]))
+        }
+        s if s.starts_with("ref.") => Some(format!("ref:{}", &s[4..])),
+        _ => None,
+    }
+}
+
+/// The words that made a pose's approved picture: its record's, or for one
+/// approved before they were kept its picked candidate's.
+pub fn approved_words(run: &Path, r: &pose::Record) -> Option<String> {
+    if !r.approved {
+        return None;
+    }
+    if !r.approved_prompt.trim().is_empty() {
+        return Some(r.approved_prompt.clone());
+    }
+    pose::candidates(run, &r.cell)
+        .into_iter()
+        .find(|c| c.sha256 == r.picked)
+        .map(|c| c.prompt)
+}
+
+/// Every pose of the run that has a record, with its own parts when it is
+/// layered.
+fn records(run: &Path) -> Vec<pose::Record> {
+    let v = pose::list(run);
+    v["poses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["cell"].as_str())
+        .filter_map(|c| pose::read(run, c))
+        .collect()
+}
+
+/// A layered pose as the editor shows it: its own parts, each part of its
+/// composed prompt in send order with the layer it came from and how many
+/// poses use that layer, the shared parts it doesn't send (switched off, or
+/// a reference its call doesn't send), the drafts of the layers it uses,
+/// and for an approved pose the layers whose words changed since its
+/// picture was made. None for a pose that keeps a whole prompt.
+pub fn view(run: &Path, cell: &str, sent: &[String]) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let (l, r, p) = of(run, cell)?;
+    let c = compose(&l, &p, sent);
+    let all = records(run);
+    let users = |key: &str| -> (usize, usize) {
+        let u: Vec<&pose::Record> = all
+            .iter()
+            .filter(|x| x.layers.as_ref().is_some_and(|pl| uses(pl, key)))
+            .collect();
+        (u.len(), u.iter().filter(|x| x.approved).count())
+    };
+    let parts: Vec<serde_json::Value> = c
+        .parts
+        .iter()
+        .map(|part| {
+            let key = key_of(&part.slot, &p);
+            let (n, a) = key.as_deref().map_or((0, 0), users);
+            json!({
+                "slot": part.slot, "layer": part.layer, "own": part.own,
+                "start": part.start, "end": part.end, "text": part.text,
+                "key": key, "used_by": n, "approved": a,
+                "replaced": p.replace.contains_key(&part.slot),
+                "shared": if part.own && key.is_some() { json!(shared_text(&l, &p, &part.slot)) } else { serde_json::Value::Null },
+            })
+        })
+        .collect();
+    let order = order_of(&l);
+    let left_out: Vec<serde_json::Value> = order
+        .iter()
+        .filter(|s| !POSE_SLOTS.contains(s) && !c.parts.iter().any(|x| x.slot == **s))
+        .filter_map(|s| {
+            let text = shared_text(&l, &p, s);
+            let off = p.off.iter().any(|o| o == s);
+            let not_sent = s
+                .strip_prefix("ref.")
+                .is_some_and(|t| !sent.iter().any(|x| x == t));
+            (off || (!text.trim().is_empty())).then(|| {
+                json!({
+                    "slot": s, "key": key_of(s, &p), "text": text,
+                    "why": if off { "off" } else if not_sent { "not sent" } else { "empty" },
+                })
+            })
+        })
+        .collect();
+    let mine = keys_of(&l, &p);
+    let drafts: BTreeMap<String, Draft> = drafts(run)
+        .into_iter()
+        .filter(|(k, _)| mine.contains(k))
+        .collect();
+    let older = approved_words(run, &r)
+        .map(|w| older_layers(&c, &w))
+        .unwrap_or_default();
+    Some(json!({
+        "scene": p.scene, "character": p.character, "pose": p.pose, "extra": p.extra,
+        "off": p.off, "replace": p.replace,
+        "text": c.text, "parts": parts, "left_out": left_out,
+        "drafts": drafts, "older": older, "order": order,
+        "scenes": l.scenes.keys().collect::<Vec<_>>(),
+        "characters": l.characters.keys().collect::<Vec<_>>(),
+    }))
+}
+
+/// A change to a pose's own parts: only the fields given change.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Own {
+    #[serde(default)]
+    pub pose: Option<String>,
+    #[serde(default)]
+    pub extra: Option<String>,
+    #[serde(default)]
+    pub off: Option<Vec<String>>,
+    #[serde(default)]
+    pub replace: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub scene: Option<String>,
+    #[serde(default)]
+    pub character: Option<String>,
+}
+
+/// Changes a pose's own parts, the fields of `own` that are given. A pose
+/// that kept a whole prompt becomes a layered one (the run must have
+/// layers). Refused for an approved pose, for a slot that is no shared
+/// part, and for a scene or character the run doesn't keep. A replaced
+/// part given as empty words is no longer replaced.
+pub fn set_own(run: &Path, cell: &str, own: &Own) -> Result<pose::Record, String> {
+    let l = read(run).ok_or("this theme has no prompt layers yet: migrate its prompts first")?;
+    let mut r = pose::read(run, cell).unwrap_or_else(|| pose::Record {
+        cell: cell.to_owned(),
+        ..pose::Record::default()
+    });
+    if r.approved {
+        return Err(format!("{cell} is approved, so locked: UNLOCK it first"));
+    }
+    let mut p = r.layers.clone().unwrap_or_default();
+    let shared = |s: &str| SLOTS.contains(&s) && !POSE_SLOTS.contains(&s);
+    if let Some(t) = &own.pose {
+        p.pose = t.trim().to_owned();
+    }
+    if let Some(t) = &own.extra {
+        p.extra = t.trim().to_owned();
+    }
+    if let Some(off) = &own.off {
+        if let Some(bad) = off.iter().find(|s| !shared(s)) {
+            return Err(format!("{bad} is no shared part a pose can leave out"));
+        }
+        p.off.clone_from(off);
+    }
+    if let Some(rep) = &own.replace {
+        if let Some(bad) = rep.keys().find(|s| !shared(s)) {
+            return Err(format!(
+                "{bad} is no shared part a pose can word for itself"
+            ));
+        }
+        p.replace = rep
+            .iter()
+            .filter(|(_, t)| !t.trim().is_empty())
+            .map(|(s, t)| (s.clone(), t.trim().to_owned()))
+            .collect();
+    }
+    if let Some(s) = &own.scene {
+        if !s.is_empty() && !l.scenes.contains_key(s) {
+            return Err(format!("the theme keeps no scene {s}"));
+        }
+        p.scene.clone_from(s);
+    }
+    if let Some(c) = &own.character {
+        if !c.is_empty() && !l.characters.contains_key(c) {
+            return Err(format!("the theme keeps no character {c}"));
+        }
+        p.character.clone_from(c);
+    }
+    r.layers = Some(p);
+    pose::write(run, &r)?;
+    Ok(r)
+}
+
+/// Keeps a layer's draft for one pose only: the pose words that part for
+/// itself with the draft, and the draft is dropped. The layer's saved words
+/// and every other pose stay as they are.
+pub fn keep_draft_for(run: &Path, cell: &str, key: &str) -> Result<pose::Record, String> {
+    let (l, _, p) = of(run, cell).ok_or_else(|| format!("{cell} composes from no layers"))?;
+    let drafted = with_draft(&l, run, key)?;
+    let slot = SLOTS
+        .iter()
+        .find(|s| {
+            key_of(s, &p).as_deref() == Some(key)
+                || (**s == "ref.look" && key == format!("character:{}:look_features", p.character))
+        })
+        .ok_or_else(|| format!("{cell} doesn't use {key}"))?;
+    let mut replace = p.replace.clone();
+    replace.insert((*slot).to_owned(), shared_text(&drafted, &p, slot));
+    let r = set_own(
+        run,
+        cell,
+        &Own {
+            replace: Some(replace),
+            ..Own::default()
+        },
+    )?;
+    set_draft(run, key, None, None)?;
+    Ok(r)
+}
+
+/// Makes a layered pose a whole-prompt pose again with `prompt` its words
+/// (the person typed a whole prompt of their own for it).
+pub fn flatten(run: &Path, cell: &str, prompt: &str) -> Result<pose::Record, String> {
+    let mut r = pose::read(run, cell).ok_or_else(|| format!("{cell} has no record"))?;
+    if r.approved {
+        return Err(format!("{cell} is approved, so locked: UNLOCK it first"));
+    }
+    r.layers = None;
+    prompt.clone_into(&mut r.prompt);
+    pose::write(run, &r)?;
+    Ok(r)
+}
+
+/// The theme's layers as the PROMPTS list shows them: each layer key with
+/// its words, its draft, the poses that use it (and which are approved),
+/// the approved poses made with older words than it holds now, and its
+/// versions, each with how many approved pictures were made with it.
+/// `sent_of` gives the references a pose's call sends.
+pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let l = read(run)?;
+    let all = records(run);
+    let d = drafts(run);
+    let mut keys = vec!["global".to_owned()];
+    keys.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
+    for n in l.characters.keys() {
+        keys.push(format!("character:{n}"));
+        keys.push(format!("character:{n}:look_features"));
+    }
+    for n in l.scenes.keys() {
+        keys.push(format!("scene:{n}:proportions"));
+        keys.push(format!("scene:{n}:only"));
+    }
+    let approved: Vec<(&pose::Record, String)> = all
+        .iter()
+        .filter_map(|r| approved_words(run, r).map(|w| (r, plain(&w))))
+        .collect();
+    let rows: Vec<serde_json::Value> = keys
+        .iter()
+        .map(|key| {
+            let users: Vec<&pose::Record> = all
+                .iter()
+                .filter(|r| r.layers.as_ref().is_some_and(|p| uses(p, key)))
+                .collect();
+            // Approved poses whose picture was made with other words than
+            // the layer holds now.
+            let layer_name = |p: &PoseLayers| -> Vec<String> {
+                let k: Vec<&str> = key.splitn(3, ':').collect();
+                match k.as_slice() {
+                    ["character", _, _] => vec!["ref:look".into()],
+                    ["scene", n, _] => vec![format!("scene:{n}")],
+                    _ => vec![key.clone()],
+                }
+                .into_iter()
+                .filter(|_| uses(p, key))
+                .collect()
+            };
+            let older: Vec<&str> = users
+                .iter()
+                .filter(|r| r.approved)
+                .filter(|r| {
+                    let p = r.layers.as_ref().expect("a user is layered");
+                    let c = compose(&l, p, &sent_of(&r.cell));
+                    approved_words(run, r).is_some_and(|w| {
+                        let old = older_layers(&c, &w);
+                        layer_name(p).iter().any(|n| old.contains(n))
+                    })
+                })
+                .map(|r| r.cell.as_str())
+                .collect();
+            let text = text_of(&l, key).unwrap_or_default();
+            let versions: Vec<serde_json::Value> = history(run, Some(key))
+                .into_iter()
+                .map(|v| {
+                    let t = plain(&v.text);
+                    let made = if t.is_empty() {
+                        0
+                    } else {
+                        approved.iter().filter(|(_, w)| w.contains(&t)).count()
+                    };
+                    json!({"sha256": v.sha256, "text": v.text, "at_ms": v.at_ms, "who": v.who,
+                           "approved_made_with": made, "current": v.text.trim() == text.trim()})
+                })
+                .collect();
+            json!({
+                "key": key, "text": text, "draft": d.get(key).map(|x| x.text.as_str()),
+                "draft_cell": d.get(key).map(|x| x.cell.as_str()),
+                "used_by": users.iter().map(|r| r.cell.as_str()).collect::<Vec<_>>(),
+                "approved": users.iter().filter(|r| r.approved).map(|r| r.cell.as_str()).collect::<Vec<_>>(),
+                "older": older, "versions": versions,
+            })
+        })
+        .collect();
+    // The poses that keep a whole prompt: a record's, or with no record
+    // yet the words of its last call.
+    let listed = pose::list(run);
+    let whole: Vec<&str> = listed["poses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["cell"].as_str())
+        .filter(|c| match all.iter().find(|r| r.cell == *c) {
+            Some(r) => r.layers.is_none() && !r.prompt.trim().is_empty(),
+            None => pose::candidates(run, c)
+                .last()
+                .is_some_and(|x| !x.prompt.trim().is_empty()),
+        })
+        .collect();
+    Some(
+        json!({"order": if l.theme.order.is_empty() { SLOTS.iter().map(|s| (*s).to_owned()).collect() } else { l.theme.order.clone() },
+                "layers": rows, "whole_prompt_poses": whole}),
+    )
+}
+
+/// What a worker's call for a layered pose sends: its composed prompt. A
+/// worker may change a pose's own slots and no other (GitHub issue 95): a
+/// whole prompt of its own (`whole`, `--enhance-words`) is refused, a pose
+/// with no pose sentence yet takes the call's (`made`'s), and a line it
+/// adds (`add`, `--enhance-add`) goes to the pose's additions. With `keep`
+/// the record takes them. `Ok(None)` for a pose that composes from no
+/// layers, whose call is as it was. An approved pose's own slots are not
+/// written.
+pub fn worker_call(
+    run: &Path,
+    cell: &str,
+    sent: &[String],
+    made: &str,
+    whole: bool,
+    add: Option<&str>,
+    keep: bool,
+) -> Result<Option<String>, String> {
+    let Some((l, r, mut p)) = of(run, cell) else {
+        return Ok(None);
+    };
+    if whole {
+        return Err(format!(
+            "{cell} composes its prompt from the theme's layers, and a worker's call may change only the pose's own slots (its pose sentence and its additions): --enhance-words would replace the global, scene, character and reference words too. Change the pose sentence or add a line with --enhance-add; a change to a shared layer is the person's, in the pose editor's PROMPTS list"
+        ));
+    }
+    let mut changed = false;
+    if !r.approved
+        && p.pose.trim().is_empty()
+        && let Some(s) = pose::pose_sentence(made)
+    {
+        p.pose = s.to_owned();
+        changed = true;
+    }
+    if !r.approved
+        && let Some(a) = add.map(str::trim).filter(|a| !a.is_empty())
+        && !plain(&p.extra).contains(&plain(a))
+    {
+        p.extra = format!("{} {a}", p.extra).trim().to_owned();
+        changed = true;
+    }
+    if changed && keep {
+        set_own(
+            run,
+            cell,
+            &Own {
+                pose: Some(p.pose.clone()),
+                extra: Some(p.extra.clone()),
+                ..Own::default()
+            },
+        )?;
+    }
+    Ok(Some(compose(&l, &p, sent).text))
+}
+
+/// Writes a migration: the layers (each kept in the history as the
+/// migration's) and, in each layered pose's record, its own parts under
+/// `[layers]`. A record's prompt, picture, candidates and approval are left
+/// as they are. Refused when the run already has layers, unless `replace`.
+pub fn apply(run: &Path, m: &Migration, replace: bool) -> Result<usize, String> {
+    if theme_path(run).is_file() && !replace {
+        return Err(format!(
+            "{} is there already: this theme's prompts are in layers",
+            theme_path(run).display()
+        ));
+    }
+    write(run, &m.layers)?;
+    let mut keys = vec!["global".to_owned()];
+    keys.extend(m.layers.theme.refs.keys().map(|t| format!("ref:{t}")));
+    for n in m.layers.characters.keys() {
+        keys.push(format!("character:{n}"));
+        keys.push(format!("character:{n}:look_features"));
+    }
+    for n in m.layers.scenes.keys() {
+        keys.push(format!("scene:{n}:proportions"));
+        keys.push(format!("scene:{n}:only"));
+    }
+    for k in keys {
+        if let Some(t) = text_of(&m.layers, &k).filter(|t| !t.trim().is_empty()) {
+            remember(run, &k, t.trim(), "migration")?;
+        }
+    }
+    let mut n = 0;
+    for (p, out) in &m.poses {
+        let PoseOut::Layered(pl) = out else {
+            continue;
+        };
+        let mut r = pose::read(run, &p.cell).unwrap_or_else(|| pose::Record {
+            cell: p.cell.clone(),
+            prompt: p.prompt.clone(),
+            ..pose::Record::default()
+        });
+        r.layers = Some(pl.clone());
+        pose::write(run, &r)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(t: &[&str]) -> Vec<String> {
+        t.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    const GLOBAL: &str = "Redraw @orig in chalk. Keep the green ground.";
+    const BAKER: &str = "He is a baker: a white hat and an apron.";
+    const CAT: &str = "It is a cat: grey with white paws.";
+    const OUTLINE: &str = "@outline is his exact shape: fill it.";
+    const FACE: &str = "Give him the face in @face.";
+    const LOOK: &str = "Match @look's shading exactly: take only his look from it (his {look_features}); the pose comes from @orig.";
+    const YARD: &str = "Keep @orig's proportions exactly: head, body and legs.";
+    const YARD_ONLY: &str = "Only him in the picture: no oven or table.";
+    const KITCHEN: &str = "Keep @orig's proportions exactly: head and paws only.";
+
+    fn pose_of(words: &str) -> String {
+        format!("{} as in @orig: {words}.", pose::POSE_SLOT)
+    }
+
+    /// A made-up theme's layers: two characters, two scenes, a text for
+    /// each of three references.
+    fn chalk() -> Layers {
+        let mut l = Layers::default();
+        l.theme.global = GLOBAL.into();
+        for (t, w) in [("outline", OUTLINE), ("face", FACE), ("look", LOOK)] {
+            l.theme.refs.insert(t.into(), w.into());
+        }
+        for (n, d, f) in [
+            ("baker", BAKER, "hat, apron and face"),
+            ("cat", CAT, "fur and whiskers"),
+        ] {
+            l.characters.insert(
+                n.into(),
+                Words {
+                    name: n.into(),
+                    description: d.into(),
+                    look_features: f.into(),
+                },
+            );
+        }
+        for (n, p, o) in [("yard", YARD, YARD_ONLY), ("kitchen", KITCHEN, "")] {
+            l.scenes.insert(
+                n.into(),
+                Scene {
+                    name: n.into(),
+                    proportions: p.into(),
+                    only: o.into(),
+                },
+            );
+        }
+        l
+    }
+
+    fn own(character: &str, scene: &str, words: &str) -> PoseLayers {
+        PoseLayers {
+            scene: scene.into(),
+            character: character.into(),
+            pose: pose_of(words),
+            ..PoseLayers::default()
+        }
+    }
+
+    /// What every pose of the made-up run sends.
+    fn sent() -> Vec<String> {
+        tags(&["orig", "outline", "look"])
+    }
+
+    /// A run of the hilltop game's chalk theme with [`chalk`]'s layers kept
+    /// and three layered poses in the yard: R01 and R02 the baker, C01 the
+    /// cat. S01 is in the sheet with a whole prompt of its own.
+    fn yard_run(d: &Path) -> PathBuf {
+        let run = pose::run_dir(d, "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            r#"{"sheets":[{"cells":[
+                {"cell":"R01","slot":"entity.baker","label":"baker"},
+                {"cell":"R02","slot":"entity.baker","label":"baker"},
+                {"cell":"C01","slot":"entity.cat","label":"cat"},
+                {"cell":"S01","slot":"entity.sign","label":"sign"}]}]}"#,
+        )
+        .unwrap();
+        write(&run, &chalk()).unwrap();
+        for (cell, ch, words) in [
+            ("R01", "baker", "he stands"),
+            ("R02", "baker", "he kneads"),
+            ("C01", "cat", "it sleeps"),
+        ] {
+            let p = own(ch, "yard", words);
+            set_own(
+                &run,
+                cell,
+                &Own {
+                    pose: Some(p.pose),
+                    scene: Some(p.scene),
+                    character: Some(p.character),
+                    ..Own::default()
+                },
+            )
+            .unwrap();
+        }
+        pose::write(
+            &run,
+            &pose::Record {
+                cell: "S01".into(),
+                prompt: "Draw a sign.".into(),
+                ..pose::Record::default()
+            },
+        )
+        .unwrap();
+        run
+    }
+
+    /// Approves `cell` on a picture made with the prompt it composes now.
+    fn approve_now(run: &Path, d: &Path, cell: &str) -> String {
+        let words = prompt(run, cell, &sent()).unwrap().text;
+        let pic = d.join(format!("{cell}.png"));
+        fs::write(&pic, cell.as_bytes()).unwrap();
+        pose::add_candidate(
+            run,
+            cell,
+            &pic,
+            &pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: &words,
+                refs: sent(),
+            },
+        )
+        .unwrap();
+        pose::approve(run, cell, None).unwrap();
+        words
+    }
+
+    fn text(run: &Path, cell: &str) -> String {
+        prompt(run, cell, &sent()).unwrap().text
+    }
+
+    /// GitHub issue 95, landing 4: the parts go in the theme's order, one a
+    /// line, each marked with the layer its words are kept in.
+    #[test]
+    fn a_pose_composes_from_its_layers_in_the_themes_order() {
+        let mut l = chalk();
+        let mut p = own("baker", "yard", "he waves");
+        p.extra = "No glow.".into();
+        let c = compose(&l, &p, &sent());
+        let look = LOOK.replace(LOOK_FEATURES, "hat, apron and face");
+        let pose = pose_of("he waves");
+        let want = [
+            GLOBAL,
+            BAKER,
+            OUTLINE,
+            YARD,
+            look.as_str(),
+            pose.as_str(),
+            YARD_ONLY,
+            "No glow.",
+        ];
+        assert_eq!(c.text, want.join("\n"));
+        let slots: Vec<&str> = c.parts.iter().map(|x| x.slot.as_str()).collect();
+        assert_eq!(
+            slots,
+            [
+                "global",
+                "character",
+                "ref.outline",
+                "scene.proportions",
+                "ref.look",
+                "pose",
+                "scene.only",
+                "extra"
+            ]
+        );
+        let layers: Vec<&str> = c.parts.iter().map(|x| x.layer.as_str()).collect();
+        assert_eq!(
+            layers,
+            [
+                "global",
+                "character:baker",
+                "ref:outline",
+                "scene:yard",
+                "ref:look",
+                "pose",
+                "scene:yard",
+                "pose"
+            ]
+        );
+        for (part, w) in c.parts.iter().zip(want) {
+            assert_eq!(&c.text[part.start..part.end], w);
+            assert_eq!(part.text, w);
+            assert_eq!(part.own, matches!(part.slot.as_str(), "pose" | "extra"));
+        }
+        // An empty part is left out: the kitchen says nothing of what to
+        // leave out of the picture.
+        let k = compose(&l, &own("cat", "kitchen", "it sits"), &sent());
+        assert!(!k.parts.iter().any(|x| x.slot == "scene.only"));
+        assert!(k.text.contains(CAT) && k.text.contains(KITCHEN));
+        // The theme's own order: the parts it names first, each once, the
+        // rest after them as usual, and a name that is no part passed over.
+        l.theme.order = tags(&["pose", "global", "pose", "nonsense"]);
+        let c = compose(&l, &p, &sent());
+        let slots: Vec<&str> = c.parts.iter().map(|x| x.slot.as_str()).collect();
+        assert_eq!(
+            slots,
+            [
+                "pose",
+                "global",
+                "character",
+                "ref.outline",
+                "scene.proportions",
+                "ref.look",
+                "scene.only",
+                "extra"
+            ]
+        );
+        assert!(c.text.starts_with(&pose));
+    }
+
+    /// A reference's words go exactly when the call sends that reference,
+    /// the pose's own wording of them too.
+    #[test]
+    fn a_reference_sentence_goes_only_when_its_reference_is_sent() {
+        let l = chalk();
+        let mut p = own("baker", "yard", "he waves");
+        let all = compose(&l, &p, &tags(&["orig", "face", "outline", "look"]));
+        for t in ["@face", "@outline", "@look"] {
+            assert!(all.text.contains(t), "{t} in {}", all.text);
+        }
+        // The face's words come after the character's and before the outline's.
+        let at = |c: &Composed, slot: &str| c.parts.iter().position(|x| x.slot == slot);
+        assert!(at(&all, "character") < at(&all, "ref.face"));
+        assert!(at(&all, "ref.face") < at(&all, "ref.outline"));
+        let some = compose(&l, &p, &tags(&["orig", "outline"]));
+        assert!(some.text.contains("@outline"));
+        assert!(!some.text.contains("@face") && !some.text.contains("@look"));
+        assert_eq!(
+            pose::dangling(&some.text, &tags(&["orig", "outline"])),
+            Vec::<String>::new()
+        );
+        let none = compose(&l, &p, &tags(&["orig"]));
+        assert!(!none.text.contains("@outline") && !none.text.contains("@look"));
+        // Its own wording of a reference's part goes with the reference too.
+        p.replace
+            .insert("ref.look".into(), "Shade him as @look is shaded.".into());
+        assert!(!compose(&l, &p, &tags(&["orig"])).text.contains("@look"));
+        let mine = compose(&l, &p, &sent());
+        assert!(mine.text.contains("Shade him as @look is shaded."));
+        assert!(!mine.text.contains("take only his look"));
+        assert!(
+            mine.parts
+                .iter()
+                .any(|x| x.slot == "ref.look" && x.own && x.layer == "pose")
+        );
+    }
+
+    /// A record with `[layers]` reads back as written, beside its recipe
+    /// table, and one written before layers reads as it did.
+    #[test]
+    fn a_records_layers_are_kept_with_its_recipe() {
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "hilltop", "chalk");
+        let mut p = own("baker", "yard", "he waves");
+        p.off = tags(&["scene.only"]);
+        p.replace
+            .insert("ref.look".into(), "Shade him as @look.".into());
+        let r = pose::Record {
+            cell: "R01".into(),
+            prompt: "Draw him.".into(),
+            picked: "abc".into(),
+            layers: Some(p),
+            ..pose::Record::default()
+        };
+        pose::write(&run, &r).unwrap();
+        assert_eq!(pose::read(&run, "R01").unwrap(), r);
+        let text = fs::read_to_string(pose::record_path(&run, "R01")).unwrap();
+        assert!(
+            text.contains("[layers]") && text.contains("[recipe]"),
+            "{text}"
+        );
+        fs::write(
+            pose::record_path(&run, "R02"),
+            "cell = \"R02\"\nprompt = \"Draw him.\"\napproved = true\n\n[recipe]\nplacement = \"height\"\nedge = \"model\"\n",
+        )
+        .unwrap();
+        let old = pose::read(&run, "R02").unwrap();
+        assert!(old.layers.is_none() && old.approved);
+        assert_eq!(pose::next_prompt(&run, "R02").unwrap(), "Draw him.");
+        assert!(prompt(&run, "R02", &sent()).is_none());
+    }
+
+    /// The eight poses of a made-up theme as whole prompts: the baker and
+    /// the cat, in the yard and in the kitchen.
+    fn hilltop() -> Vec<PoseIn> {
+        let look_b = LOOK.replace(LOOK_FEATURES, "hat, apron and face");
+        let look_c = LOOK.replace(LOOK_FEATURES, "fur and whiskers");
+        let p = |cell: &str, ch: &str, sc: &str, sent: &[&str], parts: &[&str]| PoseIn {
+            cell: cell.into(),
+            prompt: parts.join(" "),
+            sent: tags(sent),
+            character: ch.into(),
+            scene: sc.into(),
+            approved: cell == "R01",
+        };
+        let (b, c) = (look_b.as_str(), look_c.as_str());
+        vec![
+            p(
+                "R01",
+                "baker",
+                "yard",
+                &["orig", "outline"],
+                &[
+                    GLOBAL,
+                    BAKER,
+                    OUTLINE,
+                    YARD,
+                    &pose_of("he stands"),
+                    YARD_ONLY,
+                    "Keep the ground green, never white.",
+                ],
+            ),
+            p(
+                "R02",
+                "baker",
+                "yard",
+                &["orig", "outline", "look"],
+                &[
+                    GLOBAL,
+                    BAKER,
+                    OUTLINE,
+                    YARD,
+                    b,
+                    &pose_of("he kneads"),
+                    YARD_ONLY,
+                ],
+            ),
+            p(
+                "R03",
+                "baker",
+                "yard",
+                &["orig", "outline", "look"],
+                &[
+                    GLOBAL,
+                    BAKER,
+                    OUTLINE,
+                    YARD,
+                    b,
+                    &pose_of("he waves"),
+                    YARD_ONLY,
+                ],
+            ),
+            // Drifted: the description in other words.
+            p(
+                "R04",
+                "baker",
+                "yard",
+                &["orig", "outline", "look"],
+                &[
+                    GLOBAL,
+                    "He is a baker: a tall white hat.",
+                    OUTLINE,
+                    YARD,
+                    b,
+                    &pose_of("he bows"),
+                    YARD_ONLY,
+                ],
+            ),
+            p(
+                "C01",
+                "cat",
+                "yard",
+                &["orig", "look"],
+                &[GLOBAL, CAT, YARD, c, &pose_of("it sleeps"), YARD_ONLY],
+            ),
+            // Names @look and sends none.
+            p(
+                "C02",
+                "cat",
+                "yard",
+                &["orig"],
+                &[GLOBAL, CAT, YARD, c, &pose_of("it runs")],
+            ),
+            p(
+                "K01",
+                "baker",
+                "kitchen",
+                &["orig", "outline", "look"],
+                &[GLOBAL, BAKER, OUTLINE, KITCHEN, b, &pose_of("he stirs")],
+            ),
+            p(
+                "K02",
+                "cat",
+                "kitchen",
+                &["orig", "look"],
+                &[GLOBAL, CAT, KITCHEN, c, &pose_of("it sits"), "It purrs."],
+            ),
+        ]
+    }
+
+    /// GitHub issue 95, landing 4: whole prompts lift into layers that
+    /// compose to exactly the prompts they were; another wording stays the
+    /// pose's own, nothing is unified, and writing the plan leaves every
+    /// record's prompt, picture and approval alone.
+    #[test]
+    fn migration_leaves_every_composed_prompt_as_it_was() {
+        let poses = hilltop();
+        let m = migrate(&poses, None);
+        assert_eq!(m.layers.theme.global, GLOBAL);
+        assert_eq!(m.layers.theme.refs["outline"], OUTLINE);
+        assert_eq!(m.layers.theme.refs["look"], LOOK);
+        assert_eq!(m.layers.characters["baker"].description, BAKER);
+        assert_eq!(
+            m.layers.characters["baker"].look_features,
+            "hat, apron and face"
+        );
+        assert_eq!(m.layers.characters["cat"].description, CAT);
+        assert_eq!(m.layers.characters["cat"].look_features, "fur and whiskers");
+        assert_eq!(m.layers.scenes["yard"].proportions, YARD);
+        assert_eq!(m.layers.scenes["yard"].only, YARD_ONLY);
+        assert_eq!(m.layers.scenes["kitchen"].proportions, KITCHEN);
+        assert_eq!(m.layers.scenes["kitchen"].only, "");
+        let mut layered = 0;
+        for (p, out) in &m.poses {
+            match out {
+                PoseOut::Layered(pl) => {
+                    layered += 1;
+                    assert_eq!(
+                        plain(&compose(&m.layers, pl, &p.sent).text),
+                        plain(&p.prompt),
+                        "{}",
+                        p.cell
+                    );
+                    match p.cell.as_str() {
+                        // The drifted pose keeps its own wording, listed.
+                        "R04" => {
+                            assert_eq!(pl.replace.len(), 1);
+                            assert_eq!(pl.replace["character"], "He is a baker: a tall white hat.");
+                        }
+                        "R01" => assert_eq!(pl.extra, "Keep the ground green, never white."),
+                        "K02" => assert_eq!(pl.extra, "It purrs."),
+                        _ => assert!(
+                            pl.replace.is_empty() && pl.off.is_empty(),
+                            "{}: {pl:?}",
+                            p.cell
+                        ),
+                    }
+                }
+                PoseOut::Whole(why) => {
+                    assert_eq!(p.cell, "C02");
+                    assert!(
+                        why.contains("@look") && why.contains("does not send"),
+                        "{why}"
+                    );
+                }
+            }
+        }
+        assert_eq!(layered, 7);
+        let report = m.report();
+        assert!(report.contains("7 of 8 poses compose"), "{report}");
+        assert!(
+            report.contains("R04") && report.contains("its own character"),
+            "{report}"
+        );
+        assert!(report.contains("C02: its prompt names @look"), "{report}");
+
+        // A sentence put last in the global words after the check: the
+        // pose that said it for itself no longer repeats it.
+        let add = "Keep the ground green, never white.";
+        let m = migrate(&poses, Some(add));
+        assert_eq!(m.layers.theme.global, format!("{GLOBAL} {add}"));
+        for (p, out) in &m.poses {
+            let PoseOut::Layered(pl) = out else { continue };
+            let c = compose(&m.layers, pl, &p.sent).text;
+            assert_eq!(c.matches(add).count(), 1, "{}: {c}", p.cell);
+            if p.cell == "R01" {
+                assert_eq!(pl.extra, "");
+            }
+        }
+        assert!(m.report().contains("gain, as their last sentence"));
+
+        // Written: the layers and each layered pose's own parts; nothing
+        // else of a record.
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "hilltop", "chalk");
+        for p in &poses {
+            pose::write(
+                &run,
+                &pose::Record {
+                    cell: p.cell.clone(),
+                    prompt: p.prompt.clone(),
+                    ..pose::Record::default()
+                },
+            )
+            .unwrap();
+        }
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        pose::add_candidate(
+            &run,
+            "R01",
+            &pic,
+            &pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: "The words that made the picture.",
+                refs: tags(&["orig", "outline"]),
+            },
+        )
+        .unwrap();
+        let before = pose::approve(&run, "R01", None).unwrap();
+        let cands = fs::read(run.join("poses/R01.candidates.jsonl")).unwrap();
+        assert_eq!(apply(&run, &m, false).unwrap(), 7);
+        assert_eq!(read(&run).unwrap(), m.layers);
+        let after = pose::read(&run, "R01").unwrap();
+        assert!(after.layers.is_some());
+        assert_eq!(
+            pose::Record {
+                layers: None,
+                ..after.clone()
+            },
+            before
+        );
+        assert_eq!(after.prompt, poses[0].prompt);
+        assert_eq!(after.approved_prompt, "The words that made the picture.");
+        assert!(after.approved && after.picked == before.picked);
+        assert_eq!(
+            fs::read(run.join("poses/R01.candidates.jsonl")).unwrap(),
+            cands
+        );
+        assert!(pose::read(&run, "C02").unwrap().layers.is_none());
+        assert_eq!(pose::read(&run, "C02").unwrap().prompt, poses[5].prompt);
+        assert!(
+            history(&run, Some("global"))
+                .iter()
+                .all(|v| v.who == "migration")
+        );
+        assert_eq!(history(&run, Some("global")).len(), 1);
+        // The theme's prompts are in layers now: a second write is refused.
+        assert!(apply(&run, &m, false).is_err());
+        assert_eq!(apply(&run, &m, true).unwrap(), 7);
+    }
+
+    /// GitHub issue 95, landing 5: a layer's words saved once are every
+    /// using pose's next words; no pose's record is written.
+    #[test]
+    fn saving_a_layers_words_changes_every_pose_that_uses_it() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let record = |c: &str| fs::read(pose::record_path(&run, c)).unwrap();
+        let was = (record("R01"), record("R02"), record("C01"));
+        assert!(text(&run, "R01").contains(BAKER) && text(&run, "R02").contains(BAKER));
+        let new = "He is a baker: a red hat.";
+        save(&run, "character:baker", new, "person").unwrap();
+        for c in ["R01", "R02"] {
+            assert!(text(&run, c).contains(new) && !text(&run, c).contains(BAKER));
+        }
+        assert!(!text(&run, "C01").contains(new) && text(&run, "C01").contains(CAT));
+        assert_eq!((record("R01"), record("R02"), record("C01")), was);
+        let v = overview(&run, &|_| sent()).unwrap();
+        let row = |key: &str| {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap_or_else(|| panic!("no row {key} in {v}"))
+                .clone()
+        };
+        assert_eq!(
+            row("character:baker")["used_by"],
+            serde_json::json!(["R01", "R02"])
+        );
+        assert_eq!(row("character:baker")["text"], new);
+        assert_eq!(row("character:cat")["used_by"], serde_json::json!(["C01"]));
+        assert_eq!(
+            row("global")["used_by"],
+            serde_json::json!(["R01", "R02", "C01"])
+        );
+        assert_eq!(
+            row("scene:kitchen:proportions")["used_by"],
+            serde_json::json!([])
+        );
+        assert_eq!(v["whole_prompt_poses"], serde_json::json!(["S01"]));
+        // The editor's view of a pose counts the same users.
+        let r01 = view(&run, "R01", &sent()).unwrap();
+        let part = |slot: &str| {
+            r01["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["slot"] == slot)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(part("character")["used_by"], 2);
+        assert_eq!(part("character")["key"], "character:baker");
+        assert_eq!(part("global")["used_by"], 3);
+        assert_eq!(part("pose")["own"], true);
+        // Empty global words and a key that names no layer are refused.
+        assert!(save(&run, "global", "  ", "person").is_err());
+        assert!(save(&run, "weather", "rain", "person").is_err());
+    }
+
+    /// GitHub issue 95, landing 6: an approved pose whose layer changed is
+    /// marked as made with older words, and nothing of it is touched.
+    #[test]
+    fn an_approved_pose_made_with_older_words_is_marked_and_keeps_its_picture() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let made_with = approve_now(&run, d.path(), "R01");
+        let rec = fs::read(pose::record_path(&run, "R01")).unwrap();
+        let cands = fs::read(run.join("poses/R01.candidates.jsonl")).unwrap();
+        let older = |cell: &str| view(&run, cell, &sent()).unwrap()["older"].clone();
+        assert_eq!(older("R01"), serde_json::json!([]));
+        save(
+            &run,
+            "global",
+            "Redraw @orig in ink. Keep the green ground.",
+            "person",
+        )
+        .unwrap();
+        assert_eq!(older("R01"), serde_json::json!(["global"]));
+        // A pose not approved has no picture to be behind.
+        assert_eq!(older("R02"), serde_json::json!([]));
+        save(
+            &run,
+            "character:baker:look_features",
+            "hat and face",
+            "person",
+        )
+        .unwrap();
+        assert_eq!(older("R01"), serde_json::json!(["global", "ref:look"]));
+        let v = overview(&run, &|_| sent()).unwrap();
+        let older_of = |key: &str| {
+            v["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap()["older"]
+                .clone()
+        };
+        assert_eq!(older_of("global"), serde_json::json!(["R01"]));
+        assert_eq!(
+            older_of("character:baker:look_features"),
+            serde_json::json!(["R01"])
+        );
+        assert_eq!(older_of("character:baker"), serde_json::json!([]));
+        assert_eq!(older_of("ref:outline"), serde_json::json!([]));
+        // Its record, its candidates and the words of its picture are as
+        // they were.
+        assert_eq!(fs::read(pose::record_path(&run, "R01")).unwrap(), rec);
+        assert_eq!(
+            fs::read(run.join("poses/R01.candidates.jsonl")).unwrap(),
+            cands
+        );
+        let r = pose::read(&run, "R01").unwrap();
+        assert!(r.approved && !r.picked.is_empty());
+        assert_eq!(approved_words(&run, &r).unwrap(), made_with);
+    }
+
+    /// GitHub issue 95, landing 7: a draft tried on one pose is that
+    /// pose's call alone until it is saved for all or kept for the pose.
+    #[test]
+    fn a_draft_tried_on_one_pose_changes_no_other_until_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let key = "character:baker";
+        let draft = "He is a baker: a red hat.";
+        assert!(prompt_trying(&run, "R01", &sent(), key).is_err());
+        set_draft(&run, key, Some(draft), Some("R01")).unwrap();
+        let tried = prompt_trying(&run, "R01", &sent(), key).unwrap().text;
+        assert!(tried.contains(draft) && !tried.contains(BAKER));
+        for c in ["R01", "R02"] {
+            assert!(text(&run, c).contains(BAKER) && !text(&run, c).contains(draft));
+        }
+        assert_eq!(read(&run).unwrap(), chalk());
+        assert_eq!(
+            view(&run, "R01", &sent()).unwrap()["drafts"][key],
+            serde_json::json!({"text": draft, "cell": "R01"})
+        );
+        assert!(
+            view(&run, "C01", &sent()).unwrap()["drafts"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        // The cat doesn't use the baker's words.
+        assert!(prompt_trying(&run, "C01", &sent(), key).is_err());
+        // Kept for this pose only: its own wording, the draft gone.
+        let r = keep_draft_for(&run, "R01", key).unwrap();
+        assert_eq!(r.layers.unwrap().replace["character"], draft);
+        assert!(drafts(&run).is_empty());
+        assert!(text(&run, "R01").contains(draft));
+        assert!(text(&run, "R02").contains(BAKER));
+        assert_eq!(read(&run).unwrap(), chalk());
+        // A draft of the look features kept for one pose is its own look.
+        set_draft(&run, "character:baker:look_features", Some("hat"), None).unwrap();
+        let r = keep_draft_for(&run, "R02", "character:baker:look_features").unwrap();
+        assert_eq!(
+            r.layers.unwrap().replace["ref.look"],
+            LOOK.replace(LOOK_FEATURES, "hat")
+        );
+        // Saved for all: every pose that takes the layer's words.
+        let all = "He is a baker: a blue hat.";
+        set_draft(&run, key, Some(all), None).unwrap();
+        save(&run, key, all, "person").unwrap();
+        set_draft(&run, key, None, None).unwrap();
+        assert!(text(&run, "R02").contains(all));
+        assert!(text(&run, "R01").contains(draft) && !text(&run, "R01").contains(all));
+        // Discarded: nothing changed.
+        set_draft(&run, "global", Some("Draw in ink."), None).unwrap();
+        set_draft(&run, "global", None, None).unwrap();
+        assert!(drafts(&run).is_empty() && text(&run, "C01").contains(GLOBAL));
+        assert!(set_draft(&run, "weather", Some("rain"), None).is_err());
+    }
+
+    /// GitHub issue 95, landing 8: a pose leaves a shared part out, or
+    /// words it for itself, and no other pose changes.
+    #[test]
+    fn a_pose_can_switch_off_a_shared_part_for_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let change = |cell: &str, o: Own| set_own(&run, cell, &o);
+        assert!(text(&run, "R01").contains(YARD_ONLY));
+        change(
+            "R01",
+            Own {
+                off: Some(tags(&["scene.only"])),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert!(!text(&run, "R01").contains(YARD_ONLY));
+        assert!(text(&run, "R02").contains(YARD_ONLY));
+        let v = view(&run, "R01", &sent()).unwrap();
+        let left: Vec<(&str, &str)> = v["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x["slot"].as_str().unwrap(), x["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(left, [("ref.face", "not sent"), ("scene.only", "off")]);
+        // Its own wording of a part; given empty, the shared words again.
+        let mut rep = BTreeMap::new();
+        rep.insert(
+            "scene.proportions".to_owned(),
+            "Keep his head large.".to_owned(),
+        );
+        change(
+            "R01",
+            Own {
+                replace: Some(rep.clone()),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            text(&run, "R01").contains("Keep his head large.") && !text(&run, "R01").contains(YARD)
+        );
+        assert!(text(&run, "R02").contains(YARD));
+        let v = view(&run, "R01", &sent()).unwrap();
+        let part = v["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slot"] == "scene.proportions")
+            .unwrap();
+        assert_eq!(part["own"], true);
+        assert_eq!(part["replaced"], true);
+        assert_eq!(part["shared"], YARD);
+        // The off part is still off: only the field given changed.
+        assert_eq!(
+            pose::read(&run, "R01").unwrap().layers.unwrap().off,
+            ["scene.only"]
+        );
+        rep.insert("scene.proportions".to_owned(), "  ".to_owned());
+        change(
+            "R01",
+            Own {
+                replace: Some(rep),
+                off: Some(Vec::new()),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert!(text(&run, "R01").contains(YARD) && text(&run, "R01").contains(YARD_ONLY));
+        // Another scene of the theme's.
+        change(
+            "R01",
+            Own {
+                scene: Some("kitchen".into()),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        assert!(text(&run, "R01").contains(KITCHEN));
+        // Refused: a part that is the pose's own or no part, a scene or
+        // character the theme doesn't keep, and an approved pose.
+        for off in ["pose", "extra", "nonsense"] {
+            assert!(
+                change(
+                    "R02",
+                    Own {
+                        off: Some(tags(&[off])),
+                        ..Own::default()
+                    }
+                )
+                .is_err()
+            );
+        }
+        let mut bad = BTreeMap::new();
+        bad.insert("pose".to_owned(), "x".to_owned());
+        assert!(
+            change(
+                "R02",
+                Own {
+                    replace: Some(bad),
+                    ..Own::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            change(
+                "R02",
+                Own {
+                    scene: Some("attic".into()),
+                    ..Own::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            change(
+                "R02",
+                Own {
+                    character: Some("dog".into()),
+                    ..Own::default()
+                }
+            )
+            .is_err()
+        );
+        approve_now(&run, d.path(), "R02");
+        let e = change(
+            "R02",
+            Own {
+                off: Some(tags(&["scene.only"])),
+                ..Own::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("approved"), "{e}");
+        assert!(text(&run, "R02").contains(YARD_ONLY));
+        // A whole prompt of the person's own takes a pose out of the layers.
+        let r = flatten(&run, "C01", "Draw a cat my way.").unwrap();
+        assert!(r.layers.is_none() && prompt(&run, "C01", &sent()).is_none());
+        assert_eq!(
+            pose::next_prompt(&run, "C01").unwrap(),
+            "Draw a cat my way."
+        );
+    }
+
+    /// GitHub issue 95, landing 9: every save is a version, and bringing an
+    /// old one back makes a new version of the old words.
+    #[test]
+    fn restoring_a_layers_older_words_makes_a_new_version() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        approve_now(&run, d.path(), "R01");
+        assert!(history(&run, None).is_empty());
+        let second = "Redraw @orig in ink. Keep the green ground.";
+        save(&run, "global", second, "person").unwrap();
+        let h = history(&run, Some("global"));
+        // The words as they were are kept first.
+        let said: Vec<(&str, &str)> = h
+            .iter()
+            .map(|v| (v.who.as_str(), v.text.as_str()))
+            .collect();
+        assert_eq!(said, [("before", GLOBAL), ("person", second)]);
+        assert_eq!(h[0].sha256, pose::sha_of(GLOBAL));
+        // The same words saved again are no new version.
+        save(&run, "global", second, "person").unwrap();
+        assert_eq!(history(&run, Some("global")).len(), 2);
+        let versions = |run: &Path| {
+            overview(run, &|_| sent()).unwrap()["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == "global")
+                .unwrap()["versions"]
+                .clone()
+        };
+        let v = versions(&run);
+        assert_eq!(v[0]["approved_made_with"], 1);
+        assert_eq!(v[1]["approved_made_with"], 0);
+        assert_eq!(
+            (v[0]["current"].clone(), v[1]["current"].clone()),
+            (false.into(), true.into())
+        );
+        assert!(restore(&run, "global", "nope", "person").is_err());
+        restore(&run, "global", &h[0].sha256, "person").unwrap();
+        let h = history(&run, Some("global"));
+        assert_eq!(h.len(), 3);
+        assert_eq!((h[2].text.as_str(), h[2].who.as_str()), (GLOBAL, "person"));
+        assert_eq!(read(&run).unwrap().theme.global, GLOBAL);
+        assert!(text(&run, "R02").contains(GLOBAL));
+        assert_eq!(
+            view(&run, "R01", &sent()).unwrap()["older"],
+            serde_json::json!([])
+        );
+        // Another layer's saves are its own history.
+        assert!(history(&run, Some("character:baker")).is_empty());
+        assert_eq!(history(&run, None).len(), 3);
+    }
+
+    /// GitHub issue 95, landing 10: a worker's call for a layered pose may
+    /// set its pose sentence and add to its additions, and nothing else.
+    #[test]
+    fn a_workers_call_may_change_only_the_pose_slots() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let made = "Some other template. Pose and expression, as in @orig: he kneads the dough. A line of the template's.";
+        let record = |c: &str| fs::read(pose::record_path(&run, c)).unwrap();
+        // A whole prompt of the worker's own is refused, saying why.
+        let was = record("R02");
+        let e = worker_call(&run, "R02", &sent(), "Draw a baker.", true, None, true).unwrap_err();
+        assert!(
+            e.contains("--enhance-words") && e.contains("pose's own slots"),
+            "{e}"
+        );
+        assert_eq!(record("R02"), was);
+        // A pose that has its pose sentence keeps it; the shared words are
+        // the layers', whatever the call's own template says.
+        let p = worker_call(&run, "R02", &sent(), made, false, None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p, text(&run, "R02"));
+        assert!(p.contains(&pose_of("he kneads")) && !p.contains("Some other template"));
+        assert_eq!(record("R02"), was);
+        // One with none yet takes the call's, and an added line goes to
+        // its additions, once.
+        set_own(
+            &run,
+            "R02",
+            &Own {
+                pose: Some(String::new()),
+                ..Own::default()
+            },
+        )
+        .unwrap();
+        // A dry run keeps nothing.
+        let dry = record("R02");
+        let p = worker_call(&run, "R02", &sent(), made, false, Some("No glow."), false)
+            .unwrap()
+            .unwrap();
+        assert!(p.contains("he kneads the dough") && p.ends_with("No glow."));
+        assert_eq!(record("R02"), dry);
+        for _ in 0..2 {
+            let p = worker_call(&run, "R02", &sent(), made, false, Some("No glow."), true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(p.matches("No glow.").count(), 1);
+            assert!(p.contains(GLOBAL) && p.contains(BAKER) && p.contains(YARD_ONLY));
+        }
+        let mine = pose::read(&run, "R02").unwrap().layers.unwrap();
+        assert_eq!(
+            mine.pose,
+            "Pose and expression, as in @orig: he kneads the dough."
+        );
+        assert_eq!(mine.extra, "No glow.");
+        assert_eq!(read(&run).unwrap(), chalk());
+        // An approved pose's parts are not written, nor its words changed.
+        approve_now(&run, d.path(), "R01");
+        let was = record("R01");
+        let p = worker_call(&run, "R01", &sent(), made, false, Some("No glow."), true)
+            .unwrap()
+            .unwrap();
+        assert!(!p.contains("No glow."));
+        assert_eq!(record("R01"), was);
+        // A pose that keeps a whole prompt is not this rule's.
+        assert_eq!(
+            worker_call(&run, "S01", &sent(), made, true, None, true).unwrap(),
+            None
+        );
+    }
+}

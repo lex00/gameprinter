@@ -371,6 +371,14 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_frame_words::WordsCmd,
     },
+    /// A theme's pose prompts in layers (docs/theme-kit.md, "Prompts in
+    /// layers"): how its whole prompts lift into global, scene, character
+    /// and reference words, the write of that plan, and the layers or one
+    /// pose's composed prompt as kept.
+    Prompts {
+        #[command(subcommand)]
+        cmd: crate::theme_prompts::PromptsCmd,
+    },
     /// Make a theme's art with Runway's API (docs/theme-kit.md, "Generating
     /// with Runway"). It makes the style board and turnarounds on gen4_image
     /// first. Then it makes each sheet of `gp theme sheet` on gpt_image_2, and
@@ -777,6 +785,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Steps { cmd } => crate::theme_steps::run(cmd, paths),
         ThemeCmd::Style { cmd } => crate::theme_style::run(cmd, paths),
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
+        ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
         ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),

@@ -33,6 +33,7 @@
       <span id="rec-to" title="The quest-log row a recording goes to: RECORD INTO THIS ROW on another row changes it"></span>
       <button type="button" id="follow-on" class="on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
       <button type="button" id="poses-open" title="The pose editor: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve">POSES</button>
+      <button type="button" id="prompts-open" title="The theme's pose prompts in layers: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</button>
     </div>
   </header>
   <main>
@@ -70,9 +71,19 @@
       <div id="pose-panel" hidden>
         <h3 id="pose-cell"></h3>
         <figure id="pose-original"><figcaption>THE ORIGINAL, 4X</figcaption><img alt="the original frame at 4x" style="image-rendering: pixelated"></figure>
-        <label>THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS
-          <textarea id="pose-prompt" rows="8" cols="80"></textarea>
-        </label>
+        <!-- The prompt box (pose-editor.js, fitBox and boxSays): prose in a
+             proportional font, as tall as its text, with a full-height
+             mode, the references it names and its length under it. -->
+        <div id="pose-box">
+          <label>THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS
+            <textarea id="pose-prompt" wrap="soft" spellcheck="false"></textarea>
+          </label>
+          <div id="pose-box-tools">
+            <button type="button" id="pose-full" aria-pressed="false" title="Show the prompt box over the whole pose panel; Esc or this button brings it back, the text kept">FULL HEIGHT</button>
+            <span id="pose-length" aria-live="polite"></span>
+            <div id="pose-tags"></div>
+          </div>
+        </div>
         <p id="pose-refs"></p>
         <button type="button" id="pose-generate" title="Keep this prompt as the pose's and make it again, alone, through gp theme generate (paid, in the run's ledger)">GENERATE</button>
         <span id="pose-making" aria-live="polite"></span>
@@ -80,6 +91,12 @@
         <figure id="pose-result"><figcaption>THE PICKED ONE AT THE GAME'S SIZE</figcaption></figure>
         <button type="button" id="pose-approve" title="Put the picked candidate into the theme and lock the pose: no later round or fit changes it">APPROVE</button>
       </div>
+    </section>
+    <!-- The theme's prompt layers (pose-layers.js): every layer with the
+         poses that use it, and the layer editor. -->
+    <section id="prompts" hidden>
+      <p id="prompts-says"></p>
+      <ol id="prompts-list"></ol>
     </section>
     <p id="line" aria-live="polite"></p>
     <p id="keys"></p>

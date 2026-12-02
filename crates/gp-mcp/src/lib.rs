@@ -32,6 +32,7 @@ pub mod generate;
 pub mod held;
 pub mod host;
 pub mod iterating;
+pub mod layers;
 pub mod lock_wait;
 pub mod moments;
 pub mod next;

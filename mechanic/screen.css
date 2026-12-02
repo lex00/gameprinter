@@ -376,3 +376,80 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #agents-held { margin: 2px 0 0; }
 #agents-held[hidden] { display: none; }
 #queue .qmore form.answer { margin-top: 6px; }
+
+/* The pose editor (pose-editor.js). An approved pose's own words: the
+   prompt that made its picture, against the prompt in the box. */
+#pose-approved-words { display: block; margin: 6px 0; max-width: 80ch; }
+#pose-approved-words[data-differs="1"] { border-left: 4px solid #f80; padding-left: 6px; }
+#pose-approved-words .head { font-weight: bold; }
+#pose-approved-words ul { margin: 2px 0 6px; padding-left: 20px; }
+#pose-approved-words pre { white-space: pre-wrap; user-select: text; margin: 6px 0; }
+/* Which sentences of the kept prompt other poses share. */
+#pose-marks { display: block; margin: 6px 0; max-width: 100ch; }
+#pose-marks ol { list-style: none; margin: 6px 0; padding: 0; }
+#pose-marks li { display: grid; grid-template-columns: 24ch 1fr; gap: 10px; padding: 2px 0; border-top: 1px solid #333; }
+#pose-marks .mark { font-size: 12px; text-transform: uppercase; opacity: .8; }
+#pose-marks li[data-own="1"] .mark { opacity: 1; font-weight: bold; }
+#pose-marks .text { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+/* The prompt box: prompts are prose, so a proportional face at 16px;
+   pose-editor.js sets its height to its text, from 6 lines to 60% of the
+   window, and the person can drag it taller. */
+#pose-box { display: block; margin: 6px 0; }
+#pose-box label { display: block; }
+#pose-box label[hidden] { display: none; }
+#pose-prompt, #pose-description, .pose-prose {
+  display: block; box-sizing: border-box; width: 100%; max-width: 80ch;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 6px 8px; white-space: pre-wrap; overflow-wrap: break-word;
+  overflow-y: auto; resize: vertical; min-height: calc(6 * 1.5em + 14px);
+}
+#pose-description { min-height: calc(2 * 1.5em + 14px); }
+#pose-box-tools { margin: 4px 0; max-width: 80ch; }
+#pose-length { margin-left: 10px; }
+#pose-tags { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; margin-top: 4px; }
+#pose-tags span { margin-right: 14px; white-space: nowrap; }
+#pose-tags span[data-sent="0"] { font-weight: bold; color: #f80; }
+#pose-models label[data-over="1"] { opacity: .7; }
+#pose-models .why { font-size: 12px; margin-left: 4px; color: #f80; }
+/* FULL HEIGHT: the box over the pose panel (pose-editor.js places it on
+   the panel's part of the window). */
+#pose-box.full { position: fixed; z-index: 60; margin: 0; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg, #111); border: 2px solid var(--line, #666); }
+#pose-box.full label { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#pose-box.full #pose-prompt { flex: 1; height: auto !important; min-height: 0; resize: none; }
+/* Prompts in layers (pose-layers.js). A layered pose's prompt as bands in
+   send order: the layer's name at the left edge, its words beside it. */
+.pose-prose { min-height: calc(2 * 1.5em + 14px); }
+#pose-layers { display: block; margin: 6px 0; max-width: 110ch; }
+#pose-layers[hidden] { display: none; }
+#pose-layer-of label { margin-right: 16px; }
+#pose-bands, #prompts-list { list-style: none; margin: 6px 0; padding: 0; }
+#pose-bands .band, #prompts-list li { display: grid; grid-template-columns: 26ch 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid #333; }
+#pose-bands .label, #prompts-list .label { font-size: 12px; text-transform: uppercase; opacity: .8; border-left: 4px solid #666; padding-left: 6px; }
+#pose-bands .band.own .label { opacity: 1; font-weight: bold; border-left-color: #ff0; }
+#pose-bands .text, #prompts-list .text, #layer-history .text, #pose-left-out .left-text {
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  white-space: pre-wrap; overflow-wrap: break-word; max-width: 80ch; user-select: text;
+}
+#pose-bands .tools { margin-top: 4px; }
+#pose-bands .tools button, #layer-editor button, #prompts-list button { margin: 2px 8px 2px 0; }
+#pose-bands .draft, #layer-draft-says { border-left: 4px solid #f80; padding-left: 6px; margin: 4px 0; font-weight: bold; }
+#pose-left-out { margin: 4px 0; padding-left: 20px; }
+#pose-left-out .left-text { opacity: .7; }
+#pose-older { display: block; margin: 6px 0; border-left: 4px solid #f80; padding-left: 6px; max-width: 80ch; }
+#pose-older .head { font-weight: bold; }
+#pose-older-ask, #layer-leave-ask { margin: 6px 0; padding: 8px; border: 2px solid #f80; }
+/* The layer editor: a shared layer's words, who uses them, what changes. */
+#layer-editor { display: block; margin: 10px 0; padding: 10px; border: 2px solid var(--line, #666); max-width: 110ch; }
+#layer-editor h4 { margin: 0 0 6px; }
+#layer-users button, #prompts-list .older button { padding: 3px; vertical-align: top; font-size: 12px; }
+#layer-users button[data-approved="1"] { outline: 2px solid #6c6; }
+#layer-diff { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 80ch; margin: 4px 0; }
+#layer-diff ins { background: #153; text-decoration: none; }
+#layer-diff del { background: #511; }
+#layer-statement { margin: 6px 0; font-weight: bold; max-width: 80ch; }
+#layer-history ol { list-style: none; padding: 0; }
+#layer-history li { padding: 6px 0; border-top: 1px solid #333; }
+#layer-history .meta { font-size: 12px; opacity: .8; }
+#prompts { display: block; margin: 6px 0; }
+#prompts[hidden] { display: none; }
+#prompts-whole { margin: 8px 0; }

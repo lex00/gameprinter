@@ -145,6 +145,13 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub person: bool,
+    /// Set by the pose editor's GENERATE, never by a flag: a prompt layer
+    /// (its key, `character:NAME`) whose draft this call composes with in
+    /// place of its saved words, so a change to shared words is tried on
+    /// one pose before it is saved for all (GitHub issue 95).
+    #[arg(skip)]
+    #[serde(skip)]
+    pub try_layer: Option<String>,
     /// With --enhance: the model to redraw each frame on: seedream5.5 (the
     /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
     /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
@@ -3218,6 +3225,39 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             let Some(cell) = c.id.strip_prefix("enhance:") else {
                 continue;
             };
+            // A pose that composes its prompt from the theme's layers
+            // (GitHub issue 95) sends the composed prompt, its reference
+            // parts by the references this call sends. A worker's call may
+            // change only the pose's own slots; the person's may try one
+            // layer's draft on this pose.
+            if !cell.contains('#') && gp_mcp::layers::of(&run, cell).is_some() {
+                let sent: Vec<String> = c.refs.iter().map(|(t, _)| t.clone()).collect();
+                let composed = if worker {
+                    gp_mcp::layers::worker_call(
+                        &run,
+                        cell,
+                        &sent,
+                        &c.prompt,
+                        a.enhance_words.is_some(),
+                        a.enhance_add.as_deref(),
+                        !a.dry_run,
+                    )
+                    .map_err(|e| anyhow!("{e}"))?
+                } else if let Some(key) = &a.try_layer {
+                    Some(
+                        gp_mcp::layers::prompt_trying(&run, cell, &sent, key)
+                            .map_err(|e| anyhow!("{e}"))?
+                            .text,
+                    )
+                } else {
+                    gp_mcp::layers::prompt(&run, cell, &sent).map(|p| p.text)
+                };
+                if let Some(p) = composed.filter(|p| !p.trim().is_empty()) {
+                    eprintln!("{cell}: composed from the theme's prompt layers");
+                    c.prompt = p;
+                    continue;
+                }
+            }
             if worker && !cell.contains('#') {
                 let same = gp_mcp::pose::same_character(&sheets, cell);
                 if let Some(p) = gp_mcp::pose::worker_prompt(

@@ -10,10 +10,18 @@
 // names a reference the call doesn't send is said before GENERATE
 // (pose-refs.js); the picked candidate is also shown cut into the figure's
 // parts as the game draws them (pose-parts.js).
+// An approved pose says whether the prompt shown made its picture
+// (approvedWords); each sentence of the kept prompt is marked by how many
+// poses share it (sharedMarks); the prompt box is prose at 16px, as tall as
+// its text, with FULL HEIGHT, the references it names, its length and the
+// models it is too long for (fitBox, fullBox, boxSays; GitHub issue 95).
+// A pose whose prompt is composed from the theme's layers shows it as
+// bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
 import { references, tagsNamed, danglingWords, cutSentences } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
+import * as layers from "./pose-layers.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -140,7 +148,11 @@ function modelBoxes() {
     c.type = "checkbox";
     c.value = m;
     c.checked = m === "gpt_image_2";
-    l.append(c, ` ${m}`);
+    l.dataset.model = m;
+    const why = document.createElement("span");
+    why.className = "why";
+    l.append(c, ` ${m}`, why);
+    c.addEventListener("change", () => boxSays());
     box.append(l);
   }
   $("pose-generate").before(box);
@@ -217,6 +229,7 @@ function drawParts(v, img, box) {
 /** The whole prompt the box stands for: a character's pose's box holds its
  *  pose line alone, after the character's shared words. */
 function wholePrompt() {
+  if (shown?.layered) return layers.composedNow(shown);
   const box = $("pose-prompt").value;
   return shown?.character_record ? `${shown.shared ?? ""}\n${box}` : box;
 }
@@ -311,6 +324,7 @@ function render(v) {
   const serverWords = (ch ? v.pose_line : v.prompt) ?? "";
   const edited = boxCell === v.cell && p.value !== boxServer && !v.approved;
   if (!edited) p.value = serverWords;
+  if (boxCell !== v.cell) fitted = null;
   boxCell = v.cell;
   boxServer = serverWords;
   // Where the prompt came from: its character's approved prompt, the pose
@@ -324,7 +338,19 @@ function render(v) {
     s.textContent = v.copied_from
       ? `THIS PROMPT IS ${from}'S APPROVED PROMPT WITH ITS OWN POSE SENTENCE${v.copied_behind ? `; ${from}'s prompt has changed since it was copied` : ""}`
       : `STARTED FROM ${from}'S APPROVED PROMPT: change the pose sentence, or any word you like`;
-    p.closest("label").before(s);
+    $("pose-box").before(s);
+  }
+  // A pose composed from the theme's layers shows its bands in place of
+  // the whole-prompt box (pose-layers.js); any other pose is as it was.
+  const layered = layers.renderPose(v);
+  $("pose-box").querySelector("label").hidden = layered;
+  $("pose-full").hidden = layered;
+  if (layered) {
+    $("pose-approved-words")?.remove();
+    if ($("pose-marks")) $("pose-marks").hidden = true;
+  } else {
+    approvedWords(v);
+    sharedMarks(v);
   }
   p.closest("label").firstChild.textContent = ch
     ? `THIS POSE'S OWN LINE (the rest is ${ch.name}'s, the same in every pose)`
@@ -340,9 +366,9 @@ function render(v) {
     b.textContent = "COPY PROMPT";
     b.title = "Copy this pose's whole prompt, to paste into another pose";
     b.addEventListener("click", async () => {
-      const t = $("pose-prompt").value;
+      const t = shown?.layered ? wholePrompt() : $("pose-prompt").value;
       try { await navigator.clipboard.writeText(t); }
-      catch { $("pose-prompt").select(); document.execCommand("copy"); }
+      catch { if (!shown?.layered) { $("pose-prompt").select(); document.execCommand("copy"); } }
       $("pose-making").textContent = "prompt copied";
     });
     $("pose-generate").before(b);
@@ -464,6 +490,8 @@ function render(v) {
     opts.after(row);
   }
   modelBoxes();
+  fitBox();
+  boxSays();
   const ol = $("pose-candidates");
   ol.replaceChildren();
   ol.style.cssText = "list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start";
@@ -535,6 +563,161 @@ function render(v) {
   u.hidden = !v.approved;
 }
 
+// The height fitBox last gave the prompt box: a box the person dragged to
+// another height since is left at theirs until another pose opens.
+let fitted = null;
+
+/** The prompt box as tall as its text, from its 6 lines (the style's
+ *  least) to 60% of the window, where it scrolls. */
+function fitBox() {
+  const p = $("pose-prompt");
+  if ($("pose-box").classList.contains("full") || !p.offsetParent) return;
+  if (fitted != null && Math.abs(p.offsetHeight - fitted) > 1) return;
+  p.style.height = "auto";
+  const edge = p.offsetHeight - p.clientHeight;
+  p.style.height = `${Math.min(p.scrollHeight + edge, Math.round(window.innerHeight * 0.6))}px`;
+  fitted = p.offsetHeight;
+}
+
+/** FULL HEIGHT: the box over the pose panel's part of the window, and
+ *  back. The text, an unsent edit and the caret's box stay. */
+function fullBox(on) {
+  const box = $("pose-box"), p = $("pose-prompt");
+  box.classList.toggle("full", on);
+  $("pose-full").setAttribute("aria-pressed", String(on));
+  $("pose-full").textContent = on ? "BACK (ESC)" : "FULL HEIGHT";
+  if (on) {
+    const r = $("poses").getBoundingClientRect();
+    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, window.innerHeight);
+    // A panel scrolled mostly off the window still gives the box room.
+    const tall = bottom - top >= 240;
+    box.style.top = `${tall ? top : 0}px`;
+    box.style.left = `${Math.max(r.left, 0)}px`;
+    box.style.width = `${Math.min(r.width, window.innerWidth - Math.max(r.left, 0))}px`;
+    box.style.height = `${tall ? bottom - top : window.innerHeight}px`;
+  } else {
+    for (const k of ["top", "left", "width", "height"]) box.style[k] = "";
+    fitted = null;
+    fitBox();
+  }
+  p.focus();
+}
+
+/** Under the box, for the words it holds now (an unsent edit too): each
+ *  reference they name as sent or not, their length against each ticked
+ *  model's limit, and a model whose limit they pass disabled with why. The
+ *  limits are the server's (the reply's limits). */
+function boxSays() {
+  const text = wholePrompt();
+  const tags = $("pose-tags");
+  tags.replaceChildren();
+  for (const t of tagsNamed(text)) {
+    const s = document.createElement("span");
+    const sent = shown?.refs ? shown.refs.includes(t) : null;
+    s.dataset.tag = t;
+    s.dataset.sent = sent == null ? "" : sent ? "1" : "0";
+    s.textContent = sent == null ? `@${t}` : `@${t} ${sent ? "sent" : "NOT SENT"}`;
+    tags.append(s);
+  }
+  const n = text.length;
+  const num = (x) => Number(x).toLocaleString("en-US");
+  const limits = shown?.limits ?? {};
+  for (const l of modelBoxes().querySelectorAll("label")) {
+    const c = l.querySelector("input"), limit = limits[c.value];
+    const over = limit != null && n > limit;
+    l.dataset.over = over ? "1" : "";
+    if (over) c.checked = false;
+    c.disabled = over;
+    const why = over ? `over its ${num(limit)} characters` : "";
+    l.querySelector(".why").textContent = why ? ` (${why})` : "";
+    l.title = over ? `${c.value} takes ${num(limit)} characters and this prompt has ${num(n)}: shorten it to tick ${c.value}` : "";
+  }
+  const takes = ticked().filter((m) => limits[m] != null).map((m) => `${m} takes ${num(limits[m])}`);
+  const len = $("pose-length");
+  len.dataset.n = n;
+  len.textContent = [`${num(n)} characters`, ...takes].join(" · ");
+}
+
+/** For an approved pose, the words that made its picture (the picked
+ *  candidate's own, kept at APPROVE) against the prompt in the box: one line
+ *  when they are the same, else the sentences that differ and the whole
+ *  approved prompt to open and copy. It refuses and hides nothing. */
+function approvedWords(v) {
+  $("pose-approved-words")?.remove();
+  if (!v.approved || !v.approved_prompt) return;
+  const s = document.createElement("div");
+  s.id = "pose-approved-words";
+  s.dataset.differs = v.approved_differs ? "1" : "";
+  if (!v.approved_differs) {
+    s.textContent = "THIS IS THE PROMPT THAT MADE THE APPROVED PICTURE";
+  } else {
+    const h = document.createElement("div");
+    h.className = "head";
+    h.textContent = "THE APPROVED PICTURE WAS MADE WITH OTHER WORDS THAN THE PROMPT BELOW";
+    s.append(h);
+    const list = (title, items) => {
+      if (!items?.length) return;
+      const t = document.createElement("div");
+      t.textContent = title;
+      const ul = document.createElement("ul");
+      for (const x of items) { const li = document.createElement("li"); li.textContent = x; ul.append(li); }
+      s.append(t, ul);
+    };
+    list("The picture's prompt had, and the prompt below has not:", v.approved_diff?.dropped);
+    list("The prompt below has, and the picture's prompt had not:", v.approved_diff?.added);
+    const d = document.createElement("details");
+    const sum = document.createElement("summary");
+    sum.textContent = "THE WHOLE PROMPT THAT MADE THE APPROVED PICTURE";
+    const pre = document.createElement("pre");
+    pre.textContent = v.approved_prompt;
+    d.append(sum, pre);
+    s.append(d);
+  }
+  $("pose-box").before(s);
+}
+
+/** Under the prompt box, each sentence of the pose's kept prompt with how
+ *  many poses send the same one (the reply's marks). Read-only: it shows
+ *  what a change to one pose's words leaves different from the others. The
+ *  marks are of the kept prompt, and the summary says so while the box
+ *  holds words that haven't been sent. */
+function sharedMarks(v) {
+  let d = $("pose-marks");
+  if (!d) {
+    d = document.createElement("details");
+    d.id = "pose-marks";
+    d.append(document.createElement("summary"), document.createElement("ol"));
+    $("pose-box").after(d);
+  }
+  const marks = v.marks ?? [];
+  d.hidden = !marks.length;
+  const ol = d.querySelector("ol");
+  ol.replaceChildren();
+  for (const m of marks) {
+    const li = document.createElement("li");
+    li.dataset.poses = m.poses;
+    li.dataset.own = m.poses > 1 ? "" : "1";
+    const label = document.createElement("span");
+    label.className = "mark";
+    label.textContent = m.mark;
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = m.text;
+    li.append(label, text);
+    ol.append(li);
+  }
+  marksSummary();
+}
+
+function marksSummary() {
+  const d = $("pose-marks");
+  if (!d) return;
+  const unsent = boxCell === shown?.cell && $("pose-prompt").value !== boxServer;
+  d.querySelector("summary").textContent = unsent
+    ? "WHICH SENTENCES ARE SHARED (of the kept prompt; the words in the box haven't been sent)"
+    : "WHICH SENTENCES ARE SHARED (of the kept prompt)";
+}
+
 /** A character's shared words for the pose shown: read-only, and its
  *  description, saved once for all the character's poses. Hidden for a
  *  pose of no character. */
@@ -548,8 +731,6 @@ function sharedBox(v) {
     pre.style.cssText = "white-space:pre-wrap;opacity:.8;border-left:3px solid #888;padding-left:6px";
     const d = document.createElement("textarea");
     d.id = "pose-description";
-    d.rows = 2;
-    d.cols = 80;
     for (const k of ["keydown", "keyup", "keypress"]) d.addEventListener(k, (ev) => ev.stopPropagation());
     const save = document.createElement("button");
     save.type = "button";
@@ -566,7 +747,7 @@ function sharedBox(v) {
       if (r.ok && open) render(await fetchPose(open));
     });
     box.append(pre, d, save);
-    $("pose-prompt").closest("label").before(box);
+    $("pose-box").before(box);
   }
   const ch = v.character_record;
   box.hidden = !ch;
@@ -583,6 +764,7 @@ async function fetchPose(cell) {
 }
 
 async function openPose(cell) {
+  if ($("pose-box").classList.contains("full")) fullBox(false);
   open = cell;
   picked = null;
   $("pose-ref-ask")?.remove();
@@ -630,7 +812,15 @@ for (const k of ["keydown", "keyup", "keypress"]) {
   $("pose-prompt").addEventListener(k, (ev) => ev.stopPropagation());
 }
 // The flag follows the prompt as it is typed.
-$("pose-prompt").addEventListener("input", () => flagDangling());
+$("pose-prompt").addEventListener("input", () => { flagDangling(); marksSummary(); fitBox(); boxSays(); });
+// Esc leaves FULL HEIGHT. The listeners above keep it, like every key typed
+// here, from the game's controls; Enter stays a new line, and no key sends
+// or saves.
+$("pose-prompt").addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && $("pose-box").classList.contains("full")) { ev.preventDefault(); fullBox(false); }
+});
+$("pose-full").addEventListener("click", () => fullBox(!$("pose-box").classList.contains("full")));
+window.addEventListener("resize", () => { if ($("pose-box").classList.contains("full")) fullBox(true); else { fitted = null; fitBox(); } });
 
 $("poses-open").addEventListener("click", () => {
   const s = $("poses");
@@ -641,9 +831,11 @@ $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
   const models = ticked();
   if (!models.length) { $("pose-making").textContent = "tick at least one model"; return; }
-  const words = shown?.character_record
-    ? { character: shown.character_record.name, pose_line: $("pose-prompt").value }
-    : { prompt: $("pose-prompt").value };
+  const words = shown?.layered
+    ? layers.generateBody()
+    : shown?.character_record
+      ? { character: shown.character_record.name, pose_line: $("pose-prompt").value }
+      : { prompt: $("pose-prompt").value };
   const v = await post("generate", { ...words, models });
   if (v) { render(v); void follow(open); }
 });
@@ -652,4 +844,24 @@ $("pose-approve").addEventListener("click", async () => {
   $("pose-making").textContent = "APPROVING: fitting it into the theme...";
   const v = await post("approve", { sha256: picked ?? shown?.candidates?.at(-1)?.sha256 });
   if (v) { render(v); void list(); }
+});
+
+// Prompts in layers (pose-layers.js): the bands of a layered pose, the
+// layer editor and the PROMPTS list use the editor's own pieces.
+layers.init({
+  api, theme, thumb, ticked,
+  open: () => open,
+  render: (v) => render(v),
+  fetchPose,
+  follow: (cell) => void follow(cell),
+  says: (text) => { $("pose-making").textContent = text; },
+  changed: () => { flagDangling(); boxSays(); },
+  // A pose opened from the PROMPTS list: the pose editor shown, its list
+  // read (the poses of one sprite are known from it), then the pose.
+  showPose: async (cell) => {
+    $("poses").hidden = false;
+    await list();
+    await openPose(cell);
+    $("pose-panel").scrollIntoView({ block: "start" });
+  },
 });
