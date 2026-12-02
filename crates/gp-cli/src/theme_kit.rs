@@ -525,6 +525,63 @@ fn sprite_size(s: &Sprite, e_size: [u32; 2]) -> [u32; 2] {
     [w * 8, (s.tiles.len() as u32).div_ceil(w) * 8]
 }
 
+/// Where a game's kit.toml may be: its folder's themes/kit, where `gp theme
+/// kit` writes it, and the THEMES tab's folder, where the page's kit step
+/// writes it with -o so nothing goes into the games checkout.
+fn kit_files(dir: &Path, paths: &Paths) -> [PathBuf; 2] {
+    let folder = dir.file_name().unwrap_or_default();
+    [
+        dir.join("themes").join("kit").join(KIT_FILE),
+        paths
+            .home
+            .join("work")
+            .join("themes")
+            .join(folder)
+            .join("kit")
+            .join(KIT_FILE),
+    ]
+}
+
+/// Why a command that comes after `gp theme kit` can't go on from the
+/// game's kit, or `None` when it can: there is no kit.toml, or none holds
+/// the slot fingerprint `now`, the one `gp theme kit` would write from the
+/// model today. The fingerprint is what a kit records of its model and
+/// leaves every word out, so a kit made before the model's slots changed
+/// is stale and one whose words file was written since is not: the words
+/// are the step after the kit.
+pub(crate) fn kit_step(dir: &Path, now: &str, paths: &Paths) -> Option<String> {
+    let files = kit_files(dir, paths);
+    let mut found = Vec::new();
+    for f in &files {
+        let Ok(text) = fs::read_to_string(f) else {
+            continue;
+        };
+        let slots = text
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|t| t.get("slots")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        if slots == now {
+            return None;
+        }
+        found.push((f, slots));
+    }
+    let Some((f, slots)) = found.first() else {
+        return Some(format!(
+            "{} has no theme kit ({}), and the kit is the step before this one. Make it with `gp theme kit {}`",
+            dir.display(),
+            files[0].display(),
+            dir.display()
+        ));
+    };
+    Some(format!(
+        "the theme kit {} is stale: its slot fingerprint is {}, and the model's is {now} now, so the model's art slots or sound roles changed after the kit was made. Make it again with `gp theme kit {}`",
+        f.display(),
+        if slots.is_empty() { "missing" } else { slots },
+        dir.display()
+    ))
+}
+
 /// The model's kit, from the model alone. Its descriptions keep the
 /// model's words (the paper painter reads them); [`kit_for`] puts the
 /// game's prompt words in.
@@ -1672,6 +1729,25 @@ pub fn kit(
             problems.join("\n  ")
         );
     }
+    // A game drawn by its board's art: the codes its recorded plays showed
+    // on the person's romset are the step before the kit, and without them
+    // the kit's sprite slots list only the codes the model fixes. Nothing
+    // is written then, so no later step takes that kit for a whole one.
+    let board = gp_look::board::names_board(&m);
+    let sheet = crate::theme_board::sheet_dir(&paths.home, &m.model.name);
+    let seen = if board {
+        let Some(seen) = crate::theme_board::read_seen(&sheet) else {
+            bail!(
+                "{} is drawn by its board's art, and {} is missing: the picture codes each entity showed on your romset, which the kit's sprite slots list. Run `gp theme look sheet --game {}` first (it plays the recorded inputs on your romset and writes it), then this command again. Nothing was written",
+                m.model.title,
+                sheet.join(crate::theme_board::SEEN_FILE).display(),
+                dir.display()
+            );
+        };
+        seen
+    } else {
+        BTreeMap::new()
+    };
     let out = out.map_or_else(|| dir.join("themes").join("kit"), Path::to_owned);
     fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     fs::write(out.join(KIT_FILE), kit_text(&kit)).context("writing kit.toml")?;
@@ -1684,22 +1760,9 @@ pub fn kit(
         kit.slots
     );
     let mut local_path = None;
-    if gp_look::board::names_board(&m) {
-        // A game drawn by its board's art: the codes its recorded plays
-        // showed on the person's romset, and each one's visible body.
-        let sheet = crate::theme_board::sheet_dir(&paths.home, &m.model.name);
-        let Some(seen) = crate::theme_board::read_seen(&sheet) else {
-            text.push_str(&format!(
-                "\n{} is drawn by its board's art, and its sprite slots list only the codes the model fixes. Run `gp theme look sheet --game {}` (it plays the recorded inputs on your romset and writes {}), then this command again to add the codes each entity showed to the local part",
-                m.model.title,
-                dir.display(),
-                sheet.join(crate::theme_board::SEEN_FILE).display()
-            ));
-            return Ok(Outcome::ok(
-                json!({ "kit": out.join(KIT_FILE), "model": kit.model, "slots": kit.slots, "art": kit.art.len(), "sound": kit.sound.len(), "local": null }),
-                text,
-            ));
-        };
+    if board {
+        // The codes its recorded plays showed on the person's romset, and
+        // each one's visible body.
         let t = crate::template_extract::Template::load(&dir)?;
         let lifted = match crate::template_font::lifted_dir(&t, rom, paths)? {
             Ok(l) => l,

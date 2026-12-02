@@ -156,7 +156,9 @@ pub enum ThemeCmd {
     /// For each sound role it gives the cue, length and loop. With --rom
     /// (checked against the template's accepted hashes) it also writes the
     /// local part, the tiles each frame is cut into and a reference sheet,
-    /// under $GP_HOME/work/theme-kits/GAME/, never into the kit.
+    /// under $GP_HOME/work/theme-kits/GAME/, never into the kit. For a game
+    /// drawn by its board's art it refuses, and writes nothing, until `gp
+    /// theme look sheet` has written names.toml.
     Kit {
         /// A template directory, or a template id under ./templates.
         game: PathBuf,
@@ -288,7 +290,11 @@ pub enum ThemeCmd {
     /// writes a prompt file per grid for gpt_image_2 and for gen4_image (1000
     /// characters at most); the style board and turnaround prompts to make
     /// first; a prompt per whole picture; and sheets.json, which `gp theme fit
-    /// --sheets` reads back. OUT must be outside the repo.
+    /// --sheets` reads back. OUT must be outside the repo. It refuses, and
+    /// writes nothing, when the game has no kit.toml, when the kit's slot
+    /// fingerprint isn't the model's now (make it again with `gp theme kit`),
+    /// or, for a game drawn by its board's art, when the kit's local part
+    /// (local.json) is missing.
     Sheet {
         /// A template directory, or a template id under ./templates.
         game: PathBuf,
@@ -375,7 +381,9 @@ pub enum ThemeCmd {
     /// `--dry-run` prints the calls and their cost and makes none; a paid run
     /// asks on the terminal or needs `--yes`, and stops before passing
     /// `--budget`. The key comes from RUNWAY_API_KEY, the keychain (service
-    /// game-printer-runway) or $GP_HOME/secrets/runway (mode 600).
+    /// game-printer-runway) or $GP_HOME/secrets/runway (mode 600). It makes
+    /// no call that would draw a cell the sheets wrote with no pose words:
+    /// the dry run exits 1 naming them, and a paid run sends nothing.
     Generate(crate::theme_generate::GenerateArgs),
     /// A large-art theme's backgrounds and items for an arcade game drawn by
     /// its board, step by step: the plan of pieces from the game's board

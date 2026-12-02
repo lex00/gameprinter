@@ -575,6 +575,10 @@ pub struct Cell {
     /// name), whose approved picture `--enhance` sends with it.
     #[serde(default)]
     pub member: Option<String>,
+    /// Set when the kit had no pose words for it as the sheets were
+    /// written: `pose` is only its frame's name or code.
+    #[serde(default)]
+    pub unworded: bool,
 }
 
 /// The manifest format this reads (docs/theme-kit.md, "sheets.json").
@@ -1155,6 +1159,40 @@ fn denied_prompts(m: &Manifest, calls: &[Call], deny: &[String]) -> Vec<String> 
                     "{}: its prompt holds {}, which the game's words file denies",
                     c.id,
                     d.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
+/// The calls that would draw a cell the sheets recorded as having no pose
+/// words (`unworded`), each with those cells: an image model given only
+/// `code 4d` or `frame clip3.0` draws anything, and the picture is paid
+/// for all the same. `worded` says a cell has words by now that its call
+/// sends; `then` is what to do once the words are given.
+fn unworded_calls(
+    m: &Manifest,
+    calls: &[Call],
+    worded: &dyn Fn(&Cell) -> bool,
+    then: &str,
+) -> Vec<String> {
+    calls
+        .iter()
+        .filter_map(|c| {
+            let bare: Vec<String> = c
+                .cells
+                .iter()
+                .filter_map(|id| m.cells.get(id))
+                .filter(|(cell, _, _)| cell.unworded && !worded(cell))
+                .map(|(cell, _, _)| format!("{} ({})", cell.cell, cell.pose))
+                .collect();
+            (!bare.is_empty()).then(|| {
+                format!(
+                    "{}: it would draw {} with no pose words: {}{}. {then}",
+                    c.id,
+                    if bare.len() == 1 { "a cell" } else { "cells" },
+                    bare.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+                    if bare.len() > 8 { ", ..." } else { "" }
                 )
             })
         })
@@ -2948,6 +2986,14 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         board: board.as_deref(),
         rom_game,
     };
+    // An enhance call's pose words are the kit's as they are now.
+    let fresh = if a.enhance && free.is_none() && pieces.is_none() {
+        crate::theme_sheet::Manifest::load(&sheets)
+            .map(|sm| crate::theme_sheet::fresh_poses(&tdir, paths, &sm))
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
     let mut calls = if let Some(c) = free {
         vec![c]
     } else if let Some(p) = &pieces {
@@ -2996,9 +3042,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             a.rotate,
             a.gray,
             a.enhance_words.as_deref(),
-            &crate::theme_sheet::Manifest::load(&sheets)
-                .map(|sm| crate::theme_sheet::fresh_poses(&tdir, paths, &sm))
-                .unwrap_or_default(),
+            &fresh,
             a.part_box
                 .as_deref()
                 .map(|b| {
@@ -3194,6 +3238,62 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             .map(|w| w.deny)
             .unwrap_or_default();
         errs.extend(denied_prompts(&manifest, &calls, &deny));
+    }
+    // The words are the step before the art: no call draws a cell the
+    // sheets wrote with none. A sheet's prompt holds the pose as the sheets
+    // were written, so its words need the sheets written again; an enhance
+    // call reads the words as they are now, a character's own or the pose
+    // editor's among them.
+    let words_file = tdir
+        .join("themes")
+        .join("kit")
+        .join(crate::theme_words::WORDS_FILE);
+    if a.enhance {
+        let kit_words = crate::theme_words::load(&tdir).ok().flatten();
+        let tags: Vec<String> = a
+            .character
+            .iter()
+            .map(|c| {
+                c.split_once('=')
+                    .map_or(c.as_str(), |x| x.0)
+                    .replace('_', " ")
+            })
+            .collect();
+        let worded = |c: &Cell| {
+            fresh.contains_key(&c.cell)
+                || (!a.replay && a.part_box.is_none() && pose_prompt(&run, &c.cell).is_some())
+                || crate::theme_frame_words::enhance_pose(
+                    kit_words.as_ref(),
+                    &c.slot,
+                    c.frame_names.first().map_or("", String::as_str),
+                    &c.pose,
+                    &tags,
+                )
+                .is_some()
+        };
+        errs.extend(unworded_calls(
+            &manifest,
+            &calls,
+            &worded,
+            &format!(
+                "Give each its words with `gp theme words frame {} CODE --set WORDS` (or in {}); the next run reads them",
+                tdir.display(),
+                words_file.display()
+            ),
+        ));
+    } else {
+        errs.extend(unworded_calls(
+            &manifest,
+            &calls,
+            &|_| false,
+            &format!(
+                "Give each its words in {} (`[art.frames]` or `poses`, or `gp theme words frame`), then write the sheets again with `gp theme sheet {} --style {} -o {} --force`",
+                words_file.display(),
+                tdir.display(),
+                a.style,
+                sheets.display()
+            ),
+        ));
     }
     let ledger = Ledger::open(&run.join("ledger.jsonl"))?;
     // --again makes a finished or failed call again. One whose task was
@@ -3628,7 +3728,8 @@ fn paid_run(
             let cells: Vec<String> = manifest
                 .cells
                 .iter()
-                .filter(|(_, (c, _, _))| slots.contains(&c.slot))
+                // Never a cell with no pose words, here as in the plan.
+                .filter(|(_, (c, _, _))| slots.contains(&c.slot) && !c.unworded)
                 .map(|(k, _)| k.clone())
                 .collect();
             let pictures: Vec<&Call> = manifest
@@ -4159,6 +4260,101 @@ mod tests {
         };
         let e = format!("{e:#}");
         assert!(e.contains("nothing was sent") && e.contains("zorp"), "{e}");
+        let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap_or_default();
+        assert!(ledger.trim().is_empty(), "no call in the ledger: {ledger}");
+    }
+
+    /// theme-steps-in-order: a call that would draw a cell the sheets wrote
+    /// with no pose words is refused, the sheet's and the cell's own alike:
+    /// the dry run exits 1 naming the cell and the command that gives its
+    /// words, a paid run sends nothing, and a call that draws no such cell
+    /// (the style board) still plans clean.
+    #[test]
+    fn a_cell_without_words_is_refused() {
+        let game = tempfile::tempdir().unwrap();
+        fs::write(
+            game.path().join("template.toml"),
+            "[template]\nid = \"rooftop\"\n",
+        )
+        .unwrap();
+        let sheets = tempfile::tempdir().unwrap();
+        write_sheets(
+            sheets.path(),
+            "A hero turnaround in @style_board.",
+            "A stage in @style_board on @guide.",
+        );
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let run_dir = home.path().join("run");
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+        ])
+        .a;
+        a.dry_run = true;
+        a.yes = true;
+        a.sheets = Some(sheets.path().to_owned());
+        a.run = Some(run_dir.clone());
+        // Nothing listens here: a call made would fail, not pass.
+        a.api = "http://127.0.0.1:9".into();
+        a.poll_ms = 1;
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "every cell has its words: {}", o.text);
+
+        // The sheets as `gp theme sheet` writes them for a frame the kit
+        // has no words for.
+        let f = sheets.path().join("sheets.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        v["sheets"][0]["cells"][0]["pose"] = json!("frame base");
+        v["sheets"][0]["cells"][0]["unworded"] = json!(true);
+        fs::write(&f, v.to_string()).unwrap();
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        let problems = o.json["problems"].to_string();
+        assert!(
+            problems.contains(
+                "sheet:sheet-01: it would draw a cell with no pose words: A01 (frame base)"
+            ),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("gp theme sheet") && problems.contains("words.toml"),
+            "the refusal names what makes the words and the sheets: {problems}"
+        );
+        assert!(!problems.contains("ref:"), "{problems}");
+        assert!(o.text.contains("A01 (frame base)"), "{}", o.text);
+
+        a.only = vec!["A01".into()];
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        let problems = o.json["problems"].to_string();
+        assert!(problems.contains("cell:A01: it would draw"), "{problems}");
+
+        a.only = vec!["style-board".into()];
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "the style board draws no cell: {}", o.text);
+
+        a.only = Vec::new();
+        a.dry_run = false;
+        let Err(e) = run(&a, &paths) else {
+            panic!("a paid run with a cell without words went on");
+        };
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("nothing was sent") && e.contains("A01 (frame base)"),
+            "{e}"
+        );
         let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap_or_default();
         assert!(ledger.trim().is_empty(), "no call in the ledger: {ledger}");
     }

@@ -2725,6 +2725,7 @@ mod tests {
                 .collect(),
             mirrored: Vec::new(),
             member: None,
+            unworded: false,
         };
         let cells = [
             cell("A01", "rider standing", &["1a", "22", "23"]),
@@ -2791,6 +2792,7 @@ mod tests {
                 .collect(),
             mirrored: Vec::new(),
             member: None,
+            unworded: false,
         };
         let cells = [
             cell(

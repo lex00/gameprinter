@@ -1411,6 +1411,98 @@ high = { slot = "codes", column = 1 }
         );
     }
 
+    /// theme-steps-in-order, for a game drawn by its board: `gp theme kit`
+    /// writes nothing until `gp theme look sheet` has written names.toml,
+    /// and `gp theme sheet` writes nothing until the kit and then its
+    /// local part are there. Each refusal names the command that makes
+    /// what is missing.
+    #[test]
+    fn a_board_drawn_kit_and_sheet_wait_for_the_step_before() {
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), MODEL).unwrap();
+        std::fs::write(game.join("template.toml"), "[template]\nid = \"cab\"\n").unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = gp_evidence::Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let kit_file = game.join("themes/kit").join(crate::theme_kit::KIT_FILE);
+        let Err(e) = crate::theme_kit::kit(
+            &game,
+            None,
+            None,
+            None,
+            &paths,
+            &mut crate::theme::RunRecorder,
+        ) else {
+            panic!("a kit with no names.toml was written");
+        };
+        let e = format!("{e:#}");
+        assert!(e.contains("names.toml"), "{e}");
+        assert!(
+            e.contains(&format!("gp theme look sheet --game {}", game.display())),
+            "{e}"
+        );
+        assert!(!kit_file.exists(), "no kit is written");
+
+        let out = tempfile::tempdir().unwrap();
+        let refused = |what: &str| {
+            let e = match crate::theme_sheet::sheet_cmd(
+                &game,
+                None,
+                out.path(),
+                "CAB",
+                true,
+                false,
+                &paths,
+            ) {
+                Ok(o) => panic!("{what}: the sheets were written: {}", o.text),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(
+                !out.path().join(crate::theme_sheet::SHEETS_FILE).exists(),
+                "{what}: nothing is written"
+            );
+            e
+        };
+        let e = refused("no kit");
+        assert!(e.contains("has no theme kit"), "{e}");
+        assert!(
+            e.contains(&format!("gp theme kit {}", game.display())),
+            "{e}"
+        );
+
+        // The kit as the command writes it, the local part still to make.
+        let m = Model::parse(MODEL).unwrap();
+        let (kit, _) = crate::theme_kit::kit_for(&m, "cab", &game).unwrap();
+        std::fs::create_dir_all(kit_file.parent().unwrap()).unwrap();
+        std::fs::write(&kit_file, crate::theme_kit::kit_text(&kit)).unwrap();
+        let e = refused("no local part");
+        assert!(e.contains("local.json"), "{e}");
+        assert!(
+            e.contains(&format!("gp theme kit {}", game.display())),
+            "{e}"
+        );
+
+        // With the local part the sheets are written.
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_frames: [("entity.player".to_owned(), vec!["4e".to_owned()])].into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        crate::theme_sheet::sheet_cmd(&game, None, out.path(), "CAB", true, false, &paths).unwrap();
+        assert!(out.path().join(crate::theme_sheet::SHEETS_FILE).is_file());
+    }
+
     #[test]
     fn the_local_part_adds_the_codes_the_romset_showed() {
         let m = Model::parse(MODEL).unwrap();
@@ -2050,6 +2142,7 @@ screen = "stage"
             parts: Vec::new(),
             mirrored: Vec::new(),
             member: None,
+            unworded: false,
         };
         let manifest = Manifest {
             format: SHEETS_FORMAT.into(),
@@ -2219,6 +2312,7 @@ screen = "stage"
                     parts: Vec::new(),
                     mirrored: Vec::new(),
                     member: None,
+                    unworded: false,
                 }],
             }],
             pictures: Vec::new(),
@@ -2367,6 +2461,7 @@ screen = "stage"
                     parts: Vec::new(),
                     mirrored: Vec::new(),
                     member: None,
+                    unworded: false,
                 }],
             }],
             pictures: Vec::new(),
@@ -2569,6 +2664,7 @@ screen = "stage"
                 }],
                 mirrored: Vec::new(),
                 member: None,
+                unworded: false,
             };
             let manifest = Manifest {
                 format: SHEETS_FORMAT.into(),
@@ -2776,6 +2872,7 @@ screen = "stage"
                     parts: Vec::new(),
                     mirrored: Vec::new(),
                     member: None,
+                    unworded: false,
                 }],
             }],
             pictures: Vec::new(),
@@ -2974,6 +3071,7 @@ screen = "stage"
                     parts: parts.to_vec(),
                     mirrored: Vec::new(),
                     member: None,
+                    unworded: false,
                 }],
             }],
             pictures: Vec::new(),

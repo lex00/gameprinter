@@ -266,6 +266,11 @@ pub struct SheetCell {
     /// whose approved picture `gp theme generate --enhance` sends with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<String>,
+    /// Set when the kit had no pose words for the cell's frame, so `pose`
+    /// is only the frame's name or code: `gp theme generate` makes no call
+    /// that would draw it (an image model given `code 4d` draws anything).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unworded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,10 +399,14 @@ fn drawings(a: &ArtSlot, local: Option<&Local>) -> Vec<Vec<u32>> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
+/// A frame's pose words, when the kit has any for it.
+fn words_of(a: &ArtSlot, k: u32) -> Option<&String> {
+    a.poses.get(k as usize).filter(|p| !p.trim().is_empty())
+}
+
 /// A pose phrase: the words file's, else the frame's name.
 pub(crate) fn pose_of(a: &ArtSlot, k: u32) -> String {
-    let words = a.poses.get(k as usize).filter(|p| !p.trim().is_empty());
-    words.cloned().unwrap_or_else(|| {
+    words_of(a, k).cloned().unwrap_or_else(|| {
         format!(
             "{} {}",
             if a.kind == crate::theme_board_kit::SPRITE {
@@ -1181,6 +1190,22 @@ pub fn sheet_cmd(
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
     let (kit, problems) = crate::theme_kit::kit_with_local(&m, &id, &tdir, local.as_ref())?;
+    // The steps before this one, in their order: the kit, then for a game
+    // drawn by its board the local part, which has the codes its sprite
+    // slots show. Sheets made without them looked whole and asked for
+    // pictures of the wrong frames.
+    if let Some(why) = crate::theme_kit::kit_step(&tdir, &kit.slots, paths) {
+        bail!("{why}, then this command again. Nothing was written");
+    }
+    if local.is_none() && gp_look::board::names_board(&m) {
+        bail!(
+            "{} is drawn by its board's art, and its kit's local part ({}) is missing or doesn't read: the picture codes each sprite slot showed on your romset, a cell each. Make it with `gp theme kit {}` (after `gp theme look sheet --game {}`, which writes the names it reads), then this command again. Nothing was written",
+            m.model.title,
+            ldir.join("local.json").display(),
+            tdir.display(),
+            tdir.display()
+        );
+    }
     if !problems.is_empty() {
         bail!(
             "the words file doesn't fit the kit:\n  {}",
@@ -1603,6 +1628,8 @@ pub fn sheet_cmd(
                 parts: p.figure.map(|f| f.parts.clone()).unwrap_or_default(),
                 mirrored: p.figure.map(|f| f.mirrored.clone()).unwrap_or_default(),
                 member: p.member.and_then(|m| a.cast.get(m)).map(|c| c.name.clone()),
+                // A figure's pose has the model's name for it at least.
+                unworded: p.figure.is_none() && words_of(a, p.frames[0]).is_none(),
             });
         }
         let image = format!("{sid}.png");
@@ -1846,7 +1873,7 @@ pub fn sheet_cmd(
         .sheets
         .iter()
         .flat_map(|s| s.cells.iter())
-        .filter(|c| c.pose.starts_with("frame ") || c.pose.starts_with("code "))
+        .filter(|c| c.unworded)
         .map(|c| format!("{} {} ({})", c.cell, c.label, c.pose))
         .collect();
     let unnamed = manifest
@@ -1868,8 +1895,9 @@ pub fn sheet_cmd(
     }
     if !wordless.is_empty() {
         text.push_str(&format!(
-            "{} cells have no pose words in the kit's words.toml yet, so their prompts say only the frame: {}{}\n",
+            "{} cells have no pose words in the kit's words.toml yet, so their prompts say only the frame, and `gp theme generate` makes no call that draws them (give each its words in {}, `[art.frames]` or `poses`, or with `gp theme words frame`, then write the sheets again): {}{}\n",
             wordless.len(),
+            tdir.join("themes").join("kit").join(crate::theme_words::WORDS_FILE).display(),
             wordless.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
             if wordless.len() > 8 { ", ..." } else { "" }
         ));
@@ -2003,6 +2031,7 @@ mod tests {
             parts,
             mirrored: Vec::new(),
             member: None,
+            unworded: false,
         };
         let face = vec![
             part("sprite-miner-10", 0, false),
@@ -2142,6 +2171,72 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// theme-steps-in-order: the kit is the step before the sheets. With
+    /// no kit.toml, or one whose slot fingerprint isn't the model's now,
+    /// `gp theme sheet` writes nothing and names `gp theme kit`; with the
+    /// kit the game's folder has, or the one the THEMES tab made in its own
+    /// folder, it writes the sheets as before. One of gameprinter's own
+    /// templates, copied.
+    #[test]
+    fn a_sheet_without_its_kit_is_refused() {
+        let from = crate::theme_template::test_own_templates().remove(0);
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("hilltop");
+        crate::theme_picture::copy_tree(&from, &game).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let out = tempfile::tempdir().unwrap();
+        let sheet = || sheet_cmd(&game, None, out.path(), "HILLTOP", true, false, &paths);
+        let refused = |what: &str| {
+            let e = match sheet() {
+                Ok(o) => panic!("{what}: the sheets were written: {}", o.text),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(
+                !out.path().join(SHEETS_FILE).exists() && !out.path().join("refs").exists(),
+                "{what}: nothing is written"
+            );
+            e
+        };
+        let kit_file = game.join("themes/kit").join(crate::theme_kit::KIT_FILE);
+        let kit = fs::read_to_string(&kit_file).unwrap();
+
+        fs::remove_file(&kit_file).unwrap();
+        let e = refused("no kit");
+        assert!(e.contains("has no theme kit"), "{e}");
+        assert!(
+            e.contains(&format!("gp theme kit {}", game.display())),
+            "{e}"
+        );
+
+        // A kit made from the model before its slots changed.
+        let on_disk: crate::theme_kit::Kit = toml::from_str(&kit).unwrap();
+        assert!(!on_disk.slots.is_empty());
+        fs::write(&kit_file, kit.replace(&on_disk.slots, "0000")).unwrap();
+        let e = refused("a stale kit");
+        assert!(e.contains("is stale") && e.contains("0000"), "{e}");
+        assert!(
+            e.contains(&format!("gp theme kit {}", game.display())),
+            "{e}"
+        );
+
+        // The page's kit step writes the kit under its own folder.
+        fs::remove_file(&kit_file).unwrap();
+        let made = home.path().join("work/themes/hilltop/kit");
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join(crate::theme_kit::KIT_FILE), &kit).unwrap();
+        sheet().unwrap();
+        fs::remove_dir_all(&made).unwrap();
+
+        fs::write(&kit_file, &kit).unwrap();
+        sheet().unwrap();
+        assert!(!Manifest::load(out.path()).unwrap().sheets.is_empty());
     }
 
     #[test]
