@@ -1173,6 +1173,37 @@ pub fn run_argv(a: &Value) -> Vec<String> {
     argv
 }
 
+/// How a card closed unrun by [`close_if_patch_gone`] begins its why.
+pub const PATCH_GONE: &str = "not run: its patch is gone";
+
+/// Why card `a`'s yes can't run: the file its `--patch` names (or its own
+/// copy, [`run_argv`]) is not there, so its run would only fail with `No
+/// such file or directory`. None when it has no `--patch`, the file is
+/// there, or the path is relative (then it is read where the run is).
+pub fn patch_gone(a: &Value) -> Option<String> {
+    let argv = run_argv(a);
+    let (_, p) = patch_arg(&argv)?;
+    let path = Path::new(p);
+    (path.is_absolute() && !path.exists()).then(|| {
+        format!("{PATCH_GONE}: {p} is not there and the card kept no copy of it; make the change again on main")
+    })
+}
+
+/// Closes yes `id` unrun when its patch is gone ([`patch_gone`]): it ends
+/// `failed` with why, so its row takes it back, and gp loop health counts
+/// it as no trouble of the loop's (row
+/// trouble-card-failed-in-the-last-hour-gp-no-such-defe30: a card made
+/// before cards kept their patch named a worker's scratch file, deleted
+/// before the person's yes, and its run failed with only `gp: No such file
+/// or directory (os error 2)`). True when it closed it.
+pub fn close_if_patch_gone(home: &Path, a: &Value) -> bool {
+    let Some(why) = patch_gone(a) else {
+        return false;
+    };
+    let id = a["id"].as_str().unwrap_or("");
+    claim_for_runner(home, id).is_some() && set_ran(home, id, "failed", &[why]).is_ok()
+}
+
 /// A model gate call's clip (its clip, frames and look), as the page reads
 /// a row's: `{"n": N}`, `{"mechanic": ROW, "n": N}` or `{"id": ID}`, with
 /// `from`, `to` and `look`. None without a clip or with one it can't read.

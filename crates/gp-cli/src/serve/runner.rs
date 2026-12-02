@@ -614,6 +614,10 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             }
             continue;
         }
+        // A patch file gone with no copy kept: closed unrun, with why.
+        if gp_mcp::asks::close_if_patch_gone(&home, &a) {
+            continue;
+        }
         // Counted before it is taken, so the move onto a new gp (reload.rs,
         // which marks itself sealed and then counts the yeses) either sees
         // it or is seen here: none is cut off by the exec.

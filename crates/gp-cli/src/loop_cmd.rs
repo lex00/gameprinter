@@ -1042,7 +1042,9 @@ fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
         return None;
     }
     let why = gp_mcp::asks::ran_why(a).unwrap_or_default();
-    if why.starts_with(crate::gate::FELL_WITH) {
+    // A card closed unrun because its patch is gone is its row's to make
+    // again, not the loop's (gp_mcp::asks::close_if_patch_gone).
+    if why.starts_with(crate::gate::FELL_WITH) || why.starts_with(gp_mcp::asks::PATCH_GONE) {
         return None;
     }
     Some(format!(
@@ -2718,6 +2720,56 @@ mod tests {
                 .unwrap()
                 .starts_with("Card 1-base failed in the last hour: gate:")
         );
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-gp-no-such-defe30: a yes
+    /// on a gate card whose patch file is gone, with no copy kept, is
+    /// closed without running, says why, and is no trouble of the loop's;
+    /// a card whose copy is there still runs.
+    #[test]
+    fn a_card_whose_patch_is_gone_is_closed_unrun_and_is_not_loop_trouble() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let dir = gp_mcp::asks::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        let gone = home.join("scratch").join("fix.patch");
+        let card = |id: &str, patch: Option<&std::path::Path>| {
+            let mut a = json!({"id": id, "command": "model gate", "state": "yes",
+                "made_ms": now - 1000, "answered_ms": now - 500, "key": id,
+                "argv": ["--patch", gone.to_string_lossy(), "--message", "m", "rooftop"]});
+            if let Some(p) = patch {
+                a["patch"] = json!(p.to_string_lossy());
+            }
+            std::fs::write(dir.join(format!("{id}.json")), a.to_string()).unwrap();
+            a
+        };
+        let old = card("c-gone", None);
+        assert!(gp_mcp::asks::close_if_patch_gone(home, &old));
+        let a = gp_mcp::asks::read(home, "c-gone").unwrap();
+        assert_eq!(a["state"], json!("used"));
+        assert_eq!(a["ran"]["state"], json!("failed"));
+        assert!(a["ran"]["child"].is_null(), "nothing was started: {a}");
+        let why = gp_mcp::asks::ran_why(&a).unwrap();
+        assert!(why.starts_with(gp_mcp::asks::PATCH_GONE), "{why}");
+        assert!(why.contains("fix.patch"), "{why}");
+        assert_eq!(failed_card_problem(&a, now + 1), None);
+        // Run once: a second look finds it used and leaves it.
+        assert!(!gp_mcp::asks::close_if_patch_gone(home, &a));
+        // A card that kept its own copy runs from it.
+        let copy = gp_mcp::asks::patch_copy(home, "c-kept");
+        std::fs::write(&copy, "diff").unwrap();
+        let kept = card("c-kept", Some(&copy));
+        assert_eq!(gp_mcp::asks::patch_gone(&kept), None);
+        assert!(!gp_mcp::asks::close_if_patch_gone(home, &kept));
+        assert_eq!(
+            gp_mcp::asks::read(home, "c-kept").unwrap()["state"],
+            json!("yes")
+        );
+        // A gate's own failure is still trouble.
+        let failed = json!({"id": "c-fail", "ran": {"state": "failed", "done_ms": now - 1000,
+            "lines": ["gp: No such file or directory (os error 2)"]}});
+        assert!(failed_card_problem(&failed, now).is_some());
     }
 
     /// The owner, 2026-11-29: a tools row filed next and marked for the
