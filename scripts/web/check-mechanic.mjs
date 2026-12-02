@@ -1361,7 +1361,11 @@ function pngOf(w, h, at) {
  * the prompt names asks first, and each answer does what it says, the
  * request naming that reference alone; a look taken off is still off
  * after the page is loaded again; and an approved pose's controls are
- * disabled. No request goes to a generate route. */
+ * disabled. A look anchor (R02, which R01 takes its look from) says so
+ * with the count, and its GENERATE asks first and sends nothing on CANCEL.
+ * The page sends no request to a generate route; the check's own one, on
+ * the anchor without the person's word, is refused before anything is
+ * kept or made. */
 async function poseReferences() {
   const theme = "chalk-check";
   const run = join(home, "work", "theme-runs", GAME, theme);
@@ -1434,6 +1438,27 @@ async function poseReferences() {
   await page.goto(`${base}mechanic/${GAME}/?look=${theme}`);
   await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
   await openPose("R02");
+
+  // R01 takes its look from R02, so R02 is a look anchor (GitHub issue
+  // 106): it says so with the count, and its GENERATE asks first, naming
+  // R01, and sends nothing until the person answers. CANCEL sends nothing.
+  const anchorLine = await page.evaluate(() => document.querySelector("#pose-anchor")?.textContent ?? "");
+  if (!anchorLine.startsWith("LOOK ANCHOR: 1 pose takes its look from this (R01).")) fail(`a look anchor's line: ${JSON.stringify(anchorLine)}`);
+  const beforeAsk = posts.length;
+  await page.click("#pose-generate");
+  await until("the question before an anchor's GENERATE", () => page.isVisible("#pose-anchor-ask"));
+  const anchorAsk = await page.evaluate(() => ({ text: document.querySelector("#pose-anchor-ask").firstChild.textContent, buttons: [...document.querySelectorAll("#pose-anchor-ask button")].map((b) => b.textContent) }));
+  if (!anchorAsk.text.startsWith("R02 is the look anchor of 1 pose: R01.") || !same(anchorAsk.buttons, ["MAKE THE ANCHOR AGAIN (PAID)", "CANCEL"])) fail(`the question before an anchor's GENERATE: ${JSON.stringify(anchorAsk)}`);
+  if (posts.length !== beforeAsk) fail(`GENERATE on a look anchor sent ${posts.at(-1).body} before its answer`);
+  await page.click('#pose-anchor-ask button:text-is("CANCEL")');
+  await until("the question gone", async () => !(await page.isVisible("#pose-anchor-ask")));
+  if (posts.length !== beforeAsk) fail(`CANCEL on the anchor's question sent ${posts.at(-1).body}`);
+  // The server holds the same line: a GENERATE without the person's word
+  // is refused before anything is kept or made.
+  const refusedAnchor = await fetch(`${api}/R02/generate?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: await box(), models: [] }) });
+  const refusedWhy = (await refusedAnchor.json().catch(() => ({}))).error ?? "";
+  if (refusedAnchor.status !== 409 || !refusedWhy.includes("look anchor") || !refusedWhy.includes("R01")) fail(`a GENERATE on a look anchor without "anchor": true answered ${refusedAnchor.status} ${refusedWhy}`);
+  ok(`a look anchor says "${anchorLine.split(".")[0]}", its GENERATE asks first naming R01 and sends nothing on CANCEL, and the route refuses it without the person's word`);
 
   // Each reference with its REMOVE, all but the original.
   const listed = await refs();

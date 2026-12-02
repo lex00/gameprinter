@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk } from "./pose-refs.js";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -59,4 +59,18 @@ test("the sentences the server took out go from an edited box, the edit kept", (
   );
   assert.equal(cutSentences("One.\nMatch @look.\nThree.", ["Match @look."]), "One.\nThree.");
   assert.equal(cutSentences(box, ["A sentence it hasn't."]), box);
+});
+
+test("a look anchor says how many poses follow it, and its GENERATE asks first", () => {
+  // A pose no other follows says nothing and is sent as ever.
+  assert.equal(anchorWords(pose), "");
+  assert.equal(anchorAsk(pose), null);
+  assert.equal(anchorAsk({ cell: "R02", anchor_of: [] }), null);
+  const anchor = { cell: "R01", anchor_of: ["R02", "R03"] };
+  assert.match(anchorWords(anchor), /^LOOK ANCHOR: 2 poses take their look from this \(R02, R03\)\./);
+  assert.match(anchorWords({ cell: "R01", anchor_of: ["R02"] }), /^LOOK ANCHOR: 1 pose takes its look from this \(R02\)\./);
+  const ask = anchorAsk(anchor);
+  assert.match(ask.question, /R01 is the look anchor of 2 poses: R02, R03\./);
+  assert.deepEqual(ask.body, { anchor: true }, "the yes sends what the server asks for");
+  assert.deepEqual([ask.yes, ask.no], ["MAKE THE ANCHOR AGAIN (PAID)", "CANCEL"]);
 });

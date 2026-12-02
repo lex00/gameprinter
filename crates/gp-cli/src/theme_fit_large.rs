@@ -1528,7 +1528,8 @@ pub(crate) enum CopyTo {
 /// approving the cowboy's drink put his mug's half under the bartender's
 /// name, beside every drinker of that bank). Elsewhere a held part's copy
 /// names this figure's pictures and their copies in that entity, and isn't
-/// made where that entity shows none of them.
+/// made where that entity shows none of them. The fit itself still makes
+/// such a copy again where an earlier fit placed it (GitHub issue 105).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_for(
     to: &str,
@@ -1829,6 +1830,21 @@ pub(crate) fn fit_large(
                     .collect::<Vec<_>>()
             })
             .collect();
+    // The names an earlier fit copied a part to under no figure's hold
+    // (made-from.txt's `placed NAME...` lines, less a `placed NAME with ...`
+    // one): a later fit of the part makes each again (GitHub issue 105).
+    let placed_before: BTreeSet<String> = fs::read_to_string(theme.join(MADE_FROM))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("placed "))
+        .flat_map(|l| {
+            l.split_whitespace()
+                .skip(1)
+                .take_while(|w| *w != "with")
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     // A game picture several poses share (a figure's standing legs under
     // five tops) is its first pose's, in the sheets' order: only that pose's
     // fit writes it, so fitting another never changes it (owner 2026-11-29:
@@ -2350,6 +2366,28 @@ pub(crate) fn fit_large(
                         &named,
                     ),
                     None => CopyTo::Name(n.clone(), Vec::new()),
+                };
+                // A copy an earlier fit of this part placed under this name,
+                // which the theme still draws from it, is made again: the
+                // board may draw the figure's part as an entity that shows
+                // none of the figure's other pictures, and a fit never takes
+                // a line it wrote away with nothing in its place (GitHub
+                // issue 105: a pose approved again lost its part's copy, and
+                // the game drew the original's there). A name another
+                // figure's cell fits stays that figure's.
+                let others_fit_it = figure_of.get(name).is_some_and(|from| {
+                    owners
+                        .get(&plain)
+                        .is_some_and(|f| f.iter().any(|k| k != from))
+                });
+                let to = if to == CopyTo::Not
+                    && !others_fit_it
+                    && placed_before.contains(&n)
+                    && rules.pics.iter().any(|p| p.build == n)
+                {
+                    CopyTo::Name(n.clone(), Vec::new())
+                } else {
+                    to
                 };
                 let asked = n.clone();
                 let (n, held, by_other) = match to {

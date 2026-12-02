@@ -959,6 +959,22 @@ pointing at the figure in the game:
   stays disabled for as long as the prompt is over its limit, which for
   a run whose prompts are all longer is always; the other models are
   never disabled by this.
+- A look anchor: a pose that other poses take their look from (its
+  character's `look`, or a pose's own `@look`) is one, and the pose's
+  reply lists those poses as `anchor_of` (`gp_mcp::pose::followers`). The
+  editor says so under the pose's name, with the count and the poses
+  ("LOOK ANCHOR: 12 poses take their look from this"). An anchor sends
+  no `@look` itself, so only its words steer its style, and each pose
+  that follows it copies its next approved picture. GENERATE on an
+  anchor asks first, inline, naming those poses (MAKE THE ANCHOR AGAIN
+  (PAID), or CANCEL, which sends nothing); TRY ON THIS POSE and MAKE IT
+  AGAIN WITH TODAY'S WORDS ask the same way. The route holds the same
+  line: `POST api/poses/CELL/generate` on an anchor answers 409, keeping
+  no words and making no call, unless its body has `"anchor": true`.
+  UNLOCK, APPROVE and REMOVE are as for any pose, and so is every
+  control of a pose no other follows. On 2026-12-01 every pose of a
+  theme was made again in one run and its anchor came out in another
+  style (GitHub issue 106).
 - As the game draws it: beside the picked candidate at the game's size,
   the same picture cut into the figure's parts (the pose's `parts`, from
   the run's `sheets.json`; `part_size`, the board's sprite), each part

@@ -3197,6 +3197,225 @@ screen = "stage"
         );
     }
 
+    /// GitHub issue 105: `gp theme fit --large --only R01` of a figure whose
+    /// cup another figure's cell lists too (the guest's, by the same code
+    /// under its own name), on a board where a third entity, the shelf,
+    /// shows the cup's code and none of the figure's other pictures. An
+    /// earlier fit of R01 placed the cup under the shelf's name
+    /// (made-from.txt's `placed` line, a plain `pic` line). Fitting R01
+    /// again, twice, makes that copy again each time: the shelf's plain
+    /// `pic` line stays, its file is the new picture, and the record says
+    /// `placed`. Before, the second fit wrote `not placed` and took the
+    /// line away with nothing in its place, so the game drew the original's
+    /// cup there.
+    #[test]
+    fn a_pose_fitted_again_keeps_the_copy_of_a_part_another_figure_shares() {
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        let entity = |name: &str, number: u32| {
+            format!(
+                "\n\n[entities.{name}]\nrole = \"npc\"\nsize = [16, 16]\nhitbox = {{ x = 0, y = 0, w = 16, h = 16 }}\n\n[entities.{name}.board_sprite]\nslot = \"sprites\"\npicture = {{ number = {number} }}"
+            )
+        };
+        let model = board_model("").replace(
+            "picture = { number = 2 }",
+            &format!(
+                "picture = {{ number = 2 }}{}{}",
+                entity("guest", 5),
+                entity("shelf", 3)
+            ),
+        );
+        Model::parse(&model).unwrap_or_else(|e| panic!("the model: {e}"));
+        std::fs::write(game.join(gp_model::MODEL_FILE), &model).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let codes = |c: &[&str]| c.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        let local = Local {
+            board_bodies: ["sprite-player-02", "sprite-player-03"]
+                .iter()
+                .map(|p| ((*p).to_owned(), [0, 0, 32, 32]))
+                .collect(),
+            // The shelf shows the cup's code alone.
+            board_frames: [
+                ("entity.player".to_owned(), codes(&["02", "03"])),
+                ("entity.guest".to_owned(), codes(&["05", "03"])),
+                ("entity.shelf".to_owned(), codes(&["03"])),
+            ]
+            .into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+
+        // The rooftop theme as an earlier fit of R01 left it: the cup under
+        // the shelf's name too, an old blank picture.
+        let out = d.path().join("rooftop");
+        std::fs::create_dir_all(out.join("theme/art")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(
+            &art_path,
+            "gp-art 1\n\
+             pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
+             pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
+             pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0\n",
+        )
+        .unwrap();
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        for n in ["sprite-player-02", "sprite-player-03", "sprite-shelf-03"] {
+            std::fs::write(out.join(format!("theme/art/{n}.png")), &blank).unwrap();
+        }
+        let rec_path = out.join("theme/made-from.txt");
+        std::fs::write(
+            &rec_path,
+            "gp-made-from 1\n\
+             sheets /nowhere/sheets.json\n\
+             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+             placed sprite-shelf-03\n\
+             fit model sprite-player-02 sprite-player-03 sprite-shelf-03\n",
+        )
+        .unwrap();
+
+        let sheets = d.path().join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut img = gp_theme::pix::Rgba::new(32, 66);
+        for y in 0..66 {
+            for x in 0..32 {
+                let c = if (2..30).contains(&x) && y >= 2 {
+                    [0, 200, 0, 255]
+                } else {
+                    [255, 0, 255, 255]
+                };
+                img.set(x, y, c);
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), img.png()).unwrap();
+        let cell = |cell: &str, slot: &str, parts: [&str; 2]| SheetCell {
+            cell: cell.into(),
+            slot: slot.into(),
+            label: "a pose".into(),
+            frames: vec![0],
+            frame_names: vec!["02".into()],
+            rect: [0, 0, 32, 66],
+            body: [0, 0, 32, 64],
+            size: [32, 64],
+            anchor: String::new(),
+            baseline: 64,
+            pose: String::new(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: vec![
+                FigurePart {
+                    picture: parts[0].into(),
+                    at: [0, 0],
+                    flip: false,
+                },
+                FigurePart {
+                    picture: parts[1].into(),
+                    at: [0, 32],
+                    flip: false,
+                },
+            ],
+            mirrored: Vec::new(),
+            member: None,
+            unworded: false,
+        };
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [32, 66],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![
+                    cell(
+                        "R01",
+                        "entity.player",
+                        ["sprite-player-02", "sprite-player-03"],
+                    ),
+                    // The guest's drinking pose: the same cup, by its name.
+                    cell(
+                        "B01",
+                        "entity.guest",
+                        ["sprite-guest-05", "sprite-guest-03"],
+                    ),
+                ],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let only = ["R01".to_owned()];
+        for time in ["first", "second"] {
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                crate::theme_fit_large::FitBy::default(),
+                None,
+                &only,
+                None,
+                None,
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("the {time} fit: {e:#}"));
+            let art = std::fs::read_to_string(&art_path).unwrap();
+            assert!(
+                art.lines()
+                    .any(|l| l == "pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0"),
+                "the {time} fit of R01 took the cup's line under the shelf's name away:\n{art}"
+            );
+            let rec = std::fs::read_to_string(&rec_path).unwrap();
+            assert!(
+                rec.lines().any(|l| l == "placed sprite-shelf-03"),
+                "the {time} fit:\n{rec}"
+            );
+            assert!(!rec.contains("not placed sprite-shelf-03"), "{rec}");
+            // The copy is this fit's picture, not the old blank one.
+            let pic =
+                gp_theme::pix::Rgba::load(&out.join("theme/art/sprite-shelf-03.png")).unwrap();
+            assert_eq!(
+                pic.get(16, 16),
+                [0, 200, 0, 255],
+                "the {time} fit:\n{art}\n{rec}"
+            );
+            // The guest's own name of the cup is the guest's cell's: the
+            // player's cup goes beside it, held to the player's figure.
+            assert!(
+                art.lines()
+                    .any(|l| l.starts_with("#+ with sprite-player-02 pic sprite-guest-03 ")),
+                "{art}"
+            );
+            assert!(
+                art.lines().all(|l| !l.starts_with("pic sprite-guest-03 ")),
+                "{art}"
+            );
+        }
+    }
+
     /// The row fit-cuts-an-enhanced-picture-with-the-board-mugs-box's
     /// measure: the theme clears every pen of a box of the player's sprite
     /// (the original's prop), some pens of another, and lays its own prop

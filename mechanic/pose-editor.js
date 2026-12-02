@@ -19,7 +19,7 @@
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -307,6 +307,18 @@ function render(v) {
         ? `${x.picture} is this pose's (also in ${others})`
         : `${x.picture} is ${x.owner}'s (this pose's APPROVE leaves it${x.owner_approved ? "" : `; ${x.owner} isn't approved yet`})`;
     }).join("; ");
+    $("pose-cell").after(s);
+  }
+  // A look anchor says so, with the poses that take their look from it
+  // (GitHub issue 106).
+  $("pose-anchor")?.remove();
+  if ($("pose-anchor-ask")?.dataset.cell !== v.cell) $("pose-anchor-ask")?.remove();
+  const anchor = anchorWords(v);
+  if (anchor) {
+    const s = document.createElement("div");
+    s.id = "pose-anchor";
+    s.style.cssText = "display:block;margin:6px 0";
+    s.textContent = anchor;
     $("pose-cell").after(s);
   }
   const o = $("pose-original").querySelector("img");
@@ -758,6 +770,32 @@ function sharedBox(v) {
   $("pose-description-save").textContent = `SAVE THE DESCRIPTION FOR ALL ${ch.name.toUpperCase()}'S POSES`;
 }
 
+/** Runs `go(extra)` with what a GENERATE's body needs besides its words.
+ *  For a pose no other follows that is nothing, at once. For a look anchor
+ *  the person is asked first, inline after `at`, with the poses that follow
+ *  it named, and only their yes runs it, with `{anchor: true}`. */
+function whenSure(go, at = $("pose-making")) {
+  $("pose-anchor-ask")?.remove();
+  const q = anchorAsk(shown);
+  if (!q) return void go({});
+  const ask = document.createElement("div");
+  ask.id = "pose-anchor-ask";
+  ask.dataset.cell = shown.cell;
+  ask.style.cssText = "display:block;margin:8px 0;padding:8px;border:2px solid #f80";
+  ask.append(q.question);
+  const button = (text, then) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.style.marginRight = "8px";
+    b.addEventListener("click", then);
+    ask.append(b);
+  };
+  button(q.yes, () => { ask.remove(); void go(q.body); });
+  button(q.no, () => ask.remove());
+  at.after(ask);
+}
+
 async function fetchPose(cell) {
   const r = await fetch(api(`/${encodeURIComponent(cell)}`));
   return r.json();
@@ -768,6 +806,7 @@ async function openPose(cell) {
   open = cell;
   picked = null;
   $("pose-ref-ask")?.remove();
+  $("pose-anchor-ask")?.remove();
   render(await fetchPose(cell));
 }
 
@@ -836,8 +875,10 @@ $("pose-generate").addEventListener("click", async () => {
     : shown?.character_record
       ? { character: shown.character_record.name, pose_line: $("pose-prompt").value }
       : { prompt: $("pose-prompt").value };
-  const v = await post("generate", { ...words, models });
-  if (v) { render(v); void follow(open); }
+  whenSure(async (extra) => {
+    const v = await post("generate", { ...words, models, ...extra });
+    if (v) { render(v); void follow(open); }
+  });
 });
 $("pose-approve").addEventListener("click", async () => {
   if (!open) return;
@@ -850,6 +891,7 @@ $("pose-approve").addEventListener("click", async () => {
 // layer editor and the PROMPTS list use the editor's own pieces.
 layers.init({
   api, theme, thumb, ticked,
+  sure: whenSure,
   open: () => open,
   render: (v) => render(v),
   fetchPose,

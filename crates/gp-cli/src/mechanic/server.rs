@@ -2036,6 +2036,27 @@ fn poses_route(
         }
         ("POST", [cell, "generate"]) => {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            // A look anchor is made again only when the person said so for
+            // it (`"anchor": true`, sent after the page asked them, naming
+            // the poses that follow it): its next picture is what each of
+            // those poses copies (GitHub issue 106). Nothing is kept or
+            // sent without it.
+            let follow = pose::followers(&run, cell);
+            if !follow.is_empty() && v["anchor"] != true {
+                return Response::error(
+                    409,
+                    &format!(
+                        "{cell} is a look anchor: {} pose{} their look from it ({}), and would copy its new picture. To make it again all the same, send \"anchor\": true",
+                        follow.len(),
+                        if follow.len() == 1 {
+                            " takes"
+                        } else {
+                            "s take"
+                        },
+                        follow.join(", ")
+                    ),
+                );
+            }
             let models: Vec<String> = v["models"]
                 .as_array()
                 .into_iter()
@@ -2071,7 +2092,7 @@ fn poses_route(
                 ),
                 None => Words::Prompt(v["prompt"].as_str().unwrap_or("").to_owned()),
             };
-            match pose_generate(paths, &run, cell, &words, &models) {
+            match pose_generate(paths, &run, cell, &words, &models, !follow.is_empty()) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -2524,8 +2545,7 @@ fn pose_shared(run: &Path, cell: &str) -> Vec<Value> {
 /// `poses/CELL.refs.json`: the other poses whose originals the pose's
 /// calls send as references (`@pose_R01`).
 fn pose_refs_path(run: &Path, cell: &str) -> PathBuf {
-    run.join("poses")
-        .join(format!("{}.refs.json", gp_mcp::pose::safe(cell)))
+    gp_mcp::pose::refs_path(run, cell)
 }
 
 /// The pose's references as kept (`poses/CELL.refs.json`), a table; the
@@ -2756,14 +2776,11 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
         }
     };
     // A look taken off this pose (`false`) stays off, its character's
-    // anchor or not: a look removed in the editor came back.
-    let look_off = v["look"] == false;
-    // A character's pose sends its character's look anchor and outline
-    // choice where it sets none of its own (character-description-in-every-pose).
+    // anchor or not: a look removed in the editor came back. A character's
+    // pose sends its character's look anchor and outline choice where it
+    // sets none of its own (character-description-in-every-pose).
+    out.look = gp_mcp::pose::look_of(run, cell);
     if let Some(c) = gp_mcp::pose::character_of(run, cell) {
-        if out.look.is_none() && !look_off && c.sends_look(cell) {
-            out.look.clone_from(&c.look);
-        }
         out.outline = out.outline.or(c.outline);
     }
     out
@@ -3000,7 +3017,8 @@ fn prompts_overview(run: &Path) -> Value {
 
 /// GENERATE: the pose's whole prompt kept in its record (refused when a
 /// character's pose's prompt drops a shared line), then one call for it
-/// alone, made again (paid again) as the run's last enhance run made its
+/// alone (`anchor`: the pose is a look anchor and the person said to make
+/// it again), made again (paid again) as the run's last enhance run made its
 /// calls, in a thread of its own; its state in `making_path`.
 fn pose_generate(
     paths: &Paths,
@@ -3008,6 +3026,7 @@ fn pose_generate(
     cell: &str,
     words: &Words,
     models: &[String],
+    anchor: bool,
 ) -> Result<(), String> {
     use gp_mcp::pose;
     if pose::approved(run, cell) {
@@ -3100,6 +3119,8 @@ fn pose_generate(
     }
     let mut a = enhance_args(run)?;
     a.person = true;
+    // A look anchor the person said to make again ([`poses_route`]).
+    a.anchor = anchor;
     a.try_layer = try_layer;
     a.only = vec![cell.to_owned()];
     let mine = pose_settings(run, cell);
@@ -4133,6 +4154,88 @@ mod tests {
         let (_, b) = get(&srv, "/api/poses/R03?look=chalk");
         let v: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(v["shared_pictures"], json!([]));
+    }
+
+    /// GitHub issue 106: the pose editor's GENERATE on a look anchor is
+    /// refused without `"anchor": true`, naming the poses that follow it,
+    /// and keeps none of the words sent; with it the call goes on (here to
+    /// the refusal of a run with no enhance round, so no call is made). A
+    /// pose that is no anchor needs no such word, and each pose's reply
+    /// says which poses follow it.
+    #[test]
+    fn generate_on_a_look_anchor_is_refused_until_the_person_says_so() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/characters/miner?look=chalk",
+            json!({
+                "template": "Redraw @orig painted.\n{description}",
+                "description": "He is a miner.",
+                "look_line": "Match @look's lighting.",
+                "look": "R01",
+            }),
+        );
+        assert_eq!(st, 200, "{v}");
+        for cell in ["R01", "R02", "R03"] {
+            let (st, v) = post(
+                &srv,
+                &format!("/api/poses/{cell}/line?look=chalk"),
+                json!({"character": "miner", "pose_line": "Pose: standing."}),
+            );
+            assert_eq!(st, 200, "{v}");
+        }
+        let (_, b) = get(&srv, "/api/poses/R01?look=chalk");
+        let shown: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(shown["anchor_of"], json!(["R02", "R03"]));
+        let (_, b) = get(&srv, "/api/poses/R02?look=chalk");
+        let other: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(other["anchor_of"], json!([]));
+
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/generate?look=chalk",
+            json!({"pose_line": "Pose: waving."}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let said = v.to_string();
+        assert!(
+            said.contains("look anchor") && said.contains("R02, R03") && said.contains("anchor"),
+            "{said}"
+        );
+        assert_eq!(
+            pose::read(&run, "R01").unwrap().pose_line,
+            "Pose: standing.",
+            "a refused GENERATE kept its words"
+        );
+        assert!(!making_path(&run, "R01").exists());
+
+        // With the person's word the anchor rule lets it by.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/generate?look=chalk",
+            json!({"pose_line": "Pose: waving.", "anchor": true}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let said = v.to_string();
+        assert!(
+            said.contains("enhance.json") && !said.contains("look anchor"),
+            "{said}"
+        );
+        // A follower's GENERATE asks for no such word.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/generate?look=chalk",
+            json!({"pose_line": "Pose: digging."}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let said = v.to_string();
+        assert!(
+            said.contains("enhance.json") && !said.contains("look anchor"),
+            "{said}"
+        );
     }
 
     /// A character's poses (character-description-in-every-pose): two poses

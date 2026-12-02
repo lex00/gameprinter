@@ -432,12 +432,15 @@ function olderWords(v, root) {
         const models = ctx.ticked();
         if (!models.length) { ctx.says("tick at least one model"); return; }
         const cell = ctx.open();
-        const u = await send(`/${encodeURIComponent(cell)}/unlock`, {});
-        if (!u) return;
-        const g = await send(`/${encodeURIComponent(cell)}/generate`, { pose: u.layered?.pose ?? "", extra: u.layered?.extra ?? "", models });
-        drawn = "";
-        ctx.render(g ?? u);
-        if (g) ctx.follow(cell);
+        // A look anchor asks once more, naming the poses that follow it.
+        ctx.sure(async (sure) => {
+          const u = await send(`/${encodeURIComponent(cell)}/unlock`, {});
+          if (!u) return;
+          const g = await send(`/${encodeURIComponent(cell)}/generate`, { pose: u.layered?.pose ?? "", extra: u.layered?.extra ?? "", models, ...sure });
+          drawn = "";
+          ctx.render(g ?? u);
+          if (g) ctx.follow(cell);
+        }, ask);
       }, { id: "pose-older-go" }),
       button("CANCEL", () => ask.remove()));
     box.append(ask);
@@ -599,12 +602,15 @@ async function tryLayer() {
   if (!models.length) { $("layer-says").textContent = "tick at least one model"; return; }
   const { key, cell } = editing;
   if (!(await keepDraft())) return;
-  const v = await send(`/${encodeURIComponent(cell)}/generate`, { ...ownWords(), models, try: key });
-  if (!v) return;
-  drawn = "";
-  ctx.render(v);
-  ctx.follow(cell);
-  if ($("layer-says")) $("layer-says").textContent = `making ${cell} with the draft; no other pose has changed. Then SAVE FOR ALL, KEEP FOR THIS POSE ONLY or DISCARD.`;
+  // A look anchor asks first, naming the poses that follow it.
+  ctx.sure(async (sure) => {
+    const v = await send(`/${encodeURIComponent(cell)}/generate`, { ...ownWords(), models, try: key, ...sure });
+    if (!v) return;
+    drawn = "";
+    ctx.render(v);
+    ctx.follow(cell);
+    if ($("layer-says")) $("layer-says").textContent = `making ${cell} with the draft; no other pose has changed. Then SAVE FOR ALL, KEEP FOR THIS POSE ONLY or DISCARD.`;
+  }, $("layer-says") ?? undefined);
 }
 
 async function keepLayer() {

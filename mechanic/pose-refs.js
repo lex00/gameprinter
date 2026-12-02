@@ -48,6 +48,36 @@ export function references(v) {
   return (v.refs ?? []).map((tag) => ({ tag, what: what(tag, v), remove: removal(tag, v) }));
 }
 
+/** The poses that take their look from the pose `v` (its reply's
+ *  `anchor_of`): with any, it is a look anchor (GitHub issue 106). */
+export function followers(v) {
+  return (v?.anchor_of ?? []).map(String);
+}
+
+/** The line a look anchor shows, or "" for a pose no other follows. */
+export function anchorWords(v) {
+  const f = followers(v);
+  if (!f.length) return "";
+  return `LOOK ANCHOR: ${f.length} ${f.length === 1 ? "pose takes its" : "poses take their"} look from this (${f.join(", ")}). It sends no @look itself, so only its words steer its style. It is made again only here, on its own, and never in a run of several poses.`;
+}
+
+/**
+ * What the person is asked before a GENERATE of a look anchor is sent: the
+ * question, naming the poses that follow it, and the two answers. Null for
+ * a pose no other follows, whose GENERATE is sent as ever. A yes sends the
+ * call with `anchor: true`, which the server asks for.
+ */
+export function anchorAsk(v) {
+  const f = followers(v);
+  if (!f.length) return null;
+  return {
+    question: `${v.cell} is the look anchor of ${f.length} ${f.length === 1 ? "pose" : "poses"}: ${f.join(", ")}. A new picture here can come out in another style, and once approved ${f.length === 1 ? "that pose's" : "each of those poses'"} next call copies it as @look. `,
+    yes: "MAKE THE ANCHOR AGAIN (PAID)",
+    no: "CANCEL",
+    body: { anchor: true },
+  };
+}
+
 /** The references a prompt names, each @tag once, in order. */
 export function tagsNamed(prompt) {
   const out = [];

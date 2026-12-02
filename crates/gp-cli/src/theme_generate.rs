@@ -145,6 +145,15 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub person: bool,
+    /// With --enhance and --only naming one cell: make that pose again
+    /// though it is a look anchor, the pose other poses send as `@look`.
+    /// An anchor sends no `@look` itself, so only its words steer its
+    /// style, and every pose that follows it copies its next picture. Any
+    /// run of more than one cell leaves an anchor out and says so, and an
+    /// agent's call is refused one.
+    #[arg(long, requires = "enhance")]
+    #[serde(skip)]
+    pub anchor: bool,
     /// Set by the pose editor's GENERATE, never by a flag: a prompt layer
     /// (its key, `character:NAME`) whose draft this call composes with in
     /// place of its saved words, so a change to shared words is tried on
@@ -304,6 +313,78 @@ fn pose_prompt(run: &Path, cell: &str) -> Option<String> {
         return None;
     }
     gp_mcp::pose::next_prompt(run, cell)
+}
+
+/// The cell an enhance call makes: `enhance:CELL`, or a section or a box
+/// of it (`enhance:CELL#...`).
+fn enhance_cell(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("enhance:")?;
+    Some(rest.split_once('#').map_or(rest, |(c, _)| c))
+}
+
+/// An enhance run's calls with the look-anchor rule applied (GitHub issue
+/// 106: every pose of a theme was made again in one run, its look anchor
+/// came out in another style, and every later call of the character would
+/// have taken the new picture as `@look`). A look anchor is a pose other
+/// poses take their look from ([`gp_mcp::pose::followers`]). A run of more
+/// than one cell leaves each anchor's calls out and gives a line saying
+/// why, in a dry run as in a paid one. A run of the anchor alone makes it
+/// only with `anchor` (--anchor, or the pose editor's asked GENERATE), and
+/// never for a `worker` (an agent's call that isn't the person's).
+pub(crate) fn hold_anchors(
+    calls: Vec<Call>,
+    run: &Path,
+    anchor: bool,
+    worker: bool,
+) -> Result<(Vec<Call>, Vec<String>)> {
+    let cells: BTreeSet<&str> = calls.iter().filter_map(|c| enhance_cell(&c.id)).collect();
+    let anchors: BTreeMap<String, Vec<String>> = cells
+        .iter()
+        .map(|c| ((*c).to_owned(), gp_mcp::pose::followers(run, c)))
+        .filter(|(_, f)| !f.is_empty())
+        .collect();
+    if anchors.is_empty() {
+        return Ok((calls, Vec::new()));
+    }
+    let follow = |f: &[String]| {
+        format!(
+            "{} pose{} their look from it ({})",
+            f.len(),
+            if f.len() == 1 { " takes" } else { "s take" },
+            f.join(", ")
+        )
+    };
+    const WHY: &str = "it sends no @look itself, so only its words steer its style, and each of those poses would copy its new picture";
+    if cells.len() == 1 {
+        let (cell, f) = anchors.iter().next().expect("one anchor");
+        if worker {
+            bail!(
+                "{cell} is a look anchor: {}; {WHY}. A worker's call never makes it again: the person does, in the pose editor or with `--only {cell} --anchor`",
+                follow(f)
+            );
+        }
+        if !anchor {
+            bail!(
+                "{cell} is a look anchor: {}; {WHY}. To make it again all the same, on its own, pass --anchor",
+                follow(f)
+            );
+        }
+        return Ok((calls, Vec::new()));
+    }
+    let said = anchors
+        .iter()
+        .map(|(cell, f)| {
+            format!(
+                "{cell}: left out, a look anchor: {}; {WHY}. A run of several poses never makes it again; the person makes it on its own (`--only {cell} --anchor`, or the pose editor)",
+                follow(f)
+            )
+        })
+        .collect();
+    let calls = calls
+        .into_iter()
+        .filter(|c| enhance_cell(&c.id).is_none_or(|cell| !anchors.contains_key(cell)))
+        .collect();
+    Ok((calls, said))
 }
 
 /// Where an enhance run keeps its options for the pose editor.
@@ -3008,6 +3089,8 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     } else {
         BTreeMap::new()
     };
+    // The look anchors a run of several cells left out, each with why.
+    let mut anchors_out: Vec<String> = Vec::new();
     let mut calls = if let Some(c) = free {
         vec![c]
     } else if let Some(p) = &pieces {
@@ -3074,6 +3157,14 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         for l in said {
             eprintln!("{l}");
         }
+        // A look anchor is made again only on its own, and never by a
+        // worker (GitHub issue 106).
+        let worker = !a.person && agent_caller(&|k| std::env::var_os(k)).is_some();
+        let (calls, held) = hold_anchors(calls, &run, a.anchor, worker)?;
+        for l in &held {
+            eprintln!("{l}");
+        }
+        anchors_out = held;
         let mut calls = calls;
         if a.replay {
             for c in calls.iter_mut().filter(|c| c.id.starts_with("enhance:")) {
@@ -3402,6 +3493,12 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                 .join(", ")
         ));
     }
+    if !anchors_out.is_empty() {
+        text.push_str(&format!(
+            "\nLeft out, no call:\n  {}",
+            anchors_out.join("\n  ")
+        ));
+    }
     if !errs.is_empty() {
         text.push_str(&format!(
             "\n\nProblems the API or the rules would refuse ({}); no paid run starts until they are fixed:\n  {}",
@@ -3430,6 +3527,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         "retries": a.retries,
         "code": manifest.code.iter().map(|(s, w)| json!({"slot": s, "why": w})).collect::<Vec<_>>(),
         "problems": errs,
+        "anchors_left_out": anchors_out,
     });
     fs::write(run.join("plan.json"), serde_json::to_string_pretty(&plan)?)?;
     fs::write(run.join("estimate.txt"), format!("{text}\n"))?;
@@ -4179,6 +4277,93 @@ mod tests {
         )
         .unwrap();
         assert_eq!(again_cells(t.path()).unwrap(), ["A01", "A03"]);
+    }
+
+    /// GitHub issue 106: a batch that names a look anchor and two poses
+    /// that follow it plans two calls, with a line saying why the anchor
+    /// was left out; the anchor alone is made only with --anchor, and
+    /// never for a worker.
+    #[test]
+    fn a_batch_leaves_the_look_anchor_out_and_makes_its_followers() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("rooftop");
+        pose::write_character(
+            &run,
+            &pose::Character {
+                name: "baker".into(),
+                description: "He is a baker.".into(),
+                look: Some("R01".into()),
+                ..pose::Character::default()
+            },
+        )
+        .unwrap();
+        for cell in ["R01", "R02", "R03"] {
+            pose::write(
+                &run,
+                &pose::Record {
+                    cell: cell.into(),
+                    character: "baker".into(),
+                    ..pose::Record::default()
+                },
+            )
+            .unwrap();
+        }
+        let call = |cell: &str| Call {
+            id: format!("enhance:{cell}"),
+            kind: "cell".into(),
+            model: "seedream5.5".into(),
+            ratio: "1:1".into(),
+            quality: None,
+            background: None,
+            prompt: "Redraw @orig.".into(),
+            refs: Vec::new(),
+            out: run.join(format!("{cell}.png")),
+            paste: None,
+            credits: 2,
+            slots: Vec::new(),
+            cells: vec![cell.to_owned()],
+        };
+        let batch = || vec![call("R01"), call("R02"), call("R03")];
+        let ids = |c: &[Call]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+
+        // The batch, the person's or a worker's, with --anchor or without.
+        for (anchor, worker) in [(false, false), (true, false), (false, true)] {
+            let (calls, said) = hold_anchors(batch(), &run, anchor, worker).unwrap();
+            assert_eq!(ids(&calls), ["enhance:R02", "enhance:R03"]);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].starts_with(
+                    "R01: left out, a look anchor: 2 poses take their look from it (R02, R03)"
+                ),
+                "{}",
+                said[0]
+            );
+        }
+        // The anchor alone: refused without --anchor, made with it, and
+        // refused a worker either way, each with the reason.
+        let alone = || vec![call("R01")];
+        let e = hold_anchors(alone(), &run, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("look anchor") && e.contains("--anchor"), "{e}");
+        let (calls, said) = hold_anchors(alone(), &run, true, false).unwrap();
+        assert_eq!(ids(&calls), ["enhance:R01"]);
+        assert!(said.is_empty());
+        for anchor in [false, true] {
+            let e = hold_anchors(alone(), &run, anchor, true)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("A worker's call never makes it again"), "{e}");
+        }
+        // A pose that is no anchor is made as ever, alone or in a batch.
+        let (calls, said) = hold_anchors(vec![call("R02")], &run, false, true).unwrap();
+        assert_eq!(
+            (ids(&calls), said.len()),
+            (vec!["enhance:R02".to_owned()], 0)
+        );
+        let (calls, _) = hold_anchors(vec![call("R02"), call("R03")], &run, false, false).unwrap();
+        assert_eq!(calls.len(), 2);
     }
 
     #[test]

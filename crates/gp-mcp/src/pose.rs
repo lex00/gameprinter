@@ -538,6 +538,64 @@ pub fn character_of(run: &Path, cell: &str) -> Option<Character> {
         .flatten()
 }
 
+/// `poses/CELL.refs.json`: the pose's own references as the pose editor
+/// keeps them (its look, its face, its outline, the other poses it sends).
+pub fn refs_path(run: &Path, cell: &str) -> PathBuf {
+    poses(run).join(format!("{}.refs.json", safe(cell)))
+}
+
+/// The pose whose picked result `cell`'s calls send as `@look`: the one
+/// its own references name, else its character's look anchor. None for a
+/// pose that sends no look, one whose look was taken off (kept as `false`)
+/// and the anchor itself.
+pub fn look_of(run: &Path, cell: &str) -> Option<String> {
+    let v: Value = fs::read_to_string(refs_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    if let Some(l) = v["look"].as_str() {
+        return (l != cell).then(|| l.to_owned());
+    }
+    if v["look"] == false {
+        return None;
+    }
+    character_of(run, cell)
+        .filter(|c| c.sends_look(cell))
+        .and_then(|c| c.look)
+}
+
+/// The poses that take their look from `cell` ([`look_of`]), in the
+/// sheets' order: with any, `cell` is a look anchor. Its picture sends no
+/// `@look` itself, so only words steer its style, and every follower's next
+/// call copies whatever it becomes (GitHub issue 106: an anchor made again
+/// in a batch came out in another style).
+pub fn followers(run: &Path, cell: &str) -> Vec<String> {
+    let mut cells: Vec<String> = sheet_cells(&run.join("sheets"))
+        .iter()
+        .filter_map(|c| c["cell"].as_str().map(str::to_owned))
+        .collect();
+    // A pose with a record and no cell in the sheets as they are now.
+    let mut kept: Vec<String> = fs::read_dir(poses(run))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+        .filter_map(|e| toml::from_str::<Record>(&fs::read_to_string(e.path()).ok()?).ok())
+        .map(|r| r.cell)
+        .filter(|c| !c.is_empty())
+        .collect();
+    kept.sort();
+    for c in kept {
+        if !cells.contains(&c) {
+            cells.push(c);
+        }
+    }
+    cells
+        .into_iter()
+        .filter(|c| c != cell && look_of(run, c).as_deref() == Some(cell))
+        .collect()
+}
+
 /// The whole prompt the pose's next call sends: a character's pose made of
 /// its character's shared words and its own pose line, any other its
 /// record's prompt.
@@ -796,6 +854,9 @@ pub fn show(run: &Path, cell: &str) -> Value {
         v["character_record"] = json!(c);
     }
     v["candidates"] = json!(cands);
+    // The poses that take their look from this one: with any it is a look
+    // anchor, made again only on its own (GitHub issue 106).
+    v["anchor_of"] = json!(followers(run, cell));
     // Which of its sentences other poses share, read from the prompts as
     // they are kept.
     v["marks"] = json!(sentence_marks(run, cell));
@@ -1310,6 +1371,60 @@ mod tests {
             prompt,
             refs: vec!["orig".into(), "outline".into()],
         }
+    }
+
+    /// GitHub issue 106: the poses whose look is a pose are its followers,
+    /// by a character's anchor and by a pose's own reference, less a pose
+    /// whose look was taken off; a pose with followers shows them.
+    #[test]
+    fn a_poses_followers_are_the_poses_that_take_their_look_from_it() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "R01"}, {"cell": "R02"}, {"cell": "R03"}, {"cell": "R04"}, {"cell": "S01"}
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        // The baker's poses R01 to R04; R01 is the look anchor.
+        write_character(
+            &run,
+            &Character {
+                name: "baker".into(),
+                description: "He is a baker.".into(),
+                look: Some("R01".into()),
+                ..Character::default()
+            },
+        )
+        .unwrap();
+        for cell in ["R01", "R02", "R03", "R04"] {
+            write(
+                &run,
+                &Record {
+                    cell: cell.into(),
+                    character: "baker".into(),
+                    ..Record::default()
+                },
+            )
+            .unwrap();
+        }
+        // R04's look was taken off in the editor; S01, of no character,
+        // names R01 as its look itself.
+        fs::write(refs_path(&run, "R04"), r#"{"look": false}"#).unwrap();
+        fs::write(refs_path(&run, "S01"), r#"{"look": "R01"}"#).unwrap();
+        assert_eq!(followers(&run, "R01"), ["R02", "R03", "S01"]);
+        assert_eq!(look_of(&run, "R01"), None, "the anchor sends no look");
+        assert_eq!(look_of(&run, "R02").as_deref(), Some("R01"));
+        assert!(followers(&run, "R02").is_empty());
+        assert_eq!(show(&run, "R01")["anchor_of"], json!(["R02", "R03", "S01"]));
+        assert_eq!(show(&run, "R02")["anchor_of"], json!([]));
+        // A pose that names another look of its own follows that one.
+        fs::write(refs_path(&run, "R03"), r#"{"look": "R02"}"#).unwrap();
+        assert_eq!(followers(&run, "R01"), ["R02", "S01"]);
+        assert_eq!(followers(&run, "R02"), ["R03"]);
     }
 
     #[test]
