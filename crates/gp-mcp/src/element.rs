@@ -1,0 +1,1357 @@
+//! A theme element's record: what made one picture of a theme that is not
+//! a pose's, or one group of pictures made together (docs/theme-kit.md,
+//! "Elements"; docs/formats/element.md; GitHub issue 101).
+//!
+//! One file an element, `GAME/themes/NAME-src/elements/ID.toml`, format
+//! `gp-element 1`: where its pixels came from (`[source]`, one of four
+//! kinds), the steps that turn them into the theme's files (`[[step]]`, a
+//! closed set), the files it writes with their sha256 (`[[output]]`), and
+//! the approval. This module is the format: it reads, writes and checks a
+//! record. It runs no step: the steps are typed here so a later build
+//! needs no format change.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::layers::LayerVersion;
+
+/// The record format this reads and writes, the file's first line.
+pub const FORMAT: &str = "gp-element 1";
+/// What a field says when nothing recorded it. A field is never left out.
+pub const UNKNOWN: &str = "unknown";
+/// The picture an output or a step takes when it is the source's own.
+pub const SOURCE: &str = "source";
+/// What an adopted record's output is from: the file as the theme ships
+/// it, the only pixels there are.
+pub const SHIPPED: &str = "shipped";
+
+/// An element's record, `SRC/elements/ID.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// Its name, the file's too: lower-case letters, digits, `-`, `_`, `.`.
+    pub id: String,
+    /// The scene of the theme's prompt layers it belongs to, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scene: String,
+    /// A person's words about it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub source: Source,
+    #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Output>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Approved>,
+}
+
+/// Where an element's pixels came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Source {
+    /// A paid call to an image model.
+    Prompt(Prompt),
+    /// Drawn by gp from a closed list of shapes.
+    Drawn(Drawn),
+    /// Made from other pictures by the steps alone.
+    Derived(Derived),
+    /// A file the theme ships that gp cannot make again.
+    Adopted(Adopted),
+}
+
+impl Source {
+    /// The kind's name, as the record writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Source::Prompt(_) => "prompt",
+            Source::Drawn(_) => "drawn",
+            Source::Derived(_) => "derived",
+            Source::Adopted(_) => "adopted",
+        }
+    }
+}
+
+/// A prompt source: all that a call sent and what came back. A field
+/// nothing recorded is the string `unknown`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    pub model: String,
+    pub ratio: String,
+    pub quality: String,
+    /// The composed prompt, whole.
+    pub prompt: String,
+    /// The call's key in the run's ledger.
+    pub call: String,
+    /// The result's sha256; its bytes are `elements/kept/SHA.png`.
+    pub result: String,
+    /// The element's own layer parts, by part.
+    #[serde(default)]
+    pub own: std::collections::BTreeMap<String, String>,
+    /// Each shared layer the prompt held, by the sha256 of that version in
+    /// the layers' history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerVersion>,
+    #[serde(default, rename = "reference", skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
+}
+
+/// One reference a call sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    pub tag: String,
+    pub sha256: String,
+    /// Where it came from: `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH`
+    /// or `unknown`.
+    pub from: String,
+}
+
+/// A drawn source: a canvas and shapes in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawn {
+    /// Width and height.
+    pub canvas: [u32; 2],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draw: Vec<Shape>,
+}
+
+/// One shape of a drawn source. Coordinates are whole pixels, a box is
+/// `[x, y, w, h]`, a colour `RRGGBB` or `RRGGBBAA`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shape {
+    /// The whole canvas in one colour: a flat swatch is this alone.
+    Fill {
+        color: String,
+    },
+    Rect {
+        at: [i32; 4],
+        color: String,
+    },
+    RoundedRect {
+        at: [i32; 4],
+        radius: u32,
+        color: String,
+    },
+    Ellipse {
+        at: [i32; 4],
+        color: String,
+    },
+    Line {
+        from: [i32; 2],
+        to: [i32; 2],
+        width: u32,
+        color: String,
+    },
+    /// Part of the ellipse in the box, from `start` to `end` in degrees.
+    Arc {
+        at: [i32; 4],
+        start: i32,
+        end: i32,
+        width: u32,
+        color: String,
+    },
+    Polygon {
+        points: Vec<[i32; 2]>,
+        color: String,
+    },
+}
+
+/// A derived source: the pictures the steps start from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Derived {
+    #[serde(default, rename = "input", skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Input>,
+}
+
+/// One input of a derived source. Its hash is what lets a check say an
+/// input changed since the element was built.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    /// The name the steps and outputs take it by.
+    pub name: String,
+    pub sha256: String,
+    /// `element:ID#FILE`, `pose:CELL@SHA` or `theme:FILE`.
+    pub from: String,
+}
+
+/// Why a picture was adopted and not given a recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Made or edited by hand.
+    Hand,
+    /// Made by a script gp does not run.
+    Script,
+    /// Nothing kept says how it was made.
+    Lost,
+}
+
+impl Why {
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Hand => "hand",
+            Why::Script => "script",
+            Why::Lost => "lost",
+        }
+    }
+}
+
+/// An adopted source: gp cannot make the picture again. Its outputs keep
+/// the shipped files' hashes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adopted {
+    pub why: Why,
+    /// What made it: a script's path under the source folder, or words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub made_by: String,
+    /// That script's sha256, when `made_by` is a file kept there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script_sha256: String,
+    /// What an import found near it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<Near>,
+}
+
+/// The nearest recipe an import found for an adopted picture: steps on a
+/// kept sample that give all but `pixels` of its `of` pixels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Near {
+    /// The sample the steps start from, as an input's `from` names one.
+    pub sample: String,
+    pub sha256: String,
+    /// How many pixels differ, and of how many.
+    pub pixels: u64,
+    pub of: u64,
+    #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+/// A scale step's filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Filter {
+    Nearest,
+    Box,
+    Bilinear,
+    Lanczos3,
+}
+
+/// A flip step's direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Across {
+    /// Left to right.
+    X,
+    /// Top to bottom.
+    Y,
+}
+
+/// One picture of a compose step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// A picture by name: the source, an input, or an earlier step's.
+    pub picture: String,
+    pub at: [i32; 2],
+    /// It clears what is under its solid pixels and draws nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hole: bool,
+}
+
+/// One step, of a closed set. `on` is the picture it takes (left out: the
+/// step before's result, the source's for the first), `as` the name its
+/// result goes by for a later step or an output. None is run yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// Clear the backdrop: `color` is `auto` (found by a flood from the
+    /// rim) or `RRGGBB`; `rim` also takes the mixed pixels of the edge.
+    Key {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        color: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rim: bool,
+    },
+    /// Crop: a box `[x, y, w, h]`, or the N-th object in reading order
+    /// from 1. One of the two.
+    Cut {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+        rect: Option<[u32; 4]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<u32>,
+    },
+    /// Resize to `size` with a named filter.
+    Scale {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        size: [u32; 2],
+        filter: Filter,
+    },
+    /// Mirror.
+    Flip {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        across: Across,
+    },
+    /// Each row `thousandths` of a pixel right of the row below it, the
+    /// bottom row kept; negative leans left.
+    Lean {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        thousandths: i32,
+    },
+    /// Put the picture on a clear canvas of `size`, its top left at `at`.
+    Pad {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        size: [u32; 2],
+        at: [i32; 2],
+    },
+    /// Each pixel of a colour drawn in another: pairs `[FROM, TO]`.
+    Recolor {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        colors: Vec<[String; 2]>,
+    },
+    /// Pictures laid on a clear canvas of `size` in order, one as a hole.
+    Compose {
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        size: [u32; 2],
+        #[serde(rename = "layer")]
+        layers: Vec<Layer>,
+    },
+    /// The picture laid side by side and row by row to `size`; `mirror`
+    /// turns every other copy over.
+    Tile {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        size: [u32; 2],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mirror: bool,
+    },
+}
+
+/// Every step's name, the closed set.
+pub const OPS: [&str; 9] = [
+    "key", "cut", "scale", "flip", "lean", "pad", "recolor", "compose", "tile",
+];
+
+impl Step {
+    pub fn op(&self) -> &'static str {
+        match self {
+            Step::Key { .. } => "key",
+            Step::Cut { .. } => "cut",
+            Step::Scale { .. } => "scale",
+            Step::Flip { .. } => "flip",
+            Step::Lean { .. } => "lean",
+            Step::Pad { .. } => "pad",
+            Step::Recolor { .. } => "recolor",
+            Step::Compose { .. } => "compose",
+            Step::Tile { .. } => "tile",
+        }
+    }
+
+    /// The picture it takes by name, empty for the one before it. A
+    /// compose step takes its layers'.
+    pub fn on(&self) -> &str {
+        match self {
+            Step::Key { on, .. }
+            | Step::Cut { on, .. }
+            | Step::Scale { on, .. }
+            | Step::Flip { on, .. }
+            | Step::Lean { on, .. }
+            | Step::Pad { on, .. }
+            | Step::Recolor { on, .. }
+            | Step::Tile { on, .. } => on,
+            Step::Compose { .. } => "",
+        }
+    }
+
+    /// The name its result goes by, or empty.
+    pub fn name(&self) -> &str {
+        match self {
+            Step::Key { name, .. }
+            | Step::Cut { name, .. }
+            | Step::Scale { name, .. }
+            | Step::Flip { name, .. }
+            | Step::Lean { name, .. }
+            | Step::Pad { name, .. }
+            | Step::Recolor { name, .. }
+            | Step::Compose { name, .. }
+            | Step::Tile { name, .. } => name,
+        }
+    }
+}
+
+/// One file an element writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    /// The file, from the theme's `theme/` folder (`art/NAME.png`).
+    pub file: String,
+    /// The picture it is: `source`, an input's name, a step's `as`, or
+    /// `shipped` for an adopted record.
+    pub from: String,
+    pub size: [u32; 2],
+    pub sha256: String,
+    /// The art.txt lines it feeds, each by the line's words before the
+    /// file's name (`pic frame-0-0.png`).
+    #[serde(default)]
+    pub feeds: Vec<String>,
+}
+
+/// The approval: when, and each output's hash as approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approved {
+    pub at_ms: u64,
+    #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<ApprovedOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedOutput {
+    pub file: String,
+    pub sha256: String,
+}
+
+/// The sha256 of bytes, in hex.
+pub fn sha_of(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The elements folder of a theme's source folder (`GAME/themes/NAME-src`).
+pub fn dir(src: &Path) -> PathBuf {
+    src.join("elements")
+}
+
+/// Where the pictures a record names by hash are kept: `elements/kept`.
+pub fn kept(src: &Path) -> PathBuf {
+    dir(src).join("kept")
+}
+
+/// An element's record file.
+pub fn record_path(src: &Path, id: &str) -> PathBuf {
+    dir(src).join(format!("{id}.toml"))
+}
+
+/// Whether `id` can name a record: lower-case letters, digits, `-`, `_`
+/// and `.`, starting with a letter or digit.
+pub fn id_ok(id: &str) -> bool {
+    id.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+}
+
+/// A record as its file's text: the format line, then canonical TOML in
+/// the fields' fixed order. Reading that text and writing it again gives
+/// the same bytes.
+pub fn to_text(r: &Record) -> Result<String, String> {
+    let body = toml::to_string(r).map_err(|e| format!("{}: {e}", r.id))?;
+    Ok(format!("format = \"{FORMAT}\"\n{body}"))
+}
+
+/// A record from its file's text. An unknown field, a missing one, an
+/// unknown source kind or step is an error naming it.
+pub fn from_text(text: &str) -> Result<Record, String> {
+    let mut t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+    match t.remove("format") {
+        Some(toml::Value::String(f)) if f == FORMAT => {}
+        Some(f) => return Err(format!("its format is {f}, and this reads `{FORMAT}`")),
+        None => return Err(format!("it has no `format = \"{FORMAT}\"` line")),
+    }
+    t.try_into::<Record>()
+        .map_err(|e| e.to_string().trim_end().to_owned())
+}
+
+/// The record of element `id`, or why it can't be read.
+pub fn read(src: &Path, id: &str) -> Result<Record, String> {
+    let f = record_path(src, id);
+    let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    let r = from_text(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+    if r.id != id {
+        return Err(format!(
+            "{}: its id is {}, and the file's name says {id}",
+            f.display(),
+            r.id
+        ));
+    }
+    Ok(r)
+}
+
+/// Every record of the source folder by id, and a line for each file there
+/// that can't be read as one.
+pub fn read_all(src: &Path) -> (Vec<Record>, Vec<String>) {
+    let mut ids: Vec<String> = fs::read_dir(dir(src))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (e.path().is_file() && !n.starts_with('.'))
+                .then(|| n.strip_suffix(".toml").map(str::to_owned))
+                .flatten()
+        })
+        .collect();
+    ids.sort();
+    let (mut records, mut unread) = (Vec::new(), Vec::new());
+    for id in ids {
+        match read(src, &id) {
+            Ok(r) => records.push(r),
+            Err(e) => unread.push(e),
+        }
+    }
+    (records, unread)
+}
+
+/// Write a record to its file, making the elements folder.
+pub fn write(src: &Path, r: &Record) -> Result<PathBuf, String> {
+    if !id_ok(&r.id) {
+        return Err(format!(
+            "{:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`",
+            r.id
+        ));
+    }
+    let text = to_text(r)?;
+    let d = dir(src);
+    fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    let f = record_path(src, &r.id);
+    fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))?;
+    Ok(f)
+}
+
+fn hash_ok(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn color_ok(s: &str) -> bool {
+    (s.len() == 6 || s.len() == 8) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What is wrong with a step list, each fault with `at` before it.
+/// `named` holds the pictures there are before the first step; `current`
+/// says whether a step with no `on` has a picture to take.
+fn step_problems(
+    steps: &[Step],
+    at: &str,
+    named: &mut BTreeSet<String>,
+    mut current: bool,
+    out: &mut Vec<String>,
+) {
+    for (i, s) in steps.iter().enumerate() {
+        let here = format!("{at}step {} ({})", i + 1, s.op());
+        let takes = |p: &str, what: &str| {
+            (!named.contains(p))
+                .then(|| format!("{here}: {what} {p:?} names no picture made before it"))
+        };
+        match s {
+            Step::Compose { layers, .. } => {
+                if layers.is_empty() {
+                    out.push(format!("{here}: it has no layer"));
+                }
+                out.extend(layers.iter().filter_map(|l| takes(&l.picture, "its layer")));
+            }
+            _ if s.on().is_empty() => {
+                if !current {
+                    out.push(format!(
+                        "{here}: it names no picture (`on`) and nothing comes before it"
+                    ));
+                }
+            }
+            _ => out.extend(takes(s.on(), "`on`")),
+        }
+        match s {
+            Step::Key { color, .. } if color != "auto" && !color_ok(color) => {
+                out.push(format!(
+                    "{here}: its color is {color:?}, not `auto` or RRGGBB"
+                ));
+            }
+            Step::Cut { rect, object, .. } => match (rect, object) {
+                (Some(_), Some(_)) | (None, None) => {
+                    out.push(format!("{here}: it takes one of `box` and `object`"));
+                }
+                (Some([_, _, w, h]), None) if *w == 0 || *h == 0 => {
+                    out.push(format!("{here}: its box has no width or height"));
+                }
+                (None, Some(0)) => out.push(format!("{here}: objects count from 1")),
+                _ => {}
+            },
+            Step::Scale { size, .. }
+            | Step::Pad { size, .. }
+            | Step::Compose { size, .. }
+            | Step::Tile { size, .. }
+                if size[0] == 0 || size[1] == 0 =>
+            {
+                out.push(format!("{here}: its size has no width or height"));
+            }
+            Step::Recolor { colors, .. } => {
+                if colors.is_empty() {
+                    out.push(format!("{here}: it names no colour"));
+                }
+                for [a, b] in colors {
+                    for c in [a, b] {
+                        if !color_ok(c) {
+                            out.push(format!("{here}: {c:?} is not a colour (RRGGBB)"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let name = s.name();
+        if name == SOURCE || name == SHIPPED {
+            out.push(format!("{here}: `as` can't be {name:?}"));
+        } else if !name.is_empty() && !named.insert(name.to_owned()) {
+            out.push(format!("{here}: the name {name:?} is given twice"));
+        }
+        current = true;
+    }
+}
+
+/// What is wrong with one record, each fault a line: a field that is
+/// empty where the format wants a value or `unknown`, a hash or colour
+/// that isn't one, a step that takes a picture nothing makes, an output
+/// with no source of pixels, the same output file twice. Empty when the
+/// record is sound. An unknown or absent field never gets this far:
+/// [`from_text`] refuses the file, and [`read_all`] lists it.
+pub fn problems(r: &Record) -> Vec<String> {
+    let mut out = Vec::new();
+    if !id_ok(&r.id) {
+        out.push(format!(
+            "its id {:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`",
+            r.id
+        ));
+    }
+    let mut field = Vec::new();
+    let mut said = |name: &str, v: &str, hash: bool| {
+        if v.is_empty() {
+            field.push(format!(
+                "{name} is empty: a field nothing recorded says \"{UNKNOWN}\""
+            ));
+        } else if hash && v != UNKNOWN && !hash_ok(v) {
+            field.push(format!(
+                "{name} is not a sha256 (64 hex digits) or \"{UNKNOWN}\""
+            ));
+        }
+    };
+    // The pictures there are by name, and whether the source gives one.
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut source_gives = false;
+    let adopted = matches!(r.source, Source::Adopted(_));
+    match &r.source {
+        Source::Prompt(p) => {
+            said("source.model", &p.model, false);
+            said("source.ratio", &p.ratio, false);
+            said("source.quality", &p.quality, false);
+            said("source.prompt", &p.prompt, false);
+            said("source.call", &p.call, false);
+            said("source.result", &p.result, true);
+            for l in &p.layers {
+                said(
+                    &format!("source.layers {:?}'s sha256", l.layer),
+                    &l.sha256,
+                    true,
+                );
+            }
+            for (i, f) in p.references.iter().enumerate() {
+                let n = format!("source.reference {}", i + 1);
+                said(&format!("{n}'s tag"), &f.tag, false);
+                said(&format!("{n}'s sha256"), &f.sha256, true);
+                said(&format!("{n}'s from"), &f.from, false);
+            }
+            source_gives = hash_ok(&p.result);
+        }
+        Source::Drawn(d) => {
+            if d.canvas[0] == 0 || d.canvas[1] == 0 {
+                out.push("source.canvas has no width or height".to_owned());
+            }
+            for (i, s) in d.draw.iter().enumerate() {
+                let c = match s {
+                    Shape::Fill { color }
+                    | Shape::Rect { color, .. }
+                    | Shape::RoundedRect { color, .. }
+                    | Shape::Ellipse { color, .. }
+                    | Shape::Line { color, .. }
+                    | Shape::Arc { color, .. }
+                    | Shape::Polygon { color, .. } => color,
+                };
+                if !color_ok(c) {
+                    out.push(format!(
+                        "source.draw {}: {c:?} is not a colour (RRGGBB or RRGGBBAA)",
+                        i + 1
+                    ));
+                }
+                if matches!(s, Shape::Polygon { points, .. } if points.len() < 3) {
+                    out.push(format!(
+                        "source.draw {}: a polygon has three points or more",
+                        i + 1
+                    ));
+                }
+            }
+            source_gives = !d.draw.is_empty() && d.canvas[0] > 0 && d.canvas[1] > 0;
+        }
+        Source::Derived(d) => {
+            for (i, f) in d.inputs.iter().enumerate() {
+                let n = format!("source.input {}", i + 1);
+                said(&format!("{n}'s name"), &f.name, false);
+                said(&format!("{n}'s sha256"), &f.sha256, true);
+                said(&format!("{n}'s from"), &f.from, false);
+                if f.name == SOURCE || f.name == SHIPPED {
+                    out.push(format!("{n}: its name can't be {:?}", f.name));
+                } else if !f.name.is_empty() && !named.insert(f.name.clone()) {
+                    out.push(format!("{n}: the name {:?} is given twice", f.name));
+                }
+            }
+            // A step with no `on` takes the first input.
+            source_gives = !d.inputs.is_empty();
+        }
+        Source::Adopted(a) => {
+            if !a.script_sha256.is_empty() {
+                if a.made_by.is_empty() {
+                    out.push(
+                        "source.script_sha256 is given and source.made_by, the script, is not"
+                            .to_owned(),
+                    );
+                }
+                if !hash_ok(&a.script_sha256) {
+                    out.push("source.script_sha256 is not a sha256 (64 hex digits)".to_owned());
+                }
+            }
+            if !r.steps.is_empty() {
+                out.push("an adopted record has no steps of its own: gp can't make it again, and what an import found goes under source.near".to_owned());
+            }
+            if let Some(n) = &a.near {
+                if n.sample.is_empty() {
+                    out.push("source.near.sample is empty".to_owned());
+                }
+                if !hash_ok(&n.sha256) {
+                    out.push("source.near.sha256 is not a sha256 (64 hex digits)".to_owned());
+                }
+                let mut near_named = BTreeSet::new();
+                step_problems(&n.steps, "source.near ", &mut near_named, true, &mut out);
+            }
+        }
+    }
+    out.append(&mut field);
+    if source_gives {
+        named.insert(SOURCE.to_owned());
+    }
+    if !adopted {
+        step_problems(&r.steps, "", &mut named, source_gives, &mut out);
+    }
+    if r.outputs.is_empty() {
+        out.push("it has no output: an element writes one file or more".to_owned());
+    }
+    let mut files: BTreeSet<&str> = BTreeSet::new();
+    for o in &r.outputs {
+        let f = &o.file;
+        if f.is_empty() {
+            out.push("an output has no file".to_owned());
+            continue;
+        }
+        if f.starts_with('/') || f.contains('\\') || f.split('/').any(|p| p == ".." || p.is_empty())
+        {
+            out.push(format!(
+                "output {f}: a file is named from the theme's theme/ folder, with no `..`"
+            ));
+        }
+        if !files.insert(f) {
+            out.push(format!("output {f} is written twice in this record"));
+        }
+        if o.sha256.is_empty() || !hash_ok(&o.sha256) {
+            out.push(format!("output {f}: its sha256 is not 64 hex digits"));
+        }
+        if o.size[0] == 0 || o.size[1] == 0 {
+            out.push(format!("output {f}: its size has no width or height"));
+        }
+        let from = o.from.as_str();
+        let why = if from.is_empty() {
+            Some("its `from` is empty".to_owned())
+        } else if adopted {
+            (from != SHIPPED)
+                .then(|| format!("an adopted record's output is from \"{SHIPPED}\", not {from:?}"))
+        } else if from == SHIPPED {
+            Some(format!(
+                "only an adopted record's output is from \"{SHIPPED}\""
+            ))
+        } else if from == SOURCE && !source_gives {
+            Some(match &r.source {
+                Source::Prompt(_) => "the source's result is not known".to_owned(),
+                Source::Drawn(_) => "the source draws nothing".to_owned(),
+                _ => "the source has no input".to_owned(),
+            })
+        } else if !named.contains(from) {
+            Some(format!("{from:?} names no input and no step's result"))
+        } else {
+            None
+        };
+        if let Some(w) = why {
+            out.push(format!("output {f} has no source of pixels: {w}"));
+        }
+    }
+    if let Some(a) = &r.approved {
+        for o in &a.outputs {
+            if !files.contains(o.file.as_str()) {
+                out.push(format!(
+                    "approved names {}, which is no output of this record",
+                    o.file
+                ));
+            }
+            if !hash_ok(&o.sha256) {
+                out.push(format!(
+                    "approved {}: its sha256 is not 64 hex digits",
+                    o.file
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// What is wrong between records: a theme file two of them write.
+pub fn problems_across(all: &[Record]) -> Vec<String> {
+    let mut first: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for r in all {
+        let mut mine: BTreeSet<&str> = BTreeSet::new();
+        for o in &r.outputs {
+            if !mine.insert(&o.file) {
+                continue;
+            }
+            match first.get(o.file.as_str()) {
+                Some(other) => out.push(format!(
+                    "output {} is written by two records, {other} and {}",
+                    o.file, r.id
+                )),
+                None => {
+                    first.insert(&o.file, &r.id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A made-up record of each source kind, with every step among them, for
+/// the tests.
+#[cfg(test)]
+fn samples() -> Vec<Record> {
+    let sha = |c: char| c.to_string().repeat(64);
+    let out = |file: &str, from: &str, c: char| Output {
+        file: file.to_owned(),
+        from: from.to_owned(),
+        size: [64, 32],
+        sha256: sha(c),
+        feeds: vec![format!("stage_piece {}", file.replace(['/', '.'], "-"))],
+    };
+    vec![
+        Record {
+            id: "lamp".into(),
+            scene: "shop".into(),
+            note: "The lamp over the counter.\nMade twice.".into(),
+            source: Source::Prompt(Prompt {
+                model: "seedream5.5".into(),
+                ratio: "1:1".into(),
+                quality: UNKNOWN.into(),
+                prompt: "A brass lamp on a flat magenta backdrop.\nNo text.".into(),
+                call: "element:lamp@aa11".into(),
+                result: sha('1'),
+                own: [("element".to_owned(), "A brass lamp.".to_owned())]
+                    .into_iter()
+                    .collect(),
+                layers: vec![LayerVersion {
+                    layer: "look".into(),
+                    sha256: sha('2'),
+                }],
+                references: vec![
+                    Reference {
+                        tag: "style".into(),
+                        sha256: sha('3'),
+                        from: "element:wall#pieces/wall.png".into(),
+                    },
+                    Reference {
+                        tag: "face".into(),
+                        sha256: UNKNOWN.into(),
+                        from: "pose:R01@abcd".into(),
+                    },
+                ],
+            }),
+            steps: vec![
+                Step::Key {
+                    on: String::new(),
+                    name: "keyed".into(),
+                    color: "auto".into(),
+                    rim: true,
+                },
+                Step::Cut {
+                    on: "keyed".into(),
+                    name: "lamp".into(),
+                    rect: None,
+                    object: Some(2),
+                },
+                Step::Scale {
+                    on: String::new(),
+                    name: String::new(),
+                    size: [48, 24],
+                    filter: Filter::Lanczos3,
+                },
+                Step::Lean {
+                    on: String::new(),
+                    name: String::new(),
+                    thousandths: -250,
+                },
+                Step::Pad {
+                    on: String::new(),
+                    name: "right".into(),
+                    size: [64, 32],
+                    at: [8, 8],
+                },
+                Step::Flip {
+                    on: "right".into(),
+                    name: "left".into(),
+                    across: Across::X,
+                },
+            ],
+            outputs: vec![
+                out("pieces/lamp.png", "right", '4'),
+                out("pieces/lamp-left.png", "left", '5'),
+            ],
+            approved: Some(Approved {
+                at_ms: 1_800_000_000_000,
+                outputs: vec![ApprovedOutput {
+                    file: "pieces/lamp.png".into(),
+                    sha256: sha('4'),
+                }],
+            }),
+        },
+        Record {
+            id: "sign".into(),
+            scene: String::new(),
+            note: String::new(),
+            source: Source::Drawn(Drawn {
+                canvas: [64, 32],
+                draw: vec![
+                    Shape::Fill {
+                        color: "102030".into(),
+                    },
+                    Shape::Rect {
+                        at: [2, 2, 60, 28],
+                        color: "405060".into(),
+                    },
+                    Shape::RoundedRect {
+                        at: [4, 4, 56, 24],
+                        radius: 3,
+                        color: "40506080".into(),
+                    },
+                    Shape::Ellipse {
+                        at: [8, 8, 16, 16],
+                        color: "ffffff".into(),
+                    },
+                    Shape::Line {
+                        from: [0, 31],
+                        to: [63, 31],
+                        width: 1,
+                        color: "000000".into(),
+                    },
+                    Shape::Arc {
+                        at: [30, 6, 20, 20],
+                        start: -90,
+                        end: 90,
+                        width: 2,
+                        color: "c0c0c0".into(),
+                    },
+                    Shape::Polygon {
+                        points: vec![[0, 0], [8, 0], [0, 8]],
+                        color: "ff0000".into(),
+                    },
+                ],
+            }),
+            steps: vec![Step::Recolor {
+                on: String::new(),
+                name: "night".into(),
+                colors: vec![["102030".into(), "000010".into()]],
+            }],
+            outputs: vec![
+                out("pieces/sign.png", SOURCE, '6'),
+                out("pieces/sign-night.png", "night", '7'),
+            ],
+            approved: None,
+        },
+        Record {
+            id: "floor".into(),
+            scene: "shop".into(),
+            note: String::new(),
+            source: Source::Derived(Derived {
+                inputs: vec![
+                    Input {
+                        name: "plank".into(),
+                        sha256: sha('8'),
+                        from: "theme:pieces/plank.png".into(),
+                    },
+                    Input {
+                        name: "drain".into(),
+                        sha256: sha('9'),
+                        from: "element:sign#pieces/sign.png".into(),
+                    },
+                ],
+            }),
+            steps: vec![
+                Step::Tile {
+                    on: "plank".into(),
+                    name: "run".into(),
+                    size: [64, 32],
+                    mirror: true,
+                },
+                Step::Compose {
+                    name: "floor".into(),
+                    size: [64, 32],
+                    layers: vec![
+                        Layer {
+                            picture: "run".into(),
+                            at: [0, 0],
+                            hole: false,
+                        },
+                        Layer {
+                            picture: "drain".into(),
+                            at: [24, -4],
+                            hole: true,
+                        },
+                    ],
+                },
+                Step::Cut {
+                    on: "floor".into(),
+                    name: "edge".into(),
+                    rect: Some([0, 0, 64, 32]),
+                    object: None,
+                },
+            ],
+            outputs: vec![out("pieces/floor.png", "edge", 'a')],
+            approved: None,
+        },
+        Record {
+            id: "door".into(),
+            scene: String::new(),
+            note: String::new(),
+            source: Source::Adopted(Adopted {
+                why: Why::Script,
+                made_by: "scripts/door.py".into(),
+                script_sha256: sha('b'),
+                near: Some(Near {
+                    sample: "file:samples/door.png".into(),
+                    sha256: sha('c'),
+                    pixels: 12,
+                    of: 2048,
+                    steps: vec![
+                        Step::Key {
+                            on: String::new(),
+                            name: String::new(),
+                            color: "ff00ff".into(),
+                            rim: false,
+                        },
+                        Step::Scale {
+                            on: String::new(),
+                            name: String::new(),
+                            size: [64, 32],
+                            filter: Filter::Box,
+                        },
+                    ],
+                }),
+            }),
+            steps: Vec::new(),
+            outputs: vec![out("pieces/door.png", SHIPPED, 'd')],
+            approved: None,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GitHub issue 101: a record of each source kind, with every step of
+    /// the closed set and every shape among them, is written, read and
+    /// written again to the same bytes, in a fixed field order.
+    #[test]
+    fn a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte() {
+        let all = samples();
+        let kinds: Vec<&str> = all.iter().map(|r| r.source.kind()).collect();
+        assert_eq!(kinds, ["prompt", "drawn", "derived", "adopted"]);
+        let mut ops: BTreeSet<&str> = BTreeSet::new();
+        let d = tempfile::tempdir().unwrap();
+        for r in &all {
+            ops.extend(r.steps.iter().map(Step::op));
+            if let Source::Adopted(Adopted { near: Some(n), .. }) = &r.source {
+                ops.extend(n.steps.iter().map(Step::op));
+            }
+            assert_eq!(problems(r), Vec::<String>::new(), "{}", r.id);
+            let text = to_text(r).unwrap();
+            assert!(
+                text.starts_with("format = \"gp-element 1\"\nid = "),
+                "{text}"
+            );
+            let back = from_text(&text).unwrap();
+            assert_eq!(&back, r, "{text}");
+            assert_eq!(to_text(&back).unwrap(), text);
+            // Through the file too.
+            let f = write(d.path(), r).unwrap();
+            assert_eq!(f, d.path().join(format!("elements/{}.toml", r.id)));
+            assert_eq!(fs::read_to_string(&f).unwrap(), text);
+            let read_back = read(d.path(), &r.id).unwrap();
+            write(d.path(), &read_back).unwrap();
+            assert_eq!(fs::read_to_string(&f).unwrap(), text);
+        }
+        assert_eq!(ops.into_iter().collect::<Vec<_>>(), {
+            let mut o = OPS.to_vec();
+            o.sort_unstable();
+            o
+        });
+        // The order of a record's parts is the format's.
+        let text = to_text(&all[0]).unwrap();
+        let at = |w: &str| text.find(w).unwrap_or_else(|| panic!("{w} in {text}"));
+        assert!(at("\n[source]") < at("\n[[step]]"), "{text}");
+        assert!(at("\n[[step]]") < at("\n[[output]]"), "{text}");
+        assert!(at("\n[[output]]") < at("\n[approved]"), "{text}");
+        assert!(text.contains("kind = \"prompt\""), "{text}");
+        assert!(text.contains("op = \"key\""), "{text}");
+        assert!(text.contains("as = \"keyed\""), "{text}");
+        let (records, unread) = read_all(d.path());
+        assert_eq!(unread, Vec::<String>::new());
+        let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["door", "floor", "lamp", "sign"]);
+        assert_eq!(problems_across(&records), Vec::<String>::new());
+    }
+
+    /// A file that is not a record is refused with the field named, and
+    /// read_all lists it without stopping.
+    #[test]
+    fn a_file_with_an_unknown_or_missing_field_is_refused_by_name() {
+        let good = to_text(&samples()[3]).unwrap();
+        let err = |text: &str| from_text(text).unwrap_err();
+        assert!(
+            err("id = \"x\"\n").contains("no `format"),
+            "{}",
+            err("id = \"x\"\n")
+        );
+        let other = good.replace("gp-element 1", "gp-element 9");
+        assert!(err(&other).contains("gp-element 9"), "{}", err(&other));
+        let extra = good.replace("id = \"door\"", "id = \"door\"\ncolour = \"red\"");
+        assert!(err(&extra).contains("colour"), "{}", err(&extra));
+        let in_source = good.replace("why = \"script\"", "why = \"script\"\nwhen = 3");
+        assert!(err(&in_source).contains("when"), "{}", err(&in_source));
+        let no_why = good.replace("why = \"script\"\n", "");
+        assert!(err(&no_why).contains("why"), "{}", err(&no_why));
+        let kind = good.replace("kind = \"adopted\"", "kind = \"found\"");
+        assert!(err(&kind).contains("found"), "{}", err(&kind));
+        let op = good.replace("op = \"key\"", "op = \"blur\"");
+        assert!(err(&op).contains("blur"), "{}", err(&op));
+        let in_step = good.replace("op = \"scale\"", "op = \"scale\"\nangle = 3");
+        assert!(err(&in_step).contains("angle"), "{}", err(&in_step));
+        let no_sha = good.replace(&format!("sha256 = \"{}\"\n", "d".repeat(64)), "");
+        assert!(err(&no_sha).contains("sha256"), "{}", err(&no_sha));
+        // A prompt source with a field left out: unknown is said, never
+        // left out.
+        let prompt = to_text(&samples()[0]).unwrap();
+        let no_quality = prompt.replace("quality = \"unknown\"\n", "");
+        assert!(err(&no_quality).contains("quality"), "{}", err(&no_quality));
+
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), &samples()[3]).unwrap();
+        fs::write(dir(d.path()).join("bad.toml"), extra).unwrap();
+        fs::write(dir(d.path()).join("other.toml"), &good).unwrap();
+        fs::create_dir_all(kept(d.path())).unwrap();
+        let (records, unread) = read_all(d.path());
+        assert_eq!(records.len(), 1);
+        assert_eq!(unread.len(), 2, "{unread:?}");
+        assert!(unread[0].contains("bad.toml") && unread[0].contains("colour"));
+        assert!(
+            unread[1].contains("the file's name says other"),
+            "{unread:?}"
+        );
+    }
+
+    /// problems() names each fault of a record that reads.
+    #[test]
+    fn problems_names_each_fault_of_a_record() {
+        let has = |r: &Record, want: &str| {
+            let p = problems(r);
+            assert!(p.iter().any(|l| l.contains(want)), "{want}: {p:?}");
+        };
+        let [lamp, sign, floor, door] = <[Record; 4]>::try_from(samples()).unwrap();
+
+        let mut r = lamp.clone();
+        r.id = "Lamp One".into();
+        has(&r, "can't name an element");
+        // A field left empty where unknown is the word.
+        let mut r = lamp.clone();
+        if let Source::Prompt(p) = &mut r.source {
+            p.model = String::new();
+            p.call = String::new();
+            p.references[0].sha256 = "abc".into();
+            p.references[1].from = String::new();
+            p.layers[0].sha256 = String::new();
+        }
+        has(&r, "source.model is empty");
+        has(&r, "source.call is empty");
+        has(&r, "source.reference 1's sha256 is not a sha256");
+        has(&r, "source.reference 2's from is empty");
+        has(&r, "source.layers \"look\"'s sha256 is empty");
+        // The same output file twice.
+        let mut r = lamp.clone();
+        r.outputs[1].file = r.outputs[0].file.clone();
+        has(&r, "output pieces/lamp.png is written twice in this record");
+        // An output with no source of pixels, each way.
+        let mut r = lamp.clone();
+        r.outputs[0].from = "middle".into();
+        has(
+            &r,
+            "output pieces/lamp.png has no source of pixels: \"middle\" names no input and no step's result",
+        );
+        r.outputs[0].from = String::new();
+        has(&r, "has no source of pixels: its `from` is empty");
+        r.outputs[0].from = SHIPPED.into();
+        has(&r, "only an adopted record's output is from \"shipped\"");
+        let mut r = lamp.clone();
+        if let Source::Prompt(p) = &mut r.source {
+            p.result = UNKNOWN.into();
+        }
+        r.steps.clear();
+        r.outputs.truncate(1);
+        r.outputs[0].from = SOURCE.into();
+        has(
+            &r,
+            "has no source of pixels: the source's result is not known",
+        );
+        let mut r = sign.clone();
+        if let Source::Drawn(d) = &mut r.source {
+            d.draw.clear();
+        }
+        has(
+            &r,
+            "output pieces/sign.png has no source of pixels: the source draws nothing",
+        );
+        has(
+            &r,
+            "step 1 (recolor): it names no picture (`on`) and nothing comes before it",
+        );
+        let mut r = floor.clone();
+        if let Source::Derived(d) = &mut r.source {
+            d.inputs.clear();
+        }
+        has(
+            &r,
+            "step 1 (tile): `on` \"plank\" names no picture made before it",
+        );
+        has(
+            &r,
+            "step 2 (compose): its layer \"drain\" names no picture made before it",
+        );
+        let mut r = door.clone();
+        r.outputs[0].from = SOURCE.into();
+        has(&r, "an adopted record's output is from \"shipped\"");
+        r.outputs.clear();
+        has(&r, "it has no output");
+        // An output's own fields.
+        let mut r = door.clone();
+        r.outputs[0].sha256 = "none".into();
+        r.outputs[0].size = [0, 8];
+        has(
+            &r,
+            "output pieces/door.png: its sha256 is not 64 hex digits",
+        );
+        has(
+            &r,
+            "output pieces/door.png: its size has no width or height",
+        );
+        r.outputs[0].file = "../door.png".into();
+        has(&r, "with no `..`");
+        // Steps.
+        let mut r = lamp.clone();
+        r.steps[1] = Step::Cut {
+            on: "keyed".into(),
+            name: "keyed".into(),
+            rect: Some([0, 0, 8, 8]),
+            object: Some(1),
+        };
+        has(&r, "step 2 (cut): it takes one of `box` and `object`");
+        has(&r, "step 2 (cut): the name \"keyed\" is given twice");
+        let mut r = sign.clone();
+        r.steps[0] = Step::Recolor {
+            on: String::new(),
+            name: SOURCE.into(),
+            colors: vec![["red".into(), "000000".into()]],
+        };
+        has(&r, "\"red\" is not a colour");
+        has(&r, "`as` can't be \"source\"");
+        if let Source::Drawn(d) = &mut r.source {
+            d.canvas = [0, 0];
+            d.draw[0] = Shape::Fill {
+                color: "blue".into(),
+            };
+        }
+        has(&r, "source.canvas has no width or height");
+        has(&r, "source.draw 1: \"blue\" is not a colour");
+        // An adopted record.
+        let mut r = door.clone();
+        r.steps = lamp.steps.clone();
+        if let Source::Adopted(a) = &mut r.source {
+            a.made_by = String::new();
+        }
+        has(&r, "an adopted record has no steps of its own");
+        has(&r, "source.script_sha256 is given and source.made_by");
+        // The approval.
+        let mut r = lamp.clone();
+        r.approved.as_mut().unwrap().outputs[0].file = "pieces/gone.png".into();
+        has(
+            &r,
+            "approved names pieces/gone.png, which is no output of this record",
+        );
+        // Across records.
+        let mut other = door.clone();
+        other.id = "gate".into();
+        assert_eq!(
+            problems_across(&[door.clone(), other, lamp]),
+            ["output pieces/door.png is written by two records, door and gate"]
+        );
+    }
+}

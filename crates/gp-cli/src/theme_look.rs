@@ -607,7 +607,7 @@ impl Folder {
 }
 
 /// Every file under `dir`, relative to it, without dot files and folders.
-fn files_under(dir: &Path) -> Vec<String> {
+pub(crate) fn files_under(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_owned()];
     while let Some(d) = stack.pop() {
@@ -629,7 +629,7 @@ fn files_under(dir: &Path) -> Vec<String> {
     out
 }
 
-fn is_picture(f: &str) -> bool {
+pub(crate) fn is_picture(f: &str) -> bool {
     Path::new(f)
         .extension()
         .and_then(|e| e.to_str())

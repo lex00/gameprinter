@@ -24,6 +24,7 @@ pub mod critic;
 pub mod edit;
 pub mod edit_log;
 pub mod editor_trip;
+pub mod element;
 pub mod elicit;
 pub mod exchange;
 pub mod follow;

@@ -756,6 +756,70 @@ fn body_name(name: &str) -> &str {
     name.split_once('@').map_or(name, |(n, _)| n)
 }
 
+/// What a line of made-from.txt says of the game pictures it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MadeKind {
+    /// `cell SHEET CELL NAME...`: fitted from a sheet's cell, a pose.
+    Cell { sheet: String, cell: String },
+    /// `picture ID NAME...`: a whole picture.
+    Picture(String),
+    /// `placed NAME...`: made for the game picture another way, or a
+    /// fit's copy of a part under another entity's name.
+    Placed,
+    /// `placed NAME with FIGURE...`: a fit's copy of a part, held to the
+    /// figure that shows those pictures.
+    PlacedWith(Vec<String>),
+    /// `hand NAME...`.
+    Hand,
+}
+
+/// One line of made-from.txt that names game pictures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadeLine {
+    pub kind: MadeKind,
+    pub names: Vec<String>,
+}
+
+/// The lines of a made-from.txt that say where game pictures came from,
+/// in order: its `cell`, `picture`, `placed` and `hand` lines. Every other
+/// line (the format, `sheets`, `fit`, `made-with`, `not placed`, notes) is
+/// passed over.
+pub(crate) fn made_lines(text: &str) -> Vec<MadeLine> {
+    let own = |w: &[&str]| w.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            Some(match w.as_slice() {
+                ["cell", sheet, cell, names @ ..] => MadeLine {
+                    kind: MadeKind::Cell {
+                        sheet: (*sheet).to_owned(),
+                        cell: (*cell).to_owned(),
+                    },
+                    names: own(names),
+                },
+                ["picture", id, names @ ..] => MadeLine {
+                    kind: MadeKind::Picture((*id).to_owned()),
+                    names: own(names),
+                },
+                ["placed", name, "with", held @ ..] => MadeLine {
+                    kind: MadeKind::PlacedWith(own(held)),
+                    names: vec![(*name).to_owned()],
+                },
+                ["placed", names @ ..] => MadeLine {
+                    kind: MadeKind::Placed,
+                    names: own(names),
+                },
+                ["hand", names @ ..] => MadeLine {
+                    kind: MadeKind::Hand,
+                    names: own(names),
+                },
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
 /// The theme's pictures drawn for their own name, which a fit of another
 /// entity's cell never draws over: those `made-from.txt` names under a
 /// `cell`, `picture` or `hand` line. A `placed` one, or one with a `pic`
@@ -765,18 +829,11 @@ fn own_pictures(theme: &Path, rules: &gp_present::art::ArtRules) -> BTreeSet<Str
     let Ok(t) = fs::read_to_string(theme.join(MADE_FROM)) else {
         return rules.pics.iter().map(|p| p.build.clone()).collect();
     };
-    let mut own = BTreeSet::new();
-    for l in t.lines().skip(1) {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        let at = match w.first() {
-            Some(&"cell") => 3,
-            Some(&"picture") => 2,
-            Some(&"hand") => 1,
-            _ => continue,
-        };
-        own.extend(w.iter().skip(at).map(|n| (*n).to_owned()));
-    }
-    own
+    made_lines(&t)
+        .into_iter()
+        .filter(|l| !matches!(l.kind, MadeKind::Placed | MadeKind::PlacedWith(_)))
+        .flat_map(|l| l.names)
+        .collect()
 }
 
 /// Whether the theme draws a figure's part partly: a board sprite it has

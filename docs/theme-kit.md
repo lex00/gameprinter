@@ -526,6 +526,57 @@ approved = true                           # the person took its result
 | `--shape TAG=SCREEN@X,Y,W,H` | That box of a board screen, cut from the kit's board folder (`--sheet`, else `$GP_HOME/work/theme-kits/MODEL/board`, where `gp theme look sheet` draws the screens) into `RUN/pieces`, each pixel grown to a square so its longer side is about 1024. The box is at most `SMALL_PIECE` (256) pixels a side, and only a game played from the player's own ROM sends one |
 | `--enhance` | Each selected piece's own `screen` box as `@orig`, then the enhance words (`--enhance-words`, else ones that keep its layout, edges and size), then its prompt; a piece with no box is refused |
 
+### Elements
+
+The owner on 2026-12-02: any character or game item can be regenerated later in development, with good results. A pose's record and recipe cover the characters (below, "An approved pose's recipe"). Every other picture of a theme is an element: one picture, or one group made together, with a record in the theme's source folder, `GAME/themes/NAME-src/elements/ID.toml`, of the format `gp-element 1` ([element records](formats/element.md), GitHub issue 101). The code is `crates/gp-mcp/src/element.rs` (the record) and `crates/gp-cli/src/theme_element.rs` (the commands).
+
+A record has a source, steps, outputs and an approval.
+
+| Part | What it says |
+|---|---|
+| `[source]`, kind `prompt` | A paid call: the model, ratio, quality, the composed prompt whole, the ledger's call, the result's hash, the element's own layer parts, each shared layer's version and each reference by tag, hash and where it came from. A field nothing recorded says `unknown` |
+| kind `drawn` | A canvas and shapes gp draws from a closed list (fill, rect, rounded_rect, ellipse, line, arc, polygon). A flat swatch is one fill |
+| kind `derived` | Other pictures by name, hash and origin (an element's file, a pose's picture, a theme file), which the steps turn into this one |
+| kind `adopted` | A file kept as the theme ships it, which gp cannot make again: why (`hand`, `script` or `lost`), and what made it, a script by its path and hash when it is kept. gp never runs the script |
+| `[[step]]` | A closed set, not run yet: `key`, `cut`, `scale`, `flip`, `lean`, `pad`, `recolor`, `compose`, `tile`. This version reads, writes and checks them and runs none |
+| `[[output]]` | Each file under `theme/` with its size, sha256, the picture it is from and the art.txt lines it feeds |
+| `[approved]` | When, and each output's hash as approved |
+
+`gp theme element check GAME THEME [--only ID] [--strict]` gives every picture file art.txt draws one class and writes nothing:
+
+| Class | When |
+|---|---|
+| pose | art.txt draws it for a game picture `theme/made-from.txt` names under a `cell` line, or it is a fit's copy of a pose's part held to its figure (`placed NAME with`, drawn by a `#+ with` line). Its record is the pose's |
+| recorded | A record that is not adopted names the file as an output and its sha256 is the file's. The steps are not run yet, so this does not say a rebuild gives the file: the output says "rebuild not checked yet" |
+| changed | Such a record names it and the file's bytes are others, or the file is not there |
+| adopted | An adopted record names it and its sha256 is the file's |
+| adopted, changed | An adopted record names it and the file's bytes are others |
+| none | No record names it |
+
+It prints the count of each class, then the files of each class but pose, then the picture files in `theme/` that art.txt draws nowhere, the records that feed a line art.txt no longer has (or write a file it no longer draws), and anything wrong with a record, a file in `elements/` that can't be read as one included. It exits 0. With `--strict` it exits 1 while a picture is none, changed, or adopted and changed. `--only ID` keeps to one record's pictures. `--json` gives the same under `counts`, `pictures`, `undrawn`, `stale` and `problems`.
+
+```
+6 pictures art.txt draws: 1 pose; 1 recorded; 1 changed; 1 adopted; 1 adopted, changed; 1 none
+recorded (the record's hash is the file's; rebuild not checked yet):
+  art/lamp.png  element lamp
+changed (a record names it and the file's bytes are others):
+  art/door.png  element door: recorded 000000000000, the file is 5e1e77ddfa03
+adopted (kept as it ships: gp can't make it again):
+  art/wall.png  element wall
+adopted, changed (the file's bytes are not the ones adopted):
+  art/rug.png  element rug: recorded c48c5e793612, the file is feac0bbc9430
+none (no record: gp theme element adopt gives it one):
+  art/cup.png
+theme files nothing draws:
+  art/spare.png
+```
+
+`gp theme element adopt GAME THEME FILE... [--id ID] [--why hand|script|lost] [--made-by TEXT] [--all-unrecorded] [--write]` gives pictures that have no record an adopted one: each file's sha256 and size as shipped and the art.txt lines it feeds (each line that names the file, by its words before the file's name). FILE is a picture as art.txt names it, and `--all-unrecorded` takes every picture check calls none. It writes one record a file, named by the file's name (with its folder before it when that name is taken), or one record for all the files with `--id`. `--why` is `script` when `--made-by` names a file kept in the source folder, whose sha256 the record then keeps, and `lost` otherwise. It is refused for a pose's picture, a picture a record already names, a file art.txt does not draw and an id that has a record, so it never changes a record that is there. Without `--write` it writes nothing and lists the records it would write.
+
+`gp theme element show GAME THEME ID` prints one record and anything wrong with it.
+
+All three take `--src DIR` for the source folder, and check and adopt `--theme-dir DIR` for the theme's `theme/` folder, in place of the games checkout's. Not built yet: running the steps (`build`, and check saying whether a rebuild gives the file), `new`, `import`, `generate` and `approve`. Tests: `theme_element::tests::check_sorts_a_themes_pictures_into_their_classes_with_the_counts`, `strict_exits_1_until_no_picture_is_none_or_changed`, `adopt_lists_without_write_and_its_record_makes_the_picture_adopted`, `all_unrecorded_adopts_the_pictures_with_no_record_and_never_a_poses` and `a_poses_pictures_are_the_cells_and_their_held_copies`.
+
 ### The key
 
 The key is read from the first of these that has one. gp never prints it: curl reads it on its standard input, never from its arguments, and every message from a call passes through a filter that replaces the key and any bearer token with `[key]`.

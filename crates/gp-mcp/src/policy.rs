@@ -411,6 +411,16 @@ pub const TABLE: &[Row] = &[
     r("theme cast", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme character", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme check", J, Read),
+    // With --write adds adopted records (new files only, never over one
+    // that is there) to the theme's source folder in the games checkout,
+    // GAME/themes/NAME-src/elements, under gp_run's net like theme fit and
+    // theme look cut; without it, a list only.
+    r("theme element adopt", J, Write),
+    // Reads the theme's art.txt, made-from.txt, pictures and element
+    // records; writes nothing.
+    r("theme element check", J, Read),
+    // Reads one element's record.
+    r("theme element show", J, Read),
     r("theme fetch", O, DOWNLOAD),
     r("theme fit", J, Write),
     r("theme generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),

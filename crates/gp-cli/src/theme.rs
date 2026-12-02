@@ -379,6 +379,13 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_prompts::PromptsCmd,
     },
+    /// The records of a theme's pictures that are not a pose's
+    /// (docs/theme-kit.md, "Elements"): which pictures have one, one
+    /// record, and a record for a picture kept as it ships.
+    Element {
+        #[command(subcommand)]
+        cmd: crate::theme_element::ElementCmd,
+    },
     /// A pose's own settings in a theme's run folder (docs/theme-kit.md, "A
     /// pose's figure box"): where its figure is in its original.
     Pose {
@@ -792,6 +799,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Style { cmd } => crate::theme_style::run(cmd, paths),
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
+        ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
