@@ -1081,7 +1081,7 @@ pub fn summary() -> Value {
         },
         "ask": {
             "commands": count(&|r| matches!(r, Rule::Ask(..) | Rule::AskWith(..))),
-            "means": "publishes, uploads, pushes or lands a change through a gate; spends money, calls a paid service or reads a secret or answer key; or downloads a lot. A refusal puts the ask on the person's page as a card with YES and NO (a gate's: LAND IT, DON'T LAND IT YET and NO) (ask_id); call again with ask_id once next shows it answered. With no page open, confirmed_by_person: true runs it, which you may set only after the person said yes to that exact action in this conversation. Its dry-run flag, where it has one, runs at once. Some need a yes only with one argument: their rule says which",
+            "means": "publishes, uploads, pushes or lands a change through a gate; spends money, calls a paid service or reads a secret or answer key; or downloads a lot. A refusal puts the ask on the person's page as a card with YES and NO (a gate's yes reads YES, LAND IT), and under them KEEP IT AND FIX THIS and NOT NEEDED ANY MORE (ask_id); call again with ask_id once next shows it answered. With no page open, confirmed_by_person: true runs it, which you may set only after the person said yes to that exact action in this conversation. Its dry-run flag, where it has one, runs at once. Some need a yes only with one argument: their rule says which",
         },
         "refused": {
             "commands": count(&|r| matches!(r, Rule::Refuse(_) | Rule::RefuseWith(..) | Rule::RefuseUnless(..))),

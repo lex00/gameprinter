@@ -174,8 +174,9 @@ pub(crate) struct Yes {
     /// shows the sprite before and after, with ACCEPT and REJECT.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite: Option<Value>,
-    /// An ask's buttons on its card (gp_mcp::asks::buttons_json): a gate's
-    /// LAND IT, DON'T LAND IT YET and NO, any other's YES and NO.
+    /// An ask's buttons on its card (gp_mcp::asks::buttons_json): YES
+    /// (worded for its kind: a gate's is YES, LAND IT), NO, KEEP IT AND FIX
+    /// THIS and NOT NEEDED ANY MORE.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buttons: Option<Value>,
 }
@@ -200,7 +201,7 @@ pub(crate) fn ask_waits(a: &Value) -> (Yes, String) {
         picture: None,
         sound: None,
         sprite: None,
-        buttons: Some(gp_mcp::asks::buttons_json(command)),
+        buttons: Some(gp_mcp::asks::buttons_json(a)),
     };
     (yes, press)
 }

@@ -1004,7 +1004,9 @@ fn the_yes(
     let home = &config.home;
     let k = asks::key(path, &built.argv);
     let served = asks::page_served(home);
-    if let Some(v) = a.ask_id.as_deref().and_then(|id| asks::read(home, id))
+    // The card may be named by its short id (asks::resolve).
+    let ask_id = a.ask_id.as_deref().map(|id| asks::resolve_or(home, id));
+    if let Some(v) = ask_id.as_deref().and_then(|id| asks::read(home, id))
         && v["key"] == json!(k)
         && v["ran"].is_object()
     {
@@ -1020,7 +1022,7 @@ fn the_yes(
             "rule": row.rule.name(),
         }));
     }
-    let found = asks::find(home, a.ask_id.as_deref(), &k);
+    let found = asks::find(home, ask_id.as_deref(), &k);
     // What a call that replaces data would change, from its plan, so the
     // card shows it and a yes holds only while the plan is the same.
     let plan = (ask == policy::Ask::Replace)
@@ -1082,6 +1084,17 @@ fn the_yes(
         )),
         asks::Found::No(v) => Err(refusal(
             match v["words"].as_str() {
+                // NOT NEEDED ANY MORE: the card and its row are closed.
+                w if asks::is_not_needed(&v) => format!(
+                    "gp {path}: the person said this is not needed any more{}. Its card is closed and so is its row: don't run it, don't raise it again, and stop work on it.",
+                    w.map(|w| format!(", and wrote: \"{w}\""))
+                        .unwrap_or_default()
+                ),
+                // KEEP IT AND FIX THIS: the change stays, with a fault to fix.
+                Some(_) if asks::fix_words(&v).is_some() => format!(
+                    "gp {path}: the person said KEEP IT AND FIX THIS, and wrote: \"{}\". Nothing landed and your change is kept. Don't run this again as it is: fix what they wrote on top of your change, then raise a new card for the whole of it.",
+                    asks::fix_words(&v).unwrap_or_default()
+                ),
                 Some(w) => format!(
                     "gp {path}: the person said no to this, and wrote: \"{w}\". Don't run it; change what they said, then raise a new card."
                 ),
@@ -1403,7 +1416,14 @@ fn held_answer(config: &Config, path: &str, built: &Built, a: &RunArgs) -> Optio
             "ask_id": v["id"],
         })),
     };
-    match asks::find(home, a.ask_id.as_deref(), &hk) {
+    match asks::find(
+        home,
+        a.ask_id
+            .as_deref()
+            .map(|id| asks::resolve_or(home, id))
+            .as_deref(),
+        &hk,
+    ) {
         asks::Found::Yes(v) => Some(put(&v, "the person said yes to this change on the page")),
         asks::Found::No(v) => Some(Reply::refused(json!({
             "refused": format!("gp {path}: the person said no on the page to the change this call makes to what is already in their games. Don't run it again; ask them what they would like instead."),
@@ -2101,9 +2121,11 @@ mod tests {
         assert_eq!(r.json["command"], "gp --json registry publish /tmp/r");
     }
 
-    /// A gate's refusal names the buttons its card has on the page (LAND
-    /// IT IN GAME PRINTER, DON'T LAND IT YET, NO), not YES; any other
-    /// card's still has YES and NO (gate-card-words-name-its-buttons).
+    /// A gate's refusal names the buttons its card has on the page (YES,
+    /// LAND IT and NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE
+    /// under them); any other card's yes is a plain YES
+    /// (gate-card-words-name-its-buttons). Before the card was built to
+    /// the mock of 2026-12-01 a gate's had no YES in them.
     #[test]
     fn a_gate_s_refusal_names_the_buttons_its_card_has() {
         let dir = tempfile::tempdir().unwrap();
@@ -2119,7 +2141,7 @@ mod tests {
         }))
         .unwrap();
         let gate = json!({"command": "tool gate", "args": {"patch": "p.diff", "message": "m"}});
-        let card = "a card with LAND IT IN GAME PRINTER, DON'T LAND IT YET and NO";
+        let card = "a card with YES, LAND IT and NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE under them";
         // The first call makes the card; the second finds it open.
         for _ in 0..2 {
             let a: RunArgs = serde_json::from_value(gate.clone()).unwrap();
@@ -2129,7 +2151,6 @@ mod tests {
                 .as_str()
                 .unwrap_or_else(|| panic!("{}", r.json));
             assert!(why.contains(card), "{why}");
-            assert!(!why.contains("YES"), "{why}");
         }
         let r = call(
             &c,

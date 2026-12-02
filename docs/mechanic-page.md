@@ -55,7 +55,7 @@ agent and TRY AGAIN (`?again=1`).
 
 The agent's yes cards (the asks `gp_run` leaves when it refuses a command
 for want of a yes, docs/mcp.md "Every command") are in the screen's YOUR
-TURN, with YES and NO (`GET /api/asks`, `POST /api/asks/ID`). A copy's
+TURN, each with its answers (The card, below; `GET /api/asks`, `POST /api/asks/ID`). A copy's
 proposals, a picture for the person's theme, a change to how their copy
 sounds, and a sprite edit (`mechanic/picture-card.js`, `sound-card.js`,
 `sprite-card.js`), are cards on the copy's steps on the first screen, each
@@ -505,7 +505,7 @@ place when `status.build` changes, saying so.
 The screen page shows three things: the screens, YOUR TURN and one status
 line, which ends with THE LOOP'S PAGE. Everything else is on the loop's
 page, the same file at `screen.html?page=loop` (`&row=ROW` opens a row
-there, as a click on a row's name in the status line or a card's FOR ROW
+there, as a click on a row's name in the status line or a card's row link
 does). It leads with progress (owner, loop-page-progress-first):
 
 - PROGRESS, a line for each line of the game's scoreboard, in its order:
@@ -527,8 +527,7 @@ does). It leads with progress (owner, loop-page-progress-first):
   game with no scoreboard says so in one line only once an answer came
   with no lines.
 - YOUR TURN, the screen page's, under it: each card still asking, with its
-  clip and its box for words open (no WORDS to press; the words go with
-  the card's button, below), and each row's question with its clip and its
+  clip and its answers (The card, below), and each row's question with its clip and its
   ANSWER box; NOTHING NEEDS YOU when there is none.
 - WHAT THE AGENTS ARE DOING, one heading, folded until clicked (kept in the
   browser), with the counts on it: rows in work, rows waiting, rows done
@@ -557,7 +556,8 @@ TO DO.
 
 YOUR TURN lists only what the person can do now,
 each with the button that does it: the agent's yes cards still asking (YES
-and NO; once answered a card is under WHAT THE AGENTS ARE DOING), the
+and NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE under them; once
+answered a card is under WHAT THE AGENTS ARE DOING), the
 loop's steps for this game that are the person's and have a button (PLAY
 FROM HERE: the row opens, its request's path plays to its frame, the model
 starts there and RECORD records into the row, so the clip goes to the step's
@@ -576,7 +576,10 @@ the card is gone the row follows it (the runner's `settle_card_rows`, for
 cards that ended in the last day): landed, the row is done (Landed on your
 YES: what); failed, it is next with why, so the loop takes it up again;
 the person's NO, or a card that ran out unanswered, sends it to next too,
-with their words. A card that ran on the YES without landing anything (a
+with their words. KEEP IT AND FIX THIS and NOT NEEDED ANY MORE move the row
+as the answer is taken, without waiting for the runner (`settle_card_now`):
+the first to next with the words and `kept` naming the card, the second to
+done. A card that ran on the YES without landing anything (a
 paid picture, a download) was one step of the row's work: the row goes
 back to next with what the run said, for its worker to go on. Only a
 landing (or the row's target being met) closes a row, and a row whose
@@ -691,12 +694,70 @@ another game's page, looked its clip up in the page's game's corpus ("no
 such corpus clip"), then failed to start the card's model, and both were
 shown to the owner as errors.
 
-A card's box for words has no send of its own: no ANSWER button, and
-Enter in it sends nothing. What is written goes with the button the person
-presses (LAND IT or YES, DON'T LAND IT YET, NO, or DUPLICATE OF), in the
-one request that answers the card (mechanic/card-answer.js), and the empty
-box says so. To say something without answering, the person writes on the
-card's row: FOR ROW on the card opens it in the quest log, where its
+### The card
+
+A card is built to the mock the owner approved on 2026-12-01 (GitHub issue
+85: "it does not look intentional its like every button got bolted on").
+From the top (mechanic/screen.js `drawCard`; what each control is, when a
+card offers it and what it posts is mechanic/card-answer.js, tested with
+node; mechanic/card-draw.test.mjs runs the drawing itself over a stand-in
+for the page):
+
+- A top line: the card's short id as a chip (K7Q2: four letters and
+  digits made from the ask's id, none that reads as another, longer only
+  when another card in play has the same; a click copies it), its kind
+  (POSE, GAME CHANGE, TOOLS CHANGE, TRAIN, PAID PICTURES, else its command),
+  a link to its row, and its age. The short id names the card everywhere a
+  card's id is taken (`POST /api/asks/ID`, gp_run's `ask_id`, a gate's
+  `--after`, DUPLICATE OF), in capitals or not, and is in the notes the
+  runner writes on the row.
+- One question in large type: a gate's "Land in GAME: what you will see?"
+  from its `--see` sentence, a tool gate's and a paid generate's first line.
+- One short paragraph: what yes does, and "Nothing is paid for by
+  answering." or what yes pays.
+- What there is to look at: LOOK AT IT, as before.
+- The two primary answers, YES worded for the kind (YES, LAND IT on a
+  gate's card; YES, USE IT on a pose's; YES, LAND THEM on the train's) and
+  NO.
+- A quieter line: KEEP IT AND FIX THIS..., NOT NEEDED ANY MORE and MORE.
+
+| Answer | What it sends | The card | Its row |
+|---|---|---|---|
+| YES | `{answer: "yes", words?}` | holds the yes, then runs (CARDS YOU ANSWERED) | follows the run: landed, done; failed, next with why |
+| NO | `{answer: "no", words?}` | closed; nothing is done and the change is dropped | next, with the words for its worker to do it again |
+| KEEP IT AND FIX THIS | `{answer: "fix", words}` | closed; nothing lands and the change is kept | next at once, with the words and the kept change for its next worker to start from |
+| NOT NEEDED ANY MORE | `{answer: "not_needed", words?}` | closed | done at once, its note "closed from its card: not needed any more" with the words; no worker starts |
+| DUPLICATE OF (under MORE) | `{answer: "no", duplicate_of: ID}` | closed | in line, waiting on the other card's row |
+
+KEEP IT AND FIX THIS... opens a box for words under the answers. Its own
+button, SEND: KEEP IT AND FIX THIS, stays off until something is written,
+and the server refuses a `fix` with no words or for a card with no row, so
+the button is on a row's cards only: "fix this" needs a this, and a worker
+to take it up. YES, NO and NOT NEEDED ANY MORE take the box's words with
+them too, and the line under the box says so. Enter in the box sends
+nothing. NOT NEEDED ANY MORE is on every card still asking, so no card is
+one the person can't close; a card with no row (the train's, one raised
+outside the loop) just closes. MORE opens the detail that crowded the
+card: what changes, what to expect, the checks and what was not checked
+(the parts of a gate's message), another card on the same lines, the
+command in full, the card's whole id and DUPLICATE OF; LESS closes it.
+
+What the person has open and typed on a card is kept apart from the page's
+elements (which box is open, its text, which MORE is open, which answer is
+on its way), and the cards are drawn again from it: a poll's redraw keeps
+an open box, its words, the cursor's place and an open MORE. While an
+answer is on its way every control of its card is off, through a redraw
+too, and the server takes one answer a card (a second gets 409). When
+`/api/asks` can't be read (gp serve moving onto a new build) the cards
+last read stay up. A refused answer leaves the card, its box and its words
+as they were, with why in red on the card. After an answer the page says
+in a line what was done, in the answer's own words. A press with the mouse
+leaves no cursor on a button, so the game's keys don't press it again;
+one from the keyboard keeps it.
+
+A card's words go only with a button, in the one request that answers the
+card. To say something without answering, the person writes on the card's
+row: the row's link on the card opens it in the quest log, where its
 comment box is. Words on a row whose card is still in play are kept in the
 row's talk and start no worker (docs/loop.md, "The runner runs a yes"). On
 2026-12-01 the owner sent words from five cards' boxes with no button
@@ -704,7 +765,7 @@ pressed, "YES" and "acceptable" among them: each went to its row's talk,
 the row went back to a worker, and the card stayed up with its buttons
 (GitHub issue 85). A card whose yes nothing ran in the 30 minutes a yes
 holds is back in YOUR TURN, headed YOUR YES WAS NOT RUN: ANSWER AGAIN, with
-why under it (`came_back` on the ask).
+why under it (`came_back` on the ask), and every answer on it again.
 
 A row asking about a look in the game's own pictures (`look` game) also
 has CONFIRM: IT LOOKS RIGHT in the quest log and in YOUR TURN. Such a row
@@ -735,7 +796,7 @@ clip has a look saved over all its frames, so a confirmed row that left for
 the archive doesn't come back asking, and none on a test line
 (`confirm = false` in scoreboard.toml: a clip the loop made, docs/loop.md).
 
-A card is one line; a click on its question opens what it does. The yeses the runner lands in turn say which
+A card answered is smaller, under CARDS YOU ANSWERED, with its short id, kind and MORE. The yeses the runner lands in turn say which
 runs now and which wait (RUNNING NOW, 1 OF 3; WAITS, 2 OF 3), and one it
 finished says LANDED, DONE or FAILED with its last line, then leaves a
 minute later.

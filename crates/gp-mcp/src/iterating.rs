@@ -1,6 +1,6 @@
 //! A quest-log row the person is still iterating on (`iterating` on the
-//! row, from `gp mechanic queue GAME ROW --iterating WHY` or the card's
-//! DON'T LAND IT YET): no worker gates it, dry run or card, until the
+//! row, from `gp mechanic queue GAME ROW --iterating WHY`; until the card
+//! was built to the mock of 2026-12-01, from its DON'T LAND IT YET too): no worker gates it, dry run or card, until the
 //! person presses LAND IT on the row. On 2026-11-23 the owner answered
 //! "looks good" on a theme's rows worked by hand in a working copy, workers
 //! cut patches from that copy piece by piece and put up gate cards, and a

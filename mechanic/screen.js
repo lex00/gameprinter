@@ -49,7 +49,7 @@
 import { NesPlayer } from "./nesplayer.js";
 import { waitForModel } from "./model-load.js";
 import { cardGame, ofThisGame, gamePage } from "./card-game.js";
-import { answerBody, boxKey, boxHint } from "./card-answer.js";
+import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, cardControls, cardKind, cardQuestion, cardSays, commandLine, drawnState, isAsking, messageParts } from "./card-answer.js";
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
@@ -2028,24 +2028,34 @@ async function tell(e) {
 // What the agent waits for the person's yes on -------------------------
 //
 // The asks gp_run left (gp_mcp::asks, GET /api/asks), as cards in YOUR
-// TURN, the strip over the window's bottom right corner (out of the
-// page's flow, so the screens never move): one line a card, its question
-// and YES and NO (POST /api/asks/ID); a click on the question opens what
-// it does, the command and its message. A yes'd card leaves YOUR TURN for
-// CARDS YOU ANSWERED under WHAT THE AGENTS ARE DOING (#asks-said): one
-// line in the runner's turn (RUNNING NOW, WAITS n OF m), and one the
-// runner finished says LANDED, DONE or FAILED with why, then leaves a
-// minute later.
+// TURN, built to the mock the owner approved on 2026-12-01 (GitHub issue
+// 85: "every button got bolted on"). A card still asking has, top to
+// bottom: its short id (a chip; a click copies it), its kind, its row and
+// its age; one question in large type; a short paragraph on what yes does
+// and what it pays for; what there is to look at (LOOK AT IT); the two
+// primary answers, YES worded for its kind and NO; and a quieter line:
+// KEEP IT AND FIX THIS... (opens the words box, whose own button sends
+// it), NOT NEEDED ANY MORE, and MORE, which opens the detail (what
+// changes, the checks, the command in full, DUPLICATE OF). What each
+// control is and what it posts is card-answer.js's. A yes'd card leaves
+// YOUR TURN for CARDS YOU ANSWERED under WHAT THE AGENTS ARE DOING
+// (#asks-said): a smaller card in the runner's turn (RUNNING NOW, WAITS n
+// OF m), and one the runner finished says LANDED, DONE or FAILED with why,
+// then leaves a minute later.
 
 /** How long a card the runner finished stays on the strip. */
 const ASK_DONE_SHOWS_MS = 60 * 1000;
-const asksOpen = new Set();
-// The cards whose box for words is open, and what is typed in each, kept
-// across redraws: the words go only with the button pressed (LAND IT or
-// YES, DON'T LAND IT YET, NO; POST /api/asks/ID, words, card-answer.js) to
-// the card's row, as the person's turn. The box has no send of its own.
-const asksWording = new Set();
-const askWords = new Map();
+// What the person has open on each card, and what they typed, kept here
+// and not in the page's elements: the cards are drawn again whenever a
+// poll finds one changed, and each is built from these, so a redraw loses
+// neither an open words box, nor its text, nor an open MORE.
+const asksOpen = new Set(); // MORE is open
+const asksWording = new Set(); // the words box is open
+const askWords = new Map(); // what is typed in it
+// The cards whose answer is on its way to the server: their controls are
+// off until it comes back, through a redraw too, so a second press is not
+// a second answer (the server refuses one all the same).
+const asksSending = new Set();
 // Why an answer to a card didn't save (the server refused it, or wasn't
 // there), by card: drawn on the card until an answer to it saves. It was
 // written into the card and wiped by the redraw right after, so a refused
@@ -2055,6 +2065,7 @@ const askRefused = new Map();
 let asksDrawn = "";
 let asksShown = 0; // the yes cards in YOUR TURN now
 let asksNow = []; // those cards, as /api/asks last gave them
+let asksGiven = []; // every card /api/asks last gave, before any is left out
 
 /** The quest-log row card `a` is for: the server's `row` (GAME/ROW, from
  * the step's worker record, even after the step closed), else its open
@@ -2069,16 +2080,6 @@ function askRow(a) {
  * (Game Printer itself). */
 function isGate(a) {
   return a?.command === "model gate" || a?.command === "tool gate";
-}
-
-/** The buttons of open card `a`, as [word, answer, title]: the server's
- * (`a.buttons`, gp_mcp::asks::buttons, the one list gp's words about a
- * card name too, gate-card-words-name-its-buttons). A gate's say what they
- * do (LAND IT, DON'T LAND IT YET, which lands nothing and keeps its row
- * iterating, and NO); any other card's are YES and NO. */
-function cardButtons(a) {
-  const given = (a.buttons ?? []).map((b) => [b.word, b.answer, b.title]);
-  return given.length ? given : [["YES", "yes", "Let your agent do this, once"], ["NO", "no", "Your agent won't do this"]];
 }
 
 /** An answer to card `id` that didn't save, and why: kept on the card
@@ -2108,40 +2109,88 @@ function rowToJudge(r) {
   const a = asksNow.find((x) => x.clip && !x.ran && ofPage(x) && askRow(x) === r.mechanic);
   return a ? { ...r, clip: a.clip, ask: cardAsk(a) } : null;
 }
+
+/** Sends the answer `answer` (card-answer.js ANSWERS) to card `a`, with
+ * the words typed in its box, in one request; `o.duplicateOf` names the
+ * card a NO refuses it as a duplicate of. This is the one place a card is
+ * answered from. Nothing is sent while an answer to the card is on its
+ * way, or when the answer can't be sent as it is (KEEP IT AND FIX THIS
+ * with no words). A refused answer keeps the card, its open box and its
+ * words, and says why on the card. Resolves to whether it saved. */
+async function sendAnswer(a, answer, o = {}) {
+  if (asksSending.has(a.id)) return false;
+  const typed = (askWords.get(a.id) ?? "").trim();
+  const words = typed ? withSeen(typed) : "";
+  if (!answerBody(answer, words, o)) return false;
+  asksSending.add(a.id);
+  drawAsks();
+  let saved = false;
+  try {
+    const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(answerBody(answer, words, o)),
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) refused(a.id, `${out.error ?? r.status}`);
+    else {
+      saved = true;
+      askRefused.delete(a.id);
+      askWords.delete(a.id);
+      asksWording.delete(a.id);
+      asksOpen.delete(a.id);
+      if (out.talk_error) fault(`Your answer saved, but your words didn't reach the row: ${out.talk_error}`, 8000);
+      else if (!o.quiet) {
+        const said = o.duplicateOf && !out.on_main
+          ? "NO, as a duplicate: its row waits for the other card."
+          : answeredNote(answer, out, !!words, isGate(a));
+        if (said) note(said, 7000);
+      }
+    }
+  } catch (err) {
+    refused(a.id, "the page's server didn't answer (it may be restarting): try again in a minute");
+  } finally {
+    asksSending.delete(a.id);
+  }
+  if (!o.quiet) void refreshAsks();
+  else drawAsks();
+  return saved;
+}
+
+/** A card's button: `word`, what it does as its title, and its class.
+ * `control` names it on its card, so the redraw gives the cursor back to
+ * the same control. */
+function cardButton(cls, word, title, control) {
+  const b = el("button", cls, word);
+  b.type = "button";
+  if (title) b.title = title;
+  b.dataset.control = control;
+  // A press with the mouse leaves no cursor on the button (the game's
+  // keys, Enter among them, would press it again); one from the keyboard
+  // keeps it there, through the redraw too.
+  b.addEventListener("click", (e) => { if (e.detail > 0) b.blur(); });
+  return b;
+}
+
 /** The head of a row's open cards `members` that differ by one argument
  * (`g`, asks.rs mark_groups): how many, the row, the argument, and one
  * YES TO ALL (LAND ALL for gates) that answers each of them yes in turn;
- * each card under it keeps its own YES (card-first-lines-say-what-differs). */
+ * each card under it keeps its own answers (card-first-lines-say-what-differs). */
 function groupHead(g, members) {
   const head = el("div", "ask-group");
   const row = String(g.row ?? "").split("/").slice(1).join("/");
   head.append(el("span", "ask-head", `${members.length} CARDS FOR ${row.toUpperCase()}, ALIKE BUT FOR ${String(g.by).toUpperCase()}`));
   const gate = members.every(isGate);
-  const all = el("button", "ask-yes", gate ? `LAND ALL ${members.length}` : `YES TO ALL ${members.length}`);
-  all.type = "button";
-  all.title = gate
+  const all = cardButton("card-yes", gate ? `LAND ALL ${members.length}` : `YES TO ALL ${members.length}`, gate
     ? "Land each of these cards' changes, one after another: the checks run for each"
-    : "Say YES to each of these cards; each still has its own YES and NO below";
-  all.addEventListener("click", async (e) => {
-    e.currentTarget.blur();
+    : "Say YES to each of these cards; each still has its own answers below", `all:${g.id}`);
+  all.disabled = members.some((x) => asksSending.has(x.id));
+  all.addEventListener("click", async () => {
     all.disabled = true;
     let said = 0;
-    for (const x of members) {
-      try {
-        const r = await fetch(`/api/asks/${encodeURIComponent(x.id)}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(answerBody("yes")),
-        });
-        const out = await r.json().catch(() => ({}));
-        if (!r.ok) refused(x.id, `${out.error ?? r.status}`);
-        else { said += 1; askRefused.delete(x.id); askWords.delete(x.id); }
-      } catch (err) {
-        refused(x.id, "the page's server didn't answer (it may be restarting): try again in a minute");
-      }
-    }
+    // One at a time, each its own request; a card's own words stay its own.
+    for (const x of members) if (await sendAnswer(x, "yes", { quiet: true })) said += 1;
     if (said) note(`YES to ${said} of ${members.length} cards for ${row}.`, 6000);
-    asksDrawn = "";
     void refreshAsks();
   });
   head.append(all);
@@ -2149,17 +2198,26 @@ function groupHead(g, members) {
 }
 
 async function refreshAsks() {
-  let list = [];
-  const now = Date.now();
   try {
     const r = await fetch("/api/asks");
-    if (r.ok) list = ((await r.json()).asks ?? []).filter((a) => a.ran
-      ? a.ran.state === "running" || now - (a.ran.done_ms ?? a.ran.at_ms ?? 0) < ASK_DONE_SHOWS_MS
-      : a.state === "open" || a.state === "yes");
-  } catch (e) { /* the next look */ }
+    if (r.ok) asksGiven = (await r.json()).asks ?? [];
+  } catch (e) {
+    // The last list stays (gp serve restarts onto each new build): a card
+    // being answered, its open box and its words don't blink away.
+  }
+  drawAsks();
+}
+
+/** Draws the cards /api/asks last gave, when they or what the person has
+ * open on them changed. */
+function drawAsks() {
+  const now = Date.now();
+  let list = asksGiven.filter((a) => a.ran
+    ? a.ran.state === "running" || now - (a.ran.done_ms ?? a.ran.at_ms ?? 0) < ASK_DONE_SHOWS_MS
+    : a.state === "open" || a.state === "yes");
   // YOUR TURN holds only the cards still asking; one said yes to, running
   // or finished is under WHAT THE AGENTS ARE DOING (#asks-said).
-  const asking = (a) => !a.ran && a.state === "open";
+  const asking = isAsking;
   asksShown = list.filter(asking).length;
   asksNow = list;
   drawNowWork();
@@ -2171,7 +2229,7 @@ async function refreshAsks() {
     ...list.filter((a) => !a.ran && a.state === "yes").sort((x, y) => (x.answered_ms ?? 0) - (y.answered_ms ?? 0)),
   ];
   // Open questions first, then the runner's turn, then what it finished.
-  const rank = (a) => (!a.ran && a.state === "open" ? 0 : turn.includes(a) ? 1 : 2);
+  const rank = (a) => (asking(a) ? 0 : turn.includes(a) ? 1 : 2);
   list.sort((x, y) => rank(x) - rank(y) || (rank(x) === 1 ? turn.indexOf(x) - turn.indexOf(y) : 0));
   // A row's open cards that differ by one argument (asks.rs mark_groups)
   // stand together, where the first of them stands.
@@ -2179,14 +2237,19 @@ async function refreshAsks() {
   list.forEach((a, i) => { if (a.group && !groupAt.has(a.group.id)) groupAt.set(a.group.id, i); });
   const placed = (a, i) => (a.group ? groupAt.get(a.group.id) : i);
   list = list.map((a, i) => [a, i]).sort(([x, i], [y, j]) => placed(x, i) - placed(y, j) || i - j).map(([a]) => a);
-  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.came_back?.at_ms ?? null, a.ran?.state, turn.indexOf(a), asksOpen.has(a.id), a.overlap_says ?? null, a.group?.id ?? null, a.group?.n ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
+  const held = { wording: asksWording, open: asksOpen, sending: asksSending };
+  const since = (a) => Math.max(a.made_ms ?? 0, a.came_back?.at_ms ?? 0);
+  const key = JSON.stringify([session?.game ?? null, list.map((a) => [a.id, a.state, a.row, a.came_back?.at_ms ?? null, a.ran?.state, (a.ran?.lines ?? []).length, turn.indexOf(a), drawnState(a.id, held), askRefused.get(a.id) ?? null, asking(a) ? cardAge(since(a), now) : null, a.overlap_says ?? null, a.group?.id ?? null, a.group?.n ?? null]), rows.filter((r) => r.clip).map((r) => [r.mechanic, r.clip])]);
   if (key === asksDrawn) { drawYourTurn(); return; }
   asksDrawn = key;
   const box = $("asks");
   const said = $("asks-said");
-  // The card being written on keeps the person's cursor through a redraw.
-  const typing = document.activeElement?.classList?.contains("ask-words")
-    ? document.activeElement.closest(".ask-card")?.dataset.ask : null;
+  // The control the person's cursor is on keeps it through the redraw,
+  // with its place in the words box.
+  const at = document.activeElement;
+  const focused = at?.dataset?.control && at.closest?.(".qcard, .ask-group")
+    ? { card: at.closest(".qcard")?.dataset.ask ?? null, control: at.dataset.control, from: at.selectionStart ?? null, to: at.selectionEnd ?? null }
+    : null;
   box.textContent = "";
   said.textContent = "";
   box.hidden = asksShown === 0;
@@ -2199,231 +2262,246 @@ async function refreshAsks() {
       groupsDrawn.add(a.group.id);
       box.append(groupHead(a.group, list.filter((x) => x.group?.id === a.group.id && asking(x))));
     }
-    const card = el("div", `ask-card${a.ran || a.state === "yes" ? " ran" : ""}${asksOpen.has(a.id) ? " open" : ""}${asksWording.has(a.id) ? " wording" : ""}${grouped ? " in-group" : ""}`);
-    card.dataset.ask = a.id;
-    const RAN = { landed: "LANDED", passed: "DONE", failed: "FAILED" };
-    const at = turn.indexOf(a);
-    const head = at >= 0
-      // A yes the gate or the loop said itself names who said it (a pose
-      // approval's card, approval-cards-one-a-pose-on-the-loops-yes).
-      ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${turn.length}` : `${a.answered_by ? String(a.answered_by).toUpperCase() : "YOU"} SAID YES: WAITS, ${at + 1} OF ${turn.length}`)
-      // A yes nothing ran is asked again (asks.rs reopen_unrun_yeses).
-      : a.ran ? RAN[a.ran.state] ?? a.ran.state.toUpperCase() : a.came_back ? "YOUR YES WAS NOT RUN: ANSWER AGAIN" : "YOUR AGENT ASKS";
-    // Another game's card says so on its first line: the owner asked why a
-    // card about another game was on this one's page.
-    const other = ofPage(a) ? null : cardGame(a);
-    card.append(el("span", `ask-head${a.ran ? ` ask-ran-${a.ran.state}` : ""}`, other ? `FOR ${other.toUpperCase()}: ${head}` : head));
-    // The question, naming this change. A model gate card asks what the
-    // ask's sentence says: what the person will see change in the game and
-    // what LAND IT does (asks.rs `says`, from the call's --see), never the
-    // commit's subject (cards-must-say-what-changes); answered, it says the
-    // --see sentence. Any other card: from the command's own message (its
-    // game, then what changes, up to the first stop), else the ask's
-    // sentence.
-    const argv = a.argv ?? [];
-    const argOf = (flag) => {
-      const i = argv.indexOf(flag);
-      return i >= 0 ? String(argv[i + 1] ?? "").trim() : "";
-    };
-    const msg = argOf("--message");
-    const game = a.game ?? "";
-    let what = msg.replace(new RegExp(`^${game}\\s*:\\s*`, "i"), "");
-    what = what.split(/(?<=[a-z0-9)])[.;]\s|\s\(|: /)[0].trim();
-    const verb = a.command === "registry publish" ? "Publish" : "Allow";
-    // A card still asking asks; one answered says what it is.
-    let question;
-    if (a.line) {
-      // What this card does that another of its command doesn't (asks.rs
-      // `line`: a tool gate's patch and rows, a paid generate's picture,
-      // model and cost).
-      question = asking(a) ? `${a.line}?` : `${a.line}.`;
-    } else if (a.command === "model gate") {
-      const see = argOf("--see");
-      question = asking(a) || !see ? `${a.says ?? what}` : `${see}${/[.!?]$/.test(see) ? "" : "."}`;
-    } else {
-      question = !what ? `${a.says ?? ""}`
-        : asking(a) ? `${verb} in ${game || "the game"}: ${what}?` : `${what}${/[.!?]$/.test(what) ? "" : "."}`;
+    (asking(a) ? box : said).append(drawCard(a, { list, turn, grouped, now }));
+  }
+  if (focused) {
+    const scope = focused.card ? [...document.querySelectorAll(".qcard")].find((c) => c.dataset.ask === focused.card) : document;
+    const again = [...(scope?.querySelectorAll("[data-control]") ?? [])].find((x) => x.dataset.control === focused.control && !x.disabled);
+    if (again) {
+      again.focus({ preventScroll: true });
+      if (focused.from !== null && again.setSelectionRange) again.setSelectionRange(focused.from, focused.to ?? focused.from);
     }
-    // A failed run says why on its one line: its last line.
-    const why = a.ran?.state === "failed" ? String((a.ran.lines ?? []).filter((l) => String(l).trim()).at(-1) ?? "").trim() : "";
-    if (why) question = `${why} (${question})`;
-    // A card under its group's head leads with its own value of the
-    // argument its group's cards differ by.
-    if (grouped) question = `${a.group.by} ${a.differs ?? ""}: ${question}`;
-    const q = el("span", "ask-question", question);
-    q.title = asksOpen.has(a.id) ? "Click to close" : `${question}\nClick for what it does`;
-    q.addEventListener("click", () => {
-      if (asksOpen.has(a.id)) asksOpen.delete(a.id); else asksOpen.add(a.id);
-      void refreshAsks();
+  }
+}
+
+/** One card, `a`, drawn from what is kept of it (asksOpen, asksWording,
+ * askWords, asksSending): `c.list` is every card shown, `c.turn` the
+ * runner's turn, `c.grouped` whether it stands under a group's head. */
+function drawCard(a, c) {
+  const asking = isAsking(a);
+  const sending = asksSending.has(a.id);
+  const open = asksOpen.has(a.id);
+  const controls = cardControls(a);
+  const card = el("div", `qcard${asking ? "" : " ran"}${c.grouped ? " in-group" : ""}${sending ? " sending" : ""}`);
+  card.dataset.ask = a.id;
+  const redraw = () => drawAsks();
+
+  // The top line: its short id, its kind, its row, its age.
+  const top = el("div", "card-top");
+  const short = String(a.short ?? "");
+  if (short) {
+    const chip = cardButton("card-id", short, `Card ${short}: click to copy its id. Say "card ${short}" to your agent`, "id");
+    chip.addEventListener("click", () => {
+      navigator.clipboard?.writeText(short).then(() => note(`Copied: card ${short}.`, 2500), () => {});
     });
-    card.append(q);
-    const says = el("span", "ask-says", msg || (a.says ?? ""));
-    card.append(says);
-    // Another row's card or hand-in changes the same lines (serve/overlap.rs).
-    if (a.overlap_says) card.append(el("span", "ask-overlap", a.overlap_says));
-    if (askRefused.has(a.id)) card.append(el("span", "ask-refused", askRefused.get(a.id)));
-    // Why it is open again: its yes was not run in the time a yes holds.
-    if (a.came_back?.why && asking(a)) card.append(el("span", "ask-refused", a.came_back.why));
-    // The quest-log row it is for: its step's (row:GAME/ROW), which a
-    // click opens; a card with no step was raised outside the loop.
-    // The server names it (`row`, from the step's worker record) even after
-    // the step closed; else an open step's.
-    const row = askRow(a);
-    if (other) {
-      // Another game's card: its row is in that game's quest log, its clip
-      // in that game's corpus and its change on that game's model, so none
-      // of them opens here; its page has the card with its LOOK AT IT.
-      const href = gamePage(other, location.pathname, location.search);
-      if (href) {
-        const go = el("a", "ask-row", `${a.clip ? "LOOK AT IT" : "OPEN IT"} ON ${other.toUpperCase()}'S PAGE`);
-        go.href = href;
-        go.title = `Open ${other}'s page, where this card ${a.clip ? "sets its clip up on the screens" : "is"}`;
-        card.append(go);
-      }
-      card.append(el("span", "ask-detail", `This card is for ${other}${row ? `, item ${row}` : ""}: ${a.clip ? "its clip plays" : "it opens"} on ${other}'s page, not on ${session?.game ?? "this game"}'s.`));
-    } else if (row) {
-      const go = el("button", "ask-row", `FOR ${row.toUpperCase()}`);
-      go.type = "button";
-      go.title = "Open this quest-log item";
-      go.addEventListener("click", (e) => {
-        e.currentTarget.blur();
-        toQuestLog(row);
-      });
-      card.append(go);
-      // The clip the card's change is seen in (a gate's clip and frames),
-      // else the row's clip to judge on.
-      // A gate's clip plays the card's change beside the original.
-      const r = rows.find((x) => x.mechanic === row);
-      if (a.clip) card.append(judgeButton({ ...(r ?? { mechanic: row }), clip: a.clip, ask: cardAsk(a) }));
-      else if (r?.clip) card.append(judgeButton(r));
-    } else if (a.clip?.id) {
-      card.append(judgeButton({ mechanic: a.game ?? "the change", clip: a.clip, ask: cardAsk(a) }));
-      card.append(el("span", "ask-detail", "Raised outside the loop: no quest-log item, no step."));
-    } else {
-      card.append(el("span", "ask-detail", a.step
-        ? `For step ${a.step}, no longer open.`
-        : "Raised outside the loop: no quest-log item, no step."));
+    top.append(chip);
+  }
+  top.append(el("span", "card-kind", cardKind(a)));
+  // Another game's card says so: the owner asked why a card about another
+  // game was on this one's page.
+  const other = ofPage(a) ? null : cardGame(a);
+  if (other) top.append(el("span", "card-kind card-other", `FOR ${other.toUpperCase()}`));
+  // The quest-log row it is for (the server's `row`, else its open
+  // step's), which a click opens: where to write without answering.
+  const row = askRow(a);
+  if (row && !other) {
+    const go = cardButton("card-row", `row: ${row}`, "Open this quest-log item. Write there to say something without answering the card", "row");
+    go.addEventListener("click", (e) => { e.currentTarget.blur(); toQuestLog(row); });
+    top.append(go);
+  } else if (row) top.append(el("span", "card-norow", `row: ${row}`));
+  // How it stands: asking (its age), or its place in the runner's turn,
+  // or how its run ended.
+  const RAN = { landed: "LANDED", passed: "DONE", failed: "FAILED" };
+  const at = c.turn.indexOf(a);
+  if (asking) top.append(el("span", "card-age", cardAge(Math.max(a.made_ms ?? 0, a.came_back?.at_ms ?? 0), c.now)));
+  else {
+    // A yes the gate or the loop said itself names who said it (a pose
+    // approval's card, approval-cards-one-a-pose-on-the-loops-yes).
+    const stands = at >= 0
+      ? (a.ran ? `RUNNING NOW, ${at + 1} OF ${c.turn.length}` : `${a.answered_by ? String(a.answered_by).toUpperCase() : "YOU"} SAID YES: WAITS, ${at + 1} OF ${c.turn.length}`)
+      : a.ran ? RAN[a.ran.state] ?? String(a.ran.state).toUpperCase() : "ANSWERED";
+    top.append(el("span", `card-stands${a.ran ? ` ask-ran-${a.ran.state}` : ""}`, stands));
+  }
+  card.append(top);
+  // A yes nothing ran is asked again (asks.rs reopen_unrun_yeses), with why.
+  if (a.came_back && asking) {
+    card.append(el("div", "card-back", "YOUR YES WAS NOT RUN: ANSWER AGAIN"));
+    if (a.came_back.why) card.append(el("p", "card-warn", a.came_back.why));
+  }
+
+  // The one question (card-answer.js cardQuestion). A failed run says why
+  // first: its last line. A card under its group's head leads with its
+  // own value of the argument its group's cards differ by.
+  let question = cardQuestion(a);
+  const why = a.ran?.state === "failed" ? String((a.ran.lines ?? []).filter((l) => String(l).trim()).at(-1) ?? "").trim() : "";
+  if (why) question = `${why} (${question})`;
+  if (c.grouped) question = `${a.group.by} ${a.differs ?? ""}: ${question}`;
+  const q = el("h3", "card-question", question);
+  card.append(q);
+
+  // What there is to look at, beside what yes does.
+  const body = el("div", "card-body");
+  const r = rows.find((x) => x.mechanic === row);
+  if (other) {
+    // Another game's card: its row is in that game's quest log, its clip
+    // in that game's corpus and its change on that game's model, so none
+    // of them opens here; its page has the card with its LOOK AT IT.
+    const href = gamePage(other, location.pathname, location.search);
+    if (href) {
+      const go = el("a", "card-look", `${a.clip ? "LOOK AT IT" : "OPEN IT"} ON ${other.toUpperCase()}'S PAGE`);
+      go.href = href;
+      go.dataset.control = "look";
+      go.title = `Open ${other}'s page, where this card ${a.clip ? "sets its clip up on the screens" : "is"}`;
+      body.append(go);
     }
-    card.append(el("span", "ask-detail", `gp ${a.command ?? ""}`));
-    if (a.words) card.append(el("span", "ask-detail", `You wrote: ${a.words}`));
-    // A yes the gate said itself, with why (serve/runner.rs clips_only_yes).
-    if (a.answered_why) card.append(el("span", "ask-detail", `Not asked: ${a.answered_why}.`));
-    if (a.ran) {
-      for (const l of a.ran.lines ?? []) card.append(el("span", "ask-detail", l));
-    } else if (a.state === "yes") {
-      card.append(el("span", "ask-detail", "The loop's runner runs the yeses one at a time, in the order you said them, while it is on."));
-    } else {
-      // The box for words, always open on the card: what the person wants
-      // to say about what the card shows. It has no send of its own, no
-      // ANSWER and no Enter: the words go with the button pressed, in the
-      // request that answers the card (card-answer.js; GitHub issue 85:
-      // words sent alone went to the row, which went back to a worker, and
-      // the card stayed up). To say something without answering, the
-      // person writes on the card's row, which FOR ROW opens.
-      const t = el("input", "ask-words");
-      t.placeholder = boxHint(cardButtons(a).map(([word]) => word), askRow(a));
-      t.title = t.placeholder;
-      t.setAttribute("aria-label", "Your words on this card, sent with the button you press");
+  } else if (a.clip && (row || a.clip.id)) {
+    // The clip the card's change is seen in (a gate's clip and frames):
+    // it plays the card's change beside the original.
+    body.append(cardLook({ ...(r ?? { mechanic: row ?? a.game ?? "the change" }), clip: a.clip, ask: cardAsk(a) }));
+  } else if (r?.clip) body.append(cardLook(r));
+  if (asking) body.append(el("p", "card-says", cardSays(a)));
+  if (body.childNodes.length) card.append(body);
+  // While it runs, what its run says stays in sight.
+  if (a.ran?.state === "running") for (const l of a.ran.lines ?? []) card.append(el("p", "card-line", l));
+  if (askRefused.has(a.id)) card.append(el("p", "card-warn", askRefused.get(a.id)));
+
+  if (asking) {
+    // The two primary answers. Each sends the words in the box too, when
+    // the box is open with words in it (answerBody).
+    const answers = el("div", "card-answers");
+    for (const b of [controls.yes, controls.no]) {
+      const btn = cardButton(b.answer === "yes" ? "card-yes" : "card-no", b.word, b.title, b.answer);
+      btn.disabled = sending;
+      btn.addEventListener("click", () => void sendAnswer(a, b.answer));
+      answers.append(btn);
+    }
+    card.append(answers);
+    // KEEP IT AND FIX THIS, open: the words box and its own send. Enter
+    // sends nothing (boxKey); the send stays off until there are words.
+    if (controls.fix && asksWording.has(a.id)) {
+      const fix = el("div", "card-fix");
+      const label = el("label", "card-fix-label", controls.fix.word);
+      const t = el("textarea", "card-words");
+      t.id = `card-words-${a.id}`;
+      label.htmlFor = t.id;
+      t.rows = 2;
+      t.dataset.control = "words";
+      t.placeholder = "What should be fixed, in your words";
       t.value = askWords.get(a.id) ?? "";
-      t.addEventListener("input", () => askWords.set(a.id, t.value));
-      t.addEventListener("click", (ev) => ev.stopPropagation());
+      t.disabled = sending;
+      const send = cardButton("card-fix-send", `SEND: ${controls.fix.word}`, controls.fix.title, "fix");
+      send.disabled = !canSend("fix", t.value, sending);
+      t.addEventListener("input", () => {
+        askWords.set(a.id, t.value);
+        send.disabled = !canSend("fix", t.value, asksSending.has(a.id));
+      });
       t.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
         const does = boxKey(ev.code);
         if (does === "leave") t.blur();
-        if (does === "stay") ev.preventDefault();
+        if (does === "stay" && !ev.shiftKey) ev.preventDefault();
       });
-      // A gate's card says what its buttons do: LAND IT runs the checks and
-      // lands (half an hour, other landings wait); DON'T LAND IT YET
-      // lands nothing and keeps the row iterating until LAND IT on the row
-      // (owner, 2026-11-23: "pressing YES is not obvious to me that it's
-      // doing anything other than confirming its what i want").
-      for (const [word, val, title] of cardButtons(a)) {
-        const b = el("button", `ask-${val}`, word);
-        b.type = "button";
-        b.title = title;
-        b.addEventListener("click", async (e) => {
-          e.currentTarget.blur();
-          for (const x of card.querySelectorAll("button")) x.disabled = true;
-          const words = t.value.trim() ? withSeen(t.value.trim()) : "";
-          try {
-            const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(answerBody(val, words)),
-            });
-            const out = await r.json().catch(() => ({}));
-            if (!r.ok) refused(a.id, `${out.error ?? r.status}`);
-            else {
-              askRefused.delete(a.id);
-              askWords.delete(a.id);
-              asksWording.delete(a.id);
-              if (out.talk_error) fault(`Your answer saved, but your words didn't reach the row: ${out.talk_error}`, 8000);
-              else if (out.on_main) note(`Nothing to land: ${out.on_main}. The card is closed.`, 8000);
-              else if (val === "keep") note(words && out.row
-                ? `Nothing lands, and the change is kept. Your words are on ${out.row.split("/").slice(1).join("/")}, which waits until you press LAND IT on it.`
-                : "Nothing lands. Its row stays as it is until you press LAND IT on it.", 6000);
-              else if (val === "yes" && isGate(a)) note("Landing it: the checks run first, about half an hour, and other landings wait.", 6000);
-              else if (words && out.row) note(`Your words went to ${out.row.split("/").slice(1).join("/")}.`, 5000);
-            }
-          } catch (err) {
-            refused(a.id, "the page's server didn't answer (it may be restarting): try again in a minute");
-          }
-          asksDrawn = "";
-          void refreshAsks();
-        });
-        card.append(b);
-      }
-      // DUPLICATE OF: a NO that names the other open card of the game this
-      // one makes again. Its row then waits on that card's row instead of
-      // going back to make the same card a third time (serve/runner.rs,
-      // duplicate_of).
-      const others = list.filter((x) => x.id !== a.id && !x.ran && (x.state === "open" || x.state === "yes") && (x.game ?? "") === (a.game ?? ""));
-      if (others.length) {
-        const d = el("select", "ask-duplicate");
-        d.title = "Say NO because another card already makes this change: this card's row waits for that one";
-        d.setAttribute("aria-label", "Refuse this card as a duplicate of another card");
-        d.append(new Option("DUPLICATE OF...", ""));
-        for (const x of others) {
-          const xm = (x.argv ?? []).indexOf("--message");
-          const xs = xm >= 0 ? String(x.argv[xm + 1] ?? "") : String(x.says ?? "");
-          const xw = xs.replace(new RegExp(`^${x.game ?? ""}\\s*:\\s*`, "i"), "").split(" Expect:")[0].trim();
-          const xr = askRow(x);
-          d.append(new Option(`${xr ? `${xr}: ` : ""}${xw.length > 70 ? `${xw.slice(0, 70)}...` : xw}`, x.id));
-        }
-        d.addEventListener("click", (ev) => ev.stopPropagation());
-        d.addEventListener("change", async () => {
-          const other = d.value;
-          if (!other) return;
-          for (const x of card.querySelectorAll("button, select")) x.disabled = true;
-          const words = t.value.trim() ? withSeen(t.value.trim()) : "";
-          try {
-            const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(answerBody("no", words, { duplicateOf: other })),
-            });
-            const out = await r.json().catch(() => ({}));
-            if (!r.ok) refused(a.id, `${out.error ?? r.status}`);
-            else {
-              askRefused.delete(a.id);
-              askWords.delete(a.id);
-              asksWording.delete(a.id);
-              note(out.on_main ? `Nothing to land: ${out.on_main}. The card is closed.` : "NO, as a duplicate: its row waits for the other card.", 5000);
-            }
-          } catch (err) {
-            refused(a.id, "the page's server didn't answer (it may be restarting): try again in a minute");
-          }
-          asksDrawn = "";
-          void refreshAsks();
-        });
-        card.append(d);
-      }
-      card.append(t);
+      send.addEventListener("click", () => void sendAnswer(a, "fix"));
+      const close = cardButton("card-quiet", "CLOSE THE BOX", "Closes the box and keeps what you wrote; nothing is sent", "fix-close");
+      close.addEventListener("click", () => { asksWording.delete(a.id); redraw(); });
+      const line = el("div", "card-fix-line");
+      line.append(send, close, el("span", "card-hint", boxHint(controls)));
+      fix.append(label, t, line);
+      card.append(fix);
     }
-    (asking(a) ? box : said).append(card);
-    if (typing === a.id) card.querySelector(".ask-words")?.focus();
   }
+
+  // MORE: the detail that crowded the card.
+  if (open) card.append(moreOf(a, c, { row, other, asking, sending }));
+
+  // The quieter line: KEEP IT AND FIX THIS..., NOT NEEDED ANY MORE, MORE.
+  const second = el("div", "card-second");
+  if (asking && controls.fix && !asksWording.has(a.id)) {
+    const b = cardButton("card-fix-open", `${controls.fix.word}...`, `${controls.fix.title}. Opens a box for your words; nothing is sent until you press its SEND`, "fix-open");
+    b.disabled = sending;
+    b.addEventListener("click", () => {
+      asksWording.add(a.id);
+      redraw();
+      [...document.querySelectorAll(".qcard")].find((x) => x.dataset.ask === a.id)?.querySelector(".card-words")?.focus();
+    });
+    second.append(b);
+  }
+  if (asking && controls.notNeeded) {
+    const b = cardButton("card-quiet", controls.notNeeded.word, controls.notNeeded.title, "not_needed");
+    b.disabled = sending;
+    b.addEventListener("click", () => void sendAnswer(a, "not_needed"));
+    second.append(b);
+    if (asksWording.has(a.id) || open) second.append(el("span", "card-hint", row
+      ? "Closes the card and its row with your words. No worker starts."
+      : "Closes the card with your words. Nothing is done."));
+  }
+  const more = cardButton("card-more-toggle", open ? "LESS" : "MORE", open ? "Close the detail" : "What changes, the checks, what was not checked and the command in full", "more");
+  more.setAttribute("aria-expanded", String(open));
+  more.addEventListener("click", () => {
+    if (asksOpen.has(a.id)) asksOpen.delete(a.id); else asksOpen.add(a.id);
+    redraw();
+  });
+  second.append(more);
+  card.append(second);
+  return card;
+}
+
+/** LOOK AT IT for a card: the row's clip set up on the screens. */
+function cardLook(r) {
+  const b = judgeButton(r);
+  b.dataset.control = "look";
+  return b;
+}
+
+/** A card's MORE: what changes, the checks and what was not checked (a
+ * gate's message in its parts), another card or hand-in on the same
+ * lines, what the person wrote, what its run said, where it came from,
+ * the command in full and, on a card still asking, DUPLICATE OF. */
+function moreOf(a, c, o) {
+  const more = el("div", "card-more");
+  more.append(el("span", "card-more-label", "MORE"));
+  const line = (label, text, cls = "") => {
+    const l = el("span", `card-more-line${cls ? ` ${cls}` : ""}`);
+    if (label) l.append(el("b", "", `${label}: `));
+    l.append(text);
+    more.append(l);
+  };
+  const parts = messageParts(argOf(a, "--message") || argOf(a, "-m"));
+  for (const [label, text] of parts) line(label, text, label === "Not checked" ? "muted" : "");
+  if (!parts.length && a.says) line("What it does", a.says);
+  // Another row's card or hand-in changes the same lines (serve/overlap.rs).
+  if (a.overlap_says) line("", a.overlap_says, "gold");
+  if (a.words) line("You wrote", a.words);
+  // A yes the gate said itself, with why (serve/runner.rs clips_only_yes).
+  if (a.answered_why) line("Not asked", `${a.answered_why}.`);
+  if (a.ran && a.ran.state !== "running") for (const l of a.ran.lines ?? []) line("", l, "muted");
+  else if (!a.ran && a.state === "yes") line("", "The loop's runner runs the yeses one at a time, in the order you said them, while it is on.", "muted");
+  if (o.other) line("", `This card is for ${o.other}${o.row ? `, item ${o.row}` : ""}: ${a.clip ? "its clip plays" : "it opens"} on ${o.other}'s page, not on ${session?.game ?? "this game"}'s.`, "muted");
+  else if (!o.row) line("", a.step ? `For step ${a.step}, no longer open.` : "Raised outside the loop: no quest-log item, no step.", "muted");
+  line("The command", commandLine(a), "muted");
+  line("Its whole id", a.id, "muted");
+  // DUPLICATE OF: a NO that names the other open card of the game this
+  // one makes again. Its row then waits on that card's row instead of
+  // going back to make the same card a third time (serve/runner.rs,
+  // duplicate_of).
+  const others = o.asking ? c.list.filter((x) => x.id !== a.id && !x.ran && (x.state === "open" || x.state === "yes") && (x.game ?? "") === (a.game ?? "")) : [];
+  if (others.length) {
+    const d = el("select", "card-duplicate");
+    d.title = "Say NO because another card already makes this change: this card's row waits for that one";
+    d.setAttribute("aria-label", "Refuse this card as a duplicate of another card");
+    d.dataset.control = "duplicate";
+    d.disabled = o.sending;
+    d.append(new Option("NO, A DUPLICATE OF...", ""));
+    for (const x of others) {
+      const xs = argOf(x, "--message") || String(x.says ?? "");
+      const xw = xs.replace(new RegExp(`^${x.game ?? ""}\\s*:\\s*`, "i"), "").split(" Expect:")[0].trim();
+      const xr = askRow(x);
+      d.append(new Option(`${x.short ? `${x.short} ` : ""}${xr ? `${xr}: ` : ""}${xw.length > 70 ? `${xw.slice(0, 70)}...` : xw}`, x.id));
+    }
+    d.addEventListener("change", () => { if (d.value) void sendAnswer(a, "no", { duplicateOf: d.value }); });
+    more.append(d);
+  }
+  return more;
 }
 
 // Your turn ------------------------------------------------------------
@@ -2703,11 +2781,8 @@ function loopIdle() {
   if (!v.halted && run.on && theirs.length) return null;
   const waits = [];
   for (const a of asksNow.filter((x) => !x.ran && x.state === "open")) {
-    const what = a.game ? `CARD: ${a.game.toUpperCase()} ${a.command ?? ""}` : `CARD: ${a.command ?? "a yes"}`;
-    waits.push({ label: what.trim(), title: `${a.says ?? ""}\nClick to open the card`, go: () => {
-      asksOpen.add(a.id);
-      asksDrawn = "";
-      void refreshAsks();
+    const what = a.game ? `CARD ${a.short ?? ""}: ${a.game.toUpperCase()} ${a.command ?? ""}` : `CARD ${a.short ?? ""}: ${a.command ?? "a yes"}`;
+    waits.push({ label: what.replace(/\s+/g, " ").trim(), title: `${a.says ?? ""}\nClick to go to the card`, go: () => {
       $("your-turn")?.scrollIntoView({ behavior: "smooth", block: "start" });
     } });
   }

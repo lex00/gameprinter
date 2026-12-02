@@ -7,7 +7,7 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their YES or NO |
+//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
 //! | `$GP_HOME/work/serve/page.json` | `{pid, port}`: the gp serve that answers the cards for this home, written when it starts |
 //!
@@ -277,9 +277,9 @@ pub fn is_gate(command: &str) -> bool {
     matches!(command, "model gate" | "tool gate")
 }
 
-/// One button of an open card: the word on it, the answer it sends
-/// (`yes`, `no`, or `keep`: a NO with `keep_going`, which lands nothing and
-/// keeps the row iterating) and what it does, for its title.
+/// One button of an open card: the word on it, the answer it sends to
+/// POST /api/asks/ID (`yes`, `no`, `fix`: KEEP IT AND FIX THIS, or
+/// `not_needed`: NOT NEEDED ANY MORE) and what it does, for its title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Button {
     pub word: String,
@@ -287,53 +287,89 @@ pub struct Button {
     pub title: &'static str,
 }
 
-/// The buttons of an open card for `command`, in the order the page shows
-/// them. The page draws them (gp serve's `/api/asks` gives them with each
-/// ask) and every word gp says about a card names them from here
-/// ([`button_words`]), so the two can't drift apart
-/// (gate-card-words-name-its-buttons). A gate's card says what its buttons
-/// do: LAND IT IN THE GAME (or IN GAME PRINTER), DON'T LAND IT YET and NO;
-/// any other card's are YES and NO.
-pub fn buttons(command: &str) -> Vec<Button> {
-    let no = |title| Button {
-        word: "NO".into(),
-        answer: "no",
-        title,
-    };
-    if !is_gate(command) {
-        return vec![
-            Button {
-                word: "YES".into(),
-                answer: "yes",
-                title: "Let your agent do this, once (with your words, if you wrote any)",
-            },
-            no("Your agent won't do this; with words, its row goes back to its worker with them"),
-        ];
+/// The kind of card `a` is, as its top line says it: POSE (a pose
+/// approval's landing, `approval`), GAME CHANGE (a model gate), TOOLS
+/// CHANGE (a tool gate), TRAIN (the train of handed-in patches), PAID
+/// PICTURES (a theme generate), else its command in capitals.
+pub fn kind_of(a: &Value) -> String {
+    let command = a["command"].as_str().unwrap_or("");
+    if command == "model gate" && a["approval"].is_object() {
+        return "POSE".to_owned();
     }
-    let place = if command == "tool gate" {
-        "GAME PRINTER"
-    } else {
-        "THE GAME"
-    };
+    kind(command)
+}
+
+/// [`kind_of`] from the command alone.
+pub fn kind(command: &str) -> String {
+    match command {
+        "model gate" => "GAME CHANGE".to_owned(),
+        "tool gate" => "TOOLS CHANGE".to_owned(),
+        "loop train" => "TRAIN".to_owned(),
+        "theme generate" => "PAID PICTURES".to_owned(),
+        "" => "YOUR YES".to_owned(),
+        c => c.to_uppercase(),
+    }
+}
+
+/// The word on the yes of a card of `kind`: it says what the yes does.
+fn yes_word(kind: &str) -> &'static str {
+    match kind {
+        "POSE" => "YES, USE IT",
+        "GAME CHANGE" | "TOOLS CHANGE" => "YES, LAND IT",
+        "TRAIN" => "YES, LAND THEM",
+        _ => "YES",
+    }
+}
+
+/// The buttons of an open card for `command`, in the order the page shows
+/// them: the two primary answers, YES (worded for the kind: YES, LAND IT on
+/// a gate's card) and NO, then the quieter two, KEEP IT AND FIX THIS and
+/// NOT NEEDED ANY MORE. The page draws them (gp serve's `/api/asks` gives
+/// them with each ask, [`buttons_json`]) and every word gp says about a
+/// card names them from here ([`button_words`]), so the two can't drift
+/// apart (gate-card-words-name-its-buttons). The owner, 2026-12-01: a card
+/// had no answer for "I already fixed this" and DON'T LAND IT YET with a
+/// fault in words led nowhere (GitHub issue 85).
+pub fn buttons(command: &str) -> Vec<Button> {
+    buttons_for(&kind(command))
+}
+
+fn buttons_for(kind: &str) -> Vec<Button> {
+    let gate = matches!(kind, "POSE" | "GAME CHANGE" | "TOOLS CHANGE" | "TRAIN");
     vec![
         Button {
-            word: format!("LAND IT IN {place}"),
+            word: yes_word(kind).to_owned(),
             answer: "yes",
-            title: "Run the checks and land it on main: about 30 minutes, and other landings wait behind it",
+            title: if gate {
+                "Run the checks and land it on main: other landings wait behind it"
+            } else {
+                "Let your agent do this, once"
+            },
         },
         Button {
-            word: "DON'T LAND IT YET".into(),
-            answer: "keep",
-            title: "Lands nothing: you like it for now and are still trying it. Its row waits, and no worker gates it, until you press LAND IT on the row",
+            word: "NO".into(),
+            answer: "no",
+            title: "Nothing is done and the change is dropped; with words, its row goes back to its worker to do it again as you say",
         },
-        no("Lands nothing; with words, its row goes back to its worker to change it as you say"),
+        Button {
+            word: "KEEP IT AND FIX THIS".into(),
+            answer: "fix",
+            title: "Nothing lands and the change is kept: a worker takes up what you write, on top of it",
+        },
+        Button {
+            word: "NOT NEEDED ANY MORE".into(),
+            answer: "not_needed",
+            title: "Closes the card and its row with your words. Nothing lands and no worker starts",
+        },
     ]
 }
 
-/// [`buttons`] as JSON, `[{word, answer, title}]`, for the page.
-pub fn buttons_json(command: &str) -> Value {
+/// The buttons of card `a` as JSON, `[{word, answer, title}]`, for the
+/// page: [`buttons`] with the yes worded for the card's own kind
+/// ([`kind_of`]: a pose's is YES, USE IT).
+pub fn buttons_json(a: &Value) -> Value {
     Value::Array(
-        buttons(command)
+        buttons_for(&kind_of(a))
             .into_iter()
             .map(|b| json!({"word": b.word, "answer": b.answer, "title": b.title}))
             .collect(),
@@ -341,15 +377,14 @@ pub fn buttons_json(command: &str) -> Value {
 }
 
 /// The words on a card's buttons for `command`, in a sentence: "YES and
-/// NO", or "LAND IT IN THE GAME, DON'T LAND IT YET or NO" with `last`
-/// "or".
+/// NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE under them" (a
+/// gate's yes is YES, LAND IT), with `last` between each pair.
 pub fn button_words(command: &str, last: &str) -> String {
-    let words: Vec<String> = buttons(command).into_iter().map(|b| b.word).collect();
-    match words.split_last() {
-        Some((end, [])) => end.clone(),
-        Some((end, rest)) => format!("{} {last} {end}", rest.join(", ")),
-        None => String::new(),
-    }
+    let w: Vec<String> = buttons(command).into_iter().map(|b| b.word).collect();
+    format!(
+        "{} {last} {}, with {} {last} {} under them",
+        w[0], w[1], w[2], w[3]
+    )
 }
 
 /// The page's YES or NO on an open ask.
@@ -364,28 +399,190 @@ pub const WORDS_MAX: usize = 2000;
 /// when there are any): what is wrong with what the card showed, or what to
 /// keep in mind with a yes.
 pub fn answer_with(home: &Path, id: &str, a: Answer, words: &str) -> Result<Value, String> {
+    answer_marked(home, id, a, words, &[])
+}
+
+/// The mark of a NO that keeps the change (KEEP IT AND FIX THIS).
+pub const KEEP_GOING: &str = "keep_going";
+/// The mark of a NO that closes the card and its row (NOT NEEDED ANY MORE).
+pub const NOT_NEEDED: &str = "not_needed";
+
+/// [`answer_with`], with `marks` set on the ask in the same write as the
+/// answer: what kind of NO it is ([`KEEP_GOING`], [`NOT_NEEDED`],
+/// `duplicate_of`). The marks were written after the answer, in a second
+/// write, and the runner could settle the row between the two as a plain
+/// NO, which sends it back to a worker: for NOT NEEDED ANY MORE that is
+/// the opposite of what the button says.
+pub fn answer_marked(
+    home: &Path,
+    id: &str,
+    a: Answer,
+    words: &str,
+    marks: &[(&str, Value)],
+) -> Result<Value, String> {
     update(home, id, |v| {
+        if !is_open(v, now_ms()) {
+            return Err(format!(
+                "this card was answered already, or is too old ({})",
+                v["state"].as_str().unwrap_or("?")
+            ));
+        }
         let words: String = words.trim().chars().take(WORDS_MAX).collect();
         if !words.is_empty() {
             v["words"] = json!(words);
-        }
-        if !is_open(v, now_ms()) {
-            return Err(format!(
-                "this ask was answered already, or is too old ({})",
-                v["state"].as_str().unwrap_or("?")
-            ));
         }
         v["state"] = json!(match a {
             Answer::Yes => "yes",
             Answer::No => "no",
         });
         v["answered_ms"] = json!(now_ms());
+        for (k, mark) in marks {
+            v[*k] = mark.clone();
+        }
         // Answered again after its yes came back unrun: it no longer says so.
         if let Some(o) = v.as_object_mut() {
             o.remove("came_back");
         }
         Ok(v.clone())
     })
+}
+
+/// Whether the person closed card `a` as not needed any more.
+pub fn is_not_needed(a: &Value) -> bool {
+    a["state"] == json!("no") && a[NOT_NEEDED] == json!(true)
+}
+
+/// The words the person wrote with KEEP IT AND FIX THIS on card `a`: what
+/// to fix on top of the kept change. None for any other answer, and for a
+/// kept card with no words (one answered before the button asked for them).
+pub fn fix_words(a: &Value) -> Option<&str> {
+    if a["state"] != json!("no") || a[KEEP_GOING] != json!(true) {
+        return None;
+    }
+    a["words"].as_str().map(str::trim).filter(|w| !w.is_empty())
+}
+
+/// The letters and digits of a card's short id: none that reads as another
+/// (no 0 or O, no 1, I or L).
+const SHORT_CHARS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+/// How long a short id is, unless another card in play has the same.
+pub const SHORT_LEN: usize = 4;
+/// The longest a short id grows on a clash.
+const SHORT_MAX: usize = 16;
+
+/// The first `n` characters of the code of ask `id`: made from the id's
+/// hash, so the same id always gives the same code, and a longer code
+/// starts with the shorter.
+pub fn short_code(id: &str, n: usize) -> String {
+    sha2::Sha256::digest(id.as_bytes())
+        .iter()
+        .take(n.min(SHORT_MAX))
+        .map(|b| SHORT_CHARS[usize::from(*b) % SHORT_CHARS.len()] as char)
+        .collect()
+}
+
+/// The shortest code of `id`, from [`SHORT_LEN`] characters, that `taken`
+/// doesn't hold.
+fn free_short(id: &str, taken: impl Fn(&str) -> bool) -> String {
+    (SHORT_LEN..SHORT_MAX)
+        .map(|n| short_code(id, n))
+        .find(|s| !taken(s))
+        .unwrap_or_else(|| short_code(id, SHORT_MAX))
+}
+
+/// A card's short id, such as K7Q2: what the page shows on it and what the
+/// person and an agent call it by ("card K7Q2"). The one [`make`] kept on
+/// the ask (`short`), else the first [`SHORT_LEN`] characters of its code
+/// (a card made before cards had one). The owner, 2026-12-01: a card had
+/// no visible name, so they described it by its question and the session
+/// guessed which one that was (GitHub issue 85).
+pub fn short_of(a: &Value) -> String {
+    match a["short"].as_str() {
+        Some(s) if !s.is_empty() => s.to_owned(),
+        _ => short_code(a["id"].as_str().unwrap_or(""), SHORT_LEN),
+    }
+}
+
+/// Whether a card is in play: it waits for the person's answer, holds
+/// their yes or runs on it.
+pub fn in_play(a: &Value, now: u64) -> bool {
+    is_open(a, now) || is_yes(a, now) || a["state"] == json!("running")
+}
+
+/// `cards` with each one's `short` set, no two alike: a card keeps the one
+/// it was made with; one made before cards had short ids gets its code,
+/// longer where another card of the list has the same (the older keeps the
+/// shorter).
+pub fn with_shorts(mut cards: Vec<Value>) -> Vec<Value> {
+    let mut order: Vec<usize> = (0..cards.len()).collect();
+    order.sort_by_key(|&i| {
+        let c = &cards[i];
+        (
+            c["short"].as_str().is_none_or(str::is_empty),
+            c["made_ms"].as_u64().unwrap_or(0),
+            c["id"].as_str().unwrap_or("").to_owned(),
+        )
+    });
+    let mut taken = std::collections::BTreeSet::new();
+    for i in order {
+        let s = match cards[i]["short"].as_str() {
+            Some(s) if !s.is_empty() => s.to_owned(),
+            _ => free_short(cards[i]["id"].as_str().unwrap_or(""), |s| taken.contains(s)),
+        };
+        taken.insert(s.clone());
+        cards[i]["short"] = json!(s);
+    }
+    cards
+}
+
+/// The id of the card `word` names: an ask's own id, or a card's short id
+/// in capitals or not ([`short_of`]; more of its code names it too). Among
+/// cards with the same short id the one in play is meant, else the newest.
+/// Err, in words, when no card has it or two cards in play do.
+pub fn resolve(home: &Path, word: &str) -> Result<String, String> {
+    let word = word.trim();
+    if read(home, word).is_some() {
+        return Ok(word.to_owned());
+    }
+    let w = word.to_ascii_uppercase();
+    let none = || format!("there's no card {word}");
+    if w.len() < SHORT_LEN || !w.bytes().all(|b| SHORT_CHARS.contains(&b)) {
+        return Err(none());
+    }
+    let now = now_ms();
+    let id_of = |v: &Value| v["id"].as_str().unwrap_or("").to_owned();
+    let (live, rest): (Vec<Value>, Vec<Value>) =
+        all(home).into_iter().partition(|v| in_play(v, now));
+    // As the page shows them: no two cards in play share a short id there.
+    let live = with_shorts(live);
+    let named = |v: &&Value| v["short"].as_str() == Some(w.as_str()) || short_of(v) == w;
+    let longer = |v: &&Value| short_code(v["id"].as_str().unwrap_or(""), SHORT_MAX).starts_with(&w);
+    let mut found: Vec<&Value> = live.iter().filter(named).collect();
+    if found.is_empty() {
+        found = live.iter().filter(longer).collect();
+    }
+    match found.as_slice() {
+        [one] => return Ok(id_of(one)),
+        [] => {}
+        many => {
+            return Err(format!(
+                "card {w} names {} cards in play ({}): say one by its whole id",
+                many.len(),
+                many.iter().map(|v| id_of(v)).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    // None in play: the newest that had it (`all` is newest first).
+    rest.iter()
+        .find(|v| named(v) || longer(v))
+        .map(id_of)
+        .ok_or_else(none)
+}
+
+/// [`resolve`] where the caller says its own "no such card": `word` itself
+/// when it names none.
+pub fn resolve_or(home: &Path, word: &str) -> String {
+    resolve(home, word).unwrap_or_else(|_| word.trim().to_owned())
 }
 
 /// Why a card whose yes nothing ran is open again, said on the card.
@@ -917,6 +1114,14 @@ pub fn make(home: &Path, n: &New) -> Result<Value, String> {
     }
     // Its own copy of its patch, which its yes's run reads ([`run_argv`]).
     let id = v["id"].as_str().unwrap_or_default().to_owned();
+    // Its short id, kept on it so it never changes: unlike that of every
+    // card in play now ([`short_of`]).
+    let taken: Vec<String> = all(home)
+        .iter()
+        .filter(|c| in_play(c, made) && c["id"] != json!(id))
+        .map(short_of)
+        .collect();
+    v["short"] = json!(free_short(&id, |s| taken.iter().any(|t| t == s)));
     if let Some(copy) = keep_patch(home, &id, n.argv) {
         v["patch"] = json!(copy);
     }
@@ -1467,7 +1672,7 @@ pub fn says(n: &New) -> String {
                         ""
                     };
                     format!(
-                        "What you will see: {see}. LAND IT puts this change in {into} once it passes the game's checks.{only}{files}"
+                        "What you will see: {see}. YES, LAND IT puts this change in {into} once it passes the game's checks.{only}{files}"
                     )
                 }
                 None => {
@@ -1601,26 +1806,160 @@ pub fn cost_of(dry: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A gate's card has LAND IT IN THE GAME (or IN GAME PRINTER), DON'T
-    /// LAND IT YET and NO, and the words name those; any other card's are
-    /// YES and NO (gate-card-words-name-its-buttons).
+    /// A card's buttons are its yes, worded for its kind (YES, LAND IT on
+    /// a gate's, YES, USE IT on a pose's), NO, KEEP IT AND FIX THIS and
+    /// NOT NEEDED ANY MORE, and the words gp says of a card name those
+    /// (gate-card-words-name-its-buttons). Before the card was built to
+    /// the mock of 2026-12-01 a gate's were LAND IT IN THE GAME, DON'T
+    /// LAND IT YET and NO.
     #[test]
     fn a_cards_buttons_and_the_words_naming_them_agree() {
         assert_eq!(
             button_words("model gate", "or"),
-            "LAND IT IN THE GAME, DON'T LAND IT YET or NO"
+            "YES, LAND IT or NO, with KEEP IT AND FIX THIS or NOT NEEDED ANY MORE under them"
         );
         assert_eq!(
-            button_words("tool gate", "and"),
-            "LAND IT IN GAME PRINTER, DON'T LAND IT YET and NO"
+            button_words("registry publish", "and"),
+            "YES and NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE under them"
         );
-        assert_eq!(button_words("registry publish", "and"), "YES and NO");
-        let answers: Vec<&str> = buttons("model gate").iter().map(|b| b.answer).collect();
-        assert_eq!(answers, ["yes", "keep", "no"]);
-        let page = buttons_json("tool gate");
-        assert_eq!(page[0]["word"], "LAND IT IN GAME PRINTER");
-        assert_eq!(page[1]["answer"], "keep");
-        assert_eq!(buttons_json("corpus import")[0]["word"], "YES");
+        let answers: Vec<&str> = buttons("tool gate").iter().map(|b| b.answer).collect();
+        assert_eq!(answers, ["yes", "no", "fix", "not_needed"]);
+        let page = buttons_json(&json!({"command": "tool gate"}));
+        assert_eq!(page[0]["word"], "YES, LAND IT");
+        assert_eq!(page[2]["answer"], "fix");
+        assert_eq!(
+            buttons_json(&json!({"command": "corpus import"}))[0]["word"],
+            "YES"
+        );
+        // The kind on the card's top line, and a pose's yes.
+        let pose = json!({"command": "model gate", "approval": {"theme": "hilltop"}});
+        assert_eq!(kind_of(&pose), "POSE");
+        assert_eq!(buttons_json(&pose)[0]["word"], "YES, USE IT");
+        assert_eq!(kind_of(&json!({"command": "model gate"})), "GAME CHANGE");
+        assert_eq!(kind_of(&json!({"command": "tool gate"})), "TOOLS CHANGE");
+        assert_eq!(
+            kind_of(&json!({"command": "registry publish"})),
+            "REGISTRY PUBLISH"
+        );
+    }
+
+    /// A card's short id (GitHub issue 85: a card had no name to call it
+    /// by): the same for the same ask every time, kept on the ask when it
+    /// is made, made of letters and digits that don't read as each other,
+    /// unlike every other card in play (longer on a clash), and it finds
+    /// its card wherever a card's id is taken, in capitals or not.
+    #[test]
+    fn a_cards_short_id_is_stable_and_unique_and_finds_its_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(short_code("1-aaaa", 4), short_code("1-aaaa", 4));
+        assert!(short_code("1-aaaa", 9).starts_with(&short_code("1-aaaa", 4)));
+        let mut made = Vec::new();
+        for i in 0..40 {
+            let argv = vec!["rooftop".to_owned(), format!("--n={i}")];
+            let v = make(home, &new(&argv, &[])).unwrap();
+            let short = v["short"].as_str().unwrap().to_owned();
+            assert!(short.len() >= SHORT_LEN, "{short}");
+            assert!(
+                short.bytes().all(|b| SHORT_CHARS.contains(&b))
+                    && !short.contains(['0', 'O', '1', 'I', 'L']),
+                "{short}"
+            );
+            made.push((v["id"].as_str().unwrap().to_owned(), short));
+        }
+        let shorts: std::collections::BTreeSet<&String> = made.iter().map(|(_, s)| s).collect();
+        assert_eq!(shorts.len(), made.len(), "no two open cards share one");
+        for (id, short) in &made {
+            // Read again from its file: it is the one it was made with.
+            assert_eq!(short_of(&read(home, id).unwrap()), *short);
+            assert_eq!(resolve(home, short).as_deref(), Ok(id.as_str()));
+            assert_eq!(
+                resolve(home, &short.to_lowercase()).as_deref(),
+                Ok(id.as_str())
+            );
+            assert_eq!(resolve(home, id).as_deref(), Ok(id.as_str()));
+        }
+        assert!(resolve(home, "ZZ").is_err());
+        assert_eq!(resolve_or(home, "no-such-card"), "no-such-card");
+
+        // A clash: a new card whose code starts as an open card's short id
+        // gets a longer one, and each still finds its own card.
+        let (first, taken) = made[0].clone();
+        let clash = free_short("x", |s| s == short_code("x", SHORT_LEN));
+        assert_eq!(clash, short_code("x", SHORT_LEN + 1));
+        // Cards made before cards had short ids (no `short` on file): the
+        // page's list gives each its code, the older the shorter on a clash.
+        let old = |id: &str, made_ms: u64| json!({"id": id, "made_ms": made_ms, "state": "open"});
+        let listed = with_shorts(vec![old("b", 2), old("a", 1), old("a", 3)]);
+        assert_eq!(listed[1]["short"], short_code("a", SHORT_LEN));
+        assert_eq!(listed[2]["short"], short_code("a", SHORT_LEN + 1));
+        assert_eq!(listed[0]["short"], short_code("b", SHORT_LEN));
+
+        // Answered and gone from play, its short id still finds it; a card
+        // in play with the same one is the one meant.
+        answer(home, &first, Answer::No).unwrap();
+        assert_eq!(resolve(home, &taken).as_deref(), Ok(first.as_str()));
+        let twin = json!({"id": "9999999999999-twin", "made_ms": now_ms(), "state": "open", "short": taken});
+        write(home, &twin).unwrap();
+        assert_eq!(resolve(home, &taken).as_deref(), Ok("9999999999999-twin"));
+    }
+
+    /// The kinds of NO are written with the answer, in one write, and a
+    /// card answered once can't be answered again (a second press while
+    /// the first is on its way changes nothing).
+    #[test]
+    fn a_nos_marks_are_written_with_it_and_a_card_is_answered_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let argv = vec!["rooftop".to_owned()];
+        let id = make(home, &new(&argv, &[])).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let said = answer_marked(
+            home,
+            &id,
+            Answer::No,
+            " fixed by hand ",
+            &[(NOT_NEEDED, json!(true))],
+        )
+        .unwrap();
+        assert_eq!(said["state"], "no");
+        assert!(is_not_needed(&said) && is_not_needed(&read(home, &id).unwrap()));
+        assert_eq!(said["words"], "fixed by hand");
+        assert_eq!(fix_words(&said), None);
+        // Answered: no second answer, and the second one's words and marks
+        // are not written.
+        let again = answer_marked(
+            home,
+            &id,
+            Answer::Yes,
+            "land it",
+            &[(KEEP_GOING, json!(true))],
+        );
+        assert!(again.unwrap_err().contains("answered already"));
+        let v = read(home, &id).unwrap();
+        assert_eq!(
+            (v["state"].as_str(), v["words"].as_str()),
+            (Some("no"), Some("fixed by hand"))
+        );
+        assert!(v.get(KEEP_GOING).is_none());
+
+        let argv = vec!["hilltop".to_owned()];
+        let id = make(home, &new(&argv, &[])).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let kept = answer_marked(
+            home,
+            &id,
+            Answer::No,
+            "the gate swings the wrong way",
+            &[(KEEP_GOING, json!(true))],
+        )
+        .unwrap();
+        assert_eq!(fix_words(&kept), Some("the gate swings the wrong way"));
+        assert!(!is_not_needed(&kept));
     }
 
     /// A run the runner started shows while it runs, past the time a
@@ -2014,7 +2353,7 @@ mod tests {
         let s = says(&n);
         assert_eq!(
             s,
-            "What you will see: the ball lands on frame 40. LAND IT puts this change in g once it passes the game's checks."
+            "What you will see: the ball lands on frame 40. YES, LAND IT puts this change in g once it passes the game's checks."
         );
         let many = "word ".repeat(400);
         let c = capped(&many);
@@ -2044,7 +2383,7 @@ mod tests {
         };
         assert_eq!(
             says(&n),
-            "What you will see: When a recording starts while the roofer is climbing, the ladder at the wall shows from its first picture, as in the original. LAND IT puts this change in rooftop once it passes the game's checks. Only clips that start in the middle of play change: a game played from power-on is as before."
+            "What you will see: When a recording starts while the roofer is climbing, the ladder at the wall shows from its first picture, as in the original. YES, LAND IT puts this change in rooftop once it passes the game's checks. Only clips that start in the middle of play change: a game played from power-on is as before."
         );
         // A card with no see is refused, and so is one with code in it.
         let s = |v: &[(&str, &str)]| -> Vec<(String, String)> {

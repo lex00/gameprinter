@@ -18,15 +18,16 @@ fn a_waiting_gate_card_s_step_names_its_buttons() {
     let (yes, press) = ask_waits(&gate);
     assert_eq!(
         press,
-        "Your agent waits for your yes: Land the jump. Press LAND IT IN THE GAME, DON'T LAND IT YET or NO on the card."
+        "Your agent waits for your yes: Land the jump. Press YES, LAND IT or NO, with KEEP IT AND FIX THIS or NOT NEEDED ANY MORE under them on the card."
     );
     let buttons = yes.buttons.unwrap();
-    assert_eq!(buttons[0]["word"], "LAND IT IN THE GAME");
-    assert_eq!(buttons[1]["answer"], "keep");
+    assert_eq!(buttons[0]["word"], "YES, LAND IT");
+    assert_eq!(buttons[2]["answer"], "fix");
+    assert_eq!(buttons[3]["answer"], "not_needed");
     let publish =
         json!({"id": "1-b", "command": "registry publish", "state": "open", "says": "Publish it."});
     let (yes, press) = ask_waits(&publish);
-    assert!(press.ends_with("Press YES or NO on the card."), "{press}");
+    assert!(press.contains("Press YES or NO, with "), "{press}");
     assert_eq!(yes.buttons.unwrap()[0]["word"], "YES");
 }
 

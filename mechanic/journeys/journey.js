@@ -518,9 +518,11 @@ export function mountJourney(box, kind, name, nav) {
       else {
         // The answer box, open on the card: its words go with YES or NO.
         const t = el("input", "ask-words");
-        // Its buttons are the status line's (`buttons`, gp_mcp::asks::buttons):
-        // a gate's LAND IT, DON'T LAND IT YET and NO, any other's YES and NO.
-        const given = (y.buttons ?? []).map((b) => [b.word, b.answer, b.title]);
+        // Its buttons are the status line's (`buttons`, gp_mcp::asks::buttons),
+        // the two primary answers only: YES (a gate's is YES, LAND IT) and
+        // NO. KEEP IT AND FIX THIS and NOT NEEDED ANY MORE are on the
+        // card on the game's own page.
+        const given = (y.buttons ?? []).filter((b) => b.answer === "yes" || b.answer === "no").map((b) => [b.word, b.answer, b.title]);
         const buttons = given.length ? given : [["YES", "yes", "Let your agent do this, once"], ["NO", "no", "Your agent won't do this"]];
         t.placeholder = `Say anything about this (goes with ${buttons.map(([w]) => w).join(" or ")})`;
         t.setAttribute("aria-label", "Your answer on this card");
@@ -532,8 +534,7 @@ export function mountJourney(box, kind, name, nav) {
           b.title = title;
           b.addEventListener("click", async () => {
             for (const x of card.querySelectorAll("button")) x.disabled = true;
-            const body = { answer: val === "keep" ? "no" : val };
-            if (val === "keep") body.keep_going = true;
+            const body = { answer: val };
             if (t.value.trim()) body.words = t.value.trim();
             try { await nav.api(`/api/asks/${encodeURIComponent(y.id)}`, body); } catch (e) { errors.set("ask", e.message ?? String(e)); }
             drawn = "";

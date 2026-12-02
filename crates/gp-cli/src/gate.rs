@@ -174,7 +174,12 @@ pub(crate) fn stands_on(home: &Path, ids: &[String], now: u64) -> StandsOn {
     let mut waiting = Vec::new();
     // A card replaced by another that holds its change (a pose approval's,
     // mechanic::approve_card) stands for the card that replaced it.
-    let mut todo: Vec<String> = ids.iter().rev().cloned().collect();
+    // Each by its id or its short id (gp_mcp::asks::resolve).
+    let mut todo: Vec<String> = ids
+        .iter()
+        .rev()
+        .map(|i| asks::resolve_or(home, i))
+        .collect();
     let mut seen = std::collections::BTreeSet::new();
     while let Some(id) = todo.pop() {
         if !seen.insert(id.clone()) {
@@ -1022,6 +1027,7 @@ pub(crate) fn stack_base(
     let mut below = tip.to_owned();
     let mut top = None;
     for id in after {
+        let id = &gp_mcp::asks::resolve_or(asks_home, id);
         let Some(ask) = gp_mcp::asks::read(asks_home, id) else {
             return Err(format!("card {id} isn't on file"));
         };

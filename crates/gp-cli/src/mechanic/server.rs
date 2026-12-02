@@ -4704,12 +4704,36 @@ mod tests {
         assert_eq!((status, body.as_str()), (200, "the card's game"));
     }
 
-    /// A card's words (mechanic/card-answer.test.mjs): the box on a card
-    /// has no send of its own, no ANSWER and no Enter; the words go with
-    /// LAND IT or YES, DON'T LAND IT YET or NO, in the request that answers
-    /// the card (GitHub issue 85: on 2026-12-01 words sent alone, "YES"
-    /// among them, went to the row's talk, the row went back to a worker
-    /// and the card stayed open). Skipped where there is no node.
+    /// A card as the page draws it (mechanic/card-draw.test.mjs): the part
+    /// of screen.js that draws the cards, run over a stand-in for the
+    /// page. A redraw keeps a card's open words box, its words, the cursor
+    /// and its open MORE; a second press while an answer is on its way
+    /// sends nothing; each control posts its own answer. Skipped where
+    /// there is no node.
+    #[test]
+    fn a_cards_open_box_and_words_survive_the_pages_redraw() {
+        let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/card-draw.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
+    /// A card's answers (mechanic/card-answer.test.mjs): which controls a
+    /// card offers and what each posts (YES, NO, KEEP IT AND FIX THIS,
+    /// which needs words, and NOT NEEDED ANY MORE), its kind, its question
+    /// and what MORE shows; the box on a card has no send of its own, and
+    /// its words go only with a button, in the request that answers the
+    /// card (GitHub issue 85). Skipped where there is no node.
     #[test]
     fn the_page_sends_a_cards_words_only_with_its_answer() {
         let test =

@@ -1315,6 +1315,30 @@ pub(crate) fn card_what(a: &Value) -> String {
 /// talks of the card. Each card moves its row once (`row_settled`), and only
 /// the newest card of a row does.
 fn settle_card_rows(home: &Path) {
+    settle_cards(home, None);
+}
+
+/// Card `id`'s row follows it now, as [`settle_card_rows`] would on the
+/// runner's next pass: for the page's answers that must not wait for it.
+/// NOT NEEDED ANY MORE closes the row before the person's words are
+/// written to its talk, since words on a row with no card in play and not
+/// done are an answer that starts a worker (crate::steps::row_open); KEEP
+/// IT AND FIX THIS sends it back while the answer is still on screen, and
+/// with the runner off all the same. Returns the row's status after, when
+/// the card has a row.
+pub(crate) fn settle_card_now(home: &Path, id: &str) -> Option<String> {
+    settle_cards(home, Some(id));
+    let a = gp_mcp::asks::read(home, id)?;
+    let (game, row) = ask_row(home, &a)?;
+    let f = home.join("mechanics").join(&game).join("queue.json");
+    crate::mechanic::session::read_queue(&f)
+        .iter()
+        .find(|r| r["mechanic"] == json!(row))
+        .and_then(|r| r["status"].as_str().map(str::to_owned))
+}
+
+/// [`settle_card_rows`], for every card or for card `only` alone.
+fn settle_cards(home: &Path, only: Option<&str>) {
     let now = gp_mcp::asks::now_ms();
     // Only cards made lately can still move a row, or be a row's newest.
     let recent = gp_mcp::asks::OPEN_FOR_MS + CARD_SETTLES_FOR_MS;
@@ -1331,6 +1355,9 @@ fn settle_card_rows(home: &Path) {
             continue;
         }
         let id = a["id"].as_str().unwrap_or("");
+        if only.is_some_and(|o| o != id) {
+            continue;
+        }
         let ran = a["ran"]["state"].as_str();
         let (kind, ended) = match (ran, a["state"].as_str()) {
             (Some("landed" | "passed" | "failed"), _) => {
@@ -1414,10 +1441,23 @@ fn settle_row_by_card_rows(
     let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(row)) else {
         return Ok(true);
     };
-    // DON'T LAND IT YET (a NO with keep_going): the row is iterating
-    // from now, so its worker's gates are refused (gp_mcp::iterating) even
-    // while one still works on it.
-    let keep_going = kind == "no" && a["keep_going"] == json!(true);
+    // NOT NEEDED ANY MORE closes the row whatever it was doing.
+    if kind == "no" && gp_mcp::asks::is_not_needed(a) {
+        close_not_needed(r, a, what);
+        return Ok(true);
+    }
+    // KEEP IT AND FIX THIS (a NO with keep_going and the person's words):
+    // the row goes back to a worker with them, on top of the kept change.
+    let fix = match kind {
+        "no" => gp_mcp::asks::fix_words(a),
+        _ => None,
+    };
+    // A kept card with no words (the page no longer sends one: KEEP IT AND
+    // FIX THIS needs words; a card answered DON'T LAND IT YET before that
+    // may still be on file): the row is iterating from now, so its
+    // worker's gates are refused (gp_mcp::iterating) even while one still
+    // works on it.
+    let keep_going = kind == "no" && a["keep_going"] == json!(true) && fix.is_none();
     if keep_going && r.get("iterating").is_none() {
         r["iterating"] = json!(KEPT_GOING);
         if r["status"] == json!("agent working") {
@@ -1429,9 +1469,13 @@ fn settle_row_by_card_rows(
     }
     // A row asking the person about its card once the card is gone has
     // nothing left to ask, so it follows the card however late it was set
-    // (settle_card_asks). The person's DON'T LAND IT YET parks it
+    // (settle_card_asks). The person's KEEP IT AND FIX THIS moves it
     // however it was changed since: it is their newest word on it.
-    if r["changed_ms"].as_u64().is_some_and(|c| c > ended) && !asks_of_card(r) && !keep_going {
+    if r["changed_ms"].as_u64().is_some_and(|c| c > ended)
+        && !asks_of_card(r)
+        && !keep_going
+        && fix.is_none()
+    {
         return Ok(true);
     }
     let note = r["note"].as_str().unwrap_or("");
@@ -1580,14 +1624,35 @@ fn settle_row_by_card_rows(
         "no" => duplicate_of(home, a, game, row),
         _ => None,
     };
-    let (status, note) = match &dup {
-        Some(d) => ("in line", d.note(what, words)),
-        None if keep_going => ("in line", kept_going_note(what, words)),
-        None => (status, note),
+    let short = gp_mcp::asks::short_of(a);
+    let (status, note) = match (&dup, fix) {
+        (Some(d), _) => ("in line", d.note(what, words)),
+        (None, Some(w)) => ("next", fix_note(&short, what, w)),
+        (None, None) if keep_going => ("in line", kept_going_note(what, words)),
+        (None, None) => (status, note),
     };
     let Some(o) = r.as_object_mut() else {
         return Ok(true);
     };
+    match fix {
+        Some(w) if dup.is_none() => {
+            // The card whose change the row's next worker starts from
+            // ([`put_kept`]), and nothing that would hold the row back.
+            o.insert(
+                "kept".into(),
+                json!({"card": a["id"], "short": short, "words": w, "at_ms": gp_mcp::asks::now_ms()}),
+            );
+            for k in ["parked", "parked_ms", "blocker", "waits_on", "waits_since"] {
+                o.remove(k);
+            }
+            o.insert("plain".into(), json!(fix_plain(w)));
+        }
+        // A landing has the kept change in it, and a NO drops it.
+        _ if matches!(kind, "landed" | "no") => {
+            o.remove("kept");
+        }
+        _ => {}
+    }
     if keep_going && dup.is_none() {
         // Parked from now (words before don't wake it; words after do, and
         // its worker may go on with anything but a gate).
@@ -1596,7 +1661,7 @@ fn settle_row_by_card_rows(
         o.insert("blocker".into(), json!("iterating"));
         o.remove("waits_on");
         o.remove("waits_since");
-        o.insert("plain".into(), json!(kept_going_plain(words)));
+        o.insert("plain".into(), json!(KEPT_GOING_PLAIN));
     }
     if let Some(d) = &dup {
         // Parked from now: words the person wrote before don't wake it.
@@ -1667,12 +1732,12 @@ fn card_shows_clip(a: &Value) -> bool {
     a["clip"].is_object()
 }
 
-/// Why a row is iterating once the person pressed DON'T LAND IT YET on
-/// its card (its `iterating` and `parked`).
+/// Why a row is iterating once a card of it was kept with no words (the
+/// card's DON'T LAND IT YET, before KEEP IT AND FIX THIS took its place;
+/// its `iterating` and `parked`).
 const KEPT_GOING: &str = "you said DON'T LAND IT YET on its card";
 
-/// The row's note after DON'T LAND IT YET on its card (`what`), with
-/// the person's words.
+/// The row's note after a card of it (`what`) was kept with no words.
 fn kept_going_note(what: &str, words: Option<&str>) -> String {
     let mut n = format!(
         "You said DON'T LAND IT YET to its card ({what}): nothing landed. The work stays where it is, and no worker gates it until you press LAND IT on this row; then it is gated as one patch, on one card."
@@ -1683,17 +1748,83 @@ fn kept_going_note(what: &str, words: Option<&str>) -> String {
     n
 }
 
-/// The row's plain words after DON'T LAND IT YET on its card. With words
-/// they carry them, and say the change is kept and waits: on 2026-12-01
-/// the owner wrote what was still wrong beside it and the row read "You
-/// said it looks good" (GitHub issue 85).
-fn kept_going_plain(words: Option<&str>) -> String {
-    match words {
-        Some(w) => format!(
-            "You said DON'T LAND IT YET and wrote \"{}\": the change is kept, nothing landed, and it waits for your LAND IT.",
-            crate::next::cut(w, 200)
-        ),
-        None => "You said it looks good: nothing landed, and it waits for your LAND IT.".to_owned(),
+/// The row's plain words after a card of it was kept with no words.
+const KEPT_GOING_PLAIN: &str =
+    "You said it looks good: nothing landed, and it waits for your LAND IT.";
+
+/// The row's note after KEEP IT AND FIX THIS on its card `short` (`what`)
+/// with the person's `words`: what its next worker reads first. On
+/// 2026-12-01 the owner wrote what was still wrong beside DON'T LAND IT
+/// YET, the row was parked and no worker took the fault up (GitHub issue
+/// 85).
+fn fix_note(short: &str, what: &str, words: &str) -> String {
+    format!(
+        "You said KEEP IT AND FIX THIS on its card {short} ({what}) and wrote: \"{words}\". Nothing landed and the change is kept: the loop takes it up again, starts from the kept change and fixes what you wrote."
+    )
+}
+
+/// The row's plain words after KEEP IT AND FIX THIS with `words`.
+fn fix_plain(words: &str) -> String {
+    format!(
+        "You said KEEP IT AND FIX THIS and wrote \"{}\": the change is kept, nothing landed, and a worker takes up what you wrote.",
+        crate::next::cut(words, 200)
+    )
+}
+
+/// What a row's note says once its card was closed as not needed.
+pub(crate) const NOT_NEEDED_NOTE: &str = "closed from its card: not needed any more";
+
+/// Row `r` after NOT NEEDED ANY MORE on its card `a` (`what`): done, with
+/// the person's words, whatever it was doing (in line, asking, with a
+/// target, or with a worker still on it, whose end leaves a done row as
+/// it is). Nothing lands, no worker starts on a done row, and the change
+/// its worker kept stays in its tree for the cleaner. The owner,
+/// 2026-12-01: "what button do i press if i feel i already fixed the
+/// sprites for an active card"; twice that day such a card was closed by
+/// hand, NO on the card and then the row set done (GitHub issue 85).
+fn close_not_needed(r: &mut Value, a: &Value, what: &str) {
+    if r["status"] == json!("done") {
+        return;
+    }
+    let short = gp_mcp::asks::short_of(a);
+    let words = a["words"].as_str().map(str::trim).filter(|w| !w.is_empty());
+    let mut note = format!(
+        "You said NOT NEEDED ANY MORE on its card {short} ({what}): {NOT_NEEDED_NOTE}. Nothing landed and no worker starts."
+    );
+    if let Some(w) = words {
+        note.push_str(&format!(" You wrote: \"{w}\"."));
+    }
+    let Some(o) = r.as_object_mut() else {
+        return;
+    };
+    if o.get("by") == Some(&json!("person")) && !o.contains_key("asked") {
+        let said = o.get("note").cloned().unwrap_or(json!(""));
+        o.insert("asked".into(), said);
+    }
+    o.insert("status".into(), json!("done"));
+    o.insert("note".into(), json!(note));
+    o.insert(
+        "plain".into(),
+        json!(match words {
+            Some(w) => format!(
+                "You closed it from its card as not needed any more, and wrote \"{}\".",
+                crate::next::cut(w, 200)
+            ),
+            None => "You closed it from its card as not needed any more.".to_owned(),
+        }),
+    );
+    for k in [
+        "worker",
+        "clip",
+        "kept",
+        "parked",
+        "parked_ms",
+        "blocker",
+        "waits_on",
+        "waits_since",
+        "awaiting_measure",
+    ] {
+        o.remove(k);
     }
 }
 
@@ -3502,6 +3633,86 @@ fn apply_and_commit(wt: &Path, file: &Path, text: &[u8], msg: &str) -> Result<()
     Ok(())
 }
 
+/// The change row `row` of `game` kept (its `kept`, from KEEP IT AND FIX
+/// THIS on its card) put on its new worker's tree `wt`: the card's patch
+/// applied to the files and the index, with no commit, so the worker's
+/// own patch from the commit its tree began on holds the kept change and
+/// the fix as one. The patch is copied to the worker's folder `dir`.
+/// Returns what the worker's record keeps of it, `{card, short, what,
+/// words, patch?, applied, why?}`, for its brief ([`kept_words`]); None
+/// for a row that kept nothing. A patch that doesn't apply (main moved
+/// under it) leaves the tree as it was, and the brief says so with where
+/// the patch is.
+fn put_kept(home: &Path, wt: &Path, dir: &Path, game: &str, row: &str) -> Option<Value> {
+    let f = home.join("mechanics").join(game).join("queue.json");
+    let kept = crate::mechanic::session::read_queue(&f)
+        .into_iter()
+        .find(|r| r["mechanic"] == json!(row))?["kept"]
+        .clone();
+    let id = kept["card"].as_str()?;
+    let a = gp_mcp::asks::read(home, id)?;
+    let mut out = json!({
+        "card": id,
+        "short": gp_mcp::asks::short_of(&a),
+        "what": card_what(&a),
+        "words": kept["words"],
+        "applied": false,
+    });
+    let text = match card_patch(home, game, &a) {
+        Ok(t) => t,
+        Err(e) => {
+            out["why"] = json!(e);
+            return Some(out);
+        }
+    };
+    let file = dir.join(format!("kept-{id}.patch"));
+    if let Err(e) = fs::create_dir_all(dir).and_then(|()| fs::write(&file, &text)) {
+        out["why"] = json!(format!("its patch couldn't be copied: {e}"));
+        return Some(out);
+    }
+    out["patch"] = json!(file);
+    let name = file.to_string_lossy().into_owned();
+    // All of it or none: git apply writes nothing when a part doesn't fit.
+    match git_in(wt, &["apply", "--index", "--whitespace=nowarn", &name]) {
+        Ok(_) => out["applied"] = json!(true),
+        Err(e) => {
+            let e = format!("{e:#}");
+            let e = e.lines().find(|l| l.contains("error")).unwrap_or(&e);
+            out["why"] = json!(e.trim());
+        }
+    }
+    Some(out)
+}
+
+/// The brief's words on the change the worker's row kept ([`put_kept`]).
+fn kept_words(kept: &Value) -> String {
+    let s = |k: &str| kept[k].as_str().unwrap_or("");
+    let lead = format!(
+        "The person looked at this row's last change on card {} ({}), pressed KEEP IT AND FIX THIS and wrote: \"{}\". Nothing of it landed.",
+        s("short"),
+        s("what"),
+        s("words")
+    );
+    let rest = if kept["applied"] == json!(true) {
+        format!(
+            "That change is in your worktree already: applied to its files and staged, not committed (its patch is {}). Don't make it again and don't take it out: fix what they wrote on top of it. Your patch is the kept change and your fix as one, made from the commit your worktree began on as this brief says, and it goes on a new card.",
+            s("patch")
+        )
+    } else if kept["patch"].is_string() {
+        format!(
+            "That change didn't go on your worktree ({}). Its patch is {}: read it, bring the change over by hand, then fix what they wrote on top of it. Your patch is the kept change and your fix as one, on a new card.",
+            s("why"),
+            s("patch")
+        )
+    } else {
+        format!(
+            "There is no patch of that change to start from ({}): what the card showed is where the row's work stands. Fix what they wrote, and raise a new card.",
+            s("why")
+        )
+    };
+    format!("{lead} {rest}")
+}
+
 /// The files a patch changes, each by its last part, as a tools row's file
 /// claim names them (crate::steps::file_claims).
 fn patch_files(text: &str) -> BTreeSet<String> {
@@ -4391,14 +4602,30 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
             Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
         }
     }
+    // A row whose card the person answered KEEP IT AND FIX THIS: its
+    // worker starts from the kept change, put on the tree after the
+    // patches above, so it fixes what they wrote on top of it.
+    if fresh
+        && let Some((game, row)) = row_of(&step)
+        && let Some(kept) = put_kept(&setup.home, &wt, &dir, &game, &row)
+    {
+        rec["kept"] = kept;
+        write(&setup.home, rec);
+    }
     let pending: Vec<Pending> = serde_json::from_value(rec["pending"].clone()).unwrap_or_default();
     let base = rec["base"].as_str().unwrap_or("main").to_owned();
     let row_game = row_of(&step).map(|(g, _)| g).unwrap_or_default();
-    let on_pending = if in_games {
+    let mut on_pending = if in_games {
         pending_words(&row_game, &pending, &base)
     } else {
         hand_in_words(&files, &pending, &base)
     };
+    if rec["kept"].is_object() {
+        if !on_pending.is_empty() {
+            on_pending.push('\n');
+        }
+        on_pending.push_str(&kept_words(&rec["kept"]));
+    }
     // A games step's gp writes (corpus import's clips, a probe's saves) go
     // to its own worktree, never into the person's checkout, which a
     // landing may be using; they reach it only through a gate, and the
@@ -5687,9 +5914,13 @@ mod tests {
 
     /// The owner's case (2026-11-23): a YES meant "this is what I want for
     /// this round" and began a 30-minute landing. DON'T LAND IT YET on a
-    /// gate's card lands nothing: the row is parked in line marked
+    /// gate's card landed nothing: the row is parked in line marked
     /// iterating, so its worker's gates are refused (gp_mcp::iterating),
-    /// even when its worker was still on it as the person answered.
+    /// even when its worker was still on it as the person answered. Since
+    /// the card was built to the mock of 2026-12-01 this is what a kept
+    /// card with no words does, which only a card answered before that can
+    /// be: one with words goes to a worker
+    /// (keep_it_and_fix_this_sends_the_row_to_a_worker_from_the_kept_change).
     #[test]
     fn looks_good_keep_going_parks_the_row_iterating_and_lands_nothing() {
         let t = tempfile::tempdir().unwrap();
@@ -5706,8 +5937,7 @@ mod tests {
         )
         .unwrap();
         let now = gp_mcp::asks::now_ms();
-        let kept =
-            json!({"state": "no", "answered_ms": now, "keep_going": true, "words": "nice tips"});
+        let kept = json!({"state": "no", "answered_ms": now, "keep_going": true});
         test_card(home, 1, now - 1000, "g", "tip-money", kept);
         test_card(
             home,
@@ -5734,7 +5964,7 @@ mod tests {
             note.contains("nothing landed") && note.contains("LAND IT"),
             "{note}"
         );
-        assert!(note.contains("You wrote: \"nice tips\""), "{note}");
+        assert_eq!(r["plain"], KEPT_GOING_PLAIN);
         // Its worker still on it: marked at once, parked once it stops.
         let w = row("clear-mugs");
         assert_eq!(w["status"], "agent working");
@@ -5749,25 +5979,60 @@ mod tests {
     }
 
     /// The owner's case (2026-12-01, GitHub issue 85): DON'T LAND IT YET
-    /// with words naming what was still wrong left the row saying "You
-    /// said it looks good". The row's plain words and note carry what they
-    /// wrote and say the change is kept and waits; the row is parked
-    /// iterating as before. With no words the plain line is as it was.
+    /// with words naming what was still wrong parked the row, said "You
+    /// said it looks good", and no worker took the fault up. KEEP IT AND
+    /// FIX THIS (a NO with keep_going and words) lands nothing, keeps the
+    /// change and sends the row to next at once with the words, naming the
+    /// card whose change it kept; the row's next worker's tree starts with
+    /// that change applied and staged, and its brief says what to fix on
+    /// top of it. (This takes the place of
+    /// dont_land_it_yet_with_words_says_them_and_not_looks_good, which
+    /// held the row parked.)
     #[test]
-    fn dont_land_it_yet_with_words_says_them_and_not_looks_good() {
+    fn keep_it_and_fix_this_sends_the_row_to_a_worker_from_the_kept_change() {
         let t = tempfile::tempdir().unwrap();
-        let home = t.path();
+        let home = &t.path().join("home");
         let f = home.join("mechanics/rooftop/queue.json");
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(
             &f,
             json!([
-                {"mechanic": "chimney-smoke", "status": "in line", "note": "Its card waits for your YES"},
+                {"mechanic": "chimney-smoke", "status": "in line", "note": "Its card waits for your YES",
+                    "parked": "its card is on your page", "blocker": "card", "parked_ms": 5},
                 {"mechanic": "gutter", "status": "in line", "note": "Its card waits for your YES"},
             ])
             .to_string(),
         )
         .unwrap();
+        // The worker's change, as the patch its card keeps.
+        let repo = t.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("roof.txt"), "tiles\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "a roof"]);
+        fs::write(repo.join("roof.txt"), "tiles\nsmoke\n").unwrap();
+        let diff = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .arg("diff")
+            .output()
+            .unwrap()
+            .stdout;
+        let patch = t.path().join("smoke.patch");
+        fs::write(&patch, &diff).unwrap();
+        git_in(&repo, &["checkout", "-q", "."]);
+        let head = || {
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        let began = head();
+
         let now = gp_mcp::asks::now_ms();
         let said = "the smoke rises now, but only its lower half fades";
         test_card(
@@ -5776,34 +6041,246 @@ mod tests {
             now - 1000,
             "rooftop",
             "chimney-smoke",
-            json!({"state": "no", "answered_ms": now, "keep_going": true, "words": said}),
+            json!({"state": "no", "answered_ms": now, "keep_going": true, "words": said, "short": "K7Q2",
+                "argv": ["--patch", patch, "-m", "rooftop: The chimney smokes. Expect: smoke"]}),
         );
+        assert_eq!(settle_card_now(home, "ask-1").as_deref(), Some("next"));
+        let row = |m: &str| -> Value {
+            crate::mechanic::session::read_queue(&f)
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap()
+        };
+        let r = row("chimney-smoke");
+        assert_eq!(r["status"], "next", "a worker takes it: {r}");
+        let note = r["note"].as_str().unwrap();
+        assert!(
+            note.contains(said) && note.contains("K7Q2") && note.contains("is kept"),
+            "{note}"
+        );
+        let plain = r["plain"].as_str().unwrap();
+        assert!(
+            plain.contains(said) && !plain.contains("looks good"),
+            "{plain}"
+        );
+        assert_eq!(r["kept"]["card"], "ask-1");
+        assert_eq!(r["kept"]["words"], said);
+        // Nothing holds it back: not parked, not iterating.
+        assert!(!crate::mechanic::is_parked(&r), "{r}");
+        assert!(
+            r.get("iterating").is_none() && r.get("blocker").is_none(),
+            "{r}"
+        );
+        let settings = gp_mcp::steps::settings(home);
+        assert!(crate::steps::row_open(&settings, "rooftop", &r, || None, || false).is_ok());
+        assert_eq!(
+            gp_mcp::asks::read(home, "ask-1").unwrap()["row_settled"],
+            json!(true)
+        );
+
+        // Its next worker's tree starts from the kept change: in its files
+        // and staged, with no commit, so one patch from where the tree
+        // began holds the change and the fix.
+        let dir = t.path().join("worker");
+        let kept = put_kept(home, &repo, &dir, "rooftop", "chimney-smoke").unwrap();
+        assert_eq!(kept["applied"], json!(true), "{kept}");
+        assert_eq!(
+            fs::read_to_string(repo.join("roof.txt")).unwrap(),
+            "tiles\nsmoke\n"
+        );
+        assert_eq!(head(), began);
+        let staged = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["diff", "--cached", &began])
+            .output()
+            .unwrap()
+            .stdout;
+        assert!(String::from_utf8_lossy(&staged).contains("+smoke"));
+        let words = kept_words(&kept);
+        assert!(
+            words.contains(said) && words.contains("card K7Q2") && words.contains("staged"),
+            "{words}"
+        );
+        // Where it doesn't go on (here: it is there already), the tree is
+        // as it was and the brief says where the patch is.
+        let again = put_kept(home, &repo, &dir, "rooftop", "chimney-smoke").unwrap();
+        assert_eq!(again["applied"], json!(false));
+        let words = kept_words(&again);
+        assert!(
+            words.contains("didn't go on") && words.contains("kept-ask-1.patch"),
+            "{words}"
+        );
+        // A row that kept nothing starts as before.
+        assert!(put_kept(home, &repo, &dir, "rooftop", "gutter").is_none());
+
+        // A worker still on the row when the person answers: it waits for
+        // the worker's end, then goes to next with the words all the same.
+        let mut q = crate::mechanic::session::read_queue(&f);
+        q[1]["status"] = json!("agent working");
+        crate::mechanic::session::write_queue(&f, &q).unwrap();
         test_card(
             home,
             2,
-            now - 999,
+            now - 900,
             "rooftop",
             "gutter",
-            json!({"state": "no", "answered_ms": now, "keep_going": true}),
+            json!({"state": "no", "answered_ms": now, "keep_going": true, "words": "it drips upward"}),
+        );
+        assert_eq!(
+            settle_card_now(home, "ask-2").as_deref(),
+            Some("agent working")
+        );
+        let mut q = crate::mechanic::session::read_queue(&f);
+        q[1]["status"] = json!("next");
+        q[1]["note"] = json!("its worker stopped");
+        crate::mechanic::session::write_queue(&f, &q).unwrap();
+        settle_card_rows(home);
+        let g = row("gutter");
+        assert_eq!(g["status"], "next");
+        assert!(
+            g["note"].as_str().unwrap().contains("it drips upward"),
+            "{g}"
+        );
+        assert_eq!(g["kept"]["card"], "ask-2");
+
+        // The row's new card lands: the kept change is in it, and the row
+        // keeps none.
+        test_card(
+            home,
+            3,
+            now - 800,
+            "rooftop",
+            "chimney-smoke",
+            json!({"state": "used", "ran": {"state": "landed", "done_ms": now + 60_000}}),
         );
         settle_card_rows(home);
-        let q = crate::mechanic::session::read_queue(&f);
-        let plain = q[0]["plain"].as_str().unwrap();
-        assert!(!plain.contains("looks good"), "{plain}");
+        let r = row("chimney-smoke");
+        assert_eq!(r["status"], "done", "{r}");
+        assert!(r.get("kept").is_none(), "{r}");
+    }
+
+    /// The owner's case (2026-12-01, GitHub issue 85): "what button do i
+    /// press if i feel i already fixed the sprites for an active card".
+    /// NOT NEEDED ANY MORE (a NO marked not_needed) closes the card and
+    /// sets its row done at once with the person's words, whatever the row
+    /// was doing: a row with a target isn't left in line for its measure,
+    /// and one its worker is still on is done too. Nothing lands, no step
+    /// opens for the row, and the card can't be answered a second time. A
+    /// card with no row just closes. A plain NO still sends its row back.
+    #[test]
+    fn not_needed_any_more_closes_the_card_and_its_row_and_starts_no_worker() {
+        use gp_mcp::asks;
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let f = home.join("mechanics/rooftop/queue.json");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(
+            &f,
+            json!([
+                {"mechanic": "gutter", "status": "in line", "note": "Its card waits for your YES",
+                    "target": "level 1 sprites at least 1 of 2", "parked": "its card is on your page",
+                    "blocker": "card", "kept": {"card": "ask-0"}},
+                {"mechanic": "weathervane", "status": "agent working", "worker": "loop-s1", "note": "card up"},
+                {"mechanic": "attic", "status": "in line", "note": "Its card waits for your YES"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let now = asks::now_ms();
+        let open = |n: u64, row: &str, short: &str| {
+            test_card(
+                home,
+                n,
+                now - 1000 + n,
+                "rooftop",
+                row,
+                json!({"state": "open", "short": short}),
+            );
+        };
+        let row = |m: &str| -> Value {
+            crate::mechanic::session::read_queue(&f)
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap()
+        };
+        let not_needed = [(asks::NOT_NEEDED, json!(true))];
+        open(1, "gutter", "M3TX");
+        asks::answer_marked(
+            home,
+            "ask-1",
+            asks::Answer::No,
+            "I fixed the gutter by hand",
+            &not_needed,
+        )
+        .unwrap();
+        assert_eq!(settle_card_now(home, "ask-1").as_deref(), Some("done"));
+        let r = row("gutter");
+        assert_eq!(r["status"], "done", "{r}");
+        let note = r["note"].as_str().unwrap();
         assert!(
-            plain.contains(said) && plain.contains("is kept") && plain.contains("waits"),
-            "{plain}"
-        );
-        let note = q[0]["note"].as_str().unwrap();
-        assert!(
-            note.contains(said) && note.contains("stays where it is"),
+            note.contains("I fixed the gutter by hand")
+                && note.contains(NOT_NEEDED_NOTE)
+                && note.contains("M3TX"),
             "{note}"
         );
-        // What the button does to the row is as before.
-        assert_eq!(q[0]["status"], "in line");
-        assert_eq!(q[0]["iterating"], KEPT_GOING);
-        assert!(crate::mechanic::is_parked(&q[0]));
-        assert!(q[1]["plain"].as_str().unwrap().contains("looks good"));
+        for k in ["parked", "blocker", "kept", "awaiting_measure"] {
+            assert!(r.get(k).is_none(), "{k}: {r}");
+        }
+        // No step opens for it, even with the person's words last in its
+        // talk (the page writes them there after the row is closed).
+        let settings = gp_mcp::steps::settings(home);
+        let last = || Some(json!({"by": "player", "text": "x", "at_ms": asks::now_ms() + 1000}));
+        assert!(crate::steps::row_open(&settings, "rooftop", &r, last, || false).is_err());
+        // The card is closed: it reads as a NO to whoever asked, it moved
+        // its row once, and no second answer is taken.
+        let card = asks::read(home, "ask-1").unwrap();
+        assert!(asks::is_not_needed(&card));
+        assert_eq!(card_stands(&card, asks::now_ms()), "no");
+        assert_eq!(card["row_settled"], json!(true));
+        assert!(asks::answer(home, "ask-1", asks::Answer::Yes).is_err());
+        assert!(asks::answer_marked(home, "ask-1", asks::Answer::No, "", &not_needed).is_err());
+        // The runner's own pass after it changes nothing.
+        settle_card_rows(home);
+        assert_eq!(row("gutter"), r);
+
+        // With no words, and a worker still on the row: done all the same.
+        open(2, "weathervane", "R9BD");
+        asks::answer_marked(home, "ask-2", asks::Answer::No, "", &not_needed).unwrap();
+        assert_eq!(settle_card_now(home, "ask-2").as_deref(), Some("done"));
+        let w = row("weathervane");
+        assert!(w["note"].as_str().unwrap().contains(NOT_NEEDED_NOTE), "{w}");
+        assert!(w.get("worker").is_none(), "{w}");
+        // Its worker's end moves only a row still marked agent working.
+        settle_row(
+            home,
+            "rooftop",
+            "weathervane",
+            "I went on and made it spin.",
+            None,
+        )
+        .unwrap();
+        assert_eq!(row("weathervane")["status"], "done");
+
+        // A plain NO is another answer: its row goes back to a worker.
+        open(3, "attic", "W4HN");
+        asks::answer_with(home, "ask-3", asks::Answer::No, "the window is too small").unwrap();
+        settle_card_rows(home);
+        assert_eq!(row("attic")["status"], "next");
+
+        // A card with no row (raised outside the loop) just closes.
+        let dir = asks::dir(home);
+        fs::write(
+            dir.join("ask-9.json"),
+            json!({"id": "ask-9", "made_ms": now, "state": "open", "command": "loop train"})
+                .to_string(),
+        )
+        .unwrap();
+        asks::answer_marked(home, "ask-9", asks::Answer::No, "", &not_needed).unwrap();
+        assert_eq!(settle_card_now(home, "ask-9"), None);
+        let train = asks::read(home, "ask-9").unwrap();
+        assert!(asks::is_not_needed(&train));
+        assert_eq!(train["row_settled"], json!(true));
     }
 
     /// The owner's case (2026-11-22): refusing a duplicate card sent its row
