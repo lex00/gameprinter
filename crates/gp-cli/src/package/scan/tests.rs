@@ -50,6 +50,85 @@ fn matches(text: &str, rom: &[u8]) -> Vec<rom_match::Match> {
     rom_match::scan_text(&nums, &groups, &idx, (nums.len() * 3).max(1) as f64)
 }
 
+/// The mark a kept scan is read under names the scan's rules: the number
+/// and the text of every file of the scan's own code, so a change of either
+/// is another mark and a build from the same code has the same. The list is
+/// held to the files there are, so a detector added in a new file cannot be
+/// left out of it.
+#[test]
+fn the_scans_mark_names_its_rules_number_and_every_file_of_its_own_code() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut there = vec!["package.rs".to_owned(), "package/scan.rs".to_owned()];
+    for e in fs::read_dir(src.join("package/scan")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        // The tests decide nothing a scan finds.
+        if name != "tests.rs" {
+            there.push(format!("package/scan/{name}"));
+        }
+    }
+    there.sort();
+    let named: Vec<&str> = super::SOURCES.iter().map(|(n, _)| *n).collect();
+    assert_eq!(named, there, "SOURCES names the scan's files, sorted");
+    for (name, text) in super::SOURCES {
+        assert_eq!(
+            fs::read(src.join(name)).unwrap(),
+            text,
+            "{name} is the file named"
+        );
+    }
+    // Every module of the scan is one of those files.
+    for line in include_str!("../scan.rs").lines() {
+        if let Some(m) = line
+            .strip_prefix("mod ")
+            .and_then(|m| m.strip_suffix(';'))
+            .filter(|m| *m != "tests")
+        {
+            assert!(
+                named.contains(&format!("package/scan/{m}.rs").as_str()),
+                "{m}"
+            );
+        }
+    }
+
+    let mark = super::mark_of(super::RULES, &super::SOURCES);
+    assert_eq!(super::rules_mark(), mark);
+    assert_eq!(
+        mark,
+        super::mark_of(super::RULES, &super::SOURCES),
+        "the same again"
+    );
+    assert!(mark.starts_with(&format!("{}:", super::RULES)), "{mark}");
+    assert_eq!(
+        mark.len(),
+        format!("{}:", super::RULES).len() + 32,
+        "{mark}"
+    );
+    assert_ne!(
+        mark,
+        super::mark_of(super::RULES + 1, &super::SOURCES),
+        "the number"
+    );
+    // One byte of any file changed, a file renamed, or one left out.
+    for k in 0..super::SOURCES.len() {
+        let mut changed = super::SOURCES[k].1.to_vec();
+        changed[0] ^= 1;
+        let mut other: Vec<(&str, &[u8])> = super::SOURCES.to_vec();
+        other[k].1 = &changed;
+        assert_ne!(mark, super::mark_of(super::RULES, &other), "{}", other[k].0);
+        let mut other: Vec<(&str, &[u8])> = super::SOURCES.to_vec();
+        other[k].0 = "package/scan/other.rs";
+        assert_ne!(mark, super::mark_of(super::RULES, &other), "renamed");
+        let mut other: Vec<(&str, &[u8])> = super::SOURCES.to_vec();
+        other.remove(k);
+        assert_ne!(mark, super::mark_of(super::RULES, &other), "left out");
+    }
+    // A name's end is not the next text's start.
+    assert_ne!(
+        super::mark_of(1, &[("ab", b"c".as_slice())]),
+        super::mark_of(1, &[("a", b"bc".as_slice())])
+    );
+}
+
 #[test]
 fn numbers_reads_literals_not_words_or_floats() {
     let n: Vec<i64> = rom_match::numbers(

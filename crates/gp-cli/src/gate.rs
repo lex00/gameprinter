@@ -720,9 +720,13 @@ struct ScanKey {
     /// LFS is its pointer, a few lines of text, until LFS writes the
     /// picture, and the scan reads the file as it is.
     files: String,
-    /// The gp that scans ([`gp_mark`]): a gp built again scans by its own
-    /// rules.
-    gp: String,
+    /// The rules the gp that scans goes by
+    /// (`crate::package::scan::rules_mark`): the number of the scan's rules
+    /// and the hash of the scan's own code. It was the gp file's path, size
+    /// and time, which every tool landing changes whatever it touches, so
+    /// each one threw every kept scan away and the next game landing
+    /// scanned its tip again (GitHub issue 103).
+    rules: String,
     /// The module compared with the ROMs, by its file's name, which is the
     /// hash of its hook code and kit ([`module_at`]); empty for none.
     module: String,
@@ -739,7 +743,7 @@ impl ScanKey {
             &self.rel,
             &self.commit,
             &self.files,
-            &self.gp,
+            &self.rules,
             &self.module,
             &self.roms.join(","),
         ] {
@@ -858,6 +862,11 @@ fn status_line_unread(line: &str) -> bool {
 /// untracked or ignored, but for `target` folders, which the scan skips),
 /// the package or the ROMs don't read, the module has no name.
 fn scan_key(c: &Ctx, game: &Path, module: Option<&Path>) -> Option<ScanKey> {
+    scan_key_with(c, game, module, crate::package::scan::rules_mark())
+}
+
+/// [`scan_key`] with `rules` as the mark of the scan's rules.
+fn scan_key_with(c: &Ctx, game: &Path, module: Option<&Path>, rules: &str) -> Option<ScanKey> {
     let rel = c.rel.to_string_lossy().into_owned();
     let commit = git(&c.tree, &["rev-parse", "HEAD"]).ok()?;
     let status = git(&c.tree, &["status", "--porcelain", "--ignored", "--", &rel]).ok()?;
@@ -884,7 +893,7 @@ fn scan_key(c: &Ctx, game: &Path, module: Option<&Path>) -> Option<ScanKey> {
         rel,
         commit,
         files: folder_mark(game)?,
-        gp: gp_mark(&this_gp().ok()?),
+        rules: rules.to_owned(),
         module,
         roms,
     })
@@ -6230,7 +6239,7 @@ mod scan_keep_tests {
             rel: "rooftop".into(),
             commit: "1111111111111111111111111111111111111111".into(),
             files: "aaaa".into(),
-            gp: "/bin/gp 100 5".into(),
+            rules: "1:0123".into(),
             module: "abcd.wasm".into(),
             roms: vec!["r1=h1".into(), "r2=h2".into()],
         }
@@ -6265,9 +6274,16 @@ mod scan_keep_tests {
                 },
             ),
             (
-                "the tools build",
+                "the number of the scan's rules",
                 ScanKey {
-                    gp: "/bin/gp 100 6".into(),
+                    rules: "2:0123".into(),
+                    ..key()
+                },
+            ),
+            (
+                "the scan's own code",
+                ScanKey {
+                    rules: "1:0124".into(),
                     ..key()
                 },
             ),
@@ -6387,6 +6403,119 @@ mod scan_keep_tests {
         ] {
             assert!(!status_line_unread(held), "{held}");
         }
+    }
+
+    /// The key of a real tree, made by [`scan_key`] in a made-up repo with a
+    /// made-up package that names no ROM: it is the same for the same tree
+    /// and rules, names nothing of the gp file that runs (so a tool landing
+    /// that leaves the scan's code alone leaves the kept scan), and is
+    /// another for other rules and for another tree.
+    #[test]
+    fn a_scans_key_holds_the_scans_rules_and_the_tree_and_nothing_of_the_gp_file() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let game = repo.join("g");
+        fs::create_dir_all(&game).unwrap();
+        let g = |args: &[&str]| {
+            let mut v = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+            v.extend_from_slice(args);
+            git(&repo, &v).unwrap()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        fs::write(game.join("package.toml"), "[package]\nname = \"g\"\n").unwrap();
+        fs::write(game.join("model.toml"), "a = 1\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "a"]);
+        let home = d.path().join("gate");
+        let c = Ctx {
+            repo: repo.clone(),
+            rel: PathBuf::from("g"),
+            copy: None,
+            tree: repo.clone(),
+            paths: Paths {
+                home: home.clone(),
+                store: home.join("store"),
+                roms: d.path().join("roms"),
+            },
+            home: home.clone(),
+            onto: "main".into(),
+            run: "gate".into(),
+            kit: d.path().join("kit"),
+            kit_hash: "kit1".into(),
+            stack_on: None,
+        };
+        let module = d.path().join("abcd.wasm");
+        let key = |rules: &str| scan_key_with(&c, &game, Some(&module), rules).unwrap();
+        let base: ScanBase = (BTreeMap::from([("model.toml".to_owned(), 1)]), 1);
+        let first = key("1:0123");
+        assert_eq!(first.rules, "1:0123");
+        assert_eq!(first.commit, g(&["rev-parse", "HEAD"]));
+        assert_eq!(first.module, "abcd.wasm");
+        keep_scan(&home, &first, &base);
+
+        // The gate's own key has this gp's mark of the scan's rules, and is
+        // the same each time it is made.
+        let own = scan_key(&c, &game, Some(&module)).unwrap();
+        assert_eq!(own.rules, crate::package::scan::rules_mark());
+        assert_eq!(
+            own.text(),
+            scan_key(&c, &game, Some(&module)).unwrap().text()
+        );
+        // Nothing of the gp file that runs is in it: not its path, nor its
+        // size and time as a pass names them. Another build of gp is
+        // another file, size and time, and the same key.
+        let gp = this_gp().unwrap();
+        let mark = gp_mark(&gp);
+        for text in [own.text(), first.text()] {
+            assert!(!text.contains(&mark), "{text}");
+            assert!(!text.contains(&*gp.to_string_lossy()), "{text}");
+            let name = gp.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(!text.contains(&name), "{text}");
+        }
+        let src = include_str!("gate.rs");
+        let at = src.find("\nfn scan_key_with(").unwrap();
+        let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+        for gone in ["gp_mark", "this_gp", "current_exe"] {
+            assert!(!body.contains(gone), "scan_key_with reads {gone}");
+        }
+        assert!(body.contains("rules: rules.to_owned(),"));
+        let at = src.find("\nfn scan_key(").unwrap();
+        let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+        assert!(
+            body.ends_with("scan_key_with(c, game, module, crate::package::scan::rules_mark())"),
+            "{body}"
+        );
+
+        // The same tree and rules: the kept scan is read.
+        assert_eq!(kept_scan(&home, &key("1:0123")), Some(base.clone()));
+        // Other rules, by the number or by the code: scan again.
+        assert!(kept_scan(&home, &key("2:0123")).is_none());
+        assert!(kept_scan(&home, &key("1:0124")).is_none());
+        // Another module: scan again.
+        let other = scan_key_with(&c, &game, Some(&d.path().join("abce.wasm")), "1:0123");
+        assert!(kept_scan(&home, &other.unwrap()).is_none());
+        // A file the commit does not hold: no key at all.
+        fs::write(game.join("notes.txt"), "x").unwrap();
+        assert!(scan_key_with(&c, &game, Some(&module), "1:0123").is_none());
+        // Another tree, the file committed: another key, even with a file
+        // of the same size changed and no file more.
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "b"]);
+        let second = key("1:0123");
+        assert_ne!(
+            (&second.commit, &second.files),
+            (&first.commit, &first.files)
+        );
+        assert!(kept_scan(&home, &second).is_none());
+        fs::write(game.join("model.toml"), "a = 2\n").unwrap();
+        g(&["commit", "-qam", "c"]);
+        let third = key("1:0123");
+        assert_eq!(third.files, second.files, "the same paths and sizes");
+        assert_ne!(third.commit, second.commit);
+        assert!(kept_scan(&home, &third).is_none());
+        // The first tree again (its commit checked out) reads its scan.
+        g(&["checkout", "-q", &first.commit]);
+        assert_eq!(kept_scan(&home, &key("1:0123")), Some(base));
     }
 }
 

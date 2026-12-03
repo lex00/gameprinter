@@ -64,7 +64,7 @@ A kept scan is used only under the same key (gate.rs `ScanKey`):
 
 - the game's folder and the commit the gate's tree is at;
 - each file on disk in the folder, by path and size, since a picture in Git LFS is a pointer file until LFS writes it;
-- the gp that scans (its path, size and time);
+- the rules the gp that scans goes by: the number of the scan's rules and the hash of the scan's own code, the files `package.rs`, `package/scan.rs` and `package/scan/` in gp-cli (`package::scan::rules_mark`), as that gp was built from them. A tool landing that leaves those files alone leaves the kept scans; a change in another file that changes what a scan finds raises the number (`package::scan::RULES`) by hand;
 - the module compared, by the hash of its hook code and kit;
 - each ROM the scan compares with, by the hash its package names and the hash of its bytes.
 

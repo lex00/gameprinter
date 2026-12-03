@@ -43,6 +43,55 @@ use crate::template::{self, lifted_digest, sha256_hex};
 
 use rom_match::{Match, Num, RomIndex};
 
+/// The number of the scan's rules, for what [`SOURCES`] does not hold. Raise
+/// it with a change in any other file (the asset lift, the ROM reading, the
+/// module's data parts) that makes a scan of the same folder, ROMs and
+/// module find something else: a kept scan is read only under the same
+/// [`rules_mark`]. A change in the scan's own files needs no new number,
+/// since their text is in the mark.
+pub(crate) const RULES: u32 = 1;
+
+/// The scan's own code, each file by its path under `src/` and its text as
+/// this gp was built from it: the package's reading, this file and the
+/// detectors. A test holds the list to the files there are.
+const SOURCES: [(&str, &[u8]); 5] = [
+    ("package.rs", include_bytes!("../package.rs")),
+    ("package/scan.rs", include_bytes!("scan.rs")),
+    ("package/scan/fields.rs", include_bytes!("scan/fields.rs")),
+    (
+        "package/scan/rom_match.rs",
+        include_bytes!("scan/rom_match.rs"),
+    ),
+    (
+        "package/scan/transcribe.rs",
+        include_bytes!("scan/transcribe.rs"),
+    ),
+];
+
+/// What names the rules this gp scans by: [`RULES`] and the hash of
+/// [`SOURCES`]. The model gate keeps a scan under it (gate.rs `ScanKey`) in
+/// place of the gp file's path, size and time, which every tool landing
+/// changed, whatever it touched (GitHub issue 103). Two builds from the same
+/// scan code have the same mark.
+pub(crate) fn rules_mark() -> &'static str {
+    static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| mark_of(RULES, &SOURCES))
+}
+
+/// [`rules_mark`] of `rules` and `sources`: the number, then the hash of
+/// each file's name and text, with their lengths so that none runs into
+/// the next.
+fn mark_of(rules: u32, sources: &[(&str, &[u8])]) -> String {
+    let mut h = blake3::Hasher::new();
+    for (name, text) in sources {
+        h.update(&(name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update(&(text.len() as u64).to_le_bytes());
+        h.update(text);
+    }
+    format!("{rules}:{}", &h.finalize().to_hex()[..32])
+}
+
 pub fn run(dir: &Path, given: &[PathBuf], wasm: &[PathBuf], paths: &Paths) -> Result<Outcome> {
     run_with(dir, given, wasm, paths, false)
 }
