@@ -22,11 +22,13 @@
 //! counts no problem.
 //!
 //! One more line, for gameprinter alone (GitHub issue 122): how many of
-//! the last day's commits on main got a green run of the workflow `check`
-//! ([`green_commits`], [`green_line`]), an OK line when at least half did
-//! and a LOW line otherwise. A LOW line is no PROBLEM: the share falls when
-//! pushes come in batches or runs are cancelled, which no tools row fixes,
-//! so nothing is filed and health's exit is not changed by it.
+//! the last day's commits on main are under a green run of the workflow
+//! `check`, their own or that of a later commit pushed with them
+//! ([`green_commits`], [`green_line`]), an OK line when at least half are
+//! and a LOW line otherwise. A LOW line is no PROBLEM: a check that fails
+//! is a PROBLEM of its own already, and runs cancelled or still going are
+//! nothing a tools row fixes, so nothing is filed and health's exit is not
+//! changed by it.
 
 use serde_json::{Value, json};
 use std::io::Read;
@@ -578,6 +580,7 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const DAY_RUNS: &str = "300";
 
 /// The last day's commits on main against GitHub's runs of [`CHECK`].
+/// Each commit is in exactly one of `covered`, `not_green` and `waiting`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Green {
     /// The commits on main in the day.
@@ -586,17 +589,42 @@ pub(crate) struct Green {
     /// commit pushed together with later ones has no run of its own:
     /// GitHub runs a push's last commit.
     pub with_run: usize,
-    /// Those with a run on them that concluded success.
+    /// Those with a run of their own that concluded success.
     pub green: usize,
+    /// Those under a green run: `green`, and those whose nearest settled
+    /// run after them, on a later commit of main, concluded success.
+    pub covered: usize,
+    /// Those under a failed run (their own, or the nearest settled run
+    /// after them) or with nothing but cancelled runs at or after them.
+    pub not_green: usize,
+    /// Those a run has yet to say of: a run at or after them is still
+    /// going, or there is none yet.
+    pub waiting: usize,
 }
 
-/// `commits` (full hashes) counted against `runs`, a `gh run list --json
-/// workflowName,headSha,status,conclusion` listing: a commit has a run
-/// when a run of [`CHECK`] names it as its head, and is green when one of
-/// those is completed with the conclusion success. A cancelled, failed or
-/// still going run is a run and not a green one; with two runs on one
-/// commit, one success makes it green. A run on a commit not in `commits`
-/// (an older one, or a run of another workflow) counts nowhere.
+/// `commits` (full hashes, main's first-parent line newest first, as
+/// [`main_commits_since`] gives them) counted against `runs`, a `gh run
+/// list --json workflowName,headSha,status,conclusion` listing.
+///
+/// A commit has a run when a run of [`CHECK`] names it as its head, and
+/// is green by its own run when one of those is completed with the
+/// conclusion success (one success among two runs is enough). GitHub runs
+/// only a push's last commit, and that run checked the tree every commit
+/// pushed with it is part of, so each commit takes the conclusion of the
+/// nearest settled run at or after it, walking from the newest:
+///
+/// - Its own run passed, or it has no settled run of its own and the
+///   nearest one after it passed: covered.
+/// - Its own run failed, or the nearest settled run after it failed: not
+///   green. A failed run stands for its own batch whatever passes later,
+///   since the failure was that commit's or its batch's.
+/// - A cancelled run and one still going settle nothing and pass over to
+///   the next later run. With no settled run at or after it, a commit
+///   waits while a run there is still going or none was made, and is not
+///   green when every run there was cancelled.
+///
+/// A run on a commit not in `commits` (an older one, or a run of another
+/// workflow) counts nowhere.
 pub(crate) fn green_commits(commits: &[String], runs: &Value) -> Green {
     let of = |sha: &str| {
         runs.as_array()
@@ -610,21 +638,43 @@ pub(crate) fn green_commits(commits: &[String], runs: &Value) -> Green {
         commits: commits.len(),
         with_run: 0,
         green: 0,
+        covered: 0,
+        not_green: 0,
+        waiting: 0,
     };
+    // What the runs on newer commits say so far: the nearest settled one
+    // (true for a pass), and with none, whether one is going or cancelled.
+    let mut later: Option<bool> = None;
+    let (mut going, mut cancelled) = (false, false);
     for c in commits {
         let mine = of(c);
+        let done = |r: &&Value| r["status"] == json!("completed");
+        let conclusion = |r: &&Value| r["conclusion"].as_str().unwrap_or("").to_owned();
         g.with_run += usize::from(!mine.is_empty());
-        g.green += usize::from(
-            mine.iter()
-                .any(|r| r["status"] == json!("completed") && r["conclusion"] == json!("success")),
-        );
+        if mine.iter().any(|r| done(r) && conclusion(r) == "success") {
+            g.green += 1;
+            later = Some(true);
+        } else if mine.iter().any(|r| done(r) && failed(&conclusion(r))) {
+            later = Some(false);
+        } else {
+            going |= mine.iter().any(|r| !done(r));
+            cancelled |= mine.iter().any(done);
+        }
+        match later {
+            Some(true) => g.covered += 1,
+            Some(false) => g.not_green += 1,
+            None if cancelled && !going => g.not_green += 1,
+            None => g.waiting += 1,
+        }
     }
     g
 }
 
 /// [`Green`] as health's words: Ok for an OK line, when at least half of
-/// the commits are green or there was no commit, and Err for a LOW line.
-/// Both say the three numbers: the commits, those with a run, those green.
+/// the commits are under a green run or there was no commit, and Err for a
+/// LOW line. Both say every number: the commits, those under a green run
+/// (by their own run and by a later commit's), those under a failed or
+/// cancelled run, those waiting, and those with a run of their own.
 pub(crate) fn green_line(g: Green, repo: Repo) -> Result<String, String> {
     let repo = repo.name();
     if g.commits == 0 {
@@ -632,22 +682,26 @@ pub(crate) fn green_line(g: Green, repo: Repo) -> Result<String, String> {
             "No commit came to main of {repo} in the last day, so none waits for a green {CHECK} on GitHub"
         ));
     }
-    let half = g.green * 2 >= g.commits;
+    let half = g.covered * 2 >= g.commits;
     let words = format!(
-        "{} of the last day's {} commit(s) on main of {repo} got a green {CHECK} on GitHub, {}: {} had a run of {CHECK} of their own (a commit pushed together with later ones has none), {} of them green",
-        g.green,
+        "{} of the last day's {} commit(s) on main of {repo} are under a green {CHECK} on GitHub, {} ({} by a run of their own, {} by the run of a later commit pushed with them); {} are under a failed or cancelled run; {} wait on a run; {} had a run of their own",
+        g.covered,
         g.commits,
         if half { "at least half" } else { "under half" },
-        g.with_run,
-        g.green
+        g.green,
+        g.covered - g.green,
+        g.not_green,
+        g.waiting,
+        g.with_run
     );
     if half { Ok(words) } else { Err(words) }
 }
 
 /// The commits of the checkout `repo`'s main made since `since_s` (seconds
-/// since 1970, by the committer's date), newest first: of origin/main,
-/// what GitHub has, and of the checkout's own main when it has no
-/// origin/main. None when git can't say.
+/// since 1970, by the committer's date), its first-parent line newest
+/// first, so each commit has the ones before it in the list as its later
+/// commits: of origin/main, what GitHub has, and of the checkout's own
+/// main when it has no origin/main. None when git can't say.
 pub(crate) fn main_commits_since(repo: &Path, since_s: u64) -> Option<Vec<String>> {
     let git = |args: &[&str]| {
         Command::new("git")
@@ -664,7 +718,7 @@ pub(crate) fn main_commits_since(repo: &Path, since_s: u64) -> Option<Vec<String
         .into_iter()
         .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some())?;
     let since = format!("--since=@{since_s} +0000");
-    let out = git(&["log", &since, "--format=%H", main])?;
+    let out = git(&["log", "--first-parent", &since, "--format=%H", main])?;
     Some(
         out.lines()
             .map(str::trim)
@@ -1390,73 +1444,92 @@ mod tests {
         );
     }
 
-    /// GitHub issue 122: the last day's commits on main counted against a
-    /// listing of the runs of check, as `gh run list --json` prints it. A
-    /// commit is green when a run of check on it concluded success, also
-    /// beside a cancelled one; a cancelled, failed or going run is a run
-    /// and not a green one; a commit pushed with later ones has no run.
+    /// GitHub issue 122: the last day's commits on main, newest first,
+    /// counted against a listing of the runs of check, as `gh run list
+    /// --json` prints it. A commit is under a green check by its own run
+    /// or by the nearest settled run on a later commit; a failed run
+    /// stands for its own batch whatever passes later; a cancelled run
+    /// and one still going pass over to the next later run.
     #[test]
     fn the_last_days_commits_are_counted_against_the_runs_of_check() {
         let runs: Value = serde_json::from_str(
             r#"[
-          {"workflowName": "check", "headSha": "a1", "status": "in_progress", "conclusion": ""},
-          {"workflowName": "check", "headSha": "b2", "status": "completed", "conclusion": "success"},
-          {"workflowName": "check", "headSha": "c3", "status": "completed", "conclusion": "cancelled"},
-          {"workflowName": "check", "headSha": "d4", "status": "completed", "conclusion": "failure"},
-          {"workflowName": "check", "headSha": "e5", "status": "completed", "conclusion": "cancelled"},
-          {"workflowName": "check", "headSha": "e5", "status": "completed", "conclusion": "success"},
-          {"workflowName": "check-web", "headSha": "f6", "status": "completed", "conclusion": "success"},
-          {"workflowName": "check", "headSha": "0ld", "status": "completed", "conclusion": "success"}
+          {"workflowName": "check", "headSha": "n1", "status": "in_progress", "conclusion": ""},
+          {"workflowName": "check", "headSha": "m1", "status": "queued", "conclusion": null},
+          {"workflowName": "check", "headSha": "k1", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check", "headSha": "j1", "status": "completed", "conclusion": "cancelled"},
+          {"workflowName": "check", "headSha": "h1", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check", "headSha": "g1", "status": "completed", "conclusion": "failure"},
+          {"workflowName": "check", "headSha": "d1", "status": "completed", "conclusion": "cancelled"},
+          {"workflowName": "check", "headSha": "d1", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check-web", "headSha": "d2", "status": "completed", "conclusion": "failure"},
+          {"workflowName": "check", "headSha": "0ld", "status": "completed", "conclusion": "failure"}
         ]"#,
         )
         .unwrap();
-        // Newest first, as git log gives them: f6 has only another
-        // workflow's run, and g7 was pushed with f6 and has none.
-        let commits: Vec<String> = ["a1", "b2", "c3", "d4", "e5", "f6", "g7"]
-            .iter()
-            .map(|c| (*c).to_owned())
-            .collect();
-        let g = green_commits(&commits, &runs);
+        let list = |c: &[&str]| -> Vec<String> { c.iter().map(|c| (*c).to_owned()).collect() };
+        let count = |c: &[&str]| green_commits(&list(c), &runs);
+        let green = |commits, with_run, green, covered, not_green, waiting| Green {
+            commits,
+            with_run,
+            green,
+            covered,
+            not_green,
+            waiting,
+        };
+        // A batch of four with a green run on its head, d1 (which also
+        // has a cancelled run): all four are under it. d2 has only
+        // another workflow's failed run, which counts nowhere.
+        let batch = ["d1", "d2", "d3", "d4"];
+        assert_eq!(count(&batch), green(4, 1, 1, 4, 0, 0));
         assert_eq!(
-            g,
-            Green {
-                commits: 7,
-                with_run: 5,
-                green: 2
-            }
+            green_line(count(&batch), Repo::Gameprinter),
+            Ok("4 of the last day's 4 commit(s) on main of gameprinter are under a green check on GitHub, at least half (1 by a run of their own, 3 by the run of a later commit pushed with them); 0 are under a failed or cancelled run; 0 wait on a run; 1 had a run of their own".to_owned())
         );
+        // A batch whose head run failed, g1, and the next push, h1, is
+        // green: the failed batch's three stay not green.
+        let failed_then_green = ["h1", "g1", "g2", "g3"];
+        assert_eq!(count(&failed_then_green), green(4, 2, 1, 1, 3, 0));
+        // A commit with a cancelled run of its own, j1, and the commit
+        // pushed with it, under a green later run, k1: both green.
+        let cancelled_then_green = ["k1", "j1", "j2"];
+        assert_eq!(count(&cancelled_then_green), green(3, 2, 1, 3, 0, 0));
+        // The newest commits: a run in progress, one queued, and the
+        // commit pushed with it wait. A newer commit with no run yet
+        // waits too.
+        assert_eq!(count(&["n1", "m1", "m2"]), green(3, 2, 0, 0, 0, 3));
+        assert_eq!(count(&["p1", "n1"]), green(2, 1, 0, 0, 0, 2));
+        // A cancelled run with nothing after it is not green, and with a
+        // run going after it it waits for that run.
+        assert_eq!(count(&["j1", "j2"]), green(2, 1, 0, 0, 2, 0));
+        assert_eq!(count(&["n1", "j1", "j2"]), green(3, 2, 0, 0, 0, 3));
+        // The whole day, newest first, and its line.
+        let day = [
+            "n1", "m1", "m2", "k1", "j1", "j2", "h1", "g1", "g2", "g3", "d1", "d2", "d3", "d4",
+        ];
+        let g = count(&day);
+        assert_eq!(g, green(14, 7, 3, 8, 3, 3));
+        assert_eq!(g.covered + g.not_green + g.waiting, g.commits);
         assert_eq!(
             green_line(g, Repo::Gameprinter),
-            Err("2 of the last day's 7 commit(s) on main of gameprinter got a green check on GitHub, under half: 5 had a run of check of their own (a commit pushed together with later ones has none), 2 of them green".to_owned())
+            Ok("8 of the last day's 14 commit(s) on main of gameprinter are under a green check on GitHub, at least half (3 by a run of their own, 5 by the run of a later commit pushed with them); 3 are under a failed or cancelled run; 3 wait on a run; 7 had a run of their own".to_owned())
         );
-        // Half is enough, and the three numbers are said the same way.
-        let four = green_commits(&commits[..4], &runs);
+        // Under half is LOW, decided on the covered count: 1 of 4.
         assert_eq!(
-            four,
-            Green {
-                commits: 4,
-                with_run: 4,
-                green: 1
-            }
+            green_line(count(&failed_then_green), Repo::Gameprinter),
+            Err("1 of the last day's 4 commit(s) on main of gameprinter are under a green check on GitHub, under half (1 by a run of their own, 0 by the run of a later commit pushed with them); 3 are under a failed or cancelled run; 0 wait on a run; 2 had a run of their own".to_owned())
         );
-        assert!(green_line(four, Repo::Gameprinter).is_err());
-        let half = green_commits(&commits[1..5], &runs);
+        // Half is enough: 2 of 4, one of them by a later commit's run.
+        assert!(green_line(count(&["k1", "j1", "g1", "g2"]), Repo::Gameprinter).is_ok());
+        // No run read: every commit waits, which is LOW. No commit: OK.
         assert_eq!(
-            green_line(half, Repo::Gameprinter),
-            Ok("2 of the last day's 4 commit(s) on main of gameprinter got a green check on GitHub, at least half: 4 had a run of check of their own (a commit pushed together with later ones has none), 2 of them green".to_owned())
+            green_commits(&list(&day), &json!([])),
+            green(14, 0, 0, 0, 0, 14)
         );
-        // No run read, and no commit.
+        assert!(green_line(green_commits(&list(&day), &json!(null)), Repo::Gameprinter).is_err());
+        assert_eq!(count(&[]), green(0, 0, 0, 0, 0, 0));
         assert_eq!(
-            green_commits(&commits, &json!([])),
-            Green {
-                commits: 7,
-                with_run: 0,
-                green: 0
-            }
-        );
-        assert!(green_line(green_commits(&commits, &json!(null)), Repo::Gameprinter).is_err());
-        assert_eq!(
-            green_line(green_commits(&[], &runs), Repo::Gameprinter),
+            green_line(count(&[]), Repo::Gameprinter),
             Ok("No commit came to main of gameprinter in the last day, so none waits for a green check on GitHub".to_owned())
         );
     }
