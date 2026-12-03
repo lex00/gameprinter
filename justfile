@@ -280,6 +280,13 @@ test:
         echo "tests: $GP_ROM_DIR holds files: empty it, since the tool's tests run with no ROM" >&2
         exit 1
     fi
+    # Every crate the lock names, for any platform, in cargo's cache: the
+    # tests of gp-kit's make and of the model gate run cargo metadata and
+    # cargo vendor --offline, which read them all, where a build downloads
+    # only what it compiles. GitHub's tests job, with a cache of its own,
+    # had no fiat-crypto (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
+    # Reads no network when they are all there.
+    cargo fetch --locked || exit
     exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --serial scripts/check/serial-tests.txt
 
 # Builds the docs site with its link and contrast checks, then the prose lint.

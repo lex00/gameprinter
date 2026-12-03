@@ -2074,6 +2074,44 @@ mod tests {
         assert!(recipe[at("export GP_ROM_DIR=")].contains("no-roms"));
     }
 
+    /// `just test` puts every crate the lock names in cargo's cache before
+    /// any test runs: gp-kit's make and the model gate's test run cargo
+    /// metadata --offline, which reads them all, and GitHub's tests job,
+    /// whose cache held only what its build compiled, failed on a crate of
+    /// another platform (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
+    #[test]
+    fn the_tests_lane_fetches_every_locked_crate_before_the_tests() {
+        let justfile = include_str!("../../../justfile");
+        let recipe: Vec<&str> = justfile
+            .lines()
+            .skip_while(|l| *l != "test:")
+            .skip(1)
+            .take_while(|l| l.starts_with("    ") || l.is_empty())
+            .map(str::trim)
+            .collect();
+        let fetch = recipe
+            .iter()
+            .position(|l| *l == "cargo fetch --locked || exit")
+            .unwrap_or_else(|| panic!("just test fetches no crates:\n{}", recipe.join("\n")));
+        let tests = recipe
+            .iter()
+            .position(|l| l.contains("scripts/check/test-binaries.py"))
+            .expect("just test runs the test binaries");
+        assert!(fetch < tests, "the fetch is after the tests start");
+        // The tests lane GitHub runs is that recipe.
+        let check_tests: Vec<&str> = justfile
+            .lines()
+            .skip_while(|l| *l != "_check-tests:")
+            .take_while(|l| !l.is_empty())
+            .collect();
+        assert!(
+            check_tests
+                .iter()
+                .any(|l| l.contains("exec scripts/check/step.sh test just --no-deps test")),
+            "{check_tests:?}"
+        );
+    }
+
     /// A FAIL line names the tests cargo says failed.
     #[test]
     fn a_patch_of_words_alone_lands_after_the_prose_lint_with_no_build() {
