@@ -27,8 +27,16 @@
 //! index and proves its copy against it file by file ([`copy_is_of`]), and
 //! the gate reads the same index after git says its tree is that and
 //! nothing more.
+//!
+//! The index's blob for a picture in Git LFS is its pointer, and a copy made
+//! where LFS's filter did not run holds that pointer too. A scan of it reads
+//! three lines of text and passes whatever the picture holds. So the scanner
+//! asks git which of the folder's paths are kept in LFS ([`lfs_paths`]),
+//! refuses a copy that holds a pointer at one ([`copy_pointers`]), and
+//! proves each such file to be the picture its pointer names (GitHub issue
+//! 132).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,6 +46,7 @@ use gp_evidence::Paths;
 use serde_json::{Value, json};
 
 use super::Package;
+use super::scan::lfs::pointer_oid;
 use crate::Outcome;
 
 /// The variable that names the folder a scan's result is kept in.
@@ -74,9 +83,12 @@ pub(crate) struct FolderKey {
 
 impl FolderKey {
     /// The key as text, each part with its length so that none runs into
-    /// the next.
+    /// the next. The first line is the form of the proof a scan makes of
+    /// its copy before it keeps anything ([`copy_is_of`]). It was `folder
+    /// scan` while a copy holding a Git LFS pointer for a picture was taken
+    /// as proved (GitHub issue 132), so nothing kept then has a key of now.
     pub(crate) fn text(&self) -> String {
-        let mut out = String::from("folder scan\n");
+        let mut out = String::from("folder scan 2\n");
         for part in [
             &self.asker,
             &self.content,
@@ -157,12 +169,79 @@ fn lfs_pointer(bytes: &[u8]) -> String {
     )
 }
 
+/// The paths under the folder `rel` of the repo that `repo` is in that
+/// git's index holds with the attribute `filter=lfs`, each as
+/// [`index_entries`] names it. None when git can't say. The whole repo is
+/// asked and the folder's paths taken from the answer, so no letter of `rel`
+/// is a pattern.
+pub(crate) fn lfs_paths(repo: &Path, rel: &str) -> Option<BTreeSet<String>> {
+    let rel = rel.trim_matches('/');
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-files", "-z", "--full-name", "--"])
+        .arg(":(top,attr:filter=lfs)")
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8(o.stdout)
+            .ok()?
+            .split_terminator('\0')
+            .filter_map(|p| p.strip_prefix(rel)?.strip_prefix('/'))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The files of the copy `dir` at a path of `lfs` ([`lfs_paths`]) that are a
+/// Git LFS pointer by their lines ([`pointer_oid`]): the copy was made where
+/// LFS's filter did not run.
+fn copy_pointers<'a>(dir: &Path, lfs: &'a BTreeSet<String>) -> Vec<&'a str> {
+    lfs.iter()
+        .filter(|rel| {
+            let p = dir.join(rel);
+            p.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 1024)
+                && fs::read(&p).is_ok_and(|b| pointer_oid(&b).is_some())
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Why a copy with `pointers` ([`copy_pointers`]) is not scanned.
+fn pointer_words(dir: &Path, rel: &str, pointers: &[&str]) -> String {
+    let named = &pointers[..pointers.len().min(5)];
+    format!(
+        "{} is a copy of what git's index holds for {rel}, and {} file{} git keeps in Git LFS {} a pointer in it where the picture belongs ({}{}). Git LFS's filter did not run when the copy was made. A scan would compare the pointer's text with the ROMs and say nothing of the picture, so nothing is scanned and nothing is kept. Commit where Git LFS works: `git lfs install` in the checkout, and `git lfs pull` when its LFS store doesn't have the pictures",
+        dir.display(),
+        pointers.len(),
+        if pointers.len() == 1 { "" } else { "s" },
+        if pointers.len() == 1 { "is" } else { "are" },
+        named.join(", "),
+        if pointers.len() > named.len() {
+            format!(" and {} more", pointers.len() - named.len())
+        } else {
+            String::new()
+        }
+    )
+}
+
 /// Whether the folder `dir` is a copy of `entries` and nothing more: it
 /// holds a plain file for each entry and no other file or link, and each
-/// file is its entry's blob, byte for byte, or the file whose Git LFS
-/// pointer is that blob (the pointer names the file's SHA-256 and size, so
-/// no other file has it). Every byte of the folder is read.
-pub(crate) fn copy_is_of(dir: &Path, entries: &BTreeMap<String, String>) -> bool {
+/// file is its entry's blob, byte for byte. A file at a path of `lfs`, the
+/// paths git keeps in Git LFS ([`lfs_paths`]), is instead the file whose
+/// pointer is that blob: the pointer names the file's SHA-256 and size, so
+/// no other file has it, and the pointer itself is not that file. Such a
+/// path whose blob is no pointer (a file committed before LFS kept it) is
+/// that blob byte for byte. Every byte of the folder is read.
+pub(crate) fn copy_is_of(
+    dir: &Path,
+    entries: &BTreeMap<String, String>,
+    lfs: &BTreeSet<String>,
+) -> bool {
     let walk = || -> Option<usize> {
         let mut seen = 0;
         let mut stack = vec![dir.to_owned()];
@@ -185,7 +264,13 @@ pub(crate) fn copy_is_of(dir: &Path, entries: &BTreeMap<String, String>) -> bool
                     .replace('\\', "/");
                 let id = entries.get(&rel)?;
                 let bytes = fs::read(e.path()).ok()?;
-                if blob_id(&bytes) != *id && blob_id(lfs_pointer(&bytes).as_bytes()) != *id {
+                let is = if lfs.contains(&rel) {
+                    blob_id(lfs_pointer(&bytes).as_bytes()) == *id
+                        || (blob_id(&bytes) == *id && pointer_oid(&bytes).is_none())
+                } else {
+                    blob_id(&bytes) == *id
+                };
+                if !is {
                     return None;
                 }
                 seen += 1;
@@ -361,7 +446,9 @@ pub fn scan_keeping(
     scan_keeping_for(dir, given, wasm, paths, game_roms, asked)
 }
 
-/// [`scan_keeping`] with who asks given. The index is read before the scan.
+/// [`scan_keeping`] with who asks given. The index is read before the scan,
+/// and a copy that holds a Git LFS pointer where the index keeps a picture
+/// is refused there ([`pointer_words`]): the scan fails and nothing is kept.
 /// After it the folder scanned is proved to be the index's files, every
 /// byte ([`copy_is_of`]), and the index is read again: the result is kept
 /// only when the proof holds and the index is as it was, so a scan of
@@ -377,9 +464,16 @@ fn scan_keeping_for(
 ) -> Result<Outcome> {
     let asked = asked.filter(|a| dir.ends_with(a.rel.trim_matches('/')));
     let before = asked.as_ref().and_then(|a| index_entries(&a.repo, &a.rel));
+    let lfs = asked.as_ref().and_then(|a| lfs_paths(&a.repo, &a.rel));
+    if let (Some(a), Some(lfs)) = (&asked, &lfs) {
+        let pointers = copy_pointers(dir, lfs);
+        if !pointers.is_empty() {
+            anyhow::bail!(pointer_words(dir, &a.rel, &pointers));
+        }
+    }
     let o = super::scan::run_with(dir, given, wasm, paths, game_roms)?;
-    if let (Some(a), Some(before)) = (&asked, before)
-        && copy_is_of(dir, &before)
+    if let (Some(a), Some(before), Some(lfs)) = (&asked, before, lfs)
+        && copy_is_of(dir, &before, &lfs)
         && index_entries(&a.repo, &a.rel).as_ref() == Some(&before)
         && let Some(key) = key_of(
             &before,
@@ -432,13 +526,29 @@ mod tests {
     const SKY: [u8; 4] = [7, 0xff, 0xfe, 9];
 
     /// A made-up repo with a made-up game's folder that names no ROM, all
-    /// of it in the index, in a made-up home. Its picture is committed as a
-    /// Git LFS pointer, written here by hand: no LFS runs.
+    /// of it in the index, in a made-up home. Its attributes keep a theme's
+    /// pictures in Git LFS, and its picture is committed as a Git LFS
+    /// pointer, written here by hand. No LFS runs: the repo's own config
+    /// turns the filter into one that changes nothing, whatever the
+    /// machine's config says.
     fn game(root: &Path) -> (PathBuf, PathBuf, Paths) {
         let repo = root.join("repo");
         let g = repo.join("rooftop");
         fs::create_dir_all(g.join("themes/dusk")).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("filter.lfs.clean", "cat"),
+            ("filter.lfs.smudge", "cat"),
+            ("filter.lfs.process", ""),
+            ("filter.lfs.required", "false"),
+        ] {
+            git(&repo, &["config", k, v]);
+        }
+        fs::write(
+            repo.join(".gitattributes"),
+            "*/themes/**/*.png filter=lfs diff=lfs merge=lfs -text\n",
+        )
+        .unwrap();
         fs::write(
             g.join("package.toml"),
             "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n",
@@ -673,49 +783,253 @@ mod tests {
     }
 
     /// A folder is a copy of the index's files only byte for byte, with a
-    /// picture in Git LFS as its pointer or as the picture the pointer
-    /// names, and with no file more or fewer.
+    /// picture in Git LFS as the picture its pointer names and never as the
+    /// pointer, and with no file more or fewer.
     #[test]
     fn a_copy_is_proved_against_the_index_byte_for_byte() {
         let t = tempfile::tempdir().unwrap();
         let (repo, g, _) = game(t.path());
         let entries = index_entries(&repo, "rooftop").unwrap();
-        assert!(copy_is_of(&g, &entries), "the tree, its picture a pointer");
+        let lfs = lfs_paths(&repo, "rooftop").unwrap();
+        assert_eq!(lfs.iter().collect::<Vec<_>>(), ["themes/dusk/sky.png"]);
+        assert_eq!(lfs_paths(&g, "rooftop/"), Some(lfs.clone()));
+        assert!(lfs_paths(t.path(), "rooftop").is_none(), "no repo");
+        assert!(
+            !copy_is_of(&g, &entries, &lfs),
+            "the tree, its picture a pointer (GitHub issue 132)"
+        );
         let c = copy(&g, &t.path().join("staged"));
-        assert!(copy_is_of(&c, &entries), "the copy, its picture a picture");
+        assert!(
+            copy_is_of(&c, &entries, &lfs),
+            "the copy, its picture a picture"
+        );
+        // A path git keeps outside LFS is its blob and nothing else: the
+        // pointer's text is that file, and the file the text names is not.
+        let none = BTreeSet::new();
+        assert!(copy_is_of(&g, &entries, &none));
+        assert!(!copy_is_of(&c, &entries, &none));
 
         let sky = c.join("themes/dusk/sky.png");
         fs::write(&sky, [7u8, 0xff, 0xfe, 8]).unwrap();
         assert!(
-            !copy_is_of(&c, &entries),
+            !copy_is_of(&c, &entries, &lfs),
             "another picture of the same size"
         );
         fs::write(&sky, lfs_pointer(&[7u8, 0xff, 0xfe, 8])).unwrap();
-        assert!(!copy_is_of(&c, &entries), "another picture's pointer");
+        assert!(!copy_is_of(&c, &entries, &lfs), "another picture's pointer");
         fs::write(&sky, SKY).unwrap();
-        assert!(copy_is_of(&c, &entries));
+        assert!(copy_is_of(&c, &entries, &lfs));
 
         fs::write(c.join("model.toml"), "a = 2\n").unwrap();
-        assert!(!copy_is_of(&c, &entries), "a byte of a text file");
+        assert!(!copy_is_of(&c, &entries, &lfs), "a byte of a text file");
         fs::write(c.join("model.toml"), "a = 1\n").unwrap();
         fs::write(c.join("extra.toml"), "").unwrap();
-        assert!(!copy_is_of(&c, &entries), "a file the index doesn't hold");
+        assert!(
+            !copy_is_of(&c, &entries, &lfs),
+            "a file the index doesn't hold"
+        );
         fs::remove_file(c.join("extra.toml")).unwrap();
         fs::create_dir_all(c.join("ext/target")).unwrap();
         fs::write(c.join("ext/target/built"), "x").unwrap();
-        assert!(!copy_is_of(&c, &entries), "nor one in a target folder");
+        assert!(
+            !copy_is_of(&c, &entries, &lfs),
+            "nor one in a target folder"
+        );
         fs::remove_file(c.join("ext/target/built")).unwrap();
-        assert!(copy_is_of(&c, &entries), "empty folders are no file");
+        assert!(copy_is_of(&c, &entries, &lfs), "empty folders are no file");
         fs::remove_file(c.join("model.toml")).unwrap();
-        assert!(!copy_is_of(&c, &entries), "a file missing");
+        assert!(!copy_is_of(&c, &entries, &lfs), "a file missing");
         fs::write(c.join("model.toml"), "a = 1\n").unwrap();
         #[cfg(unix)]
         {
             fs::remove_file(c.join("model.toml")).unwrap();
             std::os::unix::fs::symlink(g.join("model.toml"), c.join("model.toml")).unwrap();
-            assert!(!copy_is_of(&c, &entries), "a link to the right bytes");
+            assert!(!copy_is_of(&c, &entries, &lfs), "a link to the right bytes");
         }
-        assert!(!copy_is_of(&t.path().join("none"), &entries));
+        assert!(!copy_is_of(&t.path().join("none"), &entries, &lfs));
+
+        // A picture committed as its own bytes at a path LFS keeps (the
+        // made-up filter changes nothing) is those bytes in a copy.
+        fs::write(g.join("themes/dusk/sky.png"), SKY).unwrap();
+        git(&repo, &["add", "-A"]);
+        let raw = index_entries(&repo, "rooftop").unwrap();
+        let c = copy(&g, &t.path().join("raw"));
+        assert!(copy_is_of(&c, &raw, &lfs), "a picture never in LFS");
+        fs::write(c.join("themes/dusk/sky.png"), lfs_pointer(&SKY)).unwrap();
+        assert!(!copy_is_of(&c, &raw, &lfs), "and not its pointer");
+    }
+
+    /// The made-up game with a text file outside LFS that holds the three
+    /// lines of a pointer, staged, and a copy of it all at `to`.
+    fn game_with_pointer_text(root: &Path, to: &str) -> (PathBuf, PathBuf, PathBuf, Paths) {
+        let (repo, g, paths) = game(root);
+        fs::write(g.join("notes.txt"), lfs_pointer(b"a note on pointers")).unwrap();
+        git(&repo, &["add", "-A"]);
+        let c = copy(&g, &root.join(to));
+        fs::copy(g.join("notes.txt"), c.join("notes.txt")).unwrap();
+        (repo, g, c, paths)
+    }
+
+    /// The hook's copy made where LFS's filter did not run holds each
+    /// picture as its pointer, which is the index's blob. Its scan fails
+    /// with the way out and keeps nothing (GitHub issue 132). The copy with
+    /// the picture is kept as before, one with other bytes of the same size
+    /// is scanned and not kept, and a text file git keeps outside LFS that
+    /// holds a pointer's three lines is left as the text it is.
+    #[test]
+    fn a_copy_with_a_pointer_where_lfs_keeps_a_picture_fails_its_scan_and_keeps_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let (repo, g, c, paths) = game_with_pointer_text(t.path(), "staged");
+        let keep_dir = t.path().join("gate/scans/folders");
+        let asked = || {
+            Some(Asked {
+                keep: keep_dir.clone(),
+                asker: "run-1".to_owned(),
+                repo: repo.clone(),
+                rel: "rooftop".to_owned(),
+            })
+        };
+        let gates = || folder_key(&repo, "rooftop", &g, &paths.roms, "run-1").unwrap();
+        let sky = c.join("themes/dusk/sky.png");
+
+        fs::write(&sky, lfs_pointer(&SKY)).unwrap();
+        let why = scan_keeping_for(&c, &[], &[], &paths, true, asked())
+            .err()
+            .expect("a copy with a pointer for a picture is not scanned")
+            .to_string();
+        assert!(why.contains("themes/dusk/sky.png"), "{why}");
+        assert!(!why.contains("notes.txt"), "{why}");
+        assert!(
+            why.contains("git lfs pull") && why.contains("git lfs install"),
+            "{why}"
+        );
+        assert!(!keep_dir.exists(), "nothing kept");
+        assert!(!passed(&keep_dir, &gates()));
+        // Not asked to keep, the same copy is scanned as any folder outside
+        // a repo is: there is no index to ask.
+        assert!(scan_keeping_for(&c, &[], &[], &paths, true, None).is_ok());
+
+        fs::write(&sky, [7u8, 0xff, 0xfe, 8]).unwrap();
+        let o = scan_keeping_for(&c, &[], &[], &paths, true, asked()).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(!keep_dir.exists(), "other bytes of the same size: not kept");
+
+        fs::write(&sky, SKY).unwrap();
+        let o = scan_keeping_for(&c, &[], &[], &paths, true, asked()).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(
+            passed(&keep_dir, &gates()),
+            "the picture, and the pointer's lines in a text file"
+        );
+    }
+
+    /// A pass kept while a copy with pointers was taken as proved is under
+    /// the first form of the key, `folder scan`. It is not read: not where
+    /// it was written, and not when the same words lie in the file a key of
+    /// now names.
+    #[test]
+    fn a_pass_kept_under_the_first_form_of_the_key_is_not_taken() {
+        let t = tempfile::tempdir().unwrap();
+        let now = key().text();
+        let first = now.replacen("folder scan 2\n", "folder scan\n", 1);
+        assert_ne!(first, now, "the key's form has a number");
+        let old = json!({"key": first, "at": "2026-12-03T00:00:00Z", "exit": 0, "rewrite": 0})
+            .to_string();
+        let h = blake3::hash(first.as_bytes()).to_hex();
+        fs::write(t.path().join(format!("{}.json", &h[..32])), &old).unwrap();
+        assert!(!passed(t.path(), &key()), "where the first form kept it");
+        fs::write(file_of(t.path(), &key()), &old).unwrap();
+        assert!(!passed(t.path(), &key()), "under a key of now");
+        keep(t.path(), &key(), 0, 0);
+        assert!(passed(t.path(), &key()));
+    }
+
+    /// The same with real Git LFS, the copy made as the hook makes it, by
+    /// `git checkout-index`: with LFS's filter the copy holds the picture
+    /// and its pass is kept, and with the filter turned off it holds the
+    /// pointer and its scan fails. Skipped where git-lfs isn't installed.
+    #[test]
+    fn with_git_lfs_a_copy_checked_out_without_the_filter_is_refused() {
+        let has_lfs = Command::new("git")
+            .args(["lfs", "version"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_lfs {
+            eprintln!("git-lfs isn't installed: skipped");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        let g = repo.join("rooftop");
+        fs::create_dir_all(g.join("themes/dusk")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["lfs", "install", "--local"]);
+        fs::write(
+            repo.join(".gitattributes"),
+            "*/themes/**/*.png filter=lfs diff=lfs merge=lfs -text\n",
+        )
+        .unwrap();
+        fs::write(
+            g.join("package.toml"),
+            "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(g.join("themes/dusk/sky.png"), SKY).unwrap();
+        git(&repo, &["add", "-A"]);
+        let home = t.path().join("home");
+        let paths = Paths {
+            home: home.clone(),
+            store: home.join("store"),
+            roms: t.path().join("roms"),
+        };
+        let keep_dir = t.path().join("gate/scans/folders");
+        let asked = || {
+            Some(Asked {
+                keep: keep_dir.clone(),
+                asker: "run-1".to_owned(),
+                repo: repo.clone(),
+                rel: "rooftop".to_owned(),
+            })
+        };
+        let out = |to: &str, off: bool| {
+            let prefix = format!("{}/", t.path().join(to).display());
+            let mut args = Vec::new();
+            if off {
+                args.extend([
+                    "-c",
+                    "filter.lfs.smudge=cat",
+                    "-c",
+                    "filter.lfs.process=",
+                    "-c",
+                    "filter.lfs.required=false",
+                ]);
+            }
+            args.extend(["checkout-index", "-a", "--prefix", &prefix]);
+            git(&repo, &args);
+            t.path().join(to).join("rooftop")
+        };
+
+        let c = out("unfiltered", true);
+        let sky = fs::read(c.join("themes/dusk/sky.png")).unwrap();
+        assert_eq!(
+            sky,
+            lfs_pointer(&SKY).as_bytes(),
+            "the copy has the pointer"
+        );
+        let why = scan_keeping_for(&c, &[], &[], &paths, true, asked())
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(why.contains("themes/dusk/sky.png"), "{why}");
+        assert!(!keep_dir.exists(), "nothing kept");
+
+        let c = out("filtered", false);
+        assert_eq!(fs::read(c.join("themes/dusk/sky.png")).unwrap(), SKY);
+        let o = scan_keeping_for(&c, &[], &[], &paths, true, asked()).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let key = folder_key(&repo, "rooftop", &c, &paths.roms, "run-1").unwrap();
+        assert!(passed(&keep_dir, &key), "the picture's scan is kept");
     }
 
     /// A real scan of a made-up folder that names no ROM, run as the hook
