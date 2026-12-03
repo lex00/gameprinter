@@ -4884,13 +4884,17 @@ print("held")
         // Not stopped, a test run would have slept its 30 s and written
         // test.end before the gate ended; no clock bound is needed.
         assert!(stamp(&c, "test.end").is_none(), "the tests were stopped");
-        let pid = stamp(&c, "test.pid").unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive, "the test run {pid} is gone");
+        // just check fails after 0.2 s, which on a slow machine is before
+        // the tests lane has started its first test binary: then there is
+        // no test.pid and nothing of the test run to find alive.
+        if let Some(pid) = stamp(&c, "test.pid") {
+            let alive = Command::new("kill")
+                .args(["-0", pid.trim()])
+                .status()
+                .unwrap()
+                .success();
+            assert!(!alive, "the test run {pid} is gone");
+        }
     }
 
     /// A failing test stops just check.
