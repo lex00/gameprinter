@@ -920,3 +920,112 @@ fn approved_frame_numbers_are_not_compared() {
         all
     );
 }
+
+/// A scan's helper threads: `f` of each item, in the items' order, for any
+/// number of threads, with the work of some items long and of others
+/// short, so a thread that finishes late still has its place.
+#[test]
+fn work_shared_out_over_threads_comes_back_in_the_items_order() {
+    let items: Vec<usize> = (0..200).collect();
+    let slow = |n: &usize| {
+        if n.is_multiple_of(7) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        n * n
+    };
+    let plain: Vec<usize> = items.iter().map(slow).collect();
+    for jobs in [0, 1, 2, 7, 64, 1000] {
+        assert_eq!(
+            super::in_order_on(jobs, &items, slow),
+            plain,
+            "{jobs} threads"
+        );
+    }
+    assert!(super::in_order_on(8, &[] as &[usize], slow).is_empty());
+    assert_eq!(super::in_order_on(8, &[3usize], slow), vec![9]);
+}
+
+/// The same report, to the byte, from one thread and from many (GitHub
+/// issue 103, its point 3): a made-up package with typed-out ROM data in
+/// its model and hook, and forty files that aren't text, of which some hold
+/// a run of the ROM's bytes, one holds two, and most hold none. Each find
+/// is the one the plain search of that file gives, in the files' order.
+#[test]
+fn a_scan_on_many_threads_gives_the_report_of_one() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = made_up_package(t.path(), None, true);
+    let rom = made_up_rom();
+    let mut x: u32 = 0x0bad_5eed;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 16) as u8
+            })
+            .chain([0xff, 0xfe])
+            .collect()
+    };
+    for n in 0..40usize {
+        let mut bytes = noise(300 + 37 * n);
+        if n % 9 == 4 {
+            bytes.extend(&data(&rom)[0x1000 + 64 * n..0x1000 + 64 * n + 48]);
+            bytes.extend(noise(20));
+        }
+        if n == 22 {
+            bytes.extend(&data(&rom)[0x3000..0x3040]);
+        }
+        fs::create_dir_all(dir.join("themes/dusk")).unwrap();
+        fs::write(dir.join(format!("themes/dusk/pic-{n:02}.png")), bytes).unwrap();
+    }
+    let pkg = Package::load(&dir).unwrap();
+    let found = found(t.path(), &pkg);
+    let sets: Vec<&str> = pkg.entries.iter().map(|e| e.id.as_str()).collect();
+
+    let one = super::scan_on(1, &pkg, &found).unwrap().outcome();
+    assert!(one.json["rewrite"].as_u64().unwrap() > 0, "{}", one.text);
+    let files_one = super::scan_wasm(1, Some(&dir), &[], &found, &sets).unwrap();
+    assert!(files_one.2, "a file holds ROM bytes");
+    let finds = files_one.1["finds"].as_array().unwrap();
+    // pic-04, 13, 22 (two runs), 31.
+    assert_eq!(finds.len(), 5, "{finds:?}");
+    for f in finds {
+        let bytes = fs::read(f["file"].as_str().unwrap()).unwrap();
+        let plain = crate::served::runs_of_rom(&bytes, data(&rom));
+        let at = (
+            f["rom_offset"].as_u64().unwrap() as usize,
+            f["len"].as_u64().unwrap() as usize,
+        );
+        assert!(plain.contains(&at), "{f}: {plain:?}");
+    }
+    for jobs in [2, 8, 64] {
+        let many = super::scan_on(jobs, &pkg, &found).unwrap().outcome();
+        assert_eq!(many.text, one.text, "{jobs} threads");
+        assert_eq!(many.json, one.json, "{jobs} threads");
+        assert_eq!(many.exit, one.exit);
+        let files = super::scan_wasm(jobs, Some(&dir), &[], &found, &sets).unwrap();
+        assert_eq!(files, files_one, "{jobs} threads");
+    }
+
+    // A module that doesn't read stops the scan with the same error from
+    // one thread and from many: the first such file's.
+    for n in 0..6 {
+        fs::write(
+            dir.join(format!("bad-{n}.wasm")),
+            format!("not a module {n}"),
+        )
+        .unwrap();
+    }
+    let why = |jobs| {
+        format!(
+            "{:#}",
+            super::scan_wasm(jobs, Some(&dir), &[], &found, &sets).unwrap_err()
+        )
+    };
+    let first = why(1);
+    assert!(first.contains("bad-"), "{first}");
+    for jobs in [2, 8, 64] {
+        assert_eq!(why(jobs), first, "{jobs} threads");
+    }
+}

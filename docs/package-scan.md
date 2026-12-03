@@ -104,6 +104,16 @@ A function with either signal is needs rewrite. The fix is to describe what the 
 
 Every `.wasm` in the folder (a `target` or `.git` folder aside), and each module `--wasm` names, is read by its data segments and custom sections, and every other file that isn't text is compared whole. Any run of 32 of a ROM's bytes in one is needs rewrite (`served::runs_of_rom`, as `gp template served` reads files). A built module of the game's hooks is checked this way before it goes anywhere.
 
+### Where a scan's seconds go
+
+`GP_SCAN_TIMES=1 gp package scan DIR` says on stderr where the scan's seconds went, a line a stretch (`scan time: STRETCH SECONDS s`). The report is the same with it.
+
+Measured on 2026-12-03 on a copy of one game's folder as the commit hook makes it (`git checkout-index`, 0.6 s for the whole repo): 1817 files, 529 MB, 956 of them pictures of 520 MB in all, against 5 romsets, with the published build's profile on an 18-core machine. The scan took 158.9 s, and 153.0 s of it was the comparison of the files that aren't text with the ROMs. The text files took 3.2 s (their numbers and fields 1.3 s, the ROMs' indexes 0.7 s, the matching 1.1 s), reading every file 0.1 s, and the rebuild from the ROMs nothing that shows. All of it ran on one core.
+
+The comparison made each ROM's map of windows again for every file, 4780 times, and looked up every byte of every file in it. Now each ROM is made ready once (`served::RomRuns`), with a table of one bit for each hash a window of the ROM can have, 2 MB a ROM: a window of a file whose bit is not set is in no ROM window and is not looked up, and one whose bit is set is looked up as before, so the finds are the same. The files are compared on the helper threads (`--jobs`, `GP_JOBS`, else half the cores), and so are the texts' numbers, fields and matches; each file's lines and finds are put together in the files' order, so the report is the same to the byte for any number of threads. The same folder scans in 3.0 s (0.5 s for the comparison), and in 6.3 s on one thread (`GP_JOBS=1`). The reports of the build before and of this one were compared byte for byte, as text and as JSON, on that folder and on three other package folders.
+
+Nothing is kept from one scan to the next for a file: with the comparison at half a second there is nothing left for a kept result to save, and a scan stays a reading of the files as they are.
+
 ## Rederive
 
 The scan rebuilds everything in the from-the-ROM bucket from the package alone and each ROM found: for each ROM entry, its asset map checked against the entry's `asset_map_sha256`, the lift's digest against its `lifted_sha256`, the lifted files encoded back and compared with the ROM byte for byte, and every asset the model names found in the lift. A missing pin is a problem: a lift with no hash to check it against is trusted, not checked.

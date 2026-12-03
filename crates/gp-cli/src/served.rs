@@ -73,11 +73,102 @@ fn rom_windows(rom: &[u8]) -> HashMap<&[u8], Vec<usize>> {
 
 /// Where `data` holds a run of `rom`'s bytes, as (ROM offset, length).
 pub fn runs_of_rom(data: &[u8], rom: &[u8]) -> Vec<(usize, usize)> {
-    let windows = rom_windows(rom);
-    let pos: Vec<usize> = (0..data.len()).collect();
-    let mut shared = Vec::new();
-    shared_runs(data, &pos, rom, &windows, "raw", &mut shared);
-    shared.into_iter().map(|s| (s.rom_offset, s.len)).collect()
+    RomRuns::new(rom).runs(data)
+}
+
+/// A ROM made ready once to find its runs in many files: what
+/// [`runs_of_rom`] makes again for every file. `gp package scan` compares
+/// every file that isn't text with every ROM, and for a game with large
+/// theme pictures that was 153 of a scan's 159 s (GitHub issue 103, its
+/// point 3; 956 pictures of 520 MB in all against 5 romsets, measured on
+/// 2026-12-03): the ROM's windows were put in a map again for each of the
+/// 4780 pairs, and every byte of every file was then looked up in it.
+pub(crate) struct RomRuns<'a> {
+    rom: &'a [u8],
+    windows: HashMap<&'a [u8], Vec<usize>>,
+    /// One bit for each of [`MAYBE_BITS`] values of a window's hash, set
+    /// when a window of `windows` has that hash. A window of a file whose
+    /// bit is not set is in no ROM window, so the map is not asked; one
+    /// whose bit is set is looked up as before. So the finds are the same.
+    maybe: Vec<u64>,
+}
+
+/// The bits of [`RomRuns`]'s table: 2 MB a ROM.
+const MAYBE_BITS: u32 = 24;
+
+/// A window of [`SEED_BYTES`] bytes as one number, its first byte lowest.
+fn window_key(w: &[u8]) -> u64 {
+    let mut k = 0u64;
+    for (n, &b) in w.iter().take(8).enumerate() {
+        k |= u64::from(b) << (8 * n);
+    }
+    k
+}
+
+/// Where a window's bit is in the table.
+fn maybe_bit(key: u64) -> usize {
+    (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MAYBE_BITS)) as usize
+}
+
+// The window's number holds the whole window.
+const _: () = assert!(SEED_BYTES == 8);
+
+impl<'a> RomRuns<'a> {
+    pub(crate) fn new(rom: &'a [u8]) -> Self {
+        let windows = rom_windows(rom);
+        let mut maybe = vec![0u64; 1 << (MAYBE_BITS - 6)];
+        for w in windows.keys() {
+            let bit = maybe_bit(window_key(w));
+            maybe[bit >> 6] |= 1 << (bit & 63);
+        }
+        Self {
+            rom,
+            windows,
+            maybe,
+        }
+    }
+
+    /// Where `data` holds a run of the ROM's bytes, as (ROM offset,
+    /// length): [`shared_runs`] over the raw bytes, find for find.
+    pub(crate) fn runs(&self, data: &[u8]) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        if data.len() < SEED_BYTES {
+            return out;
+        }
+        let last = data.len() - SEED_BYTES;
+        let mut i = 0;
+        // The window at `i`, kept as bytes come and go.
+        let mut key = window_key(&data[..SEED_BYTES]);
+        loop {
+            let bit = maybe_bit(key);
+            if self.maybe[bit >> 6] & (1 << (bit & 63)) != 0 {
+                let best = self
+                    .windows
+                    .get(&data[i..i + SEED_BYTES])
+                    .into_iter()
+                    .flatten()
+                    .map(|&r| (follow(data, i, self.rom, r), r))
+                    .max_by_key(|((n, _), _)| *n);
+                if let Some(((n, end), r)) = best
+                    && n >= MATCH_BYTES
+                {
+                    out.push((r, n));
+                    i = end;
+                    if i > last {
+                        break;
+                    }
+                    key = window_key(&data[i..i + SEED_BYTES]);
+                    continue;
+                }
+            }
+            if i == last {
+                break;
+            }
+            key = (key >> 8) | (u64::from(data[i + SEED_BYTES]) << 56);
+            i += 1;
+        }
+        out
+    }
 }
 
 /// Whether every byte of `w` is the one before it plus the same step.
@@ -689,6 +780,85 @@ mod tests {
         let found = shared_in_text(&text.join(", "), &data, &windows);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rom_offset, 100);
+    }
+
+    /// [`RomRuns`] finds what [`shared_runs`] over the raw bytes finds, in
+    /// the same order: in files of noise, files that hold runs of the ROM
+    /// (whole, cut short of a match, one after another, at the very end,
+    /// with bytes between that a run steps over, and of a stretch the ROM
+    /// holds twice), a file shorter than a window and the ROM itself; and
+    /// the same from one made once as from one made for each file.
+    #[test]
+    fn a_rom_made_ready_once_finds_the_runs_the_plain_search_finds() {
+        let mut data = rom();
+        // A stretch the ROM holds twice.
+        let twice: Vec<u8> = data[300..364].to_vec();
+        data[5000..5064].copy_from_slice(&twice);
+        let windows = rom_windows(&data);
+        let ready = RomRuns::new(&data);
+        let plain = |file: &[u8]| -> Vec<(usize, usize)> {
+            let pos: Vec<usize> = (0..file.len()).collect();
+            let mut shared = Vec::new();
+            shared_runs(file, &pos, &data, &windows, "raw", &mut shared);
+            shared.into_iter().map(|s| (s.rom_offset, s.len)).collect()
+        };
+        let mut x: u32 = 0x9e37_79b9;
+        let mut noise = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    (x >> 16) as u8
+                })
+                .collect()
+        };
+        let mut files: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            data[..7].to_vec(),
+            data[..8].to_vec(),
+            data.clone(),
+            noise(4096),
+        ];
+        // A run in noise, at each of several lengths around the least that
+        // counts, at the start, in the middle and at the very end.
+        for len in [8, 31, 32, 33, 40, 200] {
+            let run = data[1000..1000 + len].to_vec();
+            files.push([noise(64), run.clone(), noise(64)].concat());
+            files.push([run.clone(), noise(50)].concat());
+            files.push([noise(50), run].concat());
+        }
+        // Two runs with nothing between, and with a few bytes between.
+        files.push([&data[2000..2040], &data[100..160]].concat());
+        files.push([&data[2000..2040], &noise(3)[..], &data[2040..2100]].concat());
+        files.push([&data[2000..2040], &noise(9)[..], &data[2040..2100]].concat());
+        // The stretch held twice, and a file that is the ROM with a byte
+        // changed here and there.
+        files.push([noise(10), twice.clone(), noise(10)].concat());
+        let mut near = data.clone();
+        for at in (0..near.len()).step_by(97) {
+            near[at] ^= 0x55;
+        }
+        files.push(near);
+        let mut any = 0;
+        for f in &files {
+            let found = ready.runs(f);
+            assert_eq!(found, plain(f), "a file of {} bytes", f.len());
+            assert_eq!(found, runs_of_rom(f, &data));
+            any += found.len();
+        }
+        assert!(any > 20, "the files hold runs: {any}");
+        assert!(ready.runs(&noise(4096)).is_empty());
+        // A window whose bit is set and that is no window of the ROM is
+        // looked up and not found: every bit set changes nothing.
+        let all = RomRuns {
+            rom: &data,
+            windows: rom_windows(&data),
+            maybe: vec![u64::MAX; 1 << (MAYBE_BITS - 6)],
+        };
+        for f in &files {
+            assert_eq!(all.runs(f), ready.runs(f));
+        }
     }
 
     #[test]

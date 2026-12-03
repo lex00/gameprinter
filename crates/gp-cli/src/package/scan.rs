@@ -94,6 +94,73 @@ fn mark_of(rules: u32, sources: &[(&str, &[u8])]) -> String {
     format!("{rules}:{}", &h.finalize().to_hex()[..32])
 }
 
+/// The variable that makes a scan say on stderr where its seconds went, a
+/// line a stretch (`scan time: STRETCH SECONDS s`): set to anything but
+/// nothing. The report is the same with it.
+pub(crate) const TIMES: &str = "GP_SCAN_TIMES";
+
+/// A scan's clock for [`TIMES`]: each call says the seconds since the last.
+struct Clock(Option<std::time::Instant>);
+
+impl Clock {
+    fn start() -> Self {
+        Self(
+            std::env::var_os(TIMES)
+                .is_some_and(|v| !v.is_empty())
+                .then(std::time::Instant::now),
+        )
+    }
+
+    fn lap(&mut self, stretch: &str) {
+        if let Some(t) = &mut self.0 {
+            eprintln!("scan time: {stretch} {:.2} s", t.elapsed().as_secs_f64());
+            *t = std::time::Instant::now();
+        }
+    }
+}
+
+/// `f` of each of `items` on up to `jobs` threads, the results in the order
+/// of `items`, whichever thread made each: what `items.iter().map(f)`
+/// gives, for an `f` that reads only its item. A file's comparison with the
+/// ROMs is one, and so is a text's; a scan did all of them on one core. A
+/// scan's `jobs` are this process's helper threads (`--jobs`, `GP_JOBS`,
+/// else half the cores: pool.rs).
+fn in_order_on<'a, T: Sync, R: Send>(
+    jobs: usize,
+    items: &'a [T],
+    f: impl Fn(&'a T) -> R + Sync,
+) -> Vec<R> {
+    let jobs = jobs.min(items.len());
+    if jobs <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made: Vec<Vec<(usize, R)>> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..jobs)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else {
+                            break;
+                        };
+                        mine.push((i, f(item)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut all: Vec<(usize, R)> = made.into_iter().flatten().collect();
+    all.sort_by_key(|r| r.0);
+    all.into_iter().map(|r| r.1).collect()
+}
+
 pub fn run(dir: &Path, given: &[PathBuf], wasm: &[PathBuf], paths: &Paths) -> Result<Outcome> {
     run_with(dir, given, wasm, paths, false)
 }
@@ -119,14 +186,18 @@ pub fn run_with(
     if !pointers.is_empty() {
         anyhow::bail!(lfs::refusal(dir, &pointers));
     }
+    let mut clock = Clock::start();
     let mut pkg = Package::load(dir)?;
     if game_roms {
         pkg.borrow_game_roms()?;
     }
     let found = roms::find(&pkg.rom_hashes(), given, &paths.roms)?;
+    clock.lap("the package and its ROMs read");
     let mut outcome = scan(&pkg, &found)?.outcome();
+    clock.lap("the parts, in all");
     let sets: Vec<&str> = pkg.entries.iter().map(|e| e.id.as_str()).collect();
-    let wasm_report = scan_wasm(Some(dir), wasm, &found, &sets)?;
+    let wasm_report = scan_wasm(crate::pool::jobs(), Some(dir), wasm, &found, &sets)?;
+    clock.lap("modules and files that aren't text, in all");
     outcome.text.push_str(&wasm_report.0);
     outcome.json["wasm"] = wasm_report.1;
     if wasm_report.2 {
@@ -146,7 +217,7 @@ pub(crate) fn run_modules(dir: &Path, wasm: &[PathBuf], paths: &Paths) -> Result
     let pkg = Package::load(dir)?;
     let found = roms::find(&pkg.rom_hashes(), &[], &paths.roms)?;
     let sets: Vec<&str> = pkg.entries.iter().map(|e| e.id.as_str()).collect();
-    let (text, wasm_json, bad) = scan_wasm(None, wasm, &found, &sets)?;
+    let (text, wasm_json, bad) = scan_wasm(crate::pool::jobs(), None, wasm, &found, &sets)?;
     Ok(Outcome {
         text,
         json: json!({ "wasm": wasm_json }),
@@ -238,13 +309,16 @@ pub fn known_keys(text: &str) -> Result<BTreeSet<String>> {
 /// Every data segment and custom section of each `.wasm` of the folder, and
 /// of `extra`, against the ROMs: the text report, the JSON and whether any
 /// ROM bytes were found. `sets` are the ids of the ROM sets looked for. With
-/// no folder, only `extra`.
+/// no folder, only `extra`. The files are compared on up to `jobs` threads,
+/// and the report is the same for any number of them.
 fn scan_wasm(
+    jobs: usize,
     dir: Option<&Path>,
     extra: &[PathBuf],
     found: &BTreeMap<String, Rom>,
     sets: &[&str],
 ) -> Result<(String, serde_json::Value, bool)> {
+    let mut clock = Clock::start();
     let mut files: Vec<PathBuf> = extra.to_vec();
     // Any other file that isn't text is compared whole: no field of it can
     // be read, so a slice of a ROM in one would pass unseen.
@@ -265,11 +339,21 @@ fn scan_wasm(
             }
         }
     }
+    clock.lap("files: found and told from text");
     let mut text = String::new();
     let mut finds = Vec::new();
     let mut targets: Vec<(&PathBuf, bool)> = files.iter().map(|f| (f, true)).collect();
     targets.extend(binary.iter().map(|f| (f, false)));
-    for (f, wasm) in targets {
+    // Each ROM is made ready once for all the files, and the files are
+    // compared on the helper threads: a file's lines and finds are of that
+    // file and the ROMs alone, and they are put together in the files'
+    // order, so the report is the one a file after another gives.
+    let ready: Vec<(&String, crate::served::RomRuns)> = found
+        .iter()
+        .map(|(id, rom)| (id, crate::served::RomRuns::new(rom.data())))
+        .collect();
+    clock.lap("files: each ROM made ready");
+    let compared = in_order_on(jobs, &targets, |&(f, wasm)| {
         let bytes = fs::read(f).with_context(|| f.display().to_string())?;
         let parts = if wasm {
             crate::module::data_parts(&bytes).with_context(|| f.display().to_string())?
@@ -277,9 +361,11 @@ fn scan_wasm(
             vec![("the file".to_owned(), &bytes[..])]
         };
         let total: usize = parts.iter().map(|p| p.1.len()).sum();
-        for (id, rom) in found {
+        let mut text = String::new();
+        let mut finds = Vec::new();
+        for (id, rom) in &ready {
             for (name, data) in &parts {
-                for (rom_offset, len) in crate::served::runs_of_rom(data, rom.data()) {
+                for (rom_offset, len) in rom.runs(data) {
                     let line = format!(
                         "{}: {name} holds {len} bytes of ROM {} at ROM offset {rom_offset:#x}",
                         f.display(),
@@ -296,7 +382,15 @@ fn scan_wasm(
             parts.len(),
             found.len()
         ));
+        anyhow::Ok((text, finds))
+    });
+    // The first file that doesn't read stops the scan, as it did.
+    for c in compared {
+        let (lines, found_here) = c?;
+        text.push_str(&lines);
+        finds.extend(found_here);
     }
+    clock.lap("files: each compared with each ROM");
     if !files.is_empty() && found.is_empty() {
         let _ = write!(
             text,
@@ -1339,9 +1433,15 @@ fn open_part(open: &OpenPart) -> Result<Part<'_>> {
 }
 
 pub fn scan(pkg: &Package, found: &BTreeMap<String, Rom>) -> Result<Report> {
-    let mut parts = vec![scan_part(pkg, &root_part(pkg)?, found)?];
+    scan_on(crate::pool::jobs(), pkg, found)
+}
+
+/// [`scan`] on up to `jobs` threads. The report is the same for any number
+/// of them.
+fn scan_on(jobs: usize, pkg: &Package, found: &BTreeMap<String, Rom>) -> Result<Report> {
+    let mut parts = vec![scan_part(jobs, pkg, &root_part(pkg)?, found)?];
     if let Some(open) = &pkg.open {
-        parts.push(scan_part(pkg, &open_part(open)?, found)?);
+        parts.push(scan_part(jobs, pkg, &open_part(open)?, found)?);
     }
     // Borrowed entries are the game's, which its own roms.toml lists.
     let disagreements = if pkg.borrowed.is_some() {
@@ -1398,7 +1498,13 @@ pub fn scan(pkg: &Package, found: &BTreeMap<String, Rom>) -> Result<Report> {
     })
 }
 
-fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Result<PartReport> {
+fn scan_part(
+    jobs: usize,
+    pkg: &Package,
+    part: &Part,
+    found: &BTreeMap<String, Rom>,
+) -> Result<PartReport> {
+    let mut clock = Clock::start();
     let authored = part.authored.is_some();
     // The ROMs to compare with. An open version's image is built from its
     // own data, so its comparison is with the original's, as base ROMs.
@@ -1431,6 +1537,7 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
         });
     }
 
+    clock.lap("part: the ROMs' views");
     // Every file, read once.
     let (files_found, links) = part_files(part)?;
     let mut raw = Vec::new();
@@ -1442,33 +1549,39 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
             Err(_) => whole_binary.push(rel),
         }
     }
+    clock.lap("part: every file read");
+    // Each text's numbers and fields are of that text alone: read on the
+    // helper threads, kept in the files' order.
+    let read = in_order_on(jobs, &raw, |(rel, role, text)| {
+        let mut nums = rom_match::numbers(text);
+        if rel == crate::approved::FILE {
+            nums = approved_measures(text, nums);
+        } else if *role == Role::Whole("score") && rel.ends_with(".json") {
+            nums = score_record_measures(text, nums);
+        }
+        let toml = rel.ends_with(".toml") || *role == Role::Recipe;
+        let lexed = toml.then(|| fields::lex(text));
+        let spans = match &lexed {
+            Some(l) => l.groups.clone(),
+            None => bracket_spans(text),
+        };
+        let groups = groups_of(&nums, &spans);
+        (nums, groups, lexed)
+    });
     let texts: Vec<Text> = raw
         .into_iter()
-        .map(|(rel, role, text)| {
-            let mut nums = rom_match::numbers(&text);
-            if rel == crate::approved::FILE {
-                nums = approved_measures(&text, nums);
-            } else if role == Role::Whole("score") && rel.ends_with(".json") {
-                nums = score_record_measures(&text, nums);
-            }
-            let toml = rel.ends_with(".toml") || role == Role::Recipe;
-            let lexed = toml.then(|| fields::lex(&text));
-            let spans = match &lexed {
-                Some(l) => l.groups.clone(),
-                None => bracket_spans(&text),
-            };
-            let groups = groups_of(&nums, &spans);
-            Text {
-                rel,
-                role,
-                text,
-                nums,
-                groups,
-                lexed,
-            }
+        .zip(read)
+        .map(|((rel, role, text), (nums, groups, lexed))| Text {
+            rel,
+            role,
+            text,
+            nums,
+            groups,
+            lexed,
         })
         .collect();
 
+    clock.lap("part: the texts' numbers and fields");
     // The chance bound counts every place tried: each number in two streams
     // and in the groups, against each ROM.
     let tries = (texts.iter().map(|x| x.nums.len()).sum::<usize>().max(1)
@@ -1476,15 +1589,19 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
         * sources.len().max(1)) as f64;
 
     let mut rewrite: Vec<Rewrite> = Vec::new();
-    let indexes: Vec<RomIndex> = sources
-        .iter()
-        .map(|s| RomIndex::new(s.label.clone(), &s.data, s.prg_len))
-        .collect();
-    for x in &texts {
+    let indexes: Vec<RomIndex> = in_order_on(jobs, &sources, |s| {
+        RomIndex::new(s.label.clone(), &s.data, s.prg_len)
+    });
+    clock.lap("part: the ROMs' indexes");
+    // A text's matches are of its own numbers, the ROMs and the bound
+    // counted above over every text: found on the helper threads, listed in
+    // the files' order.
+    let matched = in_order_on(jobs, &texts, |x| {
+        let mut items = Vec::new();
         // A recipe holds offsets and sizes, an original's authored data is
         // ours: neither is compared.
         if matches!(x.role, Role::Recipe | Role::Authored) {
-            continue;
+            return items;
         }
         // Each ROM in order: a match another ROM also has is listed once.
         let mut taken: Vec<(usize, usize)> = Vec::new();
@@ -1499,11 +1616,14 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
                     continue;
                 }
                 taken.push((m.first, m.last));
-                rewrite.push(rom_item(x, &m, src));
+                items.push(rom_item(x, &m, src));
             }
         }
-    }
+        items
+    });
+    rewrite.extend(matched.into_iter().flatten());
 
+    clock.lap("part: the texts' numbers against the ROMs");
     // Lines of the lifted files copied into the package.
     if !authored {
         for e in &pkg.entries {
@@ -1519,11 +1639,13 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
         }
     }
 
+    clock.lap("part: lifted lines");
     // Hook code against the routines it cites.
     if let Some(src) = sources.first() {
         hook_items(&texts, src, &mut rewrite);
     }
 
+    clock.lap("part: hook code");
     // Model slots naming assets the recipe doesn't make.
     let primary = part.primary.as_ref().and_then(|p| part.recipes.get(p));
     if let (Some(x), Some((map, ..))) = (
@@ -1603,7 +1725,9 @@ fn scan_part(pkg: &Package, part: &Part, found: &BTreeMap<String, Rom>) -> Resul
         })
         .collect();
 
+    clock.lap("part: items and counts");
     let rederive = rederive_part(pkg, part, found)?;
+    clock.lap("part: rederive");
     Ok(PartReport {
         name: part.name.clone(),
         tier: part.tier.clone(),
