@@ -4395,6 +4395,7 @@ mod tests {
                 name: "baker".into(),
                 description: "He is a baker: a white hat.".into(),
                 look_features: "hat and apron".into(),
+                bank: None,
             },
         );
         layers::write(&run, &l).unwrap();

@@ -1083,6 +1083,68 @@ The tests are `pose::tests::a_poses_kept_decision_is_written_with_what_it_was_ma
 
 The tests of the recipe are `pose::tests::an_approved_pose_keeps_the_whole_recipe_of_its_picture`, `pose::tests::a_recipe_is_checked_and_filled_from_what_the_run_still_records`, `pose::tests::a_prune_keeps_the_pictures_a_recipe_names`, `theme_generate::tests::a_candidate_made_by_a_run_keeps_what_its_call_sent`, `mechanic::approve_card::tests::an_approvals_patch_brings_the_pictures_its_recipe_names_and_no_original_art` and `theme_pose::tests::the_commands_show_check_and_fill_an_approved_poses_recipe`.
 
+### A new character's poses
+
+`gp theme pose make` makes every pose of one new character, one paid call a pose, and `gp theme pose sheet` draws the results beside the originals for the owner's picks. The repo skill `character-poses` has the steps in order.
+
+The rule for the references:
+
+- Every pose sends the original and its outline, `@orig` and `@outline`.
+- With `--look CELL` every pose of the spec also sends that pose's picture as `@look`: its picked picture, else its newest candidate. The look pose need not be approved. It may not be a cell of the spec, and it must have a candidate.
+- Nothing is approved by either command.
+
+The intended use is two runs. The first run makes the character's first pose alone, with no `--look`. Once that pose is settled, the second run makes the rest with `--look FIRSTCELL`, so each copies its finish. The rule was proved both ways on one character of seven poses on 2026-12-03. With the original alone all seven came back usable, but each in its own finish, and the poses whose original is in another palette of the game's took the wrong clothes. With the outline and the look all seven read as one character.
+
+```sh
+gp theme pose make GAME THEME --character NAME --describe "He is ..." --look-features "hat, face, colours" --spec first.json --dry-run
+gp theme pose make GAME THEME --character NAME --spec rest.json --look Y01 --dry-run
+gp theme pose sheet GAME THEME Y01 Y02 Y03 -o poses.png
+```
+
+The spec is a JSON file, one object of cells: `{"Y01": {"pose": "Pose and expression, as in @orig: ...", "extra": "...", "game_draws": "...", "off": ["..."], "scene": "..."}}`. Only `pose` is required. A field left out is empty, so the spec is the whole of the pose's own parts. `--describe` is saved as the layer `character:NAME` and `--look-features` as `character:NAME:look_features`, each only when its words are new or changed. The look features fill the theme's look sentence and are sent only with a look. A theme that keeps several scenes needs `--scene NAME` or a cell's own `scene`.
+
+The command plans in memory first. For each cell it makes the record the pose editor's own-parts route would write, the references, and the prompt composed from the layers. It refuses the whole run, before anything is written or paid, when:
+
+- a cell is approved, is being made, or is not in the run's sheets;
+- a prompt names a reference the call does not send, or is longer than the model takes;
+- a cell's references would not be exactly the rule's, because its own references keep others;
+- the theme keeps no such character and no `--describe` is given;
+- `--look` names a cell of the spec or a pose with no candidate, or the look sentence names look features the character lacks;
+- a pose has no colour bank to be fitted under (below).
+
+`--dry-run` stops after the plan. It prints each cell's references, its prompt's length against the model's limit and its credits, then the first cell's whole prompt. It writes nothing and sends nothing, and it does not ask gp serve whether a pose is being made.
+
+Without `--dry-run` the command is paid and has the rule `gp theme generate` has: `--yes` or a person's yes at a terminal, and from an agent a card through gp_run. It needs a gp serve running for the home. The calls are made by that gp serve through the pose editor's GENERATE route, over its HTTP API, because gp serve keeps the table of the poses being made and the run folder's lock is held by process. With no gp serve the command stops before it writes. It then writes the layers, each pose's own parts and its references through the functions the editor's routes call, reads each pose back from gp serve and holds the reply against the plan, and makes the poses four at a time. For each pose it prints the state, the new candidate's sha256, its round and its outline score. A cell made again gets one more round beside the first and is paid again.
+
+It ends with the next steps: the sheet, `gp theme fit GAMEPATH --sheets RUN/sheets --large -o THEMECOPY --only CELL` for each cell so the game page shows it (in the theme itself, with no preview theme), then `gp theme pose land GAME THEME --write`. The fit step carries `--bank K` for a pose that goes under a colour bank, and the theme folder it names is the one APPROVE fits into.
+
+One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and the board's `names.toml` lists the banks it showed each code in (`[banks]`). A pose whose first picture is shown in several banks is therefore a pair, its cell and a bank, and the bank is its character's: `bank` in the character's file of the prompt layers, said with `gp theme pose make --bank K`. Every pose of one character is in that bank, from its original to its `pic` line (GitHub issue 137):
+
+- Look first. `gp theme pose sheet GAME THEME CELL... --banks -o FILE.png` draws each cell's original once for each bank the board shows it in, under `BANK K`, with `OWN` on the pose's own bank. It needs no candidate and makes no call. The pictures are cut into `RUN/pieces/CELL.bankK.png`.
+- The piece a call sends, and so the pose's original and outline, is cut in the pose's bank: each board sprite of the piece is named `sprite-NAME@K` for `gp theme look piece`, which draws it in that bank. A pose of one bank is cut as before, in the colours `names.toml` says the game showed it in most (`[most]`, else `[first]`).
+- `gp theme pose make`, the pose editor's GENERATE and APPROVE refuse a pose of several banks with none said. The words list the banks and say how to name one. `gp theme generate --enhance` leaves such a cell out and says why.
+- An original kept in other colours than the pose's bank is cut again when it is next asked for, but only while the pose has no candidate. Once a candidate was made from it, it stays as it is, since the candidate is compared with it: a later call sends the piece in the pose's bank, says that the kept original stays, and does not rewrite it.
+- An approved pose keeps working unchanged. It needs no bank, its piece is cut as before, its kept original is never rewritten on demand, and APPROVE of it with no bank to find fits it as it was fitted.
+
+What this form does not do: two characters drawn with the same codes need a cell each, and the sheets list one cell for each code where `names.toml` gives the banks in `[banks]` only. The kit already makes a frame, and so a cell, for each bank of a code that `names.toml` counts as `NAME@K` in `[seen]` ("A code the recorded plays showed in more than one colour bank", above). Making it do so from `[banks]` would add cells to every such theme's sheets and rename the frames they have, so it is left for its own change. Until then the character a cell set is named for is made in one bank, and the other banks' characters of those codes have no cell. With two plain cells of one code in the sheets, `gp theme fit --large` writes a shared picture from its first cell only, so the second cell's fit under another bank writes nothing for it.
+
+The colour bank of a pose's fit is decided by one function, `pose_bank` in `crates/gp-cli/src/mechanic/server.rs`, for APPROVE and for the fit step `gp theme pose make` prints (GitHub issue 137). It looks at the pose's first game picture:
+
+- A picture the board shows in one colour bank is fitted plain, as before.
+- A picture the board shows in several banks is drawn for more than this figure. Its bank is the character's own when one is kept, else the bank of the theme's `pic NAME@K` line for it, else the bank another pose of the same character is fitted under by `made-from.txt`.
+- A pose `made-from.txt` says was fitted plain before stays plain.
+- Any other pose is refused, with the banks the board shows and how to say one. APPROVE refuses before it pastes, so nothing changes.
+
+`gp theme pose make --bank K` says the character's bank. It is kept as `bank` in the character's file of the prompt layers (`prompts/characters/NAME.toml`), is no part of any prompt, and is written only by a paid run, before the calls are asked for, so each call is cut in it. The dry run prints `fitted under colour bank K` for each pose and writes nothing. A character whose poses are made already can have one pose fitted by hand with `gp theme fit ... --only CELL --bank K`, and his other poses take that bank.
+
+A fit under a bank writes `pic NAME@K` and leaves the code's own `pic` and `#+ recolor` lines as they are, since they are the other banks' use of the code. A plain fit takes the code's `#+ recolor` lines off and keeps each as a `# fit-cut` note, because the new picture already holds the cut. That is right for a picture one figure owns and wrong for a code several banks share, which is why the plain fit of such a pose is refused. `theme_fit_large::tests::a_banked_fit_cuts_no_recolor_line_of_its_code` holds both.
+
+`gp theme pose sheet GAME THEME CELL... -o FILE.png` reads the run folder and writes the file. A pose that was never made gets its original cut and kept first (below), so the sheet shows a cell before any call on it. Each pose is a column: its original on top, its newest candidate under it, both large, and under them the candidate at the game's size, three times enlarged, all on flat magenta. A line over the column says the cell, the round and the outline score. `--all` gives a column for every candidate. `--character NAME` with no cell takes every pose whose record names the character.
+
+A pose's original is made when it is first asked for (GitHub issue 140). Before, only a pose's first GENERATE cut and kept it, so the pose editor showed an empty frame for every pose never made. Now `pose_original` in `crates/gp-cli/src/mechanic/server.rs` makes it for the pose editor's `original.png`, the pose's own reply, the lists' small pictures and `gp theme pose sheet`. It runs the code a GENERATE plans its call with, under the options the run's last enhance run kept, and keeps the picture where GENERATE keeps it: `poses/CELL/original.png` and `frame.json`, the cell's piece and outline in `pieces/`, and the line of what made them in `poses/CELL.origs.jsonl`. Nothing is sent, and no record, candidate, ledger line or plan is written. `gp theme pose drift` and a landing read none of those files, so they see no difference. An original that is kept is never made again. When none can be made the reply says why: no enhance run of the theme yet, no ROM, or no such cell in the sheets. The pose's reply carries the words as `original_why` and the page shows them in the original's frame. A pose that failed is tried again after 30 seconds. `gp theme pose make --dry-run` does not ask for an original and still writes nothing. The sheets are read as they are: the kit's parts are not taken again first, as a GENERATE takes them.
+
+The tests are in `theme_pose_make::tests` and `theme_pose_sheet::tests`, the original's is `mechanic::server::tests::a_pose_never_made_answers_its_original_made_on_the_first_get`, and the bank's are `mechanic::server::tests::approve_bank_*`, `a_pose_is_cut_in_its_characters_colour_bank` and `generate_refuses_a_pose_of_several_banks_with_none_said` there, and `theme_pose_sheet::tests::the_banks_sheet_shows_a_pose_in_every_bank_the_board_draws_it_in`. No test cuts a piece from a ROM: the tests put a stand-in where `gp theme look piece` is run. The image service in them is a stand-in on this machine, and the editor is its own routes called in the test's process.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).

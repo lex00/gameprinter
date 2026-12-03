@@ -605,6 +605,12 @@ pub const TABLE: &[Row] = &[
     // it prints the gate command. Without it, a list only (WRITES_WITH).
     // No call.
     r("theme pose land", J, Write),
+    // One paid call for each pose of the spec, made by the running gp
+    // serve through the pose editor's GENERATE, sending the original,
+    // its outline and with --look another pose's picture: the rule theme
+    // generate has. --dry-run plans in memory, prints each pose's references,
+    // prompt length and credits, and writes and sends nothing.
+    r("theme pose make", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     // With --write removes old candidates' pictures and marks their lines
     // in the home's theme run, outside any repo; without it, a list only.
     // Never the ledger.
@@ -623,6 +629,10 @@ pub const TABLE: &[Row] = &[
     // folder of the home's theme run, outside any repo; without it, a list
     // only (WRITES_WITH). No call.
     r("theme pose refs", J, Write),
+    // Reads the home's theme run and writes the one picture named (-o),
+    // outside any repo, and in the run folder a pose's original or its
+    // pieces by colour bank when it has none. No call.
+    r("theme pose sheet", J, Write),
     // Reads one pose's record and its recipe.
     r("theme pose show", J, Read),
     // Writes the run's prompts/ folder and each layered pose's own parts

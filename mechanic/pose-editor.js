@@ -529,6 +529,11 @@ function render(v) {
     o.src = `${api(`/${encodeURIComponent(v.cell)}/original.png`)}&t=${Date.now()}`;
     o.hidden = false;
   } else o.hidden = true;
+  // Why there is no original, in words (GitHub issue 140).
+  const box = $("pose-original");
+  const why = box.querySelector(".pose-original-why") ?? box.appendChild(Object.assign(document.createElement("p"), { className: "pose-original-why" }));
+  why.textContent = v.original ? "" : (v.original_why ?? "");
+  why.hidden = !!v.original || !v.original_why;
   drawFigureBox(v);
   const p = $("pose-prompt");
   // A character's pose (character-description-in-every-pose): its shared

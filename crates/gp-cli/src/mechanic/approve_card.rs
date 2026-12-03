@@ -1778,6 +1778,7 @@ mod tests {
                 name: "cook".into(),
                 description: "He is a cook: a tall hat.".into(),
                 look_features: String::new(),
+                bank: None,
             },
         );
         l.scenes.insert(

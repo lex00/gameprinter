@@ -2236,11 +2236,22 @@ fn poses_route(
             Some(v) => Response::json(&v),
             None => Response::error(404, &format!("no remake {id} of this run")),
         },
-        ("GET" | "HEAD", [cell]) => Response::json(&show(cell)),
+        ("GET" | "HEAD", [cell]) => {
+            // The original is made when first asked for (GitHub issue
+            // 140), and the reply says why when it can't be.
+            let why = pose_original(&run, cell, Some(&bank_ctx(paths, game, theme, &run))).err();
+            let mut v = show(cell);
+            if let Some(e) = why {
+                v["original_why"] = json!(e);
+            }
+            Response::json(&v)
+        }
         ("GET" | "HEAD", [cell, "original.png"]) => {
-            match fs::read(pose::original_path(&run, cell)) {
+            match pose_original(&run, cell, Some(&bank_ctx(paths, game, theme, &run)))
+                .and_then(|f| fs::read(f).map_err(|e| e.to_string()))
+            {
                 Ok(b) => Response::bytes("image/png", b),
-                Err(_) => Response::error(404, &format!("{cell} has no original kept yet")),
+                Err(e) => Response::error(404, &e),
             }
         }
         ("POST", [cell, "generate"]) => {
@@ -2265,6 +2276,11 @@ fn poses_route(
                         follow.join(", ")
                     ),
                 );
+            }
+            // A pose of several colour banks with none said is no one
+            // character yet: no call is made for it (GitHub issue 137).
+            if let Err(e) = piece_bank(&run, &bank_ctx(paths, game, theme, &run), cell) {
+                return Response::error(409, &format!("{cell}: {e}. No call was made"));
             }
             let models: Vec<String> = v["models"]
                 .as_array()
@@ -2381,13 +2397,8 @@ fn poses_route(
             // the run cuts its pieces through, which must draw the game's
             // own pictures (owner 2026-11-29: R02 was sent the enhanced
             // bartender as its original).
-            let into = super::live::own_themes(paths, game)
-                .into_iter()
-                .find(|(id, _)| id == theme)
-                .and_then(|(_, d)| d.parent().map(Path::to_path_buf));
-            // The board's colour banks, from the sheet `gp theme look
-            // sheet` wrote for the game (row approve-bank-from-the-board).
-            let banks = board_banks(&crate::theme_board::sheet_dir(&paths.home, game));
+            // With it, the board's colour banks.
+            let (into, banks) = approve_target(paths, game, theme);
             // The game's folder in the games checkout, where the approval's
             // card brings it (row approve-writes-into-the-repo-theme).
             let game_dir = crate::theme_template::games_root()
@@ -2422,7 +2433,7 @@ fn poses_route(
                 .map(|(_, d)| d);
             match theme_dir
                 .and_then(|d| pose_now(&run, &d, cell))
-                .or_else(|| pose_thumb(&run, cell))
+                .or_else(|| pose_thumb_made(&run, cell))
             {
                 Some(b) => Response::bytes("image/png", b),
                 None => Response::error(404, &format!("{cell} has no picture yet")),
@@ -2432,7 +2443,7 @@ fn poses_route(
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} sends no picture @{tag}")),
         },
-        ("GET" | "HEAD", [cell, "orig.png"]) => match pose_thumb(&run, cell) {
+        ("GET" | "HEAD", [cell, "orig.png"]) => match pose_thumb_made(&run, cell) {
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} has no picture yet")),
         },
@@ -2445,6 +2456,43 @@ fn poses_route(
         }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+/// The pose editor's routes for a test of another module (`gp theme pose
+/// make`'s), in this process: the reply's status and its JSON.
+#[cfg(test)]
+pub(crate) fn poses_route_in_test(
+    paths: &Paths,
+    game: &str,
+    theme: &str,
+    method: &str,
+    rest: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let r = poses_route(
+        paths,
+        game,
+        method,
+        rest,
+        Some(theme),
+        None,
+        body.to_string().as_bytes(),
+    );
+    (
+        r.status,
+        serde_json::from_slice(&r.body).unwrap_or(Value::Null),
+    )
+}
+
+/// What makes the calls of `run`'s poses in a test, in place of gp theme
+/// generate's run.
+#[cfg(test)]
+pub(crate) fn maker_in_test(run: &Path, maker: Maker) {
+    let mut all = REMAKE_MAKERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(r, _)| r != run);
+    all.push((run.to_owned(), maker));
 }
 
 /// The models the pose editor's GENERATE offers (mechanic/pose-editor.js,
@@ -2476,11 +2524,27 @@ fn run_ref_tags(a: &crate::theme_generate::GenerateArgs) -> Vec<String> {
 /// pictures and each other pose it sends. `["orig"]` for a run with no
 /// enhance options kept.
 pub(crate) fn pose_sent(run: &Path, cell: &str) -> Vec<String> {
+    pose_sent_set(run, cell, None)
+}
+
+/// [`pose_sent`] for the pose as it would be with its `@outline` and its
+/// `@look` set as `set` says (whether the outline goes, and the pose whose
+/// picked picture goes as the look) and all else as kept. Nothing is
+/// written: `gp theme pose make` plans with it before it changes a pose.
+pub(crate) fn pose_sent_set(
+    run: &Path,
+    cell: &str,
+    set: Option<(bool, Option<&str>)>,
+) -> Vec<String> {
     let mut refs = vec!["orig".to_owned()];
     let Ok(a) = enhance_args(run) else {
         return refs;
     };
-    let mine = pose_settings(run, cell);
+    let mut mine = pose_settings(run, cell);
+    if let Some((outline, look)) = set {
+        mine.outline = Some(outline);
+        mine.look = look.map(str::to_owned);
+    }
     if mine.outline.unwrap_or(a.silhouette) {
         refs.push("outline".to_owned());
     }
@@ -2563,42 +2627,176 @@ fn making_now(run: &Path, cell: &str) -> bool {
         .is_ok_and(|m| m.iter().any(|(r, c)| r == run && c == cell))
 }
 
-/// The colour bank the theme draws a pose's character in, when it draws it
-/// in one (`pic NAME@N` for one of the cell's game pictures): APPROVE fits
-/// into that bank, so one character of several drawn with the same codes
-/// keeps its own pictures (owner 2026-11-29: the cowboy's approved poses
-/// went under the plain names, drawn for the other guests, and his own
-/// bank-3 pictures stayed old).
+/// The colour bank a pose is fitted under, or none for a plain fit. This
+/// one function decides it for APPROVE and for the fit `gp theme pose
+/// make` prints, so both fit a pose the same way.
+///
+/// The theme may draw a pose's character in one bank (`pic NAME@N` for
+/// the cell's first game picture): the fit goes into that bank, so one
+/// character of several drawn with the same codes keeps its own pictures
+/// (owner 2026-11-29: the cowboy's approved poses went under the plain
+/// names, drawn for the other guests, and his own bank-3 pictures stayed
+/// old).
 ///
 /// The board says first (row approve-bank-from-the-board: a mistaken bank-3
 /// approval left the bartender's NAME@3 lines, and every later APPROVE
 /// fitted him under them): `banks` is each sprite picture's colour banks
 /// as the game showed them ([`board_banks`]). A picture shown in one bank
-/// is one figure's, fitted plain for every bank; one shown in several
-/// takes the theme's `pic NAME@K` bank when K is one of them. With no word
-/// from the board on the picture, the theme's line alone, as before.
-fn pose_bank(
+/// is one figure's, fitted plain for every bank. With no word from the
+/// board on the picture, the theme's line alone, as before.
+///
+/// A picture shown in several banks is drawn for more than this figure,
+/// and a plain fit of it would replace them all (GitHub issue 137: seven
+/// poses of a new guest fitted plain broke a later room's pictures). Its
+/// bank is, in this order: the character's own ([`pose_bank_for`]'s
+/// `said`, kept by `gp theme pose make --bank K`), the theme's `pic
+/// NAME@K` line, or the bank another pose of the same character is
+/// fitted under by the theme's record. A pose the record says is fitted
+/// plain already stays plain. Any other is refused, with the banks the
+/// board shows and how to say one.
+pub(crate) fn pose_bank(
     run: &Path,
     theme: &Path,
     cell: &str,
     banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
-) -> Option<u8> {
-    let art = fs::read_to_string(art_dir(theme).join("art.txt")).ok()?;
+) -> Result<Option<u8>, String> {
+    let character = pose_character(run, cell);
+    let said =
+        gp_mcp::layers::read(run).and_then(|l| l.characters.get(&character).and_then(|c| c.bank));
+    pose_bank_for(run, theme, cell, banks, &character, said)
+}
+
+/// The character a pose's record says it draws, or no name.
+fn pose_character(run: &Path, cell: &str) -> String {
+    gp_mcp::pose::read(run, cell)
+        .map(|r| match r.layers {
+            Some(p) if !p.character.is_empty() => p.character,
+            _ => r.character,
+        })
+        .unwrap_or_default()
+}
+
+/// The cells of the run's sheets, in their order.
+fn sheet_cells(run: &Path) -> Vec<String> {
+    fs::read_to_string(run.join("sheets/sheets.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|v| {
+            v["sheets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+                .filter_map(|c| c["cell"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// [`pose_bank`] for a pose of `character` whose bank is `said`: the
+/// words a call is about to keep, which the run folder doesn't hold yet
+/// (`gp theme pose make --dry-run`).
+pub(crate) fn pose_bank_for(
+    run: &Path,
+    theme: &Path,
+    cell: &str,
+    banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
+    character: &str,
+    said: Option<u8>,
+) -> Result<Option<u8>, String> {
     // The pose's own figure decides, its first picture (the body; the
     // cowboy's sprite-customer-1a): a part it shares with a figure drawn in
     // another bank (the bartender's tap and legs, owner 2026-11-29: his
     // pour got a second, garbled bank-3 set on the get-ready screen) doesn't.
-    let n = pose_pictures(run, cell).into_iter().next()?;
+    let Some(n) = pose_pictures(run, cell).into_iter().next() else {
+        return Ok(None);
+    };
     let shown = banks.and_then(|b| b.get(&n));
     if shown.is_some_and(|k| k.len() <= 1) {
-        return None;
+        return Ok(None);
     }
-    art.lines().find_map(|l| {
+    let list = |k: &BTreeSet<u8>| k.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    if let Some(k) = said {
+        return match shown {
+            Some(s) if !s.contains(&k) => Err(format!(
+                "{character}'s colour bank is {k}, and the board shows {n} in banks {} only. Say the bank the game draws him in",
+                list(s)
+            )),
+            _ => Ok(Some(k)),
+        };
+    }
+    let dir = art_dir(theme);
+    let art = fs::read_to_string(dir.join("art.txt")).unwrap_or_default();
+    let line = art.lines().find_map(|l| {
         let w = l.strip_prefix("pic ")?.split_whitespace().next()?;
         let (base, bank) = w.split_once('@')?;
         let bank: u8 = bank.parse().ok()?;
         (base == n && shown.is_none_or(|k| k.contains(&bank))).then_some(bank)
-    })
+    });
+    let Some(shown) = shown else {
+        return Ok(line);
+    };
+    if line.is_some() {
+        return Ok(line);
+    }
+    // The theme's record of its fits: the game pictures each cell gave.
+    let made = fs::read_to_string(dir.join(crate::theme_fit_large::MADE_FROM)).unwrap_or_default();
+    let gave = |c: &str| -> Vec<&str> {
+        made.lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .filter(|w| w.first() == Some(&"cell") && w.get(2) == Some(&c))
+            .flat_map(|w| w.into_iter().skip(3))
+            .collect()
+    };
+    // Another pose of the same character, fitted under a bank.
+    if !character.is_empty() {
+        for other in sheet_cells(run) {
+            if other == cell || pose_character(run, &other) != character {
+                continue;
+            }
+            let Some(m) = pose_pictures(run, &other).into_iter().next() else {
+                continue;
+            };
+            let k = gave(&other).into_iter().find_map(|name| {
+                let (base, k) = name.split_once('@')?;
+                (base == m).then(|| k.parse::<u8>().ok()).flatten()
+            });
+            if let Some(k) = k.filter(|k| shown.contains(k)) {
+                return Ok(Some(k));
+            }
+        }
+    }
+    // A pose fitted plain before this rule stays as it is.
+    if gave(cell).contains(&n.as_str()) {
+        return Ok(None);
+    }
+    let whose = if character.is_empty() {
+        "this figure's".to_owned()
+    } else {
+        format!("{character}'s")
+    };
+    Err(format!(
+        "the board shows {n} in colour banks {}, so the game draws more than this figure with its codes, and a plain fit would put the new picture in every one. Nothing says which bank is {whose}: the theme has no `pic {n}@K` line and no other pose of the character is fitted under a bank. Say it with `gp theme pose make GAME THEME --character NAME --bank K ...`, which keeps it for the character, or fit this one pose with `gp theme fit GAMEPATH --sheets RUN/sheets --large -o THEME --only {cell} --bank K`, and the character's other poses take its bank",
+        list(shown)
+    ))
+}
+
+/// Where APPROVE fits a pose of `theme`, and the board's word on colour
+/// banks: the folder of the theme the page shows (none when the screen
+/// offers no theme of that id, and the fit goes into the theme the run
+/// names), and each sprite picture's banks from the sheet `gp theme look
+/// sheet` wrote for the game (row approve-bank-from-the-board).
+pub(crate) fn approve_target(
+    paths: &Paths,
+    game: &str,
+    theme: &str,
+) -> (Option<PathBuf>, Option<BTreeMap<String, BTreeSet<u8>>>) {
+    let into = super::live::own_themes(paths, game)
+        .into_iter()
+        .find(|(id, _)| id == theme)
+        .and_then(|(_, d)| d.parent().map(Path::to_path_buf));
+    let banks = board_banks(&crate::theme_board::sheet_dir(&paths.home, game));
+    (into, banks)
 }
 
 /// The folder of a theme's art.txt: THEME/theme, or THEME itself.
@@ -2855,7 +3053,7 @@ fn pose_refs_stored(run: &Path, cell: &str) -> serde_json::Map<String, Value> {
 ///
 /// What it says besides the pose: `removed_sentences`, or `sentence_kept`
 /// with why none could be taken out.
-fn pose_refs_change(run: &Path, cell: &str, v: &Value) -> Result<Value, String> {
+pub(crate) fn pose_refs_change(run: &Path, cell: &str, v: &Value) -> Result<Value, String> {
     let mut kept = pose_refs_stored(run, cell);
     let names = |x: &Value| -> Vec<String> {
         x.as_array()
@@ -2983,7 +3181,7 @@ fn ref_files(run: &Path) -> Vec<String> {
 /// its `at` in the figure in game pixels, and `flip` where the board draws
 /// it flipped) and a part's size, the board's sprite. Null parts for a
 /// pose of one picture or none.
-fn pose_parts(run: &Path, cell: &str) -> (Value, Value) {
+pub(crate) fn pose_parts(run: &Path, cell: &str) -> (Value, Value) {
     let parts = fs::read_to_string(run.join("sheets/sheets.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -3094,7 +3292,7 @@ fn extra_file(run: &Path, setting: &str) -> Option<(String, PathBuf)> {
     word.then(|| (tag.to_owned(), f))
 }
 
-fn picked_picture(run: &Path, cell: &str) -> Option<PathBuf> {
+pub(crate) fn picked_picture(run: &Path, cell: &str) -> Option<PathBuf> {
     let sha = gp_mcp::pose::read(run, cell)
         .map(|r| r.picked)
         .filter(|p| !p.is_empty())
@@ -3215,7 +3413,7 @@ fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
 /// (`poses/CELL/original.png`), else the piece an enhance run cut for it
 /// (`RUN/pieces/CELL.png`), else the cell's own place on its sheet
 /// (`RUN/sheets/sheets.json`'s rect on the sheet's image).
-fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
+pub(crate) fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
     let safe = gp_mcp::pose::safe(cell);
     for f in [
         gp_mcp::pose::original_path(run, cell),
@@ -3252,6 +3450,226 @@ fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// What makes a pose's original with no call, in a colour bank or in
+/// none: gp theme generate's [`crate::theme_generate::keep_original`],
+/// but in the tests, which have no ROM to cut a piece from.
+pub(crate) type Keeper = Arc<dyn Fn(&Path, &str, Option<u8>) -> Result<(), String> + Send + Sync>;
+
+/// The tests' keepers, by run folder.
+#[cfg(test)]
+static ORIGINAL_KEEPERS: Mutex<Vec<(PathBuf, Keeper)>> = Mutex::new(Vec::new());
+
+fn original_keeper(run: &Path) -> Keeper {
+    #[cfg(test)]
+    if let Some((_, k)) = ORIGINAL_KEEPERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(r, _)| r == run)
+    {
+        return k.clone();
+    }
+    let _ = run;
+    Arc::new(crate::theme_generate::keep_original)
+}
+
+/// What makes the originals of `run`'s poses in a test.
+#[cfg(test)]
+pub(crate) fn keeper_in_test(run: &Path, keeper: Keeper) {
+    let mut all = ORIGINAL_KEEPERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(r, _)| r != run);
+    all.push((run.to_owned(), keeper));
+}
+
+/// What a pose's colour bank is decided from: the theme folder APPROVE
+/// fits it into, and the banks the board shows each sprite picture in.
+pub(crate) struct BankCtx {
+    pub theme: PathBuf,
+    pub banks: Option<BTreeMap<String, BTreeSet<u8>>>,
+}
+
+/// [`BankCtx`] of a game's theme, read as APPROVE's route reads it
+/// ([`approve_target`]): the theme the screen offers, else the theme the
+/// run's enhance options name, else no theme's lines at all.
+pub(crate) fn bank_ctx(paths: &Paths, game: &str, theme: &str, run: &Path) -> BankCtx {
+    let (into, banks) = approve_target(paths, game, theme);
+    BankCtx {
+        theme: into
+            .or_else(|| enhance_args(run).ok().and_then(|a| a.theme))
+            .unwrap_or_else(|| run.to_owned()),
+        banks,
+    }
+}
+
+/// The colour bank a pose's piece is cut in: its original, its outline
+/// and what its call sends (GitHub issue 137). It is the bank of its fit
+/// ([`pose_bank`]), so a pose is one character from its original to its
+/// `pic` line. None is the colours the game showed the picture in most,
+/// as before: a picture of one bank, and every approved pose, whose kept
+/// original and record stay as they are. An error is a pose of several
+/// banks with none said: no call is made for it.
+pub(crate) fn piece_bank(run: &Path, ctx: &BankCtx, cell: &str) -> Result<Option<u8>, String> {
+    if gp_mcp::pose::approved(run, cell) {
+        return Ok(None);
+    }
+    pose_bank(run, &ctx.theme, cell, ctx.banks.as_ref())
+}
+
+/// The banks the board shows a pose's first picture in, lowest first;
+/// none when the board says nothing of it.
+pub(crate) fn pose_banks_shown(run: &Path, ctx: &BankCtx, cell: &str) -> Vec<u8> {
+    pose_pictures(run, cell)
+        .first()
+        .and_then(|n| ctx.banks.as_ref()?.get(n))
+        .map(|k| k.iter().copied().collect())
+        .unwrap_or_default()
+}
+
+/// What cuts a pose's piece in one colour bank for `gp theme pose sheet
+/// --banks`: [`crate::theme_generate::cut_in_bank`], but in the tests.
+pub(crate) type Cutter = Arc<dyn Fn(&Path, &str, u8, &Path) -> Result<(), String> + Send + Sync>;
+
+#[cfg(test)]
+static BANK_CUTTERS: Mutex<Vec<(PathBuf, Cutter)>> = Mutex::new(Vec::new());
+
+/// What cuts the pieces of `run`'s poses in a test.
+#[cfg(test)]
+pub(crate) fn cutter_in_test(run: &Path, cutter: Cutter) {
+    let mut all = BANK_CUTTERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(r, _)| r != run);
+    all.push((run.to_owned(), cutter));
+}
+
+/// A pose's original in the colour bank `bank`, as a picture: cut now
+/// into `RUN/pieces/CELL.bankK.png`, outside any repo, with no call. It
+/// is no pose's kept original.
+pub(crate) fn pose_in_bank(
+    run: &Path,
+    cell: &str,
+    bank: u8,
+) -> Result<gp_theme::pix::Rgba, String> {
+    let out = run
+        .join("pieces")
+        .join(format!("{}.bank{bank}.png", gp_mcp::pose::safe(cell)));
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    #[cfg(test)]
+    let hook = BANK_CUTTERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(r, _)| r == run)
+        .map(|(_, c)| c.clone());
+    #[cfg(not(test))]
+    let hook: Option<Cutter> = None;
+    match hook {
+        Some(cut) => cut(run, cell, bank, &out)?,
+        None => crate::theme_generate::cut_in_bank(run, cell, Some(bank), &out)?,
+    }
+    gp_theme::pix::Rgba::load(&out).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// How long a pose whose original could not be made is not tried again:
+/// a list of hundreds of poses asks for each one's picture at once, and
+/// with no ROM every try starts a process that fails.
+const ORIGINAL_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The originals being made, one at a time, and the poses whose original
+/// could not be made, with why and when.
+#[allow(clippy::type_complexity)]
+static ORIGINALS: Mutex<Vec<(PathBuf, String, String, std::time::Instant)>> =
+    Mutex::new(Vec::new());
+
+/// Whether a kept original was cut in other colours than the pose's bank
+/// `bank` and may be cut again: only a pose that is not approved and has
+/// no candidate, since a candidate is compared with the original it was
+/// made from. What cut it is the last line of `poses/CELL.origs.jsonl`.
+fn original_stale(run: &Path, cell: &str, bank: Option<u8>) -> bool {
+    let Some(k) = bank else {
+        return false;
+    };
+    !gp_mcp::pose::approved(run, cell)
+        && gp_mcp::pose::candidates(run, cell).is_empty()
+        && crate::theme_pose_refs::read_made(run, cell)
+            .last()
+            .is_some_and(|m| !m.parts.iter().any(|p| p.contains(&format!("@{k}@"))))
+}
+
+/// A pose's original (`poses/CELL/original.png`), made now when the run
+/// keeps none (GitHub issue 140): cut from the pose's cell of the sheets
+/// by the code GENERATE uses and kept where GENERATE keeps it, with no
+/// call and no line of the ledger. With `ctx` it is cut in the pose's
+/// colour bank ([`piece_bank`]; a pose of several banks with none said
+/// is cut in the colours the game showed it in most, so the page is not
+/// empty), and one kept in other colours is cut again when no candidate
+/// was made from it ([`original_stale`]). Any other kept original is
+/// never made again. The error says in words why none can be made. The
+/// pose editor's routes and `gp theme pose sheet` ask this one function.
+/// `gp theme pose make --dry-run` does not, since it writes nothing.
+pub(crate) fn pose_original(
+    run: &Path,
+    cell: &str,
+    ctx: Option<&BankCtx>,
+) -> Result<PathBuf, String> {
+    let f = gp_mcp::pose::original_path(run, cell);
+    let bank = ctx.and_then(|c| piece_bank(run, c, cell).ok().flatten());
+    let kept = |f: &Path| f.is_file() && !original_stale(run, cell, bank);
+    if kept(&f) {
+        return Ok(f);
+    }
+    if cell.is_empty() || gp_mcp::pose::safe(cell) != cell {
+        return Err(format!("{cell:?} is no pose's name"));
+    }
+    // One at a time: each is a process that draws the game.
+    let mut failed = ORIGINALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept(&f) {
+        return Ok(f);
+    }
+    failed.retain(|(.., at)| at.elapsed() < ORIGINAL_RETRY);
+    if let Some((_, _, why, _)) = failed.iter().find(|(r, c, ..)| r == run && c == cell) {
+        // One kept in other colours is still an original to show.
+        return if f.is_file() { Ok(f) } else { Err(why.clone()) };
+    }
+    // A pose being made keeps its original itself, in a moment.
+    let made = if making_now(run, cell) {
+        Err(format!(
+            "{cell} is being made now, and that call keeps its original"
+        ))
+    } else {
+        original_keeper(run)(run, cell, bank)
+    };
+    match made {
+        Ok(()) if f.is_file() => Ok(f),
+        Ok(()) => Err(format!("{cell}: no original was made")),
+        Err(e) => {
+            failed.push((
+                run.to_owned(),
+                cell.to_owned(),
+                e.clone(),
+                std::time::Instant::now(),
+            ));
+            if f.is_file() { Ok(f) } else { Err(e) }
+        }
+    }
+}
+
+/// [`pose_thumb`] with the pose's original made first when the run keeps
+/// none, so the lists show the original's sprite for a pose never made
+/// (GitHub issue 140). With no original to make, what [`pose_thumb`] has.
+fn pose_thumb_made(run: &Path, cell: &str) -> Option<Vec<u8>> {
+    if !gp_mcp::pose::original_path(run, cell).is_file() {
+        let _ = pose_original(run, cell, None);
+    }
+    pose_thumb(run, cell)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3266,7 +3684,7 @@ fn making_path(run: &Path, cell: &str) -> PathBuf {
 }
 
 /// The options the run's last enhance run kept (`RUN/poses/enhance.json`).
-fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, String> {
+pub(crate) fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, String> {
     let f = crate::theme_generate::enhance_args_path(run);
     let t = fs::read_to_string(&f).map_err(|_| {
         format!(
@@ -3512,12 +3930,14 @@ fn pose_generate(
         models.to_vec()
     };
     making_set(&run, &cell, true);
+    // gp theme generate's run; a stand-in in a test, which has no ROM.
+    let maker = remake_maker(&run);
     std::thread::spawn(move || {
         let mut failed = Vec::new();
         for m in &models {
             let mut a = a.clone();
             a.enhance_model.clone_from(m);
-            match crate::theme_generate::run(&a, &paths) {
+            match maker(&a, &paths) {
                 Ok(o) if o.exit == 0 => {}
                 // Each failed call with its own reason, the service's
                 // words for one it rejected (GitHub issue 108).
@@ -3717,7 +4137,7 @@ impl Remake {
 
 /// What makes one call of a pose: `gp theme generate`'s run, but in the
 /// server's tests, which have no ROM to cut a piece from.
-type Maker =
+pub(crate) type Maker =
     Arc<dyn Fn(&crate::theme_generate::GenerateArgs, &Paths) -> Result<Outcome> + Send + Sync>;
 
 /// The tests' makers, by run folder.
@@ -4158,14 +4578,31 @@ fn pose_approve(
     // record has one: the record's box wins over the kept paste, so a
     // candidate made before the box was set is placed by it.
     if let Some(p) = crate::theme_generate::paste_of(run, cell) {
+        // The fit's bank is decided before the paste, so a pose with no
+        // bank to go under is refused with nothing changed (GitHub issue
+        // 137).
+        let args = enhance_args(run).ok();
+        let target = args
+            .as_ref()
+            .and_then(|a| Some((a, into.unwrap_or(a.theme.as_deref()?), a.sheets.as_ref()?)));
+        // A pose approved before keeps working with no bank said: it is
+        // fitted as it was.
+        let bank = match &target {
+            Some((_, out, _)) => match pose_bank(run, out, cell, banks) {
+                Ok(b) => b,
+                Err(_) if pose::approved(run, cell) => None,
+                Err(e) => {
+                    return Err(format!(
+                        "{cell}: {e}. It isn't approved, and nothing was changed"
+                    ));
+                }
+            },
+            None => None,
+        };
         crate::theme_generate::paste(&pose::picture(run, cell, &c.sha256), &p)
             .map_err(|e| format!("{cell}: pasting the candidate into its sheet: {e:#}"))?;
-        if let Ok(a) = enhance_args(run)
-            && let (Some(theme), Some(sheets)) = (&a.theme, &a.sheets)
-        {
+        if let Some((a, out, sheets)) = target {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let out = into.unwrap_or(theme);
-            let bank = pose_bank(run, out, cell, banks);
             let before = super::approve_card::Before::of(out);
             let o = std::process::Command::new(exe)
                 .args(["theme", "fit"])
@@ -4541,7 +4978,7 @@ fn post_clip(s: &Server, v: &Value) -> Result<Response> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     /// A run whose sheets hold the hero's pose R15 (body 42, legs 24) and a
     /// guest's X01 (body 1a), and a theme with banked lines for both, as a
@@ -4615,8 +5052,11 @@ mod tests {
     fn approve_bank_one_figure_is_fitted_plain_and_its_banked_lines_go() {
         let (_d, run, theme) = banked_run_and_theme();
         let banks = rooftop_banks();
-        assert_eq!(super::pose_bank(&run, &theme, "R15", None), Some(3));
-        assert_eq!(super::pose_bank(&run, &theme, "R15", Some(&banks)), None);
+        assert_eq!(super::pose_bank(&run, &theme, "R15", None), Ok(Some(3)));
+        assert_eq!(
+            super::pose_bank(&run, &theme, "R15", Some(&banks)),
+            Ok(None)
+        );
         let dropped = super::drop_stale_banks(&run, &theme, "R15", &banks).unwrap();
         assert_eq!(dropped, ["sprite-hero-42@3", "sprite-hero_legs-24@3"]);
         let art = std::fs::read_to_string(theme.join("theme/art.txt")).unwrap();
@@ -4649,7 +5089,10 @@ mod tests {
     fn approve_bank_a_code_shared_across_banks_keeps_its_bank() {
         let (_d, run, theme) = banked_run_and_theme();
         let banks = rooftop_banks();
-        assert_eq!(super::pose_bank(&run, &theme, "X01", Some(&banks)), Some(3));
+        assert_eq!(
+            super::pose_bank(&run, &theme, "X01", Some(&banks)),
+            Ok(Some(3))
+        );
         assert!(
             super::drop_stale_banks(&run, &theme, "X01", &banks)
                 .unwrap()
@@ -4657,10 +5100,411 @@ mod tests {
         );
         let mut elsewhere = banks.clone();
         elsewhere.insert("sprite-guest-1a".to_owned(), [0, 1].into());
-        assert_eq!(
-            super::pose_bank(&run, &theme, "X01", Some(&elsewhere)),
-            None
+        // Shown in two banks and under neither in the theme: no plain fit
+        // (GitHub issue 137).
+        let e = super::pose_bank(&run, &theme, "X01", Some(&elsewhere)).unwrap_err();
+        assert!(e.contains("colour banks 0, 1,"), "{e}");
+    }
+
+    /// A run and a theme for GitHub issue 137. The sheets hold two poses
+    /// of the new guest `aguest` (Y01 and Y02), a pose of a second guest
+    /// `bguest` drawn with Y01's code (Z01), a pose of `ahost` drawn
+    /// with a guest's code (H02), a pose with no character fitted plain
+    /// before (P01) and the host's own pose (H01). The theme draws them
+    /// all plain and cuts a box out of one. Returns the board's banks
+    /// too: every guest code in banks 0 and 3, the host's in bank 0.
+    #[allow(clippy::type_complexity)]
+    fn two_bank_run_and_theme() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::collections::BTreeMap<String, std::collections::BTreeSet<u8>>,
+    ) {
+        use gp_mcp::{layers, pose};
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        std::fs::create_dir_all(run.join("sheets")).unwrap();
+        std::fs::write(
+            run.join("sheets/sheets.json"),
+            super::json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "Y01", "parts": [{"picture": "sprite-guest-1a"}]},
+                {"cell": "Y02", "parts": [{"picture": "sprite-guest-1b"}]},
+                {"cell": "Z01", "parts": [{"picture": "sprite-guest-1a"}]},
+                {"cell": "H02", "parts": [{"picture": "sprite-guest-1c"}]},
+                {"cell": "P01", "parts": [{"picture": "sprite-guest-1d"}]},
+                {"cell": "H01", "parts": [{"picture": "sprite-host-42"}]},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut l = layers::Layers::default();
+        l.theme.global = "Draw it in chalk.".into();
+        for who in ["aguest", "bguest", "ahost"] {
+            l.characters.insert(
+                who.into(),
+                layers::Words {
+                    name: who.into(),
+                    description: format!("He is {who}."),
+                    ..layers::Words::default()
+                },
+            );
+        }
+        layers::write(&run, &l).unwrap();
+        for (cell, who) in [
+            ("Y01", "aguest"),
+            ("Y02", "aguest"),
+            ("Z01", "bguest"),
+            ("H02", "ahost"),
+        ] {
+            pose::write(
+                &run,
+                &pose::Record {
+                    cell: cell.into(),
+                    layers: Some(layers::PoseLayers {
+                        character: who.into(),
+                        ..layers::PoseLayers::default()
+                    }),
+                    ..pose::Record::default()
+                },
+            )
+            .unwrap();
+        }
+        let theme = d.path().join("alook");
+        std::fs::create_dir_all(theme.join("theme/art")).unwrap();
+        std::fs::write(
+            theme.join("theme/art.txt"),
+            "gp-art 1\nscale 2\n\
+             pic sprite-guest-1a art/sprite-guest-1a.png 32 32 0 0\n\
+             #+ recolor sprite-guest-1a box=1,1,4,4 9=-\n\
+             pic sprite-guest-1d art/sprite-guest-1d.png 32 32 0 0\n\
+             pic sprite-host-42 art/sprite-host-42.png 32 32 0 0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            theme.join("theme/made-from.txt"),
+            "gp-made-from 1\nsheets ~/sheets\ncell sheet-01 P01 sprite-guest-1d\n",
+        )
+        .unwrap();
+        let banks = [
+            ("sprite-guest-1a", vec![0, 3]),
+            ("sprite-guest-1b", vec![0, 3]),
+            ("sprite-guest-1c", vec![0, 3]),
+            ("sprite-guest-1d", vec![0, 3]),
+            ("sprite-host-42", vec![0]),
+        ]
+        .into_iter()
+        .map(|(n, k)| (n.to_owned(), k.into_iter().collect()))
+        .collect();
+        (d, run, theme, banks)
+    }
+
+    /// GitHub issue 137: a new character's pose whose code the board shows
+    /// in two banks has no bank to go under, so APPROVE refuses it with
+    /// the banks and how to say one, and pastes and approves nothing. With
+    /// the character's bank said it goes under that bank. A bank the
+    /// board never shows the code in is refused.
+    #[test]
+    fn approve_bank_a_new_character_in_two_banks_needs_its_bank() {
+        use gp_mcp::{layers, pose};
+        let (d, run, theme, banks) = two_bank_run_and_theme();
+        let e = super::pose_bank(&run, &theme, "Y01", Some(&banks)).unwrap_err();
+        for part in [
+            "sprite-guest-1a in colour banks 0, 3,",
+            "aguest's",
+            "gp theme pose make GAME THEME --character NAME --bank K",
+            "--only Y01 --bank K",
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+
+        // APPROVE itself: a candidate, where it is pasted, and the run's
+        // options naming the theme and the sheets.
+        let pic = d.path().join("made.png");
+        std::fs::write(&pic, b"made").unwrap();
+        pose::add_candidate(
+            &run,
+            "Y01",
+            &pic,
+            &pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: "Draw him.",
+                refs: vec!["orig".into()],
+            },
+        )
+        .unwrap();
+        let sheet = run.join("sheets/sheet-01.png");
+        std::fs::write(&sheet, b"sheet").unwrap();
+        std::fs::create_dir_all(pose::frame_path(&run, "Y01").parent().unwrap()).unwrap();
+        std::fs::write(
+            pose::frame_path(&run, "Y01"),
+            super::json!({"size": [16, 16], "paste": {
+                "sheet": sheet, "rect": [0, 0, 16, 16], "grid": [16, 16],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: crate::theme_generate::GenerateArgs,
+        }
+        let a = <Cli as clap::Parser>::parse_from([
+            "gp".as_ref(),
+            "agame".as_ref(),
+            "--style".as_ref(),
+            "alook".as_ref(),
+            "--enhance".as_ref(),
+            "--theme".as_ref(),
+            theme.as_os_str(),
+            "--sheets".as_ref(),
+            run.join("sheets").as_os_str(),
+        ])
+        .a;
+        std::fs::write(
+            crate::theme_generate::enhance_args_path(&run),
+            serde_json::to_string(&a).unwrap(),
+        )
+        .unwrap();
+        let art = std::fs::read(theme.join("theme/art.txt")).unwrap();
+        let e = super::pose_approve(&run, "Y01", None, None, Some(&banks), None).unwrap_err();
+        assert!(e.starts_with("Y01: the board shows"), "{e}");
+        assert!(
+            e.contains("It isn't approved, and nothing was changed"),
+            "{e}"
         );
+        assert!(!pose::approved(&run, "Y01"));
+        assert_eq!(std::fs::read(&sheet).unwrap(), b"sheet");
+        assert_eq!(std::fs::read(theme.join("theme/art.txt")).unwrap(), art);
+
+        // The character's bank said: both his poses go under it.
+        layers::set_bank(&run, "aguest", 3).unwrap();
+        for cell in ["Y01", "Y02"] {
+            assert_eq!(
+                super::pose_bank(&run, &theme, cell, Some(&banks)),
+                Ok(Some(3)),
+                "{cell}"
+            );
+        }
+        // The host's pose with a guest's code is not the guest's.
+        assert!(super::pose_bank(&run, &theme, "H02", Some(&banks)).is_err());
+        // A bank the board never shows the code in.
+        layers::set_bank(&run, "aguest", 1).unwrap();
+        let e = super::pose_bank(&run, &theme, "Y01", Some(&banks)).unwrap_err();
+        assert!(e.contains("in banks 0, 3 only"), "{e}");
+        assert!(layers::set_bank(&run, "aguest", 4).is_err());
+        assert!(layers::set_bank(&run, "nobody", 3).is_err());
+    }
+
+    /// GitHub issue 137: with no bank said, a second pose of a character
+    /// takes the bank his first is fitted under by the theme's record,
+    /// and another character's pose does not. A picture the board shows
+    /// in one bank is fitted plain, as is a pose the record says was
+    /// fitted plain before.
+    #[test]
+    fn approve_bank_a_second_pose_takes_the_firsts_and_one_bank_is_plain() {
+        let (_d, run, theme, banks) = two_bank_run_and_theme();
+        let rec = theme.join("theme/made-from.txt");
+        let had = std::fs::read_to_string(&rec).unwrap();
+        std::fs::write(
+            &rec,
+            format!("{had}cell sheet-01 Y01 sprite-guest-1a@3\nfit model sprite-guest-1a@3\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            super::pose_bank(&run, &theme, "Y02", Some(&banks)),
+            Ok(Some(3))
+        );
+        assert!(super::pose_bank(&run, &theme, "H02", Some(&banks)).is_err());
+        // The first pose's own line in the theme, as its fit leaves it.
+        let art = theme.join("theme/art.txt");
+        let lines = std::fs::read_to_string(&art).unwrap();
+        std::fs::write(
+            &art,
+            format!("{lines}pic sprite-guest-1a@3 art/sprite-guest-1a-bank3.png 32 32 0 0\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            super::pose_bank(&run, &theme, "Y01", Some(&banks)),
+            Ok(Some(3))
+        );
+        // One bank: plain, whatever the character.
+        assert_eq!(
+            super::pose_bank(&run, &theme, "H01", Some(&banks)),
+            Ok(None)
+        );
+        // Fitted plain before, by the record: plain again.
+        assert_eq!(
+            super::pose_bank(&run, &theme, "P01", Some(&banks)),
+            Ok(None)
+        );
+        // No word from the board: the theme's line alone, as before.
+        assert_eq!(super::pose_bank(&run, &theme, "Y01", None), Ok(Some(3)));
+        assert_eq!(super::pose_bank(&run, &theme, "Y02", None), Ok(None));
+    }
+
+    /// GitHub issue 137, the wider fault: the game draws one set of sprite
+    /// codes as several characters by colour bank, so a pose is cut in its
+    /// character's bank. Two characters with a pose each of the same code,
+    /// in banks 3 and 0, get different originals and different banks for
+    /// their fits. An original kept in other colours is cut again once the
+    /// bank is said, but only while no candidate was made from it. A pose
+    /// of one bank is cut as before, with no bank, and an approved pose
+    /// needs no bank.
+    #[test]
+    fn a_pose_is_cut_in_its_characters_colour_bank() {
+        use gp_mcp::{layers, pose};
+        use gp_theme::pix::Rgba;
+        let (d, run, theme, banks) = two_bank_run_and_theme();
+        let ctx = super::BankCtx {
+            theme: theme.clone(),
+            banks: Some(banks.clone()),
+        };
+        // The keeper stands in for the ROM: a piece whose colour says the
+        // bank it was asked for, kept by GENERATE's own keep, with the
+        // line of what made it.
+        type Asked = Vec<(String, Option<u8>)>;
+        let asked: Arc<Mutex<Asked>> = Arc::new(Mutex::new(Vec::new()));
+        let (log, tmp) = (asked.clone(), d.path().to_owned());
+        super::keeper_in_test(
+            &run,
+            Arc::new(move |run: &Path, cell: &str, bank: Option<u8>| {
+                log.lock().unwrap().push((cell.to_owned(), bank));
+                let mut p = Rgba::new(32, 32);
+                p.pixels
+                    .fill([40 + 60 * bank.map_or(0, |k| k + 1), 90, 30, 255]);
+                let f = tmp.join(format!("{cell}.piece.png"));
+                fs::write(&f, p.png()).unwrap();
+                crate::theme_generate::keep_frame(run, cell, &f, 2, None).unwrap();
+                let parts = vec!["sprite-guest-1x@0,0".to_owned()];
+                crate::theme_pose_refs::note_made(
+                    run,
+                    cell,
+                    &crate::theme_pose_refs::Made {
+                        sha256: format!("{bank:?}"),
+                        outline: String::new(),
+                        parts: match bank {
+                            Some(k) => crate::theme_generate::banked_parts(parts, k),
+                            None => parts,
+                        },
+                        least: None,
+                        scale: 2,
+                        drawn: None,
+                        rotate: 0,
+                        gray: false,
+                        ratio: "1:1".into(),
+                        enlarge: true,
+                        figure_box: None,
+                        rules: None,
+                        gp: String::new(),
+                    },
+                )
+                .map_err(|e| e.to_string())
+            }),
+        );
+        let original = |cell: &str| {
+            let f = super::pose_original(&run, cell, Some(&ctx)).unwrap();
+            fs::read(f).unwrap()
+        };
+        let last = || asked.lock().unwrap().last().cloned().unwrap();
+
+        // No bank said yet: the page still gets an original, in the
+        // colours the game showed the picture in most.
+        assert!(super::piece_bank(&run, &ctx, "Y02").is_err());
+        let plain = original("Y02");
+        assert_eq!(last(), ("Y02".to_owned(), None));
+
+        // Two characters, one code, two banks.
+        layers::set_bank(&run, "aguest", 3).unwrap();
+        layers::set_bank(&run, "bguest", 0).unwrap();
+        assert_eq!(super::piece_bank(&run, &ctx, "Y01"), Ok(Some(3)));
+        assert_eq!(super::piece_bank(&run, &ctx, "Z01"), Ok(Some(0)));
+        assert_eq!(
+            super::pose_bank(&run, &theme, "Y01", Some(&banks)),
+            Ok(Some(3))
+        );
+        assert_eq!(
+            super::pose_bank(&run, &theme, "Z01", Some(&banks)),
+            Ok(Some(0))
+        );
+        let (his, hers) = (original("Y01"), original("Z01"));
+        assert_ne!(his, hers);
+        assert_eq!(last(), ("Z01".to_owned(), Some(0)));
+        // Neither disturbs the other: asked again, nothing is made.
+        let n = asked.lock().unwrap().len();
+        assert_eq!((original("Y01"), original("Z01")), (his.clone(), hers));
+        assert_eq!(asked.lock().unwrap().len(), n);
+
+        // Y02's original was cut before the bank was said, and no
+        // candidate was made from it: it is cut again, in bank 3.
+        let again = original("Y02");
+        assert_ne!(again, plain);
+        assert_eq!(last(), ("Y02".to_owned(), Some(3)));
+        // With a candidate made from it, it stays whatever the bank.
+        let pic = d.path().join("made.png");
+        fs::write(&pic, b"made").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Draw him.",
+            refs: vec!["orig".into()],
+        };
+        pose::add_candidate(&run, "Y02", &pic, &made).unwrap();
+        layers::set_bank(&run, "aguest", 0).unwrap();
+        let n = asked.lock().unwrap().len();
+        assert_eq!(original("Y02"), again);
+        assert_eq!(asked.lock().unwrap().len(), n);
+
+        // One bank: no bank asked for, as before.
+        assert_eq!(super::piece_bank(&run, &ctx, "H01"), Ok(None));
+        original("H01");
+        assert_eq!(last(), ("H01".to_owned(), None));
+        // An approved pose of several banks needs none said.
+        assert!(super::piece_bank(&run, &ctx, "H02").is_err());
+        pose::add_candidate(&run, "H02", &pic, &made).unwrap();
+        pose::approve(&run, "H02", None).unwrap();
+        assert_eq!(super::piece_bank(&run, &ctx, "H02"), Ok(None));
+    }
+
+    /// GitHub issue 137: GENERATE of a pose whose picture the board shows
+    /// in several colour banks, with no bank said, is refused with the
+    /// banks and how to say one, and no call is made.
+    #[test]
+    fn generate_refuses_a_pose_of_several_banks_with_none_said() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "Y01", "parts": [{"picture": "sprite-guest-1a"}]},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let board = crate::theme_board::sheet_dir(&srv.paths.home, "mosshop");
+        fs::create_dir_all(&board).unwrap();
+        fs::write(
+            board.join(crate::theme_board::SEEN_FILE),
+            "[seen]\n\"sprite-guest-1a\" = 4\n\n[banks]\n\"sprite-guest-1a\" = [0, 3]\n",
+        )
+        .unwrap();
+        let (st, v) = post(
+            &srv,
+            "/api/poses/Y01/generate?look=chalk",
+            json!({"prompt": "draw him"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let said = v.to_string();
+        for part in ["colour banks 0, 3,", "--bank K", "No call was made"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(pose::candidates(&run, "Y01").is_empty());
+        assert!(!run.join("ledger.jsonl").exists());
     }
 
     /// The board's banks come from the sheet's names.toml: its `[banks]`
@@ -4978,6 +5822,120 @@ mod tests {
             );
         }
         assert!(limits["gen4_image"].as_u64().unwrap() < limits["seedream5.5"].as_u64().unwrap());
+    }
+
+    /// GitHub issue 140: a pose that was never made has no original, and
+    /// the first GET of it makes one: by GENERATE's own keep, where
+    /// GENERATE keeps it, with no record, no ledger and nothing a
+    /// landing carries. A second GET makes nothing again. The pose's own
+    /// reply and the lists' small picture make it too. When it can't be
+    /// made the reply says why in words, and the pose is not tried again
+    /// at once.
+    #[test]
+    fn a_pose_never_made_answers_its_original_made_on_the_first_get() {
+        use gp_mcp::pose;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let src = d.path().join("pose-run");
+        fs::create_dir_all(src.join("poses")).unwrap();
+
+        // No options of an enhance run: the words say so, in the
+        // picture's reply and in the pose's own.
+        let (st, body) = get(&srv, "/api/poses/Y01/original.png?look=chalk");
+        assert_eq!(st, 404, "{body}");
+        for part in [
+            "Y01: its original can't be cut yet",
+            "enhance.json",
+            "gp theme generate --enhance",
+        ] {
+            assert!(body.contains(part), "{part}: {body}");
+        }
+        let (st, body) = get(&srv, "/api/poses/Y01?look=chalk");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((st, &v["original"]), (200, &json!(false)), "{v}");
+        assert!(
+            v["original_why"]
+                .as_str()
+                .is_some_and(|w| w.contains("can't be cut yet")),
+            "{v}"
+        );
+        let before = json!(crate::theme_pose_drift::drift_of(&run, &src));
+        let carried = crate::theme_pose_carry::carry(&run, &src, None, false).unwrap();
+
+        // A keeper in place of the ROM: GENERATE's own keep of a piece.
+        let piece = d.path().join("piece.png");
+        fs::write(&piece, figure([90, 50, 30, 255]).png()).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let (n, from) = (count.clone(), piece.clone());
+        keeper_in_test(
+            &run,
+            Arc::new(move |run: &Path, cell: &str, _bank: Option<u8>| {
+                n.fetch_add(1, Ordering::SeqCst);
+                crate::theme_generate::keep_frame(run, cell, &from, 2, None)
+                    .map_err(|e| format!("{e:#}"))
+            }),
+        );
+        // Y01 failed a moment ago and is not tried again yet.
+        assert_eq!(get(&srv, "/api/poses/Y01/original.png?look=chalk").0, 404);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+
+        let (st, _) = get(&srv, "/api/poses/Y02/original.png?look=chalk");
+        assert_eq!(st, 200);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // Byte for byte what GENERATE's keep makes of the same piece.
+        let other = d.path().join("other-run");
+        crate::theme_generate::keep_frame(&other, "Y02", &piece, 2, None).unwrap();
+        let kept = fs::read(pose::original_path(&run, "Y02")).unwrap();
+        assert_eq!(kept, fs::read(pose::original_path(&other, "Y02")).unwrap());
+        assert_eq!(
+            fs::read(pose::frame_path(&run, "Y02")).unwrap(),
+            fs::read(pose::frame_path(&other, "Y02")).unwrap()
+        );
+        // A second GET reads the file and makes nothing.
+        let when = fs::metadata(pose::original_path(&run, "Y02"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(get(&srv, "/api/poses/Y02/original.png?look=chalk").0, 200);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fs::metadata(pose::original_path(&run, "Y02"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            when
+        );
+        assert_eq!(fs::read(pose::original_path(&run, "Y02")).unwrap(), kept);
+
+        // The pose's own reply makes it, and says its size.
+        let (st, body) = get(&srv, "/api/poses/Y03?look=chalk");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(
+            (&v["original"], &v["size"]),
+            (&json!(true), &json!([16, 16]))
+        );
+        assert!(v.get("original_why").is_none(), "{v}");
+        // The lists' small picture makes it too.
+        assert_eq!(get(&srv, "/api/poses/Y04/thumb.png?look=chalk").0, 200);
+        assert!(pose::original_path(&run, "Y04").is_file());
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+
+        // No record, no call's line, and nothing for drift or a landing.
+        for cell in ["Y02", "Y03", "Y04"] {
+            assert!(pose::read(&run, cell).is_none(), "{cell}");
+            assert!(pose::candidates(&run, cell).is_empty(), "{cell}");
+        }
+        assert!(!run.join("ledger.jsonl").exists());
+        assert!(!run.join("plan.json").exists());
+        assert_eq!(json!(crate::theme_pose_drift::drift_of(&run, &src)), before);
+        assert_eq!(
+            crate::theme_pose_carry::carry(&run, &src, None, false).unwrap(),
+            carried
+        );
     }
 
     /// The pose editor's routes (pose-editor): a pose's original at 4x,
@@ -5716,6 +6674,7 @@ mod tests {
                     name: name.into(),
                     description: words.into(),
                     look_features: String::new(),
+                    bank: None,
                 },
             );
         }
@@ -8144,7 +9103,7 @@ mod tests {
     /// another colour each task. A request whose words hold `refuse-this`
     /// is answered HTTP 400 with the service's too-long reply. Every
     /// request is said on the channel.
-    fn stand_in_service() -> (String, std::sync::mpsc::Receiver<String>) {
+    pub(crate) fn stand_in_service() -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read as _, Write as _};
         const REFUSAL: &str = r#"{"error":"Validation of body failed","issues":[{"code":"too_big","maximum":4000,"path":["promptText"],"message":"Too big: expected string to have <=4000 characters"}]}"#;
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -8236,7 +9195,7 @@ mod tests {
     }
 
     /// A made-up figure: a box of one colour on the key colour.
-    fn figure(colour: [u8; 4]) -> gp_theme::pix::Rgba {
+    pub(crate) fn figure(colour: [u8; 4]) -> gp_theme::pix::Rgba {
         let mut p = gp_theme::pix::Rgba::new(32, 32);
         p.pixels.fill([255, 0, 255, 255]);
         for y in 4..28 {

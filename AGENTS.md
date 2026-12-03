@@ -25,6 +25,7 @@ The server gives every agent the plugin's words as MCP prompts, also served as r
 | `skills/element-extraction/SKILL.md` | `element-extraction`, `gp://skills/element-extraction` | Adding or fixing an element or a mechanic, or a clip that differs on one |
 | `skills/level-design/SKILL.md` | `level-design`, `gp://skills/level-design` | A new stage from a game's level kit |
 | `skills/theme-generation/SKILL.md` | `theme-generation`, `gp://skills/theme-generation` | A new theme (art and sound) for a game |
+| `skills/character-poses/SKILL.md` | `character-poses`, `gp://skills/character-poses` | Every pose of one new character of a theme whose look exists |
 
 ## The rules
 

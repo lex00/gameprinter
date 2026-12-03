@@ -119,6 +119,12 @@ pub struct Words {
     /// What the look text names of him, where it says `{look_features}`.
     #[serde(default)]
     pub look_features: String,
+    /// The colour bank the game draws him in, 0 to 3, when his sprite
+    /// codes are drawn in other banks for other things: his poses are
+    /// fitted under it (`pic NAME@BANK`). It is no part of any prompt.
+    /// GitHub issue 137.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank: Option<u8>,
 }
 
 /// A run's layers, read whole.
@@ -562,6 +568,23 @@ pub fn save(run: &Path, key: &str, text: &str, who: &str) -> Result<Layers, Stri
     write(run, &l)?;
     remember(run, key, text.trim(), who)?;
     Ok(l)
+}
+
+/// Keeps the colour bank a character is drawn in ([`Words::bank`]). It
+/// is no layer of a prompt, so it has no history and no pose's words
+/// change. Refused for a bank over 3 and for a character the run doesn't
+/// keep.
+pub fn set_bank(run: &Path, character: &str, bank: u8) -> Result<(), String> {
+    if bank > 3 {
+        return Err(format!("{bank} is no colour bank: one is 0 to 3"));
+    }
+    let mut l = read(run).ok_or("this theme has no prompt layers yet")?;
+    let c = l
+        .characters
+        .get_mut(character)
+        .ok_or_else(|| format!("the theme keeps no character {character}"))?;
+    c.bank = Some(bank);
+    write(run, &l)
 }
 
 /// Saves a layer's older words again as its newest version (`sha` of the
@@ -1256,6 +1279,7 @@ pub fn migrate(poses: &[PoseIn], global_add: Option<&str>) -> Migration {
                 name: c.clone(),
                 description: common("character", &of),
                 look_features: features.get(c).cloned().unwrap_or_default(),
+                bank: None,
             },
         );
     }
@@ -1682,7 +1706,22 @@ pub struct Own {
 /// part given as empty words is no longer replaced.
 pub fn set_own(run: &Path, cell: &str, own: &Own) -> Result<pose::Record, String> {
     let l = read(run).ok_or("this theme has no prompt layers yet: migrate its prompts first")?;
-    let mut r = pose::read(run, cell).unwrap_or_else(|| pose::Record {
+    let r = with_own(&l, pose::read(run, cell), cell, own)?;
+    pose::write(run, &r)?;
+    Ok(r)
+}
+
+/// The record [`set_own`] writes for `cell`, from the record it has
+/// (`had`; none for a pose with no record yet) and the theme's layers `l`.
+/// It writes nothing, so a dry run composes a pose's prompt from it
+/// (`gp theme pose make --dry-run`).
+pub fn with_own(
+    l: &Layers,
+    had: Option<pose::Record>,
+    cell: &str,
+    own: &Own,
+) -> Result<pose::Record, String> {
+    let mut r = had.unwrap_or_else(|| pose::Record {
         cell: cell.to_owned(),
         ..pose::Record::default()
     });
@@ -1731,7 +1770,6 @@ pub fn set_own(run: &Path, cell: &str, own: &Own) -> Result<pose::Record, String
         p.character.clone_from(c);
     }
     r.layers = Some(p);
-    pose::write(run, &r)?;
     Ok(r)
 }
 
@@ -2045,6 +2083,7 @@ mod tests {
                     name: n.into(),
                     description: d.into(),
                     look_features: f.into(),
+                    bank: None,
                 },
             );
         }

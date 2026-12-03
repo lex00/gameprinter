@@ -23,6 +23,10 @@
 //! - `refs` makes each picture of the original the records name again
 //!   from the player's ROM and compares it by sha256 (GitHub issue 129;
 //!   crate::theme_pose_refs).
+//! - `make` makes every pose of one new character, each one paid call
+//!   that sends the original, its outline and a look, and `sheet` draws the originals over
+//!   the candidates for the owner's picks (docs/theme-kit.md, "A new
+//!   character's poses"; crate::theme_pose_make, crate::theme_pose_sheet).
 //!
 //! Where the records are (docs/theme-kit.md, "Where a pose's record
 //! lives"; GitHub issue 129). The pose run the theme's source folder
@@ -391,6 +395,141 @@ pub enum PoseCmd {
         /// game accepts).
         #[arg(long)]
         rom: Option<PathBuf>,
+    },
+    /// Make every pose of one new character of a theme, one paid call a
+    /// pose. The rule: every pose sends the original and its outline
+    /// (`@orig`, `@outline`), and with --look CELL every pose of the spec
+    /// sends that pose's picture as `@look` too: its picked picture, else
+    /// its newest candidate. The intended use is two runs: the
+    /// character's first pose alone with no --look, and once that pose is
+    /// settled, the rest with --look FIRSTCELL, so each copies its finish.
+    /// SPEC is a JSON file, one object of cells: {"CELL": {"pose": "Pose
+    /// and expression, as in @orig: ...", "extra": "...", "game_draws":
+    /// "...", "off": ["..."], "scene": "..."}}. Only `pose` is required,
+    /// and a field left out is empty. It first plans in memory: for each
+    /// cell the record the pose editor's own-parts route would write, the
+    /// references, and the prompt composed from the theme's layers with
+    /// --describe and --look-features as the character's. The whole run
+    /// is refused, before anything is written or paid, when a cell is
+    /// approved, is being made, is not in the run's sheets, names a
+    /// reference it does not send, has a prompt over the model's limit,
+    /// or would send references that are not exactly the rule's; when the
+    /// theme keeps no such character and no --describe is given; and when
+    /// --look names a cell of the spec or a pose with no candidate. A
+    /// character whose sprite codes the board shows in several colour
+    /// banks shares them with other things, and a plain fit of his pose
+    /// would replace every bank's picture: give --bank K once, the bank
+    /// the game draws him in, and it is kept on his layer. A pose with
+    /// several banks and none said is refused too, unless the theme
+    /// already draws it or another pose of his under one.
+    /// --dry-run stops there: it prints each cell's references, its
+    /// prompt's length and its credits and the whole prompt of the first
+    /// cell, writes nothing, sends nothing, and does not ask gp serve
+    /// whether a pose is being made. Without --dry-run it is paid. It
+    /// needs --yes, or a person's yes at a terminal, as gp theme generate
+    /// does, and a gp serve running for the home: the calls are made by
+    /// that gp serve through the pose editor's GENERATE, since it keeps
+    /// the table of poses being made and the run folder's lock. It writes
+    /// the character's layers and each pose's own parts and references in
+    /// the home's run folder, reads each pose back from gp serve and
+    /// holds it against the plan, then makes the poses four at a time and
+    /// prints for each its state, the new candidate's sha256, its round
+    /// and its outline score. It approves nothing. It ends with the next
+    /// steps: gp theme pose sheet, gp theme fit --large --only CELL for
+    /// each cell so the game page shows it, with --bank K when the pose
+    /// goes under a colour bank, then gp theme pose land --write.
+    Make {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The character's name, as the theme's prompt layers keep it.
+        #[arg(long, value_name = "NAME")]
+        character: String,
+        /// What the character is, features and colours, in a sentence or
+        /// two with nothing of a pose: saved as the character's layer.
+        /// Needed for a character the theme does not keep yet.
+        #[arg(long, value_name = "WORDS")]
+        describe: Option<String>,
+        /// The JSON file of the cells and their pose sentences.
+        #[arg(long, value_name = "FILE")]
+        spec: PathBuf,
+        /// What the look sentence names of the character, a short list
+        /// such as "hat, face, colours": saved as the layer
+        /// character:NAME:look_features when new or changed. It is sent
+        /// only with a look.
+        #[arg(long, value_name = "WORDS")]
+        look_features: Option<String>,
+        /// A pose of the character, not in the spec, whose picture every
+        /// pose of the spec sends as `@look`: its picked picture, else
+        /// its newest candidate.
+        #[arg(long, value_name = "CELL")]
+        look: Option<String>,
+        /// The scene of the poses, for a theme that keeps several (a
+        /// cell's own `scene` in the spec comes first).
+        #[arg(long, value_name = "NAME")]
+        scene: Option<String>,
+        /// The colour bank the game draws the character in, 0 to 3, for a
+        /// character whose sprite codes are drawn in other banks for
+        /// other things. Kept on his layer; his poses are fitted under it
+        /// by APPROVE and by the fit step this command prints.
+        #[arg(long, value_name = "K")]
+        bank: Option<u8>,
+        /// Print the plan and the first prompt; write and send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The person paying agreed to the cost the dry run printed.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Draw one picture of poses for a person's picks: for each CELL a
+    /// column with its original on top, its newest candidate under it,
+    /// both large, and under those the candidate at the game's size,
+    /// three times enlarged, all on the flat magenta the pictures use. A
+    /// line over each column says the cell, the candidate's round and its
+    /// outline score. With --all a column for every candidate whose
+    /// picture is there. With --character and no CELL, every pose whose
+    /// record names the character; the name is the sheet's first line. A
+    /// pose with no candidate keeps its column, with the original alone.
+    /// A pose that was never made has no original kept: it is cut now
+    /// from the pose's cell of the sheets, as the pose editor cuts it, and
+    /// kept in the run folder where a first call would keep it. Beyond
+    /// that it reads the run folder and writes only FILE. No call is
+    /// made. With --banks it draws no candidate: each pose's original
+    /// once for each colour bank the board shows its first picture in,
+    /// under BANK K, and OWN on the bank the pose is made in. The game
+    /// draws one set of sprite codes as several characters by colour
+    /// bank, so this is how a person tells them apart and picks one
+    /// character's bank before any call is paid for. Those pictures are
+    /// cut into the run's pieces folder.
+    Sheet {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The poses: cells of the theme's sheet (Y01).
+        #[arg(value_name = "CELL")]
+        cells: Vec<String>,
+        /// The picture to write, a PNG.
+        #[arg(short, long, value_name = "FILE")]
+        out: PathBuf,
+        /// The character: the sheet's first line, and with no CELL the
+        /// poses whose record names it.
+        #[arg(long, value_name = "NAME")]
+        character: Option<String>,
+        /// A column for every candidate of each pose, the oldest first.
+        #[arg(long)]
+        all: bool,
+        /// The originals alone: each pose's original once for each colour
+        /// bank the board shows it in, cut now, with no candidate needed.
+        #[arg(long, conflicts_with = "all")]
+        banks: bool,
+        /// A copy of the theme's run folder to read in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
     },
 }
 
@@ -1048,6 +1187,55 @@ pub(crate) fn prune_home_only_words(game: &str, theme: &str) -> String {
 
 pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
+        PoseCmd::Make {
+            game,
+            theme,
+            character,
+            describe,
+            look_features,
+            spec,
+            look,
+            scene,
+            bank,
+            dry_run,
+            yes,
+        } => {
+            let text = std::fs::read_to_string(spec)
+                .map_err(|e| anyhow!("reading the spec {}: {e}", spec.display()))?;
+            let spec = crate::theme_pose_make::spec_of(&text)?;
+            crate::theme_pose_make::run(
+                paths,
+                &crate::theme_pose_make::Make {
+                    game,
+                    theme,
+                    character,
+                    describe: describe.as_deref(),
+                    look_features: look_features.as_deref(),
+                    spec: &spec,
+                    look: look.as_deref(),
+                    scene: scene.as_deref(),
+                    bank: *bank,
+                    copy: None,
+                    board: None,
+                },
+                *dry_run,
+                *yes,
+            )
+        }
+        PoseCmd::Sheet {
+            game,
+            theme,
+            cells,
+            out,
+            character,
+            all,
+            banks,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            let ctx = crate::mechanic::server::bank_ctx(paths, game, theme, &run);
+            crate::theme_pose_sheet::run(&run, cells, character.as_deref(), *all, &ctx, *banks, out)
+        }
         PoseCmd::Drift {
             game,
             theme,

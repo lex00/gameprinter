@@ -3888,6 +3888,79 @@ mod tests {
         assert_eq!(art_file("sprite-cab-4d"), "art/sprite-cab-4d.png");
     }
 
+    /// GitHub issue 137: a fit under a colour bank leaves the code's own
+    /// `pic` line and every `#+ recolor` line of the code as they are,
+    /// since they are the other banks' use of it, and writes no cut note.
+    /// A plain fit of the same code takes its recolor lines off and keeps
+    /// each as a note, as before: the new picture already holds the cut.
+    #[test]
+    fn a_banked_fit_cuts_no_recolor_line_of_its_code() {
+        let old = "gp-art 1\nscale 2\npic sprite-guest-1a art/old.png 32 32 0 0\n#+ recolor sprite-guest-1a box=1,1,4,4 9=-\n#+ recolor sprite-guest-1a box=8,8,12,12 9=-\npic sprite-barrel-07 art/barrel.png 32 32 0 0\n";
+        let fit = |name: &str| {
+            let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> =
+                [(name.to_owned(), ([32, 32], [0, 0]))]
+                    .into_iter()
+                    .collect();
+            let files: BTreeMap<String, String> = drawn
+                .keys()
+                .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+                .collect();
+            fitted_rules(old, true, 2, &drawn, &files, &BTreeMap::new(), &[], true).unwrap()
+        };
+        let banked = fit("sprite-guest-1a@3");
+        for kept in old.lines() {
+            assert!(banked.lines().any(|l| l == kept), "{kept}: {banked}");
+        }
+        assert!(!banked.contains(FIT_CUT), "{banked}");
+        let new: Vec<&str> = banked
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with("# ") && !old.lines().any(|o| o == *l))
+            .collect();
+        assert_eq!(
+            new,
+            ["pic sprite-guest-1a@3 art/sprite-guest-1a-bank3.png 32 32 0 0"]
+        );
+
+        // A second character with the same code in another bank: its fit
+        // adds its own line and leaves the first's as it is.
+        let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> =
+            [("sprite-guest-1a@0".to_owned(), ([32, 32], [0, 0]))]
+                .into_iter()
+                .collect();
+        let files: BTreeMap<String, String> = drawn
+            .keys()
+            .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+            .collect();
+        let both = fitted_rules(
+            &banked,
+            true,
+            2,
+            &drawn,
+            &files,
+            &BTreeMap::new(),
+            &[],
+            true,
+        )
+        .unwrap();
+        for kept in old.lines().chain([
+            "pic sprite-guest-1a@3 art/sprite-guest-1a-bank3.png 32 32 0 0",
+            "pic sprite-guest-1a@0 art/sprite-guest-1a-bank0.png 32 32 0 0",
+        ]) {
+            assert!(both.lines().any(|l| l == kept), "{kept}: {both}");
+        }
+        assert!(!both.contains(FIT_CUT), "{both}");
+
+        let plain = fit("sprite-guest-1a");
+        assert!(!plain.contains("#+ recolor"), "{plain}");
+        for note in [
+            "# fit-cut recolor sprite-guest-1a box=1,1,4,4 9=-",
+            "# fit-cut recolor sprite-guest-1a box=8,8,12,12 9=-",
+        ] {
+            assert!(plain.lines().any(|l| l == note), "{note}: {plain}");
+        }
+        assert!(!plain.contains("art/old.png"), "{plain}");
+    }
+
     /// A frame of a code in one colour bank is fitted under its banked
     /// name, its code's own picture in the other banks kept, and a plain
     /// frame under the code's name as before (row

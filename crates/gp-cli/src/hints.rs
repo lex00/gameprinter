@@ -91,6 +91,27 @@ pub const THEME: Flow = Flow {
     ],
 };
 
+/// Every pose of one new character of a theme, the character-poses
+/// skill's numbered steps.
+pub const POSES: Flow = Flow {
+    name: "a new character's poses",
+    skill: Some("character-poses"),
+    mcp: &[],
+    doc: None,
+    steps: &[
+        "look at the originals",
+        "the character's words",
+        "a pose sentence for each cell",
+        "the spec and a dry run",
+        "the first pose alone",
+        "the rest with the first pose as their look",
+        "the sheet",
+        "fit each cell into the theme",
+        "carry the calls into the theme's source",
+        "the owner picks",
+    ],
+};
+
 /// A new stage by hand from a game's level kit.
 pub const LEVEL: Flow = Flow {
     name: "level design",
@@ -698,6 +719,19 @@ pub const ROWS: &[Row] = &[
         "read what the person wrote and propose again",
     ),
     r("theme picture undo", &THEME, 7, "gp theme look check again"),
+    // A new character's poses.
+    r(
+        "theme pose make",
+        &POSES,
+        4,
+        "the first pose alone after the person's yes (step 5), the rest with --look FIRSTCELL (step 6), then gp theme pose sheet (step 7)",
+    ),
+    r(
+        "theme pose sheet",
+        &POSES,
+        7,
+        "look at each pose beside its original, gp theme fit --large --only CELL for each (step 8), then gp theme pose land GAME THEME --write (step 9)",
+    ),
     r(
         "theme sound propose",
         &THEME,
@@ -979,7 +1013,9 @@ mod tests {
     #[test]
     fn every_mcp_tool_cited_is_served() {
         let served: BTreeSet<&str> = gp_mcp::tools::list().iter().map(|t| t.name).collect();
-        let flows = [&PORT, &ELEMENT, &THEME, &LEVEL, &HOST, &NEW, &IMPROVE];
+        let flows = [
+            &PORT, &ELEMENT, &THEME, &POSES, &LEVEL, &HOST, &NEW, &IMPROVE,
+        ];
         let cited = flows
             .iter()
             .flat_map(|f| f.mcp.iter())
@@ -994,7 +1030,9 @@ mod tests {
     #[test]
     fn every_skill_cited_is_in_the_repo() {
         let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/skills");
-        for f in [&PORT, &ELEMENT, &THEME, &LEVEL, &HOST, &NEW, &IMPROVE] {
+        for f in [
+            &PORT, &ELEMENT, &THEME, &POSES, &LEVEL, &HOST, &NEW, &IMPROVE,
+        ] {
             if let Some(s) = f.skill {
                 assert!(skills.join(s).join("SKILL.md").is_file(), "no skill {s}");
             }

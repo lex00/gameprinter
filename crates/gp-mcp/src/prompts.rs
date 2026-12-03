@@ -88,6 +88,14 @@ pub const SOURCES: &[Source] = &[
         uri: "gp://skills/theme-generation",
         args: &[],
     },
+    Source {
+        name: "character-poses",
+        title: "Skill: make a new character's poses for a theme",
+        path: "plugin/skills/character-poses/SKILL.md",
+        text: include_str!("../../../skills/character-poses/SKILL.md"),
+        uri: "gp://skills/character-poses",
+        args: &[],
+    },
 ];
 
 /// A file's front matter (between the first two `---` lines) and the body

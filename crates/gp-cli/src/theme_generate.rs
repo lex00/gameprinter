@@ -442,7 +442,13 @@ fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -
 /// 4 pixels a game pixel (`poses/CELL/original.png`, in the run folder,
 /// outside any repo, like the piece itself) and `poses/CELL/frame.json`,
 /// its size in game pixels and where its result is pasted in the sheet.
-fn keep_frame(run: &Path, cell: &str, piece: &Path, k: u32, paste: Option<&Paste>) -> Result<()> {
+pub(crate) fn keep_frame(
+    run: &Path,
+    cell: &str,
+    piece: &Path,
+    k: u32,
+    paste: Option<&Paste>,
+) -> Result<()> {
     let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
     let k = k.max(1);
     let (gw, gh) = ((img.width / k).max(1), (img.height / k).max(1));
@@ -464,6 +470,198 @@ fn keep_frame(run: &Path, cell: &str, piece: &Path, k: u32, paste: Option<&Paste
         serde_json::to_string_pretty(&json!({"size": [gw, gh], "paste": paste}))?,
     )?;
     Ok(())
+}
+
+/// What the run's last enhance run kept, the game's folder and the run's
+/// sheets, for cutting `cell`'s original with no call. The error says in
+/// words why none can be cut.
+fn original_setup(run: &Path, cell: &str) -> Result<(GenerateArgs, PathBuf, Manifest), String> {
+    let f = enhance_args_path(run);
+    let a: GenerateArgs = fs::read_to_string(&f)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| {
+            format!(
+                "{cell}: its original can't be cut yet. The run keeps no options of an enhance run ({}), which say the game and the theme the piece is cut through: make a first round of this theme with gp theme generate --enhance",
+                f.display()
+            )
+        })?;
+    let tdir = crate::theme_kit::template_dir(&a.game)
+        .map_err(|e| format!("{cell}: its original can't be cut: {e:#}"))?;
+    if !tdir.join("roms.toml").is_file() {
+        return Err(format!(
+            "{cell}: its original can't be cut. {} is no game played from the player's ROM (it has no roms.toml), so there is no original sprite to show",
+            tdir.display()
+        ));
+    }
+    let sheets = a.sheets.clone().unwrap_or_else(|| run.join("sheets"));
+    let manifest = Manifest::read(&sheets, &a.quality).map_err(|e| {
+        format!(
+            "{cell}: its original can't be cut. The run's sheets ({}) can't be read: {e:#}",
+            sheets.display()
+        )
+    })?;
+    if !manifest.cells.contains_key(cell) {
+        return Err(format!(
+            "{cell}: its original can't be cut. The run's sheets ({}) have no cell of that name",
+            sheets.join("sheets.json").display()
+        ));
+    }
+    Ok((a, tdir, manifest))
+}
+
+/// The pose editor's original of a cell, made with no call (GitHub issue
+/// 140: a pose never generated showed an empty frame). It is cut from
+/// the cell of the run's sheets by the code a GENERATE plans its call
+/// with ([`enhance_calls`], under the options the run's last enhance run
+/// kept), in the colour bank `bank` when the pose has one (GitHub issue
+/// 137), and kept by [`keep_frame`] where GENERATE keeps it. Nothing is
+/// sent, and no line goes to the ledger or the plan. Like a GENERATE's
+/// plan it also writes the cell's piece and outline in `RUN/pieces` and
+/// the line of what made them (`poses/CELL.origs.jsonl`). The sheets are
+/// read as they are: the kit's parts are not taken again, as a GENERATE
+/// takes them first. The error says in words why no original can be made.
+pub(crate) fn keep_original(run: &Path, cell: &str, bank: Option<u8>) -> Result<(), String> {
+    let kept = gp_mcp::pose::original_path(run, cell);
+    let before = fs::metadata(&kept).and_then(|m| m.modified()).ok();
+    let (a, tdir, manifest) = original_setup(run, cell)?;
+    let made = enhance_calls(
+        &manifest,
+        &[cell.to_owned()],
+        &tdir,
+        run,
+        a.sheet.as_deref(),
+        &a.enhance_model,
+        &a.quality,
+        a.theme.as_deref(),
+        &a.leave_out,
+        a.slices,
+        a.rotate,
+        a.gray,
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+        a.silhouette,
+        &a.character,
+        true,
+        &|_| Ok(bank),
+    );
+    let after = fs::metadata(&kept).and_then(|m| m.modified()).ok();
+    if after.is_some() && (before.is_none() || after != before) {
+        return Ok(());
+    }
+    // Why the piece was not cut, as the cutting said it: no ROM of the
+    // game in this home, or no board sprite in the cell.
+    let why = match made {
+        Ok((_, said)) => said.join("; "),
+        Err(e) => format!("{e:#}"),
+    };
+    Err(format!(
+        "{cell}: its original could not be cut from the game{}{}",
+        if why.is_empty() { "" } else { ": " },
+        why.trim_start_matches(&format!("{cell}: "))
+    ))
+}
+
+/// A cell's piece of the original in one colour bank (none: the colours
+/// the game showed it in most), written to `out` and kept nowhere else:
+/// what `gp theme pose sheet --banks` shows a person before any call, so
+/// the characters the game draws with one set of sprite codes can be told
+/// apart (GitHub issue 137). It is cut as a GENERATE cuts its piece.
+pub(crate) fn cut_in_bank(
+    run: &Path,
+    cell: &str,
+    bank: Option<u8>,
+    out: &Path,
+) -> Result<(), String> {
+    let (a, tdir, manifest) = original_setup(run, cell)?;
+    let (c, _, _) = &manifest.cells[cell];
+    let leave: BTreeSet<String> = a.leave_out.iter().cloned().collect();
+    let mut parts = piece_parts(c, &leave);
+    if parts.iter().all(|p| !p.starts_with("sprite-")) {
+        return Err(format!("{cell}: it has no board sprite to show"));
+    }
+    if let Some(k) = bank {
+        parts = banked_parts(parts, k);
+    }
+    let view = match a.theme.as_deref() {
+        Some(t) => Some(cut_rules_only(t, run).map_err(|e| format!("{cell}: {e:#}"))?),
+        None => None,
+    };
+    let o = look_piece(
+        &tdir,
+        &parts,
+        a.sheet.as_deref(),
+        view.as_ref().map(|v| v.0.as_path()),
+        (!c.parts.is_empty()).then_some(c.size),
+        out,
+    )
+    .map_err(|e| format!("{cell}: {e:#}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "{cell}: its original could not be cut from the game: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// A piece's parts in the colour bank `bank`: each board sprite's name
+/// that names no bank yet takes it (`sprite-NAME@X,Y` is
+/// `sprite-NAME@BANK@X,Y`), as `gp theme fit --bank` names the pictures
+/// it writes. A part of another kind, and one already in a bank, stays.
+pub(crate) fn banked_parts(parts: Vec<String>, bank: u8) -> Vec<String> {
+    parts
+        .into_iter()
+        .map(|p| {
+            let (name, at) = match p.rsplit_once('@') {
+                Some((n, at)) if at.contains(',') => (n.to_owned(), Some(at.to_owned())),
+                _ => (p.clone(), None),
+            };
+            if !name.starts_with("sprite-") || gp_look::board::split_banked(&name).is_some() {
+                return p;
+            }
+            match at {
+                Some(at) => format!("{name}@{bank}@{at}"),
+                None => format!("{name}@{bank}"),
+            }
+        })
+        .collect()
+}
+
+/// `gp theme look piece` of `parts` into `out`, as a child of this gp.
+fn look_piece(
+    game: &Path,
+    parts: &[String],
+    sheet: Option<&Path>,
+    theme: Option<&Path>,
+    least: Option<[u32; 2]>,
+    out: &Path,
+) -> Result<std::process::Output> {
+    Ok(gp()?
+        .args(["theme", "look", "piece", "--game"])
+        .arg(game)
+        .args(parts)
+        .args(
+            sheet
+                .iter()
+                .flat_map(|d| [std::ffi::OsStr::new("--sheet"), d.as_os_str()]),
+        )
+        .args(
+            theme
+                .iter()
+                .flat_map(|d| [std::ffi::OsStr::new("--theme"), d.as_os_str()]),
+        )
+        .args(
+            least
+                .map(|s| ["--least".to_owned(), format!("{}x{}", s[0], s[1])])
+                .into_iter()
+                .flatten(),
+        )
+        .arg("-o")
+        .arg(out)
+        .output()?)
 }
 
 /// Where a reference image comes from.
@@ -2308,7 +2506,10 @@ fn again_cells(sheets: &Path) -> Result<Vec<String>> {
 /// cell of a slot or sheet), its piece of the original drawn by `gp theme
 /// look piece` into RUN/pieces, and a gen4_image_turbo call sending only
 /// that piece, its result pasted into the cell. A cell with no board
-/// picture is left out, and said.
+/// picture is left out, and said. `bank_of` says the colour bank a pose
+/// is cut in (GitHub issue 137): none for the colours the game showed it
+/// in most, as before, and an error for a pose of several banks with
+/// none said, which is left out with the error's words.
 #[allow(clippy::too_many_arguments)]
 fn enhance_calls(
     m: &Manifest,
@@ -2330,6 +2531,7 @@ fn enhance_calls(
     silhouette: bool,
     characters: &[String],
     beside_approved: bool,
+    bank_of: &dyn Fn(&str) -> Result<Option<u8>, String>,
 ) -> Result<(Vec<Call>, Vec<String>)> {
     // The game's own template and its slots' lines, from its words file.
     let kit_words = crate::theme_words::load(game).ok().flatten();
@@ -2458,30 +2660,37 @@ fn enhance_calls(
             said.push(format!("{id}: no board sprite to enhance, left out"));
             continue;
         }
+        // The pose's colour bank: its piece, and so its original, its
+        // outline and its call, are of the one character the bank draws.
+        let bank = match bank_of(&id) {
+            Ok(b) => b,
+            Err(e) => {
+                said.push(format!("{id}: {e}. No call for it"));
+                continue;
+            }
+        };
+        let parts = match bank {
+            Some(k) => banked_parts(parts, k),
+            None => parts,
+        };
+        // An original kept from another cut (other colours) that
+        // candidates were made from stays as it is: they are compared
+        // with it. One no candidate was made from is cut again.
+        let leave_original = bank.is_some()
+            && gp_mcp::pose::original_path(run, &id).is_file()
+            && !gp_mcp::pose::candidates(run, &id).is_empty()
+            && crate::theme_pose_refs::read_made(run, &id)
+                .last()
+                .is_none_or(|m| m.parts != parts);
         let piece = pieces.join(format!("{}.png", safe(&tag)));
-        let o = gp()?
-            .args(["theme", "look", "piece", "--game"])
-            .arg(game)
-            .args(&parts)
-            .args(
-                sheet
-                    .iter()
-                    .flat_map(|d| [std::ffi::OsStr::new("--sheet"), d.as_os_str()]),
-            )
-            .args(
-                theme
-                    .iter()
-                    .flat_map(|d| [std::ffi::OsStr::new("--theme"), d.as_os_str()]),
-            )
-            .args(
-                (!c.parts.is_empty())
-                    .then(|| ["--least".to_owned(), format!("{}x{}", c.size[0], c.size[1])])
-                    .into_iter()
-                    .flatten(),
-            )
-            .arg("-o")
-            .arg(&piece)
-            .output()?;
+        let o = look_piece(
+            game,
+            &parts,
+            sheet,
+            theme,
+            (!c.parts.is_empty()).then_some(c.size),
+            &piece,
+        )?;
         if !o.status.success() {
             said.push(format!(
                 "{id}: no piece ({}), left out",
@@ -2538,7 +2747,13 @@ fn enhance_calls(
         }
         // The whole frame as the pose editor shows it, before it is
         // turned or padded for the model.
-        if part_box.is_none()
+        if leave_original {
+            said.push(format!(
+                "{id}: the original the pose editor shows was cut in other colours than colour bank {}, and candidates were made from it, so it stays as it is. This call sends the piece in bank {}",
+                bank.unwrap_or(0),
+                bank.unwrap_or(0)
+            ));
+        } else if part_box.is_none()
             && let Err(e) = keep_frame(run, &id, &piece, piece_k, call.paste.as_ref())
         {
             said.push(format!("{id}: the pose editor's original not kept: {e}"));
@@ -3341,7 +3556,7 @@ fn select(m: &Manifest, only: &[String]) -> Result<Vec<Call>> {
     Ok(out)
 }
 
-fn dollars(credits: u32) -> String {
+pub(crate) fn dollars(credits: u32) -> String {
     format!("${:.2}", f64::from(credits) * rw::DOLLARS_PER_CREDIT)
 }
 
@@ -3581,6 +3796,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         } else {
             a.only.clone()
         };
+        // Each pose's colour bank, decided as APPROVE decides the bank
+        // of its fit (GitHub issue 137).
+        let bank_ctx = crate::mechanic::server::bank_ctx(paths, &game, &a.style, &run);
         let (calls, said) = enhance_calls(
             &manifest,
             &only,
@@ -3610,6 +3828,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             a.silhouette,
             &a.character,
             a.beside_approved,
+            &|cell| crate::mechanic::server::piece_bank(&run, &bank_ctx, cell),
         )?;
         for l in said {
             eprintln!("{l}");
@@ -4282,7 +4501,7 @@ fn agent_caller(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'st
 
 /// Ok when a paid run may go on: with --yes, or to ask for the yes on a
 /// terminal a person is at; else the refusal that names --yes.
-fn may_ask(
+pub(crate) fn may_ask(
     yes: bool,
     terminal: bool,
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
@@ -4691,6 +4910,30 @@ pub(crate) fn paid_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 137: a pose's piece in a colour bank names each board
+    /// sprite in that bank, as `gp theme look piece` takes it. A part
+    /// already in a bank, and one that is no board sprite, stay.
+    #[test]
+    fn a_piece_in_a_colour_bank_names_each_sprite_in_it() {
+        let parts = vec![
+            "sprite-guest-1a@0,0".to_owned(),
+            "sprite-guest-1b@0,16,flipped".to_owned(),
+            "sprite-mug-07@2@8,8".to_owned(),
+            "sprite-guest-1c".to_owned(),
+            "screen-room@0,0".to_owned(),
+        ];
+        assert_eq!(
+            banked_parts(parts, 3),
+            [
+                "sprite-guest-1a@3@0,0",
+                "sprite-guest-1b@3@0,16,flipped",
+                "sprite-mug-07@2@8,8",
+                "sprite-guest-1c@3",
+                "screen-room@0,0",
+            ]
+        );
+    }
 
     #[test]
     fn an_enhance_piece_is_cut_through_the_themes_cut_rules_only() {

@@ -166,6 +166,22 @@ docs/workers.md, read by every worker, in the loop or not.
 | T22 | A theme ships only when the ship check finds no problem, with the tools that made it named. | `skills/theme-generation/SKILL.md`, step 9 | `crates/gp-cli/src/theme_look/ship.rs::a_theme_ships_with_its_row_its_tools_named_and_its_files_in_lfs`, `crates/gp-cli/src/theme_look/ship.rs::publish_refuses_a_theme_of_a_games_themes_folder_that_isnt_ready`, `crates/gp-mcp/src/prompts.rs::the_theme_skills_step_9_is_done_by_the_ship_check` |
 | T23 | The terms of a tool that made part of a theme let its maker share the result. | `skills/theme-generation/SKILL.md`, step 9 | not held: no check reads a tool's terms. The ship check could ask for a line that the maker read them |
 
+## The character poses skill
+
+Added on 2026-12-03 with `gp theme pose make` and `gp theme pose sheet`.
+
+| ID | Rule | Said in | Held by |
+|----|------|---------|---------|
+| C1 | Every pose sends the original and its outline, and every pose after the first sends the first pose as its look. | `skills/character-poses/SKILL.md`, the rule | `crates/gp-cli/src/theme_pose_make/tests.rs::two_runs_make_the_first_pose_and_then_the_rest_with_it_as_their_look` |
+| C2 | Nothing is paid when a pose is approved, is being made, names a reference it does not send, has a prompt over the limit, or would send references that are not exactly the rule's. | `skills/character-poses/SKILL.md`, step 6 | `crates/gp-cli/src/theme_pose_make/tests.rs::each_refusal_stops_the_run_before_anything_is_written` |
+| C3 | A dry run writes nothing and sends nothing. | `skills/character-poses/SKILL.md`, step 4 | `crates/gp-cli/src/theme_pose_make/tests.rs::a_dry_run_lists_the_calls_and_writes_nothing` |
+| C4 | A paid run has the person's yes for its cost. | `skills/character-poses/SKILL.md`, what you need | `crates/gp-mcp/src/policy.rs::theme pose make`, `crates/gp-cli/src/theme_generate.rs::may_ask` |
+| C5 | Nothing is approved, kept or pruned without the owner's word. | `skills/character-poses/SKILL.md`, do not | `crates/gp-cli/src/theme_pose_make/tests.rs::two_runs_make_the_first_pose_and_then_the_rest_with_it_as_their_look`, which holds that the command approves and picks nothing |
+| C6 | The first pose is settled before the rest are made with it as their look. | `skills/character-poses/SKILL.md`, the rule | not held: the command sends the look pose's newest candidate when nothing is picked. It could ask for a picked picture |
+| C7 | Each pose is fitted into the theme itself, and no preview theme is made. | `skills/character-poses/SKILL.md`, step 8 | not held: the command prints the fit command and runs none |
+| C9 | A pose whose sprite codes the board shows in several colour banks is fitted under the character's bank, never plain. | `skills/character-poses/SKILL.md`, the rule | `crates/gp-cli/src/mechanic/server.rs::approve_bank_a_new_character_in_two_banks_needs_its_bank`, `crates/gp-cli/src/theme_pose_make/tests.rs::the_fit_step_carries_the_characters_colour_bank`, `crates/gp-cli/src/mechanic/server.rs::a_pose_is_cut_in_its_characters_colour_bank`, `crates/gp-cli/src/mechanic/server.rs::generate_refuses_a_pose_of_several_banks_with_none_said`. A fit run by hand with no bank named is not held |
+| C8 | No second gp serve is started on the home. | `skills/character-poses/SKILL.md`, do not | `crates/gp-cli/src/serve/mod.rs::second_server_words` |
+
 ## The session notes
 
 The owner's working notes for agent sessions live outside the repo, where a loop worker may not read. Each note that states a rule about the work is listed here in the repo's own words, and the rule is said in the document named under Said in, with the date the owner set it.
