@@ -548,6 +548,18 @@ pub const TABLE: &[Row] = &[
     // Writes one pose's record (its figure box) in the home's theme run,
     // outside any repo; makes no call.
     r("theme pose figure-box", J, Write),
+    // With --write adds a [kept] table to approved poses' records in the
+    // home's theme run (or with --remove takes it out): the decision that
+    // each pose's approved picture stays as it is, with who decided and
+    // why. The decision is the owner's and the table says so, so --write
+    // needs the person's yes, the rule theme element keep has; taking a
+    // decision back is the person's too. Without --write it writes
+    // nothing and lists, a read. No call, no picture.
+    r(
+        "theme pose keep",
+        J,
+        Rule::AskWith(Ask::Decide, &["write"], Base::Read),
+    ),
     // With --write removes old candidates' pictures and marks their lines
     // in the home's theme run, outside any repo; without it, a list only.
     // Never the ledger.
@@ -1606,6 +1618,31 @@ mod tests {
         for flags in [&[][..], &["why"], &["plan"], &["plan", "why", "by", "at"]] {
             assert_eq!(
                 decide(keep, &given(flags), &[]),
+                Decision::Run { writes: false },
+                "{flags:?}"
+            );
+        }
+        // The same for the decision that a pose's approved picture
+        // stays, written or taken back.
+        let pose_keep = row("theme pose keep").unwrap();
+        assert_eq!(
+            pose_keep.rule,
+            Rule::AskWith(Ask::Decide, &["write"], Base::Read)
+        );
+        for flags in [
+            &["why", "write"][..],
+            &["why", "by", "date", "write"],
+            &["remove", "write"],
+        ] {
+            assert_eq!(
+                decide(pose_keep, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Decide),
+                "{flags:?}"
+            );
+        }
+        for flags in [&[][..], &["why"], &["why", "by", "date"], &["remove"]] {
+            assert_eq!(
+                decide(pose_keep, &given(flags), &[]),
                 Decision::Run { writes: false },
                 "{flags:?}"
             );

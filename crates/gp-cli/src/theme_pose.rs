@@ -13,6 +13,10 @@
 //!   recipe"; GitHub issue 114). `recipe-check` lists each approved pose
 //!   with what its recipe lacks, and `recipe-fill` fills the recipes of
 //!   poses approved before it was kept from what the run still records.
+//! - `keep` writes the owner's decision that approved poses' pictures stay
+//!   as they are into their records, with what it was decided against
+//!   (docs/theme-kit.md, "A pose kept as approved"; GitHub issue 101;
+//!   gp_mcp::pose::keep), and `keep --remove` takes it back.
 
 use std::path::PathBuf;
 
@@ -142,6 +146,124 @@ pub enum PoseCmd {
         #[arg(long)]
         write: bool,
     },
+    /// Write down the decision that approved poses' pictures stay as they
+    /// are: for each CELL, a [kept] table in the pose's record
+    /// (poses/CELL.toml in the theme's run folder) with who decided, the
+    /// day, why, the sha256 of the approved picture it is about, and what
+    /// it was decided against: the pose it takes its look from with that
+    /// pose's picked picture, and the prompt layers its picture is made
+    /// from by the sha256 of their words now. gp theme catalogue, gp
+    /// progress GAME/THEME and gp theme pose recipe-check then count the
+    /// pose as kept as approved by decision: a recipe whose fields say
+    /// unknown is done, and a picture stale only by what the decision was
+    /// made against is not stale. The decision counts only while what it
+    /// names is still so: the pose approved with another picture, its
+    /// look's pose picking another picture, or one of those layers' words
+    /// changing ends it, and the pose is counted as before, with the
+    /// change named. Every pose is checked before anything is written,
+    /// and when one is refused nothing is written, each refusal is listed
+    /// and the exit is 1: a pose with no record, one that is not
+    /// approved, one named twice, and one whose decision already stands.
+    /// A decision that no longer counts is replaced. --remove takes the
+    /// decision out of each pose's record instead. Without --write it
+    /// writes nothing: it lists what it would write. The decision is the
+    /// owner's, so from a tool --write needs the person's yes. No call is
+    /// made and no picture is touched.
+    Keep {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The poses: cells of the theme's sheet (R01).
+        #[arg(value_name = "CELL", required = true, num_args = 1..)]
+        cells: Vec<String>,
+        /// Why the approved picture stays, in words: the record's
+        /// `kept.why`.
+        #[arg(long, value_name = "WORDS", conflicts_with = "remove")]
+        why: Option<String>,
+        /// Who decided, a word (default: owner).
+        #[arg(long, value_name = "NAME", conflicts_with = "remove")]
+        by: Option<String>,
+        /// The day of the decision, as YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "YYYY-MM-DD", conflicts_with = "remove")]
+        date: Option<String>,
+        /// Take the decision out of the poses' records, in place of
+        /// writing one.
+        #[arg(long)]
+        remove: bool,
+        /// Write the poses' records. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+    },
+}
+
+/// Who decided, when `--by` names no one.
+const KEEP_BY: &str = "owner";
+
+/// Today's date, UTC, as a record's `kept.at` writes a day.
+fn today() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    crate::theme_catalogue::when(ms)[..10].to_owned()
+}
+
+fn poses_decisions(n: usize) -> String {
+    if n == 1 {
+        "1 pose's decision".to_owned()
+    } else {
+        format!("{n} poses' decisions")
+    }
+}
+
+/// What `gp theme pose keep` says of the poses it marked, or would.
+fn keep_text(all: &[pose::Keeping], remove: bool, write: bool) -> String {
+    let short = |s: &str| s[..s.len().min(12)].to_owned();
+    let mut t = String::new();
+    for k in all {
+        if remove {
+            t.push_str(&format!(
+                "{} back {}'s decision that its approved picture {} stays, {}\n",
+                if write { "took" } else { "would take" },
+                k.cell,
+                short(&k.kept.picture),
+                k.kept.words()
+            ));
+            continue;
+        }
+        t.push_str(&format!(
+            "{} {}: its approved picture {} kept as approved, {}\n",
+            if write { "marked" } else { "would mark" },
+            k.cell,
+            short(&k.kept.picture),
+            k.kept.words()
+        ));
+        let against = k.kept.against();
+        t.push_str(&if against.is_empty() {
+            "  decided against: no look and no prompt layer\n".to_owned()
+        } else {
+            format!("  decided against: {against}\n")
+        });
+        if let Some(was) = &k.replaced {
+            t.push_str(&format!(
+                "  in place of the decision {}, which no longer counted\n",
+                was.words()
+            ));
+        }
+    }
+    let n = poses_decisions(all.len());
+    t.push_str(&match (remove, write) {
+        (false, true) => format!("{n} written\n"),
+        (true, true) => format!("{n} taken back\n"),
+        (false, false) => {
+            format!("{n} would be written; nothing was written: give --write\n")
+        }
+        (true, false) => {
+            format!("{n} would be taken back; nothing was written: give --write\n")
+        }
+    });
+    t
 }
 
 /// The run folder a command reads: the copy named, else the home's.
@@ -161,7 +283,6 @@ pub(crate) fn check_text(all: &[pose::Checked]) -> String {
     for c in all {
         if c.complete() {
             t.push_str(&format!("{}: recipe complete\n", c.cell));
-            continue;
         }
         if !c.unknown.is_empty() {
             t.push_str(&format!("{}: unknown: {}\n", c.cell, c.unknown.join(", ")));
@@ -169,8 +290,15 @@ pub(crate) fn check_text(all: &[pose::Checked]) -> String {
         for m in &c.missing {
             t.push_str(&format!("{}: no longer there: {m}\n", c.cell));
         }
+        if let Some(k) = &c.kept {
+            t.push_str(&format!("{}: kept as approved by decision, {k}\n", c.cell));
+        }
+        if let Some(k) = &c.kept_fallen {
+            t.push_str(&format!("{}: {k}\n", c.cell));
+        }
     }
     let whole = all.iter().filter(|c| c.complete()).count();
+    let kept = all.iter().filter(|c| c.settled() && !c.complete()).count();
     t.push_str(&if all.is_empty() {
         "no approved pose in this run\n".to_owned()
     } else {
@@ -184,6 +312,17 @@ pub(crate) fn check_text(all: &[pose::Checked]) -> String {
             }
         )
     });
+    if kept > 0 {
+        t.push_str(&format!(
+            "{kept} more {} kept as approved by decision, and counted done: what {} lacks stays unknown\n",
+            if kept == 1 { "is" } else { "are" },
+            if kept == 1 {
+                "its recipe"
+            } else {
+                "their recipes"
+            }
+        ));
+    }
     t
 }
 
@@ -313,8 +452,27 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                     run.display()
                 );
             }
-            let v = pose::show(&run, cell);
-            let text = show_text(cell, &v);
+            let mut v = pose::show(&run, cell);
+            let mut text = show_text(cell, &v);
+            // The decision that its approved picture stays, and whether
+            // it still counts.
+            if let Some(s) = pose::read(&run, cell).and_then(|r| pose::standing(&run, &r)) {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                v["kept_stands"] = json!(s.stands());
+                v["kept_fallen"] = json!(s.fallen);
+                text.push_str(&if s.stands() {
+                    format!("kept as approved by decision, {}\n", s.decision.words())
+                } else {
+                    format!(
+                        "a decision to keep its approved picture, by {} on {}, no longer counts: {}\n",
+                        s.decision.by,
+                        s.decision.at,
+                        s.fallen.join("; ")
+                    )
+                });
+            }
             Ok(Outcome::ok(v, text))
         }
         PoseCmd::RecipeCheck { game, theme, run } => {
@@ -322,9 +480,91 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let all = pose::recipe_check(&run);
             let text = check_text(&all);
             let whole = all.iter().all(pose::Checked::complete);
-            let mut o = Outcome::ok(json!({"run": run, "poses": all, "complete": whole}), text);
-            o.exit = u8::from(!whole);
+            // A pose kept as approved by a decision that stands is done.
+            let settled = all.iter().all(pose::Checked::settled);
+            let mut o = Outcome::ok(
+                json!({"run": run, "poses": all, "complete": whole, "settled": settled}),
+                text,
+            );
+            o.exit = u8::from(!settled);
             Ok(o)
+        }
+        PoseCmd::Keep {
+            game,
+            theme,
+            cells,
+            why,
+            by,
+            date,
+            remove,
+            write,
+        } => {
+            let run = run_of(paths, game, theme, None)?;
+            let done = if *remove {
+                pose::unkeep(&run, cells, *write)
+            } else {
+                let Some(why) = why else {
+                    bail!("say why the approved picture stays: --why WORDS");
+                };
+                let at = date.as_ref().map_or_else(today, |d| d.trim().to_owned());
+                pose::keep(
+                    &run,
+                    cells,
+                    by.as_deref().unwrap_or(KEEP_BY),
+                    &at,
+                    why,
+                    *write,
+                )
+            };
+            match done {
+                Ok(all) => {
+                    let text = keep_text(&all, *remove, *write);
+                    Ok(Outcome::ok(
+                        json!({
+                            "run": run,
+                            "poses": all,
+                            "refused": [],
+                            "remove": remove,
+                            "written": write,
+                        }),
+                        text,
+                    ))
+                }
+                Err(refused) => {
+                    // A refusal of the arguments names no pose.
+                    if let [(cell, why)] = &refused[..]
+                        && cell.is_empty()
+                    {
+                        bail!("{why}");
+                    }
+                    let bad: std::collections::BTreeSet<&str> =
+                        refused.iter().map(|(c, _)| c.as_str()).collect();
+                    let mut t = format!(
+                        "{} of {} {} refused; nothing was written:\n",
+                        bad.len(),
+                        cells.len(),
+                        if cells.len() == 1 { "pose" } else { "poses" }
+                    );
+                    for (cell, why) in &refused {
+                        t.push_str(&format!("  {cell}: {why}\n"));
+                    }
+                    let mut o = Outcome::ok(
+                        json!({
+                            "run": run,
+                            "poses": [],
+                            "refused": refused
+                                .iter()
+                                .map(|(cell, why)| json!({"cell": cell, "why": why}))
+                                .collect::<Vec<_>>(),
+                            "remove": remove,
+                            "written": false,
+                        }),
+                        t,
+                    );
+                    o.exit = 1;
+                    Ok(o)
+                }
+            }
         }
         PoseCmd::RecipeFill { game, theme, write } => {
             let run = run_of(paths, game, theme, None)?;
@@ -399,6 +639,210 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 101: `gp theme pose keep` lists what it would write
+    /// without --write, writes the decision with it, refuses every pose
+    /// when one is not approved (exit 1, nothing written), and takes the
+    /// decision back with --remove; recipe-check then counts the pose
+    /// done and says the decision.
+    #[test]
+    fn keep_writes_a_poses_decision_all_or_nothing_and_recipe_check_says_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, _, run0) = crate::theme_catalogue::tests::made_up(d.path());
+        let paths = crate::theme_catalogue::tests::paths(d.path());
+        let run = pose::run_dir(&paths.home, "mosshop", "hilltop");
+        std::fs::create_dir_all(run.parent().unwrap()).unwrap();
+        std::fs::rename(run0, &run).unwrap();
+        // A third pose, not approved.
+        pose::write(
+            &run,
+            &pose::Record {
+                cell: "R03".into(),
+                picked: "c".repeat(64),
+                ..pose::Record::default()
+            },
+        )
+        .unwrap();
+        let keep = |cells: &[&str], remove: bool, write: bool| {
+            super::run(
+                &PoseCmd::Keep {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    cells: cells.iter().map(|c| (*c).to_owned()).collect(),
+                    why: (!remove).then(|| "The approved one reads better.".to_owned()),
+                    by: None,
+                    date: (!remove).then(|| "2026-12-02".to_owned()),
+                    remove,
+                    write,
+                },
+                &paths,
+            )
+            .unwrap()
+        };
+        let check = || {
+            super::run(
+                &PoseCmd::RecipeCheck {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    run: None,
+                },
+                &paths,
+            )
+            .unwrap()
+        };
+        // Before: the guest's recipe has unknown fields, and the check
+        // exits 1.
+        let o = check();
+        assert_eq!(o.exit, 1);
+        assert_eq!(o.json["settled"], false);
+        assert!(!o.text.contains("kept as approved"), "{}", o.text);
+
+        // One pose not approved: both are refused, nothing is written.
+        let o = keep(&["R02", "R03"], false, true);
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.starts_with(
+                "1 of 2 poses refused; nothing was written:\n  R03: it is not approved"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["refused"][0]["cell"], "R03");
+        assert_eq!(pose::read(&run, "R02").unwrap().kept, None);
+
+        // Without --write: a list.
+        let picked = pose::read(&run, "R02").unwrap().picked;
+        let look = pose::read(&run, "R01").unwrap().picked;
+        let global = pose::sha_of(crate::theme_catalogue::tests::GLOBAL);
+        let o = keep(&["R02"], false, false);
+        assert_eq!(o.exit, 0);
+        assert_eq!(
+            o.text,
+            format!(
+                "would mark R02: its approved picture {} kept as approved, by owner on 2026-12-02: The approved one reads better.\n  decided against: its look, pose R01 @ {}; layer global {}\n1 pose's decision would be written; nothing was written: give --write\n",
+                &picked[..12],
+                &look[..12],
+                &global[..12]
+            )
+        );
+        assert_eq!(o.json["written"], false);
+        assert_eq!(pose::read(&run, "R02").unwrap().kept, None);
+
+        // With it: the record has the decision.
+        let o = keep(&["R02"], false, true);
+        assert!(o.text.starts_with("marked R02: "), "{}", o.text);
+        assert!(
+            o.text.ends_with("1 pose's decision written\n"),
+            "{}",
+            o.text
+        );
+        let k = pose::read(&run, "R02").unwrap().kept.unwrap();
+        assert_eq!(
+            (k.by.as_str(), k.at.as_str(), k.picture.as_str()),
+            ("owner", "2026-12-02", picked.as_str())
+        );
+        assert_eq!(o.json["poses"][0]["kept"]["look"], "R01");
+        assert_eq!(o.json["poses"][0]["kept"]["looks"][0]["picked"], look);
+        assert_eq!(o.json["poses"][0]["kept"]["layers"][0]["sha256"], global);
+
+        // The check: the guest is done by the decision, said on its line
+        // and in the count, and the exit is 0.
+        let o = check();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["complete"], false);
+        assert_eq!(o.json["settled"], true);
+        assert!(
+            o.text.contains(
+                "R02: unknown: settings, gp\nR02: kept as approved by decision, by owner on 2026-12-02: The approved one reads better.\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.ends_with(
+                "1 more is kept as approved by decision, and counted done: what its recipe lacks stays unknown\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            o.json["poses"][1]["kept"],
+            "by owner on 2026-12-02: The approved one reads better."
+        );
+
+        // gp theme pose show says it too.
+        let show = || {
+            super::run(
+                &PoseCmd::Show {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    cell: "R02".into(),
+                    run: None,
+                },
+                &paths,
+            )
+            .unwrap()
+        };
+        let o = show();
+        assert!(
+            o.text.ends_with(
+                "kept as approved by decision, by owner on 2026-12-02: The approved one reads better.\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["kept_stands"], true);
+        assert_eq!(o.json["kept"]["picture"], picked);
+
+        // The look's pose picks another picture: the decision no longer
+        // counts, and the check says why.
+        let mut r01 = pose::read(&run, "R01").unwrap();
+        let was = std::mem::replace(&mut r01.picked, "b".repeat(64));
+        pose::write(&run, &r01).unwrap();
+        let o = check();
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.contains(
+                "R02: a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: its look, pose R01, has another picked picture than when the decision was made"
+            ),
+            "{}",
+            o.text
+        );
+        let o = show();
+        assert_eq!(o.json["kept_stands"], false);
+        assert!(
+            o.text
+                .contains("a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: "),
+            "{}",
+            o.text
+        );
+        r01.picked = was;
+        pose::write(&run, &r01).unwrap();
+
+        // Taken back.
+        let o = keep(&["R02"], true, false);
+        assert!(
+            o.text.starts_with("would take back R02's decision"),
+            "{}",
+            o.text
+        );
+        assert!(pose::read(&run, "R02").unwrap().kept.is_some());
+        let o = keep(&["R02"], true, true);
+        assert!(
+            o.text.ends_with("1 pose's decision taken back\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(pose::read(&run, "R02").unwrap().kept, None);
+        assert_eq!(check().exit, 1);
+        // Nothing to take back: refused.
+        let o = keep(&["R02"], true, true);
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text
+                .contains("R02: its record keeps no decision to take back")
+        );
+    }
 
     #[test]
     fn the_command_sets_shows_and_clears_a_poses_figure_box() {

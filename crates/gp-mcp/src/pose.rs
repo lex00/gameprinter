@@ -14,6 +14,11 @@
 //!   recipe, the picked candidate's sha256 and whether it is approved, and
 //!   for an approved pose `[approved_recipe]`, all that made its picture).
 //!
+//! An approved pose's record may also keep the owner's decision that its
+//! approved picture stays (`[kept]`, [`Decision`]; GitHub issue 101),
+//! written by `gp theme pose keep` with what it was decided against, and
+//! counted only while that is still so ([`standing`]).
+//!
 //! An approved pose is locked: `gp theme generate` makes no call for it and
 //! `gp theme fit --large` leaves its pictures as they are. gp serve's
 //! `api/poses` routes and the MCP tools `pose_show` and `pose_approve` read
@@ -139,11 +144,413 @@ pub struct Record {
     /// composed prompt, and `prompt` is only what it sent before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<crate::layers::PoseLayers>,
+    /// An approved pose only: the decision that its approved picture
+    /// stays as it is and is counted, not made again (`[kept]`, written
+    /// by `gp theme pose keep`; GitHub issue 101).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Decision>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// The decision that an approved pose's picture stays as it is (the owner
+/// 2026-12-02, after looking at remakes old against new: for some poses
+/// the approved picture stays). It says who decided, when and why, the
+/// approved picture it is about, and what it was decided against: the
+/// pose's look then with that pose's picked picture, and the words of the
+/// prompt layers the pose's picture is made from as they were then. It
+/// counts only while all of that is still so ([`standing`]), so a keep
+/// never hides a later change: the pose approved with another picture,
+/// its look's pose picking another picture, or a layer's words changing
+/// each end it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    /// Who decided, a word such as `owner`.
+    pub by: String,
+    /// The day of the decision, `YYYY-MM-DD`.
+    pub at: String,
+    /// Why, in words.
+    pub why: String,
+    /// The sha256 of the approved picture the decision is about: the
+    /// record's `picked` then.
+    pub picture: String,
+    /// The pose the pose took its look from then ([`look_of`]); left out
+    /// for a pose with none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look: String,
+    /// Each look pose then with the picture it had picked: `look`, and
+    /// every pose the approved recipe names as a look it was sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<LookThen>,
+    /// The shared prompt layers the pose's picture is made from, each by
+    /// the sha256 of its words then (`none` for one the run did not
+    /// hold): the layers the approved recipe names and the ones the pose
+    /// composed its prompt from then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<crate::layers::LayerVersion>,
+}
+
+/// A look pose and the picture it had picked when a [`Decision`] was made
+/// (empty when it had picked none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookThen {
+    pub pose: String,
+    pub picked: String,
+}
+
+impl Decision {
+    /// The decision in a line: `by owner on 2026-12-02: WHY`.
+    pub fn words(&self) -> String {
+        format!("by {} on {}: {}", self.by, self.at, self.why)
+    }
+
+    /// What it was decided against, in a line; empty when the pose had
+    /// no look and no layer.
+    pub fn against(&self) -> String {
+        let short = |s: &str| s[..s.len().min(12)].to_owned();
+        let mut parts: Vec<String> = self
+            .looks
+            .iter()
+            .map(|l| {
+                if l.picked.is_empty() {
+                    format!("its look, pose {}, with no picked picture", l.pose)
+                } else {
+                    format!("its look, pose {} @ {}", l.pose, short(&l.picked))
+                }
+            })
+            .collect();
+        parts.extend(
+            self.layers
+                .iter()
+                .map(|v| format!("layer {} {}", v.layer, short(&v.sha256))),
+        );
+        parts.join("; ")
+    }
+}
+
+/// A pose's [`Decision`] with how it stands now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub decision: Decision,
+    /// Why it no longer counts, each a line; empty while it stands.
+    pub fallen: Vec<String>,
+    /// Whether it fell because the pose's approved picture is another one
+    /// now (or the pose is not approved): then it is about a picture that
+    /// is no longer the pose's, and `fallen` says only that.
+    pub other_picture: bool,
+}
+
+impl Standing {
+    pub fn stands(&self) -> bool {
+        self.fallen.is_empty()
+    }
+}
+
+/// What a decision on `r` made now would be made against: its look, each
+/// look pose with its picked picture, and each layer with its words' hash.
+fn against_now(
+    run: &Path,
+    r: &Record,
+) -> (String, Vec<LookThen>, Vec<crate::layers::LayerVersion>) {
+    let look = look_of(run, &r.cell).unwrap_or_default();
+    let recipe = r.approved_recipe.as_ref();
+    let mut poses: Vec<String> = Vec::new();
+    poses.extend((!look.is_empty()).then(|| look.clone()));
+    for x in recipe
+        .and_then(|a| a.references.get())
+        .into_iter()
+        .flatten()
+        .filter(|x| x.from == "look")
+    {
+        if !poses.contains(&x.pose) {
+            poses.push(x.pose.clone());
+        }
+    }
+    let looks = poses
+        .into_iter()
+        .map(|pose| LookThen {
+            picked: read(run, &pose).map(|l| l.picked).unwrap_or_default(),
+            pose,
+        })
+        .collect();
+    let now = crate::layers::read(run);
+    let mut keys: Vec<String> = recipe
+        .and_then(|a| a.layers.get())
+        .into_iter()
+        .flatten()
+        .map(|v| v.layer.clone())
+        .collect();
+    if let (Some(l), Some(p)) = (&now, &r.layers) {
+        for v in crate::layers::versions(l, p, &r.refs) {
+            if !keys.contains(&v.layer) {
+                keys.push(v.layer);
+            }
+        }
+    }
+    let layers = keys
+        .into_iter()
+        .map(|layer| crate::layers::LayerVersion {
+            sha256: layer_now(now.as_ref(), &layer),
+            layer,
+        })
+        .collect();
+    (look, looks, layers)
+}
+
+/// The sha256 of a layer's words as the run holds them now, or [`NONE`].
+fn layer_now(now: Option<&crate::layers::Layers>, key: &str) -> String {
+    now.and_then(|l| crate::layers::text_of(l, key))
+        .map_or_else(|| NONE.to_owned(), |t| sha_of(t.trim()))
+}
+
+/// The decision pose record `r` keeps, with how it stands against the run
+/// now; None for a record with none. It stands while the pose is approved
+/// with the picture it names, the pose takes its look from the pose it
+/// names, each look pose it names has the picked picture it names, and
+/// each layer it names has the words it names. Anything else is a line of
+/// `fallen`, which says what the decision was made against and what is
+/// there now.
+pub fn standing(run: &Path, r: &Record) -> Option<Standing> {
+    let d = r.kept.clone()?;
+    let short = |s: &str| {
+        if s.is_empty() {
+            NONE.to_owned()
+        } else {
+            s[..s.len().min(12)].to_owned()
+        }
+    };
+    let mut fallen = Vec::new();
+    if !r.approved {
+        fallen.push(format!(
+            "it was made about the approved picture {}, and the pose is not approved now",
+            short(&d.picture)
+        ));
+    } else if r.picked != d.picture {
+        fallen.push(format!(
+            "it was made about the approved picture {}, and the pose's approved picture is now {}",
+            short(&d.picture),
+            short(&r.picked)
+        ));
+    }
+    if !fallen.is_empty() {
+        return Some(Standing {
+            decision: d,
+            fallen,
+            other_picture: true,
+        });
+    }
+    let look = look_of(run, &r.cell).unwrap_or_default();
+    let pose_or_none = |p: &str| {
+        if p.is_empty() {
+            "no pose".to_owned()
+        } else {
+            format!("pose {p}")
+        }
+    };
+    if look != d.look {
+        fallen.push(format!(
+            "its look is now {}: the decision was made when it was {}",
+            pose_or_none(&look),
+            pose_or_none(&d.look)
+        ));
+    }
+    for l in &d.looks {
+        let now = read(run, &l.pose).map(|x| x.picked).unwrap_or_default();
+        if now != l.picked {
+            fallen.push(format!(
+                "its look, pose {}, has another picked picture than when the decision was made: the decision names {}, now {}",
+                l.pose,
+                short(&l.picked),
+                short(&now)
+            ));
+        }
+    }
+    let layers = crate::layers::read(run);
+    for v in &d.layers {
+        let now = layer_now(layers.as_ref(), &v.layer);
+        if now != v.sha256 {
+            fallen.push(format!(
+                "layer {} changed since the decision was made: the decision names the words {}, now {}",
+                v.layer,
+                short(&v.sha256),
+                short(&now)
+            ));
+        }
+    }
+    Some(Standing {
+        decision: d,
+        fallen,
+        other_picture: false,
+    })
+}
+
+/// One pose of `gp theme pose keep`: its cell, the decision written (or
+/// taken back), and the decision it replaced, when one that no longer
+/// stood was there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Keeping {
+    pub cell: String,
+    pub kept: Decision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Decision>,
+}
+
+/// Each cell of `cells` once, a second naming refused.
+fn once(cells: &[String], refused: &mut Vec<(String, String)>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for c in cells {
+        if seen.contains(c) {
+            refused.push((c.clone(), "it is named twice".to_owned()));
+        } else {
+            seen.push(c.clone());
+        }
+    }
+    seen
+}
+
+/// Writes the decision that each of `cells`' approved pictures stays
+/// (`gp theme pose keep`): who (`by`), the day (`at`, YYYY-MM-DD) and
+/// `why`, with the pose's approved picture and what the decision is made
+/// against now ([`Decision`]). Every pose is checked before any record is
+/// written: Err lists each refused cell with why, and then nothing was
+/// written. Refused: a cell named twice, a pose with no record, one that
+/// is not approved, and one whose decision already stands. A decision
+/// that no longer stands is replaced. Without `write_it` nothing is
+/// written and the decisions are what would be.
+pub fn keep(
+    run: &Path,
+    cells: &[String],
+    by: &str,
+    at: &str,
+    why: &str,
+    write_it: bool,
+) -> Result<Vec<Keeping>, Vec<(String, String)>> {
+    let mut refused: Vec<(String, String)> = Vec::new();
+    let all = |why: String| Err(vec![(String::new(), why)]);
+    if by.trim().is_empty() {
+        return all("who decided is empty: a word such as \"owner\"".to_owned());
+    }
+    if !crate::element::date_ok(at) {
+        return all(format!("the day is {at:?}, not a day as YYYY-MM-DD"));
+    }
+    if why.trim().is_empty() {
+        return all("the why is empty: why the approved picture stays, in words".to_owned());
+    }
+    if cells.is_empty() {
+        return all("no pose is named".to_owned());
+    }
+    let mut out: Vec<(Record, Keeping)> = Vec::new();
+    for cell in once(cells, &mut refused) {
+        let Some(mut r) = read(run, &cell) else {
+            refused.push((
+                cell.clone(),
+                format!(
+                    "the run keeps no record of pose {cell} ({} is not there)",
+                    record_path(run, &cell).display()
+                ),
+            ));
+            continue;
+        };
+        if !r.approved || r.picked.is_empty() {
+            refused.push((
+                cell,
+                "it is not approved: only an approved pose's picture is kept as approved (APPROVE it first)"
+                    .to_owned(),
+            ));
+            continue;
+        }
+        let was = standing(run, &r);
+        if let Some(s) = was.as_ref().filter(|s| s.stands()) {
+            refused.push((
+                cell,
+                format!(
+                    "it is kept as approved already, {}; --remove takes that decision back",
+                    s.decision.words()
+                ),
+            ));
+            continue;
+        }
+        let (look, looks, layers) = against_now(run, &r);
+        let d = Decision {
+            by: by.trim().to_owned(),
+            at: at.to_owned(),
+            why: why.trim().to_owned(),
+            picture: r.picked.clone(),
+            look,
+            looks,
+            layers,
+        };
+        r.kept = Some(d.clone());
+        out.push((
+            r,
+            Keeping {
+                cell,
+                kept: d,
+                replaced: was.map(|s| s.decision),
+            },
+        ));
+    }
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    if write_it {
+        for (r, _) in &out {
+            write(run, r).map_err(|e| vec![(r.cell.clone(), e)])?;
+        }
+    }
+    Ok(out.into_iter().map(|(_, k)| k).collect())
+}
+
+/// Takes the decision back from each of `cells`' records (`gp theme pose
+/// keep --remove`), standing or not; every other field of a record stays.
+/// All are checked before any is written: Err lists each refused cell (a
+/// cell named twice, no record, no decision). Without `write_it` nothing
+/// is written.
+pub fn unkeep(
+    run: &Path,
+    cells: &[String],
+    write_it: bool,
+) -> Result<Vec<Keeping>, Vec<(String, String)>> {
+    let mut refused: Vec<(String, String)> = Vec::new();
+    if cells.is_empty() {
+        return Err(vec![(String::new(), "no pose is named".to_owned())]);
+    }
+    let mut out: Vec<(Record, Keeping)> = Vec::new();
+    for cell in once(cells, &mut refused) {
+        let Some(mut r) = read(run, &cell) else {
+            refused.push((
+                cell.clone(),
+                format!("the run keeps no record of pose {cell}"),
+            ));
+            continue;
+        };
+        let Some(d) = r.kept.take() else {
+            refused.push((cell, "its record keeps no decision to take back".to_owned()));
+            continue;
+        };
+        out.push((
+            r,
+            Keeping {
+                cell,
+                kept: d,
+                replaced: None,
+            },
+        ));
+    }
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    if write_it {
+        for (r, _) in &out {
+            write(run, r).map_err(|e| vec![(r.cell.clone(), e)])?;
+        }
+    }
+    Ok(out.into_iter().map(|(_, k)| k).collect())
 }
 
 /// The word a recipe keeps for what nothing recorded.
@@ -1872,11 +2279,44 @@ pub struct Checked {
     /// The pictures the recipe names that the run no longer has, each in
     /// words.
     pub missing: Vec<String>,
+    /// The decision that its approved picture stays, while it stands
+    /// ([`standing`]), in its words: `by WHO on DATE: WHY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+    /// A decision its record keeps that no longer counts, with why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_fallen: Option<String>,
 }
 
 impl Checked {
     pub fn complete(&self) -> bool {
         self.recipe && self.unknown.is_empty() && self.missing.is_empty()
+    }
+
+    /// Whether nothing is left to do for the recipe: it is complete, or
+    /// what it lacks is only fields that say `unknown` and a decision that
+    /// stands keeps the pose's approved picture as it is. A picture the
+    /// recipe names that the run no longer has is settled by no decision.
+    pub fn settled(&self) -> bool {
+        self.complete() || (self.kept.is_some() && self.missing.is_empty())
+    }
+}
+
+/// A record's decision as [`Checked`] says it: its words while it stands,
+/// else why it no longer counts.
+fn checked_decision(run: &Path, r: &Record) -> (Option<String>, Option<String>) {
+    match standing(run, r) {
+        None => (None, None),
+        Some(s) if s.stands() => (Some(s.decision.words()), None),
+        Some(s) => (
+            None,
+            Some(format!(
+                "a decision to keep its approved picture, by {} on {}, no longer counts: {}",
+                s.decision.by,
+                s.decision.at,
+                s.fallen.join("; ")
+            )),
+        ),
     }
 }
 
@@ -1905,12 +2345,15 @@ pub fn recipe_check(run: &Path) -> Vec<Checked> {
         .into_iter()
         .filter_map(|cell| {
             let r = read(run, &cell).filter(|r| r.approved)?;
+            let (kept, kept_fallen) = checked_decision(run, &r);
             let Some(a) = &r.approved_recipe else {
                 return Some(Checked {
                     cell,
                     recipe: false,
                     unknown: vec!["every field: the record has no recipe".to_owned()],
                     missing: Vec::new(),
+                    kept,
+                    kept_fallen,
                 });
             };
             let mut missing = Vec::new();
@@ -1936,6 +2379,8 @@ pub fn recipe_check(run: &Path) -> Vec<Checked> {
                 recipe: true,
                 unknown: a.unknown().into_iter().map(str::to_owned).collect(),
                 missing,
+                kept,
+                kept_fallen,
             })
         })
         .collect()
@@ -2621,6 +3066,253 @@ mod tests {
             prompt,
             refs: vec!["orig".into(), "outline".into()],
         }
+    }
+
+    /// GitHub issue 101: the decision that an approved pose's picture
+    /// stays is written into its record with who, the day, why, the
+    /// approved picture and what it was decided against (its look's
+    /// picked picture and its layers' words), and reads back. Several
+    /// poses are checked before any is written: one that is not approved,
+    /// one with no record or one named twice refuses them all. The
+    /// decision stands only while what it names is so: it falls when the
+    /// look's pose picks another picture, when a layer's words change and
+    /// when the pose is approved with another picture, each said. It can
+    /// be taken back.
+    #[test]
+    fn a_poses_kept_decision_is_written_with_what_it_was_made_against_and_stands_while_that_is_so()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(d.path(), "hilltop", "chalk");
+        crate::layers::save(&run, "global", "Chalk on slate.", "person").unwrap();
+        let words = sha_of("Chalk on slate.");
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let approved = |cell: &str, picked: &str, on: bool| {
+            let r = Record {
+                cell: cell.to_owned(),
+                picked: picked.to_owned(),
+                approved: on,
+                approved_recipe: on.then(|| ApprovedRecipe {
+                    candidate: picked.to_owned(),
+                    layers: Kept::Is(vec![crate::layers::LayerVersion {
+                        layer: "global".into(),
+                        sha256: sha_of("Earlier words."),
+                    }]),
+                    ..ApprovedRecipe::default()
+                }),
+                ..Record::default()
+            };
+            write(&run, &r).unwrap();
+        };
+        approved("R01", &a, true);
+        approved("R02", &b, true);
+        approved("R03", &c, false);
+        fs::write(refs_path(&run, "R02"), r#"{"look": "R01"}"#).unwrap();
+        let cells = |c: &[&str]| c.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let keep_it = |c: &[&str], write_it: bool| {
+            keep(
+                &run,
+                &cells(c),
+                "owner",
+                "2026-12-02",
+                "The old one reads better.",
+                write_it,
+            )
+        };
+
+        // One not approved, one with no record and one named twice: all
+        // are said, and nothing is written, the good pose's record too.
+        let refused = keep_it(&["R02", "R03", "R09", "R02"], true).unwrap_err();
+        let whys: Vec<(&str, &str)> = refused
+            .iter()
+            .map(|(c, w)| (c.as_str(), w.as_str()))
+            .collect();
+        assert_eq!(whys.len(), 3, "{whys:?}");
+        assert_eq!(whys[0], ("R02", "it is named twice"));
+        assert!(whys[1].0 == "R03" && whys[1].1.starts_with("it is not approved"));
+        assert!(whys[2].0 == "R09" && whys[2].1.contains("keeps no record of pose R09"));
+        assert_eq!(read(&run, "R02").unwrap().kept, None);
+        // The arguments: a day that is none, and no why.
+        let bad = keep(&run, &cells(&["R02"]), "owner", "2 Dec", "Why.", true).unwrap_err();
+        assert!(bad[0].1.contains("YYYY-MM-DD"), "{bad:?}");
+        let bad = keep(&run, &cells(&["R02"]), "owner", "2026-12-02", " ", true).unwrap_err();
+        assert!(bad[0].1.contains("the why is empty"), "{bad:?}");
+
+        // Without the write the decision is what would be written.
+        let would = keep_it(&["R02", "R01"], false).unwrap();
+        assert_eq!(would.len(), 2);
+        assert_eq!(read(&run, "R02").unwrap().kept, None);
+        // Written: R02 against its look R01's picked picture and the
+        // global words as they are now, R01 against the words alone.
+        let done = keep_it(&["R02", "R01"], true).unwrap();
+        assert_eq!(done, would);
+        let want = Decision {
+            by: "owner".into(),
+            at: "2026-12-02".into(),
+            why: "The old one reads better.".into(),
+            picture: b.clone(),
+            look: "R01".into(),
+            looks: vec![LookThen {
+                pose: "R01".into(),
+                picked: a.clone(),
+            }],
+            layers: vec![crate::layers::LayerVersion {
+                layer: "global".into(),
+                sha256: words.clone(),
+            }],
+        };
+        assert_eq!(done[0].kept, want);
+        let r02 = read(&run, "R02").unwrap();
+        assert_eq!(r02.kept.as_ref(), Some(&want));
+        assert_eq!(
+            want.words(),
+            "by owner on 2026-12-02: The old one reads better."
+        );
+        assert_eq!(
+            want.against(),
+            format!(
+                "its look, pose R01 @ aaaaaaaaaaaa; layer global {}",
+                &words[..12]
+            )
+        );
+        let r01 = read(&run, "R01").unwrap();
+        let k01 = r01.kept.clone().unwrap();
+        assert_eq!((k01.look.as_str(), k01.looks.len()), ("", 0));
+        assert_eq!(k01.picture, a);
+        // The record's own text has the table, and nothing else changed.
+        let text = fs::read_to_string(record_path(&run, "R02")).unwrap();
+        assert!(text.contains("[kept]"), "{text}");
+        assert_eq!(
+            Record {
+                kept: None,
+                ..r02.clone()
+            },
+            {
+                approved("R04", &b, true);
+                Record {
+                    cell: "R02".into(),
+                    ..read(&run, "R04").unwrap()
+                }
+            }
+        );
+        let s = standing(&run, &r02).unwrap();
+        assert!(s.stands(), "{:?}", s.fallen);
+        // A decision that stands is not written over.
+        let again = keep_it(&["R02"], true).unwrap_err();
+        assert!(
+            again[0].1.starts_with(
+                "it is kept as approved already, by owner on 2026-12-02: The old one reads better."
+            ),
+            "{again:?}"
+        );
+        // recipe_check says it.
+        let checked = recipe_check(&run);
+        let c02 = checked.iter().find(|c| c.cell == "R02").unwrap();
+        assert_eq!(c02.kept.as_deref(), Some(want.words().as_str()));
+        // This run holds no picture, and a picture that is gone is
+        // settled by no decision; with it there, the pose is settled.
+        assert!(!c02.complete() && !c02.missing.is_empty() && !c02.settled());
+        let there = Checked {
+            missing: Vec::new(),
+            ..c02.clone()
+        };
+        assert!(!there.complete() && there.settled());
+
+        // The look's pose picks another picture: R02's decision falls,
+        // and says what it was made against. R01's does too, since it is
+        // about the picture R01 had.
+        let mut look = read(&run, "R01").unwrap();
+        look.picked = c.clone();
+        write(&run, &look).unwrap();
+        let s = standing(&run, &read(&run, "R02").unwrap()).unwrap();
+        assert!(!s.stands() && !s.other_picture);
+        assert_eq!(
+            s.fallen,
+            [
+                "its look, pose R01, has another picked picture than when the decision was made: the decision names aaaaaaaaaaaa, now cccccccccccc"
+            ]
+        );
+        let s = standing(&run, &read(&run, "R01").unwrap()).unwrap();
+        assert!(s.other_picture);
+        assert_eq!(
+            s.fallen,
+            [
+                "it was made about the approved picture aaaaaaaaaaaa, and the pose's approved picture is now cccccccccccc"
+            ]
+        );
+        let c02 = recipe_check(&run)
+            .into_iter()
+            .find(|c| c.cell == "R02")
+            .unwrap();
+        assert_eq!(c02.kept, None);
+        assert!(!c02.settled());
+        assert!(
+            c02.kept_fallen.as_deref().unwrap().starts_with(
+                "a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: its look, pose R01, has another picked picture"
+            ),
+            "{:?}",
+            c02.kept_fallen
+        );
+        // Kept again, against the new picture: it replaces the one that
+        // fell, and stands.
+        let done = keep_it(&["R02"], true).unwrap();
+        assert_eq!(done[0].replaced.as_ref(), Some(&want));
+        assert_eq!(done[0].kept.looks[0].picked, c);
+        assert!(
+            standing(&run, &read(&run, "R02").unwrap())
+                .unwrap()
+                .stands()
+        );
+
+        // A layer's words change: it falls again.
+        crate::layers::save(&run, "global", "Ink on paper.", "person").unwrap();
+        let s = standing(&run, &read(&run, "R02").unwrap()).unwrap();
+        assert_eq!(
+            s.fallen,
+            [format!(
+                "layer global changed since the decision was made: the decision names the words {}, now {}",
+                &words[..12],
+                &sha_of("Ink on paper.")[..12]
+            )]
+        );
+        // The words put back: it stands, as nothing it names differs.
+        crate::layers::save(&run, "global", "Chalk on slate.", "person").unwrap();
+        assert!(
+            standing(&run, &read(&run, "R02").unwrap())
+                .unwrap()
+                .stands()
+        );
+
+        // Approved with another picture: the decision is about a picture
+        // that is no longer the pose's.
+        let mut r = read(&run, "R02").unwrap();
+        r.picked = a.clone();
+        write(&run, &r).unwrap();
+        let s = standing(&run, &r).unwrap();
+        assert!(s.other_picture && !s.stands());
+        assert_eq!(
+            s.fallen,
+            [
+                "it was made about the approved picture bbbbbbbbbbbb, and the pose's approved picture is now aaaaaaaaaaaa"
+            ]
+        );
+
+        // Taken back: all or nothing, and only the table goes.
+        let none = unkeep(&run, &cells(&["R02", "R04"]), true).unwrap_err();
+        assert_eq!(
+            none,
+            [(
+                "R04".to_owned(),
+                "its record keeps no decision to take back".to_owned()
+            )]
+        );
+        assert!(read(&run, "R02").unwrap().kept.is_some());
+        let back = unkeep(&run, &cells(&["R02"]), false).unwrap();
+        assert_eq!(back.len(), 1);
+        assert!(read(&run, "R02").unwrap().kept.is_some());
+        unkeep(&run, &cells(&["R02"]), true).unwrap();
+        let after = read(&run, "R02").unwrap();
+        assert_eq!(after, Record { kept: None, ..r });
+        assert_eq!(standing(&run, &after), None);
     }
 
     /// GitHub issue 106: the poses whose look is a pose are its followers,

@@ -111,6 +111,172 @@ fn stage<'a>(l: &'a Ladder, key: &str) -> &'a Stage {
         .unwrap_or_else(|| panic!("no stage {key}"))
 }
 
+/// GitHub issue 101: an approved pose kept as approved by decision is
+/// done in Recipes and Rebuilds, each with a count of its own, though its
+/// recipe has unknown fields; a pose picture stale only by what the
+/// decision was made against is not stale in Stale, with its own count.
+/// Without a decision each stage counts as before. A change after the
+/// decision (the look's pose picks another picture; a layer's words
+/// change) makes the pose not done again in all three, and so does
+/// approving the pose with another picture.
+#[test]
+fn a_pose_kept_as_approved_is_done_in_recipes_stale_and_rebuilds_while_its_decision_stands() {
+    let m = made();
+    m.adopt_the_rest();
+    // The look's pose picked another picture since the guest's.
+    let mut look = pose::read(&m.run, "R01").unwrap();
+    let first_pick = std::mem::replace(&mut look.picked, "b".repeat(64));
+    pose::write(&m.run, &look).unwrap();
+    let keep = |cells: &[&str], remove: bool| {
+        let cmd = crate::theme_pose::PoseCmd::Keep {
+            game: G.into(),
+            theme: T.into(),
+            cells: cells.iter().map(|c| (*c).to_owned()).collect(),
+            why: (!remove).then(|| "The approved one reads better.".to_owned()),
+            by: None,
+            date: (!remove).then(|| "2026-12-02".to_owned()),
+            remove,
+            write: true,
+        };
+        let o = crate::theme_pose::run(&cmd, &m.paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+    };
+    let note = |l: &Ladder, key: &str| {
+        stage(l, key)
+            .notes
+            .iter()
+            .find(|n| n.contains("kept as approved by decision"))
+            .cloned()
+    };
+
+    // No decision: the guest is not done in any of the three.
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert_eq!(
+        stage(&l, "recipes").not_done,
+        ["pose R02: unknown settings, gp"]
+    );
+    let stale_before = at(&l, "stale");
+    assert!(!stale_before.2);
+    assert!(
+        stage(&l, "stale")
+            .not_done
+            .iter()
+            .any(|n| n.contains("guest")),
+        "{:?}",
+        stage(&l, "stale").not_done
+    );
+    let rebuilds_before = at(&l, "rebuilds");
+    assert!(
+        stage(&l, "rebuilds")
+            .not_done
+            .iter()
+            .any(|n| n.contains("guest"))
+    );
+    for key in ["recipes", "stale", "rebuilds"] {
+        assert_eq!(note(&l, key), None, "{key}");
+    }
+
+    // Kept as approved: done in each, with its own count.
+    keep(&["R02"], false);
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (2, 2, true));
+    assert_eq!(
+        note(&l, "recipes").as_deref(),
+        Some("1 is kept as approved by decision, and counted done")
+    );
+    assert_eq!(
+        at(&l, "stale"),
+        (stale_before.0 + 1, stale_before.1, stale_before.2)
+    );
+    assert!(
+        !stage(&l, "stale")
+            .not_done
+            .iter()
+            .any(|n| n.contains("guest"))
+    );
+    assert_eq!(
+        note(&l, "stale").as_deref(),
+        Some(
+            "1 pose picture is kept as approved by decision against what changed before it, and counted not stale"
+        )
+    );
+    assert_eq!(
+        at(&l, "rebuilds"),
+        (rebuilds_before.0 + 1, rebuilds_before.1, false)
+    );
+    assert!(
+        !stage(&l, "rebuilds")
+            .not_done
+            .iter()
+            .any(|n| n.contains("guest"))
+    );
+    assert_eq!(
+        note(&l, "rebuilds").as_deref(),
+        Some("1 pose picture is kept as approved by decision, and counted done")
+    );
+
+    // The look's pose picks yet another picture, after the decision: the
+    // guest is not done in any of the three again, and Stale says what
+    // the decision was made against.
+    look.picked = "c".repeat(64);
+    pose::write(&m.run, &look).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert_eq!(at(&l, "stale"), stale_before);
+    assert_eq!(at(&l, "rebuilds"), rebuilds_before);
+    assert!(
+        stage(&l, "stale").not_done.iter().any(|n| n.contains(
+            "the decision by owner on 2026-12-02 to keep its approved picture was made against the earlier one"
+        )),
+        "{:?}",
+        stage(&l, "stale").not_done
+    );
+    for key in ["recipes", "stale", "rebuilds"] {
+        assert_eq!(note(&l, key), None, "{key}");
+    }
+
+    // The look as it first was, and the guest kept again with nothing
+    // stale: done in Recipes and Rebuilds, and Stale has no pose to note.
+    look.picked = first_pick;
+    pose::write(&m.run, &look).unwrap();
+    keep(&["R02"], true);
+    keep(&["R02"], false);
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (2, 2, true));
+    assert_eq!(note(&l, "stale"), None);
+    let stale_clean = at(&l, "stale");
+    assert_eq!(stale_clean.0, stale_before.0 + 1);
+    // A layer's words change after the decision: stale again, and not
+    // done in Recipes.
+    let words = layers::read(&m.run).unwrap().theme.global;
+    layers::save(&m.run, "global", "Dim pixel art.", "person").unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert!(at(&l, "stale").0 < stale_clean.0);
+    assert!(
+        stage(&l, "stale")
+            .not_done
+            .iter()
+            .any(|n| n.contains("layer global changed since the decision was made")),
+        "{:?}",
+        stage(&l, "stale").not_done
+    );
+    layers::save(&m.run, "global", &words, "person").unwrap();
+    assert_eq!(at(&m.ladder(), "recipes"), (2, 2, true));
+
+    // Approved with another picture: the decision is not counted.
+    let mut r = pose::read(&m.run, "R02").unwrap();
+    r.picked = "d".repeat(64);
+    pose::write(&m.run, &r).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert_eq!(at(&l, "rebuilds"), rebuilds_before);
+    for key in ["recipes", "stale", "rebuilds"] {
+        assert_eq!(note(&l, key), None, "{key}");
+    }
+}
+
 /// A stage's count and whether it is finished.
 fn at(l: &Ladder, key: &str) -> (usize, usize, bool) {
     let s = stage(l, key);

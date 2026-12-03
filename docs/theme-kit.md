@@ -702,7 +702,7 @@ All nine take `--src DIR` for the source folder, and all but show `--theme-dir D
 | Owner | The pose's cell with its character and scene, or the element's id with its scene |
 | Source | `model M, prompt kept` (a pose's approved recipe, or a prompt source), `script` with its run words, `steps only` with how the picture starts and each step, `adopted` with why and what made it, or `none` |
 | Recipe state | `complete`: an approved pose whose recipe has no unknown field and still has every picture it names, an element check calls recipe, or a picture of a script record whose proof holds, with when it was proved in the row's `state` line. `incomplete`: an approved pose whose recipe lacks something, with the unknown fields and each picture no longer there; a pose approved before recipes were kept is incomplete in every field. `recorded, not rebuilt`: check's recorded (a script that was not run and has no proof or a stale one, each reason said as `its proof is stale: ...`; or a record that could not be built). `differs`: check's differs, with its numbers, and check's changed. `adopted`: kept as it ships with no decision recorded, or changed since it was adopted. `kept as shipped` (`kept` in `--state` and the JSON): an adopted picture whose record keeps the decision that it stays as it ships, with who decided, when and why. `none`: no record, or a pose that is not approved |
-| Stale | What changed since the picture was made. For an element: each input or script whose bytes changed since its build, in check's words; an adopted file whose bytes are no longer the ones adopted; an approved file that is no longer the approved one. For an approved pose: each shared prompt layer whose words now are not the version its recipe names (with whether the layers' history still keeps the recipe's words), a layer that is gone, the pose it was sent as `@look` having another picked picture now, and its look now being another pose |
+| Stale | What changed since the picture was made. For an element: each input or script whose bytes changed since its build, in check's words; an adopted file whose bytes are no longer the ones adopted; an approved file that is no longer the approved one. For an approved pose: each shared prompt layer whose words now are not the version its recipe names (with whether the layers' history still keeps the recipe's words), a layer that is gone, the pose it was sent as `@look` having another picked picture now, and its look now being another pose. For a pose kept as approved by a decision that stands ("A pose kept as approved"), these are `decided against:` lines and no stale reason; a change after the decision is a stale reason again, and says the decision was made against the earlier one |
 | Could not tell | What the catalogue could not hold a pose against, and why: a recipe whose layers or references are unknown, a record with no recipe, a run that keeps no layers, a look's pose with no picked picture, a fit's copy no cell is named for, and no run folder at all |
 | Made from, feeds, used by | Its inputs and references by where they are read, and the layers a pose's prompt held; the art.txt lines that name the file; the elements that take it (or its pose's picture) as an input or reference, and the poses that take a pose's picture as their look |
 | Approved | When, or `no` |
@@ -955,12 +955,65 @@ The approval's patch brings each picture the recipe names by hash that the games
 | Command | What it does |
 |---|---|
 | `gp theme pose show GAME THEME CELL` | Prints the pose and, for an approved one, its recipe. `--run DIR` reads a copy of the run, such as the repo's `pose-run` |
-| `gp theme pose recipe-check GAME THEME` | Lists each approved pose: recipe complete, the fields that say unknown, or a picture the recipe names that the run no longer has. Exits 1 until all are complete. Writes nothing. `--run DIR` as above |
+| `gp theme pose recipe-check GAME THEME` | Lists each approved pose: recipe complete, the fields that say unknown, or a picture the recipe names that the run no longer has. A pose kept as approved by decision (below) has a line saying so and counts as done when all its recipe lacks is unknown fields. Exits 1 until every pose is complete or kept so. Writes nothing. `--run DIR` as above |
+| `gp theme pose keep GAME THEME CELL... --why WORDS [--by NAME] [--date YYYY-MM-DD] [--write]` | Writes the decision that the approved pictures of the poses stay as they are ("A pose kept as approved", below). `--remove` in place of `--why` takes it back. Without `--write` it lists what it would write |
 | `gp theme pose recipe-fill GAME THEME [--write]` | For poses approved before the recipe was kept: fills it from the candidate's line, the ledger (the call and task of the line that downloaded the picture), the record the enhance run wrote beside the pose's last result when that is still the approved picture (ratio, quality, each reference's hash) and the layers' history (the newest version of each layer whose words the approved prompt holds). The rest stays unknown. Without `--write` it lists what it would fill |
 
 The pose editor shows the recipe under an approved pose as one line, "made with MODEL, N references", which opens it as text.
 
-The tests are `pose::tests::an_approved_pose_keeps_the_whole_recipe_of_its_picture`, `pose::tests::a_recipe_is_checked_and_filled_from_what_the_run_still_records`, `pose::tests::a_prune_keeps_the_pictures_a_recipe_names`, `theme_generate::tests::a_candidate_made_by_a_run_keeps_what_its_call_sent`, `mechanic::approve_card::tests::an_approvals_patch_brings_the_pictures_its_recipe_names_and_no_original_art` and `theme_pose::tests::the_commands_show_check_and_fill_an_approved_poses_recipe`.
+#### A pose kept as approved
+
+For some approved poses the recipe can never be completed, or the picture was made from a look or from layer words that have changed since, and a remake is no better than the picture that is there. The owner on 2026-12-02, after looking at remakes old against new: for such a pose the approved picture stays (GitHub issue 101). `gp theme pose keep` writes that decision into the pose's record, and the catalogue, the ladder and recipe-check then count the pose as done.
+
+`gp theme pose keep GAME THEME CELL... --why WORDS [--by NAME] [--date YYYY-MM-DD] [--write]` takes one or more cells of the theme's run in the home. `--why` is required, `--by` defaults to `owner` and `--date` to today, UTC. Every pose is checked before any record is written, and when one is refused nothing is written, each refusal is listed and the exit is 1. Refused: a pose the run keeps no record of, a pose that is not approved, a cell named twice, and a pose whose decision already stands. Without `--write` it lists what it would write:
+
+```
+would mark R02: its approved picture 5f0c1d2e3a4b kept as approved, by owner on 2026-12-02: The approved one reads better.
+  decided against: its look, pose R01 @ c9d24e07aa10; layer global 17aab3c45d6e
+1 pose's decision would be written; nothing was written: give --write
+```
+
+The record gains a `[kept]` table:
+
+```toml
+[kept]
+by = "owner"
+at = "2026-12-02"
+why = "The approved one reads better."
+picture = "5f0c...e1"
+look = "R01"
+
+[[kept.looks]]
+pose = "R01"
+picked = "c9d2...4e"
+
+[[kept.layers]]
+layer = "global"
+sha256 = "17aa...b3"
+```
+
+| Field | Holds |
+|---|---|
+| `by`, `at`, `why` | Who decided, the day as `YYYY-MM-DD`, and why in words |
+| `picture` | The sha256 of the approved picture the decision is about: the record's `picked` then |
+| `look` | The pose it took its look from then; left out for a pose with none |
+| `looks` | Each look pose then with the picture it had picked: `look`, and every pose the approved recipe names as a look the picture was sent. Left out when there is none |
+| `layers` | The shared prompt layers the picture is made from, each with the sha256 of its words then (`none` for a layer the run did not hold): the layers the approved recipe names and the ones the pose composed its prompt from then. Left out when there is none |
+
+The decision counts only while what it names is still so, and gp reads that each time, so a keep never hides a later change:
+
+- The pose approved with another picture, or no longer approved: the decision is about a picture that is no longer the pose's. It no longer applies, the catalogue's row and recipe-check say so, and nothing is counted by it.
+- A look pose it names picks another picture, the pose takes its look from another pose, or a layer it names has other words: the pose is stale again. The catalogue's stale line names the change first and says the decision was made against the earlier one, and the recipe counts as not done again.
+
+Words put back as they were, or a look's pick put back, make the decision stand again, since it is held against hashes. A decision that no longer counts is replaced by the next `keep` of that pose, which is made against what is there then. `gp theme pose keep GAME THEME CELL... --remove [--write]` takes the table out of each record, standing or not, and changes nothing else; a pose with no decision is refused, all or nothing as above.
+
+`gp theme pose show` prints the decision after the pose, as `kept as approved by decision, by WHO on DATE: WHY` while it stands and with why it no longer counts otherwise (`kept`, `kept_stands` and `kept_fallen` in its JSON). While it stands, the catalogue's row for the pose's picture has the line `kept as approved by decision, by WHO on DATE: WHY`. The stale reasons that were there when it was made are listed as `decided against:` lines and are not stale reasons (`kept_stale` in the JSON, with `kept_approved`, and `recipe_kept` when the decision settles the recipe). The row's recipe state stays `incomplete` with its unknown fields listed: the decision does not say the recipe is known. It settles unknown fields only. A picture the recipe names that the run no longer has still counts as not done, kept or not. Nothing changes for a pose with no decision.
+
+From a tool, `--write` needs the person's yes, to write the decision and to take it back ([mcp.md](mcp.md)). The command makes no call and touches no picture.
+
+The tests are `pose::tests::a_poses_kept_decision_is_written_with_what_it_was_made_against_and_stands_while_that_is_so`, `theme_pose::tests::keep_writes_a_poses_decision_all_or_nothing_and_recipe_check_says_it`, `theme_catalogue::tests::a_pose_kept_as_approved_says_so_and_a_later_change_makes_it_stale_again` and `theme_ladder::tests::a_pose_kept_as_approved_is_done_in_recipes_stale_and_rebuilds_while_its_decision_stands`.
+
+The tests of the recipe are `pose::tests::an_approved_pose_keeps_the_whole_recipe_of_its_picture`, `pose::tests::a_recipe_is_checked_and_filled_from_what_the_run_still_records`, `pose::tests::a_prune_keeps_the_pictures_a_recipe_names`, `theme_generate::tests::a_candidate_made_by_a_run_keeps_what_its_call_sent`, `mechanic::approve_card::tests::an_approvals_patch_brings_the_pictures_its_recipe_names_and_no_original_art` and `theme_pose::tests::the_commands_show_check_and_fill_an_approved_poses_recipe`.
 
 ### Prompts in layers
 

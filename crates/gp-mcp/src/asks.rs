@@ -1805,6 +1805,30 @@ pub fn says(n: &New) -> String {
                 v(&["by"]).unwrap_or("the owner")
             )
         }
+        "theme pose keep" => {
+            let cells = values_of(n.values, "cells");
+            let which = if cells.is_empty() {
+                "the poses named".to_owned()
+            } else {
+                cells.join(", ")
+            };
+            let theme = v(&["theme"])
+                .map(|t| format!(" of the theme {t}"))
+                .unwrap_or_default();
+            if n.argv.iter().any(|a| a == "--remove") {
+                format!(
+                    "Take back the decision that the approved pictures of these poses{theme}{of} stay as they are: {which}. They count as not done again where they did before it."
+                )
+            } else {
+                let why = v(&["why"])
+                    .map(|w| format!(" Why: {w}"))
+                    .unwrap_or_default();
+                format!(
+                    "Write down, as decided by {}, that the approved pictures of these poses{theme}{of} stay as they are and are counted, not made again: {which}.{why}",
+                    v(&["by"]).unwrap_or("the owner")
+                )
+            }
+        }
         _ => {
             let about = brief(n.about);
             let lead = match n.needs {
@@ -2568,6 +2592,35 @@ mod tests {
                 ("by", "lead"),
             ])),
             "Write down, as decided by lead, that these pictures of the theme ink of rooftop are kept as they ship and counted, not made again: the elements of the plan keep.json."
+        );
+        // The same for poses' approved pictures, kept or taken back.
+        let pose_keep = |argv: &[&str], values: &[(String, String)]| {
+            let argv: Vec<String> = argv.iter().map(|x| (*x).to_owned()).collect();
+            says(&New {
+                command: "theme pose keep",
+                needs: Ask::Decide,
+                ..new(&argv, values)
+            })
+        };
+        assert_eq!(
+            pose_keep(
+                &[],
+                &s(&[
+                    ("game", "rooftop"),
+                    ("theme", "ink"),
+                    ("cells", "R02"),
+                    ("cells", "R05"),
+                    ("why", "The old ones read better."),
+                ])
+            ),
+            "Write down, as decided by the owner, that the approved pictures of these poses of the theme ink of rooftop stay as they are and are counted, not made again: R02, R05. Why: The old ones read better."
+        );
+        assert_eq!(
+            pose_keep(
+                &["--remove"],
+                &s(&[("game", "rooftop"), ("theme", "ink"), ("cells", "R02")])
+            ),
+            "Take back the decision that the approved pictures of these poses of the theme ink of rooftop stay as they are: R02. They count as not done again where they did before it."
         );
         // Paid generate cards: the picture or cells, the model, the cost.
         let paid = |args: &[&str], values: &[(String, String)], cost: Option<&str>| {

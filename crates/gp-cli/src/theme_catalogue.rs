@@ -299,6 +299,68 @@ struct Row {
     /// ([`LACKS_ONLY_GP`]): still incomplete, and counted apart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     lacks_only_gp: bool,
+    /// An approved pose whose record keeps the decision that its approved
+    /// picture stays (`[kept]`, `gp theme pose keep`), while the decision
+    /// stands ([`pose::standing`]): `detail` has its words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kept_approved: bool,
+    /// Such a pose whose recipe is incomplete only by fields that say
+    /// `unknown` (more than gp's version): the decision settles them, so
+    /// it is counted done where a stage asks for a complete recipe. Never
+    /// one whose recipe names a picture the run no longer has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recipe_kept: bool,
+    /// What changed under such a pose before its decision, which the
+    /// decision was made against: what `stale` would hold without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept_stale: Vec<String>,
+}
+
+/// How a pose's row begins the line of a decision that stands, as an
+/// element kept as shipped has one.
+pub(crate) const KEPT_AS_APPROVED: &str = "kept as approved by decision";
+
+/// A pose's decision on its row, once the row's state and stale reasons
+/// are read: while it stands its words are in `detail`, the stale reasons
+/// it was made against move to `kept_stale`, and `recipe_kept` says
+/// whether it settles the recipe (`missing`: the recipe names a picture
+/// the run no longer has, which no decision settles). One that fell
+/// because something changed after it puts that first in `stale`, saying
+/// the decision was made against the earlier one; one about another
+/// picture than the pose's approved one is said in `detail` and counts
+/// for nothing.
+fn pose_decision(row: &mut Row, s: Option<&pose::Standing>, missing: bool) {
+    let Some(s) = s else {
+        return;
+    };
+    let d = &s.decision;
+    if s.stands() {
+        row.detail
+            .push(format!("{KEPT_AS_APPROVED}, {}", d.words()));
+        row.kept_approved = true;
+        row.recipe_kept = row.state == State::Incomplete && !row.lacks_only_gp && !missing;
+        row.kept_stale = std::mem::take(&mut row.stale);
+    } else if s.other_picture {
+        row.detail.push(format!(
+            "a decision to keep its approved picture, by {} on {}, no longer applies: {}",
+            d.by,
+            d.at,
+            s.fallen.join("; ")
+        ));
+    } else {
+        let mut stale: Vec<String> = s
+            .fallen
+            .iter()
+            .map(|f| {
+                format!(
+                    "{f}; the decision by {} on {} to keep its approved picture was made against the earlier one, and no longer counts",
+                    d.by, d.at
+                )
+            })
+            .collect();
+        stale.append(&mut row.stale);
+        row.stale = stale;
+    }
 }
 
 /// The note on a pose whose recipe has every field but gp's version and
@@ -663,6 +725,7 @@ fn pose_row(
     }
     row.approved = true;
     row.approved_ms = r.approved_ms;
+    let decision = pose::standing(run, &r);
     let Some(a) = &r.approved_recipe else {
         row.state = State::Incomplete;
         row.source = Source {
@@ -676,6 +739,7 @@ fn pose_row(
         row.untold.push(
             "whether a shared layer or its look changed: its record keeps no recipe".to_owned(),
         );
+        pose_decision(row, decision.as_ref(), false);
         return;
     };
     row.source = Source {
@@ -715,6 +779,10 @@ fn pose_row(
     let (stale, untold) = pose_stale(run, &cell, a);
     row.stale.extend(stale);
     row.untold.extend(untold);
+    let missing = checked
+        .iter()
+        .any(|c| c.cell == cell && !c.missing.is_empty());
+    pose_decision(row, decision.as_ref(), missing);
 }
 
 /// An element's row: its record's source, the state `check` gives the
@@ -882,6 +950,9 @@ fn rows(c: &Classes, run: Option<&Path>, run_note: &str) -> Vec<Row> {
                 approved: false,
                 approved_ms: 0,
                 lacks_only_gp: false,
+                kept_approved: false,
+                recipe_kept: false,
+                kept_stale: Vec::new(),
             };
             let record = p
                 .element
@@ -1011,6 +1082,9 @@ fn row_text(r: &Row) -> String {
     }
     for s in &r.stale {
         line("stale", s.clone());
+    }
+    for s in &r.kept_stale {
+        line("decided against", s.clone());
     }
     for s in &r.untold {
         line("could not tell", s.clone());
@@ -2091,6 +2165,144 @@ pub(crate) mod tests {
         assert_eq!(o.json["rows"][4]["state"], "recorded");
         assert_eq!(o.json["by_state"]["complete"], 2);
         assert_eq!(o.json["pictures"], 8);
+    }
+
+    /// GitHub issue 101: an approved pose kept as approved by decision
+    /// says so on its row, by whom, when and why. What changed before the
+    /// decision is what it was made against, listed apart and not stale.
+    /// A change after it makes the pose stale again, saying the decision
+    /// was made against the earlier one; and a pose approved with another
+    /// picture has a decision that no longer applies, which is said and
+    /// counts for nothing. A pose with no decision reads as before.
+    #[test]
+    fn a_pose_kept_as_approved_says_so_and_a_later_change_makes_it_stale_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let p = paths(d.path());
+        let cat = || super::run(&args(&theme, &src, &run), &p).unwrap();
+        let keep = |cell: &str| {
+            pose::keep(
+                &run,
+                &[cell.to_owned()],
+                "owner",
+                "2026-12-02",
+                "The approved one reads better.",
+                true,
+            )
+            .unwrap();
+        };
+        // The look's pose picks another picture: the guest is stale.
+        let mut look = pose::read(&run, "R01").unwrap();
+        let first = std::mem::replace(&mut look.picked, "b".repeat(64));
+        pose::write(&run, &look).unwrap();
+        let before = cat();
+        let guest = row(&report(&before), "guest").clone();
+        assert_eq!(guest.stale.len(), 1, "{:?}", guest.stale);
+        assert!(!guest.kept_approved && !guest.recipe_kept);
+        assert!(guest.kept_stale.is_empty());
+        assert!(!before.text.contains("kept as approved"), "{}", before.text);
+
+        // Kept as approved, against that: its row says the decision, the
+        // stale reason is what it was decided against, and its state and
+        // unknown fields are as they were.
+        keep("R02");
+        let o = cat();
+        let rep = report(&o);
+        let kept = row(&rep, "guest");
+        assert_eq!(kept.state, State::Incomplete);
+        assert_eq!(kept.unknown, guest.unknown);
+        assert!(kept.kept_approved && kept.recipe_kept);
+        assert_eq!(kept.stale, Vec::<String>::new());
+        assert_eq!(kept.kept_stale, guest.stale);
+        assert_eq!(
+            kept.detail.last().map(String::as_str),
+            Some(
+                "kept as approved by decision, by owner on 2026-12-02: The approved one reads better."
+            )
+        );
+        assert!(
+            o.text.contains(
+                "kept as approved by decision, by owner on 2026-12-02: The approved one reads better.\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text
+                .contains("  decided against: its look, pose R01, has another picked picture: "),
+            "{}",
+            o.text
+        );
+        // --stale no longer lists it; the hero, with no decision, reads
+        // as before, and the text is the JSON's.
+        let mut a = args(&theme, &src, &run);
+        a.stale = true;
+        assert_eq!(files(&report(&super::run(&a, &p).unwrap())), ["tile"]);
+        assert_eq!(row(&rep, "hero"), row(&report(&before), "hero"));
+        assert_eq!(text(&rep), o.text);
+
+        // The look's pose picks yet another picture, after the decision:
+        // stale again, the change first, with what the decision was made
+        // against.
+        look.picked = "c".repeat(64);
+        pose::write(&run, &look).unwrap();
+        let rep = report(&cat());
+        let again = row(&rep, "guest");
+        assert!(!again.kept_approved && !again.recipe_kept);
+        assert!(again.kept_stale.is_empty());
+        assert_eq!(again.stale.len(), 2, "{:?}", again.stale);
+        assert_eq!(
+            again.stale[0],
+            "its look, pose R01, has another picked picture than when the decision was made: the decision names bbbbbbbbbbbb, now cccccccccccc; the decision by owner on 2026-12-02 to keep its approved picture was made against the earlier one, and no longer counts"
+        );
+        assert!(again.stale[1].ends_with(", now cccccccccccc"));
+        assert!(!again.detail.iter().any(|l| l.starts_with(KEPT_AS_APPROVED)));
+
+        // The same for a layer's words: kept again, then the global
+        // words change.
+        look.picked = first;
+        pose::write(&run, &look).unwrap();
+        pose::unkeep(&run, &["R02".to_owned()], true).unwrap();
+        keep("R02");
+        let rep = report(&cat());
+        let fresh = row(&rep, "guest");
+        assert!(fresh.kept_approved && fresh.recipe_kept);
+        assert!(fresh.stale.is_empty() && fresh.kept_stale.is_empty());
+        layers::save(&run, "global", "Dim pixel art.", "person").unwrap();
+        let rep = report(&cat());
+        let again = row(&rep, "guest");
+        assert!(!again.kept_approved && !again.recipe_kept);
+        assert_eq!(again.stale.len(), 2, "{:?}", again.stale);
+        assert!(
+            again.stale[0].starts_with(
+                "layer global changed since the decision was made: the decision names the words "
+            ) && again.stale[0].ends_with(
+                "; the decision by owner on 2026-12-02 to keep its approved picture was made against the earlier one, and no longer counts"
+            ),
+            "{:?}",
+            again.stale
+        );
+        assert!(again.stale[1].starts_with("layer global changed since its approved picture: "));
+
+        // Approved with another picture: the decision is about the
+        // earlier one, which is said, and nothing is counted by it.
+        layers::save(&run, "global", GLOBAL, "person").unwrap();
+        assert!(row(&report(&cat()), "guest").kept_approved);
+        let mut r = pose::read(&run, "R02").unwrap();
+        let was = r.picked.clone();
+        r.picked = "d".repeat(64);
+        pose::write(&run, &r).unwrap();
+        let rep = report(&cat());
+        let other = row(&rep, "guest");
+        assert!(!other.kept_approved && !other.recipe_kept);
+        assert_eq!(
+            other.detail.last().cloned(),
+            Some(format!(
+                "a decision to keep its approved picture, by owner on 2026-12-02, no longer applies: it was made about the approved picture {}, and the pose's approved picture is now dddddddddddd",
+                short(&was)
+            ))
+        );
+        assert_eq!(other.stale, Vec::<String>::new());
     }
 
     /// An approved pose is stale when a shared layer its recipe names

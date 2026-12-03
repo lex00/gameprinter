@@ -80,6 +80,16 @@ struct Pic {
     approved: bool,
     #[serde(default)]
     lacks_only_gp: bool,
+    /// A pose kept as approved by a decision that stands.
+    #[serde(default)]
+    kept_approved: bool,
+    /// Such a pose whose recipe lacks only fields that say unknown: the
+    /// decision settles it.
+    #[serde(default)]
+    recipe_kept: bool,
+    /// What changed under such a pose before its decision.
+    #[serde(default)]
+    kept_stale: Vec<String>,
 }
 
 impl Pic {
@@ -128,6 +138,18 @@ fn kept_note(n: usize) -> String {
     format!(
         "{} kept as shipped by decision, and counted done",
         plural(n, "is", "are")
+    )
+}
+
+/// A stage's note for the poses kept as approved by a decision that
+/// stands (`[kept]` in a pose's record, written by `gp theme pose keep`;
+/// the owner 2026-12-02, after looking at remakes: for some poses the
+/// approved picture stays), among the ones it counts done. `one` and
+/// `many` say what is counted, with its verb.
+fn kept_approved_note(n: usize, one: &str, many: &str) -> String {
+    format!(
+        "{} kept as approved by decision, and counted done",
+        plural(n, one, many)
     )
 }
 
@@ -353,7 +375,10 @@ fn characters(g: &str, t: &str, cat: &Cat) -> Stage {
 /// Recipes: every approved pose's recipe is complete. A recipe whose only
 /// unknown field is gp's version counts, with a note
 /// ([`crate::theme_catalogue::LACKS_ONLY_GP`]); any other unknown field,
-/// or a picture the recipe names that the run no longer has, blocks.
+/// or a picture the recipe names that the run no longer has, blocks,
+/// unless the pose is kept as approved by a decision that stands, which
+/// settles unknown fields (never a picture that is gone) and is counted
+/// apart.
 fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "is every approved pose's recipe complete?";
     if cat.run.is_none() {
@@ -369,9 +394,10 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
         .collect();
     let strict = poses.iter().filter(|r| r.state == "complete").count();
     let noted = poses.iter().filter(|r| r.lacks_only_gp).count();
+    let kept = poses.iter().filter(|r| r.recipe_kept).count();
     let left: Vec<&&Pic> = poses
         .iter()
-        .filter(|r| r.state != "complete" && !r.lacks_only_gp)
+        .filter(|r| r.state != "complete" && !r.lacks_only_gp && !r.recipe_kept)
         .collect();
     let lacks = |r: &Pic| {
         let mut parts = Vec::new();
@@ -384,7 +410,7 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
         }
         parts.join("; ")
     };
-    Stage::counted(
+    let mut s = Stage::counted(
         "recipes",
         name_of("recipes"),
         q,
@@ -393,8 +419,11 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
         left.iter()
             .map(|r| format!("pose {}: {}", r.pose.as_deref().unwrap_or("?"), lacks(r)))
             .collect(),
-    )
-    .note(format!(
+    );
+    if kept > 0 {
+        s = s.note(kept_approved_note(kept, "is", "are"));
+    }
+    s.note(format!(
         "strict, every field known: {strict} of {}; counting the {noted} whose only unknown field is gp's version: {} of {}",
         poses.len(),
         strict + noted,
@@ -628,6 +657,14 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
         .filter(|r| !r.stale.is_empty() && r.state != KEPT)
         .collect();
     let kept = cat.rows.iter().filter(|r| r.state == KEPT).count();
+    // A pose kept as approved: what changed before its decision is what
+    // the decision was made against (the catalogue's `kept_stale`), and a
+    // change after it is in `stale` again.
+    let kept_poses = cat
+        .rows
+        .iter()
+        .filter(|r| r.kept_approved && !r.kept_stale.is_empty() && r.stale.is_empty())
+        .count();
     let untold = cat.rows.iter().filter(|r| !r.untold.is_empty()).count();
     let mut s = Stage::counted(
         "stale",
@@ -651,6 +688,12 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
     );
     if kept > 0 {
         s = s.note(kept_note(kept));
+    }
+    if kept_poses > 0 {
+        s = s.note(format!(
+            "{} kept as approved by decision against what changed before it, and counted not stale",
+            plural(kept_poses, "pose picture is", "pose pictures are")
+        ));
     }
     if untold > 0 {
         s = s.note(format!(
@@ -700,15 +743,18 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
 /// Rebuilds: the catalogue's count of pictures that can be made again
 /// from what is kept, strict and with the gp-version note, and with them
 /// the pictures kept as shipped by decision, which are done here and
-/// counted apart: the note always prints both numbers.
+/// counted apart: the note always prints both numbers. A pose kept as
+/// approved by a decision that stands, whose recipe lacks only fields
+/// that say unknown, is done here too, with a note of its own.
 fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "can every picture be made again from what is kept?";
     let left: Vec<&Pic> = cat
         .rows
         .iter()
-        .filter(|r| r.state != "complete" && !r.lacks_only_gp && r.state != KEPT)
+        .filter(|r| r.state != "complete" && !r.lacks_only_gp && r.state != KEPT && !r.recipe_kept)
         .collect();
     let adopted = left.iter().filter(|r| r.state == "adopted").count();
+    let kept_poses = cat.rows.iter().filter(|r| r.recipe_kept).count();
     let mut s = Stage::counted(
         "rebuilds",
         name_of("rebuilds"),
@@ -734,6 +780,13 @@ fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
         cat.kept,
         if cat.kept == 1 { "is" } else { "are" }
     ));
+    if kept_poses > 0 {
+        s = s.note(kept_approved_note(
+            kept_poses,
+            "pose picture is",
+            "pose pictures are",
+        ));
+    }
     if adopted > 0 {
         s = s.note(format!(
             "{} adopted with no decision recorded, which gp cannot make again: each counts as not done until it has a record gp can run, or gp theme element keep records the decision that it stays as it ships",
@@ -747,11 +800,15 @@ fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
             first.state
         );
         let why = format!(
-            "{} of {} are done ({} can be made again, {} kept as shipped by decision); the first that is not is {}: {}.",
+            "{} of {} are done ({} can be made again, {} kept as shipped by decision{}); the first that is not is {}: {}.",
             cat.pictures - left.len(),
             plural(cat.pictures, "picture", "pictures"),
             cat.remake + cat.remake_noted,
             cat.kept,
+            match kept_poses {
+                0 => String::new(),
+                n => format!(", {n} kept as approved by decision"),
+            },
             first.file,
             first.state
         );

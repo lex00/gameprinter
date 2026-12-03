@@ -3430,21 +3430,43 @@ fn pose_generate(
 /// `GET api/poses/recipe-check`: what `gp theme pose recipe-check` prints,
 /// for a page (GitHub issue 115): each approved pose of the run with its
 /// recipe's state, the fields that say unknown and the pictures it names
-/// that the run no longer has, and the counts. Reads only.
+/// that the run no longer has, and the counts. A pose kept as approved
+/// by a decision that stands (`gp theme pose keep`) has the decision's
+/// words as `kept`, and the state `kept` when its recipe lacks only
+/// fields that say unknown; a decision that no longer counts is
+/// `kept_fallen`, with why. Reads only.
 fn recipe_check_reply(run: &Path) -> Value {
     let all = gp_mcp::pose::recipe_check(run);
     let count = |f: &dyn Fn(&gp_mcp::pose::Checked) -> bool| all.iter().filter(|c| f(c)).count();
     let complete = count(&gp_mcp::pose::Checked::complete);
+    let settled = count(&gp_mcp::pose::Checked::settled);
     json!({
-        "poses": all.iter().map(|c| json!({
-            "cell": c.cell,
-            "state": if c.complete() { "complete" } else { "incomplete" },
-            "recipe": c.recipe,
-            "unknown": c.unknown,
-            "missing": c.missing,
-        })).collect::<Vec<_>>(),
+        "poses": all.iter().map(|c| {
+            let mut v = json!({
+                "cell": c.cell,
+                "state": if c.complete() {
+                    "complete"
+                } else if c.settled() {
+                    "kept"
+                } else {
+                    "incomplete"
+                },
+                "recipe": c.recipe,
+                "unknown": c.unknown,
+                "missing": c.missing,
+            });
+            if let Some(k) = &c.kept {
+                v["kept"] = json!(k);
+            }
+            if let Some(k) = &c.kept_fallen {
+                v["kept_fallen"] = json!(k);
+            }
+            v
+        }).collect::<Vec<_>>(),
         "approved": all.len(),
         "complete": complete,
+        "kept": settled - complete,
+        "all_settled": settled == all.len(),
         "with_unknown": count(&|c| !c.unknown.is_empty()),
         "with_missing": count(&|c| !c.missing.is_empty()),
         "all_complete": complete == all.len(),
@@ -7421,6 +7443,7 @@ mod tests {
             (&json!(3), &json!(1), &json!(1), &json!(1))
         );
         assert_eq!(v["all_complete"], false);
+        assert_eq!((&v["kept"], &v["all_settled"]), (&json!(0), &json!(false)));
         // The command's own words and poses.
         let o = crate::theme_pose::run(
             &crate::theme_pose::PoseCmd::RecipeCheck {
@@ -7443,6 +7466,40 @@ mod tests {
                 assert_eq!(mine[k], theirs[k]);
             }
         }
+
+        // GitHub issue 101: R02 kept as approved by decision is said, with
+        // a state and a count of its own; R03, whose picture is gone, is
+        // settled by no decision, and its decision is said all the same.
+        pose::keep(
+            &run,
+            &["R02".to_owned(), "R03".to_owned()],
+            "owner",
+            "2026-12-02",
+            "It stays.",
+            true,
+        )
+        .unwrap();
+        let (_, b) = get(&srv, "/api/poses/recipe-check?look=chalk");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(
+            v["poses"][1],
+            json!({"cell": "R02", "state": "kept", "recipe": false,
+                "unknown": ["every field: the record has no recipe"], "missing": [],
+                "kept": "by owner on 2026-12-02: It stays."}),
+        );
+        assert_eq!(v["poses"][2]["state"], "incomplete");
+        assert_eq!(v["poses"][2]["kept"], "by owner on 2026-12-02: It stays.");
+        assert_eq!(
+            (&v["complete"], &v["kept"], &v["all_settled"]),
+            (&json!(1), &json!(1), &json!(false))
+        );
+        assert!(
+            v["text"]
+                .as_str()
+                .unwrap()
+                .contains("R02: kept as approved by decision, by owner on 2026-12-02: It stays.\n"),
+            "{v}"
+        );
     }
 
     /// GitHub issue 115: the prune's list on the page is the command's
