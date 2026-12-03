@@ -268,14 +268,16 @@ pub enum PoseCmd {
     /// [kept] table's fields among them), or the one place that has the
     /// record. A record only the home has is a difference when the pose
     /// is approved there, and work in progress, counted apart, when not.
-    /// Each kept picture one place has and the other lacks, with the
-    /// poses whose records there name it. A pose's picked picture counts
-    /// as in the home at poses/CELL/SHA.png or kept/SHA.png. A picture of
-    /// the original's shape (orig, outline) that only the home has is
-    /// expected and no difference, since the source keeps none and gp
-    /// theme pose refs makes each again from your ROM; one the source
-    /// keeps is a difference of its own kind. A kept picture of the
-    /// source that no record names is listed with what else names it: a
+    /// Each kept picture a record of one place names that the other
+    /// place lacks, with the poses whose records name it. A pose's picked
+    /// picture counts as in the home at poses/CELL/SHA.png or
+    /// kept/SHA.png. A picture of the original's shape (orig, outline)
+    /// that only the home has is expected and no difference, since the
+    /// source keeps none and gp theme pose refs makes each again from
+    /// your ROM; one the source keeps is a difference of its own kind. A
+    /// kept picture that no record of its place names is no difference:
+    /// those one place alone has are counted in a line for each place,
+    /// and each place's are listed with what else names them, a
     /// candidates' line, the ledger, a pose's refs.json or an element
     /// record's input. ledger.jsonl, plan.json, sheets/sheets.json and the
     /// prompt layers' files as whole files: the same, differing, or

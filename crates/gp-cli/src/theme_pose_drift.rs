@@ -15,8 +15,15 @@
 //! the pose. A picture of the original's shape, a reference tagged `orig`
 //! or `outline`, belongs in the home only: there it is expected and
 //! counted apart, and in the source it is a difference of its own kind.
-//! Each kept picture of the source that no record there names is listed
-//! with what else still names it, for a person who clears the folder.
+//!
+//! A kept picture one place has and the other lacks is a difference when
+//! a pose's record in that place names it. One that no record there names
+//! is no part of the truth and no difference: the home keeps references
+//! of its own and leftovers of work, and the source keeps the pictures of
+//! calls its candidates' lines and ledger still name. Those are counted
+//! apart, for each place, with how many something else still names. Each
+//! kept picture of either place that no record there names is listed too
+//! with what else names it, for a person who clears the folder.
 //!
 //! A record is read by [`gp_mcp::pose::read`], the reader every pose
 //! command uses, and compared as the fields that type writes. A key the
@@ -98,15 +105,16 @@ pub(crate) struct Named {
 /// The kept pictures one place has and the other lacks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Pictures {
-    /// Those a record in that place names.
+    /// Those a record in that place names: each is a difference.
     pub(crate) named: Vec<Named>,
-    /// Those no record in that place names, by sha256.
+    /// Those no record in that place names, by sha256: no difference.
     pub(crate) unnamed: Vec<String>,
 }
 
 impl Pictures {
+    /// How many are a difference: those a record in that place names.
     fn count(&self) -> usize {
-        self.named.len() + self.unnamed.len()
+        self.named.len()
     }
 }
 
@@ -132,6 +140,20 @@ pub(crate) struct Unnamed {
     /// lines, the ledger, a pose's `refs.json`, a file of `refs/` with
     /// the same bytes, an element record's input. Empty when nothing gp
     /// reads does.
+    pub(crate) named_else: Vec<String>,
+}
+
+/// A kept picture of the home's run that no record there names, with
+/// what else still names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct HomeUnnamed {
+    pub(crate) sha256: String,
+    /// Whether the theme's source keeps the picture too.
+    pub(crate) in_source: bool,
+    /// What else names it: in the home's run a pose's candidates' lines,
+    /// the ledger, a pose's `refs.json` or a file of `refs/` with the
+    /// same bytes, and an element record's input in the theme's source.
+    /// Empty when nothing gp reads does.
     pub(crate) named_else: Vec<String>,
 }
 
@@ -182,6 +204,10 @@ pub(crate) struct Drift {
     /// whether the home has them or not, each with what else names it.
     /// A list for a person who clears the source, and no difference.
     pub(crate) source_unnamed: Vec<Unnamed>,
+    /// The same for the home's run: its kept pictures (`kept/SHA.png`)
+    /// that no record there names, whether the source has them or not.
+    /// No difference.
+    pub(crate) home_unnamed: Vec<HomeUnnamed>,
     pub(crate) files: Vec<Whole>,
     /// Kept pictures that are Git LFS pointers on disk and not their
     /// pictures, in the home's run and in the theme's source, by file
@@ -194,8 +220,10 @@ pub(crate) struct Drift {
 }
 
 impl Drift {
-    /// How many kept pictures differ, the source's pictures of the
-    /// original's shape among them.
+    /// How many kept pictures differ: those a record of one place names
+    /// that the other lacks, the source's pictures of the original's
+    /// shape, and the Git LFS pointers. A kept picture no record of its
+    /// place names is not among them.
     fn pictures(&self) -> usize {
         self.kept_home_only.count()
             + self.kept_repo_only.count()
@@ -209,7 +237,8 @@ impl Drift {
     }
 
     /// How many things differ. The expected originals and outlines are
-    /// not counted.
+    /// not counted, and no kept picture that no record of its place
+    /// names is.
     pub(crate) fn count(&self) -> usize {
         self.records.count() + self.pictures() + self.whole_files()
     }
@@ -536,10 +565,10 @@ fn shas_in(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// What in the theme's source names a kept picture besides a pose's
-/// record: for each sha256, the things that hold it. The pose run is
-/// `repo`, and the element records are read from the folder it is in.
-fn named_else(repo: &Path) -> BTreeMap<String, Vec<String>> {
+/// What names a kept picture of the run folder `repo` besides a pose's
+/// record: for each sha256, the things that hold it. The element records
+/// are read from the theme's source folder `src`.
+fn named_else(repo: &Path, src: Option<&Path>) -> BTreeMap<String, Vec<String>> {
     let mut by = BTreeMap::<String, Vec<String>>::new();
     let mut say = |sha: String, what: String| {
         let v = by.entry(sha).or_default();
@@ -596,7 +625,7 @@ fn named_else(repo: &Path) -> BTreeMap<String, Vec<String>> {
             }
         }
     }
-    if let Some(src) = repo.parent() {
+    if let Some(src) = src {
         for r in gp_mcp::element::read_all(src).0 {
             for (what, from, sha) in crate::theme_catalogue::takes(&r) {
                 for s in shas_in(from).into_iter().chain(shas_in(sha)) {
@@ -725,6 +754,15 @@ pub(crate) fn drift_of(home: &Path, repo: &Path) -> Drift {
                 named_else: Vec::new(),
             })
             .collect(),
+        home_unnamed: hk
+            .iter()
+            .filter(|s| shapes.kind(s).is_none() && !hn.contains_key(*s))
+            .map(|sha| HomeUnnamed {
+                sha256: sha.clone(),
+                in_source: rk.contains(sha),
+                named_else: Vec::new(),
+            })
+            .collect(),
         files: crate::theme_pose_carry::whole_files(home, repo)
             .iter()
             .map(|f| whole(home, repo, f))
@@ -736,12 +774,17 @@ pub(crate) fn drift_of(home: &Path, repo: &Path) -> Drift {
 }
 
 /// All that differs between the home's run `home` and the repo's copy
-/// `repo`, with what else in the source names each kept picture no record
-/// there names, and what a landing would carry. Reads only.
+/// `repo`, with what else names each kept picture no record of its place
+/// names, and what a landing would carry. Reads only.
 pub(crate) fn drift(home: &Path, repo: &Path) -> Drift {
     let mut d = drift_of(home, repo);
-    let other = named_else(repo);
+    let src = repo.parent();
+    let other = named_else(repo, src);
     for u in &mut d.source_unnamed {
+        u.named_else = other.get(&u.sha256).cloned().unwrap_or_default();
+    }
+    let other = named_else(home, src);
+    for u in &mut d.home_unnamed {
         u.named_else = other.get(&u.sha256).cloned().unwrap_or_default();
     }
     d.carryable = crate::theme_pose_carry::carry(home, repo, None, false).unwrap_or_default();
@@ -756,7 +799,8 @@ fn short_sha(s: &str) -> String {
     gp_mcp::pose::sha12(s).to_owned()
 }
 
-/// The lines of the kept pictures one place has and the other lacks.
+/// The lines of the kept pictures one place has and the other lacks
+/// that a record there names.
 fn picture_lines(p: &Pictures, place: &str, t: &mut String) {
     for n in &p.named {
         t.push_str(&format!(
@@ -765,25 +809,100 @@ fn picture_lines(p: &Pictures, place: &str, t: &mut String) {
             n.by.join(", ")
         ));
     }
-    for sha in p.unnamed.iter().take(SHOWN) {
+}
+
+/// What else can name a kept picture, as the lines say it.
+const ELSE: &str =
+    "a candidate's line, the ledger, a refs.json, a file of refs/, an element record's input";
+
+/// The line of the kept pictures one place alone has that no record there
+/// names: how many, and how many of them something else still names.
+/// `named` has one flag for each, whether something else names it.
+fn only_line(named: &[bool], place: &str, lists: &str, t: &mut String) {
+    if named.is_empty() {
+        return;
+    }
+    let n = named.len();
+    let still = named.iter().filter(|x| **x).count();
+    t.push_str(&format!(
+        "{} in {place} only {} named by no pose's record there, so no difference: {still} still named by something else and {} by nothing gp reads (--json lists them, as {lists})\n",
+        n_of(n, "kept picture", "kept pictures"),
+        if n == 1 { "is" } else { "are" },
+        n - still,
+    ));
+}
+
+/// The report of one place's kept pictures that no record there names,
+/// whether the other place has them or not: the count and the first few,
+/// each as (its sha256, whether the other place has it, what else names
+/// it). `other` is the other place in a word and `list` the JSON's name.
+fn unnamed_lines(
+    all: &[(&str, bool, &[String])],
+    place: &str,
+    other: &str,
+    list: &str,
+    t: &mut String,
+) {
+    if all.is_empty() {
+        return;
+    }
+    let free = all.iter().filter(|x| x.2.is_empty()).count();
+    t.push_str(&format!(
+        "{} in {place} {} named by no pose's record there: {} still named by something else there ({ELSE}) and {free} by nothing gp reads\n",
+        n_of(all.len(), "kept picture", "kept pictures"),
+        if all.len() == 1 { "is" } else { "are" },
+        all.len() - free,
+    ));
+    for (sha, both, by) in all.iter().take(SHOWN) {
         t.push_str(&format!(
-            "kept/{}.png: in {place} only, named by no record there\n",
-            short_sha(sha)
+            "  kept/{}.png: the {other} {}; {}\n",
+            short_sha(sha),
+            if *both { "has it too" } else { "lacks it" },
+            if by.is_empty() {
+                "named by nothing else".to_owned()
+            } else {
+                format!("still named by {}", by.join(", "))
+            }
         ));
     }
-    if p.unnamed.len() > SHOWN {
+    if all.len() > SHOWN {
         t.push_str(&format!(
-            "and {} more kept pictures in {place} only that no record there names (--json lists all)\n",
-            p.unnamed.len() - SHOWN
+            "  and {} more (--json lists each, as {list})\n",
+            all.len() - SHOWN
         ));
     }
 }
 
-/// The lines that are no difference: the pictures of the original's shape
-/// the home alone keeps, the source's kept pictures no record names, and
-/// what a landing would carry.
+/// The lines that are no difference: the kept pictures one place alone
+/// has that no record there names, the pictures of the original's shape
+/// the home alone keeps, the work in progress, each place's kept pictures
+/// no record names, and what a landing would carry.
 fn beside(d: &Drift) -> String {
     let mut t = String::new();
+    let home_only: Vec<bool> = d
+        .home_unnamed
+        .iter()
+        .filter(|x| !x.in_source)
+        .map(|x| !x.named_else.is_empty())
+        .collect();
+    only_line(
+        &home_only,
+        HOME,
+        "kept_home_only.unnamed and home_unnamed",
+        &mut t,
+    );
+    let repo_only: Vec<bool> = d
+        .source_unnamed
+        .iter()
+        .filter(|x| !x.in_home)
+        .map(|x| !x.named_else.is_empty())
+        .collect();
+    only_line(
+        &repo_only,
+        REPO,
+        "kept_repo_only.unnamed and source_unnamed",
+        &mut t,
+    );
     let (o, l) = (d.originals_home_only.len(), d.outlines_home_only.len());
     if o + l > 0 {
         t.push_str(&format!(
@@ -808,38 +927,18 @@ fn beside(d: &Drift) -> String {
             d.records.home_working.join(", ")
         ));
     }
-    let u = &d.source_unnamed;
-    if !u.is_empty() {
-        let free = u.iter().filter(|x| x.named_else.is_empty()).count();
-        t.push_str(&format!(
-            "{} in {REPO} {} named by no pose's record there: {} still named by something else there (a candidate's line, the ledger, a refs.json, a file of refs/, an element record's input) and {free} by nothing gp reads\n",
-            n_of(u.len(), "kept picture", "kept pictures"),
-            if u.len() == 1 { "is" } else { "are" },
-            u.len() - free,
-        ));
-        for x in u.iter().take(SHOWN) {
-            t.push_str(&format!(
-                "  kept/{}.png: {}; {}\n",
-                short_sha(&x.sha256),
-                if x.in_home {
-                    "the home has it too"
-                } else {
-                    "the home lacks it"
-                },
-                if x.named_else.is_empty() {
-                    "named by nothing else".to_owned()
-                } else {
-                    format!("still named by {}", x.named_else.join(", "))
-                }
-            ));
-        }
-        if u.len() > SHOWN {
-            t.push_str(&format!(
-                "  and {} more (--json lists each, as source_unnamed)\n",
-                u.len() - SHOWN
-            ));
-        }
-    }
+    let all: Vec<(&str, bool, &[String])> = d
+        .source_unnamed
+        .iter()
+        .map(|x| (x.sha256.as_str(), x.in_home, &x.named_else[..]))
+        .collect();
+    unnamed_lines(&all, REPO, "home", "source_unnamed", &mut t);
+    let all: Vec<(&str, bool, &[String])> = d
+        .home_unnamed
+        .iter()
+        .map(|x| (x.sha256.as_str(), x.in_source, &x.named_else[..]))
+        .collect();
+    unnamed_lines(&all, HOME, "source", "home_unnamed", &mut t);
     if !d.carryable.is_empty() {
         t.push_str(&format!(
             "gp theme pose land would carry {} into {REPO}\n",
@@ -926,16 +1025,14 @@ pub(crate) fn text(d: &Drift) -> String {
     }
     let (h, r) = (&d.kept_home_only, &d.kept_repo_only);
     t.push_str(&format!(
-        "{} between {HOME} and {REPO}: of {}, {} differ, {} in {HOME} only and {} in {REPO} only; kept pictures in {HOME} only, {} named by a record and {} by none; in {REPO} only, {} named and {} by none; {} of the original's shape kept in {REPO}; {} of {} differ or are missing\n",
+        "{} between {HOME} and {REPO}: of {}, {} differ, {} in {HOME} only and {} in {REPO} only; kept pictures a record names, {} in {HOME} only and {} in {REPO} only; {} of the original's shape kept in {REPO}; {} of {} differ or are missing\n",
         n_of(d.count(), "difference", "differences"),
         n_of(d.records.cells, "pose record", "pose records"),
         d.records.differ.len(),
         d.records.home_only.len(),
         d.records.repo_only.len(),
         h.named.len(),
-        h.unnamed.len(),
         r.named.len(),
-        r.unnamed.len(),
         n_of(d.shapes_in_source.len(), "picture", "pictures"),
         d.whole_files(),
         n_of(d.files.len(), "whole file", "whole files"),
@@ -946,7 +1043,8 @@ pub(crate) fn text(d: &Drift) -> String {
 
 /// The note the theme's ladder carries: how many pose records differ
 /// between the home's run and the theme's source, and in a second clause
-/// how many kept pictures and whole files do. None when one of the two
+/// how many kept pictures and whole files do. A kept picture that no
+/// record of its place names is not counted. None when one of the two
 /// folders is not there, and when nothing differs.
 pub(crate) fn ladder_note(home: &Path, repo: &Path) -> Option<String> {
     if !home.is_dir() || !repo.is_dir() {
@@ -1259,9 +1357,9 @@ mod tests {
         );
     }
 
-    /// A kept picture one place has and the other lacks is listed for
-    /// that place: with the poses that name it there, or as named by no
-    /// record there.
+    /// A kept picture one place has and the other lacks is a difference
+    /// when a record there names it, listed with the poses that do. One
+    /// no record there names is counted apart and is no difference.
     #[test]
     fn a_kept_picture_missing_either_way_is_listed_as_named_or_not() {
         let m = made();
@@ -1296,18 +1394,22 @@ mod tests {
         );
         assert_eq!(d.kept_both, 0);
         assert_eq!(d.originals_home_only.len(), 1);
-        assert_eq!(d.count(), 4);
+        assert_eq!(d.count(), 2);
         let o = m.cmd();
         assert_eq!(o.exit, 1);
+        assert_eq!(o.json["differences"], 2);
         for line in [
             "kept/aaaaaaaaaaaa.png: in the home's run only, named by P01\n",
-            "kept/dddddddddddd.png: in the home's run only, named by no record there\n",
             "kept/cccccccccccc.png: in the theme's source only, named by P01, P02\n",
-            "kept/eeeeeeeeeeee.png: in the theme's source only, named by no record there\n",
-            "kept pictures in the home's run only, 1 named by a record and 1 by none; in the theme's source only, 1 named and 1 by none",
+            "2 differences between the home's run and the theme's source: of 2 pose records, 0 differ, 0 in the home's run only and 0 in the theme's source only; kept pictures a record names, 1 in the home's run only and 1 in the theme's source only; 0 pictures of the original's shape kept in the theme's source; 0 of ",
+            "1 kept picture in the home's run only is named by no pose's record there, so no difference: 0 still named by something else and 1 by nothing gp reads (--json lists them, as kept_home_only.unnamed and home_unnamed)\n",
+            "1 kept picture in the theme's source only is named by no pose's record there, so no difference: 0 still named by something else and 1 by nothing gp reads (--json lists them, as kept_repo_only.unnamed and source_unnamed)\n",
+            "  kept/dddddddddddd.png: the source lacks it; named by nothing else\n",
+            "  kept/eeeeeeeeeeee.png: the home lacks it; named by nothing else\n",
         ] {
             assert!(o.text.contains(line), "{line}\n{}", o.text);
         }
+        assert!(!o.text.contains("named by no record there"), "{}", o.text);
         // An original the repo has and the home lacks is a difference.
         fs::rename(
             m.home.join("kept").join(format!("{}.png", sha('b'))),
@@ -1325,6 +1427,103 @@ mod tests {
             }]
         );
         assert!(!d.kept_repo_only.named.iter().any(|n| n.sha256 == sha('b')));
+    }
+
+    /// GitHub issue 129: a kept picture that no pose's record of its
+    /// place names is no difference, in the home alone or in the source
+    /// alone. The command exits 0, says no difference and counts those
+    /// pictures in a line for each place, the ladder has no note, and a
+    /// landing carries none of them. A picture a record names that the
+    /// other place lacks is still a difference.
+    #[test]
+    fn kept_pictures_no_record_names_are_no_difference_in_either_place_alone() {
+        let m = made();
+        // The home alone: one nothing names, and one its ledger names.
+        keep_picture(&m.home, &sha('d'));
+        keep_picture(&m.home, &sha('7'));
+        for run in [&m.home, &m.repo] {
+            fs::write(
+                run.join("ledger.jsonl"),
+                format!("{{\"call\":1,\"sha256\":\"{}\"}}\n", sha('7')),
+            )
+            .unwrap();
+        }
+        let o = m.cmd();
+        assert_eq!((o.exit, &o.json["differences"]), (0, &json!(0)));
+        assert_eq!(
+            o.text,
+            "no difference between the home's run and the theme's source: 2 pose records, 1 kept picture and the whole files are the same\n\
+             2 kept pictures in the home's run only are named by no pose's record there, so no difference: 1 still named by something else and 1 by nothing gp reads (--json lists them, as kept_home_only.unnamed and home_unnamed)\n\
+             1 picture of the original's shape is in the home's run only, as expected (1 tagged orig, 0 tagged outline): none is kept in the theme's source, and gp theme pose refs makes both kinds again from your ROM\n\
+             2 kept pictures in the home's run are named by no pose's record there: 1 still named by something else there (a candidate's line, the ledger, a refs.json, a file of refs/, an element record's input) and 1 by nothing gp reads\n  \
+             kept/777777777777.png: the source lacks it; still named by the ledger\n  \
+             kept/dddddddddddd.png: the source lacks it; named by nothing else\n"
+        );
+        assert_eq!(
+            o.json["home_unnamed"],
+            json!([
+                {"sha256": sha('7'), "in_source": false, "named_else": ["the ledger"]},
+                {"sha256": sha('d'), "in_source": false, "named_else": []},
+            ])
+        );
+        assert_eq!(
+            o.json["kept_home_only"],
+            json!({"named": [], "unnamed": [sha('7'), sha('d')]})
+        );
+        assert_eq!(ladder_note(&m.home, &m.repo), None);
+        // The source alone: one a candidate's line there names.
+        let m = made();
+        keep_picture(&m.repo, &sha('e'));
+        fs::write(
+            m.repo.join("poses/P01.candidates.jsonl"),
+            format!("{{\"sha256\":\"{}\",\"round\":1}}\n", sha('e')),
+        )
+        .unwrap();
+        let o = m.cmd();
+        assert_eq!((o.exit, &o.json["differences"]), (0, &json!(0)));
+        assert!(
+            o.text.starts_with("no difference between the home's run and the theme's source: 2 pose records, 1 kept picture and the whole files are the same\n1 kept picture in the theme's source only is named by no pose's record there, so no difference: 1 still named by something else and 0 by nothing gp reads (--json lists them, as kept_repo_only.unnamed and source_unnamed)\n1 picture of the original's shape is in the home's run only, as expected "),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["kept_repo_only"]["unnamed"], json!([sha('e')]));
+        assert_eq!(ladder_note(&m.home, &m.repo), None);
+        // Both at once, with a picture both places keep that no record
+        // names: still no difference, and a landing carries nothing.
+        keep_picture(&m.home, &sha('d'));
+        for run in [&m.home, &m.repo] {
+            keep_picture(run, &sha('1'));
+        }
+        let d = m.drift();
+        assert_eq!(d.count(), 0, "{d:?}");
+        assert_eq!(
+            (d.home_unnamed.len(), d.source_unnamed.len()),
+            (2, 2),
+            "{d:?}"
+        );
+        assert!(d.home_unnamed.iter().any(|u| u.in_source));
+        assert!(d.carryable.is_empty(), "{:?}", d.carryable);
+        assert!(!text(&d).contains("gp theme pose land would carry"));
+        assert_eq!(m.cmd().exit, 0);
+        assert_eq!(ladder_note(&m.home, &m.repo), None);
+        // The source loses the look P01's record names: a difference, and
+        // the ladder's note counts that picture alone.
+        fs::remove_file(m.repo.join("kept").join(format!("{}.png", sha('a')))).unwrap();
+        let o = m.cmd();
+        assert_eq!((o.exit, &o.json["differences"]), (1, &json!(1)));
+        assert!(
+            o.text.starts_with(
+                "kept/aaaaaaaaaaaa.png: in the home's run only, named by P01\n1 difference between "
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            ladder_note(&m.home, &m.repo).as_deref(),
+            Some(
+                "pose records: none differs between the home's run and the theme's source; besides them 1 kept picture and 0 whole files differ (gp theme pose drift)"
+            )
+        );
     }
 
     /// The `[kept]` table is compared as fields: a decision one place
@@ -1611,7 +1810,7 @@ mod tests {
     /// Each kept picture of the source that no record there names is
     /// listed with what else there still names it, whether the home has
     /// it or not, so a person sees which are safe to take away. The list
-    /// is no difference by itself.
+    /// is no difference, and the one the home lacks is none either.
     #[test]
     fn a_kept_picture_of_the_source_no_record_names_says_what_else_names_it() {
         let m = made();
@@ -1670,8 +1869,9 @@ mod tests {
         ];
         want.sort();
         assert_eq!(got, want);
-        // The one the home lacks is the only difference.
-        assert_eq!(d.count(), 1);
+        // The one the home lacks is no difference: no record names it.
+        assert_eq!(d.count(), 0);
+        assert_eq!(d.kept_repo_only.unnamed, std::slice::from_ref(&face_sha));
         let t = text(&d);
         assert!(
             t.contains("3 kept pictures in the theme's source are named by no pose's record there: 2 still named by something else there (a candidate's line, the ledger, a refs.json, a file of refs/, an element record's input) and 1 by nothing gp reads\n")
