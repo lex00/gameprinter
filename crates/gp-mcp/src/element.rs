@@ -345,6 +345,9 @@ pub enum FitBy {
     Height,
     /// To fit inside the box both ways.
     Box,
+    /// To the box's width and to its height, each by its own number: the
+    /// object fills the box exactly and its proportions are not kept.
+    Stretch,
 }
 
 /// Where a fit_box step stands the object in the box.
@@ -1255,6 +1258,45 @@ pub fn candidates(src: &Path, id: &str) -> Vec<Candidate> {
         .collect()
 }
 
+/// Puts what the record's steps make of kept candidates now in place of
+/// what their lines say: for each line whose sha256 is one of `new`'s, its
+/// `outputs`, `not_built` and `fit` become that one's, and nothing else of
+/// the line is taken from it. Every other line, one this gp can't read
+/// too, keeps its bytes. Gives how many lines changed; with none the file
+/// is not written.
+pub fn set_built(src: &Path, id: &str, new: &[Candidate]) -> Result<usize, String> {
+    let f = candidates_path(src, id);
+    let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut changed = 0;
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let now = serde_json::from_str::<Candidate>(line)
+            .ok()
+            .and_then(|was| {
+                let n = new.iter().find(|n| n.sha256 == was.sha256)?;
+                let mut c = was.clone();
+                c.outputs.clone_from(&n.outputs);
+                c.not_built.clone_from(&n.not_built);
+                c.fit.clone_from(&n.fit);
+                (c != was).then_some(c)
+            });
+        match now {
+            Some(c) => {
+                changed += 1;
+                out.push_str(&serde_json::to_string(&c).map_err(|e| e.to_string())?);
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    if changed > 0 {
+        let tmp = f.with_extension("jsonl.tmp");
+        fs::write(&tmp, out).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &f).map_err(|e| format!("writing {}: {e}", f.display()))?;
+    }
+    Ok(changed)
+}
+
 /// Keeps a result as a candidate: its bytes as `elements/kept/SHA.png`
 /// and `c` as a line of the element's candidates, its sha256 the bytes'
 /// and its round the next. The same picture made again is the candidate
@@ -1621,6 +1663,33 @@ mod tests {
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["door", "floor", "lamp", "sign"]);
         assert_eq!(problems_across(&records), Vec::<String>::new());
+    }
+
+    /// A fit_box step's `by` is `height`, `box` or `stretch`, each written
+    /// as read, and another word is refused by name: what a gp from
+    /// before `stretch` says of a record that has it.
+    #[test]
+    fn a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name() {
+        let text = to_text(&samples()[3]).unwrap();
+        let height = "op = \"fit_box\"\nsize = [64, 32]\nby = \"height\"\nstand = \"bottom\"\n";
+        assert!(text.contains(height), "{text}");
+        for (word, by) in [("box", FitBy::Box), ("stretch", FitBy::Stretch)] {
+            let other = text.replace(height, &height.replace("height", word));
+            let r = from_text(&other).unwrap();
+            let Source::Adopted(Adopted { near: Some(n), .. }) = &r.source else {
+                panic!("an adopted record with steps")
+            };
+            assert!(
+                n.steps
+                    .iter()
+                    .any(|s| matches!(s, Step::FitBox { by: b, .. } if *b == by)),
+                "{word}"
+            );
+            assert_eq!(problems(&r), Vec::<String>::new(), "{word}");
+            assert_eq!(to_text(&r).unwrap(), other, "{word}");
+        }
+        let e = from_text(&text.replace(height, &height.replace("height", "fill"))).unwrap_err();
+        assert!(e.contains("fill"), "{e}");
     }
 
     /// A file that is not a record is refused with the field named, and

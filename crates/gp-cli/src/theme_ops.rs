@@ -19,7 +19,7 @@
 //! | `flip` | [`flip`], [`flip_y`] | Mirrored |
 //! | `lean` | [`lean`] | Each row moved right of the row below it |
 //! | `pad` | [`pad`] | On a clear canvas at an offset |
-//! | `fit_box` | [`fit_box`] | The solid pixels' box scaled into a box of a fixed size, standing on its bottom row or centred ([`fit_figure`], which `gp theme generate`'s paste of a pose's figure calls too) |
+//! | `fit_box` | [`fit_box`] | The solid pixels' box scaled into a box of a fixed size (by its height, to fit inside it, or stretched to fill it), standing on its bottom row or centred ([`fit_figure`], which `gp theme generate`'s paste of a pose's figure calls too) |
 //! | `recolor` | [`recolor`] | Exact colours swapped, then a palette rule's saturation, lightness and tint |
 //! | `compose` | [`compose`] | Pictures laid over one another, one optionally a hole |
 //! | `tile` | [`tile`] | Laid side by side and row by row to a size |
@@ -413,12 +413,16 @@ pub(crate) fn pad(img: &Rgba, size: [u32; 2], at: [i32; 2]) -> Rgba {
 }
 
 /// The picture's figure, its solid pixels' box (alpha 128 or more),
-/// scaled at one scale both ways for a box `bw` by `bh`: by the box's
-/// height, whatever the width comes to, or to fit inside it. Gives the
-/// scaled figure (by `gp theme fit`'s area averaging) and where its top
-/// left goes from the box's: across, centred (negative where the figure is
-/// wider than the box), and down, on the box's bottom row or centred. None
-/// for a picture with no solid pixel.
+/// scaled for a box `bw` by `bh`. By height and by box it is one scale
+/// both ways: by the box's height, whatever the width comes to, or to fit
+/// inside it. By stretch it is two, the width to the box's width and the
+/// height to its height, so the figure fills the box and its proportions
+/// are the box's. Gives the scaled figure (by `gp theme fit`'s area
+/// averaging, [`crate::theme_fit::area_scale`], whatever the form) and
+/// where its top left goes from the box's: across, centred (negative
+/// where the figure is wider than the box), and down, on the box's bottom
+/// row or centred; a stretched figure is the box, at 0, 0. None for a
+/// picture with no solid pixel.
 ///
 /// This is how `gp theme generate` stands a pose's figure in its figure
 /// box, lifted from its paste, which calls it: the same numbers in the
@@ -449,10 +453,14 @@ pub(crate) fn fit_figure(
     if by == FitBy::Box {
         k = k.min(f64::from(bw) / f64::from(fig.width.max(1)));
     }
-    let (tw, th) = (
-        ((f64::from(fig.width) * k).round() as u32).max(1),
-        ((f64::from(fig.height) * k).round() as u32).max(1),
-    );
+    let (tw, th) = if by == FitBy::Stretch {
+        (bw.max(1), bh.max(1))
+    } else {
+        (
+            ((f64::from(fig.width) * k).round() as u32).max(1),
+            ((f64::from(fig.height) * k).round() as u32).max(1),
+        )
+    };
     let dx = (i64::from(bw) - i64::from(tw)) / 2;
     let dy = match stand {
         Stand::Bottom => bh - th.min(bh),

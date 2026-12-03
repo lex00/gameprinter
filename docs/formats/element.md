@@ -12,7 +12,7 @@ The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme e
 | ID | Lower-case letters, digits, `-`, `_` and `.`, starting with a letter or digit; the file's name and the record's `id` are the same |
 | Pictures a record names by hash | `GAME/themes/NAME-src/elements/kept/SHA.png`: each result `gp theme element generate` got, by its bytes' sha256. `build` and `check` read a prompt's result there |
 | A prompt record's candidates | `GAME/themes/NAME-src/elements/ID.candidates.jsonl`, a line a result ("Candidates", below) |
-| A candidate's built outputs | `GAME/themes/NAME-src/elements/built/ID/SHA/FILE`: the record's steps run on result SHA, each output under the name the theme has for it. They are for looking at; `approve` builds again from the kept result |
+| A candidate's built outputs | `GAME/themes/NAME-src/elements/built/ID/SHA/FILE`: the record's steps run on result SHA, each output under the name the theme has for it. They are for looking at; `approve` builds again from the kept result, and `candidates --rebuild --write` puts what the steps give now in their place |
 | A script a step runs | Under `GAME/themes/NAME-src`, in a folder of its own (`scripts/NAME.py`) |
 | The files it writes | Under the theme's `theme/` folder, named as art.txt names them (`art/NAME.png`) |
 
@@ -83,12 +83,22 @@ Each step but `script` is a pure function in gp: whole-number arithmetic, or f64
 | `scale` | `size = [W, H]`, `filter` | Resize: the filters below |
 | `flip` | `across` (`x` left to right, `y` top to bottom) | Mirror |
 | `lean` | `thousandths` | Each row that many thousandths of a pixel right of the row below it, the bottom row kept, on a canvas as wide as it needs; negative leans left |
-| `fit_box` | `size = [W, H]`, `by` (`height` or `box`), `stand` (`bottom` or `centre`) | The picture's solid pixels (alpha 128 or more), cropped to their box, scaled by one number both ways and put on a clear canvas of `size`, centred left to right. `by = "height"` makes the object as tall as the canvas, and what is then wider is trimmed evenly at the sides; `by = "box"` makes it as large as fits both ways. `stand = "bottom"` puts it on the bottom row, `centre` half way. This is the fit `gp theme generate` pastes a figure into its pose's box with, the same code (`theme_ops::fit_figure`), by height and standing on the bottom there. It takes no number from the picture it is given, so results of any size with the object anywhere come out in one box |
+| `fit_box` | `size = [W, H]`, `by` (`height`, `box` or `stretch`), `stand` (`bottom` or `centre`) | The picture's solid pixels (alpha 128 or more), cropped to their box, scaled and put on a clear canvas of `size`, centred left to right: "A `fit_box` step's `by`", below. `stand = "bottom"` puts it on the bottom row, `centre` half way. This is the fit `gp theme generate` pastes a figure into its pose's box with, the same code (`theme_ops::fit_figure`), by height and standing on the bottom there. It takes no number from the picture it is given, so results of any size with the object anywhere come out in one box |
 | `pad` | `size = [W, H]`, `at = [x, y]` | Put the picture on a clear canvas, its top left at `at`; what falls outside is left off |
 | `recolor` | `colors = [[FROM, TO], ...]`, `saturation`, `lightness`, `tint`, `tint_amount` | A theme's [palette rule](theme.md#palette-rules) on one picture, in its order. A pixel a pair names takes TO and skips the rest: FROM as `RRGGBB` matches whatever the pixel's alpha, as `RRGGBBAA` that alpha only, and TO as `RRGGBB` keeps the pixel's alpha. Every other pixel has its saturation and lightness multiplied in HSL (in thousandths: 1000 as it is, 0 to 4000) and `tint` (`RRGGBB`) mixed in `tint_amount` thousandths of the way (left out, 500). A wholly clear pixel is left. One of the fields at least |
 | `compose` | `size = [W, H]`, `[[step.layer]]` (`picture`, `at = [x, y]`, `hole`) | Pictures laid on a clear canvas in order, each drawn over what is under it by its alpha; one with `hole = true` clears what is under its solid pixels (alpha 128 or more) and draws nothing. It has no `on` |
 | `tile` | `size = [W, H]`, `mirror` | The picture laid side by side and row by row from the top left to a size, the last copies cut off. With `mirror = true` every other column of copies is mirrored left to right and every other row top to bottom, so each copy meets its neighbour on the same edge |
 | `script` | `run`, `script_sha256`, `timeout_s`, `[step.env]`, `[[step.inputs]]`, `[[step.outputs]]` | A kept script, run by gp: "A script step", below |
+
+A `fit_box` step's `by`, for an object W by H in a box `size = [BW, BH]`:
+
+| `by` | The object's new size | Its proportions | The box |
+|---|---|---|---|
+| `height` | W x BH/H by BH, each rounded: one number both ways, the box's height over the object's | Kept | As tall as the box. A narrower object leaves the sides clear; a wider one is trimmed evenly at the sides |
+| `box` | W x k by H x k, each rounded, k the smaller of BH/H and BW/W: one number both ways | Kept | Inside it both ways and touching it one way. An object of other proportions than the box's leaves it clear above (standing on the bottom) or at the sides |
+| `stretch` | BW by BH: the width by BW/W and the height by BH/H, each its own number | The box's, not the object's | Filled exactly, whatever `stand` says |
+
+There is no form by width alone. All three scale with one filter, `gp theme fit`'s area averaging (`theme_fit::area_scale`): each new pixel is the mean of the source pixels it covers, colour weighted by alpha, in whole numbers, and where the object grows each new pixel covers one source pixel and is that pixel. A new pixel is then solid where that mean's alpha is 128 or more and clear elsewhere. It is not one of the `scale` step's filters below. A record that says `height` or `box` gives the bytes it gave before `stretch` was a word, and a gp from before it refuses a record that says `stretch`, naming the word. `stretch` is for a picture whose object was once scaled to its box's width and height apart, so that a model's result, drawn in the model's own proportions, lands short by box: `gp theme element candidates` says when and by how much ("Candidates", below).
 
 A `scale` step's filters, each to exactly `size` but the last:
 
@@ -351,6 +361,14 @@ max_box_shift = 2
 
 (`class = "item"` is the skeleton's own, which `gp theme catalogue` reads; `scene`, the words under `[source.own]`, the reference and `[fit]` here were written by hand after; the skeleton's own words are a stub that asks for the thing alone on a flat pure magenta background, which is what `key` clears.) The four steps take no number from a sample: the backdrop is found, the first object cut, scaled into the box and put at the box's place on the canvas. Two results of 200 by 200 and 300 by 260 pixels, the object at other places in each, give the same 32 by 32 picture with the object in the same 16 by 24 box.
 
+With `--like` the command says the box it took, after the record:
+
+```
+art/barrel.png's solid box is 16x24 at 8,8 of its 32x32 canvas, and the fit_box step lands the object in it with `by = "box"`, which keeps the object's proportions: an object of other proportions is short of the box one way, and `gp theme element candidates` then says what `by = "stretch"` would stretch it by to fill the box
+```
+
+It writes `by = "box"` whatever the picture: the proportions a model will draw are not known when the record is written, so a stretch is a person's edit of the record once a candidate shows how large it would be.
+
 ### The prompt
 
 A record with words under `[source.own]` as `element` composes its prompt from parts, in this order, each a line:
@@ -419,8 +437,25 @@ barrel: 3 candidates
   r1  seedream5.5  2 credits  e6946cb3c67a  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
   r2  seedream5.5  2 credits  0c1d5a2b7e44  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
   r3  seedream5.5  2 credits  9a7f3e10b6c2  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2
+      its object is 16x8 and the theme's picture's is 16x24: `by = "stretch"` in the record's fit_box step (it has `by = "box"`, which keeps the object's proportions) fills the box by stretching the object 24/8 = 3.00 times in height
 approved: none
 ```
+
+The line under r3 is there for a candidate that is under the record's `[fit]` with its object exactly as wide as the theme's picture's and shorter, or exactly as tall and narrower, when the record's last `fit_box` step is by `box` or `height` (`theme_element_item::stretch_hint`). It names `by = "stretch"` and the ratio the stretch would be, the theme's picture's object over the built one in that direction, so a person can judge whether a stretch that large is wanted. `generate` prints it under such a candidate too, and the JSON has it as the candidate's `hint`. A candidate off in both directions, larger in one, or not under the `[fit]` has no such line, and a record with no `[fit]` marks nothing.
+
+`gp theme element candidates GAME THEME ID --rebuild [--write]` runs the record's steps as they are now on each candidate's kept picture again and measures the fit again, against the theme's picture as it is now, so a changed step is judged on results already paid for. No call is made and no script run. Without `--write` it lists what each line says against what the steps give now and writes nothing. Here the record's `fit_box` step was changed to `by = "stretch"`:
+
+```
+barrel: 3 candidates built again from the kept picture by the record's steps as they are now (key, cut, fit_box, pad)
+  r1  e6946cb3c67a  unchanged: built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+  r2  0c1d5a2b7e44  unchanged: built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+  r3  9a7f3e10b6c2  was built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2
+      now built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+1 changed, 2 unchanged, 0 left
+nothing was written: give --write
+```
+
+With `--write` each changed candidate's built outputs under `elements/built/ID/SHA` are replaced (one the steps no longer write is removed) and the `outputs`, `not_built` and `fit` of its line set (`gp_mcp::element::set_built`). Nothing else is written: no other field of the line (its picture's hash, model, prompt, settings, references, call), no other line, no kept picture, and neither the record nor the theme. A candidate whose kept picture is gone, or is not the bytes its name says, is `left as it is` with the reason, and counted as left. `--theme-dir DIR` names the theme's folder for a rebuild. `approve` already builds one candidate from its kept picture by the steps as they are and prints its fit, so a single candidate can be judged that way too; `--rebuild` does it for all of them and keeps the result on their lines, which the list and a later approval's `marked under` line read.
 
 ### `gp theme element approve`
 
@@ -587,4 +622,4 @@ feeds = ["stage_piece lamp-left"]
 
 What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a shape other than `fill`.
 
-Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes` and `measure_gives_the_boxs_offset_and_the_silhouettes_share`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words`.
+Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box` and `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words`.

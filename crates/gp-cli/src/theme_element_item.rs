@@ -54,6 +54,9 @@ pub(crate) struct Skeleton {
     pub steps: Vec<Step>,
     /// The canvas, the output's size.
     pub size: [u32; 2],
+    /// With `--like`: the picture's solid box, `[x, y, w, h]`, which the
+    /// steps land the object in.
+    pub like_box: Option<[u32; 4]>,
 }
 
 /// A prompt record's start: words that ask for a flat key-colour backdrop,
@@ -63,7 +66,11 @@ pub(crate) struct Skeleton {
 /// box at its place on the canvas). With `like`, a picture the theme
 /// ships as art.txt names it, the canvas is that picture's size, the box
 /// its solid pixels' box, and the ratio asked of the model the one
-/// nearest the box's; without, a canvas of 32 by 32 that is all box.
+/// nearest the box's; without, a canvas of 32 by 32 that is all box. The
+/// fit is by box, which keeps the object's proportions: what proportions a
+/// model will draw is not known when the record is written, so whether
+/// the box is to be filled by a stretch is a person's to say once a
+/// candidate shows by how much ([`stretch_hint`]).
 pub(crate) fn skeleton(f: &Folders, like: Option<&str>) -> Result<Skeleton> {
     let (size, bx) = match like {
         None => ([32, 32], [0, 0, 32, 32]),
@@ -124,6 +131,7 @@ pub(crate) fn skeleton(f: &Folders, like: Option<&str>) -> Result<Skeleton> {
         source,
         steps,
         size,
+        like_box: like.map(|_| [bx[0], bx[1], bw, bh]),
     })
 }
 
@@ -226,6 +234,58 @@ fn fit_words(f: &Fit) -> String {
             format!("  UNDER: {}", f.under.join("; "))
         }
     )
+}
+
+/// What to say under a candidate that is under the record's `[fit]` with
+/// its object as wide as the theme's picture's and shorter, or as tall and
+/// narrower: its `fit_box` step keeps the object's proportions, the
+/// picture it replaces was made with others, and `by = "stretch"` fills
+/// the box. The ratio is what the stretch would be, for a person to judge
+/// whether one that large is wanted. `built` is the built object's width
+/// and height. None when both directions are off, when neither is short,
+/// and for a record with no `fit_box` step or one that stretches already.
+fn stretch_hint(r: &Record, fit: &Fit, built: [i64; 2]) -> Option<String> {
+    if fit.under.is_empty() {
+        return None;
+    }
+    let by = r.steps.iter().rev().find_map(|s| match s {
+        Step::FitBox { by, .. } => Some(*by),
+        _ => None,
+    })?;
+    let has = match by {
+        FitBy::Height => "height",
+        FitBy::Box => "box",
+        FitBy::Stretch => return None,
+    };
+    let (way, have, want) = match (fit.box_dw, fit.box_dh) {
+        (0, dh) if dh < 0 => ("height", built[1], built[1] - i64::from(dh)),
+        (dw, 0) if dw < 0 => ("width", built[0], built[0] - i64::from(dw)),
+        _ => return None,
+    };
+    if have <= 0 {
+        return None;
+    }
+    let theirs = [
+        built[0] - i64::from(fit.box_dw),
+        built[1] - i64::from(fit.box_dh),
+    ];
+    Some(format!(
+        "its object is {}x{} and the theme's picture's is {}x{}: `by = \"stretch\"` in the record's fit_box step (it has `by = \"{has}\"`, which keeps the object's proportions) fills the box by stretching the object {want}/{have} = {:.2} times in {way}",
+        built[0],
+        built[1],
+        theirs[0],
+        theirs[1],
+        want as f64 / have as f64
+    ))
+}
+
+/// [`stretch_hint`] for a candidate as its line keeps it, the object's
+/// size read from the built output beside it.
+fn hint_of(src: &Path, r: &Record, c: &Candidate) -> Option<String> {
+    let fit = c.fit.as_ref()?;
+    let pic = Rgba::load(&element::built_dir(src, &r.id, &c.sha256).join(&fit.file)).ok()?;
+    let b = solid_box(&pic);
+    stretch_hint(r, fit, [b[2], b[3]])
 }
 
 /// The record's steps run on one result: each output's picture by file,
@@ -732,7 +792,7 @@ pub(crate) fn generate(
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
-        text.push_str(&candidate_line(&f.src, &kept));
+        text.push_str(&candidate_line(&f.src, &r, &kept));
         made.push(kept);
     }
     let spent: u32 = made.iter().map(|c| c.credits).sum();
@@ -772,16 +832,30 @@ pub(crate) fn generate(
     })
 }
 
-/// A candidate in one line of a list.
-fn candidate_line(src: &Path, c: &Candidate) -> String {
+/// A candidate in one line of a list, and under it, where its fit is
+/// short one way only, the stretch that would fill the box
+/// ([`stretch_hint`]).
+fn candidate_line(src: &Path, r: &Record, c: &Candidate) -> String {
     let kept = element::kept_path(src, &c.sha256).is_file();
     format!(
-        "  r{}  {}  {}  {}  {}  {}{}\n",
+        "  r{}  {}  {}  {}  {}  {}\n{}",
         c.round,
         c.model,
         plural(c.credits as usize, "credit", "credits"),
         short(&c.sha256),
         if kept { "picture kept" } else { "PICTURE GONE" },
+        built_words(c),
+        hint_of(src, r, c)
+            .map(|h| format!("      {h}\n"))
+            .unwrap_or_default()
+    )
+}
+
+/// What the record's steps built of a candidate and its fit, in a line's
+/// words.
+fn built_words(c: &Candidate) -> String {
+    format!(
+        "{}{}",
         if c.not_built.is_empty() {
             format!(
                 "built {}",
@@ -803,8 +877,172 @@ fn candidate_line(src: &Path, c: &Candidate) -> String {
     )
 }
 
-/// `gp theme element candidates`: what was made for a prompt record.
-pub(crate) fn candidates(f: &Folders, id: &str) -> Result<Outcome> {
+/// `gp theme element candidates --rebuild`: the record's steps as they
+/// are now run again on each candidate's kept picture, and the fit
+/// measured again against the theme's picture as it is now, so a changed
+/// step is judged on results already paid for. It lists what each line
+/// says against what the steps give now. With `write` the built outputs
+/// beside each changed candidate are replaced (one the steps no longer
+/// write is removed) and its line's `outputs`, `not_built` and `fit` set;
+/// nothing else of a line, no kept picture, and neither the record nor
+/// the theme is written. A candidate whose picture is not kept is left as
+/// it is and named. No call is made and no script run.
+fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
+    let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
+    let all = element::candidates(&f.src, id);
+    let mut text = format!(
+        "{id}: {} built again from the kept picture by the record's steps as they are now ({})\n",
+        plural(all.len(), "candidate", "candidates"),
+        if r.steps.is_empty() {
+            "none".to_owned()
+        } else {
+            r.steps.iter().map(Step::op).collect::<Vec<_>>().join(", ")
+        }
+    );
+    let (mut changed, mut unchanged, mut left) = (0usize, 0usize, 0usize);
+    let mut new: Vec<Candidate> = Vec::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for c in &all {
+        let head = format!("  r{}  {}", c.round, short(&c.sha256));
+        let kept = element::kept_path(&f.src, &c.sha256);
+        let bytes = match fs::read(&kept) {
+            Err(_) => Err(format!("PICTURE GONE: {} is not there", kept.display())),
+            Ok(b) if element::sha_of(&b) != c.sha256 => Err(format!(
+                "{} is not the picture its name says: its sha256 is {}",
+                kept.display(),
+                short(&element::sha_of(&b))
+            )),
+            Ok(b) => Ok(b),
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(why) => {
+                left += 1;
+                text.push_str(&format!("{head}  left as it is: {why}\n"));
+                rows.push(json!({
+                    "sha256": c.sha256, "round": c.round, "state": "left", "why": why,
+                }));
+                continue;
+            }
+        };
+        let built = Rgba::from_png(&bytes)
+            .map_err(|e| format!("the result is no PNG gp reads: {e}"))
+            .and_then(|img| build_from(&r, &img));
+        let mut n = c.clone();
+        (n.outputs, n.not_built, n.fit) = (Vec::new(), String::new(), None);
+        let mut pngs: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut hint = None;
+        match &built {
+            Ok(pics) => {
+                for (file, pic) in pics {
+                    let png = pic.png();
+                    n.outputs.push(element::BuiltOutput {
+                        file: file.clone(),
+                        size: [pic.width, pic.height],
+                        sha256: element::sha_of(&png),
+                    });
+                    pngs.push((file.clone(), png));
+                }
+                n.fit = fit_of(f, &r, pics);
+                hint = n.fit.as_ref().and_then(|fit| {
+                    let b = solid_box(&pics.iter().find(|p| p.0 == fit.file)?.1);
+                    stretch_hint(&r, fit, [b[2], b[3]])
+                });
+            }
+            Err(e) => n.not_built.clone_from(e),
+        }
+        let dir = element::built_dir(&f.src, id, &c.sha256);
+        // What is beside the candidate that the steps no longer give: a
+        // file of other bytes or none, and an output they no longer write.
+        let files_differ = pngs
+            .iter()
+            .any(|(file, png)| fs::read(dir.join(file)).ok().as_ref() != Some(png));
+        let stale: Vec<&str> = c
+            .outputs
+            .iter()
+            .map(|o| o.file.as_str())
+            .filter(|file| !pngs.iter().any(|p| p.0 == *file) && dir.join(file).is_file())
+            .collect();
+        let same = n == *c && !files_differ && stale.is_empty();
+        if same {
+            unchanged += 1;
+            text.push_str(&format!("{head}  unchanged: {}\n", built_words(c)));
+        } else {
+            changed += 1;
+            text.push_str(&format!(
+                "{head}  was {}\n      now {}\n",
+                built_words(c),
+                built_words(&n)
+            ));
+            if n == *c {
+                text.push_str(
+                    "      (its line says so already; the built files beside it are others)\n",
+                );
+            }
+        }
+        if let Some(h) = &hint {
+            text.push_str(&format!("      {h}\n"));
+        }
+        rows.push(json!({
+            "sha256": c.sha256, "round": c.round,
+            "state": if same { "unchanged" } else { "changed" },
+            "was": {"outputs": c.outputs, "not_built": c.not_built, "fit": c.fit},
+            "now": {"outputs": n.outputs, "not_built": n.not_built, "fit": n.fit},
+            "hint": hint,
+        }));
+        if write && !same {
+            for (file, png) in &pngs {
+                let to = dir.join(file);
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+                }
+                fs::write(&to, png).with_context(|| to.display().to_string())?;
+            }
+            for file in stale {
+                let gone = dir.join(file);
+                fs::remove_file(&gone).with_context(|| gone.display().to_string())?;
+            }
+            new.push(n);
+        }
+    }
+    text.push_str(&format!(
+        "{changed} changed, {unchanged} unchanged, {left} left\n"
+    ));
+    if write {
+        let lines = element::set_built(&f.src, id, &new).map_err(|e| anyhow!("{e}"))?;
+        text.push_str(&format!(
+            "written: {} of {} and the built outputs under {}; no kept picture, and neither the record nor the theme\n",
+            plural(lines, "line", "lines"),
+            element::candidates_path(&f.src, id).display(),
+            element::dir(&f.src).join("built").join(id).display()
+        ));
+    } else if changed > 0 {
+        text.push_str("nothing was written: give --write\n");
+    }
+    Ok(Outcome::ok(
+        json!({
+            "element": id, "rebuild": true, "written": write, "candidates": rows,
+            "changed": changed, "unchanged": unchanged, "left": left,
+        }),
+        text,
+    ))
+}
+
+/// `gp theme element candidates`: what was made for a prompt record; with
+/// `rebuild_them`, each built again by the record's steps as they are
+/// ([`rebuild`]), written only with `write`.
+pub(crate) fn candidates(
+    f: &Folders,
+    id: &str,
+    rebuild_them: bool,
+    write: bool,
+) -> Result<Outcome> {
+    if rebuild_them {
+        return rebuild(f, id, write);
+    }
+    if write {
+        bail!("--write is --rebuild's: without it the candidates are only listed");
+    }
     let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
     let all = element::candidates(&f.src, id);
     let approved = match &r.source {
@@ -813,7 +1051,7 @@ pub(crate) fn candidates(f: &Folders, id: &str) -> Result<Outcome> {
     };
     let mut text = format!("{id}: {}\n", plural(all.len(), "candidate", "candidates"));
     for c in &all {
-        text.push_str(&candidate_line(&f.src, c));
+        text.push_str(&candidate_line(&f.src, &r, c));
     }
     match &approved {
         Some(sha) => text.push_str(&match all.iter().find(|c| &c.sha256 == sha) {
@@ -834,6 +1072,7 @@ pub(crate) fn candidates(f: &Folders, id: &str) -> Result<Outcome> {
             let mut v = json!(c);
             v["kept"] = json!(element::kept_path(&f.src, &c.sha256).is_file());
             v["approved"] = json!(approved.as_deref() == Some(c.sha256.as_str()));
+            v["hint"] = json!(hint_of(&f.src, &r, c));
             v
         })
         .collect();
@@ -1214,6 +1453,15 @@ mod tests {
         )
         .unwrap();
         assert!(o.text.contains("generate --dry-run"), "{}", o.text);
+        // The picture it is like, by its solid box, and what the fit keeps.
+        assert!(
+            o.text.contains(
+                "\nart/barrel.png's solid box is 16x24 at 8,8 of its 32x32 canvas, and the fit_box step lands the object in it with `by = \"box\"`, which keeps the object's proportions: "
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["like_box"], json!([8, 8, 16, 24]));
         let mut r = element::read(&f.src, "barrel").unwrap();
         r.scene = "yard".into();
         r.fit = Some(element::FitRule {
@@ -1417,7 +1665,7 @@ mod tests {
         assert_eq!(snapshot(&f.theme), theme);
         assert!(o.text.contains("1 candidate kept, 0 failed"), "{}", o.text);
         // The list.
-        let l = candidates(&f, "barrel").unwrap();
+        let l = candidates(&f, "barrel", false, false).unwrap();
         assert!(
             l.text
                 .starts_with("barrel: 1 candidate\n  r1  seedream5.5  2 credits  "),
@@ -1495,7 +1743,7 @@ mod tests {
             ]
         );
         assert!(wide.not_built.is_empty() && !wide.outputs.is_empty());
-        let l = candidates(&f, "barrel").unwrap();
+        let l = candidates(&f, "barrel", false, false).unwrap();
         assert!(
             l.text
                 .contains("iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; "),
@@ -1615,7 +1863,7 @@ mod tests {
             "{}",
             c.text
         );
-        let l = candidates(&f, "barrel").unwrap();
+        let l = candidates(&f, "barrel", false, false).unwrap();
         assert!(
             l.text
                 .ends_with(&format!("approved: r1 {}\n", short(&cand.sha256))),
@@ -1668,7 +1916,7 @@ mod tests {
             c.text
         );
         assert_eq!(c.json["counts"]["recorded"], 1, "{}", c.text);
-        let l = candidates(&f, "barrel").unwrap();
+        let l = candidates(&f, "barrel", false, false).unwrap();
         assert!(l.text.contains("PICTURE GONE"), "{}", l.text);
         let e = approve(&f, "barrel", Some("r1"), true)
             .err()
@@ -1882,5 +2130,401 @@ mod tests {
         // Nothing solid in either: all in common.
         let m = measure("a.png", &Rgba::new(4, 4), &Rgba::new(4, 4), None);
         assert!((m.iou - 1.0).abs() < 1e-9);
+    }
+
+    /// GitHub issue 101, found on the first item made from a recipe: a
+    /// `fit_box` step by stretch scales the object to the box's width and
+    /// to its height each by its own number, so a wide and short object
+    /// fills a tall box exactly, where by box it keeps its proportions and
+    /// stands short. Each pixel is the mean of the source pixels it
+    /// covers (`gp theme fit`'s area averaging, as the other forms). The
+    /// other forms give the bytes they gave.
+    #[test]
+    fn fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were() {
+        // An object 4 by 2 at 2,1 of a clear 8 by 6 picture, every pixel
+        // its own colour.
+        let rows: [[[u8; 3]; 4]; 2] = [
+            [[10, 0, 0], [30, 0, 0], [0, 10, 0], [0, 30, 0]],
+            [[0, 0, 10], [0, 0, 30], [10, 10, 0], [30, 30, 0]],
+        ];
+        let mut img = Rgba::new(8, 6);
+        for (y, row) in rows.iter().enumerate() {
+            for (x, c) in row.iter().enumerate() {
+                img.set(2 + x as u32, 1 + y as u32, [c[0], c[1], c[2], 255]);
+            }
+        }
+        // A canvas 2 by 6 from its rows, None a clear pixel.
+        let canvas = |want: [[Option<[u8; 3]>; 2]; 6]| {
+            let mut out = Rgba::new(2, 6);
+            for (y, row) in want.iter().enumerate() {
+                for (x, c) in row.iter().enumerate() {
+                    if let Some(c) = c {
+                        out.set(x as u32, y as u32, [c[0], c[1], c[2], 255]);
+                    }
+                }
+            }
+            out
+        };
+        // Stretched: 4 columns into 2 (each the mean of two), 2 rows into
+        // 6 (each three times), the whole box solid.
+        let (top, bottom) = (
+            [Some([20, 0, 0]), Some([0, 20, 0])],
+            [Some([0, 0, 20]), Some([20, 20, 0])],
+        );
+        let want = canvas([top, top, top, bottom, bottom, bottom]);
+        for stand in [Stand::Bottom, Stand::Centre] {
+            let got = theme_ops::fit_box(&img, [2, 6], FitBy::Stretch, stand);
+            assert_eq!((got.width, got.height), (2, 6));
+            assert_eq!(got.pixels, want.pixels, "{stand:?}");
+            assert_eq!(opaque_box(&got), Some([0, 0, 2, 6]));
+        }
+        let (fig, dx, dy) =
+            theme_ops::fit_figure(&img, 2, 6, FitBy::Stretch, Stand::Bottom).unwrap();
+        assert_eq!((fig.width, fig.height, dx, dy), (2, 6, 0, 0));
+        // The step, as a record's steps run it.
+        let step = Step::FitBox {
+            on: String::new(),
+            name: "boxed".into(),
+            size: [2, 6],
+            by: FitBy::Stretch,
+            stand: Stand::Bottom,
+        };
+        let made = theme_ops::run(&[step], Some(&img), &Pictures::new()).unwrap();
+        assert_eq!(made["boxed"].pixels, want.pixels);
+        // An object as wide as the box and shorter keeps its columns.
+        let wide = boxed(20, 20, [0; 4], [3, 5, 6, 2], BROWN);
+        let filled = theme_ops::fit_box(&wide, [6, 5], FitBy::Stretch, Stand::Bottom);
+        assert_eq!(
+            filled.pixels,
+            boxed(6, 5, BROWN, [0, 0, 0, 0], BROWN).pixels
+        );
+        // By box, as before: half the size, one row on the bottom.
+        let none = [None, None];
+        assert_eq!(
+            theme_ops::fit_box(&img, [2, 6], FitBy::Box, Stand::Bottom).pixels,
+            canvas([
+                none,
+                none,
+                none,
+                none,
+                none,
+                [Some([10, 0, 10]), Some([10, 20, 0])]
+            ])
+            .pixels
+        );
+        // By height, as before: three times the size, the two middle
+        // columns of twelve kept.
+        let (top, bottom) = (
+            [Some([30, 0, 0]), Some([0, 10, 0])],
+            [Some([0, 0, 30]), Some([10, 10, 0])],
+        );
+        assert_eq!(
+            theme_ops::fit_box(&img, [2, 6], FitBy::Height, Stand::Bottom).pixels,
+            canvas([top, top, top, bottom, bottom, bottom]).pixels
+        );
+        // No solid pixel: a clear canvas, stretched or not.
+        assert_eq!(
+            opaque_box(&theme_ops::fit_box(
+                &Rgba::new(4, 4),
+                [8, 8],
+                FitBy::Stretch,
+                Stand::Bottom
+            )),
+            None
+        );
+    }
+
+    /// The made-up theme's barrel with three candidates: two of the
+    /// theme's picture's proportions and a wide one, which by box lands
+    /// 16 by 8 on the bottom row of the 16 by 24 box.
+    fn three(d: &Path) -> (Folders, String, Candidate) {
+        let (f, run) = made_up(d);
+        let (client, _said) = service(vec![
+            result(200, 200, [20, 30, 60, 90], BROWN),
+            result(300, 260, [150, 40, 120, 180], BROWN),
+            result(240, 200, [30, 60, 180, 90], BROWN),
+        ]);
+        let o = generate(&f, &ask(&run, 3, false), &paths(d), Some(&client)).unwrap();
+        let wide = element::candidates(&f.src, "barrel")
+            .into_iter()
+            .find(|c| c.settings["size"] == "240x200")
+            .unwrap();
+        (f, o.text, wide)
+    }
+
+    /// The record's `fit_box` step changed by `change`.
+    fn set_fit_box(f: &Folders, change: impl Fn(&mut [u32; 2], &mut FitBy)) {
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        for s in &mut r.steps {
+            if let Step::FitBox { size, by, .. } = s {
+                change(size, by);
+            }
+        }
+        element::write(&f.src, &r).unwrap();
+    }
+
+    const HINT: &str = "      its object is 16x8 and the theme's picture's is 16x24: `by = \"stretch\"` in the record's fit_box step (it has `by = \"box\"`, which keeps the object's proportions) fills the box by stretching the object 24/8 = 3.00 times in height\n";
+
+    /// A candidate under the record's `[fit]` whose object is as wide as
+    /// the theme's picture's and shorter has one line under it, in
+    /// generate's report and in the list, that names the stretch form and
+    /// the ratio it would stretch by. One that passes has none, nor one
+    /// off in both directions, nor a record that stretches already.
+    #[test]
+    fn a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, report, wide) = three(d.path());
+        let line = format!(
+            "  r{}  seedream5.5  2 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2\n{HINT}",
+            wide.round,
+            short(&wide.sha256)
+        );
+        let l = candidates(&f, "barrel", false, false).unwrap();
+        for text in [&report, &l.text] {
+            assert!(text.contains(&line), "{text}");
+            assert_eq!(text.matches("stretching").count(), 1, "{text}");
+        }
+        let listed = l.json["candidates"].as_array().unwrap();
+        let hints: Vec<&serde_json::Value> =
+            listed.iter().filter(|c| !c["hint"].is_null()).collect();
+        assert_eq!(hints.len(), 1, "{}", l.json);
+        assert_eq!(hints[0]["sha256"], wide.sha256.as_str());
+        assert_eq!(hints[0]["hint"], HINT.trim());
+        // The rule itself: one direction short and the other equal.
+        let r = element::read(&f.src, "barrel").unwrap();
+        let fit = |dw: i32, dh: i32, under: bool| Fit {
+            file: "art/barrel.png".into(),
+            box_dx: 0,
+            box_dy: -dh,
+            box_dw: dw,
+            box_dh: dh,
+            iou: 0.5,
+            under: if under {
+                vec!["iou 0.500 is under min_iou 0.800".into()]
+            } else {
+                Vec::new()
+            },
+        };
+        assert_eq!(
+            stretch_hint(&r, &fit(0, -16, true), [16, 8]).as_deref(),
+            Some(HINT.trim())
+        );
+        let narrow = stretch_hint(&r, &fit(-6, 0, true), [10, 24]).unwrap();
+        assert!(
+            narrow.contains("its object is 10x24 and the theme's picture's is 16x24")
+                && narrow.ends_with("stretching the object 16/10 = 1.60 times in width"),
+            "{narrow}"
+        );
+        // Both directions off, larger one way, or not under: no line.
+        for (dw, dh, under, built) in [
+            (-4, -18, true, [12, 6]),
+            (-8, -12, true, [8, 12]),
+            (0, 4, true, [16, 28]),
+            (2, -16, true, [18, 8]),
+            (0, 0, true, [16, 24]),
+            (0, -16, false, [16, 8]),
+        ] {
+            assert_eq!(
+                stretch_hint(&r, &fit(dw, dh, under), built),
+                None,
+                "{dw} {dh} {under}"
+            );
+        }
+        // A record that stretches already, and one with no fit_box step.
+        let mut stretched = r.clone();
+        for s in &mut stretched.steps {
+            if let Step::FitBox { by, .. } = s {
+                *by = FitBy::Stretch;
+            }
+        }
+        assert_eq!(stretch_hint(&stretched, &fit(0, -16, true), [16, 8]), None);
+        let mut bare = r.clone();
+        bare.steps.retain(|s| !matches!(s, Step::FitBox { .. }));
+        assert_eq!(stretch_hint(&bare, &fit(0, -16, true), [16, 8]), None);
+        // A step size off both ways from the theme's picture's box: every
+        // candidate is under, and none is told to stretch.
+        set_fit_box(&f, |size, _| *size = [12, 12]);
+        let o = candidates(&f, "barrel", true, false).unwrap();
+        assert!(
+            o.text.contains("3 changed, 0 unchanged, 0 left\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.text.matches("UNDER").count(), 4, "{}", o.text);
+        assert!(
+            o.text.contains(
+                "now built art/barrel.png 32x32  fit art/barrel.png: box +0,+6 size -4,-18, iou "
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.text.matches("stretch").count(), 0, "{}", o.text);
+    }
+
+    /// `candidates --rebuild` runs the record's steps as they are now on
+    /// each kept picture again. With nothing changed it says so. With the
+    /// fit_box step changed to stretch it lists the old fit against the
+    /// new and writes nothing; with --write the wide candidate's built
+    /// output and the outputs and fit of its line change and nothing else
+    /// does: no other line, no other field, no kept picture, the record
+    /// or the theme. A candidate whose picture is gone is left and named.
+    #[test]
+    fn a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, _, wide) = three(d.path());
+        let start = (snapshot(&f.src), snapshot(&f.theme));
+        let o = candidates(&f, "barrel", true, false).unwrap();
+        assert!(
+            o.text.starts_with("barrel: 3 candidates built again from the kept picture by the record's steps as they are now (key, cut, fit_box, pad)\n"),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.ends_with("0 changed, 3 unchanged, 0 left\n"),
+            "{}",
+            o.text
+        );
+        // The wide one is still told of the stretch.
+        assert!(o.text.contains(HINT), "{}", o.text);
+        let o = candidates(&f, "barrel", true, true).unwrap();
+        assert!(o.text.contains("written: 0 lines of "), "{}", o.text);
+        assert_eq!((snapshot(&f.src), snapshot(&f.theme)), start);
+        // --write is the rebuild's.
+        let e = candidates(&f, "barrel", false, true).err().unwrap();
+        assert!(e.to_string().contains("--write is --rebuild's"), "{e}");
+
+        // The step changed: the record is the person's edit.
+        set_fit_box(&f, |_, by| *by = FitBy::Stretch);
+        let before = (snapshot(&f.src), snapshot(&f.theme));
+        let lines_before = fs::read_to_string(element::candidates_path(&f.src, "barrel")).unwrap();
+        let o = candidates(&f, "barrel", true, false).unwrap();
+        let want = format!(
+            "  r{}  {}  was built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2\n      now built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n",
+            wide.round,
+            short(&wide.sha256)
+        );
+        assert!(o.text.contains(&want), "{}", o.text);
+        assert!(
+            o.text
+                .ends_with("1 changed, 2 unchanged, 0 left\nnothing was written: give --write\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.text.matches("  unchanged: built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n").count(), 2, "{}", o.text);
+        assert!(!o.text.contains("stretching"), "{}", o.text);
+        assert_eq!(o.json["written"], false);
+        assert_eq!(o.json["changed"], 1);
+        assert_eq!((snapshot(&f.src), snapshot(&f.theme)), before, "no --write");
+
+        let o = candidates(&f, "barrel", true, true).unwrap();
+        assert!(o.text.contains(&want), "{}", o.text);
+        assert!(o.text.contains("\nwritten: 1 line of "), "{}", o.text);
+        let after = (snapshot(&f.src), snapshot(&f.theme));
+        assert_eq!(after.1, before.1, "the theme");
+        let built = format!("elements/built/barrel/{}/art/barrel.png", wide.sha256);
+        let differ: Vec<&String> = before
+            .0
+            .keys()
+            .chain(after.0.keys())
+            .filter(|k| before.0.get(*k) != after.0.get(*k))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            differ,
+            [&"elements/barrel.candidates.jsonl".to_owned(), &built]
+        );
+        // The lines: the two others byte for byte, the wide one's
+        // outputs and fit only.
+        let lines_after = fs::read_to_string(element::candidates_path(&f.src, "barrel")).unwrap();
+        let mut changed = 0;
+        for (was, now) in lines_before.lines().zip(lines_after.lines()) {
+            if was.contains(&wide.sha256) {
+                changed += 1;
+                assert_ne!(was, now);
+            } else {
+                assert_eq!(was, now);
+            }
+        }
+        assert_eq!((changed, lines_after.lines().count()), (1, 3));
+        let now = element::candidates(&f.src, "barrel")
+            .into_iter()
+            .find(|c| c.sha256 == wide.sha256)
+            .unwrap();
+        assert_eq!(
+            Candidate {
+                outputs: wide.outputs.clone(),
+                fit: wide.fit.clone(),
+                ..now.clone()
+            },
+            wide,
+            "every other field as it was"
+        );
+        let fit = now.fit.as_ref().unwrap();
+        assert_eq!(
+            (fit.box_dx, fit.box_dy, fit.box_dw, fit.box_dh),
+            (0, 0, 0, 0)
+        );
+        assert!(
+            (fit.iou - 1.0).abs() < 1e-9 && fit.under.is_empty(),
+            "{fit:?}"
+        );
+        assert_ne!(now.outputs[0].sha256, wide.outputs[0].sha256);
+        let png = fs::read(f.src.join(&built)).unwrap();
+        assert_eq!(element::sha_of(&png), now.outputs[0].sha256);
+        // The whole box, where it stood on the bottom row.
+        assert_eq!(
+            opaque_box(&Rgba::from_png(&png).unwrap()),
+            Some([8, 8, 24, 32])
+        );
+        // Again: nothing left to change, and the list has no hint.
+        let o = candidates(&f, "barrel", true, true).unwrap();
+        assert!(
+            o.text.contains("0 changed, 3 unchanged, 0 left\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(snapshot(&f.src), after.0);
+        let l = candidates(&f, "barrel", false, false).unwrap();
+        assert!(
+            !l.text.contains("UNDER") && !l.text.contains("stretch"),
+            "{}",
+            l.text
+        );
+
+        // A candidate whose picture is not kept is left and named, with
+        // its line and its built output as they were.
+        set_fit_box(&f, |size, by| (*size, *by) = ([12, 12], FitBy::Box));
+        fs::remove_file(element::kept_path(&f.src, &wide.sha256)).unwrap();
+        let before = snapshot(&f.src);
+        let o = candidates(&f, "barrel", true, true).unwrap();
+        assert!(
+            o.text.contains(&format!(
+                "  r{}  {}  left as it is: PICTURE GONE: ",
+                wide.round,
+                short(&wide.sha256)
+            )),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains("2 changed, 0 unchanged, 1 left\n"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("\nwritten: 2 lines of "), "{}", o.text);
+        let after = snapshot(&f.src);
+        assert_eq!(after[&built], before[&built]);
+        assert_ne!(
+            after["elements/barrel.candidates.jsonl"],
+            before["elements/barrel.candidates.jsonl"]
+        );
+        assert_eq!(
+            element::candidates(&f.src, "barrel")
+                .into_iter()
+                .find(|c| c.sha256 == wide.sha256)
+                .unwrap(),
+            now
+        );
     }
 }

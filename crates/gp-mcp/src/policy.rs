@@ -458,8 +458,15 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::AskWith(Ask::Script, RUN_SCRIPTS, Base::Write),
     ),
-    // Reads an element's candidates and whether each picture is kept.
-    r("theme element candidates", J, Read),
+    // Without --rebuild --write it reads an element's candidates and
+    // whether each picture is kept, a list only. With them it replaces
+    // the built outputs beside each candidate and the outputs, not_built
+    // and fit of its line (GAME/themes/NAME-src/elements, in the games
+    // checkout), from the kept pictures by the record's steps: the rule
+    // theme element approve has, under gp_run's net, which holds a change
+    // to a file that is there for the person's yes. It makes no call,
+    // runs no script and writes neither the record nor the theme.
+    r("theme element candidates", J, Write),
     // Reads the theme's art.txt, made-from.txt, pictures and element
     // records, and runs each record's closed steps again to hold its
     // result against the file; writes nothing to the theme or its source
@@ -1525,10 +1532,22 @@ mod tests {
                 "{flags:?}"
             );
         }
+        // The candidates' rebuild writes beside the candidates in the
+        // games checkout, so the command is a write under the net as an
+        // approval is, whatever its flags; it never asks.
+        let candidates = row("theme element candidates").unwrap();
+        assert_eq!(candidates.rule, approve.rule);
+        for flags in [&[][..], &["rebuild"], &["rebuild", "write"]] {
+            assert_eq!(
+                decide(candidates, &given(flags), &[]),
+                Decision::RunHeld,
+                "{flags:?}"
+            );
+        }
         // The other element commands start no process.
         for (p, rule) in [
             ("theme element approve", Rule::Write),
-            ("theme element candidates", Rule::Read),
+            ("theme element candidates", Rule::Write),
             ("theme element adopt", Rule::Write),
             ("theme element new", Rule::Write),
             ("theme element show", Rule::Read),

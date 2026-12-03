@@ -321,7 +321,21 @@ pub enum ElementCmd {
     /// its round, model, credits, sha256, whether its picture is still
     /// kept, what the record's steps built of it, and its fit against the
     /// theme's picture, marked where it is under the record's `[fit]`;
-    /// and which one is approved. Writes nothing.
+    /// and which one is approved. Under a candidate that is under the
+    /// `[fit]` with its object as wide as the theme's picture's and
+    /// shorter, or as tall and narrower, a line names `by = "stretch"` of
+    /// the fit_box step as the way to fill the box, with the ratio it
+    /// would stretch the object by. With --rebuild it runs the record's
+    /// steps as they are now on each candidate's kept picture again,
+    /// measures the fit again and lists what each line says against what
+    /// the steps give now, so a changed step is judged on results already
+    /// paid for; it makes no call and runs no script. With --rebuild
+    /// --write it replaces the built outputs beside each changed
+    /// candidate (elements/built/ID/SHA) and the outputs, not_built and
+    /// fit of its line, and nothing else: not the line's picture, model,
+    /// prompt or call, no kept picture, the record or the theme. A
+    /// candidate whose picture is not kept is left as it is and named.
+    /// Without --write it writes nothing.
     Candidates {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -329,9 +343,21 @@ pub enum ElementCmd {
         theme: String,
         /// The element, by its record's name.
         id: String,
+        /// Run the record's steps as they are now on each kept candidate
+        /// picture again and list the old fit against the new.
+        #[arg(long)]
+        rebuild: bool,
+        /// With --rebuild: replace the built outputs beside each
+        /// candidate and the fit on its line.
+        #[arg(long, requires = "rebuild")]
+        write: bool,
         /// The theme's source folder, in place of GAME/themes/THEME-src.
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
+        /// With --rebuild: the theme's theme/ folder, whose pictures the
+        /// fit is measured against, in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
     },
     /// Take one candidate of a prompt record into the theme: run the
     /// record's steps on its kept picture and list each output against
@@ -1819,10 +1845,12 @@ fn new(
         out.iter().map(|o| as_art_names(o)).collect()
     };
     let mut size = [1, 1];
+    let mut like_box = None;
     let (source, steps, from) = match kind {
         KindArg::Prompt => {
             let s = crate::theme_element_item::skeleton(f, like.as_deref())?;
             size = s.size;
+            like_box = s.like_box;
             (s.source, s.steps, crate::theme_element_item::PLACED)
         }
         KindArg::Drawn => (
@@ -1895,8 +1923,18 @@ fn new(
         element::write(&f.src, &r).map_err(|e| anyhow!("{e}"))?;
     }
     let body = element::to_text(&r).map_err(|e| anyhow!("{e}"))?;
+    // What a generation's proportions will be is not known here, so the
+    // fit keeps them; the candidates' list says when a stretch would fill
+    // the box and by how much.
+    let like_words = match (&like, like_box) {
+        (Some(file), Some(b)) => format!(
+            "{file}'s solid box is {}x{} at {},{} of its {}x{} canvas, and the fit_box step lands the object in it with `by = \"box\"`, which keeps the object's proportions: an object of other proportions is short of the box one way, and `gp theme element candidates` then says what `by = \"stretch\"` would stretch it by to fill the box\n",
+            b[2], b[3], b[0], b[1], size[0], size[1]
+        ),
+        _ => String::new(),
+    };
     let text = format!(
-        "{} {}\n\n{body}\nfill it in, then {}{}\n",
+        "{} {}\n\n{body}\n{like_words}fill it in, then {}{}\n",
         if write { "wrote" } else { "would write" },
         path.display(),
         if kind == KindArg::Prompt {
@@ -1911,7 +1949,7 @@ fn new(
         }
     );
     Ok(Outcome::ok(
-        json!({"path": path, "record": r, "written": write}),
+        json!({"path": path, "record": r, "written": write, "like_box": like_box}),
         text,
     ))
 }
@@ -2252,10 +2290,17 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             game,
             theme,
             id,
+            rebuild,
+            write,
             src,
+            theme_dir,
         } => {
-            let f = folders(game, theme, src.as_ref(), src.as_ref())?;
-            crate::theme_element_item::candidates(&f, id)
+            // The list reads no picture of the theme, so with --src alone
+            // that folder stands in; a rebuild measures against the
+            // theme's pictures and takes the theme's own folder.
+            let stand_in = if *rebuild { None } else { src.as_ref() };
+            let f = folders(game, theme, theme_dir.as_ref().or(stand_in), src.as_ref())?;
+            crate::theme_element_item::candidates(&f, id, *rebuild, *write)
         }
         ElementCmd::Approve {
             game,
