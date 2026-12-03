@@ -1,22 +1,37 @@
 //! A package scan kept for the model gate that asked for it, so the gate
 //! scans its patched tree once (GitHub issue 103, its point 2).
 //!
-//! A model gate ran the scan of a game's folder twice on the same bytes: the
+//! A model gate ran the scan of a game's folder twice on the same tree: the
 //! games repo's commit hook ran `gp package scan` on a copy of what the
 //! patches stage (the gate's `stack hook` step), and the gate then scanned
 //! the same folder in its tree (`scan patched`). Here the hook's scan writes
 //! down what it found, and the gate takes it in place of scanning again.
 //!
-//! The gate asks by two variables it gives the hook: [`KEEP_DIR`], the
-//! folder to write in, and [`KEEP_FOR`], a word only this run of the gate
-//! knows. A `gp package scan` that is given both, no ROM file and no module
-//! writes its result under a [`FolderKey`]. The gate makes the key again
-//! from its own tree and takes the result only when it is there under that
-//! very key and says the scan passed ([`passed`]). Nothing else writes or
-//! reads these files.
+//! The gate asks by three variables it gives the hook: [`KEEP_DIR`], the
+//! folder to write in, [`KEEP_FOR`], a word only this run of the gate
+//! knows, and [`KEEP_REL`], the game's folder in the repo. A `gp package
+//! scan` that is given all three, no ROM file and no module writes its
+//! result under a [`FolderKey`]. The gate makes the key again from its own
+//! tree and takes the result only when it is there under that very key and
+//! says the scan passed ([`passed`]). Nothing else writes or reads these
+//! files.
+//!
+//! What the two sides agree on is git's own name of the folder's content:
+//! each file the index holds for the folder, by its path, its mode and its
+//! blob id ([`index_entries`]). The first form of the key was the hash of
+//! the bytes on disk, and the first real landing took nothing: the hook's
+//! copy is made by `git checkout-index`, which writes each picture kept in
+//! Git LFS as the picture, while the gate's tree held six of them as their
+//! pointer, a few lines of text, left by a patch applied before LFS had the
+//! pictures. Both are the same commit's files. So the scanner reads the
+//! index and proves its copy against it file by file ([`copy_is_of`]), and
+//! the gate reads the same index after git says its tree is that and
+//! nothing more.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::Result;
 use gp_evidence::Paths;
@@ -31,6 +46,11 @@ pub(crate) const KEEP_DIR: &str = "GP_SCAN_KEEP";
 /// The variable that names who asked: a word of the gate's run.
 pub(crate) const KEEP_FOR: &str = "GP_SCAN_KEEP_FOR";
 
+/// The variable that names the folder scanned as the repo has it: the
+/// game's path from the repo's top, with `/` between its parts. The scan
+/// runs in the repo (the hook's own folder) on a copy elsewhere.
+pub(crate) const KEEP_REL: &str = "GP_SCAN_KEEP_REL";
+
 /// How many kept results stay in the folder: the newest. One is read
 /// within the gate's run that asked for it and never after.
 const KEPT: usize = 16;
@@ -43,8 +63,8 @@ pub(crate) struct FolderKey {
     /// kept for another run is never read, so a result is never older than
     /// the run that reads it, and the gp that scanned is the gp that gates.
     pub asker: String,
-    /// Every file of the folder by its path, its size and the hash of its
-    /// bytes ([`content_mark`]).
+    /// Every file git's index holds for the folder, by its path, mode and
+    /// blob id ([`index_mark`]).
     pub content: String,
     /// The rules the gp that scanned goes by ([`super::scan::rules_mark`]).
     pub rules: String,
@@ -69,45 +89,111 @@ impl FolderKey {
     }
 }
 
-/// What is under `dir`, for a scan's key: the hash of each file's path, size
-/// and bytes, sorted. `.git` and `target` folders are left out, as the scan
-/// leaves them out. None when the folder can't be walked or read, and when
-/// it holds anything but folders and plain files: the scan reads through a
-/// link to a file outside the folder, which no hash of the folder holds.
-pub(crate) fn content_mark(dir: &Path) -> Option<String> {
-    let mut all = Vec::new();
-    let mut stack = vec![dir.to_owned()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d).ok()? {
-            let e = e.ok()?;
-            let kind = e.file_type().ok()?;
-            if kind.is_dir() {
-                let name = e.file_name();
-                if name != ".git" && name != "target" {
-                    stack.push(e.path());
-                }
-                continue;
-            }
-            if !kind.is_file() {
-                return None;
-            }
-            let rel = e
-                .path()
-                .strip_prefix(dir)
-                .ok()?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = fs::read(e.path()).ok()?;
-            all.push(format!(
-                "{}:{rel}:{}:{}\n",
-                rel.len(),
-                bytes.len(),
-                blake3::hash(&bytes).to_hex()
-            ));
-        }
+/// The files git's index holds for the folder `rel` of the repo that `repo`
+/// is in: each by its path under `rel`, with its blob id. None when git
+/// can't say, when the folder has no file, and when any entry is not a
+/// plain file with an id of 40 hex digits: a link (the scan reads through
+/// one to a file outside the folder), a repo inside the repo, a file in a
+/// merge.
+pub(crate) fn index_entries(repo: &Path, rel: &str) -> Option<BTreeMap<String, String>> {
+    let rel = rel.trim_matches('/');
+    if rel.is_empty() {
+        return None;
     }
-    all.sort();
-    Some(blake3::hash(all.concat().as_bytes()).to_hex().to_string())
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-files", "-s", "-z", "--full-name", "--"])
+        .arg(format!(":(top,literal){rel}"))
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for line in String::from_utf8(o.stdout).ok()?.split_terminator('\0') {
+        // MODE ID STAGE<TAB>PATH
+        let (head, path) = line.split_once('\t')?;
+        let mut parts = head.split(' ');
+        let (mode, id, stage) = (parts.next()?, parts.next()?, parts.next()?);
+        let plain = matches!(mode, "100644" | "100755");
+        let hex = id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !plain || !hex || stage != "0" {
+            return None;
+        }
+        let under = path.strip_prefix(rel)?.strip_prefix('/')?;
+        out.insert(under.to_owned(), id.to_owned());
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The name of a folder's content as the index has it: the hash of each
+/// file's path and blob id. A file's mode is left out: the scan reads no
+/// mode, and a copy has none to prove.
+pub(crate) fn index_mark(entries: &BTreeMap<String, String>) -> String {
+    let mut h = blake3::Hasher::new();
+    for (path, id) in entries {
+        h.update(format!("{}:{path}:{id}\n", path.len()).as_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
+/// Git's id of a blob of `bytes`, in a repo of SHA-1 ids.
+fn blob_id(bytes: &[u8]) -> String {
+    use sha1::Digest as _;
+    let mut h = sha1::Sha1::new();
+    h.update(format!("blob {}\0", bytes.len()).as_bytes());
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+/// The pointer Git LFS commits in place of a file of `bytes`.
+fn lfs_pointer(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {}\n",
+        hex::encode(sha2::Sha256::digest(bytes)),
+        bytes.len()
+    )
+}
+
+/// Whether the folder `dir` is a copy of `entries` and nothing more: it
+/// holds a plain file for each entry and no other file or link, and each
+/// file is its entry's blob, byte for byte, or the file whose Git LFS
+/// pointer is that blob (the pointer names the file's SHA-256 and size, so
+/// no other file has it). Every byte of the folder is read.
+pub(crate) fn copy_is_of(dir: &Path, entries: &BTreeMap<String, String>) -> bool {
+    let walk = || -> Option<usize> {
+        let mut seen = 0;
+        let mut stack = vec![dir.to_owned()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).ok()? {
+                let e = e.ok()?;
+                let kind = e.file_type().ok()?;
+                if kind.is_dir() {
+                    stack.push(e.path());
+                    continue;
+                }
+                if !kind.is_file() {
+                    return None;
+                }
+                let rel = e
+                    .path()
+                    .strip_prefix(dir)
+                    .ok()?
+                    .to_str()?
+                    .replace('\\', "/");
+                let id = entries.get(&rel)?;
+                let bytes = fs::read(e.path()).ok()?;
+                if blob_id(&bytes) != *id && blob_id(lfs_pointer(&bytes).as_bytes()) != *id {
+                    return None;
+                }
+                seen += 1;
+            }
+        }
+        Some(seen)
+    };
+    walk() == Some(entries.len())
 }
 
 /// Each ROM under `roms` that the package names, as the scan finds them: the
@@ -129,17 +215,39 @@ pub(crate) fn rom_marks(pkg: &Package, roms: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// The key of a scan of the folder `dir` as it stands, for `asker`, by the
-/// rules of this gp. None, and then nothing is kept or taken, when any part
-/// can't be said ([`content_mark`], [`rom_marks`]), when no one asks, and
-/// for content that names no ROM of its own (a theme): its scan reads the
-/// game's package above it, which is not in the folder.
-pub(crate) fn folder_key(dir: &Path, roms: &Path, asker: &str) -> Option<FolderKey> {
-    folder_key_with(dir, roms, asker, super::scan::rules_mark())
+/// The key of a scan of the package in `dir`, whose files are those the
+/// index of `repo` holds for its folder `rel`, for `asker`, by the rules of
+/// this gp. It says nothing of whether `dir` is those files: the scanner
+/// proves its copy ([`copy_is_of`]) and the gate asks git about its tree
+/// before either trusts the key. None, and then nothing is kept or taken,
+/// when any part can't be said ([`index_entries`], [`rom_marks`]), when no
+/// one asks, and for content that names no ROM of its own (a theme): its
+/// scan reads the game's package above it, which is not in the folder.
+pub(crate) fn folder_key(
+    repo: &Path,
+    rel: &str,
+    dir: &Path,
+    roms: &Path,
+    asker: &str,
+) -> Option<FolderKey> {
+    folder_key_with(repo, rel, dir, roms, asker, super::scan::rules_mark())
 }
 
 /// [`folder_key`] with `rules` as the mark of the scan's rules.
 pub(crate) fn folder_key_with(
+    repo: &Path,
+    rel: &str,
+    dir: &Path,
+    roms: &Path,
+    asker: &str,
+    rules: &str,
+) -> Option<FolderKey> {
+    let entries = index_entries(repo, rel)?;
+    key_of(&entries, dir, roms, asker, rules)
+}
+
+fn key_of(
+    entries: &BTreeMap<String, String>,
     dir: &Path,
     roms: &Path,
     asker: &str,
@@ -155,7 +263,7 @@ pub(crate) fn folder_key_with(
     Some(FolderKey {
         asker: asker.to_owned(),
         roms: rom_marks(&pkg, roms)?,
-        content: content_mark(dir)?,
+        content: index_mark(entries),
         rules: rules.to_owned(),
     })
 }
@@ -209,12 +317,23 @@ pub(crate) fn passed(keep: &Path, key: &FolderKey) -> bool {
     read().unwrap_or(false)
 }
 
+/// Who asks a scan to keep its result.
+pub(crate) struct Asked {
+    /// The folder to keep in ([`KEEP_DIR`]).
+    pub keep: PathBuf,
+    /// The asker's word ([`KEEP_FOR`]).
+    pub asker: String,
+    /// The repo whose index names what is scanned: the folder the scan
+    /// runs in.
+    pub repo: PathBuf,
+    /// The folder scanned, as that repo has it ([`KEEP_REL`]).
+    pub rel: String,
+}
+
 /// `gp package scan DIR` as [`super::scan::run_with`] runs it, its result
-/// kept when a gate asks ([`KEEP_DIR`], [`KEEP_FOR`]). Only the scan the
-/// gate would make of the same folder is kept: one with no ROM file given
-/// and no module. The folder's key is made before the scan and again after
-/// it, and nothing is kept when the two differ, so a file that changed while
-/// the scan ran leaves no result. The scan itself is the same either way.
+/// kept when a gate asks ([`KEEP_DIR`], [`KEEP_FOR`], [`KEEP_REL`]). Only
+/// the scan the gate would make of the same folder is kept: one with no ROM
+/// file given and no module. The scan itself is the same either way.
 pub fn scan_keeping(
     dir: &Path,
     given: &[PathBuf],
@@ -222,35 +341,57 @@ pub fn scan_keeping(
     paths: &Paths,
     game_roms: bool,
 ) -> Result<Outcome> {
-    let asked = match (std::env::var_os(KEEP_DIR), std::env::var(KEEP_FOR)) {
-        (Some(d), Ok(asker)) if given.is_empty() && wasm.is_empty() => {
-            Some((PathBuf::from(d), asker))
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let asked = match (
+        std::env::var_os(KEEP_DIR),
+        var(KEEP_FOR),
+        var(KEEP_REL),
+        std::env::current_dir(),
+    ) {
+        (Some(keep), Some(asker), Some(rel), Ok(repo)) if given.is_empty() && wasm.is_empty() => {
+            Some(Asked {
+                keep: PathBuf::from(keep),
+                asker,
+                repo,
+                rel,
+            })
         }
         _ => None,
     };
     scan_keeping_for(dir, given, wasm, paths, game_roms, asked)
 }
 
-/// [`scan_keeping`] with who asks given: the folder to keep in and the
-/// asker's word.
+/// [`scan_keeping`] with who asks given. The index is read before the scan.
+/// After it the folder scanned is proved to be the index's files, every
+/// byte ([`copy_is_of`]), and the index is read again: the result is kept
+/// only when the proof holds and the index is as it was, so a scan of
+/// anything but those files leaves no result. A folder that is not `rel`
+/// by its last parts is never one.
 fn scan_keeping_for(
     dir: &Path,
     given: &[PathBuf],
     wasm: &[PathBuf],
     paths: &Paths,
     game_roms: bool,
-    asked: Option<(PathBuf, String)>,
+    asked: Option<Asked>,
 ) -> Result<Outcome> {
-    let before = asked
-        .as_ref()
-        .and_then(|(_, asker)| folder_key(dir, &paths.roms, asker));
+    let asked = asked.filter(|a| dir.ends_with(a.rel.trim_matches('/')));
+    let before = asked.as_ref().and_then(|a| index_entries(&a.repo, &a.rel));
     let o = super::scan::run_with(dir, given, wasm, paths, game_roms)?;
-    if let (Some((keep_dir, asker)), Some(before)) = (&asked, before)
-        && folder_key(dir, &paths.roms, asker).is_some_and(|k| k.text() == before.text())
+    if let (Some(a), Some(before)) = (&asked, before)
+        && copy_is_of(dir, &before)
+        && index_entries(&a.repo, &a.rel).as_ref() == Some(&before)
+        && let Some(key) = key_of(
+            &before,
+            dir,
+            &paths.roms,
+            &a.asker,
+            super::scan::rules_mark(),
+        )
     {
         keep(
-            keep_dir,
-            &before,
+            &a.keep,
+            &key,
             o.exit,
             o.json["rewrite"].as_u64().unwrap_or(u64::MAX),
         );
@@ -271,24 +412,61 @@ mod tests {
         }
     }
 
-    /// A made-up game's folder that names no ROM, in a made-up home.
-    fn game(root: &Path) -> (PathBuf, Paths) {
-        let g = root.join("rooftop");
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    }
+
+    /// A picture's bytes, and the pointer the made-up repo commits for it.
+    const SKY: [u8; 4] = [7, 0xff, 0xfe, 9];
+
+    /// A made-up repo with a made-up game's folder that names no ROM, all
+    /// of it in the index, in a made-up home. Its picture is committed as a
+    /// Git LFS pointer, written here by hand: no LFS runs.
+    fn game(root: &Path) -> (PathBuf, PathBuf, Paths) {
+        let repo = root.join("repo");
+        let g = repo.join("rooftop");
         fs::create_dir_all(g.join("themes/dusk")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
         fs::write(
             g.join("package.toml"),
             "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
         fs::write(g.join("model.toml"), "a = 1\n").unwrap();
-        fs::write(g.join("themes/dusk/sky.png"), [7u8, 0xff, 0xfe, 9]).unwrap();
+        fs::write(g.join("themes/dusk/sky.png"), lfs_pointer(&SKY)).unwrap();
+        fs::write(repo.join("top.txt"), "outside the game\n").unwrap();
+        git(&repo, &["add", "-A"]);
         let home = root.join("home");
         let paths = Paths {
             home: home.clone(),
             store: home.join("store"),
             roms: root.join("roms"),
         };
-        (g, paths)
+        (repo, g, paths)
+    }
+
+    /// A copy of the game's folder as the hook makes one, at `to`, its
+    /// picture written as the picture, as LFS writes it.
+    fn copy(g: &Path, to: &Path) -> PathBuf {
+        let c = to.join("rooftop");
+        fs::create_dir_all(c.join("themes/dusk")).unwrap();
+        for f in ["package.toml", "model.toml"] {
+            fs::copy(g.join(f), c.join(f)).unwrap();
+        }
+        fs::write(c.join("themes/dusk/sky.png"), SKY).unwrap();
+        c
     }
 
     /// A kept pass is read only under the very key it was kept with. Made-up
@@ -379,116 +557,234 @@ mod tests {
         }
     }
 
-    /// The key of a real folder holds every byte the scan reads of it.
+    /// The ids are git's own, and a pointer is the one Git LFS writes: the
+    /// pointer of a real picture of 13905 bytes was 130 bytes.
     #[test]
-    fn a_folders_key_is_another_for_any_byte_path_or_rule_and_none_when_it_cant_be_said() {
+    fn a_blobs_id_is_gits_and_a_pointer_is_git_lfss() {
         let t = tempfile::tempdir().unwrap();
-        let (g, paths) = game(t.path());
-        let key = |asker: &str| folder_key(&g, &paths.roms, asker).map(|k| k.text());
+        git(t.path(), &["init", "-q"]);
+        for bytes in [&b""[..], b"a = 1\n", &SKY] {
+            let f = t.path().join("f");
+            fs::write(&f, bytes).unwrap();
+            assert_eq!(blob_id(bytes), git(t.path(), &["hash-object", "f"]));
+        }
+        assert_eq!(
+            lfs_pointer(b"hello\n"),
+            "version https://git-lfs.github.com/spec/v1\n\
+             oid sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03\n\
+             size 6\n"
+        );
+        assert_eq!(lfs_pointer(&[0u8; 13905]).len(), 130);
+    }
+
+    /// The key of a real folder is the index's files of it, whatever form
+    /// the folder on disk has them in.
+    #[test]
+    fn a_folders_key_is_the_index_s_files_and_none_when_it_cant_be_said() {
+        let t = tempfile::tempdir().unwrap();
+        let (repo, g, paths) = game(t.path());
+        let key =
+            |asker: &str| folder_key(&repo, "rooftop", &g, &paths.roms, asker).map(|k| k.text());
         let first = key("run-1").unwrap();
         assert_eq!(key("run-1").unwrap(), first, "the same twice");
         assert!(first.contains(super::super::scan::rules_mark()));
         assert_ne!(key("run-2").unwrap(), first, "another asker");
         assert!(key("").is_none(), "no asker");
         assert_ne!(
-            folder_key_with(&g, &paths.roms, "run-1", "9:0")
+            folder_key_with(&repo, "rooftop", &g, &paths.roms, "run-1", "9:0")
                 .unwrap()
                 .text(),
             first,
             "other rules"
         );
-        // One byte of a picture changed at the same size: the kept tip's
-        // scan goes by path and size, this one by the bytes.
-        fs::write(g.join("themes/dusk/sky.png"), [7u8, 0xff, 0xfe, 8]).unwrap();
-        assert_ne!(key("run-1").unwrap(), first, "a byte changed");
-        fs::write(g.join("themes/dusk/sky.png"), [7u8, 0xff, 0xfe, 9]).unwrap();
-        assert_eq!(key("run-1").unwrap(), first);
-        fs::rename(g.join("themes/dusk/sky.png"), g.join("themes/dusk/sea.png")).unwrap();
-        assert_ne!(key("run-1").unwrap(), first, "a file renamed");
-        fs::rename(g.join("themes/dusk/sea.png"), g.join("themes/dusk/sky.png")).unwrap();
-        fs::write(g.join("notes.txt"), "").unwrap();
-        assert_ne!(key("run-1").unwrap(), first, "an empty file added");
-        fs::remove_file(g.join("notes.txt")).unwrap();
-        // What the scan never reads changes nothing.
-        fs::create_dir_all(g.join("ext/target")).unwrap();
-        fs::write(g.join("ext/target/built"), "x").unwrap();
-        assert_eq!(key("run-1").unwrap(), first, "target is skipped");
-        // The same files in another place are the same key: the hook scans
-        // a copy of what is staged, the gate its tree.
-        let copy = t.path().join("copy/rooftop");
-        fs::create_dir_all(copy.join("themes/dusk")).unwrap();
-        for f in ["package.toml", "model.toml", "themes/dusk/sky.png"] {
-            fs::copy(g.join(f), copy.join(f)).unwrap();
-        }
+        let entries = index_entries(&repo, "rooftop").unwrap();
         assert_eq!(
-            folder_key(&copy, &paths.roms, "run-1").unwrap().text(),
+            entries.keys().collect::<Vec<_>>(),
+            ["model.toml", "package.toml", "themes/dusk/sky.png"],
+            "the folder's files by their path under it, and none outside it"
+        );
+        assert_eq!(index_entries(&repo, "rooftop/"), Some(entries.clone()));
+        // Run from a folder inside the repo, the same.
+        assert_eq!(index_entries(&g, "rooftop"), Some(entries.clone()));
+        // The hook's copy, with the picture as the picture, has the same
+        // key from the same index: this is the miss of the first landing.
+        let c = copy(&g, &t.path().join("staged"));
+        assert_eq!(
+            folder_key(&repo, "rooftop", &c, &paths.roms, "run-1")
+                .unwrap()
+                .text(),
             first,
             "a copy"
         );
-        // A link has no key, and a folder with no package has none.
+
+        // One byte of a file staged at the same size is another key, and
+        // so are a file renamed, added or taken away.
+        let again = |what: &str| {
+            git(&repo, &["add", "-A"]);
+            let k = key("run-1").unwrap();
+            assert_ne!(k, first, "{what}");
+            k
+        };
+        fs::write(g.join("model.toml"), "a = 2\n").unwrap();
+        again("a byte changed");
+        fs::write(g.join("model.toml"), "a = 1\n").unwrap();
+        fs::rename(g.join("model.toml"), g.join("model2.toml")).unwrap();
+        again("a file renamed");
+        fs::rename(g.join("model2.toml"), g.join("model.toml")).unwrap();
+        fs::write(g.join("notes.txt"), "").unwrap();
+        again("an empty file added");
+        fs::remove_file(g.join("notes.txt")).unwrap();
+        git(&repo, &["add", "-A"]);
+        assert_eq!(key("run-1").unwrap(), first, "put back");
+        // A file changed and not staged is not the index's: the key is of
+        // the index, and what is on disk is each side's to prove.
+        fs::write(g.join("model.toml"), "a = 3\n").unwrap();
+        assert_eq!(key("run-1").unwrap(), first);
+        fs::write(g.join("model.toml"), "a = 1\n").unwrap();
+        // A file outside the folder changes nothing, nor does a folder
+        // whose name only starts the same.
+        fs::create_dir_all(repo.join("rooftop2")).unwrap();
+        fs::write(repo.join("rooftop2/x.toml"), "b = 1\n").unwrap();
+        fs::write(repo.join("top.txt"), "changed\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        assert_eq!(key("run-1").unwrap(), first, "outside the folder");
+
+        // No key: a folder the index has nothing of, no repo, a link in
+        // the index, a theme.
+        assert!(index_entries(&repo, "none").is_none());
+        assert!(index_entries(&repo, "").is_none());
+        assert!(index_entries(t.path(), "rooftop").is_none(), "no repo");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(t.path().join("home"), g.join("out")).unwrap();
+            std::os::unix::fs::symlink("model.toml", g.join("link.toml")).unwrap();
+            git(&repo, &["add", "-A"]);
             assert!(key("run-1").is_none(), "a link");
-            fs::remove_file(g.join("out")).unwrap();
+            fs::remove_file(g.join("link.toml")).unwrap();
+            git(&repo, &["add", "-A"]);
             assert_eq!(key("run-1").unwrap(), first);
         }
-        assert!(folder_key(&t.path().join("none"), &paths.roms, "run-1").is_none());
-        // Content that names no ROM of its own is scanned against the game
-        // above it, so it has no key.
         fs::write(
             g.join("package.toml"),
             "[package]\nname = \"dusk\"\nversion = \"0.1.0\"\nkind = \"content\"\n",
         )
         .unwrap();
+        git(&repo, &["add", "-A"]);
         assert!(key("run-1").is_none(), "a theme");
     }
 
-    /// A real scan of a made-up folder that names no ROM: asked, it keeps
-    /// what it found under the folder's key, and the gate's side reads it
-    /// from a copy of the folder; not asked, or given a module, it keeps
-    /// nothing.
+    /// A folder is a copy of the index's files only byte for byte, with a
+    /// picture in Git LFS as its pointer or as the picture the pointer
+    /// names, and with no file more or fewer.
     #[test]
-    fn a_scan_keeps_its_result_only_when_a_gate_asks() {
+    fn a_copy_is_proved_against_the_index_byte_for_byte() {
         let t = tempfile::tempdir().unwrap();
-        let (g, paths) = game(t.path());
-        let keep_dir = t.path().join("gate/scans/folders");
-        let asked = || Some((keep_dir.clone(), "run-1".to_owned()));
-        let key = || folder_key(&g, &paths.roms, "run-1").unwrap();
+        let (repo, g, _) = game(t.path());
+        let entries = index_entries(&repo, "rooftop").unwrap();
+        assert!(copy_is_of(&g, &entries), "the tree, its picture a pointer");
+        let c = copy(&g, &t.path().join("staged"));
+        assert!(copy_is_of(&c, &entries), "the copy, its picture a picture");
 
-        let plain = scan_keeping_for(&g, &[], &[], &paths, true, None).unwrap();
+        let sky = c.join("themes/dusk/sky.png");
+        fs::write(&sky, [7u8, 0xff, 0xfe, 8]).unwrap();
+        assert!(
+            !copy_is_of(&c, &entries),
+            "another picture of the same size"
+        );
+        fs::write(&sky, lfs_pointer(&[7u8, 0xff, 0xfe, 8])).unwrap();
+        assert!(!copy_is_of(&c, &entries), "another picture's pointer");
+        fs::write(&sky, SKY).unwrap();
+        assert!(copy_is_of(&c, &entries));
+
+        fs::write(c.join("model.toml"), "a = 2\n").unwrap();
+        assert!(!copy_is_of(&c, &entries), "a byte of a text file");
+        fs::write(c.join("model.toml"), "a = 1\n").unwrap();
+        fs::write(c.join("extra.toml"), "").unwrap();
+        assert!(!copy_is_of(&c, &entries), "a file the index doesn't hold");
+        fs::remove_file(c.join("extra.toml")).unwrap();
+        fs::create_dir_all(c.join("ext/target")).unwrap();
+        fs::write(c.join("ext/target/built"), "x").unwrap();
+        assert!(!copy_is_of(&c, &entries), "nor one in a target folder");
+        fs::remove_file(c.join("ext/target/built")).unwrap();
+        assert!(copy_is_of(&c, &entries), "empty folders are no file");
+        fs::remove_file(c.join("model.toml")).unwrap();
+        assert!(!copy_is_of(&c, &entries), "a file missing");
+        fs::write(c.join("model.toml"), "a = 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            fs::remove_file(c.join("model.toml")).unwrap();
+            std::os::unix::fs::symlink(g.join("model.toml"), c.join("model.toml")).unwrap();
+            assert!(!copy_is_of(&c, &entries), "a link to the right bytes");
+        }
+        assert!(!copy_is_of(&t.path().join("none"), &entries));
+    }
+
+    /// A real scan of a made-up folder that names no ROM, run as the hook
+    /// runs it: on a copy of the index's files, in the repo. Asked, it
+    /// keeps what it found under the index's key, and the gate's side
+    /// reads it by the key it makes from its tree, whose picture is still
+    /// a pointer. Not asked, or run on a copy that is not the index's
+    /// files, it keeps nothing.
+    #[test]
+    fn a_scan_keeps_its_result_only_when_a_gate_asks_and_its_copy_is_the_index_s() {
+        let t = tempfile::tempdir().unwrap();
+        let (repo, g, paths) = game(t.path());
+        let keep_dir = t.path().join("gate/scans/folders");
+        let asked = |rel: &str| {
+            Some(Asked {
+                keep: keep_dir.clone(),
+                asker: "run-1".to_owned(),
+                repo: repo.clone(),
+                rel: rel.to_owned(),
+            })
+        };
+        // The gate's side: its own tree, the same index.
+        let gates = |asker: &str| folder_key(&repo, "rooftop", &g, &paths.roms, asker).unwrap();
+        let c = copy(&g, &t.path().join("staged"));
+
+        let plain = scan_keeping_for(&c, &[], &[], &paths, true, None).unwrap();
         assert!(!keep_dir.exists(), "not asked, nothing kept");
 
-        let o = scan_keeping_for(&g, &[], &[], &paths, true, asked()).unwrap();
+        // A copy with a byte that is not the index's: scanned, not kept.
+        fs::write(c.join("model.toml"), "a = 2\n").unwrap();
+        scan_keeping_for(&c, &[], &[], &paths, true, asked("rooftop")).unwrap();
+        assert!(!passed(&keep_dir, &gates("run-1")), "another tree's scan");
+        fs::write(c.join("model.toml"), "a = 1\n").unwrap();
+        // Asked about another folder than the one scanned: not kept.
+        fs::create_dir_all(repo.join("cellar")).unwrap();
+        fs::write(repo.join("cellar/x.toml"), "b = 1\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        scan_keeping_for(&c, &[], &[], &paths, true, asked("cellar")).unwrap();
+        assert!(!keep_dir.exists(), "nothing kept yet");
+
+        let o = scan_keeping_for(&c, &[], &[], &paths, true, asked("rooftop")).unwrap();
         assert_eq!(o.text, plain.text, "the scan is the same, asked or not");
         assert_eq!(o.exit, 0, "{}", o.text);
-        assert!(passed(&keep_dir, &key()), "kept as passed");
+        assert!(passed(&keep_dir, &gates("run-1")), "kept as passed");
         assert!(
-            !passed(&keep_dir, &folder_key(&g, &paths.roms, "run-2").unwrap()),
+            !passed(&keep_dir, &gates("run-2")),
             "another run of the gate reads nothing"
         );
 
-        // A file changed after the scan: the tree is another, nothing read.
+        // The index moves on after the scan: the tree is another, nothing
+        // is read for it.
         fs::write(g.join("model.toml"), "a = 2\n").unwrap();
-        assert!(!passed(&keep_dir, &key()), "the tree changed");
+        git(&repo, &["add", "-A"]);
+        assert!(!passed(&keep_dir, &gates("run-1")), "the tree changed");
         fs::write(g.join("model.toml"), "a = 1\n").unwrap();
-        assert!(passed(&keep_dir, &key()));
+        git(&repo, &["add", "-A"]);
+        assert!(passed(&keep_dir, &gates("run-1")));
 
-        // A scan that fails is kept as failed. A link is a needs-rewrite
-        // item, and a folder with one has no key at all, so the failing
-        // scan here is one whose roms.toml disagrees with its package.
-        let bad = t.path().join("bad/rooftop");
-        fs::create_dir_all(&bad).unwrap();
-        fs::write(
-            bad.join("package.toml"),
-            "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n\n[[rom.entry]]\nid = \"main\"\nrole = \"scored\"\nsha256 = \"00\"\n",
-        )
-        .unwrap();
-        fs::write(bad.join("roms.toml"), "").unwrap();
-        let failed = scan_keeping_for(&bad, &[], &[], &paths, true, asked()).unwrap();
+        // A scan that fails is kept as failed: here one whose roms.toml
+        // disagrees with its package.
+        let bad = "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n\n[[rom.entry]]\nid = \"main\"\nrole = \"scored\"\nsha256 = \"00\"\n";
+        for d in [&g, &c] {
+            fs::write(d.join("package.toml"), bad).unwrap();
+            fs::write(d.join("roms.toml"), "").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        let failed = scan_keeping_for(&c, &[], &[], &paths, true, asked("rooftop")).unwrap();
         assert_eq!(failed.exit, 1, "{}", failed.text);
-        let bad_key = folder_key(&bad, &paths.roms, "run-1").unwrap();
-        assert!(file_of(&keep_dir, &bad_key).is_file(), "kept");
-        assert!(!passed(&keep_dir, &bad_key), "and not a pass");
+        assert!(file_of(&keep_dir, &gates("run-1")).is_file(), "kept");
+        assert!(!passed(&keep_dir, &gates("run-1")), "and not a pass");
     }
 }

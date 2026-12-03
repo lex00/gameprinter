@@ -927,17 +927,26 @@ fn tip_scan(c: &Ctx, game: &Path, wasm: &[PathBuf], lines: &mut Vec<String>) -> 
 /// The patched tree's scan, the guard on what lands: one `scan patched`
 /// step. The hook has just scanned the game's folder as the patches stage
 /// it, when they change a file of the game's package, and kept what it found
-/// for this run under the bytes it read ([`hook_keeping`]). When the folder
-/// in the gate's tree is those bytes, by the hash of every file, and that
-/// scan passed by the rules of this gp against the same ROMs, it is this
-/// tree's scan and is not made again: only the module, which the hook's scan
-/// doesn't have, is compared with the ROMs (`kept: true` on the step; 110 to
-/// 140 s of each landing on 2026-12-02, GitHub issue 103). Otherwise the
-/// folder is scanned in full, as before: when the hook scanned no such
-/// folder (a patch that changes only a theme's own package), when its scan
-/// was of other bytes, and when it can't be said (package/kept.rs
-/// `folder_key`). A scan that failed is never read here: the hook refuses
-/// its patch before this.
+/// for this run under the files it read, as git's index names them
+/// ([`hook_keeping`]; the scan proves its copy against the index byte for
+/// byte, package/kept.rs). When the folder in the gate's tree is those
+/// files and nothing more ([`tree_is_its_index`]), and that scan passed by
+/// the rules of this gp against the same ROMs, it is this tree's scan and is
+/// not made again: only the module, which the hook's scan doesn't have, is
+/// compared with the ROMs (`kept: true` on the step; 110 to 140 s of each
+/// landing on 2026-12-02, GitHub issue 103). Otherwise the folder is scanned
+/// in full, as before: when the hook scanned no such folder (a patch that
+/// changes only a theme's own package), when its scan was of other files,
+/// and when it can't be said (package/kept.rs `folder_key`). A scan that
+/// failed is never read here: the hook refuses its patch before this.
+///
+/// The hook's scan and the gate's tree need not be the same bytes for a
+/// picture in Git LFS: the hook's copy has the picture, and the tree can
+/// hold its pointer, when a patch brought the pointer before LFS had the
+/// picture. They are the same file of the same commit, and the picture is
+/// what lands, so the scan of the picture is the one to go by. The key was
+/// the bytes on disk at first, and the first landing after it (run 79681 on
+/// 2026-12-03) took nothing for six such pointers in the gate's tree.
 fn patched_scan(
     c: &Ctx,
     game: &Path,
@@ -945,8 +954,10 @@ fn patched_scan(
     lines: &mut Vec<String>,
 ) -> Result<crate::Outcome> {
     let t = std::time::Instant::now();
-    let kept = crate::package::kept::folder_key(game, &c.paths.roms, scan_asker())
-        .is_some_and(|key| crate::package::kept::passed(&folder_scans(&c.home), &key));
+    let rel = scan_rel(c);
+    let kept = tree_is_its_index(&c.tree, &rel)
+        && crate::package::kept::folder_key(&c.tree, &rel, game, &c.paths.roms, scan_asker())
+            .is_some_and(|key| crate::package::kept::passed(&folder_scans(&c.home), &key));
     if !kept {
         // The key's reading is in the step's time.
         let scan = crate::package::scan::run(game, &[], wasm, &c.paths);
@@ -967,7 +978,7 @@ fn patched_scan(
     );
     if scan.is_ok() {
         lines.push(
-            "the patched tree's scan is the hook's, of the same bytes; only the module is compared again"
+            "the patched tree's scan is the hook's, of the same files; only the module is compared again"
                 .into(),
         );
     }
@@ -1847,23 +1858,42 @@ fn scan_asker() -> &'static str {
     })
 }
 
-/// [`hook`], and with `keep` (a folder and an asker's word) each package
-/// scan the hook runs with `gp` keeps what it found there, under the bytes
-/// it scanned (package/kept.rs). The hook itself is the tip's and is not
-/// changed by this: it runs the same scans and refuses on the same finds.
+/// The game's folder as the repo has it, for git and for the hook's scan:
+/// its path from the repo's top with `/` between its parts.
+fn scan_rel(c: &Ctx) -> String {
+    c.rel.to_string_lossy().replace('\\', "/")
+}
+
+/// Whether the folder `rel` of the gate's tree is the files its index holds
+/// and nothing more, as git says: no file of it changed, staged apart from
+/// its commit, untracked or ignored, but for `target` folders, which the
+/// scan skips ([`status_line_unread`]). A picture in Git LFS that the tree
+/// holds as its pointer is that file to git, and is so here.
+fn tree_is_its_index(tree: &Path, rel: &str) -> bool {
+    git(tree, &["status", "--porcelain", "--ignored", "--", rel])
+        .is_ok_and(|s| s.lines().all(status_line_unread))
+}
+
+/// [`hook`], and with `keep` (a folder, an asker's word and the game's
+/// folder in the repo) the hook's scan of that folder with `gp` keeps what
+/// it found there, under the files it scanned (package/kept.rs). The hook
+/// itself is the tip's and is not changed by this: it runs the same scans
+/// and refuses on the same finds.
 fn hook_keeping(
     tree: &Path,
     gp: &Path,
-    keep: Option<(&Path, &str)>,
+    keep: Option<(&Path, &str, &str)>,
 ) -> std::result::Result<(), String> {
     let mut cmd = Command::new(tree.join(".githooks/pre-commit"));
     cmd.current_dir(tree)
         .env("GP", gp)
         .env_remove(crate::package::kept::KEEP_DIR)
-        .env_remove(crate::package::kept::KEEP_FOR);
-    if let Some((dir, asker)) = keep {
+        .env_remove(crate::package::kept::KEEP_FOR)
+        .env_remove(crate::package::kept::KEEP_REL);
+    if let Some((dir, asker, rel)) = keep {
         cmd.env(crate::package::kept::KEEP_DIR, dir)
-            .env(crate::package::kept::KEEP_FOR, asker);
+            .env(crate::package::kept::KEEP_FOR, asker)
+            .env(crate::package::kept::KEEP_REL, rel);
     }
     let o = output_unless_stopped(&mut cmd, crate::gate_hold::stopping)
         .map_err(|e| format!("running the hook: {e}"))?;
@@ -2109,8 +2139,9 @@ fn apply_items(
         all.extend(files);
     }
     let scans = folder_scans(&c.home);
+    let scanned = scan_rel(c);
     if let Some((i, why)) = stack_hook(tree, &base, &commits, &each, items.len(), &|t| {
-        hook_keeping(t, &gp, Some((&scans, scan_asker())))
+        hook_keeping(t, &gp, Some((&scans, scan_asker(), &scanned)))
     })? {
         return refuse(
             i,
@@ -6489,19 +6520,28 @@ mod scan_keep_tests {
     }
 
     /// The gate's side of the one patched scan, on a made-up game's folder
-    /// that names no ROM, with a real scan: a pass kept for this run under
-    /// the folder's bytes is taken, and what the gate then reads of it (the
-    /// needs-rewrite items by file and the exit) is what the full scan of
-    /// the same folder gives. Anything else kept is passed over and the
-    /// folder is scanned: a pass of another tree, of other rules, for
-    /// another run, and a scan that failed. A folder whose full scan fails
-    /// is seen to fail whatever is kept for other bytes.
+    /// that names no ROM in a made-up repo, with a real scan: a pass kept
+    /// for this run under the files the tree's index holds is taken, and
+    /// what the gate then reads of it (the needs-rewrite items by file and
+    /// the exit) is what the full scan of the same folder gives. Anything
+    /// else kept is passed over and the folder is scanned: a pass of
+    /// another tree, of other rules, for another run, and a scan that
+    /// failed. So is a tree that is not its index's files: one with a file
+    /// changed, untracked or ignored. A folder whose full scan fails is
+    /// seen to fail whatever is kept for other files.
     #[test]
-    fn the_patched_scan_takes_the_hooks_pass_of_the_same_bytes_and_no_other() {
+    fn the_patched_scan_takes_the_hooks_pass_of_the_same_files_and_no_other() {
         use crate::package::kept;
         let d = tempfile::tempdir().unwrap();
-        let game = d.path().join("tree/rooftop");
+        let tree = d.path().join("tree");
+        let game = tree.join("rooftop");
         fs::create_dir_all(game.join("themes/dusk")).unwrap();
+        let g = |args: &[&str]| {
+            let mut v = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+            v.extend_from_slice(args);
+            git(&tree, &v).unwrap()
+        };
+        g(&["init", "-q", "-b", "main"]);
         fs::write(
             game.join("package.toml"),
             "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n",
@@ -6509,6 +6549,11 @@ mod scan_keep_tests {
         .unwrap();
         fs::write(game.join("model.toml"), "a = 1\n").unwrap();
         fs::write(game.join("themes/dusk/sky.png"), [7u8, 0xff, 0xfe, 9]).unwrap();
+        fs::create_dir_all(game.join("ext")).unwrap();
+        fs::write(game.join("ext/notes.txt"), "our notes\n").unwrap();
+        fs::write(tree.join(".gitignore"), "*.log\ntarget/\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "a"]);
         let home = d.path().join("gate");
         let c = Ctx {
             repo: d.path().join("tree"),
@@ -6535,8 +6580,9 @@ mod scan_keep_tests {
             (rewrites(&o.json), o.exit)
         };
         let key = |asker: &str, rules: &str| {
-            kept::folder_key_with(&game, &c.paths.roms, asker, rules).unwrap()
+            kept::folder_key_with(&tree, "rooftop", &game, &c.paths.roms, asker, rules).unwrap()
         };
+        assert_eq!(scan_rel(&c), "rooftop");
         let rules = crate::package::scan::rules_mark();
         let full = crate::package::scan::run(&game, &[], &[], &c.paths).unwrap();
         let full = (rewrites(&full.json), full.exit);
@@ -6554,19 +6600,53 @@ mod scan_keep_tests {
         assert_eq!(scan(&mut lines), full);
         assert!(lines.is_empty(), "{lines:?}");
 
-        // This run's pass of these bytes by these rules: taken, and the
+        // This run's pass of these files by these rules: taken, and the
         // same to the gate as the full scan.
         kept::keep(&scans, &key(scan_asker(), rules), 0, 0);
+        assert!(tree_is_its_index(&tree, "rooftop"));
         assert_eq!(scan(&mut lines), full);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with(taken), "{lines:?}");
-
-        // The tree changes by one byte at the same size: another tree, so
-        // the pass is not its pass and it is scanned.
+        // An ignored target folder, which the scan skips, changes nothing.
         lines.clear();
-        fs::write(game.join("themes/dusk/sky.png"), [7u8, 0xff, 0xfe, 8]).unwrap();
+        fs::create_dir_all(game.join("ext/target")).unwrap();
+        fs::write(game.join("ext/target/built"), "x").unwrap();
         assert_eq!(scan(&mut lines), full);
-        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+
+        // A tree that is not its index's files is scanned, the pass still
+        // kept: a byte changed at the same size, a file the index doesn't
+        // hold, a file git ignores.
+        let sky = game.join("themes/dusk/sky.png");
+        let not_taken = |what: &str| {
+            let mut lines = Vec::new();
+            assert!(!tree_is_its_index(&tree, "rooftop"), "{what}");
+            assert_eq!(scan(&mut lines), full, "{what}");
+            assert!(lines.is_empty(), "{what}: {lines:?}");
+        };
+        fs::write(&sky, [7u8, 0xff, 0xfe, 8]).unwrap();
+        // Git's own check goes by a file's size and time first, so the
+        // index is told to look again, as any git command of the gate's
+        // does.
+        g(&["update-index", "-q", "--really-refresh"]);
+        not_taken("a byte changed");
+        fs::write(&sky, [7u8, 0xff, 0xfe, 9]).unwrap();
+        fs::write(game.join("new.toml"), "b = 1\n").unwrap();
+        not_taken("an untracked file");
+        fs::remove_file(game.join("new.toml")).unwrap();
+        fs::write(game.join("run.log"), "x").unwrap();
+        not_taken("an ignored file");
+        fs::remove_file(game.join("run.log")).unwrap();
+        // The change staged or committed: the index's files are others, so
+        // the key is another and the pass is not this tree's.
+        fs::write(&sky, [7u8, 0xff, 0xfe, 8]).unwrap();
+        g(&["add", "-A"]);
+        not_taken("a change staged");
+        g(&["commit", "-qm", "b"]);
+        let mut lines = Vec::new();
+        assert!(tree_is_its_index(&tree, "rooftop"));
+        assert_eq!(scan(&mut lines), full);
+        assert!(lines.is_empty(), "another commit's files: {lines:?}");
 
         // A tree that fails its scan (roms.toml names no ROM its package
         // names) fails here with the first tree's pass still kept.
@@ -6576,6 +6656,8 @@ mod scan_keep_tests {
         )
         .unwrap();
         fs::write(game.join("roms.toml"), "").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "c"]);
         let (_, exit) = scan(&mut lines);
         assert_eq!(exit, 1);
         assert!(lines.is_empty(), "{lines:?}");
@@ -6599,7 +6681,10 @@ mod scan_keep_tests {
         // What the gate's own process was given is never passed on.
         assert!(keeping.contains(".env_remove(crate::package::kept::KEEP_DIR)"));
         assert!(keeping.contains(".env_remove(crate::package::kept::KEEP_FOR)"));
-        assert!(body("apply_items").contains("Some((&scans, scan_asker()))"));
+        assert!(keeping.contains(".env_remove(crate::package::kept::KEEP_REL)"));
+        assert!(body("apply_items").contains("Some((&scans, scan_asker(), &scanned))"));
+        // The gate reads a kept scan only for a tree git says is its index.
+        assert!(body("patched_scan").contains("let kept = tree_is_its_index(&c.tree, &rel)"));
         // The word of a run is the same through the run and names its
         // process.
         assert_eq!(scan_asker(), scan_asker());
