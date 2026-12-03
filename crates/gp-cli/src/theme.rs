@@ -390,14 +390,17 @@ pub enum ThemeCmd {
     /// adopted with why, none); its recipe state (complete: an approved
     /// pose whose recipe lacks nothing, or an element whose record, run
     /// again, gives the file; incomplete, with the unknown fields;
-    /// recorded, not rebuilt; differs; adopted; none); what changed since
+    /// recorded, not rebuilt; differs; adopted; kept as shipped, an
+    /// adopted picture whose record keeps the decision that it stays as
+    /// it ships, written by `gp theme element keep`; none); what changed since
     /// it was made (an input or script of an element since its build, and
     /// for an approved pose a shared prompt layer or its look whose
     /// version now is not the one its recipe names) and what could not be
     /// told; what it is made from, the art.txt lines it feeds and the
     /// elements and poses that take it; and whether and when it was
-    /// approved. First the totals by class and by recipe state and how
-    /// many pictures can be made again from what is kept. Elements are
+    /// approved. First the totals by class and by recipe state, how
+    /// many pictures can be made again from what is kept, and how many
+    /// are kept as shipped by decision. Elements are
     /// classed as `gp theme element check` classes them, each record's
     /// closed steps run again; no script is ever run. The poses are read
     /// from the theme's run folder as `gp theme pose recipe-check` reads
@@ -406,7 +409,8 @@ pub enum ThemeCmd {
     Catalogue(crate::theme_catalogue::CatalogueArgs),
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
-    /// record, and a record for a picture kept as it ships.
+    /// record, a record for a picture kept as it ships, and the decision
+    /// that it stays so.
     Element {
         #[command(subcommand)]
         cmd: crate::theme_element::ElementCmd,

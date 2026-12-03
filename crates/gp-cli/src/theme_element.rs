@@ -10,6 +10,8 @@
 //! - `show` prints one element's record.
 //! - `adopt` writes an adopted record for pictures that have none: the
 //!   shipped file's hash and size, and why gp cannot make it again.
+//! - `keep` writes the decision that adopted pictures are kept as shipped
+//!   into their records, a `[kept]` table and nothing else.
 //! - `build` runs records' sources and steps ([`crate::theme_ops`],
 //!   [`crate::theme_script`]) and says how each output compares with the
 //!   file; with `--write` it writes the files and the hashes.
@@ -217,6 +219,65 @@ pub enum ElementCmd {
         src: Option<PathBuf>,
         /// The theme's theme/ folder (art.txt and the pictures), in place
         /// of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Record the decision that adopted pictures are kept as the theme
+    /// ships them and counted, not made again: write a `[kept]` table
+    /// (`by`, who decided; `at`, the day; `why`, in words) at the end of
+    /// each named element's adopted record, and nothing else. ID is an
+    /// element by its record's name. `gp theme catalogue` then gives its
+    /// pictures the state kept, and `gp progress GAME/THEME` counts them
+    /// done. Refused for an element with no record, a record that is not
+    /// adopted (gp makes it again), one that is kept already, an id given
+    /// twice, and a picture whose file is not the bytes its record
+    /// names: that one is adopted and changed, and is not kept. --plan
+    /// FILE takes the elements from a JSON file in place of the
+    /// arguments: a list of groups, or an object with a `groups` list,
+    /// the shape `gp theme element adopt --plan` takes, of which each
+    /// group's `id` and, where it has them, `why`, `by` and `at` are
+    /// read; any other key is ignored and named once. --why, --by and
+    /// --at, when given, hold for every group in place of its own, and a
+    /// group whose `why` is `hand`, `script` or `lost`, an adopt plan's
+    /// word for what made the picture, is refused unless --why says why
+    /// it is kept. Every element is checked before anything is written,
+    /// and when one is refused nothing is written, each refusal is
+    /// listed and the exit is 1. Without --write it writes nothing: it
+    /// lists the records it would mark. With it, it adds the table's
+    /// lines at the end of those record files in
+    /// GAME/themes/THEME-src/elements and changes no line that is there;
+    /// the decision is the owner's, so from a tool --write needs the
+    /// person's yes.
+    Keep {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The elements, by their records' names.
+        #[arg(value_name = "ID")]
+        ids: Vec<String>,
+        /// Why it is kept as shipped, in words: the record's `kept.why`.
+        #[arg(long, value_name = "TEXT")]
+        why: Option<String>,
+        /// Who decided, a word (default: owner).
+        #[arg(long, value_name = "WHO")]
+        by: Option<String>,
+        /// The day of the decision, as YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        at: Option<String>,
+        /// A JSON file of groups, one element each: a list, or an object
+        /// with a `groups` list, of `{"id", "why", "by", "at"}` (the last
+        /// three optional where the arguments give them).
+        #[arg(long, value_name = "FILE", conflicts_with = "ids")]
+        plan: Option<PathBuf>,
+        /// Write the table into the records. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder (the pictures), in place of
+        /// GAME/themes/THEME/theme.
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
@@ -1247,6 +1308,13 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bo
             "none (no record: gp theme element adopt gives it one)",
         ),
     ];
+    // The decision an adopted record keeps, when it keeps one.
+    let kept_of = |id: &str| {
+        inv.records
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.kept.as_ref())
+    };
     for (class, head) in heads {
         let of: Vec<&&Entry> = entries.iter().filter(|e| e.class == class).collect();
         if of.is_empty() {
@@ -1262,6 +1330,11 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bo
                 (RECORDED, _) if e.script_not_run => format!(
                     "  {}  element {id}: its script was not run ({RUN_SCRIPTS} runs it)\n",
                     e.file
+                ),
+                (ADOPTED, _) if kept_of(id).is_some() => format!(
+                    "  {}  element {id}: kept as shipped by decision, {}\n",
+                    e.file,
+                    kept_of(id).map(element::Kept::words).unwrap_or_default()
                 ),
                 (RECORDED | ADOPTED | RECIPE, _) => format!("  {}  element {id}\n", e.file),
                 (DIFFERS, now) => {
@@ -1488,6 +1561,7 @@ fn adopted_record(f: &Folders, inv: &Inventory, a: &Adoption) -> Result<Record> 
         outputs: a.files.iter().map(output).collect::<Result<_>>()?,
         fit: None,
         approved: None,
+        kept: None,
     };
     let wrong = element::problems(&r);
     if !wrong.is_empty() {
@@ -1852,6 +1926,321 @@ fn adopt_plan(f: &Folders, plan: &std::path::Path, write: bool) -> Result<Outcom
             "refused": [],
             "ignored_keys": ignored,
             "written": write,
+        }),
+        t,
+    ))
+}
+
+/// The keys of a plan's group that keep reads.
+const KEEP_KEYS: [&str; 4] = ["id", "why", "by", "at"];
+
+/// Who decided, when `--by` and a plan's group name no one.
+const KEEP_BY: &str = "owner";
+
+/// Today's date, UTC, as a record's `kept.at` writes a day.
+fn today() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    crate::theme_catalogue::when(ms)[..10].to_owned()
+}
+
+/// What `gp theme element keep` was given.
+struct KeepArgs<'a> {
+    ids: &'a [String],
+    why: Option<&'a str>,
+    by: Option<&'a str>,
+    at: Option<&'a str>,
+    plan: Option<&'a std::path::Path>,
+    write: bool,
+}
+
+/// One element to keep as shipped, as the arguments or a plan's group
+/// say it: its place from 1, its id, and the decision.
+struct Keeping {
+    n: usize,
+    id: String,
+    kept: element::Kept,
+}
+
+/// `gp theme element keep`: the decision that adopted records' pictures
+/// are kept as shipped, written as a `[kept]` table at the end of each
+/// record ([`element::keep_text`]), every element checked before any
+/// file is written.
+fn keep(f: &Folders, a: &KeepArgs) -> Result<Outcome> {
+    use serde_json::Value;
+    let day = a.at.map_or_else(today, |d| d.trim().to_owned());
+    let by = |own: Option<&str>| a.by.or(own).unwrap_or(KEEP_BY).trim().to_owned();
+    // Each refusal: the element's place from 1, its id or empty, and why.
+    let mut refused: Vec<(usize, String, String)> = Vec::new();
+    let mut wanted: Vec<Keeping> = Vec::new();
+    let mut ignored: BTreeSet<String> = BTreeSet::new();
+    let count;
+    match a.plan {
+        None => {
+            if a.ids.is_empty() {
+                bail!(
+                    "name the elements to keep as shipped, by their records' names, or give --plan FILE"
+                );
+            }
+            let Some(why) = a.why else {
+                bail!("say why it is kept as shipped: --why TEXT");
+            };
+            count = a.ids.len();
+            for (n, id) in a.ids.iter().enumerate() {
+                wanted.push(Keeping {
+                    n: n + 1,
+                    id: id.clone(),
+                    kept: element::Kept {
+                        by: by(None),
+                        at: day.clone(),
+                        why: why.trim().to_owned(),
+                    },
+                });
+            }
+        }
+        Some(plan) => {
+            let text = fs::read_to_string(plan).with_context(|| format!("{}", plan.display()))?;
+            let whole: Value = serde_json::from_str(&text)
+                .map_err(|e| anyhow!("{}: not JSON ({e})", plan.display()))?;
+            let Some(groups) = whole
+                .as_array()
+                .or_else(|| whole.get("groups").and_then(|g| g.as_array()))
+            else {
+                bail!(
+                    "{}: a plan is a list of groups, or an object with a `groups` list",
+                    plan.display()
+                );
+            };
+            if groups.is_empty() {
+                bail!("{}: the plan has no group", plan.display());
+            }
+            count = groups.len();
+            for (n, g) in groups.iter().enumerate() {
+                let n = n + 1;
+                let said = g.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                let Some(map) = g.as_object() else {
+                    refused.push((n, said, format!("it is {g}, not a group")));
+                    continue;
+                };
+                ignored.extend(
+                    map.keys()
+                        .filter(|k| !KEEP_KEYS.contains(&k.as_str()))
+                        .cloned(),
+                );
+                let mut wrong: Vec<String> = Vec::new();
+                // A key that holds words: None when it is not there.
+                let mut words = |key: &str| -> Option<String> {
+                    match map.get(key) {
+                        Some(Value::String(s)) => Some(s.clone()),
+                        None | Some(Value::Null) => None,
+                        Some(v) => {
+                            wrong.push(format!("its `{key}` is {v}, not words"));
+                            None
+                        }
+                    }
+                };
+                let (id, own_why, own_by, own_at) =
+                    (words("id"), words("why"), words("by"), words("at"));
+                if id.as_deref().is_none_or(|i| i.trim().is_empty()) && wrong.is_empty() {
+                    wrong.push("it has no `id`".to_owned());
+                }
+                let why = match (a.why, own_why.as_deref().map(str::trim)) {
+                    (Some(w), _) => w.trim().to_owned(),
+                    (None, Some(w @ ("hand" | "script" | "lost"))) => {
+                        wrong.push(format!(
+                            "its `why` is {w:?}, an adopt plan's word for what made the picture: say why it is kept as shipped, in the group or with --why TEXT for every group"
+                        ));
+                        String::new()
+                    }
+                    (None, Some(w)) if !w.is_empty() => w.to_owned(),
+                    (None, _) => {
+                        // A `why` that is not words is said already.
+                        if wrong.is_empty() {
+                            wrong.push(
+                                "it has no `why`, and no --why TEXT says why for every group"
+                                    .to_owned(),
+                            );
+                        }
+                        String::new()
+                    }
+                };
+                if !wrong.is_empty() {
+                    refused.extend(wrong.into_iter().map(|w| (n, said.clone(), w)));
+                    continue;
+                }
+                wanted.push(Keeping {
+                    n,
+                    id: id.unwrap_or_default().trim().to_owned(),
+                    kept: element::Kept {
+                        by: by(own_by.as_deref()),
+                        at: a
+                            .at
+                            .map_or(own_at.unwrap_or_else(|| day.clone()), |_| day.clone())
+                            .trim()
+                            .to_owned(),
+                        why,
+                    },
+                });
+            }
+        }
+    }
+    // Each record's file as it will be, checked: nothing is written yet.
+    let mut texts: Vec<(PathBuf, String, Record)> = Vec::new();
+    let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+    for k in &wanted {
+        let mut no = |why: String| refused.push((k.n, k.id.clone(), why));
+        if let Some(n) = first.get(k.id.as_str()) {
+            no(format!(
+                "the id {} is given twice: it is {}'s too",
+                k.id,
+                if a.plan.is_some() {
+                    format!("group {n}")
+                } else {
+                    format!("argument {n}")
+                }
+            ));
+            continue;
+        }
+        first.insert(&k.id, k.n);
+        let path = element::record_path(&f.src, &k.id);
+        if !element::id_ok(&k.id) || !path.is_file() {
+            no(format!(
+                "element {} has no record ({} is not there): only an adopted record is kept as shipped, and gp theme element adopt writes one",
+                k.id,
+                path.display()
+            ));
+            continue;
+        }
+        let r = match element::read(&f.src, &k.id) {
+            Ok(r) => r,
+            Err(e) => {
+                no(e);
+                continue;
+            }
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                no(format!("{}: {e}", path.display()));
+                continue;
+            }
+        };
+        let new = match element::keep_text(&text, &k.kept) {
+            Ok(t) => t,
+            Err(e) => {
+                no(format!("{e} (its record is {})", path.display()));
+                continue;
+            }
+        };
+        // The decision is for the pictures as the record names them.
+        let mut changed = false;
+        for o in &r.outputs {
+            let now = fs::read(f.theme.join(&o.file))
+                .ok()
+                .map(|b| element::sha_of(&b));
+            if now.as_deref() != Some(o.sha256.as_str()) {
+                changed = true;
+                no(format!(
+                    "{} is not the picture its record names (recorded {}, the file is {}): it is adopted and changed, and a changed picture is not kept. Put the file back, or adopt it again as it is now",
+                    o.file,
+                    short(&o.sha256),
+                    now.as_deref().map_or("not there", short)
+                ));
+            }
+        }
+        if !changed {
+            texts.push((path, new, r));
+        }
+    }
+    let ignored: Vec<String> = ignored.into_iter().collect();
+    let ignored_line = if ignored.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ignored keys of the plan's groups: {}\n",
+            ignored.join(", ")
+        )
+    };
+    let (one, many) = if a.plan.is_some() {
+        ("group", "groups")
+    } else {
+        ("element", "elements")
+    };
+    if !refused.is_empty() {
+        // In the order the elements were given.
+        refused.sort_by_key(|r| r.0);
+        let bad: BTreeSet<usize> = refused.iter().map(|r| r.0).collect();
+        let mut t = format!(
+            "{} of {} refused; nothing was written:\n",
+            bad.len(),
+            plural(count, one, many)
+        );
+        for (n, id, why) in &refused {
+            t.push_str(&match (a.plan.is_some(), id.is_empty()) {
+                (true, true) => format!("  group {n}: {why}\n"),
+                (true, false) => format!("  group {n} ({id}): {why}\n"),
+                (false, _) => format!("  {id}: {why}\n"),
+            });
+        }
+        t.push_str(&ignored_line);
+        let mut o = Outcome::ok(
+            json!({
+                "src": f.src,
+                "plan": a.plan,
+                "records": [],
+                "refused": refused
+                    .iter()
+                    .map(|(n, id, why)| json!({"n": n, "id": id, "why": why}))
+                    .collect::<Vec<_>>(),
+                "ignored_keys": ignored,
+                "written": false,
+            }),
+            t,
+        );
+        o.exit = 1;
+        return Ok(o);
+    }
+    let mut t = String::new();
+    let mut listed = Vec::new();
+    for ((path, new, r), k) in texts.iter().zip(&wanted) {
+        if a.write {
+            fs::write(path, new).with_context(|| format!("writing {}", path.display()))?;
+        }
+        t.push_str(&format!(
+            "{} {}: {} kept as shipped, {}\n",
+            if a.write { "marked" } else { "would mark" },
+            r.id,
+            plural(r.outputs.len(), "picture", "pictures"),
+            k.kept.words()
+        ));
+        listed.push(json!({
+            "id": r.id,
+            "record": path,
+            "files": r.outputs.iter().map(|o| &o.file).collect::<Vec<_>>(),
+            "kept": k.kept,
+        }));
+    }
+    let pictures: usize = texts.iter().map(|(_, _, r)| r.outputs.len()).sum();
+    let n = format!(
+        "{} of {}",
+        plural(texts.len(), "record", "records"),
+        plural(pictures, "picture", "pictures")
+    );
+    t.push_str(&if a.write {
+        format!("{n} marked kept as shipped by decision: the [kept] table was added to each record, and nothing else was written\n")
+    } else {
+        format!("{n} would be marked kept as shipped by decision; nothing was written: give --write\n")
+    });
+    t.push_str(&ignored_line);
+    Ok(Outcome::ok(
+        json!({
+            "src": f.src,
+            "plan": a.plan,
+            "records": listed,
+            "refused": [],
+            "ignored_keys": ignored,
+            "written": a.write,
         }),
         t,
     ))
@@ -2262,6 +2651,7 @@ fn new(
             .collect(),
         fit: None,
         approved: None,
+        kept: None,
     };
     let wrong = element::problems(&r);
     if !wrong.is_empty() {
@@ -2574,6 +2964,31 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                 },
             )
         }
+        ElementCmd::Keep {
+            game,
+            theme,
+            ids,
+            why,
+            by,
+            at,
+            plan,
+            write,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            keep(
+                &f,
+                &KeepArgs {
+                    ids,
+                    why: why.as_deref(),
+                    by: by.as_deref(),
+                    at: at.as_deref(),
+                    plan: plan.as_deref(),
+                    write: *write,
+                },
+            )
+        }
         ElementCmd::Build {
             game,
             theme,
@@ -2755,6 +3170,7 @@ mod tests {
             outputs: vec![out("lamp", element::SOURCE, 1, sha("lamp"))],
             fit: None,
             approved: None,
+            kept: None,
         };
         let door = Record {
             id: "door".into(),
@@ -2777,6 +3193,7 @@ mod tests {
             outputs: vec![out("door", "door", 2, "0".repeat(64))],
             fit: None,
             approved: None,
+            kept: None,
         };
         let adopted = |name: &str, n: u32| Record {
             id: name.to_owned(),
@@ -2793,6 +3210,7 @@ mod tests {
             outputs: vec![out(name, element::SHIPPED, n, sha(name))],
             fit: None,
             approved: None,
+            kept: None,
         };
         for r in [lamp, door, adopted("wall", 3), adopted("rug", 4)] {
             assert_eq!(element::problems(&r), Vec::<String>::new());
@@ -3705,6 +4123,434 @@ mod tests {
         }
     }
 
+    fn keep_cmd(
+        theme: &Path,
+        src: &Path,
+        ids: &[&str],
+        why: Option<&str>,
+        plan: Option<&Path>,
+        write: bool,
+    ) -> ElementCmd {
+        ElementCmd::Keep {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            ids: ids.iter().map(|i| (*i).to_owned()).collect(),
+            why: why.map(str::to_owned),
+            by: None,
+            at: Some("2026-12-02".into()),
+            plan: plan.map(Path::to_owned),
+            write,
+            src: Some(src.to_owned()),
+            theme_dir: Some(theme.to_owned()),
+        }
+    }
+
+    /// The files under `d` whose bytes are not `before`'s, or that are new.
+    fn changed_under(d: &Path, before: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<PathBuf> {
+        files_under(d)
+            .into_iter()
+            .filter(|(k, v)| before.get(k) != Some(v))
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// GitHub issue 101, kept as shipped (the owner 2026-12-02: a picture
+    /// may be kept as it ships and counted, not remade). keep lists
+    /// without --write and writes nothing; with it the record's file is
+    /// what it was with a `[kept]` table after it, and no other file is
+    /// new or changed; check then says the decision on the picture's
+    /// line. Refused, with nothing written for any element of the call:
+    /// a record gp makes again, a picture changed since its record, an
+    /// element with no record, an id given twice, one kept already, and
+    /// a day that is none. --by and today's date are written when given
+    /// and left out.
+    #[test]
+    fn keep_lists_without_write_then_writes_the_kept_table_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up(d.path());
+        let why = "The wall stays as it ships.";
+        let before = files_under(d.path());
+        let record = element::record_path(&src, "wall");
+        let was = fs::read_to_string(&record).unwrap();
+
+        let o = run(
+            &keep_cmd(&theme, &src, &["wall"], Some(why), None, false),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 0);
+        assert_eq!(
+            o.text,
+            "would mark wall: 1 picture kept as shipped, by owner on 2026-12-02: The wall stays as it ships.\n\
+             1 record of 1 picture would be marked kept as shipped by decision; nothing was written: give --write\n"
+        );
+        assert_eq!(o.json["written"], false);
+        assert_eq!(
+            o.json["records"],
+            json!([{
+                "id": "wall",
+                "record": record,
+                "files": ["art/wall.png"],
+                "kept": {"by": "owner", "at": "2026-12-02", "why": why},
+            }])
+        );
+        assert_eq!(files_under(d.path()), before);
+
+        // Five that can't be kept beside one that can: nothing is written.
+        let ids = ["wall", "lamp", "rug", "ghost", "door", "door"];
+        let o = run(&keep_cmd(&theme, &src, &ids, Some(why), None, true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        let rug = element::read(&src, "rug").unwrap().outputs[0]
+            .sha256
+            .clone();
+        let rug_now = element::sha_of(&fs::read(theme.join("art/rug.png")).unwrap());
+        assert_eq!(
+            o.text,
+            format!(
+                "5 of 6 elements refused; nothing was written:\n\
+                 \x20 lamp: its source is drawn, which gp makes again: only an adopted record is kept as shipped (its record is {})\n\
+                 \x20 rug: art/rug.png is not the picture its record names (recorded {}, the file is {}): it is adopted and changed, and a changed picture is not kept. Put the file back, or adopt it again as it is now\n\
+                 \x20 ghost: element ghost has no record ({} is not there): only an adopted record is kept as shipped, and gp theme element adopt writes one\n\
+                 \x20 door: its source is derived, which gp makes again: only an adopted record is kept as shipped (its record is {})\n\
+                 \x20 door: the id door is given twice: it is argument 5's too\n",
+                element::record_path(&src, "lamp").display(),
+                short(&rug),
+                short(&rug_now),
+                element::record_path(&src, "ghost").display(),
+                element::record_path(&src, "door").display(),
+            )
+        );
+        assert_eq!(o.json["written"], false);
+        assert_eq!(o.json["refused"].as_array().unwrap().len(), 5);
+        assert_eq!(files_under(d.path()), before);
+        // A day that is none, and no reason at all.
+        let mut bad_day = keep_cmd(&theme, &src, &["wall"], Some(why), None, true);
+        if let ElementCmd::Keep { at, .. } = &mut bad_day {
+            *at = Some("tomorrow".into());
+        }
+        let o = run(&bad_day, &p).unwrap();
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.contains(
+                "  wall: kept.at is \"tomorrow\", not a day as YYYY-MM-DD (its record is "
+            ),
+            "{}",
+            o.text
+        );
+        let e = run(&keep_cmd(&theme, &src, &["wall"], None, None, true), &p)
+            .err()
+            .unwrap();
+        assert_eq!(e.to_string(), "say why it is kept as shipped: --why TEXT");
+        let o = run(
+            &keep_cmd(&theme, &src, &["wall"], Some("  "), None, true),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 1);
+        assert!(o.text.contains("  wall: kept.why is empty"), "{}", o.text);
+        assert!(run(&keep_cmd(&theme, &src, &[], Some(why), None, true), &p).is_err());
+        assert_eq!(files_under(d.path()), before);
+
+        // Written: the one record, with the table after what it was.
+        let w = run(
+            &keep_cmd(&theme, &src, &["wall"], Some(why), None, true),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(w.exit, 0);
+        assert_eq!(
+            w.text,
+            "marked wall: 1 picture kept as shipped, by owner on 2026-12-02: The wall stays as it ships.\n\
+             1 record of 1 picture marked kept as shipped by decision: the [kept] table was added to each record, and nothing else was written\n"
+        );
+        assert_eq!(w.json["written"], true);
+        assert_eq!(
+            changed_under(d.path(), &before),
+            std::slice::from_ref(&record)
+        );
+        assert_eq!(
+            fs::read_to_string(&record).unwrap(),
+            format!(
+                "{was}\n[kept]\nby = \"owner\"\nat = \"2026-12-02\"\nwhy = \"The wall stays as it ships.\"\n"
+            )
+        );
+        let r = element::read(&src, "wall").unwrap();
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        assert_eq!(r.kept.as_ref().map(|k| k.by.as_str()), Some("owner"));
+        // gp's own writer gives the same file.
+        assert_eq!(
+            element::to_text(&r).unwrap(),
+            fs::read_to_string(&record).unwrap()
+        );
+        // check: adopted still, and the line says the decision.
+        let c = run(&check(&theme, &src, None, false), &p).unwrap();
+        assert_eq!(class_of(&c, "art/wall.png"), "adopted");
+        assert!(
+            c.text.contains(
+                "  art/wall.png  element wall: kept as shipped by decision, by owner on 2026-12-02: The wall stays as it ships.\n"
+            ),
+            "{}",
+            c.text
+        );
+        // Kept already.
+        let after = files_under(d.path());
+        let o = run(
+            &keep_cmd(&theme, &src, &["wall"], Some("Again."), None, true),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 1);
+        assert_eq!(
+            o.text,
+            format!(
+                "1 of 1 element refused; nothing was written:\n\
+                 \x20 wall: it is kept as shipped already, by owner on 2026-12-02: The wall stays as it ships. (its record is {})\n",
+                record.display()
+            )
+        );
+        assert_eq!(files_under(d.path()), after);
+
+        // --by, and with no --at today's date.
+        run(
+            &adopt_cmd(&theme, &src, &["art/cup.png"], None, false, true),
+            &p,
+        )
+        .unwrap();
+        let o = run(
+            &ElementCmd::Keep {
+                game: "mosshop".into(),
+                theme: "hilltop".into(),
+                ids: vec!["cup".into()],
+                why: Some(" It is a cup. ".into()),
+                by: Some("lead".into()),
+                at: None,
+                plan: None,
+                write: true,
+                src: Some(src.clone()),
+                theme_dir: Some(theme.clone()),
+            },
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let k = element::read(&src, "cup").unwrap().kept.unwrap();
+        assert_eq!((k.by.as_str(), k.why.as_str()), ("lead", "It is a cup."));
+        assert!(element::date_ok(&k.at), "{}", k.at);
+        assert_eq!(k.at, today());
+    }
+
+    /// keep --plan takes the groups file adopt --plan took: with --why it
+    /// marks each group's record, the keys it does not read named once,
+    /// and without --why such a plan is refused, since its `why` words
+    /// say what made the pictures. A plan of its own says why, by whom
+    /// and when for each group. Every group is checked before any record
+    /// is written, and a refused group leaves every file as it was.
+    #[test]
+    fn keep_by_a_plan_marks_each_groups_record_and_a_refused_group_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up_for_a_plan(d.path());
+        let plan = d.path().join("plan.json");
+        fs::write(
+            &plan,
+            json!({"theme": "hilltop", "groups": [
+                {"id": "cups", "files": ["art/cup.png"], "why": "hand", "class": "item",
+                 "note": "The cup on the shelf.", "sure": true},
+                {"id": "skies", "files": ["art/sky.png", "art/hill.png"], "why": "lost"},
+                {"id": "tiles", "files": ["art/brick.png", "art/tile.png"], "why": "script",
+                 "made_by": "scripts/props.py", "class": "block"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let o = run(&plan_cmd(&theme, &src, &plan, true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let before = files_under(d.path());
+        let why = "The owner on 2026-12-02: kept as it ships, and counted.";
+
+        // The adopt plan with no --why: its words are not reasons to keep.
+        let o = run(&keep_cmd(&theme, &src, &[], None, Some(&plan), true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        let said = |w: &str| {
+            format!(
+                "its `why` is {w:?}, an adopt plan's word for what made the picture: say why it is kept as shipped, in the group or with --why TEXT for every group"
+            )
+        };
+        assert_eq!(
+            o.text,
+            format!(
+                "3 of 3 groups refused; nothing was written:\n\
+                 \x20 group 1 (cups): {}\n\
+                 \x20 group 2 (skies): {}\n\
+                 \x20 group 3 (tiles): {}\n\
+                 ignored keys of the plan's groups: class, files, made_by, note, sure\n",
+                said("hand"),
+                said("lost"),
+                said("script")
+            )
+        );
+        assert_eq!(files_under(d.path()), before);
+
+        // With --why: listed, then written, three records and no other file.
+        let o = run(
+            &keep_cmd(&theme, &src, &[], Some(why), Some(&plan), false),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.exit, 0);
+        assert_eq!(
+            o.text,
+            format!(
+                "would mark cups: 1 picture kept as shipped, by owner on 2026-12-02: {why}\n\
+                 would mark skies: 2 pictures kept as shipped, by owner on 2026-12-02: {why}\n\
+                 would mark tiles: 2 pictures kept as shipped, by owner on 2026-12-02: {why}\n\
+                 3 records of 5 pictures would be marked kept as shipped by decision; nothing was written: give --write\n\
+                 ignored keys of the plan's groups: class, files, made_by, note, sure\n"
+            )
+        );
+        assert_eq!(
+            o.json["ignored_keys"],
+            json!(["class", "files", "made_by", "note", "sure"])
+        );
+        assert_eq!(files_under(d.path()), before);
+        let w = run(
+            &keep_cmd(&theme, &src, &[], Some(why), Some(&plan), true),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(w.exit, 0);
+        assert_eq!(
+            w.text,
+            o.text.replace("would mark ", "marked ").replace(
+                "would be marked kept as shipped by decision; nothing was written: give --write",
+                "marked kept as shipped by decision: the [kept] table was added to each record, and nothing else was written"
+            )
+        );
+        assert_eq!(w.json["records"], o.json["records"]);
+        let records = ["cups", "skies", "tiles"].map(|id| element::record_path(&src, id));
+        assert_eq!(changed_under(d.path(), &before), records);
+        for f in &records {
+            assert_eq!(
+                String::from_utf8(fs::read(f).unwrap()).unwrap(),
+                format!(
+                    "{}\n[kept]\nby = \"owner\"\nat = \"2026-12-02\"\nwhy = \"{why}\"\n",
+                    String::from_utf8(before[f].clone()).unwrap()
+                )
+            );
+        }
+        // The class and note adopt wrote are as they were.
+        let cups = element::read(&src, "cups").unwrap();
+        assert_eq!(cups.class, Some(element::Class::Item));
+        assert_eq!(cups.note, "The cup on the shelf.");
+
+        // A plan of its own, with six groups that can't be kept.
+        let own = d.path().join("keep.json");
+        let good = json!({"id": "wall", "why": "It reads well.", "by": "lead", "at": "2026-11-30"});
+        fs::write(
+            &own,
+            json!([
+                good,
+                {"id": "rug", "why": "It is soft."},
+                {"id": "wall", "why": "Again."},
+                "x",
+                {"why": "No id."},
+                {"id": "lamp", "why": 7},
+                {"id": "skies"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let after = files_under(d.path());
+        let mut cmd = keep_cmd(&theme, &src, &[], None, Some(&own), true);
+        if let ElementCmd::Keep { at, .. } = &mut cmd {
+            *at = None;
+        }
+        let o = run(&cmd, &p).unwrap();
+        assert_eq!(o.exit, 1);
+        let lines: Vec<&str> = o.text.lines().collect();
+        assert_eq!(lines.len(), 7, "{}", o.text);
+        assert_eq!(lines[0], "6 of 7 groups refused; nothing was written:");
+        assert!(
+            lines[1].starts_with(
+                "  group 2 (rug): art/rug.png is not the picture its record names (recorded "
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            lines[2..],
+            [
+                "  group 3 (wall): the id wall is given twice: it is group 1's too",
+                "  group 4: it is \"x\", not a group",
+                "  group 5: it has no `id`",
+                "  group 6 (lamp): its `why` is 7, not words",
+                "  group 7 (skies): it has no `why`, and no --why TEXT says why for every group",
+            ]
+        );
+        assert_eq!(files_under(d.path()), after);
+        // The one good group alone: its own by and day.
+        fs::write(&own, json!({"groups": [good]}).to_string()).unwrap();
+        let after = files_under(d.path());
+        let o = run(&cmd, &p).unwrap();
+        assert_eq!(
+            o.text,
+            "marked wall: 1 picture kept as shipped, by lead on 2026-11-30: It reads well.\n\
+             1 record of 1 picture marked kept as shipped by decision: the [kept] table was added to each record, and nothing else was written\n"
+        );
+        assert_eq!(
+            changed_under(d.path(), &after),
+            [element::record_path(&src, "wall")]
+        );
+        assert!(
+            fs::read_to_string(element::record_path(&src, "wall"))
+                .unwrap()
+                .ends_with(
+                    "\n[kept]\nby = \"lead\"\nat = \"2026-11-30\"\nwhy = \"It reads well.\"\n"
+                )
+        );
+        // An argument holds for every group in place of its own.
+        fs::remove_file(element::record_path(&src, "wall")).unwrap();
+        fs::write(
+            element::record_path(&src, "wall"),
+            &after[&element::record_path(&src, "wall")],
+        )
+        .unwrap();
+        let o = run(
+            &keep_cmd(&theme, &src, &[], Some("All of them."), Some(&own), false),
+            &p,
+        )
+        .unwrap();
+        assert!(
+            o.text.starts_with(
+                "would mark wall: 1 picture kept as shipped, by lead on 2026-12-02: All of them.\n"
+            ),
+            "{}",
+            o.text
+        );
+        // No plan at all.
+        for text in ["[]", "{\"groups\": 3}", "not json"] {
+            fs::write(&own, text).unwrap();
+            assert!(run(&cmd, &p).is_err(), "{text}");
+        }
+        fs::remove_file(&own).unwrap();
+        assert!(run(&cmd, &p).is_err());
+    }
+
+    /// keep's arguments as clap takes them: ids with --why, --by and --at,
+    /// a plan with and without --why, and never a plan beside an id.
+    #[test]
+    fn keep_takes_ids_or_a_plan_and_never_both() {
+        use clap::Parser as _;
+        let base = ["gp", "theme", "element", "keep", "mosshop", "hilltop"];
+        let with = |more: &[&str]| crate::Cli::try_parse_from(base.iter().chain(more));
+        assert!(with(&["wall", "rug", "--why", "They stay.", "--write"]).is_ok());
+        assert!(with(&["wall", "--why", "x", "--by", "lead", "--at", "2026-12-02"]).is_ok());
+        assert!(with(&["--plan", "plan.json", "--why", "x", "--write"]).is_ok());
+        assert!(with(&["--plan", "plan.json"]).is_ok());
+        assert!(with(&["wall", "--plan", "plan.json"]).is_err());
+    }
+
     /// The made-from.txt reader the fit and this check share: a pose's
     /// picture is one fitted from a cell, and a fit's held copy of its
     /// part under another name; a plain `placed` picture is not.
@@ -3793,6 +4639,7 @@ mod tests {
             outputs,
             fit: None,
             approved: None,
+            kept: None,
         }
     }
 

@@ -75,6 +75,8 @@ pub enum Ask {
     /// Runs a script kept in a theme's source folder, which an element's
     /// record names with its sha256.
     Script,
+    /// Writes down a decision that is the person's to make, as theirs.
+    Decide,
 }
 
 impl Ask {
@@ -85,6 +87,7 @@ impl Ask {
             Ask::Download => "downloads",
             Ask::Replace => "replaces",
             Ask::Script => "runs scripts",
+            Ask::Decide => "records a decision",
         }
     }
 
@@ -102,6 +105,9 @@ impl Ask {
             }
             Ask::Replace => {
                 "it changes or removes data already in the person's games. Tell the person exactly what it changes (the plan in this reply lists it) and ask them"
+            }
+            Ask::Decide => {
+                "it writes a decision into the person's games as theirs, with who decided and why. Tell the person exactly what it records and for which pictures (the same call without --write writes nothing and lists them), and ask them"
             }
             Ask::Script => {
                 "it runs scripts kept in the theme's source folder, as programs on the person's machine with no sandbox. Tell the person which script of which element it runs, by path and sha256 (the plan in this reply lists them; the same call without --run-scripts runs nothing and lists them too), and ask them"
@@ -481,6 +487,20 @@ pub const TABLE: &[Row] = &[
     // path, key and ledger: the rule theme generate has. --dry-run prints
     // the prompt, the references and the credits and makes no call.
     r("theme element generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // With --write adds a [kept] table to adopted records that are there
+    // (GAME/themes/NAME-src/elements, in the games checkout): the
+    // decision that their pictures are kept as shipped, with who decided
+    // and why. The decision is the owner's, and the table says so, so
+    // --write needs the person's yes: a rule of its own, Ask::Decide.
+    // The net would not ask, since the command adds lines at the end of
+    // a record and changes none that is there, which the net lets stand.
+    // Without --write it writes nothing and lists, a read. It makes no
+    // call, runs no script and writes neither a picture nor a new file.
+    r(
+        "theme element keep",
+        J,
+        Rule::AskWith(Ask::Decide, &["write"], Base::Read),
+    ),
     // With --write adds one new record to the theme's source folder,
     // never over one that is there; without it, prints it.
     r("theme element new", J, Write),
@@ -1554,6 +1574,34 @@ mod tests {
                 "{flags:?}"
             );
         }
+        // Keeping a picture as shipped records the owner's decision, so
+        // with --write it needs the person's yes, by ids and by a plan;
+        // without it the call writes nothing and runs at once as a read.
+        let keep = row("theme element keep").unwrap();
+        assert_eq!(
+            keep.rule,
+            Rule::AskWith(Ask::Decide, &["write"], Base::Read)
+        );
+        for flags in [
+            &["write"][..],
+            &["why", "write"],
+            &["plan", "why", "by", "at", "write"],
+        ] {
+            assert_eq!(
+                decide(keep, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Decide),
+                "{flags:?}"
+            );
+        }
+        for flags in [&[][..], &["why"], &["plan"], &["plan", "why", "by", "at"]] {
+            assert_eq!(
+                decide(keep, &given(flags), &[]),
+                Decision::Run { writes: false },
+                "{flags:?}"
+            );
+        }
+        assert_eq!(Ask::Decide.name(), "records a decision");
+        assert!(Ask::Decide.before().contains("without --write"));
         // The other element commands start no process.
         for (p, rule) in [
             ("theme element approve", Rule::Write),

@@ -2,7 +2,7 @@
 
 An element is one picture of a theme that is not a pose's, or one group of pictures made together: a wall, a lamp, a row of floor tiles, a flat swatch. Its record says where its pixels came from, the steps that turn them into the theme's files, and each file's sha256, so the picture can be made again later or, where it can't, so the record says that plainly ([the theme kit](../theme-kit.md#elements), GitHub issue 101). A pose's picture has the pose's own record and recipe instead ([An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)).
 
-The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
+The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `keep`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
 
 ## Where it lives
 
@@ -340,6 +340,27 @@ feeds = ["pic frame-5-0.png"]
 ```
 
 With `--class item` or `--class block` and `--note TEXT` the record has `class` and `note` after its `id`. `gp theme element adopt GAME THEME --plan FILE` writes one such record for each group of a JSON file, every group checked before any record is written ([the theme kit](../theme-kit.md#elements) has the file's shape).
+
+### Kept as shipped
+
+The owner on 2026-12-02: a picture may be kept as it ships and counted, not remade. An adopted record says gp cannot make its picture again. A `[kept]` table, the last in the file, says someone decided it stays so:
+
+```toml
+[kept]
+by = "owner"
+at = "2026-12-02"
+why = "The cup reads well at this size."
+```
+
+| Field | Meaning |
+|---|---|
+| `by` | Who decided, a word |
+| `at` | The day of the decision, `YYYY-MM-DD` |
+| `why` | Why, in words |
+
+All three are written; a file with one missing, or with another key in the table, is refused when it is read. The table is for an adopted record alone: on a prompt, drawn or derived record it is a problem, since gp makes those again. `gp theme element keep GAME THEME ID... --why TEXT --write` adds the table to records that are there and changes no other byte of them ([the theme kit](../theme-kit.md#elements)).
+
+The decision is for the files as the record's hashes name them. `gp theme element check` calls such a picture `adopted` and its line says the decision; `gp theme catalogue` gives it the state `kept`, and `gp progress GAME/THEME` counts it done ([progress.md](../progress.md#a-rom-themes-ladder)). A file whose bytes changed since is `adopted, changed` whatever the table says: it is not kept, and it is done nowhere until the file is put back or adopted again.
 
 ## Generating and approving
 
@@ -747,8 +768,9 @@ feeds = ["stage_piece lamp-left"]
 | An adopted record with steps, or a script's hash with no script named | |
 | An approval that names a file the record doesn't write | |
 | A `[fit]` in a record that is not a prompt's, or a `min_iou` over 1000 | |
+| A `[kept]` table in a record that is not adopted, or one whose `by` or `why` is empty or whose `at` is no day ("Kept as shipped") | `[kept] is for an adopted record, a picture kept as it ships by decision: this record's source is drawn, which gp makes again` |
 | A drawing's shape with a box of no size, a width out of its range, an outline's width with no outline, under three points, or a number too large ("A drawing's shapes") | `source.draw 2: its width is 9, not from 1 to 8` |
 
 What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a `rounded_rect` or an `arc`.
 
-Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name`, `problems_names_each_fault_of_a_record` and `a_drawings_shapes_round_trip_and_each_bad_one_is_named`; each step's pixels in `theme_ops::tests`, and each shape's there too (`a_rect_and_a_point_draw_their_pixels`, `a_line_draws_bresenhams_pixels_at_its_width`, `an_ellipse_draws_the_pixels_whose_centre_is_in_it`, `a_polygon_fills_by_the_even_odd_rule_with_its_edges`, `shapes_are_drawn_in_order_and_alpha_is_laid_over`), with a drawn record built to a file in `theme_element::tests::a_drawing_of_two_thin_rects_with_alpha_builds_the_bytes_of_a_literal`; a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box`, `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, `an_items_outline_is_its_solid_pixels_in_black_on_white_enlarged_and_centred`, `new_with_outline_writes_the_reference_and_needs_like`, `an_outline_reference_sends_the_files_silhouette_and_the_recipe_names_both_hashes` and `the_silhouette_of_the_originals_own_art_is_sent_and_never_kept_in_the_source_folder`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words` and `an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own`.
+Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name`, `problems_names_each_fault_of_a_record`, `a_drawings_shapes_round_trip_and_each_bad_one_is_named` and `a_kept_table_round_trips_on_an_adopted_record_and_is_a_problem_on_another_kind`; each step's pixels in `theme_ops::tests`, and each shape's there too (`a_rect_and_a_point_draw_their_pixels`, `a_line_draws_bresenhams_pixels_at_its_width`, `an_ellipse_draws_the_pixels_whose_centre_is_in_it`, `a_polygon_fills_by_the_even_odd_rule_with_its_edges`, `shapes_are_drawn_in_order_and_alpha_is_laid_over`), with a drawn record built to a file in `theme_element::tests::a_drawing_of_two_thin_rects_with_alpha_builds_the_bytes_of_a_literal`; a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box`, `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, `an_items_outline_is_its_solid_pixels_in_black_on_white_enlarged_and_centred`, `new_with_outline_writes_the_reference_and_needs_like`, `an_outline_reference_sends_the_files_silhouette_and_the_recipe_names_both_hashes` and `the_silhouette_of_the_originals_own_art_is_sent_and_never_kept_in_the_source_folder`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words` and `an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own`.

@@ -79,19 +79,24 @@ pub enum State {
     Recorded,
     /// A record gives other pixels, or its hash is not the file's.
     Differs,
-    /// Kept as it ships: gp cannot make it again.
+    /// Kept as it ships: gp cannot make it again, and nothing records a
+    /// decision to keep it so.
     Adopted,
+    /// Adopted, and its record keeps the decision that it stays as it
+    /// ships (`[kept]`): counted, not made again.
+    Kept,
     /// No record, or a pose that is not approved.
     None,
 }
 
 impl State {
-    const ALL: [State; 6] = [
+    const ALL: [State; 7] = [
         State::Complete,
         State::Incomplete,
         State::Recorded,
         State::Differs,
         State::Adopted,
+        State::Kept,
         State::None,
     ];
 
@@ -103,6 +108,7 @@ impl State {
             State::Recorded => "recorded",
             State::Differs => "differs",
             State::Adopted => "adopted",
+            State::Kept => "kept",
             State::None => "none",
         }
     }
@@ -110,6 +116,7 @@ impl State {
     fn words(self) -> &'static str {
         match self {
             State::Recorded => "recorded, not rebuilt",
+            State::Kept => "kept as shipped",
             other => other.key(),
         }
     }
@@ -330,6 +337,10 @@ struct Report {
     /// ([`LACKS_ONLY_GP`]).
     #[serde(default)]
     remake_noted: usize,
+    /// How many are adopted pictures kept as shipped by a decision their
+    /// record keeps ([`State::Kept`]): counted, and not made again.
+    #[serde(default)]
+    kept: usize,
     /// The filters given, in words; empty with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filters: Vec<String>,
@@ -349,7 +360,7 @@ fn short(sha: &str) -> &str {
 }
 
 /// A time in ms since the epoch as `2026-12-02 14:05 UTC`.
-fn when(ms: u64) -> String {
+pub(crate) fn when(ms: u64) -> String {
     let secs = ms / 1000;
     let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
     // Days since 1970-01-01 to a date of the Gregorian calendar.
@@ -750,7 +761,16 @@ fn element_row(row: &mut Row, p: &Classified, r: &Record, c: &Classes) {
             ));
             State::Adopted
         }
-        class::ADOPTED => State::Adopted,
+        // The decision holds for the file as the record names it, which
+        // `adopted` says it still is: a changed one is the arm above.
+        class::ADOPTED => match &r.kept {
+            Some(k) => {
+                row.detail
+                    .push(format!("kept as shipped by decision, {}", k.words()));
+                State::Kept
+            }
+            None => State::Adopted,
+        },
         _ => State::None,
     };
     row.detail.extend(
@@ -1014,6 +1034,7 @@ fn text(rep: &Report) -> String {
             n => format!("{n} poses' pictures"),
         }
     ));
+    t.push_str(&format!("{} kept as shipped by decision\n", rep.kept));
     t.push_str(&match &rep.run {
         Some(run) => format!("poses read from {}\n", run.display()),
         None => format!(
@@ -1099,6 +1120,7 @@ pub fn run(a: &CatalogueArgs, paths: &Paths) -> Result<Outcome> {
         by_state,
         remake: all.iter().filter(|r| r.state == State::Complete).count(),
         remake_noted: all.iter().filter(|r| r.lacks_only_gp).count(),
+        kept: all.iter().filter(|r| r.state == State::Kept).count(),
         filters,
         group_by: a.group_by,
         groups: a.group_by.map(|by| groups(by, &shown)).unwrap_or_default(),
@@ -1294,6 +1316,7 @@ pub(crate) mod tests {
             outputs: vec![out(id, from)],
             fit: None,
             approved: None,
+            kept: None,
         };
         fs::create_dir_all(element::kept(&src)).unwrap();
         fs::copy(
@@ -1498,6 +1521,122 @@ pub(crate) mod tests {
         );
     }
 
+    /// GitHub issue 101, kept as shipped (the owner 2026-12-02): an
+    /// adopted picture whose record keeps the decision has the state
+    /// kept, which is neither adopted nor none nor incomplete, with the
+    /// decision in its row; the totals count it and the count line says
+    /// how many are kept by decision, apart from how many can be made
+    /// again; --state kept lists it alone. The picture changed since its
+    /// record is adopted again, with its stale reason, and counts as kept
+    /// nowhere.
+    #[test]
+    fn a_kept_adopted_picture_has_the_state_kept_and_its_own_count_line() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let p = paths(d.path());
+        let keep = |ids: &[&str]| {
+            crate::theme_element::run(
+                &ElementCmd::Keep {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    ids: ids.iter().map(|i| (*i).to_owned()).collect(),
+                    why: Some("They stay as they ship.".into()),
+                    by: None,
+                    at: Some("2026-12-02".into()),
+                    plan: None,
+                    write: true,
+                    src: Some(src.clone()),
+                    theme_dir: Some(theme.clone()),
+                },
+                &p,
+            )
+            .unwrap()
+        };
+        assert_eq!(keep(&["wall", "shelf"]).exit, 0);
+        let a = args(&theme, &src, &run);
+        let o = super::run(&a, &p).unwrap();
+        let rep = report(&o);
+        let head: Vec<&str> = o.text.lines().take(6).collect();
+        assert_eq!(
+            head,
+            [
+                "8 pictures art.txt draws",
+                "by class: 2 pose; 2 item; 2 building block; 2 unknown",
+                "by recipe state: 2 complete; 1 incomplete; 1 recorded, not rebuilt; 1 differs; 0 adopted; 2 kept as shipped; 1 none",
+                "2 of 8 pictures can be made again from what is kept",
+                "2 of 8 counting the 0 poses' pictures whose recipe lacks only gp's version, which older candidates never recorded",
+                "2 kept as shipped by decision",
+            ],
+            "{}",
+            o.text
+        );
+        assert_eq!((rep.kept, rep.remake, rep.remake_noted), (2, 2, 0));
+        assert_eq!((rep.by_state["kept"], rep.by_state["adopted"]), (2, 0));
+        let wall = row(&rep, "wall");
+        assert_eq!(
+            (wall.state, wall.class, wall.check.as_str()),
+            (State::Kept, ClassOf::Unknown, "adopted")
+        );
+        assert_eq!(
+            wall.detail,
+            ["kept as shipped by decision, by owner on 2026-12-02: They stay as they ship."]
+        );
+        assert!(wall.stale.is_empty() && wall.unknown.is_empty());
+        let shelf = row(&rep, "shelf");
+        assert_eq!((shelf.state, shelf.class), (State::Kept, ClassOf::Item));
+        assert!(
+            o.text
+                .contains("art/wall.png  8x8  unknown  kept as shipped\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["rows"][5]["state"], "kept");
+        // --state kept lists the two alone, and --state adopted none.
+        let only = |state| {
+            let o = super::run(
+                &CatalogueArgs {
+                    state: Some(state),
+                    ..args(&theme, &src, &run)
+                },
+                &p,
+            )
+            .unwrap();
+            files(&report(&o))
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(only(State::Kept), ["wall", "shelf"]);
+        assert_eq!(only(State::Adopted), Vec::<String>::new());
+
+        // The wall's file changed since: adopted and stale, not kept.
+        png(&theme.join("art/wall.png"), 8, 8, [9, 9, 9, 255]);
+        let o = super::run(&a, &p).unwrap();
+        let rep = report(&o);
+        let wall = row(&rep, "wall");
+        assert_eq!(
+            (wall.state, wall.check.as_str()),
+            (State::Adopted, "adopted, changed")
+        );
+        assert_eq!(wall.stale.len(), 1, "{:?}", wall.stale);
+        assert!(
+            !wall.detail.iter().any(|l| l.contains("kept as shipped")),
+            "{:?}",
+            wall.detail
+        );
+        assert_eq!(
+            (rep.kept, rep.by_state["kept"], rep.by_state["adopted"]),
+            (1, 1, 1)
+        );
+        assert!(
+            o.text.contains("\n1 kept as shipped by decision\n"),
+            "{}",
+            o.text
+        );
+        // And keep refuses to mark it again while it is changed.
+        assert_eq!(only(State::Kept), ["shelf"]);
+    }
+
     /// GitHub issue 116, landing 1: a made-up theme with an approved pose
     /// whose recipe lacks nothing, one with unknown fields, an item with
     /// a recipe, a building block whose input changed, a script's
@@ -1517,13 +1656,16 @@ pub(crate) mod tests {
             [
                 "8 pictures art.txt draws",
                 "by class: 2 pose; 2 item; 2 building block; 2 unknown",
-                "by recipe state: 2 complete; 1 incomplete; 1 recorded, not rebuilt; 1 differs; 2 adopted; 1 none",
+                "by recipe state: 2 complete; 1 incomplete; 1 recorded, not rebuilt; 1 differs; 2 adopted; 0 kept as shipped; 1 none",
                 "2 of 8 pictures can be made again from what is kept",
                 "2 of 8 counting the 0 poses' pictures whose recipe lacks only gp's version, which older candidates never recorded",
             ],
             "{}",
             o.text
         );
+        assert_eq!(head[5], "0 kept as shipped by decision");
+        assert_eq!(rep.kept, 0);
+        let head: Vec<&str> = o.text.lines().skip(1).take(6).collect();
         assert_eq!(head[5], format!("poses read from {}", run.display()));
         assert_eq!((rep.remake, rep.remake_noted), (2, 0));
         assert_eq!(rep.by_class["block"], 2);

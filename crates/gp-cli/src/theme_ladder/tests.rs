@@ -370,12 +370,12 @@ fn a_theme_at_each_point_up_the_ladder_gives_its_first_unfinished_stage_count_an
     assert_eq!(
         n.cli.as_deref(),
         Some(
-            "gp theme catalogue mosshop hilltop --state adopted, then gp theme element new mosshop hilltop ID --kind derived --out FILE --write, then gp theme element build mosshop hilltop ID --write"
+            "gp theme catalogue mosshop hilltop --state adopted, then gp theme element new mosshop hilltop ID --kind derived --out FILE --write, then gp theme element build mosshop hilltop ID --write; or gp theme element keep mosshop hilltop sign --why TEXT --write"
         )
     );
     assert_eq!(
         n.why,
-        "4 of 8 pictures can be made again; the first that cannot is art/sign.png: adopted."
+        "4 of 8 pictures are done (4 can be made again, 0 kept as shipped by decision); the first that is not is art/sign.png: adopted."
     );
     // Seven measured stages are done, one is not, four are not measured.
     let text = crate::ladder::text(&l);
@@ -388,6 +388,162 @@ fn a_theme_at_each_point_up_the_ladder_gives_its_first_unfinished_stage_count_an
     assert!(
         text.contains("\nFirst unfinished: 8. Rebuilds, 4 of 8 pictures.\nNext (your agent): List the pictures in state adopted"),
         "{text}"
+    );
+}
+
+/// GitHub issue 101, kept as shipped (the owner 2026-12-02: a picture
+/// may be kept as it ships and counted, not remade). An adopted picture
+/// whose record keeps the decision is done in Catalogue, Items, Building
+/// blocks and Stale, each with a note of how many are kept, and in
+/// Rebuilds, whose note always prints both numbers: how many can be made
+/// again, and how many more are kept by decision. An adopted picture with
+/// no decision is still not done, and the step names the command that
+/// records one. A kept picture whose file changed since is adopted and
+/// changed: not done in Items, Building blocks, Stale or Rebuilds.
+#[test]
+fn a_picture_kept_as_shipped_is_done_in_each_stage_and_a_changed_one_is_not() {
+    let m = made();
+    m.adopt_the_rest();
+    m.guest_lacks_only_gp();
+    fs::copy(m.theme.join("art/tile.png"), m.src.join("swatch.png")).unwrap();
+    // The sign adopted, as a building block.
+    fs::remove_file(element::record_path(&m.src, "sign")).unwrap();
+    m.adopt_the_rest();
+    let mut sign = element::read(&m.src, "sign").unwrap();
+    sign.class = Some(element::Class::Block);
+    element::write(&m.src, &sign).unwrap();
+    let keep = |ids: &[&str]| {
+        let cmd = ElementCmd::Keep {
+            game: G.into(),
+            theme: T.into(),
+            ids: ids.iter().map(|i| (*i).to_owned()).collect(),
+            why: Some("They stay as they ship.".into()),
+            by: None,
+            at: Some("2026-12-02".into()),
+            plan: None,
+            write: true,
+            src: Some(m.src.clone()),
+            theme_dir: Some(m.theme.clone()),
+        };
+        let o = crate::theme_element::run(&cmd, &m.paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+    };
+    let kept_note = |l: &Ladder, key: &str| {
+        stage(l, key)
+            .notes
+            .iter()
+            .find(|n| n.contains("kept as shipped"))
+            .cloned()
+    };
+
+    // No decision yet: the adopted item, block and the rest are not done.
+    let l = m.ladder();
+    assert_eq!(at(&l, "catalogue"), (8, 8, true));
+    assert_eq!(at(&l, "items"), (1, 2, false));
+    assert_eq!(at(&l, "blocks"), (1, 2, false));
+    assert_eq!(at(&l, "stale"), (8, 8, true));
+    assert_eq!(at(&l, "rebuilds"), (4, 8, false));
+    assert_eq!(
+        stage(&l, "rebuilds").notes[1..],
+        [
+            "4 of 8 can be made again; 0 more are kept as shipped by decision",
+            "4 pictures are adopted with no decision recorded, which gp cannot make again: each counts as not done until it has a record gp can run, or gp theme element keep records the decision that it stays as it ships",
+        ]
+    );
+    for key in ["items", "blocks", "stale"] {
+        assert_eq!(kept_note(&l, key), None, "{key}");
+    }
+
+    // The shelf (an item), the sign (a block) and the wall kept.
+    keep(&["shelf", "sign", "wall"]);
+    let l = m.ladder();
+    assert_eq!(at(&l, "catalogue"), (8, 8, true));
+    assert_eq!(at(&l, "items"), (2, 2, true));
+    assert_eq!(at(&l, "blocks"), (2, 2, true));
+    assert_eq!(at(&l, "stale"), (8, 8, true));
+    let one = "1 is kept as shipped by decision, and counted done";
+    assert_eq!(kept_note(&l, "items").as_deref(), Some(one));
+    assert_eq!(kept_note(&l, "blocks").as_deref(), Some(one));
+    assert_eq!(
+        kept_note(&l, "stale").as_deref(),
+        Some("3 are kept as shipped by decision, and counted done")
+    );
+    assert_eq!(first(&l), "rebuilds");
+    assert_eq!(at(&l, "rebuilds"), (7, 8, false));
+    assert_eq!(
+        stage(&l, "rebuilds").not_done,
+        ["art/cup.png (element cup): adopted"]
+    );
+    assert_eq!(
+        stage(&l, "rebuilds").notes[1..],
+        [
+            "4 of 8 can be made again; 3 more are kept as shipped by decision",
+            "1 picture is adopted with no decision recorded, which gp cannot make again: each counts as not done until it has a record gp can run, or gp theme element keep records the decision that it stays as it ships",
+        ]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.why,
+        "7 of 8 pictures are done (4 can be made again, 3 kept as shipped by decision); the first that is not is art/cup.png: adopted."
+    );
+    assert!(
+        n.cli
+            .as_deref()
+            .unwrap()
+            .ends_with("; or gp theme element keep mosshop hilltop cup --why TEXT --write"),
+        "{:?}",
+        n.cli
+    );
+    let text = crate::ladder::text(&l);
+    for line in [
+        " 8. Rebuilds: 7 of 8 pictures, not done",
+        "    note: 4 of 8 can be made again; 3 more are kept as shipped by decision",
+    ] {
+        assert!(
+            text.lines().any(|l| l == line),
+            "no line {line:?} in\n{text}"
+        );
+    }
+
+    // The cup kept too: Rebuilds is done, and still prints both numbers.
+    keep(&["cup"]);
+    let l = m.ladder();
+    assert_eq!(at(&l, "rebuilds"), (8, 8, true));
+    assert_eq!(
+        stage(&l, "rebuilds").notes[1..],
+        ["4 of 8 can be made again; 4 more are kept as shipped by decision"]
+    );
+    assert_ne!(first(&l), "rebuilds");
+
+    // The shelf's and the sign's files changed since their records: each
+    // is adopted and changed, and done in none of the four.
+    cat::png(&m.theme.join("art/shelf.png"), 8, 8, [7, 7, 7, 255]);
+    cat::png(&m.theme.join("art/sign.png"), 8, 8, [8, 8, 8, 255]);
+    let l = m.ladder();
+    assert_eq!(at(&l, "catalogue"), (8, 8, true));
+    assert_eq!(at(&l, "items"), (1, 2, false));
+    assert_eq!(at(&l, "blocks"), (1, 2, false));
+    assert_eq!(at(&l, "stale"), (6, 8, false));
+    assert_eq!(at(&l, "rebuilds"), (6, 8, false));
+    assert_eq!(kept_note(&l, "items"), None);
+    assert_eq!(kept_note(&l, "blocks"), None);
+    assert_eq!(
+        stage(&l, "rebuilds").not_done,
+        [
+            "art/sign.png (element sign): adopted",
+            "art/shelf.png (element shelf): adopted",
+        ]
+    );
+    assert_eq!(
+        stage(&l, "rebuilds").notes[1],
+        "4 of 8 can be made again; 2 more are kept as shipped by decision"
+    );
+    let stale = &stage(&l, "stale").not_done;
+    assert_eq!(stale.len(), 2, "{stale:?}");
+    assert!(
+        stale[0].starts_with("art/sign.png (element sign): the file changed since it was adopted"),
+        "{stale:?}"
     );
 }
 

@@ -6,7 +6,8 @@
 //! `gp-element 1`: where its pixels came from (`[source]`, one of four
 //! kinds), the steps that turn them into the theme's files (`[[step]]`, a
 //! closed set, one of which runs a kept script), the files it writes with
-//! their sha256 (`[[output]]`), and the approval. This module is the
+//! their sha256 (`[[output]]`), the approval, and for an adopted record
+//! the decision that it is kept as shipped (`[kept]`). This module is the
 //! format: it reads, writes and checks a record. It runs no step: gp-cli's
 //! `theme_ops` and `theme_script` do, for `gp theme element build` and
 //! `check`.
@@ -57,6 +58,65 @@ pub struct Record {
     pub fit: Option<FitRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
+    /// An adopted record only: the decision that its pictures are kept as
+    /// the theme ships them and counted, not made again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+}
+
+/// The decision that an adopted record's pictures are kept as shipped:
+/// who decided, when and why (the owner 2026-12-02: a picture may be kept
+/// as it ships and counted, not remade). It holds for the files as the
+/// record's hashes name them: a file that changed since is `adopted,
+/// changed`, and not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// Who decided, a word such as `owner`.
+    pub by: String,
+    /// The day of the decision, `YYYY-MM-DD`.
+    pub at: String,
+    /// Why, in words.
+    pub why: String,
+}
+
+/// Whether `s` is a day as a record writes one: `YYYY-MM-DD`, a month
+/// from 01 to 12 and a day from 01 to 31.
+pub fn date_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    let number = |r: std::ops::Range<usize>| s[r].parse::<u32>().unwrap_or(0);
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && digits(0..4)
+        && digits(5..7)
+        && digits(8..10)
+        && (1..=12).contains(&number(5..7))
+        && (1..=31).contains(&number(8..10))
+}
+
+impl Kept {
+    /// What is wrong with the table's own fields, each fault a line; empty
+    /// when it is sound.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.by.trim().is_empty() {
+            out.push("kept.by is empty: who decided, a word such as \"owner\"".to_owned());
+        }
+        if !date_ok(&self.at) {
+            out.push(format!("kept.at is {:?}, not a day as YYYY-MM-DD", self.at));
+        }
+        if self.why.trim().is_empty() {
+            out.push("kept.why is empty: why it is kept as shipped, in words".to_owned());
+        }
+        out
+    }
+
+    /// The decision in a line: `by owner on 2026-12-02: WHY`.
+    pub fn words(&self) -> String {
+        format!("by {} on {}: {}", self.by, self.at, self.why)
+    }
 }
 
 /// What an element's picture is to the theme, as a record may say it.
@@ -834,6 +894,40 @@ pub fn from_text(text: &str) -> Result<Record, String> {
         .map_err(|e| e.to_string().trim_end().to_owned())
 }
 
+/// A record's text with a `[kept]` table added at its end, where the
+/// table goes, and no other byte changed: what `gp theme element keep`
+/// writes. `text` must read as an adopted record with no such table and
+/// no fault, and the result must read as that record with the table, or
+/// this says why not.
+pub fn keep_text(text: &str, k: &Kept) -> Result<String, String> {
+    let mut r = from_text(text)?;
+    if !matches!(r.source, Source::Adopted(_)) {
+        return Err(format!(
+            "its source is {}, which gp makes again: only an adopted record is kept as shipped",
+            r.source.kind()
+        ));
+    }
+    if let Some(was) = &r.kept {
+        return Err(format!("it is kept as shipped already, {}", was.words()));
+    }
+    let table = toml::to_string(k).map_err(|e| e.to_string())?;
+    let mut out = text.to_owned();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("\n[kept]\n");
+    out.push_str(&table);
+    r.kept = Some(k.clone());
+    if let Some(w) = problems(&r).first() {
+        return Err(w.clone());
+    }
+    match from_text(&out) {
+        Ok(back) if back == r => Ok(out),
+        Ok(_) => Err("its file does not end where a [kept] table can be added".to_owned()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The record of element `id`, or why it can't be read.
 pub fn read(src: &Path, id: &str) -> Result<Record, String> {
     let f = record_path(src, id);
@@ -1296,6 +1390,15 @@ pub fn problems(r: &Record) -> Vec<String> {
             out.push("fit.min_iou is 0 to 1000 thousandths".to_owned());
         }
     }
+    if let Some(k) = &r.kept {
+        if !adopted {
+            out.push(format!(
+                "[kept] is for an adopted record, a picture kept as it ships by decision: this record's source is {}, which gp makes again",
+                r.source.kind()
+            ));
+        }
+        out.extend(k.problems());
+    }
     if let Some(a) = &r.approved {
         for o in &a.outputs {
             if !files.contains(o.file.as_str()) {
@@ -1611,6 +1714,7 @@ fn samples() -> Vec<Record> {
                     sha256: sha('4'),
                 }],
             }),
+            kept: None,
         },
         Record {
             id: "sign".into(),
@@ -1680,6 +1784,7 @@ fn samples() -> Vec<Record> {
             ],
             fit: None,
             approved: None,
+            kept: None,
         },
         Record {
             id: "floor".into(),
@@ -1755,6 +1860,7 @@ fn samples() -> Vec<Record> {
             outputs: vec![out("pieces/floor.png", "edge", 'a')],
             fit: None,
             approved: None,
+            kept: None,
         },
         Record {
             id: "door".into(),
@@ -1800,6 +1906,7 @@ fn samples() -> Vec<Record> {
             outputs: vec![out("pieces/door.png", SHIPPED, 'd')],
             fit: None,
             approved: None,
+            kept: None,
         },
     ]
 }
@@ -2027,6 +2134,120 @@ color = \"ffffff\"
             Vec::<String>::new()
         );
         assert_eq!(said("width = 1\n", "width = 8\n"), Vec::<String>::new());
+    }
+
+    /// GitHub issue 101, kept as shipped (the owner 2026-12-02): an
+    /// adopted record's `[kept]` table is written last, as a literal
+    /// here, and read back to the same bytes; a record without it is
+    /// written without it; keep_text adds the table to a record's text
+    /// and changes no other byte; a field the table does not have and a
+    /// missing one are refused when the file is read; and `problems`
+    /// names the table on a record of another kind, an empty `by` or
+    /// `why`, and an `at` that is no day.
+    #[test]
+    fn a_kept_table_round_trips_on_an_adopted_record_and_is_a_problem_on_another_kind() {
+        let [lamp, sign, floor, door] = <[Record; 4]>::try_from(samples()).unwrap();
+        let plain = to_text(&door).unwrap();
+        assert!(!plain.contains("kept"), "{plain}");
+        let k = Kept {
+            by: "owner".into(),
+            at: "2026-12-02".into(),
+            why: "The door stays as it ships: it reads well, and \"good enough\" was said.".into(),
+        };
+        let mut kept = door.clone();
+        kept.kept = Some(k.clone());
+        assert_eq!(problems(&kept), Vec::<String>::new());
+        let text = to_text(&kept).unwrap();
+        let table = "\n[kept]\nby = \"owner\"\nat = \"2026-12-02\"\nwhy = 'The door stays as it ships: it reads well, and \"good enough\" was said.'\n";
+        assert_eq!(text, format!("{plain}{table}"));
+        let back = from_text(&text).unwrap();
+        assert_eq!(back, kept);
+        assert_eq!(to_text(&back).unwrap(), text);
+        assert_eq!(k.words(), format!("by owner on 2026-12-02: {}", k.why));
+        // Added to the text it is the same file, and nothing before the
+        // table is touched, whatever is there.
+        assert_eq!(keep_text(&plain, &k).unwrap(), text);
+        let with_comment = plain.replace("[source]", "# kept by hand\n[source]");
+        assert_eq!(
+            keep_text(&with_comment, &k).unwrap(),
+            format!("{with_comment}{table}")
+        );
+        assert_eq!(
+            keep_text(plain.trim_end(), &k).unwrap(),
+            format!("{}\n{table}", plain.trim_end())
+        );
+        // Not twice, not on a record gp makes again, and not with a
+        // field that is wrong.
+        let e = keep_text(&text, &k).unwrap_err();
+        assert!(
+            e.starts_with("it is kept as shipped already, by owner on 2026-12-02: "),
+            "{e}"
+        );
+        for other in [&lamp, &sign, &floor] {
+            let e = keep_text(&to_text(other).unwrap(), &k).unwrap_err();
+            assert_eq!(
+                e,
+                format!(
+                    "its source is {}, which gp makes again: only an adopted record is kept as shipped",
+                    other.source.kind()
+                )
+            );
+        }
+        let no_day = Kept {
+            at: "yesterday".into(),
+            ..k.clone()
+        };
+        assert_eq!(
+            keep_text(&plain, &no_day).unwrap_err(),
+            "kept.at is \"yesterday\", not a day as YYYY-MM-DD"
+        );
+        // Refused when the file is read.
+        let e = from_text(&text.replace("by = \"owner\"\n", "")).unwrap_err();
+        assert!(e.contains("missing field `by`"), "{e}");
+        let e = from_text(&text.replace("\nat = ", "\nuntil = \"2027\"\nat = ")).unwrap_err();
+        assert!(e.contains("until"), "{e}");
+        // Problems: on another kind, and the table's own fields.
+        for other in [&lamp, &sign, &floor] {
+            let mut r = other.clone();
+            r.kept = Some(k.clone());
+            assert_eq!(
+                problems(&r),
+                [format!(
+                    "[kept] is for an adopted record, a picture kept as it ships by decision: this record's source is {}, which gp makes again",
+                    other.source.kind()
+                )],
+                "{}",
+                other.id
+            );
+        }
+        let mut r = door.clone();
+        r.kept = Some(Kept {
+            by: " ".into(),
+            at: "2026-13-02".into(),
+            why: String::new(),
+        });
+        assert_eq!(
+            problems(&r),
+            [
+                "kept.by is empty: who decided, a word such as \"owner\"",
+                "kept.at is \"2026-13-02\", not a day as YYYY-MM-DD",
+                "kept.why is empty: why it is kept as shipped, in words",
+            ]
+        );
+        for (day, ok) in [
+            ("2026-12-02", true),
+            ("2026-01-31", true),
+            ("2026-00-10", false),
+            ("2026-12-32", false),
+            ("2026-12-00", false),
+            ("26-12-02", false),
+            ("2026/12/02", false),
+            ("2026-12-2", false),
+            ("2026-12-02 ", false),
+            ("", false),
+        ] {
+            assert_eq!(date_ok(day), ok, "{day:?}");
+        }
     }
 
     /// A fit_box step's `by` is `height`, `box` or `stretch`, each written

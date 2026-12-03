@@ -100,6 +100,9 @@ pub(crate) struct Cat {
     remake: usize,
     #[serde(default)]
     remake_noted: usize,
+    /// How many are adopted pictures kept as shipped by decision.
+    #[serde(default)]
+    kept: usize,
     #[serde(default)]
     run: Option<PathBuf>,
     #[serde(default)]
@@ -110,6 +113,22 @@ pub(crate) struct Cat {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The catalogue's state of a picture its record keeps as shipped by
+/// decision (`[kept]`, written by `gp theme element keep`): the owner
+/// 2026-12-02, a picture may be kept as it ships and counted, not remade.
+/// Such a picture is done wherever a stage asks whether it can be made
+/// again. One whose file changed since is `adopted` with a stale reason,
+/// and is not this.
+const KEPT: &str = "kept";
+
+/// A stage's note for the kept pictures among the ones it counts done.
+fn kept_note(n: usize) -> String {
+    format!(
+        "{} kept as shipped by decision, and counted done",
+        plural(n, "is", "are")
+    )
 }
 
 /// The pose editor, as a place on the page.
@@ -413,11 +432,14 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
     })
 }
 
-/// Items: every item's picture has a prompt record that is approved.
+/// Items: every item's picture has a prompt record that is approved, or
+/// is kept as shipped by decision.
 fn items(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "does every item have a prompt record that is approved?";
     let all: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "item").collect();
+    let kept = all.iter().filter(|r| r.state == KEPT).count();
     let lacks = |r: &Pic| match (r.source.kind == "prompt", r.approved) {
+        _ if r.state == KEPT => String::new(),
         (false, _) => format!("its record's source is {}, not a prompt", r.source.kind),
         (true, false) => "its prompt record is not approved".to_owned(),
         (true, true) => String::new(),
@@ -435,6 +457,9 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
     );
     if all.is_empty() {
         s = s.note("no picture is classed item");
+    }
+    if kept > 0 {
+        s = s.note(kept_note(kept));
     }
     s.step(|| {
         let first = left[0];
@@ -479,11 +504,16 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
     })
 }
 
-/// Building blocks: every block's record, run again, gives its file.
+/// Building blocks: every block's record, run again, gives its file, or
+/// the block is kept as shipped by decision.
 fn blocks(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "does every building block's record, run again, give its file?";
     let all: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "block").collect();
-    let left: Vec<&&Pic> = all.iter().filter(|r| r.state != "complete").collect();
+    let kept = all.iter().filter(|r| r.state == KEPT).count();
+    let left: Vec<&&Pic> = all
+        .iter()
+        .filter(|r| r.state != "complete" && r.state != KEPT)
+        .collect();
     let lacks = |r: &Pic| {
         if r.detail.is_empty() {
             r.state.clone()
@@ -503,6 +533,9 @@ fn blocks(g: &str, t: &str, cat: &Cat) -> Stage {
     );
     if all.is_empty() {
         s = s.note("no picture is classed building block");
+    }
+    if kept > 0 {
+        s = s.note(kept_note(kept));
     }
     s.step(|| {
         let first = left[0];
@@ -538,10 +571,17 @@ fn blocks(g: &str, t: &str, cat: &Cat) -> Stage {
     })
 }
 
-/// Stale: no picture was made from something that changed since.
+/// Stale: no picture was made from something that changed since. A
+/// picture kept as shipped by decision is made from nothing gp reads, and
+/// is done; one whose file changed since it was adopted is not kept.
 fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "is every picture made from what its inputs are now?";
-    let left: Vec<&Pic> = cat.rows.iter().filter(|r| !r.stale.is_empty()).collect();
+    let left: Vec<&Pic> = cat
+        .rows
+        .iter()
+        .filter(|r| !r.stale.is_empty() && r.state != KEPT)
+        .collect();
+    let kept = cat.rows.iter().filter(|r| r.state == KEPT).count();
     let untold = cat.rows.iter().filter(|r| !r.untold.is_empty()).count();
     let mut s = Stage::counted(
         "stale",
@@ -563,6 +603,9 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
             })
             .collect(),
     );
+    if kept > 0 {
+        s = s.note(kept_note(kept));
+    }
     if untold > 0 {
         s = s.note(format!(
             "for {} the catalogue could not tell whether something changed, and {} counted as not stale (gp theme catalogue {g} {t} says why under `could not tell`)",
@@ -609,16 +652,18 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
 }
 
 /// Rebuilds: the catalogue's count of pictures that can be made again
-/// from what is kept, strict and with the gp-version note.
+/// from what is kept, strict and with the gp-version note, and with them
+/// the pictures kept as shipped by decision, which are done here and
+/// counted apart: the note always prints both numbers.
 fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
     let q = "can every picture be made again from what is kept?";
     let left: Vec<&Pic> = cat
         .rows
         .iter()
-        .filter(|r| r.state != "complete" && !r.lacks_only_gp)
+        .filter(|r| r.state != "complete" && !r.lacks_only_gp && r.state != KEPT)
         .collect();
     let adopted = left.iter().filter(|r| r.state == "adopted").count();
-    Stage::counted(
+    let mut s = Stage::counted(
         "rebuilds",
         name_of("rebuilds"),
         q,
@@ -637,29 +682,55 @@ fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
         cat.pictures
     ))
     .note(format!(
-        "{} adopted, kept as shipped, which gp cannot make again. Nothing records the owner's keep-as-shipped for a picture yet, so each counts as not done",
-        plural(adopted, "picture is", "pictures are")
-    ))
-    .step(|| {
+        "{} of {} can be made again; {} more {} kept as shipped by decision",
+        cat.remake + cat.remake_noted,
+        cat.pictures,
+        cat.kept,
+        if cat.kept == 1 { "is" } else { "are" }
+    ));
+    if adopted > 0 {
+        s = s.note(format!(
+            "{} adopted with no decision recorded, which gp cannot make again: each counts as not done until it has a record gp can run, or gp theme element keep records the decision that it stays as it ships",
+            plural(adopted, "picture is", "pictures are")
+        ));
+    }
+    s.step(|| {
         let first = left[0];
-        Next {
-            who: Who::Agent,
-            says: format!(
-                "List the pictures in state {} and give each a record gp can run again, then build it.",
-                first.state
-            ),
-            why: format!(
-                "{} of {} can be made again; the first that cannot is {}: {}.",
-                cat.pictures - left.len(),
-                plural(cat.pictures, "picture", "pictures"),
-                first.file,
-                first.state
-            ),
-            cli: Some(format!(
-                "gp theme catalogue {g} {t} --state {}, then gp theme element new {g} {t} ID --kind derived --out FILE --write, then gp theme element build {g} {t} ID --write",
-                first.state
-            )),
-            page: None,
+        let make = format!(
+            "gp theme catalogue {g} {t} --state {}, then gp theme element new {g} {t} ID --kind derived --out FILE --write, then gp theme element build {g} {t} ID --write",
+            first.state
+        );
+        let why = format!(
+            "{} of {} are done ({} can be made again, {} kept as shipped by decision); the first that is not is {}: {}.",
+            cat.pictures - left.len(),
+            plural(cat.pictures, "picture", "pictures"),
+            cat.remake + cat.remake_noted,
+            cat.kept,
+            first.file,
+            first.state
+        );
+        if first.state == "adopted" {
+            Next {
+                who: Who::Agent,
+                says: "List the pictures in state adopted and give each a record gp can run again, then build it. Where the owner decided a picture stays as it ships, write that decision into its record with gp theme element keep, which asks for the person's yes.".into(),
+                why,
+                cli: Some(format!(
+                    "{make}; or gp theme element keep {g} {t} {} --why TEXT --write",
+                    first.element.as_deref().unwrap_or("ID")
+                )),
+                page: None,
+            }
+        } else {
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "List the pictures in state {} and give each a record gp can run again, then build it.",
+                    first.state
+                ),
+                why,
+                cli: Some(make),
+                page: None,
+            }
         }
     })
 }

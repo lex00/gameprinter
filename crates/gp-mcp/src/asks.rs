@@ -1787,6 +1787,24 @@ pub fn says(n: &New) -> String {
         "dataset grade" => {
             "Read the answer key of a test set, which the work is graded against.".to_owned()
         }
+        "theme element keep" => {
+            let ids = values_of(n.values, "ids");
+            let which = match (v(&["plan"]), ids.is_empty()) {
+                (Some(plan), _) => format!("the elements of the plan {plan}"),
+                (None, true) => "the elements named".to_owned(),
+                (None, false) => ids.join(", "),
+            };
+            let theme = v(&["theme"])
+                .map(|t| format!(" of the theme {t}"))
+                .unwrap_or_default();
+            let why = v(&["why"])
+                .map(|w| format!(" Why: {w}"))
+                .unwrap_or_default();
+            format!(
+                "Write down, as decided by {}, that these pictures{theme}{of} are kept as they ship and counted, not made again: {which}.{why}",
+                v(&["by"]).unwrap_or("the owner")
+            )
+        }
         _ => {
             let about = brief(n.about);
             let lead = match n.needs {
@@ -1795,6 +1813,7 @@ pub fn says(n: &New) -> String {
                 Ask::Download => "Download a lot",
                 Ask::Replace => "Change or remove what is already in your games",
                 Ask::Script => "Run scripts kept in a theme's source folder on your machine",
+                Ask::Decide => "Write down a decision as yours",
             };
             if about.is_empty() {
                 format!("{lead}.")
@@ -2522,6 +2541,33 @@ mod tests {
         assert!(
             ll.chars().count() <= LINE_CHARS + 22 && ll.ends_with("..."),
             "{ll}"
+        );
+        // A decision kept as the person's: which pictures, whose, why.
+        let keep = |values: &[(String, String)]| {
+            says(&New {
+                command: "theme element keep",
+                needs: Ask::Decide,
+                ..new(&[], values)
+            })
+        };
+        assert_eq!(
+            keep(&s(&[
+                ("game", "rooftop"),
+                ("theme", "ink"),
+                ("ids", "wall"),
+                ("ids", "cup"),
+                ("why", "They read well."),
+            ])),
+            "Write down, as decided by the owner, that these pictures of the theme ink of rooftop are kept as they ship and counted, not made again: wall, cup. Why: They read well."
+        );
+        assert_eq!(
+            keep(&s(&[
+                ("game", "rooftop"),
+                ("theme", "ink"),
+                ("plan", "keep.json"),
+                ("by", "lead"),
+            ])),
+            "Write down, as decided by lead, that these pictures of the theme ink of rooftop are kept as they ship and counted, not made again: the elements of the plan keep.json."
         );
         // Paid generate cards: the picture or cells, the model, the cost.
         let paid = |args: &[&str], values: &[(String, String)], cost: Option<&str>| {
