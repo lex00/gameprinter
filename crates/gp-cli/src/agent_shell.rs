@@ -162,7 +162,7 @@ mod tests {
     use super::*;
 
     fn parsed(argv: &[&str]) -> (Command, ArgMatches) {
-        let cmd = <crate::Cli as clap::CommandFactory>::command();
+        let cmd = crate::steps::root().clone();
         let m = cmd
             .clone()
             .try_get_matches_from(argv)
@@ -300,7 +300,7 @@ mod tests {
             let (_, d) = decided(argv);
             assert_ne!(d, Decision::Run { writes: false }, "{argv:?}");
         }
-        let cmd = <crate::Cli as clap::CommandFactory>::command();
+        let cmd = crate::steps::root();
         for flags in [
             &["--measure"][..],
             &["--write-ignore", "m.toml"],
@@ -317,7 +317,7 @@ mod tests {
     /// help says the call writes nothing.
     #[test]
     fn each_read_only_flag_says_it_writes_nothing() {
-        let tree = crate::cli_tree::tree(&<crate::Cli as clap::CommandFactory>::command());
+        let tree = crate::cli_tree::tree(crate::steps::root());
         let commands = tree["commands"].as_array().unwrap();
         for (path, flags) in gp_mcp::policy::READS_WITH {
             let c = commands

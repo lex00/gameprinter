@@ -46,8 +46,11 @@ pub(crate) fn id_of(journey: &str, subject: Option<&str>, s: &Step, facts: &Valu
 /// 2 MB of stack in a debug build, which is all a thread from
 /// `std::thread::spawn` or a test has: once the tree had grown,
 /// journeys::tests::copies_are_found_where_the_tools_make_them, which gets
-/// here a few calls down, overflowed its stack.
-fn root() -> &'static clap::Command {
+/// here a few calls down, overflowed its stack. Every test and every
+/// thread that wants the tree takes it from here: on GitHub's Linux
+/// runners hints::tests::every_command_in_the_table_is_in_the_clap_tree,
+/// which built its own on the test's thread, overflowed on 2026-12-03.
+pub(crate) fn root() -> &'static clap::Command {
     static ROOT: OnceLock<clap::Command> = OnceLock::new();
     ROOT.get_or_init(|| {
         crate::deep_thread::spawn(crate::Cli::command)

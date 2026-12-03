@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::{Args, CommandFactory};
+use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -212,7 +212,7 @@ pub(crate) fn run(args: &ScorecardArgs, paths: &Paths) -> Result<Outcome> {
 /// Whether `gp model derive` is a command of this build. Looked up in the
 /// command tree, so the column starts working the day the command lands.
 fn derive_exists() -> bool {
-    crate::Cli::command()
+    crate::steps::root()
         .find_subcommand("model")
         .is_some_and(|m| m.find_subcommand("derive").is_some())
 }

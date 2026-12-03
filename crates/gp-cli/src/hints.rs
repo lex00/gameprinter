@@ -964,11 +964,7 @@ mod tests {
     #[test]
     fn every_command_in_the_table_is_in_the_clap_tree() {
         let mut all = BTreeSet::new();
-        paths(
-            &<crate::Cli as clap::CommandFactory>::command(),
-            "",
-            &mut all,
-        );
+        paths(crate::steps::root(), "", &mut all);
         let missing: Vec<&str> = ROWS
             .iter()
             .map(|r| r.cmd)

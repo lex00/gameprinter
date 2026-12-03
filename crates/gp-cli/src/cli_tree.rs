@@ -7,10 +7,10 @@ use std::any::TypeId;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{ArgAction, CommandFactory};
+use clap::ArgAction;
 use serde_json::{Value, json};
 
-use crate::{Cli, Outcome};
+use crate::Outcome;
 
 /// A value's kind, from its parser's type.
 fn value_type(arg: &clap::Arg) -> &'static str {
@@ -158,8 +158,8 @@ pub(crate) fn tree(cli: &clap::Command) -> Value {
 }
 
 pub(crate) fn run() -> Result<Outcome> {
-    let cli = Cli::command();
-    let tree = tree(&cli);
+    let cli = crate::steps::root();
+    let tree = tree(cli);
     let text = tree["commands"]
         .as_array()
         .into_iter()
@@ -183,7 +183,7 @@ mod tests {
     /// fails here until it is classified there.
     #[test]
     fn every_command_has_a_rule_in_gp_run_s_policy() {
-        let paths = runnable_paths(&Cli::command());
+        let paths = runnable_paths(crate::steps::root());
         let missing: Vec<&String> = paths
             .iter()
             .filter(|p| gp_mcp::policy::row(p).is_none())
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn the_tree_gives_arguments_with_their_kinds() {
-        let tree = tree(&Cli::command());
+        let tree = tree(crate::steps::root());
         let commands = tree["commands"].as_array().unwrap();
         let find = |p: &str| {
             commands

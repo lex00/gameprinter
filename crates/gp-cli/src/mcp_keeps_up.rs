@@ -12,7 +12,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use clap::CommandFactory;
 use serde_json::Value;
 
 /// Every named tool's name.
@@ -103,7 +102,7 @@ fn is_word(w: &str) -> bool {
 /// is the prose's ("gp_run runs reads"), and the rest is held as after
 /// `gp`.
 pub(crate) fn unknown_commands(text: &str) -> Vec<String> {
-    let mut root = crate::Cli::command();
+    let mut root = crate::steps::root().clone();
     root.build();
     let globals: BTreeSet<String> = root
         .get_arguments()

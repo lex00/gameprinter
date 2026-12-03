@@ -8,10 +8,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use clap::CommandFactory;
 use serde_json::json;
 
-use crate::{Cli, Outcome};
+use crate::Outcome;
 
 /// Top-level commands in the public set.
 const PUBLIC: &[&str] = &[
@@ -133,7 +132,7 @@ fn set_table(cmds: &[(String, String)]) -> String {
 }
 
 fn render() -> Result<String> {
-    render_of(&Cli::command())
+    render_of(crate::steps::root())
 }
 
 /// CLI.md as gp's commands give it, or an `Err` naming a command in
@@ -233,7 +232,9 @@ mod tests {
 
     #[test]
     fn a_command_in_neither_set_is_named() {
-        let bad = Cli::command().subcommand(clap::Command::new("brand-new"));
+        let bad = crate::steps::root()
+            .clone()
+            .subcommand(clap::Command::new("brand-new"));
         let err = render_of(&bad).unwrap_err().to_string();
         assert!(err.contains("brand-new"), "{err}");
     }
