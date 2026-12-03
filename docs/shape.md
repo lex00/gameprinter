@@ -148,8 +148,8 @@ Where the line stood at the end of 2026-12-03, read with the published gp built 
 | 5 | Holds | Issue 132 is closed (`fd313017`) |
 | 6 | Holds | `8ecaa4ed`, with its test |
 | 7 | Holds | Issue 126 is closed (`2ca6cff3`) |
-| 8 | Does not hold | `gp loop health` prints no PROBLEM line and one TROUBLE line of four rows. Their cause is the workers' expired login (see the faults above), which only the owner can renew. Issue 125's small part is done |
-| 9 | Not read to the end | The games check is green at its tip. The tools check was green at `58ee8d0e` and still running at `7dd3ae4d` when this was written |
+| 8 | Holds but for one row | `gp loop health` prints no PROBLEM line and one TROUBLE line of one row. That row was parked by the owner on 2026-12-01 against issue 43 and is theirs to close. Four other rows were closed with their causes: three by the workers' expired login (issue 135), which only the owner can renew, and one by a failed check that `7980e9b4` mended. Issue 125's small part is done |
+| 9 | Holds | GitHub's check is green on the tools repo at `7980e9b4` and on the games repo at its tip. It failed once on the way, at `9056ccca`, where a test overflowed its stack building gp's command tree on Linux; `7980e9b4` is the fix |
 | 10 | Holds as far as it was read | See the first paragraph for what was read again |
 
 ## Landed since
@@ -161,6 +161,7 @@ The pose batch landed on 2026-12-03 as `3ee243ba`, and `7dd3ae4d` changed what i
 - `gp theme pose drift` says what differs between the two places and exits 1 when a record, a picture a record names or a whole file does. Kept pictures that no pose record names are listed apart and are no difference.
 - `gp theme pose land --write` carries the ledger, the plan and the sheets file into the source, with a patch. Run once.
 - `gp theme pose refs` makes a pose's original and outline from the ROM and proves each against the sha256 its record names. Neither kind is kept in the source.
+- A pose is made again from a home made fresh from the source since `447c31d5`. Before it the enhance run failed there on the prompt files of the older sheet calls, which only the home that ran them holds. Shown once on the proving theme: the home's run folder moved aside, the home made from the source, one pose's original and outline made from the ROM, and one paid call with the approved picture's key and references. Still not possible in a fresh home: APPROVE, which pastes into a sheet that is not there, and `gp theme fit`. `poses/enhance.json` names the maker's folders by whole paths, so another machine's home is not covered.
 - `gp theme element repoint` names, and with `--write` moves, an element record's pose input to the pose's present pick. `--write` was not run on real data: nothing there was stale.
 - [theme-kit.md](theme-kit.md) has the section "Where a pose's record lives".
 
