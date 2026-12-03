@@ -189,9 +189,6 @@ pub fn know_sets(given: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// The games checkout, if there is one: `--games`, $GP_GAMES_DIR, the
-/// current folder or one above it when it holds a game (`GAME/roms.toml`),
-/// else a `games` folder beside one of those.
 /// The games checkout `gp serve --games` was given, for the parts of the
 /// server that find one as a command does.
 static SERVED_GAMES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -202,6 +199,11 @@ pub fn serve_games(games: &Path) {
     let _ = SERVED_GAMES.set(games.to_path_buf());
 }
 
+/// The games checkout, if there is one: `--games`, $GP_GAMES_DIR, gp
+/// serve's, else the current folder or the nearest one above it that holds
+/// a game (`GAME/roms.toml`). A game's folder has any name, so each folder
+/// on the way up is listed; from inside the machine's temp folder the way
+/// up ends below that folder ([`games_above`]).
 pub fn games_dir(given: Option<&Path>) -> Option<PathBuf> {
     if let Some(g) = given {
         return Some(g.to_path_buf());
@@ -212,18 +214,35 @@ pub fn games_dir(given: Option<&Path>) -> Option<PathBuf> {
     if let Some(g) = SERVED_GAMES.get() {
         return Some(g.clone());
     }
-    let holds_games = |d: &Path| {
-        fs::read_dir(d).is_ok_and(|rd| {
-            rd.filter_map(Result::ok)
-                .any(|e| e.path().join("roms.toml").is_file())
-        })
-    };
     let cwd = std::env::current_dir().ok()?;
     // Run from inside a games checkout, that checkout. A `games` folder
     // beside some other folder is never looked for: a command finds games
     // only where it was pointed.
+    let temp = std::env::temp_dir();
+    let temps = [temp.canonicalize().unwrap_or_else(|_| temp.clone()), temp];
+    games_above(&cwd, &temps, holds_a_game)
+}
+
+/// Whether a folder in `d` has a roms.toml. It lists `d` and looks into
+/// every entry.
+fn holds_a_game(d: &Path) -> bool {
+    fs::read_dir(d).is_ok_and(|rd| {
+        rd.filter_map(Result::ok)
+            .any(|e| e.path().join("roms.toml").is_file())
+    })
+}
+
+/// `cwd` or the nearest folder above it that `holds` a game. When `cwd` is
+/// in one of `temps` (the machine's temp folder, as named and with its
+/// links followed), that folder and the ones above it are not asked. Every
+/// program of the machine shares it, it can hold hundreds of thousands of
+/// entries, and `holds` looks into each one (GitHub issue 117). Games kept
+/// loose in it are no checkout.
+fn games_above(cwd: &Path, temps: &[PathBuf], holds: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let shared = |d: &Path| temps.iter().any(|t| cwd.starts_with(t) && t.starts_with(d));
     cwd.ancestors()
-        .find(|d| holds_games(d))
+        .take_while(|d| !shared(d))
+        .find(|d| holds(d))
         .map(Path::to_path_buf)
 }
 
@@ -685,6 +704,69 @@ mod tests {
             format!("[[source]]\nid = \"{id}\"\ntitle = \"A Test\"\nplatform = \"nes\"\nregion = \"ntsc\"\nsha256 = \"{sha}\"\nmapper = 0\nstatus = \"unverified\"\nevidence = \"made in a test\"\n"),
         )
         .unwrap();
+    }
+
+    /// GitHub issue 117: a test's home is in the machine's temp folder,
+    /// which held 195,000 entries, and every gp call there listed it.
+    #[test]
+    fn the_way_up_to_a_games_checkout_never_lists_the_temp_folder() {
+        let d = tempfile::tempdir().unwrap();
+        // A made-up temp folder, crowded, with a game loose in it.
+        let shared = d.path().join("shared");
+        for n in 0..40 {
+            fs::create_dir_all(shared.join(format!("other-{n}"))).unwrap();
+        }
+        games_with(&shared, "loose", &image(1));
+        let run = shared.join("run");
+        let work = run.join("person/work");
+        let games = run.join("games");
+        let levels = games.join("hop/levels");
+        let tools = run.join("tools");
+        for f in [&work, &levels, &tools] {
+            fs::create_dir_all(f).unwrap();
+        }
+        games_with(&games, "hop", &image(2));
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let holds = |f: &Path| {
+            asked.borrow_mut().push(f.to_path_buf());
+            holds_a_game(f)
+        };
+        let temps = [shared.clone()];
+
+        // A home with no checkout: every folder below the temp folder is
+        // asked, the temp folder and those above it are not.
+        assert_eq!(games_above(&work, &temps, holds), None);
+        assert_eq!(
+            *asked.borrow(),
+            [work.clone(), run.join("person"), run.clone()]
+        );
+        // From the checkout, a game's folder or below it, the checkout.
+        for from in [&games, &games.join("hop"), &levels] {
+            assert_eq!(
+                games_above(from, &temps, holds).as_ref(),
+                Some(&games),
+                "{}",
+                from.display()
+            );
+        }
+        // A folder beside the checkout finds none, as before.
+        assert_eq!(games_above(&tools, &temps, holds), None);
+        // The temp folder itself is not asked from inside it or from it.
+        assert_eq!(games_above(&shared, &temps, holds), None);
+        assert!(
+            asked.borrow().iter().all(|f| f.starts_with(&run)),
+            "{:?}",
+            asked.borrow()
+        );
+
+        // A working folder that is in no temp folder is asked all the way
+        // up, as before: the nearest folder that holds a game.
+        asked.borrow_mut().clear();
+        assert_eq!(games_above(&work, &[], holds), Some(shared.clone()));
+        assert_eq!(asked.borrow().last(), Some(&shared));
+        let elsewhere = [d.path().join("another-temp")];
+        assert_eq!(games_above(&work, &elsewhere, holds), Some(shared));
     }
 
     #[test]
