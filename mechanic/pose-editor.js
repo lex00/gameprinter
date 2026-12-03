@@ -39,9 +39,10 @@
 // bands are (pose-layers.js, fold).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead } from "./pose-refs.js";
+import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
+import * as remake from "./pose-remake.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -97,6 +98,9 @@ function card(pic, text, onClick, data = {}, title = "") {
 }
 
 let allPoses = [];
+// What the list says of the run: its own model, and what its newest
+// picture of each model cost (for the remake panel).
+let runSays = { run_model: "", credits: {} };
 // The rail: the theme's characters (the sprites with a pose that has a
 // record in the run) and every other sprite, each with its poses
 // (pose-refs.js, railParts); the cells of the approved poses made with
@@ -116,6 +120,7 @@ async function list() {
   const v = await r.json().catch(() => ({}));
   if (!r.ok) return none(v.error ?? `api/poses: ${r.status}`);
   allPoses = v.poses ?? [];
+  runSays = { run_model: v.run_model ?? "", credits: v.credits ?? {} };
   if (!allPoses.length) return none(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`);
   // A sprite is a label, split by character where the sheets name one
   // (a pose's words before its first colon, shared by two or more cells:
@@ -162,6 +167,20 @@ function drawRail() {
     b.addEventListener("click", () => { unfolded = key; markRail(); });
     head.append(b);
     ul.append(head);
+    // A character's poses can be made again together (pose-remake.js).
+    if (!other) {
+      const li = document.createElement("li");
+      li.className = "rail-remake";
+      li.dataset.key = key;
+      const r = document.createElement("button");
+      r.type = "button";
+      r.className = "btn s quiet";
+      r.textContent = REMAKE_OPEN;
+      r.title = `Opens the remake panel for ${label}'s ${ps.length === 1 ? "pose" : `${ps.length} poses`}: which to make again, the model and how many each. Nothing is sent until its paid button is pressed`;
+      r.addEventListener("click", () => void visit(null, false, { remake: "new", of: label }));
+      li.append(r);
+      ul.append(li);
+    }
     for (const p of ps) {
       const s = poseStatus(p, olderCells);
       const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, key, other: other ? "1" : "", status: s.key },
@@ -210,6 +229,9 @@ function markRail() {
     li.hidden = !counts.get(li.dataset.key) || (li.dataset.other === "1" && !otherOpen);
     li.querySelector("button").setAttribute("aria-expanded", String(everySprite || li.dataset.key === unfolded));
   }
+  // REMAKE... stands under its character's head while the character's
+  // poses show.
+  for (const li of ul.querySelectorAll("li.rail-remake")) li.hidden = !counts.get(li.dataset.key) || !(everySprite || li.dataset.key === unfolded);
   const o = $("pose-other");
   if (o) {
     o.parentElement.hidden = !rest;
@@ -784,6 +806,8 @@ function render(v) {
     ol.append(li);
   }
   drawResult(v);
+  // REMAKE... is for a pose the run has a record of.
+  $("pose-remake-open").hidden = !allPoses.some((p) => p.cell === v.cell && p.record);
   const m = v.making;
   $("pose-making").textContent = m?.state === "making" ? "MAKING..." : m?.state === "failed" ? `the last GENERATE failed: ${m.why ?? ""}` : "";
   $("pose-generate").disabled = !!v.approved || m?.state === "making";
@@ -1153,8 +1177,9 @@ async function fetchPose(cell) {
   return r.json();
 }
 
-async function openPose(cell) {
+async function openPose(cell, pick = null) {
   if ($("pose-box").classList.contains("full")) fullBox(false);
+  remake.hide();
   open = cell;
   picked = null;
   $("pose-ref-ask")?.remove();
@@ -1165,7 +1190,12 @@ async function openPose(cell) {
   if (mine) { unfolded = groupKey(mine.group, !mine.record); if (!mine.record) otherOpen = true; }
   markRail();
   document.title = `${cell} · ${theme()} poses`;
-  render(await fetchPose(cell));
+  const v = await fetchPose(cell);
+  // The address may name one of its candidates (OPEN THIS POSE of a
+  // remake's row): it is the one selected, as a click on it would make
+  // it, where it still has a picture.
+  if (pick && withPicture(v).some((c) => c.sha256 === pick)) picked = pick;
+  render(v);
   for (const id of ["pose-work", "pose-right"]) $(id).scrollTop = 0;
   $("pose-list").querySelector("li.rail-pose button.on")?.scrollIntoView({ block: "nearest" });
 }
@@ -1194,9 +1224,12 @@ async function route() {
   $("prompts-open").setAttribute("aria-pressed", String(at.prompts));
   $("poses-open").setAttribute("aria-current", at.prompts ? "false" : "page");
   if (at.prompts) { document.title = `${theme() || "No theme"} prompts`; await layers.listPrompts(); return; }
-  if (!allPoses.length && !(await list())) { closePose(); return; }
-  if (at.pose && allPoses.some((p) => p.cell === at.pose)) await openPose(at.pose);
+  if (!allPoses.length && !(await list())) { remake.hide(); closePose(); return; }
+  // The remake panel, in place of a pose's panels; the rail stays.
+  if (at.remake) { closePose(); remake.show(at); return; }
+  if (at.pose && allPoses.some((p) => p.cell === at.pose)) await openPose(at.pose, at.pick);
   else {
+    remake.hide();
     closePose();
     if (at.pose) say(`${theme()} has no pose ${at.pose}. Pick one of these.`);
   }
@@ -1205,8 +1238,8 @@ async function route() {
 /** Goes to a pose (null: the rail alone) or to the PROMPTS list: a new
  *  entry in the browser's history, so back returns to where this was
  *  pressed. */
-function visit(pose, prompts = false) {
-  const to = poseAddress(theme(), pose, prompts);
+function visit(pose, prompts = false, more = {}) {
+  const to = poseAddress(theme(), pose, prompts, more);
   if (to !== location.search) history.pushState(null, "", to);
   return route();
 }
@@ -1337,3 +1370,14 @@ layers.init({
   // A pose opened from the PROMPTS list: its address in the workspace.
   showPose: (cell) => visit(cell),
 });
+
+// The remake panel (pose-remake.js): a character's poses made again
+// beside what they have. REMAKE... in a pose's bar opens it on that pose.
+remake.init({
+  api, theme, thumb,
+  poses: () => allPoses,
+  run: () => runSays,
+  visit: (pose, more = {}) => visit(pose, false, more),
+  relist: () => list(),
+});
+$("pose-remake-open").addEventListener("click", () => { if (open) void visit(open, false, { remake: "new" }); });

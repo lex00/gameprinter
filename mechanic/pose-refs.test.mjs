@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead, REMAKE_OPEN, remakeTicks, remakeModel, remakeLabel, remakeCost, remakeBody, remakeState, remakeWords, remakeSays } from "./pose-refs.js";
 import { readFileSync } from "node:fs";
 
 // A made-up pose as api/poses/CELL gives it.
@@ -87,11 +87,11 @@ test("the pose workspace's address names the look and the pose, and reads back a
   assert.equal(poseAddress("chalk", "R02", true), "?page=poses&look=chalk&prompts=1");
   assert.equal(poseAddress("", null), "?page=poses");
   // A name with a space or an ampersand is one value.
-  assert.deepEqual(poseRoute(poseAddress("soft chalk & slate", "R 1")), { page: true, look: "soft chalk & slate", pose: "R 1", prompts: false });
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02"), { page: true, look: "chalk", pose: "R02", prompts: false });
-  assert.deepEqual(poseRoute("?page=poses&look=chalk"), { page: true, look: "chalk", pose: null, prompts: false });
+  assert.deepEqual(poseRoute(poseAddress("soft chalk & slate", "R 1")), { page: true, look: "soft chalk & slate", pose: "R 1", prompts: false, pick: null, remake: null, of: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: null, remake: null, of: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: null, of: null });
   // The PROMPTS list has no pose open.
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&prompts=1"), { page: true, look: "chalk", pose: null, prompts: true });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&prompts=1"), { page: true, look: "chalk", pose: null, prompts: true, pick: null, remake: null, of: null });
   // The screen page and the loop's page are not the workspace.
   assert.equal(poseRoute("?look=chalk").page, false);
   assert.equal(poseRoute("?page=loop").page, false);
@@ -387,4 +387,126 @@ test("an approved pose shows the line of its recipe, and an open one none", () =
   assert.equal(recipeOf({ ...v, approved: false }), null);
   assert.equal(recipeOf({ cell: "R02", approved: true }), null);
   assert.equal(recipeOf(null), null);
+});
+
+// The remake panel (GitHub issue 115, landing 5). A baker's four poses as
+// api/poses lists them: R01 is the look anchor of R02 and R03.
+const bakers = [
+  { cell: "R01", approved: true, record: true, made_with: "nano_banana_2.1", anchor_of: ["R02", "R03"] },
+  { cell: "R02", approved: true, record: true, made_with: "seedream5.5", anchor_of: [] },
+  { cell: "R03", approved: false, record: true, made_with: "seedream5.5", anchor_of: [] },
+  { cell: "R04", approved: false, record: true, made_with: "", anchor_of: [] },
+];
+
+test("the remake panel's address names the remake, and a pose's address the candidate selected", () => {
+  assert.equal(poseAddress("chalk", null, false, { remake: "new", of: "baker" }), "?page=poses&look=chalk&remake=new&of=baker");
+  assert.equal(poseAddress("chalk", "R02", false, { remake: "new" }), "?page=poses&look=chalk&pose=R02&remake=new");
+  assert.equal(poseAddress("chalk", null, false, { remake: "19a2n0" }), "?page=poses&look=chalk&remake=19a2n0");
+  assert.equal(poseAddress("chalk", "R02", false, { pick: "abc" }), "?page=poses&look=chalk&pose=R02&pick=abc");
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&remake=19a2n0"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "19a2n0", of: null });
+  assert.deepEqual(poseRoute(poseAddress("chalk", null, false, { remake: "new", of: "the old baker" })), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "new", of: "the old baker" });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&pick=abc"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: "abc", remake: null, of: null });
+  // A candidate is of a pose, a character of a remake, and the PROMPTS
+  // list has neither.
+  assert.equal(poseRoute("?page=poses&look=chalk&pick=abc").pick, null);
+  assert.equal(poseRoute("?page=poses&look=chalk&of=baker").of, null);
+  assert.equal(poseAddress("chalk", null, false, { pick: "abc", of: "baker" }), "?page=poses&look=chalk");
+  assert.equal(poseRoute("?page=poses&look=chalk&remake=new&prompts=1").remake, null);
+});
+
+test("a look anchor is unticked in a character's remake and takes no tick, and is made again only on its own", () => {
+  // Opened on the character: every pose ticked but the anchor, which is
+  // marked, unticked and takes no tick.
+  const all = remakeTicks(bakers);
+  assert.deepEqual(all.map((t) => [t.cell, t.ticked, t.off, t.anchor]), [["R01", false, true, 2], ["R02", true, false, 0], ["R03", true, false, 0], ["R04", true, false, 0]]);
+  assert.match(all[0].why, /R01 is a look anchor: 2 poses take their look from it \(R02, R03\), so it is made again only on its own/);
+  assert.ok(all[0].why.includes(REMAKE_OPEN));
+  assert.equal(all[1].why, "");
+  assert.deepEqual(all.map((t) => t.approved), [true, true, false, false]);
+  // Opened on a pose: that pose alone is ticked; the others can be, but
+  // the anchor.
+  const one = remakeTicks(bakers, "R03");
+  assert.deepEqual(one.map((t) => [t.cell, t.ticked, t.off]), [["R01", false, true], ["R02", false, false], ["R03", true, false], ["R04", false, false]]);
+  // Opened on the anchor: it alone, and no other pose takes a tick.
+  const anchor = remakeTicks(bakers, "R01");
+  assert.deepEqual(anchor.map((t) => [t.cell, t.ticked, t.off]), [["R01", true, false], ["R02", false, true], ["R03", false, true], ["R04", false, true]]);
+  assert.match(anchor[0].why, /their next calls copy its picked picture/);
+  assert.match(anchor[1].why, /R01 is a look anchor and is made again on its own/);
+  // One follower is one pose.
+  assert.match(remakeTicks([{ cell: "S01", anchor_of: ["S02"] }])[0].why, /1 pose takes their look from it \(S02\)/);
+  assert.deepEqual(remakeTicks(null), []);
+  assert.deepEqual(remakeTicks([{ cell: "T01" }]).map((t) => [t.ticked, t.off, t.anchor]), [[true, false, 0]]);
+});
+
+test("the remake's paid button says the poses and the calls, and the words beside it the credits", () => {
+  assert.equal(remakeLabel(12, 1), "REMAKE 12 POSES · 12 CALLS · PAID");
+  assert.equal(remakeLabel(1, 1), "REMAKE 1 POSE · 1 CALL · PAID");
+  assert.equal(remakeLabel(3, 2), "REMAKE 3 POSES · 6 CALLS · PAID");
+  assert.equal(remakeLabel(0, 4), "REMAKE 0 POSES · 0 CALLS · PAID");
+  // It is a paid label in the one form: what it does, and the tab.
+  assert.deepEqual(paidParts(remakeLabel(12, 1)), paidParts(paidLabel("REMAKE 12 POSES", 12)));
+  assert.equal(buttonClass(remakeLabel(2, 1)), buttonClass(paidLabel("GENERATE", 2)));
+  assert.equal(remakeCost(12, "seedream5.5", { "seedream5.5": 2 }), "about 24 credits: 12 calls to seedream5.5, whose last picture in this run cost 2");
+  assert.equal(remakeCost(1, "gpt_image_2", { gpt_image_2: 5 }), "about 5 credits: 1 call to gpt_image_2, whose last picture in this run cost 5");
+  assert.equal(remakeCost(3, "gen4_image", { "seedream5.5": 2 }), "3 calls to gen4_image: the run has no picture of that model to tell the credits by");
+  assert.equal(remakeCost(0, "seedream5.5", { "seedream5.5": 2 }), "tick at least one pose");
+});
+
+test("the remake starts on the model most of its poses were made with, and sends the ticked poses to it", () => {
+  assert.equal(remakeModel(bakers, "gpt_image_2"), "seedream5.5");
+  assert.equal(remakeModel([bakers[0]], "gpt_image_2"), "nano_banana_2.1");
+  // No pose says a model: the run's own; a tie: the first in the list.
+  assert.equal(remakeModel([bakers[3]], "gpt_image_2"), "gpt_image_2");
+  assert.equal(remakeModel([bakers[0], bakers[1]], ""), "nano_banana_2.1");
+  assert.equal(remakeModel([{ cell: "R09", made_with: "a model gp never had" }], "nor this"), "");
+  assert.equal(remakeModel(null), "");
+  assert.ok(MODELS.includes(remakeModel(bakers)));
+  // The body the route takes: the poses ticked, one model, the rounds.
+  assert.deepEqual(remakeBody(remakeTicks(bakers), "seedream5.5", 2), { cells: ["R02", "R03", "R04"], models: ["seedream5.5"], each: 2 });
+  const some = remakeTicks(bakers);
+  some[2].ticked = false;
+  assert.deepEqual(remakeBody(some, "gpt_image_2"), { cells: ["R02", "R04"], models: ["gpt_image_2"], each: 1 });
+  // The anchor on its own goes with the route's word for it.
+  assert.deepEqual(remakeBody(remakeTicks(bakers, "R01"), "nano_banana_2.1", 1), { cells: ["R01"], models: ["nano_banana_2.1"], each: 1, anchor: true });
+  // A tick that takes no press is never sent, whatever it says.
+  const forced = remakeTicks(bakers);
+  forced[0].ticked = true;
+  assert.deepEqual(remakeBody(forced, "seedream5.5").cells, ["R02", "R03", "R04"]);
+});
+
+test("a remake's row says waiting, making, made or failed with why, and each picture its outline score", () => {
+  assert.deepEqual(remakeState({ state: "waiting" }), { word: "WAITING", tone: "", why: "" });
+  assert.deepEqual(remakeState({ state: "making" }), { word: "MAKING", tone: "work", why: "" });
+  assert.deepEqual(remakeState({ state: "made", note: "the approved picture could not be put back into its cell" }), { word: "MADE", tone: "ok", why: "the approved picture could not be put back into its cell" });
+  assert.deepEqual(remakeState({ state: "failed", why: "gp serve restarted while it was being made" }), { word: "FAILED", tone: "warn", why: "gp serve restarted while it was being made" });
+  assert.deepEqual(remakeState({ state: "failed" }), { word: "FAILED", tone: "warn", why: "the route gave no reason" });
+  assert.equal(remakeState({ state: "held" }).word, "HELD");
+  assert.equal(remakeState(null).word, "UNKNOWN");
+  assert.equal(remakeWords("THE APPROVED", { sha256: "a", outline: 0.914, round: 3, model: "seedream5.5" }), "THE APPROVED · round 3 · seedream5.5 · outline 91%");
+  assert.equal(remakeWords("THE NEW ONE", { sha256: "b", outline: null, round: 4, model: "gpt_image_2" }), "THE NEW ONE · round 4 · gpt_image_2 · outline not measured");
+  assert.equal(remakeWords("THE APPROVED", null), "NOT APPROVED: an open pose");
+  assert.equal(remakeWords("THE NEW ONE", null), "no new picture yet");
+  const r = { id: "19a2n0", state: "making", calls: 4, poses: [{ state: "made" }, { state: "failed" }, { state: "making" }, { state: "waiting" }] };
+  assert.equal(remakeSays(r), "REMAKE 19a2n0: running · 1 of 4 made, 1 failed, 1 being made, 1 waiting · 4 paid calls");
+  assert.equal(remakeSays({ id: "19a2n0", state: "done", calls: 1, poses: [{ state: "made" }] }), "REMAKE 19a2n0: ended · 1 of 1 made · 1 paid call");
+});
+
+test("the remake panel is in the workspace with its paid button, and the page loads its module", () => {
+  const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
+  const from = html.indexOf('<section id="poses"'), to = html.indexOf("</section>", from);
+  const inside = html.slice(from, to);
+  for (const id of ["pose-remake", "remake-setup", "remake-poses", "remake-model", "remake-each", "remake-go", "remake-cost", "remake-says", "remake-rows", "remake-close", "pose-remake-open"]) {
+    assert.equal(html.split(`id="${id}"`).length - 1, 1, `${id} is written once`);
+    assert.ok(inside.includes(`id="${id}"`), `${id} is inside the workspace`);
+  }
+  assert.match(inside, /<button type="button" id="remake-go" class="btn paid" title="[^"]{12,}">/);
+  assert.match(inside, /id="pose-remake-open" class="btn quiet" title="[^"]{12,}">REMAKE\.\.\.</);
+  assert.equal(REMAKE_OPEN, "REMAKE...");
+  const editor = readFileSync(new URL("./pose-editor.js", import.meta.url), "utf8");
+  assert.ok(editor.includes('from "./pose-remake.js"'));
+  // The panel approves nothing: its module posts to the remake route alone.
+  const panel = readFileSync(new URL("./pose-remake.js", import.meta.url), "utf8");
+  assert.deepEqual([...panel.matchAll(/method: "POST"/g)].length, 1);
+  assert.ok(panel.includes('ed.api("/remake")'));
+  assert.ok(!/\/approve|\/unlock|\/generate/.test(panel));
 });

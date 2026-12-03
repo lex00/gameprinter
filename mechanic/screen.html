@@ -115,6 +115,7 @@
         <div id="pose-bar">
           <button type="button" id="pose-generate" class="btn paid" data-paid="GENERATE" title="Keeps this prompt as the pose's and makes the pose again, alone, through gp theme generate: one paid call for each model ticked, in the run's ledger. Its result is a new candidate"><span class="what">GENERATE · 1 CALL</span><span class="sep"> · </span><span class="paid-tab">PAID</span></button>
           <button type="button" id="pose-approve" class="btn primary" title="Puts the picked candidate into the theme and locks the pose: no later round or fit changes it. No call is made">APPROVE</button>
+          <button type="button" id="pose-remake-open" class="btn quiet" title="Opens the remake panel on this pose: it is made again beside what it has, a new candidate, and stays approved if it is. Nothing is sent until the panel's paid button is pressed">REMAKE...</button>
           <span id="pose-making" aria-live="polite"></span>
         </div>
        </div>
@@ -134,6 +135,33 @@
         </div>
         <p id="pose-refs"></p>
        </div>
+      </div>
+      <!-- The remake panel (pose-remake.js), at &remake=new or &remake=ID:
+           a character's poses made again beside what they have. Before
+           anything is sent, which poses, the model and how many each;
+           then a row for each pose, the approved picture beside the new
+           one. Nothing is approved from here. -->
+      <div id="pose-remake" class="panel" hidden>
+        <div id="remake-work" class="panel-body">
+          <h3 id="remake-head"></h3>
+          <div id="remake-setup" hidden>
+            <p id="remake-about">Each pose ticked is made again with the words and the references it keeps now. An approved pose stays approved: its new picture is one more candidate beside the approved one.</p>
+            <ol id="remake-poses"></ol>
+          </div>
+          <p id="remake-says" aria-live="polite"></p>
+          <ol id="remake-rows"></ol>
+        </div>
+        <div id="remake-bar">
+          <label class="pick" title="The model every ticked pose is sent to. It starts on the one most of them were made with">MODEL
+            <select id="remake-model" class="field" aria-label="The model the poses are sent to"></select>
+          </label>
+          <label class="pick" title="How many pictures are made of each pose, one after another: each is one more paid call a pose">EACH
+            <select id="remake-each" class="field" aria-label="How many pictures of each pose"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+          </label>
+          <button type="button" id="remake-go" class="btn paid" title="Makes each ticked pose again, one paid call a pose and a round, in the run's ledger. Each result is a new candidate beside what the pose has; no pose is approved or unlocked by it"><span class="what">REMAKE 0 POSES · 0 CALLS</span><span class="sep"> · </span><span class="paid-tab">PAID</span></button>
+          <span id="remake-cost"></span>
+          <button type="button" id="remake-close" class="btn quiet" title="Leaves this panel for the pose or the list it was opened from. Nothing is sent; a remake that runs goes on, and its address shows it again">CLOSE</button>
+        </div>
       </div>
     </section>
     <!-- The theme's prompt layers (pose-layers.js): every layer with the

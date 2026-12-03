@@ -19,20 +19,132 @@
  *  one pose open (`pose`), or its PROMPTS list (`prompts`). A query on the
  *  mechanic page's own address, so a reload stays where it was and the
  *  browser's back and forward go between poses. */
-export function poseAddress(theme, pose = null, prompts = false) {
+export function poseAddress(theme, pose = null, prompts = false, more = {}) {
   const q = new URLSearchParams({ page: "poses" });
   if (theme) q.set("look", theme);
   if (prompts) q.set("prompts", "1");
-  else if (pose) q.set("pose", pose);
+  else {
+    if (pose) q.set("pose", pose);
+    // A pose opened with one of its candidates selected (`pick`), and the
+    // remake panel (`remake`: "new" before anything is sent, with `of`
+    // the character it is for, then the remake's id).
+    if (pose && more.pick) q.set("pick", more.pick);
+    if (more.remake) q.set("remake", more.remake);
+    if (more.remake && more.of) q.set("of", more.of);
+  }
   return `?${q}`;
 }
 
 /** What an address's query asks of the pose workspace: {page (it is the
- *  workspace's), look, pose, prompts}. */
+ *  workspace's), look, pose, prompts, pick, remake, of}. */
 export function poseRoute(search) {
   const q = new URLSearchParams(search);
   const prompts = q.get("prompts") === "1";
-  return { page: q.get("page") === "poses", look: q.get("look") ?? "", pose: prompts ? null : q.get("pose") || null, prompts };
+  const pose = prompts ? null : q.get("pose") || null;
+  const remake = prompts ? null : q.get("remake") || null;
+  return { page: q.get("page") === "poses", look: q.get("look") ?? "", pose, prompts, pick: pose ? q.get("pick") || null : null, remake, of: remake ? q.get("of") || null : null };
+}
+
+// The remake panel (GitHub issue 115, landing 5): a character's poses made
+// again beside what they have, through POST api/poses/remake.
+
+/** The word that opens the remake panel, on a character's head in the
+ *  rail and in a pose's bar. */
+export const REMAKE_OPEN = "REMAKE...";
+
+/**
+ * The poses the remake panel lists, each with its tick: `poses` are a
+ * character's lines of api/poses, `from` the pose the panel was opened on
+ * (null: opened on the character). A look anchor (a pose others take
+ * their look from, `anchor_of`) is made again only on its own, since each
+ * of those poses' next calls copies whatever it becomes: opened on the
+ * character it is unticked and takes no tick; opened on the anchor itself
+ * it alone is ticked and no other pose takes one. Opened on any other
+ * pose, that pose alone is ticked and the rest can be.
+ * Each: {cell, approved, anchor (how many follow it), ticked, off, why}.
+ */
+export function remakeTicks(poses, from = null) {
+  const list = poses ?? [];
+  const follows = (p) => (Array.isArray(p.anchor_of) ? p.anchor_of.length : 0);
+  const fromAnchor = !!from && list.some((p) => p.cell === from && follows(p) > 0);
+  return list.map((p) => {
+    const anchor = follows(p), mine = p.cell === from;
+    const n = anchor === 1 ? "1 pose takes" : `${anchor} poses take`;
+    let ticked = from ? mine : !anchor, off = false, why = "";
+    if (anchor && !mine) {
+      ticked = false;
+      off = true;
+      why = `${p.cell} is a look anchor: ${n} their look from it (${p.anchor_of.join(", ")}), so it is made again only on its own. Open ${p.cell} and press ${REMAKE_OPEN} there`;
+    } else if (fromAnchor && !mine) {
+      off = true;
+      why = `${from} is a look anchor and is made again on its own: open this pose, or its character, to make ${p.cell} again`;
+    } else if (anchor) {
+      why = `${p.cell} is a look anchor: ${n} their look from it (${p.anchor_of.join(", ")}), and their next calls copy its picked picture, which a new candidate does not change until it is approved`;
+    }
+    return { cell: p.cell, approved: !!p.approved, anchor, ticked, off, why };
+  });
+}
+
+/** The model the remake panel starts on: the one most of the ticked poses
+ *  were made with (`made_with`; the first such in the list's order on a
+ *  tie), else the run's own; "" when neither is a model the bar offers.
+ *  For one pose it is that pose's own, as its bar ticks it. */
+export function remakeModel(poses, runModel = "", models = MODELS) {
+  const n = new Map();
+  for (const p of poses ?? []) if (p.made_with && models.includes(p.made_with)) n.set(p.made_with, (n.get(p.made_with) ?? 0) + 1);
+  let best = "";
+  for (const [m, k] of n) if (k > (n.get(best) ?? 0)) best = m;
+  return best || (models.includes(runModel) ? runModel : "");
+}
+
+/** The remake's paid button: what it makes and how many paid calls, one a
+ *  pose and a round, in the one form paid buttons have. */
+export function remakeLabel(poses, each = 1) {
+  return paidLabel(`REMAKE ${poses} ${poses === 1 ? "POSE" : "POSES"}`, poses * each);
+}
+
+/** What the remake's calls cost, said beside its button: from the run's
+ *  newest picture of the model (`credits`, by model), or that the run has
+ *  none to tell by. */
+export function remakeCost(calls, model, credits = {}) {
+  const one = credits?.[model];
+  if (!calls) return "tick at least one pose";
+  if (!Number.isFinite(one)) return `${calls === 1 ? "1 call" : `${calls} calls`} to ${model}: the run has no picture of that model to tell the credits by`;
+  return `about ${calls * one} credits: ${calls === 1 ? "1 call" : `${calls} calls`} to ${model}, whose last picture in this run cost ${one}`;
+}
+
+/** The body POST api/poses/remake takes: the poses ticked, the one model,
+ *  how many rounds each, and `anchor` when the one pose is a look anchor
+ *  (the route refuses an anchor with no picked picture without it). */
+export function remakeBody(ticks, model, each = 1) {
+  const on = (ticks ?? []).filter((t) => t.ticked && !t.off);
+  return { cells: on.map((t) => t.cell), models: [model], each, ...(on.some((t) => t.anchor) ? { anchor: true } : {}) };
+}
+
+/** A remake's row for one pose, from its entry of GET api/poses/remake/ID:
+ *  {word, tone, why}, the tone a tag's of ui.css. */
+export function remakeState(p) {
+  const words = { waiting: ["WAITING", ""], making: ["MAKING", "work"], made: ["MADE", "ok"], failed: ["FAILED", "warn"] };
+  const [word, tone] = words[p?.state] ?? [String(p?.state ?? "UNKNOWN").toUpperCase(), ""];
+  return { word, tone, why: p?.state === "failed" ? (p.why ?? "the route gave no reason") : (p?.note ?? "") };
+}
+
+/** A remake picture's words under it: which it is, its round and model,
+ *  and its outline score, or that none was measured. */
+export function remakeWords(what, pic) {
+  if (!pic) return what === "THE APPROVED" ? "NOT APPROVED: an open pose" : "no new picture yet";
+  const o = Number.isFinite(pic.outline) ? `outline ${Math.round(pic.outline * 100)}%` : "outline not measured";
+  return `${what} · round ${pic.round} · ${pic.model} · ${o}`;
+}
+
+/** The line over a remake's rows: how far it is. */
+export function remakeSays(r) {
+  const ps = r?.poses ?? [], n = (s) => ps.filter((p) => p.state === s).length;
+  const parts = [`${n("made")} of ${ps.length} made`];
+  if (n("failed")) parts.push(`${n("failed")} failed`);
+  if (n("making")) parts.push(`${n("making")} being made`);
+  if (n("waiting")) parts.push(`${n("waiting")} waiting`);
+  return `REMAKE ${r?.id ?? ""}: ${r?.state === "done" ? "ended" : "running"} · ${parts.join(", ")} · ${r?.calls === 1 ? "1 paid call" : `${r?.calls ?? 0} paid calls`}`;
 }
 
 /** The rail's filter: each choice by its key and its words. */

@@ -1145,6 +1145,10 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/pose-layers.js") => {
             page("pose-layers.js", "text/javascript; charset=utf-8")
         }
+        // The remake panel (GitHub issue 115, landing 5).
+        ("GET" | "HEAD", "/pose-remake.js") => {
+            page("pose-remake.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/api/themes") => Ok(Response::json(&themes(s))),
         // THEMES's own routes (crate::theme_serve).
         (_, p) if p.starts_with("/api/themes/") && s.rebuild.is_some() => {
@@ -1943,12 +1947,68 @@ fn poses_route(
         // characters' poses from every other sprite of the game (landing
         // 4). `run_model` is the model the run's own calls go to.
         ("GET" | "HEAD", [""]) => {
+            // For the remake panel (landing 5): `made_with`, the model of
+            // the pose's approved recipe, else of its picked candidate, else
+            // of its last; `anchor_of`, the poses that take their look from
+            // it (a look anchor has some); and `credits`, what the run's
+            // newest picture of each model cost.
             let mut v = pose::list(&run);
+            let cells: Vec<String> = v["poses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p["cell"].as_str().map(str::to_owned))
+                .collect();
+            let looks: Vec<(String, Option<String>)> = cells
+                .iter()
+                .map(|c| (c.clone(), pose::look_of(&run, c)))
+                .collect();
+            let mut credits: BTreeMap<String, (u64, u32)> = BTreeMap::new();
             for p in v["poses"].as_array_mut().into_iter().flatten() {
                 let cell = p["cell"].as_str().unwrap_or_default().to_owned();
+                let record = pose::read(&run, &cell);
+                let cands = pose::candidates(&run, &cell);
+                for c in &cands {
+                    let at = credits.entry(c.model.clone()).or_insert((0, c.credits));
+                    if c.made_ms >= at.0 {
+                        *at = (c.made_ms, c.credits);
+                    }
+                }
+                let recipe = record
+                    .as_ref()
+                    .filter(|r| r.approved)
+                    .and_then(|r| r.approved_recipe.as_ref())
+                    .map(|a| a.model.clone())
+                    .filter(|m| POSE_MODELS.contains(&m.as_str()));
+                let picked = record
+                    .as_ref()
+                    .map(|r| r.picked.clone())
+                    .unwrap_or_default();
+                let made_with = recipe
+                    .or_else(|| {
+                        cands
+                            .iter()
+                            .find(|c| !picked.is_empty() && c.sha256 == picked)
+                            .map(|c| c.model.clone())
+                    })
+                    .or_else(|| cands.last().map(|c| c.model.clone()))
+                    .unwrap_or_default();
+                let anchor_of: Vec<&String> = looks
+                    .iter()
+                    .filter(|(c, l)| *c != cell && l.as_deref() == Some(cell.as_str()))
+                    .map(|(c, _)| c)
+                    .collect();
                 p["making"] = json!(making_now(&run, &cell));
-                p["record"] = json!(pose::read(&run, &cell).is_some());
+                p["record"] = json!(record.is_some());
+                p["made_with"] = json!(made_with);
+                p["anchor_of"] = json!(anchor_of);
             }
+            v["credits"] = json!(
+                credits
+                    .into_iter()
+                    .map(|(m, (_, c))| (m, c))
+                    .collect::<BTreeMap<String, u32>>()
+            );
             v["run_model"] = json!(run_model(&run));
             Response::json(&v)
         }
@@ -5474,7 +5534,15 @@ mod tests {
             page.contains("\"./pose-refs.js\"")
                 && page.contains("\"./pose-parts.js\"")
                 && page.contains("\"./pose-layers.js\"")
+                && page.contains("\"./pose-remake.js\"")
         );
+        // The remake panel's module, whose decisions pose-refs.test.mjs
+        // holds, is served as the others are.
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(d.path().join("repo/mechanic/pose-remake.js"), "the panel").unwrap();
+        let (status, _, body) = call(&srv, "GET", "/pose-remake.js", None);
+        assert_eq!((status, body.as_str()), (200, "the panel"));
     }
 
     /// A server over a temp home with the session `walk` open and a quest
@@ -7056,6 +7124,63 @@ mod tests {
         // No enhance options: no model to name, and the list still answers.
         fs::remove_file(crate::theme_generate::enhance_args_path(&run)).unwrap();
         assert_eq!(list()["run_model"], json!(""));
+    }
+
+    /// GitHub issue 115, landing 5: the list gives the remake panel what
+    /// it asks before any call: the model each pose was made with, the
+    /// poses that take their look from it, and what the run's newest
+    /// picture of each model cost.
+    #[test]
+    fn the_pose_list_says_each_poses_model_its_followers_and_the_models_credits() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let list = || -> Value {
+            let (st, b) = get(&srv, "/api/poses?look=chalk");
+            assert_eq!(st, 200);
+            serde_json::from_str(&b).unwrap()
+        };
+        let of = |v: &Value, cell: &str, k: &str| -> Value {
+            v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["cell"] == cell)
+                .unwrap()[k]
+                .clone()
+        };
+        // R01 has one candidate, of seedream5.5 for 2 credits; R02 none.
+        let v = list();
+        assert_eq!(of(&v, "R01", "made_with"), json!("seedream5.5"));
+        assert_eq!(of(&v, "R02", "made_with"), json!(""));
+        assert_eq!(of(&v, "R01", "anchor_of"), json!([]));
+        assert_eq!(v["credits"], json!({"seedream5.5": 2}));
+        // A later candidate of another model for R01: the last one's model
+        // is the pose's, and each model keeps its newest picture's credits.
+        let pic = d.path().join("b.png");
+        fs::write(&pic, b"second").unwrap();
+        let made = pose::Made {
+            model: "gpt_image_2",
+            credits: 5,
+            outline: None,
+            prompt: "Redraw @orig in chalk.",
+            refs: vec!["orig".into()],
+        };
+        let second = pose::add_candidate(&run, "R01", &pic, &made).unwrap();
+        let v = list();
+        assert_eq!(of(&v, "R01", "made_with"), json!("gpt_image_2"));
+        assert_eq!(v["credits"], json!({"gpt_image_2": 5, "seedream5.5": 2}));
+        // The picked candidate's model comes before the last one's.
+        let first = pose::candidates(&run, "R01")[0].sha256.clone();
+        assert_ne!(first, second.sha256);
+        pose::approve(&run, "R01", Some(&first)).unwrap();
+        assert_eq!(of(&list(), "R01", "made_with"), json!("seedream5.5"));
+        // R02 takes its look from R01: R01 is a look anchor, of R02.
+        fs::write(pose::refs_path(&run, "R02"), r#"{"look":"R01"}"#).unwrap();
+        let v = list();
+        assert_eq!(of(&v, "R01", "anchor_of"), json!(["R02"]));
+        assert_eq!(of(&v, "R02", "anchor_of"), json!([]));
     }
 
     #[test]

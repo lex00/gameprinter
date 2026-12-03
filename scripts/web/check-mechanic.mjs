@@ -2126,8 +2126,10 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   // candidates were pruned. R05 takes its look from R04, so R04 is a look
   // anchor. The mason's and the carter's poses have records in the run;
   // the lamp's four have none.
-  const tried = { R01: 11, R02: 22, R04: 4, T04: 0 };
-  const picked = {};
+  // R03, approved on its second candidate, has a first one too, which the
+  // remake's canned reply names as its new picture.
+  const tried = { R01: 11, R02: 22, R03: 2, R04: 4, T04: 0 };
+  const picked = {}, shas = {};
   for (const c of cells) {
     const size = c.size[0] * 4, tall = c.size[1] * 4, words = c.cell === "R02" ? long : short;
     const original = disc(size, tall);
@@ -2140,6 +2142,7 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
       if (!gone) put(`poses/${c.cell}/${sha(pic)}.png`, pic);
       lines.push(JSON.stringify({ sha256: sha(pic), round, model: c.cell === "R01" && round === n ? "gemini_image3.1_flash" : "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig", "outline"], made_ms: round, ...(gone ? { pruned: true } : {}) }));
       picked[c.cell] = sha(pic);
+      (shas[c.cell] ??= []).push(sha(pic));
     }
     put(`poses/${c.cell}.candidates.jsonl`, lines.length ? `${lines.join("\n")}\n` : "");
     if (c.label === "lamp") continue;
@@ -2407,6 +2410,175 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   if (!(await page.evaluate(() => document.querySelector("#pose-panel").hidden))) fail("a pose the theme has not opened a panel");
   ok(`a pose's address opens it (R03, approved, its sprite's 20 poses unfolded in the rail, the tab named "${r3.tab}"); the filter shows the 2 approved poses and the 24 open ones with a record, the 4 others behind their head; a sprite's head unfolds its poses and leaves the open pose; an address for a pose the theme has not says so`);
 
+  // The remake panel (GitHub issue 115, landing 5). Every request to a
+  // remake or a generate route that is not a read is answered here, by a
+  // stand-in, and never reaches gp serve: no paid call goes out. The
+  // remake's reads are answered from a canned reply too, first as it runs
+  // and then as it ended.
+  const remakeId = "check1n0";
+  const stoodIn = [];
+  let ended = false;
+  const mason = cells.filter((c) => c.label === "mason").map((c) => c.cell);
+  const cannedPicture = (cell, s, round) => ({ sha256: s, outline: 0.9, round, model: "seedream5.5" });
+  const canned = (cellsSent) => ({
+    id: remakeId, state: ended ? "done" : "making", started_ms: 1, calls: cellsSent.length,
+    poses: cellsSent.map((cell, i) => {
+      const approved = cell === "R03" ? cannedPicture(cell, picked.R03, 2) : null;
+      // R02 fails; R03's new picture is its first candidate; every other
+      // pose's is its last.
+      const fresh = cell === "R02" ? null : cannedPicture(cell, cell === "R03" ? shas.R03[0] : picked[cell], 3);
+      const state = !ended ? (i < 4 ? "making" : "waiting") : cell === "R02" ? "failed" : "made";
+      return { cell, state, why: state === "failed" ? "the image service refused the picture: made up for this check" : null, approved, new: ended ? fresh : null, calls: [{ model: "seedream5.5", state, why: null, new: ended ? fresh : null }], note: null };
+    }),
+  });
+  let cannedCells = [];
+  const paidStandIn = async (route) => {
+    const req = route.request(), url = new URL(req.url());
+    if (req.method() === "GET") {
+      if (url.pathname.endsWith(`/remake/${remakeId}`)) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canned(cannedCells)) });
+      return route.continue();
+    }
+    const body = JSON.parse(req.postData() ?? "{}");
+    stoodIn.push({ path: url.pathname.split("/api/poses")[1], body });
+    if (url.pathname.endsWith("/remake")) { cannedCells = body.cells ?? []; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canned(cannedCells)) }); }
+    return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "this check answers every generate itself" }) });
+  };
+  await page.route(/\/api\/poses\/(remake|[^/?]+\/generate)(\/[^?]*)?(\?|$)/, paidStandIn);
+  const panel = () => page.evaluate(() => {
+    const seen = (e) => !!e && e.checkVisibility() && e.getBoundingClientRect().height > 0;
+    const rect = (s) => { const e = document.querySelector(s); if (!seen(e)) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; };
+    return {
+      shown: seen(document.querySelector("#pose-remake")), pose: seen(document.querySelector("#pose-centre")), rail: seen(document.querySelector("#pose-list")),
+      head: document.querySelector("#remake-head").textContent, says: document.querySelector("#remake-says").textContent,
+      ticks: [...document.querySelectorAll("#remake-poses li")].map((li) => { const c = li.querySelector("input"); return { cell: li.dataset.cell, on: c.checked, off: c.disabled, tags: [...li.querySelectorAll(".tag")].map((t) => t.textContent), title: li.querySelector("label").title }; }),
+      model: document.querySelector("#remake-model").value, each: document.querySelector("#remake-each").value,
+      go: (() => { const b = document.querySelector("#remake-go"); return { text: b.textContent, off: b.disabled, paid: b.classList.contains("paid"), tab: b.querySelector(".paid-tab")?.textContent ?? "", seen: seen(b) }; })(),
+      cost: document.querySelector("#remake-cost").textContent,
+      rows: [...document.querySelectorAll("#remake-rows li")].map((li) => ({
+        cell: li.dataset.cell, state: li.dataset.state, tag: li.querySelector(".head .tag").textContent, why: li.querySelector(".why")?.textContent ?? "",
+        pictures: [...li.querySelectorAll("figure")].map((f) => { const i = f.querySelector("img"); return { kind: f.className, sha: f.dataset.sha ?? "", words: f.querySelector("figcaption").textContent, drawn: !!i && i.complete && i.naturalWidth > 0, h: i ? Math.round(i.getBoundingClientRect().height) : 0, w: i ? Math.round(i.getBoundingClientRect().width) : 0, natural: i ? i.naturalHeight : 0 }; }),
+        buttons: [...li.querySelectorAll("button")].map((b) => b.textContent), kept: li.dataset.kept,
+      })),
+      doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], win: [window.innerWidth, window.innerHeight], scrolled: window.scrollY + document.documentElement.scrollTop,
+      bar: rect("#remake-bar"), box: rect("#pose-remake"), railBox: rect("#pose-rail"),
+    };
+  });
+  const oneWindow = (what, p) => { if (p.doc[0] !== p.win[0] || p.doc[1] !== p.win[1] || p.scrolled !== 0 || !p.bar || p.bar.bottom > p.win[1] || !p.railBox || p.railBox.right > p.box.left + 1) fail(`${what}: the document is ${p.doc.join("x")} in a window of ${p.win.join("x")}, the panel's bar ${JSON.stringify(p.bar)}, the rail ${JSON.stringify(p.railBox)} beside ${JSON.stringify(p.box)}`); };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}`);
+  await until("the workspace's rail", () => page.isVisible("#pose-list li.rail-pose"));
+  // On a character's head in the rail: the panel opens with its poses.
+  const sentBefore = sent.length;
+  const railRemake = await page.evaluate(() => [...document.querySelectorAll("#pose-list li.rail-remake")].filter((li) => li.offsetParent).map((li) => [li.dataset.key, li.querySelector("button").textContent]));
+  if (!same(railRemake, [["c:mason", "REMAKE..."], ["c:carter", "REMAKE..."]])) fail(`REMAKE... on the rail's heads: ${JSON.stringify(railRemake)}`);
+  await page.click('#pose-list li.rail-remake[data-key="c:mason"] button');
+  await page.waitForURL((u) => u.searchParams.get("remake") === "new" && u.searchParams.get("of") === "mason");
+  await until("the remake panel", async () => (await panel()).ticks.length === 20);
+  const p0 = await panel();
+  const tick = (p, cell) => p.ticks.find((t) => t.cell === cell);
+  if (!p0.shown || p0.pose || !p0.rail || p0.head !== "REMAKE mason's poses" || p0.rows.length) fail(`the remake panel for the mason: ${JSON.stringify({ shown: p0.shown, pose: p0.pose, rail: p0.rail, head: p0.head })}`);
+  // Every pose is ticked but the look anchor, which is marked and takes
+  // no tick; the model is the one most of the ticked poses were made with.
+  if (p0.ticks.filter((t) => t.on).length !== 19 || tick(p0, "R04").on || !tick(p0, "R04").off || !same(tick(p0, "R04").tags, ["APPROVED", "LOOK ANCHOR"]) || !tick(p0, "R04").title.includes("made again only on its own") || p0.ticks.some((t) => t.cell !== "R04" && (t.off || !t.on)) || !same(tick(p0, "R03").tags, ["APPROVED"]) || !same(tick(p0, "R01").tags, ["OPEN"])) fail(`the remake panel's ticks: ${JSON.stringify(p0.ticks)}`);
+  if (p0.model !== "seedream5.5" || p0.each !== "1" || p0.go.text !== "REMAKE 19 POSES · 19 CALLS · PAID" || p0.go.off || !p0.go.paid || p0.go.tab !== "PAID" || p0.cost !== "about 38 credits: 19 calls to seedream5.5, whose last picture in this run cost 2") fail(`the remake panel's button: ${JSON.stringify({ model: p0.model, each: p0.each, go: p0.go, cost: p0.cost })}`);
+  oneWindow("the remake panel at 1440x900", p0);
+  await shot(page, "pose-remake-1440x900-setup", false);
+  ok(await sharedLooks(page, "the remake panel before anything is sent", ["#poses"], ["tile", "quiet", "paid"]));
+  // The label follows the ticks and how many each; a forced press on the
+  // anchor's box ticks nothing; nothing is sent by any of it.
+  await page.uncheck('#remake-poses li[data-cell="R05"] input');
+  const p1 = await panel();
+  await page.selectOption("#remake-each", "2");
+  const p2 = await panel();
+  await page.selectOption("#remake-model", "gen4_image");
+  const p3 = await panel();
+  await page.click('#remake-poses li[data-cell="R04"] input', { force: true });
+  const p4 = await panel();
+  for (const li of p0.ticks.filter((t) => !t.off)) await page.uncheck(`#remake-poses li[data-cell="${li.cell}"] input`);
+  const p5 = await panel();
+  if (p1.go.text !== "REMAKE 18 POSES · 18 CALLS · PAID" || p2.go.text !== "REMAKE 18 POSES · 36 CALLS · PAID" || !p2.cost.startsWith("about 72 credits: 36 calls") || p3.cost !== "36 calls to gen4_image: the run has no picture of that model to tell the credits by" || tick(p4, "R04").on || p4.go.text !== p2.go.text || p5.go.text !== "REMAKE 0 POSES · 0 CALLS · PAID" || !p5.go.off || p5.cost !== "tick at least one pose") fail(`the remake's label after the ticks: ${JSON.stringify([p1.go, p2.go, p2.cost, p3.cost, tick(p4, "R04"), p5.go, p5.cost])}`);
+  for (const li of p0.ticks.filter((t) => !t.off)) await page.check(`#remake-poses li[data-cell="${li.cell}"] input`);
+  await page.selectOption("#remake-each", "1");
+  await page.selectOption("#remake-model", "seedream5.5");
+  if ((await panel()).go.text !== p0.go.text || sent.length !== sentBefore || stoodIn.length) fail(`ticking in the remake panel sent ${JSON.stringify(sent.slice(sentBefore))}`);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  oneWindow("the remake panel at 1280x720", await panel());
+  await shot(page, "pose-remake-1280x720-setup", false);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  ok(`REMAKE... on a character's head opens ${new URL(page.url()).search}: its 20 poses, 19 ticked and the look anchor R04 marked LOOK ANCHOR, unticked and taking no tick; the model the one most were made with (${p0.model}); the button reads "${p0.go.text}" in the paid kind with its tab, "${p1.go.text}" with one unticked, "${p2.go.text}" at 2 each and "${p5.go.text}", disabled, with none; beside it "${p0.cost}"; nothing was sent`);
+
+  // The press posts the body the route takes, to the stand-in, and the
+  // address names the remake.
+  await page.click("#remake-go");
+  await page.waitForURL((u) => u.searchParams.get("remake") === remakeId);
+  const wantBody = { cells: mason.filter((c) => c !== "R04"), models: ["seedream5.5"], each: 1 };
+  if (stoodIn.length !== 1 || stoodIn[0].path !== "/remake" || !same(stoodIn[0].body, wantBody) || here().get("pose") || here().get("of")) fail(`REMAKE posted ${JSON.stringify(stoodIn)} and went to ${page.url()}`);
+  await until("the remake's rows", async () => (await panel()).rows.length === 19);
+  const run0 = await panel();
+  const rowOf = (p, cell) => p.rows.find((r) => r.cell === cell);
+  if (run0.go.seen || !run0.says.startsWith(`REMAKE ${remakeId}: running · 0 of 19 made, 4 being made, 15 waiting · 19 paid calls`) || rowOf(run0, "R01").tag !== "MAKING" || rowOf(run0, "R06").tag !== "WAITING" || rowOf(run0, "R03").pictures[0].words !== "THE APPROVED · round 2 · seedream5.5 · outline 90%" || rowOf(run0, "R03").pictures[1].words !== "no new picture yet" || rowOf(run0, "R01").pictures[0].words !== "NOT APPROVED: an open pose") fail(`the remake as it runs: ${JSON.stringify({ says: run0.says, go: run0.go, r01: rowOf(run0, "R01"), r03: rowOf(run0, "R03"), r06: rowOf(run0, "R06") })}`);
+  // It ends: each row has its state, the approved picture beside the new
+  // one at one scale, each with its outline score, and where to go.
+  ended = true;
+  await until("the remake ended", async () => (await panel()).says.includes("ended"));
+  await until("the remake's pictures", async () => { const p = await panel(); return p.rows.every((r) => r.pictures.every((f) => !f.sha || f.drawn)); });
+  const run1 = await panel();
+  const mk3 = rowOf(run1, "R03"), mk1 = rowOf(run1, "R01"), mk2 = rowOf(run1, "R02");
+  if (run1.says !== `REMAKE ${remakeId}: ended · 18 of 19 made, 1 failed · 19 paid calls`) fail(`the ended remake says "${run1.says}"`);
+  if (mk3.tag !== "MADE" || mk3.pictures[0].sha !== picked.R03 || mk3.pictures[1].sha !== shas.R03[0] || mk3.pictures[0].h !== 96 || mk3.pictures[1].h !== 96 || mk3.pictures[0].w !== mk3.pictures[1].w || mk3.pictures[0].natural !== mk3.pictures[1].natural || mk3.pictures[1].words !== "THE NEW ONE · round 3 · seedream5.5 · outline 90%" || !same(mk3.buttons, ["KEEP THE APPROVED", "OPEN THIS POSE"])) fail(`the approved pose's row: ${JSON.stringify(mk3)}`);
+  if (mk1.tag !== "MADE" || mk1.pictures[0].sha || mk1.pictures[1].sha !== picked.R01 || !same(mk1.buttons, ["OPEN THIS POSE"]) || mk2.tag !== "FAILED" || mk2.state !== "failed" || !mk2.why.includes("refused the picture") || mk2.pictures[1].words !== "no new picture yet" || !same(mk2.buttons, ["OPEN THIS POSE"])) fail(`the open pose's and the failed pose's rows: ${JSON.stringify([mk1, mk2])}`);
+  oneWindow("the ended remake at 1440x900", run1);
+  await shot(page, "pose-remake-1440x900-rows", false);
+  ok(await sharedLooks(page, "a remake's rows", ["#poses"], ["tile", "quiet", "plain"]));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  oneWindow("the ended remake at 1280x720", await panel());
+  await shot(page, "pose-remake-1280x720-rows", false);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // KEEP THE APPROVED sends nothing; a reload shows the same remake.
+  const sentAtKeep = sent.length;
+  await page.click('#remake-rows li[data-cell="R03"] .remake-keep');
+  const keptRow = rowOf(await panel(), "R03");
+  if (keptRow.kept !== "1" || sent.length !== sentAtKeep) fail(`KEEP THE APPROVED: ${JSON.stringify(keptRow)}, sent ${JSON.stringify(sent.slice(sentAtKeep))}`);
+  await page.reload();
+  await until("the same remake after a reload", async () => { const p = await panel().catch(() => null); return p && p.rows.length === 19 && p.says.includes("ended"); }, 240000);
+  if (here().get("remake") !== remakeId || !(await panel()).shown) fail(`a reload of the remake's address shows ${page.url()}`);
+  // OPEN THIS POSE: the pose, with the new candidate selected and drawn,
+  // and UNLOCK where it was; nothing is sent, and back returns to the rows.
+  await page.click('#remake-rows li[data-cell="R03"] .remake-open');
+  await page.waitForURL((u) => u.searchParams.get("pose") === "R03" && u.searchParams.get("pick") === shas.R03[0]);
+  await opened("R03");
+  const landed = await page.evaluate(() => { const seen = (e) => !!e && e.getBoundingClientRect().height > 0; return { on: [...document.querySelectorAll("#pose-candidates [data-sha].on")].map((li) => li.dataset.sha), title: document.querySelector("#pose-cell").textContent, panel: seen(document.querySelector("#pose-remake")), unlock: seen(document.querySelector("#pose-unlock")), approve: seen(document.querySelector("#pose-approve")), remake: seen(document.querySelector("#pose-remake-open")) }; });
+  if (!same(landed.on, [shas.R03[0]]) || !landed.title.includes("APPROVED") || landed.panel || !landed.unlock || landed.approve || !landed.remake || here().get("remake")) fail(`OPEN THIS POSE landed on ${page.url()}: ${JSON.stringify(landed)}`);
+  await page.goBack();
+  await until("the remake again after back", async () => { const p = await panel(); return p.shown && p.rows.length === 19; });
+  if (sent.length !== sentAtKeep) fail(`KEEP, OPEN THIS POSE and back sent ${JSON.stringify(sent.slice(sentAtKeep))}`);
+  ok(`the press posts ${JSON.stringify(wantBody).slice(0, 60)}... (19 poses, answered by a stand-in) and goes to ${new URL(page.url()).search}; as it runs the rows say MAKING and WAITING ("${run0.says}"); ended, "${run1.says}": an approved pose's row has its approved picture beside the new one, both ${mk3.pictures[0].w}x${mk3.pictures[0].h}, each with its outline score, KEEP THE APPROVED and OPEN THIS POSE; a failed one says why; a reload shows the same remake; OPEN THIS POSE lands on the pose with the new candidate selected and UNLOCK there, and back returns to the rows`);
+
+  // From a pose's bar: that pose alone is ticked, with its own model; on
+  // the look anchor no other pose takes a tick. CLOSE returns to the pose.
+  await page.click('#pose-list li[data-cell="R01"] button');
+  await opened("R01");
+  await page.click("#pose-remake-open");
+  await page.waitForURL((u) => u.searchParams.get("remake") === "new" && u.searchParams.get("pose") === "R01");
+  await until("the remake panel on R01", async () => (await panel()).head === "REMAKE R01");
+  const one = await panel();
+  if (!same(one.ticks.filter((t) => t.on).map((t) => t.cell), ["R01"]) || !tick(one, "R04").off || tick(one, "R02").off || one.model !== "gemini_image3.1_flash" || one.go.text !== "REMAKE 1 POSE · 1 CALL · PAID" || one.rows.length) fail(`the remake panel opened on R01: ${JSON.stringify({ on: one.ticks.filter((t) => t.on), model: one.model, go: one.go })}`);
+  await page.click("#remake-close");
+  await page.waitForURL((u) => !u.searchParams.get("remake") && u.searchParams.get("pose") === "R01");
+  await opened("R01");
+  await page.click('#pose-list li[data-cell="R04"] button');
+  await opened("R04");
+  await page.click("#pose-remake-open");
+  await until("the remake panel on R04", async () => (await panel()).head === "REMAKE R04");
+  const anchorOnly = await panel();
+  if (!same(anchorOnly.ticks.filter((t) => t.on).map((t) => t.cell), ["R04"]) || anchorOnly.ticks.some((t) => t.cell !== "R04" && !t.off) || tick(anchorOnly, "R04").off || anchorOnly.model !== "nano_banana_2.1" || anchorOnly.go.text !== "REMAKE 1 POSE · 1 CALL · PAID") fail(`the remake panel opened on the anchor: ${JSON.stringify({ ticks: anchorOnly.ticks.map((t) => [t.cell, t.on, t.off]), model: anchorOnly.model, go: anchorOnly.go })}`);
+  // A remake the run has not, read from gp serve itself, says so.
+  await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&remake=nothing`);
+  await until("a remake the run has not", async () => (await text(page, "#remake-says").catch(() => "")).includes("no remake nothing"));
+  if (stoodIn.length !== 1) fail(`the remake panel sent more than its one remake: ${JSON.stringify(stoodIn)}`);
+  await page.unroute(/\/api\/poses\/(remake|[^/?]+\/generate)(\/[^?]*)?(\?|$)/, paidStandIn);
+  ok(`REMAKE... in a pose's bar opens the panel on that pose: R01 alone ticked, on its own model (${one.model}), "${one.go.text}", and CLOSE returns to the pose; on the look anchor R04 it alone is ticked (${anchorOnly.model}) and no other pose takes a tick; an address for a remake the run has not says "${await text(page, "#remake-says")}"; one request that was not a read went out in all, the remake's, to the stand-in`);
+
   // SEE IN GAME goes back to the screen page, in the theme.
   const see = await page.getAttribute("#pose-see", "href");
   await page.click("#pose-see");
@@ -2415,10 +2587,12 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   if (here().get("look") !== theme || (await page.isVisible("#poses"))) fail(`SEE IN GAME went to ${page.url()}`);
   ok(`SEE IN GAME (${see}) goes back to the screen page, where the screens are and the editor is not`);
 
+  // The one request that was not a read is the remake the stand-in
+  // answered: nothing but reads reached gp serve's pose routes.
   const generated = sent.filter((r) => /\/generate(\?|$)/.test(r.url));
-  if (generated.length || sent.length) fail(`the frame's checks sent ${JSON.stringify(sent)}`);
+  if (generated.length || sent.length !== 1 || !/\/api\/poses\/remake\?/.test(sent[0].url)) fail(`the frame's checks sent ${JSON.stringify(sent)}`);
   if (errors.length) fail(`the pose workspace threw: ${errors.join("; ")}`);
-  ok(`the pose workspace's frame: ${heights.join("; ")}. Its checks sent nothing to the pose routes but reads, and the page threw nothing`);
+  ok(`the pose workspace's frame: ${heights.join("; ")}. Its checks sent nothing to gp serve's pose routes but reads (the remake's one POST was answered by the check's stand-in), and the page threw nothing`);
   await page.close();
 }
 

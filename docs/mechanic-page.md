@@ -908,6 +908,63 @@ to the frame, and `scripts/web/check-mechanic.mjs`
 (`the_pose_workspace_is_one_window_with_three_panels_that_scroll_alone`)
 reads the frame in the browser at 1440x900 and 1280x720.
 
+### The remake panel
+
+A character's poses are made again together from the workspace (GitHub
+issue 115, landing 5), through the routes of
+[the run's remake](#the-runs-recipe-check-prune-and-remake). The panel
+stands in place of a pose's two panels, beside the rail
+(`#pose-remake`, `mechanic/pose-remake.js`; what it decides is
+`pose-refs.js`'s, tested in `pose-refs.test.mjs`).
+
+| Address | What it shows |
+|---|---|
+| `?page=poses&look=THEME&remake=new&of=CHARACTER` | The character's poses, ticked, before anything is sent |
+| `?page=poses&look=THEME&pose=CELL&remake=new` | The same list with that pose alone ticked |
+| `?page=poses&look=THEME&remake=ID` | That remake, as it runs and after |
+| `?page=poses&look=THEME&pose=CELL&pick=SHA` | The pose open with that candidate selected |
+
+REMAKE... opens it: under a character's head in the rail
+(`li.rail-remake`), and in a pose's bar (`#pose-remake-open`) for a pose
+the run has a record of.
+
+Before anything is sent the panel lists the character's poses that have
+a record (`#remake-poses`), each with a tick, its picture, its status
+and, for a look anchor, the tag LOOK ANCHOR (`remakeTicks`). A look
+anchor is made again only on its own, since the poses that take their
+look from it copy what it becomes: opened on the character it is
+unticked and takes no tick; opened on the anchor itself it alone is
+ticked and no other pose takes one. Opened on any other pose, that pose
+alone is ticked. The bar under the list has MODEL (`#remake-model`, one
+model, starting on the one most of the ticked poses were made with,
+else the run's own: `remakeModel`), EACH (`#remake-each`, 1 to 4
+pictures of each pose) and the paid button (`#remake-go`), which reads
+"REMAKE 12 POSES · 12 CALLS · PAID" (`remakeLabel`) and follows the
+ticks. Beside it stand the credits (`#remake-cost`, `remakeCost`):
+"about 24 credits: 12 calls to seedream5.5, whose last picture in this
+run cost 2", from `credits` of `GET api/poses`, or that the run has no
+picture of that model to tell by. Nothing is sent until the button is
+pressed. The press posts `{cells, models: [MODEL], each}` to
+`POST api/poses/remake` (`remakeBody`; with `anchor: true` for the
+anchor on its own) and the address becomes the remake's.
+
+A remake is shown as one row for each pose (`#remake-rows`,
+`li[data-cell][data-state]`): the cell with its state (WAITING, MAKING,
+MADE, or FAILED with why: `remakeState`); the picture that was approved
+when the remake started beside the new candidate, both 96px tall, each
+with its round, its model and its outline score (`remakeWords`); and
+two buttons. KEEP THE APPROVED sends nothing: the pose stays approved
+on the picture it has without it, and the press only marks the row as
+looked at. OPEN THIS POSE goes to the pose with the new candidate
+selected, where UNLOCK and APPROVE are as ever. Nothing is approved
+from the panel, and its module posts to the remake route alone. The
+line over the rows says how far the remake is (`remakeSays`). The page
+reads `GET api/poses/remake/ID` each second while the remake runs, so a
+reload or a later visit to the address shows the same remake; one that
+a restart of gp serve cut off reads as the route says, its unfinished
+poses FAILED with the reason. CLOSE leaves the panel for the pose or
+the list it was opened from.
+
 ### The pose editor
 
 For a theme whose figures are made by `gp theme generate --enhance` from
@@ -1341,20 +1398,22 @@ uses has changed since, the pose says OLDER WORDS with the layers' names
 (`#pose-older`), shows on demand the sentences its picture's prompt had
 and today's prompt has, and offers MAKE IT AGAIN WITH TODAY'S WORDS. That
 button says it is paid and asks once more in the page; it unlocks the
-pose and generates that pose alone. No button on the page generates more
-than one pose.
+pose and generates that pose alone. The one button that makes more than
+one pose is [the remake panel](#the-remake-panel)'s.
 
 `posePromptLayers()` in `scripts/web/check-mechanic.mjs` drives the
 bands, the layer editor, a draft, the per-pose words and left-out parts,
 the older-words mark, the history and PROMPTS in a headless browser on a
-made-up run, and sends nothing to a generate route. Not driven there:
-TRY ON THIS POSE, MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and the question
-on leaving with unsaved words.
+made-up run. TRY ON THIS POSE is pressed once there, and a stand-in in
+the check answers its request to the generate route, so nothing paid
+goes out. Not driven there: MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and
+the question on leaving with unsaved words.
 
 ### The run's recipe check, prune and remake
 
-Three flows of a theme's run have routes and, so far, no control on the
-page (GitHub issue 115). All take the theme as `?look=THEME` like the
+Three flows of a theme's run have routes; the remake has its control in
+[the remake panel](#the-remake-panel), the recipe check and the prune
+none on the page so far (GitHub issue 115). All take the theme as `?look=THEME` like the
 other pose routes, answer JSON, and answer 404 for a theme with no run.
 
 `GET api/poses/recipe-check` is `gp theme pose recipe-check` for a page:
@@ -1554,8 +1613,8 @@ page's do not yet.
 | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone |
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
-| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace). The query is the page's own: the server reads none of it |
-| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now) and `record` (the run keeps a record of it, so the rail lists it with its character); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too |
+| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace), and with `&remake=new` or `&remake=ID` [its remake panel](#the-remake-panel); `/pose-remake.js` is that panel's module. The query is the page's own: the server reads none of it |
+| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now) and `record` (the run keeps a record of it, so the rail lists it with its character); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too. For [the remake panel](#the-remake-panel) each pose has `made_with` (the model of its approved recipe, else of its picked candidate, else of its last) and `anchor_of` (the poses that take their look from it), and the list has `credits`, what the run's newest picture of each model cost |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |

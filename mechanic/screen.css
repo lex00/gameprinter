@@ -380,6 +380,34 @@ body:not(.pose-open) #pose-list { display: flex; flex-wrap: wrap; align-content:
 body:not(.pose-open) #pose-list .rail-group, body:not(.pose-open) #pose-list .rail-other { flex-basis: 100%; }
 body:not(.pose-open) #pose-list .rail-pose { width: 172px; }
 body:not(.pose-open) #pose-list .rail-all { display: none; }
+/* The remake panel (pose-remake.js; landing 5), in place of a pose's two
+   panels: what scrolls over a bar that stays. */
+#pose-remake { grid-column: 2 / -1; display: flex; flex-direction: column; min-height: 0; }
+#pose-remake[hidden] { display: none; }
+#remake-work { flex: 1; padding: 6px 12px; }
+#remake-head { margin: 0 0 6px; }
+#remake-about, #remake-says { margin: 4px 0; font-size: 12px; }
+#remake-says:empty { display: none; }
+#remake-poses, #remake-rows { list-style: none; margin: 6px 0; padding: 0; }
+#remake-poses { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+#remake-poses label { display: flex; align-items: center; gap: 6px; width: 250px; padding: 2px 4px; border: 1px solid var(--grey-4); font: bold 12px var(--mono); }
+#remake-poses .pose-thumb { margin: 0; }
+#remake-poses input:disabled ~ * { opacity: 0.45; }
+#remake-rows li { display: grid; grid-template-columns: 96px max-content max-content minmax(0, 1fr); gap: 4px 12px; align-items: start; padding: 6px 0; border-top: 1px solid var(--grey-4); font-size: 12px; }
+#remake-rows li[data-kept="1"] figure { opacity: 0.6; }
+#remake-rows .head { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font: bold 14px var(--mono); }
+#remake-rows figure { margin: 0; width: 200px; min-height: 96px; }
+#remake-rows .pose-thumb { margin: 0; }
+#remake-rows figcaption { margin-top: 2px; }
+#remake-rows .tools { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+#remake-rows .why { flex-basis: 100%; margin: 0; }
+#remake-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-top: 2px solid var(--line); background: var(--bg); font-size: 12px; }
+#remake-go[hidden], #remake-cost[hidden] { display: none; }
+#pose-list .rail-remake .btn { display: block; width: 100%; margin: 0 0 2px; text-align: left; }
+body:not(.pose-open) #pose-list .rail-remake { flex-basis: 100%; }
+body:not(.pose-open) #pose-list .rail-remake .btn { display: inline-block; width: auto; }
+#pose-list li[hidden] { display: none; }
+#pose-remake-open[hidden] { display: none; }
 #pose-panel { display: contents; }
 #pose-panel[hidden] { display: none; }
 #pose-centre { display: flex; flex-direction: column; min-height: 0; border-right: 2px solid var(--rule); }
