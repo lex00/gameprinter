@@ -17,9 +17,13 @@
 //!   ([`in_use`]), listed with sizes and removed with `--write`. Only a
 //!   target folder is ever removed, never a tree.
 //! - [`remove_tree_target`], which the runner calls as a worker ends.
+//! - The runner's hold ([`runner_hold`], [`runner_hold_now`]): gp serve's
+//!   runner starts no new worker while a volume is under the floor (the
+//!   issue's point 4; serve/runner_limits.rs asks).
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
@@ -226,6 +230,87 @@ fn parse_volume(text: &str) -> Option<Volume> {
     })
 }
 
+/// The volumes of `read`, each once with whose it is (`the home's`, `the
+/// checkout's`): two places on one mount are one volume with both names,
+/// and a place whose volume could not be read (None) is left out.
+fn each_once(read: &[(&'static str, Option<Volume>)]) -> Vec<(Vec<&'static str>, Volume)> {
+    let mut volumes: Vec<(Vec<&'static str>, Volume)> = Vec::new();
+    for (whose, v) in read {
+        let Some(v) = v else {
+            continue;
+        };
+        match volumes.iter_mut().find(|(_, x)| x.mount == v.mount) {
+            Some((names, _)) => names.push(whose),
+            None => volumes.push((vec![whose], v.clone())),
+        }
+    }
+    volumes
+}
+
+/// A volume in words: `the home's and the checkout's disk (MOUNT)`.
+fn named(names: &[&str], v: &Volume) -> String {
+    format!("{} disk ({})", names.join(" and "), v.mount)
+}
+
+/// Why gp serve's runner starts no new worker, or None: a volume of `read`
+/// (each place with its volume as [`volume`] read it) has less than
+/// `floor` bytes free. The words name each such volume, its free space
+/// and the floor. A volume with exactly the floor free is not under it,
+/// as in [`health`], and one that could not be read (None) holds nothing:
+/// a `df` that fails must not stop the loop.
+pub(crate) fn runner_hold(read: &[(&'static str, Option<Volume>)], floor: u64) -> Option<String> {
+    let low: Vec<String> = each_once(read)
+        .iter()
+        .filter(|(_, v)| v.free < floor)
+        .map(|(n, v)| format!("{} has {} free", named(n, v), gb(v.free)))
+        .collect();
+    (!low.is_empty()).then(|| {
+        format!(
+            "{}, under the floor of {} (gp loop set --disk-floor): no new worker starts until it is over the floor again (gp loop trees clean --write and gp loop clean free space)",
+            low.join(" and "),
+            gb(floor)
+        )
+    })
+}
+
+/// How long a read of the volumes for the runner's hold is kept: the
+/// runner looks every few seconds and the page asks as often, and each
+/// read runs `df`.
+const HOLD_KEPT: Duration = Duration::from_secs(30);
+
+/// The last [`runner_hold_now`]: when, for which home and floor, and what.
+type KeptHold = (Instant, PathBuf, u64, Option<String>);
+static HOLD: Mutex<Option<KeptHold>> = Mutex::new(None);
+
+/// [`runner_hold`] for `home` now: its floor ([`floor_bytes`]) against the
+/// home's volume and the volume of `checkout` (the gameprinter checkout,
+/// as `gp loop health` finds it; asked for only when the disk is read).
+/// The read is kept for [`HOLD_KEPT`], so the runner starts workers again
+/// by itself within that of the disk being over the floor.
+pub(crate) fn runner_hold_now(
+    home: &Path,
+    checkout: impl FnOnce() -> Option<PathBuf>,
+) -> Option<String> {
+    let floor = floor_bytes(home);
+    let mut kept = HOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, h, f, why)) = kept.as_ref()
+        && at.elapsed() < HOLD_KEPT
+        && h == home
+        && *f == floor
+    {
+        return why.clone();
+    }
+    let why = runner_hold(
+        &[
+            ("the home's", volume(home)),
+            ("the checkout's", checkout().as_deref().and_then(volume)),
+        ],
+        floor,
+    );
+    *kept = Some((Instant::now(), home.to_path_buf(), floor, why.clone()));
+    why
+}
+
 /// `gp loop health`'s line on the disk: Ok(line), or Err(problem) when
 /// the home's or the checkout's volume has less than `floor` free, with
 /// the [`LISTED`] largest build folders of [`known`], each measured for at
@@ -239,21 +324,13 @@ pub(crate) fn health(
     limit: Duration,
     volume_of: &dyn Fn(&Path) -> Option<Volume>,
 ) -> Option<Result<String, String>> {
-    // Each volume once, with whose it is.
-    let mut volumes: Vec<(Vec<&str>, Volume)> = Vec::new();
-    for (whose, p) in [("the home's", Some(home)), ("the checkout's", checkout)] {
-        let Some(v) = p.and_then(volume_of) else {
-            continue;
-        };
-        match volumes.iter_mut().find(|(_, x)| x.mount == v.mount) {
-            Some((names, _)) => names.push(whose),
-            None => volumes.push((vec![whose], v)),
-        }
-    }
+    let volumes = each_once(&[
+        ("the home's", volume_of(home)),
+        ("the checkout's", checkout.and_then(volume_of)),
+    ]);
     if volumes.is_empty() {
         return None;
     }
-    let named = |names: &[&str], v: &Volume| format!("{} disk ({})", names.join(" and "), v.mount);
     let low: Vec<&(Vec<&str>, Volume)> = volumes.iter().filter(|(_, v)| v.free < floor).collect();
     if low.is_empty() {
         return Some(Ok(format!(
@@ -800,6 +877,64 @@ mod tests {
             "{p}"
         );
         assert_eq!(health(&bare, None, None, floor, LONG, &|_| None), None);
+    }
+
+    /// GitHub issue 120, point 4: the runner starts no new worker while a
+    /// volume is under the floor, and the reason names the volume, its
+    /// free space and the floor. A volume at the floor or over it, and one
+    /// that could not be read, hold nothing.
+    #[test]
+    fn a_volume_under_the_floor_holds_the_runner_and_the_reason_names_it() {
+        let floor = 50 << 30;
+        let v = |free: u64, mount: &str| {
+            Some(Volume {
+                free,
+                mount: mount.into(),
+            })
+        };
+        let both = |home: Option<Volume>, checkout: Option<Volume>| {
+            runner_hold(&[("the home's", home), ("the checkout's", checkout)], floor)
+        };
+        // Under: held, and the words name the volume, the space, the floor.
+        assert_eq!(
+            both(v(9 << 30, "/"), v(9 << 30, "/")).as_deref(),
+            Some(
+                "the home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (gp loop set --disk-floor): no new worker starts until it is over the floor again (gp loop trees clean --write and gp loop clean free space)"
+            )
+        );
+        // One byte under is under; equal and over are not.
+        assert!(both(v(floor - 1, "/"), None).is_some());
+        assert_eq!(both(v(floor, "/"), v(floor, "/")), None);
+        assert_eq!(both(v(floor + 1, "/"), v(60 << 30, "/c")), None);
+        // Two volumes: only the one under the floor is named.
+        let why = both(v(70 << 30, "/h"), v(10 << 30, "/c")).unwrap();
+        assert!(
+            why.starts_with(
+                "the checkout's disk (/c) has 10.0 GB free, under the floor of 50.0 GB "
+            ),
+            "{why}"
+        );
+        let two = both(v(1 << 30, "/h"), v(10 << 30, "/c")).unwrap();
+        assert!(
+            two.starts_with("the home's disk (/h) has 1.0 GB free and the checkout's disk (/c) has 10.0 GB free, under the floor of 50.0 GB "),
+            "{two}"
+        );
+        // Unreadable: no hold, and a volume read beside it still counts.
+        assert_eq!(both(None, None), None);
+        assert_eq!(both(None, v(60 << 30, "/c")), None);
+        assert_eq!(both(None, v(10 << 30, "/c")), Some(why.clone()));
+        // Another floor.
+        assert!(
+            runner_hold(&[("the home's", v(60 << 30, "/"))], 80 << 30)
+                .unwrap()
+                .contains("has 60.0 GB free, under the floor of 80.0 GB ")
+        );
+        // As gp loop health's HELD line gives it.
+        let line = crate::serve::runner_limits::health_line(&why);
+        assert!(
+            line.starts_with("HELD     the runner starts no worker: the checkout's disk (/c) "),
+            "{line}"
+        );
     }
 
     /// GitHub issue 120: gp loop trees clean lists the target folders of

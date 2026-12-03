@@ -308,7 +308,8 @@ pub enum LoopCmd {
         in_progress: Option<String>,
         /// The least free disk, in GB, on the home's and the checkout's
         /// volume (default 50): under it gp loop health says PROBLEM and
-        /// lists the largest build folders. 0 for the default.
+        /// lists the largest build folders, and gp serve's runner starts
+        /// no new worker. 0 for the default.
         #[arg(long, value_name = "GB")]
         disk_floor: Option<u64>,
     },
@@ -474,7 +475,9 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
     };
     let limits = match s.disk_floor_gb {
         0 => limits,
-        n => format!("{limits}\ndisk floor: {n} GB free, under which gp loop health says PROBLEM"),
+        n => format!(
+            "{limits}\ndisk floor: {n} GB free, under which gp loop health says PROBLEM and the runner starts no new worker"
+        ),
     };
     format!(
         "steps required by gp_run: {}\nquest-log items of: {}{}\nrunner: {}, at most {} workers, model {}, effort {}{}{limits}",
@@ -1042,7 +1045,7 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
 /// The person's own gameprinter checkout, whose `.claude/worktrees` holds
 /// the agents' worktrees: the one `repo` names, else the one gp was built
 /// from, and of a worktree the checkout it is a worktree of.
-fn own_checkout(repo: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+pub(crate) fn own_checkout(repo: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     repo.map(std::path::Path::to_path_buf)
         .or_else(crate::repo::built)
         .filter(|r| r.join(".git").exists())
@@ -1640,8 +1643,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(t) = hold_text(&s) {
         lines.push(format!("HELD     {t}"));
     }
-    // The day's spend cap and the load ceiling (serve/runner_limits.rs):
-    // a hold the person set, said, not a problem to file.
+    // The day's spend cap, the load ceiling and the disk under its floor
+    // (serve/runner_limits.rs): a hold, said, not a problem to file. The
+    // disk under the floor is a problem of its own, below.
     if s.runner.on
         && let Some(why) = crate::serve::runner_limits::held_now(home)
     {

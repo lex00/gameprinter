@@ -48,7 +48,7 @@ The home's loop settings are `$GP_HOME/loop.toml`, changed with `gp loop set` (w
 | `runner.day_spend_usd` | `--day-spend DOLLARS` (0 for no cap) | 0 | The most a day's worker runs spend, from the runs ledger; past it no worker starts that day |
 | `runner.max_load` | `--max-load N` (0 for the cores) | 0 | The machine's 1-minute load over which no new worker starts |
 | `games` | `--games NAME,NAME` (`all` clears it) | every game | The games whose quest-log items the loop works on |
-| `disk_floor_gb` | `--disk-floor GB` (0 for the default) | 50 | The least free disk on the home's and the checkout's volume; under it `gp loop health` says PROBLEM with the largest build folders ([Build folders and the disk](#build-folders-and-the-disk)) |
+| `disk_floor_gb` | `--disk-floor GB` (0 for the default) | 50 | The least free disk on the home's and the checkout's volume; under it `gp loop health` says PROBLEM with the largest build folders and the runner starts no new worker ([Build folders and the disk](#build-folders-and-the-disk)) |
 
 A `claude` worker is started the same on every machine: on `runner.model` and `runner.effort` (unless the agent command gives its own), with `--setting-sources project,local`, so the person's own settings, hooks, plugins and CLAUDE.md stay out, and with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so their memory does too. It isn't `--bare`, which reads only `ANTHROPIC_API_KEY` and so fails for a person signed in by subscription.
 
@@ -188,16 +188,17 @@ Whether a change to the brief, the tools or the model made the workers better is
 
 ### The runner's limits
 
-Besides each run's own caps, the runner holds itself to three limits over all its workers (crates/gp-cli/src/serve/runner_limits.rs), and watches each worker's log as it grows.
+Besides each run's own caps, the runner holds itself to four limits over all its workers (crates/gp-cli/src/serve/runner_limits.rs), and watches each worker's log as it grows.
 
 | Limit | What the runner does |
 |---|---|
 | Failed tries | When a worker ends and its step has `fail_tries` failed tries in the runs ledger (3 by default; a try that ended in anything but done, not stopped by the person, counted from the step's last give-up), the runner files a trouble row of the loop's own (kind `worker`) whose note lists each try's ending, and parks the step's row in line waiting on it (`waits_on`), so nothing waits on the person. No worker starts on the step meanwhile. The row goes on when the trouble row is done (A wait, below) or when it is set next again; the ledger gets a give-up line, so the count starts again from there |
 | A day's spend | Past `day_spend_usd`, the cost of every ledger line of the day (UTC, as `gp loop stats` counts days), the runner starts no worker until the next day |
 | The load | Over `max_load` (the machine's cores when 0), the 1-minute load read as `gp worker env` reads it, the runner starts no new worker; those at work go on |
+| The disk | While the home's volume or the gameprinter checkout's has less free than the floor (`disk_floor_gb`, 50 GB), the runner starts no new worker; those at work go on, and it starts again by itself once the disk is over the floor ([Build folders and the disk](#build-folders-and-the-disk)) |
 | The transcript watch | Every few seconds the runner reads a `claude` worker's log and stops it, `stopped_by = "runner"` with why on its record, when a tool call shows for certain that it stepped outside its step or did by hand what gp has a tool for: a gp_run call citing another step, a gate (`gp model gate`, `gp tool gate`, `gp theme gate`) run from its shell, a `git push`, or an Edit or Write of a file in the person's games checkout (outside its worktree, so outside a gate's patch). A `git commit` in its own worktree is allowed: the brief allows it. What a log line can't show for certain is read by hand ([worker-evals.md](worker-evals.md), "Read by hand") |
 
-While the spend cap or the load ceiling holds it, the runner's line on the page says so, and `gp loop health` prints a HELD line with why (a hold the person set, not a problem to file).
+While the spend cap, the load ceiling or the disk's floor holds it, the runner's line on the page says so, and `gp loop health` prints a HELD line with why (a hold, not a problem to file; the disk under its floor is a PROBLEM line of its own). `gp mechanic queue` says the same why for a row it files meanwhile.
 
 One gp serve a home: each has a runner, and two start workers on the same steps and run a YES twice (a second runner once landed a card on a worker's branch). gp serve refuses to start while another's process runs for the home, naming its pid and port, and so does the server a `gp mechanic` view starts when none answers on its port. Each server's own file (`work/loop/serve/PID.json`) has its port and the games checkout it serves; `gp loop health` says PROBLEM when two run, and when a server's games folder holds no game, is a loop worker's worktree, or isn't the checkout health was pointed at (`--games`, else `$GP_GAMES_DIR`, unless that is a worker's own worktree): on 2026-11-28 a server started away from the games checkout showed an empty theme menu.
 
@@ -245,7 +246,15 @@ Left, 1 target folder:
   7.1 GB  CHECKOUT/.claude/worktrees/agent-3/target (an agent worktree): 3 changes are not committed
 ```
 
-Not built: one shared target for worktrees or sccache for them, and a runner that starts no worker under the floor (the issue's points 3 and 4). The tests are `build_folders::tests`, in temp folders with made-up trees: `the_floor_is_50_gb_unless_loop_toml_names_one`, `a_size_is_read_for_a_limited_time`, `health_names_a_volume_under_the_floor_and_the_five_largest_build_folders`, `trees_clean_lists_then_removes_targets_and_leaves_a_tree_in_use` and `a_finished_trees_target_goes_and_the_tree_stays`.
+gp serve's runner holds itself to the same floor (the issue's point 4; `runner_hold` in build_folders.rs, asked by `held_now` in serve/runner_limits.rs). While the home's volume or the checkout's has less free than the floor, a look starts no new worker, and the workers already running go on. The reason is said where the load ceiling's is: the runner's line on the page (`The runner is on and held: WHY. N still at work.`) and `gp loop health`'s HELD line:
+
+```
+HELD     the runner starts no worker: the home's and the checkout's disk (/System/Volumes/Data) has 9.5 GB free, under the floor of 50.0 GB (gp loop set --disk-floor): no new worker starts until it is over the floor again (gp loop trees clean --write and gp loop clean free space)
+```
+
+The runner reads the two volumes at most every 30 s, so it starts workers again by itself within that of the disk being over the floor, with nothing to set. A volume with exactly the floor free is not under it. A volume whose free space can't be read (`df` fails or prints something else) holds nothing, so a broken read never stops the loop; `gp loop health` prints no disk line then either. The spend cap and the load ceiling are asked first, so with two reasons the line names one of those. A home in the temp folder reads no disk for the hold.
+
+Not built: one shared target for worktrees or sccache for them (the issue's point 3). The tests are `build_folders::tests`, in temp folders with made-up trees: `the_floor_is_50_gb_unless_loop_toml_names_one`, `a_size_is_read_for_a_limited_time`, `health_names_a_volume_under_the_floor_and_the_five_largest_build_folders`, `a_volume_under_the_floor_holds_the_runner_and_the_reason_names_it`, `trees_clean_lists_then_removes_targets_and_leaves_a_tree_in_use` and `a_finished_trees_target_goes_and_the_tree_stays`.
 
 ## Quest-log items are steps
 

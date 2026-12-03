@@ -44,7 +44,8 @@ pub struct Settings {
     pub in_progress: String,
     /// The least free disk, in GB, on the home's and the checkout's
     /// volume: under it gp loop health says PROBLEM and lists the largest
-    /// build folders (`gp loop set --disk-floor`). 0, or left out, is 50
+    /// build folders, and gp serve's runner starts no new worker (`gp loop
+    /// set --disk-floor`). 0, or left out, is 50
     /// (crates/gp-cli/src/build_folders.rs).
     #[serde(skip_serializing_if = "is_zero")]
     pub disk_floor_gb: u64,

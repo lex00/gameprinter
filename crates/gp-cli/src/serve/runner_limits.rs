@@ -13,6 +13,10 @@
 //! - The machine's load: over `max_load` (the cores when 0), read as gp
 //!   worker env reads it (crate::worker::Load), the runner starts no new
 //!   worker.
+//! - The disk: while the home's or the checkout's volume has less free
+//!   than the floor `gp loop health` holds it to (`disk_floor_gb`, 50 GB;
+//!   crate::build_folders), the runner starts no new worker (GitHub issue
+//!   120, point 4).
 //! - The transcript watch: a worker's stream-json log, read as it grows,
 //!   shows a gp_run call citing another step, a gate run from its shell, a
 //!   `git push`, or an edit of the person's games checkout by hand (outside
@@ -178,7 +182,7 @@ pub(crate) fn day_spend(lines: &[Value], now_ms: u64) -> f64 {
 
 /// Why the runner starts no worker now, or None: the day's spend is at its
 /// cap, or the machine's `load` is over the ceiling (the `cores` when the
-/// settings name none).
+/// settings name none). The disk's hold is [`held_now`]'s.
 pub(crate) fn held(
     r: &Runner,
     lines: &[Value],
@@ -212,7 +216,12 @@ pub(crate) fn health_line(why: &str) -> String {
     format!("HELD     the runner starts no worker: {why}")
 }
 
-/// [`held`] for `home` now: its settings, its ledger and the machine's load.
+/// [`held`] for `home` now: its settings, its ledger and the machine's
+/// load. With none of those holding, the disk's hold
+/// (crate::build_folders::runner_hold_now): free space on the home's and
+/// the checkout's volume against the floor. A test's home in the temp
+/// folder reads no disk, as it has no checkout of its own, so a test's
+/// runner is never held by the machine's own disk.
 pub(crate) fn held_now(home: &Path) -> Option<String> {
     let r = gp_mcp::steps::settings(home).runner;
     let lines = if r.day_spend_usd > 0.0 {
@@ -221,7 +230,13 @@ pub(crate) fn held_now(home: &Path) -> Option<String> {
         Vec::new()
     };
     let l = crate::worker::Load::now(home);
-    held(&r, &lines, l.load, l.cores, gp_mcp::asks::now_ms())
+    held(&r, &lines, l.load, l.cores, gp_mcp::asks::now_ms()).or_else(|| {
+        crate::trouble::live_home(home)
+            .then(|| {
+                crate::build_folders::runner_hold_now(home, || crate::loop_cmd::own_checkout(None))
+            })
+            .flatten()
+    })
 }
 
 /// The gate commands a worker runs only through gp_run, never from its
