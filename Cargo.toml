@@ -59,6 +59,23 @@ opt-level = 3
 [profile.dev.package.tetanes-core]
 opt-level = 3
 
+# `just check`'s interpreter step (gp interp compare over Moss Hop's eight
+# baselines) spends its time in these three crates' own code: 9.4 to 9.6 s
+# in dev on 2026-12-02 against 2.4 s in fastdev, and 111 s at the median on
+# GitHub (issue 117). At 1 together they gave 5.1 to 5.2 s; one or two of
+# them alone gave 7.7 s at best, and 3 gave 4.6 to 5.0 s for twice the
+# compile of gp-interp. Debug assertions and overflow checks stay on, as
+# the dev profile has them. The baseline steps are the emulator, at 3
+# above, and did not move.
+[profile.dev.package.gp-interp]
+opt-level = 1
+
+[profile.dev.package.gp-present]
+opt-level = 1
+
+[profile.dev.package.gp-nes]
+opt-level = 1
+
 [profile.dev.package.blake3]
 opt-level = 3
 

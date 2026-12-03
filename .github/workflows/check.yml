@@ -9,6 +9,23 @@ concurrency:
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 jobs:
   check:
+    # `just check` as two jobs, a runner each (GitHub issue 117): tests is
+    # its tests lane (just check-tests), rust is all the rest (just
+    # check-rust: fmt, Moss Hop's assets, clippy, the generated files, the
+    # baselines, the interpreter, the originals, the script checks). In one
+    # job the two lanes shared the runner's four cores and the run was as
+    # long as the tests, which had clippy and the baselines beside them.
+    # Neither waits for the other, and one that fails leaves the other to
+    # finish (fail-fast off), so a push with two things wrong says both.
+    # The jobs are named check (tests) and check (rust). Nothing reads a
+    # job by name: the release waits on every check of main's head
+    # (chant.config.ts, green: forge-checks), and gp loop health reads each
+    # workflow's newest run (crates/gp-cli/src/github_checks.rs).
+    name: check (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [tests, rust]
     # Hosted, so it holds no ROM: the tool and Moss Hop, built from source.
     # The browser checks are check-web.yml, run only when web code changes.
     runs-on: ubuntu-24.04
@@ -35,7 +52,8 @@ jobs:
           echo "check: $kind"
       # The build sandbox, which gp game build and its test need, and cc65
       # 2.19 for Moss Hop (the baselines pin the ROM's SHA-256, so other
-      # bytes fail there).
+      # bytes fail there). Both lanes need them: the tests build Moss Hop
+      # and a module too.
       - name: System packages
         if: steps.changed.outputs.kind != 'version'
         run: |
@@ -69,27 +87,40 @@ jobs:
         run: |
           rustup toolchain install
           rustup show
+      # A cache a lane (the key), since the lanes build different things:
+      # tests the workspace's test build, whose dev-dependencies give some
+      # shared crates more features, rust the gp of `just build` and
+      # clippy's check. Each lane restores and saves only its own, so
+      # neither downloads the other's dependencies.
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.lane }}
           cache-all-crates: true
           # Kept when the check fails too, so the next push doesn't build
           # everything again.
           cache-on-failure: true
       - run: just setup
-      - name: just check
+      # The lane: just check-tests or just check-rust, which together run
+      # what `just check` runs (the justfile, and
+      # tool_preflight.rs's test of this file).
+      - name: just check-${{ matrix.lane }}
         if: steps.changed.outputs.kind == 'full'
-        run: just check
-      # Words alone: the prose lint and the tests that read the repo's words
-      # (scripts/check/doc-readers.txt, held to what crates/ reads by a test).
-      - name: Words alone
-        if: steps.changed.outputs.kind == 'docs'
-        run: |
-          just --no-deps site-prose
-          bash scripts/check/doc-tests.sh
-      # The version lines alone (the release's stamp commit): gp-cli still
-      # builds, and the version tests pass.
-      - name: The version alone
-        if: steps.changed.outputs.kind == 'version'
-        run: |
-          cargo check -p gp-cli
-          cargo test -q -p gp-cli --bin gp -- the_plugin_is_released_with_gp a_plugin_carries_gps_version
+        run: just check-${{ matrix.lane }}
+      # Words alone: the tests that read the repo's words in the tests lane
+      # (scripts/check/doc-readers.txt, held to what crates/ reads by a
+      # test), the prose lint in the rust lane.
+      - name: Words alone, the tests that read them
+        if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'tests'
+        run: bash scripts/check/doc-tests.sh
+      - name: Words alone, the prose lint
+        if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'rust'
+        run: just --no-deps site-prose
+      # The version lines alone (the release's stamp commit): the version
+      # tests pass in the tests lane, and gp-cli still builds in the rust
+      # lane.
+      - name: The version alone, its tests
+        if: steps.changed.outputs.kind == 'version' && matrix.lane == 'tests'
+        run: cargo test -q -p gp-cli --bin gp -- the_plugin_is_released_with_gp a_plugin_carries_gps_version
+      - name: The version alone, the build
+        if: steps.changed.outputs.kind == 'version' && matrix.lane == 'rust'
+        run: cargo check -p gp-cli

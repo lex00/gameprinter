@@ -143,7 +143,7 @@ mosshop:
 
 # Everything this repo holds, on Moss Hop alone. Exits non-zero when any
 # step fails. The tool gate sets GP_GATE_RUNS_TESTS=1 and GP_GATE_RUN (its
-# pid) and runs the tests itself, once. After the steps everything else reads (fmt, Moss Hop's
+# pid) and runs the tests itself, once. After the steps everything else reads (_check-first: fmt, Moss Hop's
 # assets lifted and packed), the rest runs as lanes at once
 # (scripts/check/parallel.sh): each lane's steps in order, each step timed
 # (scripts/check/step.sh), each lane's output printed whole when it ends,
@@ -156,7 +156,15 @@ mosshop:
 # shell), so an agent's or a worker's shell runs the check whole: a gp
 # with that just above it is the check's own line, not the agent's call
 # (gp_mcp::steps::in_check).
-check: _hook-enabled build mosshop
+check: _check-first
+    GP_CHECK_RUN=$PPID GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/parallel.sh {{quote(target / "check-lanes")}} \
+        "rust=just --no-deps _check-rust" \
+        "tests=just --no-deps _check-tests"
+    @echo "just check: passed"
+
+# What check's Rust lane reads, done once before the lanes: fmt, Moss Hop's
+# assets lifted and packed, and the lanes' copy of gp.
+_check-first: _hook-enabled build mosshop
     scripts/check/step.sh fmt cargo fmt --all --check
     mkdir -p {{quote(assets)}}
     GP_CHECK_RUN=$PPID scripts/check/step.sh assets-lift {{gp}} assets lift {{quote(mosshop_rom)}} --map assets/mosshop.toml -o {{quote(assets)}} --force
@@ -164,10 +172,21 @@ check: _hook-enabled build mosshop
     mkdir -p {{quote(target / "check-bin")}}
     cp {{gp}} {{quote(target / "check-bin" / "gp.new")}}
     mv {{quote(target / "check-bin" / "gp.new")}} {{quote(target / "check-bin" / "gp")}}
-    GP_CHECK_RUN=$PPID GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/parallel.sh {{quote(target / "check-lanes")}} \
-        "rust=just --no-deps _check-rust" \
-        "tests=just --no-deps _check-tests"
-    @echo "just check: passed"
+
+# `just check` as GitHub's check runs it, a lane a job with a runner each
+# (.github/workflows/check.yml, GitHub issue 117): check-rust is all of
+# `just check` but its tests lane, and check-tests is its tests lane, which
+# needs no build of gp before it and none of Moss Hop's files. The two
+# together run what `just check` runs: the same _check-first, _check-rust
+# and _check-tests (crates/gp-cli/src/tool_preflight.rs holds this file and
+# the workflow to that).
+check-rust: _check-first
+    GP_CHECK_RUN=$PPID GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/step.sh lane-rust just --no-deps _check-rust
+    @echo "just check-rust: passed"
+
+check-tests: _hook-enabled
+    scripts/check/step.sh lane-tests just --no-deps _check-tests
+    @echo "just check-tests: passed"
 
 # The browser-heavy checks, left out of `just check` so a change lands in
 # minutes: the editor, web parity, the player in a browser, the mechanic

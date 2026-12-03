@@ -766,7 +766,10 @@ mod tests {
     /// What the preflight runs is what GitHub's two workflows run (`just
     /// check` with GP_SLOW_TESTS=1, `just check-web`), so a release can't
     /// start on a tree that fails them; a workflow that runs another
-    /// recipe fails this. The refusals that cost seconds, the release's
+    /// recipe fails this. GitHub runs `just check` as two jobs, a lane each
+    /// (`just check-tests` and `just check-rust`, GitHub issue 117), and
+    /// the justfile holds the two to `just check`: the same first steps
+    /// and the same two lanes. The refusals that cost seconds, the release's
     /// own cut among them, come before the checks that cost minutes, and
     /// the two that need a pushed main are the ones a push leaves out.
     #[test]
@@ -780,8 +783,55 @@ mod tests {
         };
         let check_yml = include_str!("../../../.github/workflows/check.yml");
         let web_yml = include_str!("../../../.github/workflows/check-web.yml");
-        assert!(check_yml.contains("run: just check\n"), "check.yml");
+        assert!(check_yml.contains("lane: [tests, rust]\n"), "check.yml");
+        assert!(
+            check_yml.contains("run: just check-${{ matrix.lane }}\n"),
+            "check.yml"
+        );
         assert!(check_yml.contains("GP_SLOW_TESTS: \"1\""), "check.yml");
+        // The two jobs are `just check`, lane by lane.
+        let justfile = include_str!("../../../justfile");
+        let recipe = |name: &str| -> Vec<&str> {
+            let head = format!("{name}:");
+            let mut lines = justfile
+                .lines()
+                .skip_while(|l| !(l.starts_with(&head)))
+                .peekable();
+            let first = lines.next().unwrap_or_else(|| panic!("no recipe {name}"));
+            std::iter::once(first)
+                .chain(lines.take_while(|l| l.starts_with("    ")))
+                .collect()
+        };
+        let check = recipe("check").join("\n");
+        assert!(check.starts_with("check: _check-first\n"), "{check}");
+        assert!(
+            check.contains("\"rust=just --no-deps _check-rust\""),
+            "{check}"
+        );
+        assert!(
+            check.contains("\"tests=just --no-deps _check-tests\""),
+            "{check}"
+        );
+        assert_eq!(check.matches("just --no-deps").count(), 2, "{check}");
+        let rust = recipe("check-rust").join("\n");
+        assert!(rust.starts_with("check-rust: _check-first\n"), "{rust}");
+        assert!(
+            rust.contains("lane-rust just --no-deps _check-rust\n"),
+            "{rust}"
+        );
+        let tests = recipe("check-tests").join("\n");
+        assert!(tests.starts_with("check-tests: _hook-enabled\n"), "{tests}");
+        assert!(
+            tests.contains("lane-tests just --no-deps _check-tests\n"),
+            "{tests}"
+        );
+        // Nothing the tests lane runs comes from the first steps.
+        let lane = recipe("_check-tests").join("\n");
+        assert!(
+            lane.contains("exec scripts/check/step.sh test just --no-deps test"),
+            "{lane}"
+        );
+        assert!(!lane.contains("{{gp}}") && !recipe("test").join("\n").contains("{{gp}}"));
         assert!(web_yml.contains("- run: just check-web\n"), "check-web.yml");
         assert_eq!(argv("check"), ["just", "check"]);
         assert_eq!(argv("check-web"), ["just", "check-web"]);
