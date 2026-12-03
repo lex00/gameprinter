@@ -2,7 +2,7 @@
 
 This page says what of GitHub issue 116's plan is built, what is frozen and what later landings will build on. The plan is thirteen landings toward one shape for gp's workflows. Its landing table lived in an issue comment and the issue's body is as of 2026-12-02, so this page is the one place that states the present.
 
-Last verified on 2026-12-03 against main at `d6b01982`. The published gp (`$GP_HOME/bin/gp`) was the build of that commit, and every command below was run with it. Each table says how its rows were checked. A claim that could not be checked says "not verified".
+Last verified on 2026-12-03 against main at `d6b01982`. The published gp (`$GP_HOME/bin/gp`) was the build of that commit, and every command below was run with it. The pose batch landed later the same day (`3ee243ba`, `7dd3ae4d`), and the sentence under the first table, the faults, the issues table, the freeze and the last section were read again against `7dd3ae4d`. The other tables were not: their line numbers are those of `d6b01982`. Each table says how its rows were checked. A claim that could not be checked says "not verified".
 
 A game is GAME and a theme is THEME throughout. "The proving theme" is the one ROM theme the remake work of 2 and 3 December was done on.
 
@@ -19,7 +19,7 @@ A game is GAME and a theme is THEME throughout. "The proving theme" is the one R
 | The task layer is built in gp on its own SQLite, with no outside engine | The owner's answer 2; issue 116, section 3.3 |
 | The asset side comes first and the task tables last | Issue 116's second comment (2026-12-02); its comment of 2026-12-03, point 9 |
 
-Two of these are decided and not yet true on main. Pose records are written in the home (see "Known faults"). No index and no task table exists: rusqlite is linked by `gp-metrics` alone, and no crate named `gp-store` is in `crates/`.
+One of these is decided and not yet true on main. No index and no task table exists: rusqlite is linked by `gp-metrics` alone, and no crate named `gp-store` is in `crates/`. Approved pose records are read from, and written in, the theme's source folder since `3ee243ba` (see "Landed since").
 
 Three defaults carried from issue 89 have no answer from the owner: the tools repo as one asset, the words run, step and event, and poses before hand-ins.
 
@@ -95,27 +95,24 @@ The two kept-scan stores. The model gate keeps the tip's package scan in `scans/
 
 Each was checked on main on 2026-12-03 unless it says otherwise.
 
-- `gp loop steps` and the ladder give two answers for a finished theme. For the proving theme `gp progress GAME/THEME --next` said every measured stage is done, and `theme_ladder::answer` (line 935) gives no step then. `gp loop steps --json` still listed a step with `journey` `theme` for the person's copy of the same theme under `$GP_HOME/work/themes`, asking the person to say its style. That step comes from `journeys.rs`, which `steps.rs` reads after the ladders (line 735) and which knows nothing of the ladder. Landing 11 removes it. No issue is filed.
-- The ladder reads poses from the home first. `theme_catalogue::run_of` (line 448) takes `$GP_HOME/work/theme-runs/GAME/THEME` when it is there and the source folder's `pose-run` only otherwise. The proving theme's ladder printed "read: the poses of" the home's folder. Issue 129.
+- `gp loop steps` and the ladder give two answers for a finished theme. For the proving theme `gp progress GAME/THEME --next` said every measured stage is done, and `theme_ladder::answer` (line 935) gives no step then. `gp loop steps --json` still listed a step with `journey` `theme` for the person's copy of the same theme under `$GP_HOME/work/themes`, asking the person to say its style. That step comes from `journeys.rs`, which `steps.rs` reads after the ladders (line 735) and which knows nothing of the ladder. Landing 11 removes it. No issue is filed. Read again at `7dd3ae4d`: `gp loop steps --json` listed five open steps and none had `journey` `theme`, so the second answer was not seen that time; why was not looked into.
 - `gp theme paint` paints placeholder art for a model from its roles. Landing 7's `paint` is a step of a record. The names clash.
 - `gp store` is the evidence store of recordings. Landing 9's store is an index of assets, and its `gp store reindex` would clash with the `reindex` that exists.
 - `gp theme character`, `scenery`, `steps` and `cast` still exist, each with a state file of its own (`RUN/characters/NAME/state.json` for the first). Landing 11 removes them.
 - Eight of the nine formats above have no version field.
-- The ledger's line is written with `writeln!` on the open file (`theme_generate.rs` line 1572), which is not held to one write call. Issue 118.
+- Seven append sites outside theme and pose code still write a line with `writeln!`, which is not held to one write call: `author.rs:691`, `mechanic/session.rs:611`, `mechanic/demo.rs:308`, `serve/background.rs:804` and `:1301`, `serve/tell.rs:177`, `theme_serve.rs:549` (lines of `d6b01982`). The ledger's own line is one write since `8ecaa4ed`. Issue 118.
+- The runner does not know a worker that cannot sign in. A worker whose Claude login had expired ended in 11 s with exit 1, was tried again, and each failure filed a row of trouble, the next one about the row before: four such rows were open on 2026-12-03. Seen in `$GP_HOME/work/loop/runs.jsonl` and the workers' logs.
 - `hints.rs` still prints a port's hint under `gp progress GAME/THEME`, naming a step of 20. Landing 10 removes the hints.
 
-Open issues, and what takes each. Where the issue names no landing, the line is my reading.
+Open issues, and what takes each. Where the issue names no landing, the line is my reading. Issues 126, 129 and 132 were closed on 2026-12-03 and are left out.
 
 | Issue | What it is | Taken by |
 |---|---|---|
 | 123 | A remake's check passed two pictures the owner refused | Landing 5, as its first cases (issue 116's comment of 2026-12-03) |
-| 125 | A row that asks with a clip and no talk turn does not show to the person | Its small part in the freeze (line 8). The rest with landing 12's asks |
-| 118 | A ledger line read half written | The freeze (line 6). The event log of landing 12 replaces the file |
-| 126 | Two tests fail by timing on a busy machine | The freeze (line 7). No landing |
-| 128 | Pictures cut from a pose are rebuilt by hand after a new approval | The pose batch under "Landing next", and what is left to landing 4 (line 1) |
-| 129 | A pose's record lives in the home | The pose batch under "Landing next" (line 1) |
+| 125 | A row that asks with a clip and no talk turn does not show to the person | Its small part is done (`8ecaa4ed`). The rest with landing 12's asks |
+| 118 | A ledger line read half written | The ledger's write is done (`8ecaa4ed`). Open for the seven other append sites; the event log of landing 12 replaces the file |
+| 128 | Pictures cut from a pose are rebuilt by hand after a new approval | `gp theme element repoint` is built (`3ee243ba`). The rebuild with a yes on old against new is left to landing 4 |
 | 131 | A tool landing under 90 s | No landing. Not planned |
-| 132 | The kept scan's proof accepts a Git LFS pointer in the hook's copy | The freeze (line 5). The store itself moves in landing 12 |
 | 133 | Script records hold no Python or library versions | Landing 6, with the one recipe type (my reading) |
 | 134 | Records fitted to the shipped picture, and poses pinned with unknown recipes | Theme content in the games repo. Landing 5's graded checks would be what names such a record (my reading) |
 
@@ -140,16 +137,31 @@ Allowed during the freeze: bug fixes with a test, docs, and theme content in the
 
 Not allowed: new commands, new record fields, and changes to the gate files, the card JSON, the lock files or the runner beyond the fixes named above.
 
-Where the line stood on 2026-12-03, as far as it was read here. Line 4: every measured stage was done, and the poses were read from the home's folder. Line 8: `gp loop health` printed no PROBLEM line and one TROUBLE line, a row of the loop's own trouble open in a game's quest log. Line 9: health said GitHub's checks passed on main of both repos. Lines 1, 2, 3, 5, 6 and 7 were open. The games repo's history rewrite and the drift check were not looked at.
+Where the line stood at the end of 2026-12-03, read with the published gp built from `7dd3ae4d`.
 
-## Landing next
+| Line | State | Read how |
+|---|---|---|
+| 1 | Holds | `3ee243ba` and `7dd3ae4d` are on main. Issue 129 is closed with its evidence, and issue 128 says what moves to landing 4 |
+| 2 | Holds | `gp theme pose drift` on the proving theme exits 0 and prints "no difference" |
+| 3 | Holds | No path of the 157 removed pictures is in a commit reachable from the games repo's main. `git lfs fsck` is clean. GitHub's check is green at the games repo's tip, four commits after the rewrite |
+| 4 | Holds | `gp progress` on the proving theme: 12 stages, 8 done, 0 not done, 4 not measured yet, and the counts are the same with the home's run folder moved aside |
+| 5 | Holds | Issue 132 is closed (`fd313017`) |
+| 6 | Holds | `8ecaa4ed`, with its test |
+| 7 | Holds | Issue 126 is closed (`2ca6cff3`) |
+| 8 | Does not hold | `gp loop health` prints no PROBLEM line and one TROUBLE line of four rows. Their cause is the workers' expired login (see the faults above), which only the owner can renew. Issue 125's small part is done |
+| 9 | Not read to the end | The games check is green at its tip. The tools check was green at `58ee8d0e` and still running at `7dd3ae4d` when this was written |
+| 10 | Holds as far as it was read | See the first paragraph for what was read again |
 
-A batch of pose work is in flight and is not on main. It was read in its integration worktree on 2026-12-03, where it was still changing. The lead revises this section when it lands.
+## Landed since
 
-- New commands: `gp theme pose drift`, `gp theme pose refs`, `gp theme pose land` and `gp theme element repoint`.
-- Approved pose records are read from the theme's source folder in the games repo (`GAME/themes/THEME-src/pose-run`). The home's run folder becomes working space: candidates, sheets and poses not approved yet.
-- `gp theme pose keep --write` and `recipe-fill --write` write the record in the source and leave a patch for a model gate.
-- A pose's originals and outlines are made from the ROM when they are needed and are never kept in the source.
-- Its docs add a section "Where a pose's record lives" to [theme-kit.md](theme-kit.md).
+The pose batch landed on 2026-12-03 as `3ee243ba`, and `7dd3ae4d` changed what its drift check counts. Read on main at `7dd3ae4d` and run on the proving theme.
 
-When it lands, the second fault above goes, issue 129 closes, and the pose record's row in the formats table needs its path and dates read again.
+- Approved pose records are read from the theme's source folder in the games repo (`GAME/themes/THEME-src/pose-run`) by the ladder, the catalogue, the recipe check and the pose editor (`theme_catalogue::run_of`). The home's run folder is working space: candidates, sheets and poses not approved yet. A home with no run folder is made from the source when a pose is opened.
+- `gp theme pose keep --write` and `recipe-fill --write` write the record in the source and leave a patch for a model gate. Each was run once on the proving theme and landed that way.
+- `gp theme pose drift` says what differs between the two places and exits 1 when a record, a picture a record names or a whole file does. Kept pictures that no pose record names are listed apart and are no difference.
+- `gp theme pose land --write` carries the ledger, the plan and the sheets file into the source, with a patch. Run once.
+- `gp theme pose refs` makes a pose's original and outline from the ROM and proves each against the sha256 its record names. Neither kind is kept in the source.
+- `gp theme element repoint` names, and with `--write` moves, an element record's pose input to the pose's present pick. `--write` was not run on real data: nothing there was stale.
+- [theme-kit.md](theme-kit.md) has the section "Where a pose's record lives".
+
+Not read again after the landing: the pose record's row in the formats table, whose path and dates are those of `d6b01982`.
