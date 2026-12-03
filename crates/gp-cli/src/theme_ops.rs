@@ -32,7 +32,9 @@
 
 use std::collections::BTreeMap;
 
-use gp_mcp::element::{Across, Filter, FitBy, KEY_INSIDE, SOURCE, Shape, Stand, Step};
+use gp_mcp::element::{
+    Across, CUT_ONE_OF, Filter, FitBy, KEY_INSIDE, Objects, SOURCE, Shape, Stand, Step,
+};
 use gp_theme::color::Rgb;
 use gp_theme::pix::Rgba;
 
@@ -65,14 +67,10 @@ pub(crate) fn cut(img: &Rgba, key: Option<[u8; 3]>, each: bool) -> Vec<Rgba> {
     if let Some(bg) = bg {
         strip_rim(&mut clear, bg);
     }
-    let parts = parts(&clear);
-    let Some(largest) = parts.iter().map(Vec::len).max() else {
+    let kept = kept_parts(&clear);
+    if kept.is_empty() {
         return Vec::new();
-    };
-    let kept: Vec<Vec<(u32, u32)>> = parts
-        .into_iter()
-        .filter(|p| p.len() * 50 >= largest)
-        .collect();
+    }
     let groups: Vec<Vec<(u32, u32)>> = if each {
         reading_order(kept)
     } else {
@@ -386,15 +384,40 @@ pub(crate) fn backdrop_left(built: &Rgba, bg: [u8; 3], within: u32) -> usize {
 /// the solid pixels' 8-connected parts, a part under a fiftieth of the
 /// largest dropped. The second half of [`cut`] with `each`.
 pub(crate) fn objects(img: &Rgba) -> Vec<Rgba> {
+    reading_order(kept_parts(img))
+        .iter()
+        .map(|g| crop(img, g))
+        .collect()
+}
+
+/// The parts that count as objects: the solid pixels' 8-connected parts,
+/// less each part under a fiftieth of the largest (a speck). None for a
+/// picture with no solid pixel.
+fn kept_parts(img: &Rgba) -> Vec<Part> {
     let parts = parts(img);
     let Some(largest) = parts.iter().map(Vec::len).max() else {
         return Vec::new();
     };
-    let kept: Vec<Part> = parts
+    parts
         .into_iter()
         .filter(|p| p.len() * 50 >= largest)
-        .collect();
-    reading_order(kept).iter().map(|g| crop(img, g)).collect()
+        .collect()
+}
+
+/// Every object of the picture together ([`objects`]): the picture
+/// cropped to the box that holds them all, each object's pixels at their
+/// own place, and every other pixel clear, the specks' too. It is what
+/// [`cut`] gives without `each`, by the same lines, and what each
+/// [`cut_object`] laid by [`compose`] at its box's corner less the common
+/// box's gives, since no two objects share a pixel (GitHub issue 101).
+pub(crate) fn cut_objects(img: &Rgba) -> Result<Rgba, String> {
+    let all: Part = kept_parts(img).into_iter().flatten().collect();
+    if all.is_empty() {
+        return Err(
+            "every object is asked for and the picture has none: it has no solid pixel".to_owned(),
+        );
+    }
+    Ok(crop(img, &all))
 }
 
 /// The `n`-th object of the picture, from 1 ([`objects`]).
@@ -1240,12 +1263,18 @@ pub(crate) fn run_with(
                     inside,
                 )
             }
-            Step::Cut { rect, object, .. } => {
+            Step::Cut {
+                rect,
+                object,
+                objects,
+                ..
+            } => {
                 let img = taken().map_err(here)?;
-                match (rect, object) {
-                    (Some(b), None) => cut_box(img, *b),
-                    (None, Some(n)) => cut_object(img, *n),
-                    _ => Err("it takes one of `box` and `object`".to_owned()),
+                match (rect, object, objects) {
+                    (Some(b), None, None) => cut_box(img, *b),
+                    (None, Some(n), None) => cut_object(img, *n),
+                    (None, None, Some(Objects::All)) => cut_objects(img),
+                    _ => Err(CUT_ONE_OF.to_owned()),
                 }
                 .map_err(here)?
             }
@@ -1664,6 +1693,181 @@ mod tests {
             "object 3 is asked for and the picture has 2"
         );
         assert!(cut_object(&keyed, 0).is_err());
+    }
+
+    /// A made-up picture of shards on a clear ground, 60 by 40: a large
+    /// red one, a blue one whose box overlaps the red one's without a
+    /// shared or touching pixel, a green one apart, a half-solid one
+    /// (alpha 128), and two specks under a fiftieth of the largest, one
+    /// of them outside the box the objects share.
+    fn shards() -> Rgba {
+        let mut img = Rgba::new(60, 40);
+        // Red: an L, 20 wide and 20 tall, 3 thick: 111 pixels.
+        for i in 0..20 {
+            for t in 0..3 {
+                img.set(10 + t, 8 + i, R);
+                img.set(10 + i, 25 + t, R);
+            }
+        }
+        // Blue, inside the L's box and two pixels clear of it.
+        for y in 10..22 {
+            for x in 16..28 {
+                img.set(x, y, B);
+            }
+        }
+        for y in 5..9 {
+            for x in 40..50 {
+                img.set(x, y, G);
+            }
+        }
+        for y in 30..34 {
+            for x in 44..52 {
+                img.set(x, y, [10, 20, 30, 128]);
+            }
+        }
+        // Specks: one between the objects, one outside their box.
+        img.set(35, 20, W);
+        img.set(2, 38, W);
+        img.set(3, 38, W);
+        img
+    }
+
+    /// The cuts by number laid back by `compose`, each at its box's
+    /// corner less the corner of the box that holds them all, on a canvas
+    /// of that box's size: what a record did by hand before
+    /// `objects = "all"`.
+    fn cuts_composed(img: &Rgba) -> Rgba {
+        let boxes: Vec<[u32; 4]> = reading_order(kept_parts(img))
+            .iter()
+            .map(|p| box_of(p))
+            .collect();
+        let all = boxes.iter().fold([u32::MAX, u32::MAX, 0, 0], |a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        let cuts: Vec<Rgba> = (1..=boxes.len())
+            .map(|n| cut_object(img, n as u32).unwrap())
+            .collect();
+        let layers: Vec<(&Rgba, [i32; 2], bool)> = cuts
+            .iter()
+            .zip(&boxes)
+            .map(|(c, b)| (c, [(b[0] - all[0]) as i32, (b[1] - all[1]) as i32], false))
+            .collect();
+        compose([all[2] - all[0], all[3] - all[1]], &layers)
+    }
+
+    /// GitHub issue 101. `cut` with `objects = "all"` gives the bytes of
+    /// each object cut by its number and composed at its own place, on a
+    /// picture whose objects' boxes overlap and on the sheet, and through
+    /// the steps as a record names them.
+    #[test]
+    fn all_objects_cut_together_are_the_cuts_by_number_composed_at_their_places() {
+        let img = shards();
+        assert_eq!(objects(&img).len(), 4);
+        let all = cut_objects(&img).unwrap();
+        // The box of the four: 10,5 to 52,34.
+        assert_eq!((all.width, all.height), (42, 29));
+        assert_eq!(all, cuts_composed(&img));
+        // Each object is where it was, pixel for pixel.
+        for (x, y) in [(10, 8), (29, 27), (16, 10), (27, 21), (40, 5), (51, 33)] {
+            assert_eq!(all.get(x - 10, y - 5), img.get(x, y), "{x},{y}");
+        }
+        let keyed = key(&sheet(), None, KEY_NEAR, false, None);
+        let both = cut_objects(&keyed).unwrap();
+        assert_eq!((both.width, both.height), (30, 14));
+        assert_eq!(both, cuts_composed(&keyed));
+        // As a step, after another, by the name it is given.
+        let step = Step::Cut {
+            on: "source".into(),
+            name: "burst".into(),
+            rect: None,
+            object: None,
+            objects: Some(Objects::All),
+        };
+        let out = run(std::slice::from_ref(&step), Some(&img), &Pictures::new()).unwrap();
+        assert_eq!(out["burst"], all);
+        // It is what `gp theme look cut` gives without --each.
+        let rimmed = key(&sheet(), None, KEY_NEAR, true, None);
+        assert_eq!(cut(&sheet(), None, false), [cut_objects(&rimmed).unwrap()]);
+    }
+
+    /// The specks, the parts `object = N` does not count, are cleared:
+    /// the one between the objects is clear in the result, the one
+    /// outside their box does not widen it, and the solid pixels are the
+    /// objects' and no more.
+    #[test]
+    fn all_objects_cut_together_have_the_specks_cleared() {
+        let img = shards();
+        let all = cut_objects(&img).unwrap();
+        assert_eq!(img.get(35, 20), W);
+        assert_eq!(all.get(35 - 10, 20 - 5), O);
+        let solid = |i: &Rgba| i.pixels.iter().filter(|p| p[3] >= 128).count();
+        let counted: usize = objects(&img).iter().map(solid).sum();
+        assert_eq!(counted, 111 + 144 + 40 + 32);
+        assert_eq!(solid(&all), counted);
+        assert_eq!(solid(&img), counted + 3);
+        // A lone pixel is its picture's largest part, so it is an object.
+        let mut lone = Rgba::new(9, 9);
+        lone.set(4, 4, R);
+        assert_eq!(rows(&cut_objects(&lone).unwrap()), [vec![R]]);
+    }
+
+    /// A picture with one object gives what `object = 1` gives, speck or
+    /// none beside it.
+    #[test]
+    fn all_objects_of_a_picture_with_one_are_object_one() {
+        let mut img = Rgba::new(40, 30);
+        for y in 6..20 {
+            for x in 9..(9 + (y - 5)) {
+                img.set(x, y, G);
+            }
+        }
+        assert_eq!(objects(&img).len(), 1);
+        assert_eq!(cut_objects(&img).unwrap(), cut_object(&img, 1).unwrap());
+        img.set(36, 2, W);
+        img.set(1, 27, B);
+        assert_eq!(objects(&img).len(), 1);
+        let one = cut_object(&img, 1).unwrap();
+        assert_eq!((one.width, one.height), (14, 14));
+        assert_eq!(cut_objects(&img).unwrap(), one);
+    }
+
+    /// A picture with no solid pixel has no object, and the step says so
+    /// in plain words with its number; `objects` beside `object` or
+    /// `box`, and a cut with none of the three, are refused when run.
+    #[test]
+    fn all_objects_of_a_picture_with_none_and_objects_beside_another_field_are_refused() {
+        let clear = Rgba::new(8, 6);
+        let faint = fill([8, 6], [200, 0, 0, 127]);
+        let words = "every object is asked for and the picture has none: it has no solid pixel";
+        assert_eq!(cut_objects(&clear).unwrap_err(), words);
+        assert_eq!(cut_objects(&faint).unwrap_err(), words);
+        let cut = |rect, object, objects| Step::Cut {
+            on: String::new(),
+            name: String::new(),
+            rect,
+            object,
+            objects,
+        };
+        let none = Pictures::new();
+        let e = run(&[cut(None, None, Some(Objects::All))], Some(&clear), &none).unwrap_err();
+        assert_eq!(e, format!("step 1 (cut): {words}"));
+        let img = shards();
+        let one_of = "step 1 (cut): it takes one of `box`, `object` and `objects`";
+        for step in [
+            cut(None, Some(1), Some(Objects::All)),
+            cut(Some([0, 0, 4, 4]), None, Some(Objects::All)),
+            cut(Some([0, 0, 4, 4]), Some(1), Some(Objects::All)),
+            cut(Some([0, 0, 4, 4]), Some(1), None),
+            cut(None, None, None),
+        ] {
+            let e = run(std::slice::from_ref(&step), Some(&img), &none).unwrap_err();
+            assert_eq!(e, one_of, "{step:?}");
+        }
     }
 
     /// `scale`: each filter's pixels on pictures small enough to work by
@@ -2542,6 +2746,7 @@ mod tests {
             name: String::new(),
             rect: Some([0, 0, 9, 9]),
             object: None,
+            objects: None,
         };
         let e = run(&[flip_x("", ""), cut], Some(&source), &inputs).unwrap_err();
         assert!(

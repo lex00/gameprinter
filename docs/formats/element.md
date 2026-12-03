@@ -114,7 +114,7 @@ Each step but `script` is a pure function in gp: whole-number arithmetic, or f64
 | `op` | Fields | Meaning |
 |---|---|---|
 | `key` | `color` (`auto` or `RRGGBB`), `near`, `rim`, `inside`, `inside_within` | Clear the backdrop and make every other pixel solid. `auto` finds it as `gp theme fit` does: the picture's own alpha, else the key colours, else a flood from the edge over the edge's commonest colour, so the same colour inside the object stays. A colour clears every pixel within `near` of it (the distance in RGB; left out, 48), inside the object too. `rim = true` also clears the object's pixels beside the backdrop that are a mix of the two, three pixels deep. `inside = true`, with `auto`, also clears the backdrop the object encloses: see below |
-| `cut` | `box = [x, y, w, h]` or `object = N` | Crop to a box, which must be inside the picture, or to the N-th object in reading order, from 1. Objects are the solid pixels' 8-connected parts, a part under a fiftieth of the largest dropped; a row is the objects whose rows overlap, read left to right. One of the two |
+| `cut` | `box = [x, y, w, h]`, `object = N` or `objects = "all"` | Crop to a box, which must be inside the picture, to the N-th object in reading order, from 1, or to every object together: "A `cut` of every object", below. Objects are the solid pixels' 8-connected parts, a part under a fiftieth of the largest dropped; a row is the objects whose rows overlap, read left to right. One of the three |
 | `scale` | `size = [W, H]`, `filter` | Resize: the filters below |
 | `flip` | `across` (`x` left to right, `y` top to bottom) | Mirror |
 | `lean` | `thousandths` | Each row that many thousandths of a pixel right of the row below it, the bottom row kept, on a canvas as wide as it needs; negative leans left |
@@ -158,7 +158,35 @@ The backdrop's colour is the commonest colour of the picture's edge, each channe
 
 A gp from before `inside` refuses a record that has it, naming the field (`unknown field`), since a step's table takes no field it does not know. The format is still `gp-element 1`.
 
-A `key` with `rim` and then a `cut` by `object` give what `gp theme look cut --each` cuts, and `scale` with `area_hard` its shrink: those functions are the same code (`theme_ops::cut`, `strip_rim`, `shrink`). What `gp theme look cut` does without `--each`, all the objects cropped together, is not a step yet.
+A `key` with `rim` and then a `cut` by `object` give what `gp theme look cut --each` cuts, and `scale` with `area_hard` its shrink: those functions are the same code (`theme_ops::cut`, `strip_rim`, `shrink`). What `gp theme look cut` does without `--each`, all the objects cropped together, is a `cut` with `objects = "all"`, by the same lines of that code.
+
+### A `cut` of every object
+
+`objects = "all"` gives the picture cropped to the box that holds all its objects, each object's pixels at their own place and every other pixel clear (GitHub issue 101). The specks, the parts `object = N` does not count, are cleared, and one outside the objects' box does not widen it. `"all"` is the only word; another is refused by name, as is `objects` beside `box` or `object`. A picture with no solid pixel fails the step: `step 2 (cut): every object is asked for and the picture has none: it has no solid pixel`.
+
+It is for a picture of many things that ship as one: a burst of shards, a spray of drops. Such a record could before only cut each object by its number and lay the cuts back with a `compose`, each at its box's corner less the corner of the box that holds them all, on a canvas of that box's size. Those numbers and places are read from one picture, so the next result of the same prompt, with another count of objects, failed at the first number it lacks (`step 20 (cut): object 19 is asked for and the picture has 18`). The one step gives the bytes those steps gave, since no two objects share a pixel and a cut's clear pixels change nothing under them, and it takes no number from the picture:
+
+```toml
+[[step]]
+op = "key"
+as = "keyed"
+color = "ff00ff"
+rim = true
+
+[[step]]
+op = "cut"
+on = "keyed"
+as = "burst"
+objects = "all"
+
+[[step]]
+op = "scale"
+on = "burst"
+size = [152, 152]
+filter = "area_hard"
+```
+
+A picture with one object gives what `object = 1` gives. Tests: `theme_ops::tests::all_objects_cut_together_are_the_cuts_by_number_composed_at_their_places`, `all_objects_cut_together_have_the_specks_cleared`, `all_objects_of_a_picture_with_one_are_object_one`, `all_objects_of_a_picture_with_none_and_objects_beside_another_field_are_refused`, and the record's words in `element::tests::a_cut_step_of_all_objects_round_trips_and_is_refused_beside_object_or_box`.
 
 ### A script step
 
@@ -786,7 +814,7 @@ feeds = ["stage_piece lamp-left"]
 |---|---|
 | A field empty where the format wants a value or `unknown` | `source.model is empty: a field nothing recorded says "unknown"` |
 | A hash or colour that isn't one | `source.reference 1's sha256 is not a sha256 (64 hex digits) or "unknown"` |
-| A step that takes a picture nothing makes, has no arguments it needs, or gives a name twice | `step 2 (cut): it takes one of box and object` |
+| A step that takes a picture nothing makes, has no arguments it needs, or gives a name twice | `step 2 (cut): it takes one of box, object and objects` |
 | A script step with no `run` words, no output, a time limit of 0, an `env` name it can't set, an input whose name is not a plain file name or whose `from` is no known form, an output outside its working folder | `step 3 (script): "GP_ELEMENT_IN" can't be set in env: capitals, digits and _, and not gp's own GP_ELEMENT_ names` |
 | An output with no source of pixels: its `from` is empty, names no input and no step's result, is `source` where the source gives no picture (a drawing with no shape, no input), or is not `shipped` in an adopted record. A prompt record whose result is unknown is not a fault: it is one no candidate was approved for yet | `output pieces/lamp.png has no source of pixels: "middle" names no input and no step's result` |
 | The same output file twice in one record, or in two (`problems_across`) | `output pieces/door.png is written by two records, door and gate` |

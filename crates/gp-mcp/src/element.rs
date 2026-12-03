@@ -543,6 +543,19 @@ pub enum Across {
     Y,
 }
 
+/// What a cut step with none or more than one of its three fields is
+/// told, by `problems` and by the step when it runs.
+pub const CUT_ONE_OF: &str = "it takes one of `box`, `object` and `objects`";
+
+/// Which objects a cut step's `objects` takes together. One word today;
+/// another is refused by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Objects {
+    /// Every object of the picture.
+    All,
+}
+
 /// What a fit_box step scales the object by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -625,8 +638,8 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inside_within: Option<u32>,
     },
-    /// Crop: a box `[x, y, w, h]`, or the N-th object in reading order
-    /// from 1. One of the two.
+    /// Crop: a box `[x, y, w, h]`, the N-th object in reading order from
+    /// 1, or every object together (`objects = "all"`). One of the three.
     Cut {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         on: String,
@@ -636,6 +649,12 @@ pub enum Step {
         rect: Option<[u32; 4]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         object: Option<u32>,
+        /// `"all"`: the picture cropped to the box that holds all its
+        /// objects, each at its own place and the specks cleared, so the
+        /// step holds for a picture with any count of objects (GitHub
+        /// issue 101). Left out, the step is written without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Objects>,
     },
     /// Resize to `size` with a named filter.
     Scale {
@@ -1060,15 +1079,18 @@ fn step_problems(
                     _ => {}
                 }
             }
-            Step::Cut { rect, object, .. } => match (rect, object) {
-                (Some(_), Some(_)) | (None, None) => {
-                    out.push(format!("{here}: it takes one of `box` and `object`"));
-                }
-                (Some([_, _, w, h]), None) if *w == 0 || *h == 0 => {
+            Step::Cut {
+                rect,
+                object,
+                objects,
+                ..
+            } => match (rect, object, objects) {
+                (Some([_, _, w, h]), None, None) if *w == 0 || *h == 0 => {
                     out.push(format!("{here}: its box has no width or height"));
                 }
-                (None, Some(0)) => out.push(format!("{here}: objects count from 1")),
-                _ => {}
+                (None, Some(0), None) => out.push(format!("{here}: objects count from 1")),
+                (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_)) => {}
+                _ => out.push(format!("{here}: {CUT_ONE_OF}")),
             },
             Step::Scale { size, .. }
             | Step::Pad { size, .. }
@@ -1675,6 +1697,7 @@ fn samples() -> Vec<Record> {
                     name: "lamp".into(),
                     rect: None,
                     object: Some(2),
+                    objects: None,
                 },
                 Step::Scale {
                     on: String::new(),
@@ -1855,6 +1878,7 @@ fn samples() -> Vec<Record> {
                     name: "edge".into(),
                     rect: Some([0, 0, 64, 32]),
                     object: None,
+                    objects: None,
                 },
             ],
             outputs: vec![out("pieces/floor.png", "edge", 'a')],
@@ -2277,6 +2301,53 @@ color = \"ffffff\"
         assert!(e.contains("fill"), "{e}");
     }
 
+    /// GitHub issue 101: a cut step's `objects = "all"` is written as
+    /// read and is no problem alone; with `object`, with `box`, with both
+    /// or with none of the three the step is a problem by name; another
+    /// word than `all` is refused by the word.
+    #[test]
+    fn a_cut_step_of_all_objects_round_trips_and_is_refused_beside_object_or_box() {
+        let one = "op = \"cut\"\non = \"keyed\"\nas = \"lamp\"\nobject = 2\n";
+        let text = samples()
+            .iter()
+            .map(|r| to_text(r).unwrap())
+            .find(|t| t.contains(one))
+            .expect("a sample that cuts object 2");
+        let all = text.replace(one, &one.replace("object = 2", "objects = \"all\""));
+        let r = from_text(&all).unwrap();
+        let cuts_all = |s: &Step| {
+            matches!(
+                s,
+                Step::Cut {
+                    rect: None,
+                    object: None,
+                    objects: Some(Objects::All),
+                    ..
+                }
+            )
+        };
+        assert_eq!(to_text(&r).unwrap(), all);
+        assert!(r.steps.iter().any(cuts_all), "{:?}", r.steps);
+        assert_eq!(problems(&r), Vec::<String>::new());
+        let refused = format!("step 2 (cut): {CUT_ONE_OF}");
+        assert_eq!(
+            refused,
+            "step 2 (cut): it takes one of `box`, `object` and `objects`"
+        );
+        for with in [
+            "object = 2\nobjects = \"all\"\n",
+            "box = [0, 0, 8, 8]\nobjects = \"all\"\n",
+            "box = [0, 0, 8, 8]\nobject = 2\nobjects = \"all\"\n",
+            "",
+        ] {
+            let other = text.replace(one, &one.replace("object = 2\n", with));
+            let r = from_text(&other).unwrap();
+            assert!(problems(&r).contains(&refused), "{with:?}");
+        }
+        let e = from_text(&all.replace("\"all\"", "\"some\"")).unwrap_err();
+        assert!(e.contains("some"), "{e}");
+    }
+
     /// GitHub issue 119: a key step's `inside` and `inside_within` are
     /// written as read, a record without them is written without them,
     /// and a bad value is refused: `inside` that is no true or false and an
@@ -2537,8 +2608,12 @@ color = \"ffffff\"
             name: "keyed".into(),
             rect: Some([0, 0, 8, 8]),
             object: Some(1),
+            objects: None,
         };
-        has(&r, "step 2 (cut): it takes one of `box` and `object`");
+        has(
+            &r,
+            "step 2 (cut): it takes one of `box`, `object` and `objects`",
+        );
         has(&r, "step 2 (cut): the name \"keyed\" is given twice");
         let mut r = sign.clone();
         r.steps[0] = Step::Recolor {

@@ -153,6 +153,7 @@ pub(crate) fn skeleton(f: &Folders, like: Option<&str>, outline: bool) -> Result
             name: "object".to_owned(),
             rect: None,
             object: Some(1),
+            objects: None,
         },
         Step::FitBox {
             on: String::new(),
