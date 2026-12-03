@@ -18,6 +18,7 @@
 //! compared, and the only items it can find are ones that need no ROM.
 
 mod fields;
+pub(crate) mod lfs;
 mod rom_match;
 mod transcribe;
 
@@ -54,10 +55,11 @@ pub(crate) const RULES: u32 = 1;
 /// The scan's own code, each file by its path under `src/` and its text as
 /// this gp was built from it: the package's reading, this file and the
 /// detectors. A test holds the list to the files there are.
-const SOURCES: [(&str, &[u8]); 5] = [
+const SOURCES: [(&str, &[u8]); 6] = [
     ("package.rs", include_bytes!("../package.rs")),
     ("package/scan.rs", include_bytes!("scan.rs")),
     ("package/scan/fields.rs", include_bytes!("scan/fields.rs")),
+    ("package/scan/lfs.rs", include_bytes!("scan/lfs.rs")),
     (
         "package/scan/rom_match.rs",
         include_bytes!("scan/rom_match.rs"),
@@ -101,6 +103,11 @@ pub fn run(dir: &Path, given: &[PathBuf], wasm: &[PathBuf], paths: &Paths) -> Re
 /// ([`Package::borrow_game_roms`]). Without it such a package names no ROM
 /// and its report says the game's were not compared
 /// (theme-scan-with-game-roms-is-asked-for).
+///
+/// A folder that holds a Git LFS pointer where git says a picture is kept
+/// is not scanned at all ([`lfs::pointers_in`], GitHub issue 127): the
+/// error names the files. A scan of it would read the pointer's text and
+/// pass the picture unseen.
 pub fn run_with(
     dir: &Path,
     given: &[PathBuf],
@@ -108,6 +115,10 @@ pub fn run_with(
     paths: &Paths,
     game_roms: bool,
 ) -> Result<Outcome> {
+    let pointers = lfs::pointers_in(dir);
+    if !pointers.is_empty() {
+        anyhow::bail!(lfs::refusal(dir, &pointers));
+    }
     let mut pkg = Package::load(dir)?;
     if game_roms {
         pkg.borrow_game_roms()?;

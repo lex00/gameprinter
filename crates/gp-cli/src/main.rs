@@ -77,6 +77,7 @@ mod gate;
 mod gate_append;
 mod gate_copy;
 mod gate_hold;
+mod gate_lfs;
 mod gate_queue;
 mod github_checks;
 mod harvest;

@@ -22,8 +22,8 @@
 //! the bytes on disk, and the first real landing took nothing: the hook's
 //! copy is made by `git checkout-index`, which writes each picture kept in
 //! Git LFS as the picture, while the gate's tree held six of them as their
-//! pointer, a few lines of text, left by a patch applied before LFS had the
-//! pictures. Both are the same commit's files. So the scanner reads the
+//! pointer, a few lines of text, left by a three-way merge (gate_lfs.rs;
+//! the gate's tree keeps none now). Both are the same commit's files. So the scanner reads the
 //! index and proves its copy against it file by file ([`copy_is_of`]), and
 //! the gate reads the same index after git says its tree is that and
 //! nothing more.

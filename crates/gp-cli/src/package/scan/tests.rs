@@ -345,6 +345,132 @@ fn found(root: &Path, pkg: &Package) -> BTreeMap<String, roms::Rom> {
     roms::find(&pkg.rom_hashes(), &[], &root.join("roms")).unwrap()
 }
 
+fn git_in(repo: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// What is a Git LFS pointer and what is not: the three lines LFS writes,
+/// and nothing longer, shorter or of another first line.
+#[test]
+fn a_pointer_is_told_by_its_three_lines() {
+    use super::lfs::{VERSION, pointer_oid};
+    let oid = "2c01acd6bd44efc0a6ebb4a88068bb620782f7fb2e957c85f562857f64b85a12";
+    let pointer = format!("{VERSION}\noid sha256:{oid}\nsize 13905\n");
+    assert_eq!(pointer_oid(pointer.as_bytes()).as_deref(), Some(oid));
+    // A picture, a text that only starts so, a hash too short, no size, a
+    // first line of another kind, and a pointer's lines in a long file.
+    assert_eq!(pointer_oid(b"\x89PNG\r\n\x1a\n\0\0"), None);
+    assert_eq!(pointer_oid(format!("{VERSION}\n").as_bytes()), None);
+    assert_eq!(
+        pointer_oid(format!("{VERSION}\noid sha256:{}\nsize 1\n", &oid[..40]).as_bytes()),
+        None
+    );
+    assert_eq!(
+        pointer_oid(format!("{VERSION}\noid sha256:{oid}\n").as_bytes()),
+        None
+    );
+    assert_eq!(pointer_oid(format!("# notes\n{pointer}").as_bytes()), None);
+    assert_eq!(
+        pointer_oid(format!("{pointer}{}", "x".repeat(1024)).as_bytes()),
+        None
+    );
+}
+
+/// GitHub issue 127: a folder that holds a Git LFS pointer where git's
+/// index says a picture is kept in LFS is not scanned, and the error names
+/// the file and what to run. The same text is scanned as the text it is
+/// where the index holds the path outside LFS, where the index doesn't
+/// hold it, and in a copy that is in no repo. A made-up repo whose own
+/// config makes LFS's filter change nothing, so no LFS runs.
+#[test]
+fn a_folder_with_a_pointer_where_a_picture_is_kept_is_not_scanned() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = t.path().join("repo");
+    let g = repo.join("rooftop");
+    fs::create_dir_all(g.join("themes/dusk")).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    for (k, v) in [
+        ("filter.lfs.clean", "cat"),
+        ("filter.lfs.smudge", "cat"),
+        ("filter.lfs.process", ""),
+        ("filter.lfs.required", "false"),
+    ] {
+        git_in(&repo, &["config", k, v]);
+    }
+    write(
+        &repo.join(".gitattributes"),
+        "*/themes/**/*.png filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    write(
+        &g.join("package.toml"),
+        "[package]\nname = \"rooftop\"\nversion = \"0.1.0\"\n",
+    );
+    write(&g.join("model.toml"), "a = 1\n");
+    let oid = "2c01acd6bd44efc0a6ebb4a88068bb620782f7fb2e957c85f562857f64b85a12";
+    let pointer = format!("{}\noid sha256:{oid}\nsize 4\n", super::lfs::VERSION);
+    let sky = g.join("themes/dusk/sky.png");
+    write(&sky, &pointer);
+    // The same text at a path the attributes don't put in LFS.
+    write(&g.join("pointer.txt"), &pointer);
+    git_in(&repo, &["add", "-A"]);
+    let paths = gp_evidence::Paths {
+        home: t.path().join("home"),
+        store: t.path().join("home/store"),
+        roms: t.path().join("roms"),
+    };
+
+    assert_eq!(
+        super::lfs::pointers_in(&g),
+        vec![("themes/dusk/sky.png".to_owned(), oid.to_owned())]
+    );
+    let why = match super::run(&g, &[], &[], &paths) {
+        Err(e) => format!("{e:#}"),
+        Ok(o) => panic!("scanned: {}", o.text),
+    };
+    for part in [
+        "1 file that git keeps in Git LFS as its pointer and not the picture",
+        "themes/dusk/sky.png",
+        "nothing is scanned",
+        "git lfs checkout",
+        "git lfs pull",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    assert!(!why.contains("pointer.txt"), "{why}");
+    // The theme's own folder is asked about the same way.
+    assert_eq!(super::lfs::pointers_in(&g.join("themes/dusk")).len(), 1);
+
+    // The picture in place: scanned.
+    fs::write(&sky, [7u8, 0xff, 0xfe, 9]).unwrap();
+    assert!(super::lfs::pointers_in(&g).is_empty());
+    assert_eq!(super::run(&g, &[], &[], &paths).unwrap().exit, 0);
+
+    // A pointer the index doesn't hold is a file like any other.
+    write(&g.join("themes/dusk/new.png"), &pointer);
+    assert!(super::lfs::pointers_in(&g).is_empty());
+    assert!(super::run(&g, &[], &[], &paths).is_ok());
+
+    // A copy in no repo has no index to ask: scanned as it is.
+    let copy = t.path().join("copy/rooftop");
+    for f in ["package.toml", "model.toml"] {
+        write(&copy.join(f), &fs::read_to_string(g.join(f)).unwrap());
+    }
+    write(&copy.join("themes/dusk/sky.png"), &pointer);
+    assert!(super::lfs::lfs_paths(&copy).unwrap_or_default().is_empty());
+    assert!(super::run(&copy, &[], &[], &paths).is_ok());
+}
+
 #[test]
 fn the_scan_buckets_lists_and_rederives() {
     let d = tempfile::tempdir().unwrap();

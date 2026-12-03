@@ -940,13 +940,12 @@ fn tip_scan(c: &Ctx, game: &Path, wasm: &[PathBuf], lines: &mut Vec<String>) -> 
 /// and when it can't be said (package/kept.rs `folder_key`). A scan that
 /// failed is never read here: the hook refuses its patch before this.
 ///
-/// The hook's scan and the gate's tree need not be the same bytes for a
-/// picture in Git LFS: the hook's copy has the picture, and the tree can
-/// hold its pointer, when a patch brought the pointer before LFS had the
-/// picture. They are the same file of the same commit, and the picture is
-/// what lands, so the scan of the picture is the one to go by. The key was
-/// the bytes on disk at first, and the first landing after it (run 79681 on
-/// 2026-12-03) took nothing for six such pointers in the gate's tree.
+/// The key is git's name of the files and not the bytes on disk. It was
+/// the bytes at first, and the first landing after it (run 79681 on
+/// 2026-12-03) took nothing: the hook's copy had six pictures that the
+/// gate's tree held as their Git LFS pointers, left there by a three-way
+/// merge. The tree keeps no pointer now (gate_lfs.rs, GitHub issue 127),
+/// and the key stays what git calls the files.
 fn patched_scan(
     c: &Ctx,
     game: &Path,
@@ -1264,7 +1263,10 @@ fn rewrites(v: &Value) -> BTreeMap<String, u64> {
     out
 }
 
-/// The tree at `commit`, clean.
+/// The tree at `commit`, clean, with each picture kept in Git LFS written
+/// as the picture: a pointer an earlier merge left in the tree, which git
+/// calls clean and no checkout writes again, is written from the LFS store
+/// here, and one that can't be is an error (gate_lfs.rs, GitHub issue 127).
 pub(crate) fn checkout(repo: &Path, tree: &Path, commit: &str) -> Result<()> {
     if tree.join(".git").exists() {
         let _ = git(tree, &["am", "--abort"]);
@@ -1286,14 +1288,17 @@ pub(crate) fn checkout(repo: &Path, tree: &Path, commit: &str) -> Result<()> {
             ],
         )?;
     }
+    crate::gate_lfs::pictures(tree).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 
 /// The tree back to its last commit, so a refused patch's files don't stay
-/// on disk until the next gate.
+/// on disk until the next gate. A pointer a refused three-way merge wrote
+/// where a picture was is written as the picture again (gate_lfs.rs).
 pub(crate) fn clean(tree: &Path) {
     let _ = git(tree, &["reset", "-q", "--hard"]);
     let _ = git(tree, &["clean", "-fdq"]);
+    let _ = crate::gate_lfs::pictures(tree);
 }
 
 /// What stopped a gate for a cause outside its patch: git's lock in the
@@ -1556,7 +1561,37 @@ pub(crate) fn apply(tree: &Path, diff: &Path) -> std::result::Result<(), String>
 /// game's model.toml or fidelity.toml merges through its canonical text.
 /// A conflict anywhere else fails, naming the files, with the tree left
 /// clean.
+///
+/// A picture kept in Git LFS comes in a patch as its pointer (gate_lfs.rs,
+/// GitHub issue 127). A patch whose pointer names a picture the LFS store
+/// doesn't have is refused before anything is applied, with how to make it.
+/// After the patch is on the tree, however it went on, every pointer left
+/// where a picture belongs is written as the picture: `git apply --3way`
+/// writes a merged pointer as it is.
 pub(crate) fn apply_how(
+    tree: &Path,
+    diff: &Path,
+    rebase: bool,
+) -> std::result::Result<Option<String>, String> {
+    let missing = crate::gate_lfs::not_in_store(tree, diff);
+    if !missing.is_empty() {
+        return Err(crate::gate_lfs::patch_words(tree, &missing));
+    }
+    let how = apply_merging(tree, diff, rebase);
+    // Also after a merge that was refused and reset: the pointer it wrote
+    // is a clean file to git, and the reset leaves it.
+    let pictures = crate::gate_lfs::pictures(tree);
+    let how = how?;
+    if let Err(why) = pictures {
+        let _ = git(tree, &["reset", "-q", "--hard"]);
+        return Err(why);
+    }
+    Ok(how)
+}
+
+/// [`apply_how`]'s applying and merging, with whatever Git LFS pointers git
+/// writes.
+fn apply_merging(
     tree: &Path,
     diff: &Path,
     rebase: bool,
