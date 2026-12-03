@@ -225,23 +225,26 @@ fmt:
     cargo fmt --all
 
 # Runs every Rust test, the slow ones too (GP_SLOW_TESTS=1, docs/workers.md).
-# Each slow test (one that starts with `skip_slow_test()`) is one long test
-# on one core, so each gets a run of its own beside one run of the rest.
-# Every run is `--workspace` and runs what the `--no-run` built: a run with
-# `-p`, `--lib` or `--test NAME` resolves other features or units and builds
-# again (tetanes-core, gp-nes and up for `--lib`, syn and gp-arcade for a
-# `--test NAME` of gp-cli's on an arcade game). A slow run is `--tests`, which builds nothing
-# more and leaves out the doctests, so they compile and run once, in the
-# rest. Each slow test's full path comes from `--tests -- --list` and runs
-# with `--exact`; the rest skips the same paths with `--exact`. A slow test
-# that lists as no test fails, and so does a run that doesn't add up: each
-# slow run must pass exactly its tests, and the rest must filter out exactly
-# those, so every test runs once. Each run's output is in
-# TARGET/test-runs/; a failed run's is printed. The tests run with no ROM and
-# no games checkout (row tests-run-without-roms): GP_GAMES_DIR is unset and
-# GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a shell's own
-# don't reach them; Moss Hop, built from source, is their game. The tool
-# gate's own test run sets the same.
+# The tests are built once (`cargo test --workspace --no-run`), then each
+# test binary cargo built runs as a process of its own, several at once, and
+# the doctests as one more run beside them (scripts/check/test-binaries.py):
+# the run takes about as long as its longest binary, where one `cargo test`
+# took their sum (GitHub issue 117). How many at once is $GP_TEST_JOBS, else
+# the machine's cores less a quarter. The slow tests need no run of their
+# own any more: they sit in four binaries, which run beside each other, and
+# the tests of one binary run at once as they always did. A binary runs as
+# cargo runs it, in its package's folder. Each binary's time is printed as
+# it ends (`check-step: tests/NAME S s`, on GitHub too), its output is in
+# TARGET/test-runs/NAME.log, a failed one's is printed, every binary runs to
+# its end and every failed one is named. Every test runs once, or the run
+# fails: the binaries run are the ones cargo built, each once, and each must
+# run as many tests as it lists with none filtered out. The binaries named
+# in scripts/check/serial-tests.txt never run beside each other. The tool
+# gate runs the same script, the copy built into its gp. The tests run with
+# no ROM and no games checkout (row tests-run-without-roms): GP_GAMES_DIR is
+# unset and GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a
+# shell's own don't reach them; Moss Hop, built from source, is their game.
+# The tool gate's own test run sets the same.
 test:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -258,55 +261,7 @@ test:
         echo "tests: $GP_ROM_DIR holds files: empty it, since the tool's tests run with no ROM" >&2
         exit 1
     fi
-    t() { cargo test -q --workspace --profile {{profile}} "$@"; }
-    t --no-run || exit
-    slow=$(find crates -name '*.rs' -print0 | xargs -0 awk '
-        FNR == 1 { f = "" }
-        match($0, /fn [a-z0-9_]+\(/) { f = substr($0, RSTART + 3, RLENGTH - 4) }
-        /^[ \t]*if ([a-z_]+::)?skip_slow_test\(\)/ && f != "" { print f }' | sort -u)
-    logs={{quote(target / "test-runs")}}
-    mkdir -p "$logs"
-    t --tests -- --list > "$logs/list.log" 2>&1 || { cat "$logs/list.log" >&2; exit 1; }
-    # Sums the numbers before $1 in libtest's `test result:` lines of log $2.
-    sum() { sed -n "s/^test result: .* \([0-9][0-9]*\) $1.*/\1/p" "$2" | awk '{ s += $1 } END { print s + 0 }'; }
-    skips=() total=0
-    for n in $slow; do
-        sed -n 's/: test$//p' "$logs/list.log" | grep -E "(^|::)$n\$" > "$logs/$n.want"
-        count=$(grep -c . "$logs/$n.want")
-        if [ "$count" -lt 1 ]; then
-            echo "tests: the slow test $n is no test of cargo test --workspace --tests (TARGET/test-runs/list.log)" >&2
-            exit 1
-        fi
-        for p in $(cat "$logs/$n.want"); do skips+=(--skip "$p"); done
-        total=$((total + count))
-    done
-    t -- --exact ${skips[@]+"${skips[@]}"} > "$logs/rest.log" 2>&1 &
-    pids=($!) runs=(rest)
-    for n in $slow; do
-        t --tests -- --exact $(cat "$logs/$n.want") > "$logs/$n.log" 2>&1 &
-        pids+=($!) runs+=("$n")
-    done
-    failed=0
-    for i in "${!pids[@]}"; do
-        r=${runs[$i]}
-        if wait "${pids[$i]}"; then
-            if [ "$r" = rest ]; then
-                got=$(sum "filtered out" "$logs/rest.log") want=$total what="filtered out"
-            else
-                got=$(sum passed "$logs/$r.log") want=$(grep -c . "$logs/$r.want") what=passed
-            fi
-            if [ "$got" = "$want" ]; then
-                echo "tests: $r passed ($got $what)"
-                continue
-            fi
-            echo "tests: $r ran, but $got tests $what, not $want; its output:" >&2
-        else
-            echo "tests: $r failed; its output:" >&2
-        fi
-        cat "$logs/$r.log" >&2
-        failed=1
-    done
-    exit "$failed"
+    exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --serial scripts/check/serial-tests.txt
 
 # Builds the docs site with its link and contrast checks, then the prose lint.
 site:

@@ -1,0 +1,7 @@
+# The test binaries that never run beside each other, one name a line, as
+# scripts/check/test-binaries.py names them (PACKAGE for a library's unit
+# tests, PACKAGE.TARGET for a binary's unit tests or a file under tests/).
+# The tests lane runs test binaries side by side (`just test`, and the tool
+# gate's own run); two binaries whose tests share something a test can't
+# have twice (a fixed port, a fixed path, the home) are named here, each
+# with why. A name that is no test binary fails the lane.

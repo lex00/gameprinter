@@ -94,6 +94,9 @@ struct Cx {
     steps: Steps,
     /// The programs `just check` runs that must be on PATH ([`TOOLS`]).
     tools: &'static [&'static str],
+    /// How many test binaries the tests lane runs at once; `None` leaves it
+    /// to the lane's runner ($GP_TEST_JOBS, else the cores less a quarter).
+    test_jobs: Option<usize>,
 }
 
 /// What `just check` needs on PATH, looked for before anything is built so
@@ -202,14 +205,26 @@ fn check_steps(out: &str) -> Vec<(String, f64, bool)> {
 
 /// `cargo`, through the machine's build lock when it's installed.
 fn cargo(c: &Cx) -> Command {
+    let mut cmd = Command::new(cargo_program(c));
+    cargo_env(c, &mut cmd);
+    cmd
+}
+
+/// The cargo the gate runs: $GP_CARGO, else the machine's build lock when
+/// it's installed, else `cargo`.
+fn cargo_program(c: &Cx) -> PathBuf {
     let locked = c.home.join("bin/locked/cargo");
-    let program = match std::env::var_os("GP_CARGO") {
+    match std::env::var_os("GP_CARGO") {
         Some(p) => PathBuf::from(p),
         None if locked.is_file() => locked,
         None => PathBuf::from("cargo"),
-    };
-    let mut cmd = Command::new(program);
-    gate_env(&mut cmd);
+    }
+}
+
+/// What a command that runs the gate's cargo is given: [`gate_env`], and
+/// sccache when this machine has it.
+fn cargo_env(c: &Cx, cmd: &mut Command) {
+    gate_env(cmd);
     // The gate's two targets (the build's and the tests') and every tree
     // share compiled crates through sccache when this machine has it, so a
     // gate builds only what the patch changed.
@@ -219,7 +234,6 @@ fn cargo(c: &Cx) -> Command {
             cmd.env("SCCACHE_DIR", c.home.join("work/sccache"));
         }
     }
-    cmd
 }
 
 /// Whether `name` is a program on PATH.
@@ -749,16 +763,44 @@ fn no_roms_dir(c: &Cx) -> std::result::Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// One `cargo test` of the tests lane: the workspace's, in the gate's
-/// profile and the tests' own target folder ([`tests_target`]), with `extra`
-/// after it. No ROM and no games checkout of the caller's reach the tests:
-/// $GP_ROM_DIR is `no_roms` (an empty folder, [`no_roms_dir`]) and
-/// $GP_GAMES_DIR is unset.
-fn tests_cmd(c: &Cx, no_roms: &Path, extra: &[String]) -> Command {
-    let mut cmd = cargo(c);
-    cmd.args(["test", "-q", "--workspace", "--profile", PROFILE])
-        .args(extra)
-        .current_dir(&c.tree)
+/// The tests lane's runner, scripts/check/test-binaries.py as this gp was
+/// built with it: the gate runs its own copy, never the tree's, so a patch
+/// can't change how the gate runs the tests.
+const TEST_BINARIES: &str = include_str!("../../../scripts/check/test-binaries.py");
+
+/// The test binaries that never run beside each other, one name a line,
+/// read from the tree: it changes only what runs at once, never what runs.
+const SERIAL_TESTS: &str = "scripts/check/serial-tests.txt";
+
+/// Where the tests lane keeps each test binary's output and the last run's
+/// times: `<steps folder>/logs/test-binaries`.
+fn test_logs(c: &Cx) -> PathBuf {
+    lane_log(c, "test-binaries")
+}
+
+/// The tests lane's command: the runner ([`TEST_BINARIES`], written to
+/// `script`) on the workspace, in the gate's profile and the tests' own
+/// target folder ([`tests_target`]), with the gate's cargo. No ROM and no
+/// games checkout of the caller's reach the tests: $GP_ROM_DIR is `no_roms`
+/// (an empty folder, [`no_roms_dir`]) and $GP_GAMES_DIR is unset.
+fn tests_cmd(c: &Cx, no_roms: &Path, script: &Path) -> Command {
+    let mut cmd = Command::new("python3");
+    cargo_env(c, &mut cmd);
+    cmd.args(["-I", "-B"])
+        .arg(script)
+        .arg("--logs")
+        .arg(test_logs(c))
+        .args(["--profile", PROFILE])
+        .arg("--cargo")
+        .arg(cargo_program(c));
+    if let Some(n) = c.test_jobs {
+        cmd.args(["--jobs", &n.to_string()]);
+    }
+    let serial = c.tree.join(SERIAL_TESTS);
+    if serial.is_file() {
+        cmd.arg("--serial").arg(serial);
+    }
+    cmd.current_dir(&c.tree)
         .env("CARGO_TARGET_DIR", tests_target(c))
         .env_remove("GP_SLOW_TESTS")
         .env_remove("GP_GAMES_DIR")
@@ -766,10 +808,26 @@ fn tests_cmd(c: &Cx, no_roms: &Path, extra: &[String]) -> Command {
     cmd
 }
 
+/// The step a `check-step:` line of the tests' runner is recorded as: the
+/// build as `test compile`, cargo's list of what it would run as `test
+/// plan`, a test binary as its own `tests/NAME`.
+fn test_step(name: &str) -> String {
+    match name {
+        "test-compile" => "test compile".to_owned(),
+        "test-plan" => "test plan".to_owned(),
+        n => n.to_owned(),
+    }
+}
+
 /// The lane of the tests, on their own: the patch can't remove them by
 /// changing the justfile. The workspace's tests in the gate's profile,
-/// built once and run in their own target folder ([`tests_target`]), with
-/// the slow ones off (GP_SLOW_TESTS unset), so a change lands in minutes.
+/// built once in their own target folder ([`tests_target`]), then each test
+/// binary run as a process of its own, several at once, and the doctests
+/// beside them ([`TEST_BINARIES`]): the lane takes as long as its longest
+/// binary, where `cargo test` took their sum (GitHub issue 117). Each
+/// binary is a step `tests/NAME` and the build is `test compile`, read from
+/// the runner's lines whether the lane passed, failed or was stopped. The
+/// slow ones are off (GP_SLOW_TESTS unset), so a change lands in minutes.
 /// The slow tests run before a push or a release, in `gp tool preflight`
 /// (crate::tool_preflight, the owner's decision of 2026-12-01, GitHub
 /// issue 85), and on GitHub after the push; this lane says how many it
@@ -778,60 +836,28 @@ fn tests_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, Str
     progress("cargo test");
     let since = std::time::SystemTime::now();
     let no_roms = no_roms_dir(c)?;
-    let test = |extra: &[String]| tests_cmd(c, &no_roms, extra);
-    c.steps.time(
-        "test compile",
-        || {
-            run_killable(
-                &mut test(&["--no-run".into()]),
-                "cargo test",
-                stop,
-                &lane_log(c, "test-compile"),
-            )
-        },
-        Result::is_ok,
-    )?;
     // The slow tests (GP_SLOW_TESTS) are the preflight's and GitHub's:
     // the gate runs the rest, so a change lands in minutes.
-    let runs = test_runs(&[]);
     progress(left_out_line(slow_tests(&c.tree).len()));
-    let test = &test;
-    let fails: Vec<String> = std::thread::scope(|s| {
-        let runs: Vec<_> = runs
-            .iter()
-            .map(|(label, args)| {
-                s.spawn(move || {
-                    let args: Vec<String> = std::iter::once("--".to_owned())
-                        .chain(args.iter().cloned())
-                        .collect();
-                    c.steps.time(
-                        &format!("tests/{label}"),
-                        || {
-                            run_killable(
-                                &mut test(&args),
-                                &format!("cargo test ({label})"),
-                                stop,
-                                &lane_log(c, &format!("test-{label}")),
-                            )
-                        },
-                        Result::is_ok,
-                    )
-                })
-            })
-            .collect();
-        runs.into_iter()
-            .filter_map(|h| match h.join() {
-                Ok(r) => r.err(),
-                Err(p) => Some(format!("a test run panicked: {}", panic_text(&*p))),
-            })
-            .collect()
-    });
-    note_changes(c, "the tests", since);
-    if fails.is_empty() {
-        Ok(Vec::new())
-    } else {
-        Err(fails.join("\n"))
+    let log = lane_log(c, "tests");
+    let script = log.with_file_name("test-binaries.py");
+    if let Some(d) = script.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    fs::write(&script, TEST_BINARIES).map_err(|e| format!("{}: {e}", script.display()))?;
+    let r = run_killable(
+        &mut tests_cmd(c, &no_roms, &script),
+        "cargo test",
+        stop,
+        &log,
+    );
+    // The runner's lines so far, also when the lane failed or was stopped.
+    let said = fs::read(log.with_extension("out")).unwrap_or_default();
+    for (name, secs, ok) in check_steps(&String::from_utf8_lossy(&said)) {
+        c.steps.record(&test_step(&name), secs, ok);
+    }
+    note_changes(c, "the tests", since);
+    r.map(|_| Vec::new())
 }
 
 /// Prints, as a `step note`, the files of the tree a step changed: what
@@ -948,21 +974,6 @@ fn slow_in(text: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// The gate's test runs, each `(label, what follows --)`, all with the slow
-/// tests on: one per slow test, filtered to its name, and one of the rest,
-/// skipping those names. A filter and a `--skip` match names the same way
-/// (a name containing the text), so together the runs are every test, and
-/// a slow test `slow_tests` misses runs with the rest.
-fn test_runs(slow: &[String]) -> Vec<(String, Vec<String>)> {
-    let rest = slow
-        .iter()
-        .flat_map(|n| ["--skip".to_owned(), n.clone()])
-        .collect();
-    std::iter::once(("rest".to_owned(), rest))
-        .chain(slow.iter().map(|n| (n.clone(), vec![n.clone()])))
-        .collect()
 }
 
 /// The tree's patch, or why it was refused: the commit a passing try made.
@@ -1551,6 +1562,7 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
         home: paths.home.clone(),
         steps: Steps::new(tool.join("steps.jsonl"), &patch_hash),
         tools: TOOLS,
+        test_jobs: None,
     };
     // Under the lock no cargo builds in the gate's targets: their old
     // incremental sessions go (crate::builds::prune_gate_incremental).
@@ -1969,6 +1981,7 @@ mod tests {
             home: root.join("home"),
             steps: Steps::new(root.join("steps.jsonl"), "test"),
             tools: &["just", "git"],
+            test_jobs: None,
         }
     }
 
@@ -1983,7 +1996,7 @@ mod tests {
         let empty = no_roms_dir(&c).unwrap();
         assert_eq!(empty, d.path().join("no-roms"));
         assert!(fs::read_dir(&empty).unwrap().next().is_none());
-        let cmd = tests_cmd(&c, &empty, &["--no-run".into()]);
+        let cmd = tests_cmd(&c, &empty, Path::new("/made-up/test-binaries.py"));
         let envs: std::collections::BTreeMap<_, _> = cmd
             .get_envs()
             .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(Path::new)))
@@ -1994,9 +2007,33 @@ mod tests {
             Some(&Some(empty.as_path())),
             "{envs:?}"
         );
+        // The runner, in the gate's profile; the runner's own cargo calls
+        // are the whole workspace's.
+        assert_eq!(cmd.get_program(), "python3");
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
-        assert_eq!(args.first().map(|a| a.as_ref()), Some("test"), "{args:?}");
-        assert!(args.iter().any(|a| a == "--workspace"), "{args:?}");
+        let at = |a: &str| args.iter().position(|x| x == a);
+        assert_eq!(at("/made-up/test-binaries.py"), Some(2), "{args:?}");
+        assert_eq!(
+            at("--profile").map(|i| args[i + 1].as_ref()),
+            Some(PROFILE),
+            "{args:?}"
+        );
+        assert!(
+            at("--jobs").is_none() && at("--serial").is_none(),
+            "{args:?}"
+        );
+        assert!(
+            TEST_BINARIES
+                .contains(r#"[cargo, "test", "--workspace", "--profile", profile, "--no-run","#)
+        );
+        assert!(
+            TEST_BINARIES.contains(
+                r#"[cargo, "test", "-q", "--workspace", "--profile", profile, "--tests","#
+            )
+        );
+        assert!(TEST_BINARIES.contains(
+            r#"[a.cargo, "test", "-q", "--workspace", "--profile", a.profile, "--doc"]"#
+        ));
 
         fs::write(empty.join("rooftop.nes"), b"not a rom").unwrap();
         let why = no_roms_dir(&c).unwrap_err();
@@ -2004,8 +2041,9 @@ mod tests {
     }
 
     /// `just test`, which `just check` runs, unsets GP_GAMES_DIR and points
-    /// GP_ROM_DIR at an empty folder before any cargo test, and fails when
-    /// that folder holds a file (row tests-run-without-roms).
+    /// GP_ROM_DIR at an empty folder before the tests' runner (the script
+    /// the gate runs its own copy of, with the tree's serial list), and
+    /// fails when that folder holds a file (row tests-run-without-roms).
     #[test]
     fn just_test_runs_with_no_roms_and_no_games() {
         let justfile = include_str!("../../../justfile");
@@ -2021,7 +2059,8 @@ mod tests {
                 .position(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("just test has no line with {needle}"))
         };
-        let first_cargo = at("cargo test");
+        let first_cargo = at("scripts/check/test-binaries.py");
+        assert!(recipe[first_cargo].contains(&format!("--serial {SERIAL_TESTS}")));
         for needle in [
             "unset GP_GAMES_DIR",
             "export GP_ROM_DIR=",
@@ -2321,15 +2360,15 @@ mod tests {
         let quiet = "running 2 tests\n. 1/2\nshelf::tests::holds_a_jar --- FAILED\n\nfailures:\n\n---- shelf::tests::holds_a_jar stdout ----\n\nfailures:\n    shelf::tests::holds_a_jar\n\ntest result: FAILED. 1 passed; 1 failed\n";
         assert_eq!(failed_tests(quiet), ["shelf::tests::holds_a_jar"]);
         let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("logs/test-rest");
+        let log = dir.path().join("logs/tests");
         let why = run_killable(
             Command::new("sh").args(["-c", "printf 'x::y --- FAILED\\n'; exit 101"]),
-            "cargo test (rest)",
+            "cargo test",
             &AtomicBool::new(false),
             &log,
         )
         .unwrap_err();
-        assert!(why.starts_with("cargo test (rest) failed (x::y):"), "{why}");
+        assert!(why.starts_with("cargo test failed (x::y):"), "{why}");
         assert!(
             why.ends_with(&format!(
                 "{KEPT_IN}{} and {}",
@@ -2401,12 +2440,47 @@ mod tests {
         gp_mcp::proc::make_executable(path).unwrap();
     }
 
+    /// The test binaries the rig's cargo builds, each PACKAGE:KIND:TARGET,
+    /// in cargo's order. The lane names them gp-x, gp-x.slow, gp-y,
+    /// gp-y.why and gp-z.wide.
+    const RIG_BINARIES: [&str; 5] = [
+        "gp-x:lib:gp_x",
+        "gp-x:test:slow",
+        "gp-y:lib:gp_y",
+        "gp-y:bin:why",
+        "gp-z:test:wide",
+    ];
+
+    /// The lines the rig's test runs left in `<times>/ran`, each split at
+    /// its bars: the name, GP_SLOW_TESTS, GP_GAMES_DIR, the folder and
+    /// CARGO_PKG_NAME.
+    fn ran(c: &Cx) -> Vec<Vec<String>> {
+        stamp(c, "ran")
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.split('|').map(str::to_owned).collect())
+            .collect()
+    }
+
     /// A tool repo and a gate around it, with stand-ins for cargo and just,
     /// and no ROM folder and no games checkout anywhere: the gate needs
     /// neither. The cargo stand-in's `build` writes a gp that prints the
     /// tree it was built in; its `test` adds a line of its arguments and
-    /// GP_SLOW_TESTS to `<target>/cargo-test-seen` and fails when the
-    /// tree's tool.txt says `a failing test`, as a failing test would. The
+    /// GP_SLOW_TESTS to `<target>/cargo-test-seen`. Its `test --no-run`
+    /// builds five test binaries ([`RIG_BINARIES`]) and a gp that is no
+    /// test, and its `test --tests` hands each of the five to the lane's
+    /// runner from its package's folder with CARGO_PKG_NAME set, as cargo
+    /// runs a test. Each binary is a stand-in that lists two tests, adds a
+    /// line `NAME|GP_SLOW_TESTS|GP_GAMES_DIR|its folder|CARGO_PKG_NAME` to
+    /// `<times>/ran` and passes; `slow` fails when the tree's
+    /// tool.txt says `a failing test`, as a failing test would, and `gp_y`
+    /// too when it says `two failing tests`. `ctl/short` names a binary
+    /// that runs one test of its two, and `ctl/unlisted` has cargo hand
+    /// the runner a binary its JSON leaves out. Each binary adds
+    /// how many are running to `<times>/at-once`; with `ctl/pair` it waits
+    /// for a second run to start (`<times>/pair.alone` after 30 s without
+    /// one); one named in `ctl/serial` leaves `<times>/serial.overlap` when
+    /// another named there is running. The
     /// repo has one slow test, `a_slow_one`. The just stand-in leaves
     /// GP_GATE_RUNS_TESTS and GP_GATE_RUN in `<target>/just-seen`, and the
     /// gp it was handed (`target/fastdev/gp`, the patched build) in
@@ -2420,6 +2494,10 @@ mod tests {
         fs::write(c.repo.join("README.md"), "the tool\n").unwrap();
         fs::write(c.repo.join("tool.txt"), "the tool\n").unwrap();
         fs::create_dir_all(c.repo.join("crates/gp-x/tests")).unwrap();
+        for krate in ["gp-y", "gp-z"] {
+            fs::create_dir_all(c.repo.join("crates").join(krate)).unwrap();
+            fs::write(c.repo.join("crates").join(krate).join("Cargo.toml"), "").unwrap();
+        }
         fs::write(
             c.repo.join("crates/gp-x/tests/slow.rs"),
             "#[test]\nfn a_slow_one() {\n    if gp_arcade::skip_slow_test() {\n        return;\n    }\n}\n",
@@ -2443,6 +2521,46 @@ mod tests {
                 times = times.display()
             )
         };
+        // A test binary: its name is its file's, less cargo's hash.
+        script(
+            &ctl.join("test-binary"),
+            &format!(
+                r#"#!/bin/sh
+me=$(basename "$0")
+me=${{me%-0a1b}}
+if [ "$1" = --list ]; then printf '%s::one: test\n%s::two: test\n' "$me" "$me"; exit 0; fi
+echo "$me|${{GP_SLOW_TESTS:-}}|${{GP_GAMES_DIR:-}}|$(pwd -P)|${{CARGO_PKG_NAME:-}}" >> '{times}/ran'
+echo $$ > '{times}/test.pid'
+date +%s > '{times}/test.start'
+{meet_test}
+mkdir -p '{times}/running'
+: > "{times}/running/$me"
+ls '{times}/running' | wc -l >> '{times}/at-once'
+if [ -f '{ctl}/pair' ]; then n=0; while [ "$(wc -l < '{times}/ran')" -lt 2 ]; do n=$((n+1)); if [ $n -gt 300 ]; then : > '{times}/pair.alone'; break; fi; sleep 0.1; done; fi
+serial=0
+case " $(cat '{ctl}/serial' 2>/dev/null) " in *" $me "*) serial=1 ;; esac
+if [ $serial = 1 ]; then mkdir '{times}/serial-now' 2>/dev/null || : > '{times}/serial.overlap'; fi
+[ -f '{ctl}/test-sleep' ] && sleep "$(cat '{ctl}/test-sleep')"
+[ $serial = 1 ] && rmdir '{times}/serial-now' 2>/dev/null
+rm -f "{times}/running/$me"
+bad=''
+[ "$me" = slow ] && grep -q 'failing test' ../../tool.txt && bad='test fails ... FAILED'
+[ "$me" = gp_y ] && grep -q 'two failing tests' ../../tool.txt && bad='y::breaks --- FAILED'
+if [ -n "$bad" ]; then
+  echo "$bad"
+  echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'
+  exit 101
+fi
+date +%s > '{times}/test.end'
+ran=2
+[ "$(cat '{ctl}/short' 2>/dev/null)" = "$me" ] && ran=1
+echo "test result: ok. $ran passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+"#,
+                ctl = ctl.display(),
+                times = times.display(),
+                meet_test = meet("test")
+            ),
+        );
         let locked = c.home.join("bin/locked");
         script(
             &locked.join("cargo"),
@@ -2451,14 +2569,33 @@ mod tests {
 if [ "$1" = test ]; then
   mkdir -p "$CARGO_TARGET_DIR"
   echo "$* | GP_SLOW_TESTS=${{GP_SLOW_TESTS:-}}" >> "$CARGO_TARGET_DIR/cargo-test-seen"
-  case " $* " in *" --no-run "*) exit 0 ;; esac
-  echo $$ > '{times}/test.pid'
-  date +%s > '{times}/test.start'
-  {meet_test}
-  [ -f '{ctl}/test-sleep' ] && sleep "$(cat '{ctl}/test-sleep')"
-  if grep -q 'a failing test' tool.txt; then echo 'test fails ... FAILED'; exit 101; fi
-  date +%s > '{times}/test.end'
-  exit 0
+  case " $* " in
+  *" --no-run "*)
+    deps="$CARGO_TARGET_DIR/fastdev/deps"
+    mkdir -p "$deps"
+    for b in {bins}; do
+      pkg=${{b%%:*}}; rest=${{b#*:}}; kind=${{rest%%:*}}; name=${{rest#*:}}
+      cp '{ctl}/test-binary' "$deps/$name-0a1b"
+      printf '{{"reason":"compiler-artifact","manifest_path":"%s/crates/%s/Cargo.toml","target":{{"kind":["%s"],"name":"%s"}},"profile":{{"test":true}},"executable":"%s"}}\n' "$(pwd -P)" "$pkg" "$kind" "$name" "$deps/$name-0a1b"
+    done
+    echo '{{"reason":"compiler-artifact","target":{{"kind":["bin"],"name":"gp"}},"profile":{{"test":false}},"executable":"/no/such/gp"}}'
+    echo '    Finished `fastdev` profile' >&2
+    exit 0 ;;
+  *" --tests "*)
+    deps="$CARGO_TARGET_DIR/fastdev/deps"
+    hand() {{ (cd "crates/$1" && CARGO_PKG_NAME="$1" python3 -I -B '{runner}' --record "$2" --quiet) || exit 1; }}
+    for b in {bins}; do
+      pkg=${{b%%:*}}; name=${{b##*:}}
+      hand "$pkg" "$deps/$name-0a1b"
+    done
+    [ -f '{ctl}/unlisted' ] && hand gp-x "$deps/hidden-0a1b"
+    exit 0 ;;
+  *" --doc "*)
+    echo "doctests|${{GP_SLOW_TESTS:-}}|${{GP_GAMES_DIR:-}}|$(pwd -P)|" >> '{times}/ran'
+    exit 0 ;;
+  esac
+  echo 'the stand-in cargo runs no tests itself' >&2
+  exit 2
 fi
 if [ "$1" = fmt ] && grep -q 'bad format' tool.txt; then echo 'Diff in src/lib.rs at line 1:'; exit 1; fi
 [ "$1" = build ] || exit 0
@@ -2470,7 +2607,8 @@ mv "$out.new" "$out"
 "#,
                 ctl = ctl.display(),
                 times = times.display(),
-                meet_test = meet("test")
+                bins = RIG_BINARIES.join(" "),
+                runner = root.join("logs/test-binaries.py").display(),
             ),
         );
         // just check: `ctl/just-fails` fails it after 0.2 s, `ctl/just-sleep`
@@ -2953,9 +3091,33 @@ date +%s > '{times}/just.end'
         assert!(!c.home.join("work").exists(), "no module builds started");
     }
 
+    /// The names the tests lane gives the rig's test binaries, in cargo's
+    /// order, and the doctests' run.
+    const RIG_RUNS: [&str; 6] = [
+        "gp-x",
+        "gp-x.slow",
+        "gp-y",
+        "gp-y.why",
+        "gp-z.wide",
+        "doctests",
+    ];
+
+    /// The steps of the rig's steps.jsonl, as `(step, ok)`.
+    fn steps_of(dir: &Path) -> Vec<(String, bool)> {
+        fs::read_to_string(dir.join("steps.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| Some((v["step"].as_str()?.to_owned(), v["ok"].as_bool()?)))
+            .collect()
+    }
+
     /// The gate's own test run is the whole workspace in the gate's
     /// profile with the slow tests off (they are CI's): built once, then
-    /// run once. A failing test there fails the gate.
+    /// each test binary cargo built run once as a process of its own, in
+    /// its package's folder, and the doctests as one more run (GitHub issue
+    /// 117). Each is a step `tests/NAME` with its output kept. A failing
+    /// test there fails the gate.
     #[test]
     fn the_gates_test_run_has_every_test_and_a_failure_stops_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2965,14 +3127,68 @@ date +%s > '{times}/just.end'
         assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
         let seen = fs::read_to_string(tests_target(&c).join("cargo-test-seen")).unwrap();
         let runs: Vec<&str> = seen.lines().collect();
+        // The build, cargo asked what it would run, and the doctests.
+        assert_eq!(runs.len(), 3, "{seen}");
         assert_eq!(
-            runs,
-            [
-                "test -q --workspace --profile fastdev --no-run | GP_SLOW_TESTS=",
-                "test -q --workspace --profile fastdev -- | GP_SLOW_TESTS=",
-            ],
+            runs[0],
+            "test --workspace --profile fastdev --no-run --message-format=json-render-diagnostics | GP_SLOW_TESTS="
+        );
+        assert!(
+            runs[1].starts_with(
+                "test -q --workspace --profile fastdev --tests --config target.'cfg(all())'.runner=["
+            ) && runs[1].ends_with("\"--record\"] | GP_SLOW_TESTS="),
             "{seen}"
         );
+        assert_eq!(
+            runs[2],
+            "test -q --workspace --profile fastdev --doc | GP_SLOW_TESTS="
+        );
+        // Each binary once, and nothing else: the gp cargo also built is
+        // no test and isn't run.
+        let tree = fs::canonicalize(&c.tree).unwrap();
+        let mut got = ran(&c);
+        got.sort();
+        let mut want: Vec<Vec<String>> = [
+            ("doctests", "", ""),
+            ("gp_x", "crates/gp-x", "gp-x"),
+            ("gp_y", "crates/gp-y", "gp-y"),
+            ("slow", "crates/gp-x", "gp-x"),
+            ("why", "crates/gp-y", "gp-y"),
+            ("wide", "crates/gp-z", "gp-z"),
+        ]
+        .iter()
+        .map(|(name, folder, package)| {
+            // The doctests run from the tree, a binary from its package.
+            let at = match *folder {
+                "" => tree.clone(),
+                f => tree.join(f),
+            };
+            let at = at.display().to_string();
+            vec![
+                name.to_string(),
+                String::new(),
+                String::new(),
+                at,
+                package.to_string(),
+            ]
+        })
+        .collect();
+        want.sort();
+        assert_eq!(
+            got, want,
+            "each run once, with no slow tests and no games, in the folder and with the variables cargo gave it"
+        );
+        let steps = steps_of(dir.path());
+        for name in RIG_RUNS {
+            let step = format!("tests/{name}");
+            let n = steps.iter().filter(|(s, ok)| *s == step && *ok).count();
+            assert_eq!(n, 1, "one passing step {step}: {steps:?}");
+            assert!(
+                test_logs(&c).join(format!("{name}.log")).is_file(),
+                "{name}'s output is kept"
+            );
+        }
+        assert!(test_logs(&c).join("times.tsv").is_file());
         assert_eq!(
             fs::read_to_string(c.target.join("just-seen")).unwrap(),
             format!("GP_GATE_RUNS_TESTS=1\nGP_GATE_RUN={}\n", std::process::id()),
@@ -2983,8 +3199,163 @@ date +%s > '{times}/just.end'
         let o = dry_run(&c, &patch);
         assert_eq!(o.json["verdict"], "FAIL", "{}", o.text);
         assert_eq!(o.json["phase"], "tests", "{}", o.text);
+        assert!(o.text.contains("cargo test failed (fails)"), "{}", o.text);
+    }
+
+    /// Every failing test binary is named, with its tests and its output,
+    /// and the others still run to their end: one failure doesn't hide the
+    /// next (GitHub issue 117).
+    #[test]
+    fn every_failing_test_binary_is_named_with_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = gate_rig(dir.path());
+        let patch = patch_of(&c, "tool.txt", "two failing tests\n");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["verdict"], "FAIL", "{}", o.text);
+        assert_eq!(o.json["phase"], "tests", "{}", o.text);
+        let why = o.json["why"].as_str().unwrap();
         assert!(
-            o.text.contains("cargo test (rest) failed (fails)"),
+            why.starts_with("cargo test failed (fails, y::breaks):"),
+            "{why}"
+        );
+        assert!(
+            why.contains("tests: 2 of 6 runs failed: gp-x.slow, gp-y")
+                || why.contains("tests: 2 of 6 runs failed: gp-y, gp-x.slow"),
+            "{why}"
+        );
+        for said in [
+            "tests: gp-x.slow failed (exit 101); the end of its output",
+            "tests: gp-y failed (exit 101); the end of its output",
+            "test result: FAILED. 1 passed; 1 failed",
+        ] {
+            assert!(why.contains(said), "{said}: {why}");
+        }
+        assert!(
+            why.contains(&test_logs(&c).join("gp-y.log").display().to_string()),
+            "{why}"
+        );
+        assert_eq!(ran(&c).len(), 6, "every run ran: {:?}", ran(&c));
+        let steps = steps_of(dir.path());
+        for (name, ok) in [
+            ("gp-x", true),
+            ("gp-x.slow", false),
+            ("gp-y", false),
+            ("gp-y.why", true),
+            ("gp-z.wide", true),
+            ("doctests", true),
+        ] {
+            assert!(
+                steps.contains(&(format!("tests/{name}"), ok)),
+                "tests/{name} ok {ok}: {steps:?}"
+            );
+        }
+        assert!(steps.contains(&("lane tests".to_owned(), false)));
+    }
+
+    /// Every test runs exactly once, or the lane fails: a binary that runs
+    /// fewer tests than it lists (a filter got in), and a binary cargo
+    /// would run that its build didn't name as a test.
+    #[test]
+    fn the_tests_lane_fails_when_it_cant_show_every_test_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = gate_rig(dir.path());
+        let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
+        switch(&c, "short", "why");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["phase"], "tests", "{}", o.text);
+        assert!(
+            o.text.contains(
+                "tests: gp-y.why failed (it lists 2 tests and ran 1 passed, 0 failed, 0 ignored, 0 measured, 0 filtered out)"
+            ),
+            "{}",
+            o.text
+        );
+        fs::remove_file(dir.path().join("ctl/short")).unwrap();
+        fs::remove_file(dir.path().join("times/ran")).unwrap();
+        switch(&c, "unlisted", "");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["phase"], "tests", "{}", o.text);
+        assert!(
+            o.text.contains(
+                "the test binaries cargo built are not the ones it would run: built and not run none, run and not built ['hidden-0a1b']"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(ran(&c).is_empty(), "nothing ran: {:?}", ran(&c));
+    }
+
+    /// The largest number in the rig's `<times>/at-once`: how many test
+    /// runs were going at once, by the binaries' own count.
+    fn most_at_once(c: &Cx) -> usize {
+        stamp(c, "at-once")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The test binaries run side by side, and never more at once than
+    /// the bound: with 2, the first waits for a second to start (so run
+    /// one after another it would wait alone and say so), and no binary
+    /// ever counts more than 2 running. No clock bound.
+    #[test]
+    fn the_test_binaries_run_side_by_side_up_to_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = gate_rig(dir.path());
+        c.test_jobs = Some(2);
+        switch(&c, "pair", "");
+        switch(&c, "test-sleep", "0.3");
+        let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
+        assert!(
+            stamp(&c, "pair.alone").is_none(),
+            "a binary waited 30 s and no other started: they ran one after another"
+        );
+        assert_eq!(most_at_once(&c), 2, "{:?}", stamp(&c, "at-once"));
+        assert_eq!(ran(&c).len(), 6);
+    }
+
+    /// The binaries the tree's serial list names never run beside each
+    /// other, while the others run beside them; a name there that is no
+    /// test binary fails the lane, so the list can't go stale.
+    #[test]
+    fn the_serial_test_binaries_never_run_beside_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = gate_rig(dir.path());
+        c.test_jobs = Some(4);
+        let list = |text: &str| {
+            fs::create_dir_all(c.repo.join("scripts/check")).unwrap();
+            fs::write(c.repo.join(SERIAL_TESTS), text).unwrap();
+            git_in(&c.repo, &["add", "-A"]);
+            git_in(&c.repo, &["commit", "-q", "-m", "the serial tests"]);
+        };
+        // The first two in cargo's order, which start together otherwise.
+        list("# they share a folder\ngp-x\ngp-x.slow # with a note\n");
+        switch(&c, "serial", "gp_x slow");
+        switch(&c, "pair", "");
+        switch(&c, "test-sleep", "0.3");
+        let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
+        assert!(
+            stamp(&c, "serial.overlap").is_none(),
+            "two serial binaries ran at once"
+        );
+        assert!(
+            stamp(&c, "pair.alone").is_none(),
+            "nothing ran beside a serial binary"
+        );
+        assert_eq!(ran(&c).len(), 6);
+
+        list("gp-x\ngp-q.gone\n");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["phase"], "tests", "{}", o.text);
+        assert!(
+            o.text
+                .contains("names gp-q.gone, which cargo built no test binary for"),
             "{}",
             o.text
         );
@@ -3014,7 +3385,13 @@ date +%s > '{times}/just.end'
             "check/fmt",
             "check/baseline-mosshop",
             "test compile",
-            "tests/rest",
+            "test plan",
+            "tests/gp-x",
+            "tests/gp-x.slow",
+            "tests/gp-y",
+            "tests/gp-y.why",
+            "tests/gp-z.wide",
+            "tests/doctests",
             "lane tests",
             "lanes",
             "commit",
@@ -3394,7 +3771,10 @@ date +%s > '{times}/just.end'
         let log = git(&c.repo, &["log", "--format=%s", &format!("{tip}..main")]).unwrap();
         assert_eq!(log, "b.patch by the batch\na.patch by the batch");
         let tests = fs::read_to_string(tests_target(&c).join("cargo-test-seen")).unwrap();
-        let builds = tests.lines().filter(|l| l.contains("--no-run")).count();
+        let builds = tests
+            .lines()
+            .filter(|l| l.contains("--message-format"))
+            .count();
         assert_eq!(builds, 1, "one build of the tests for the batch: {tests}");
     }
 
@@ -3468,8 +3848,7 @@ date +%s > '{times}/just.end'
     }
 
     /// A slow test is the `fn` above its switch line; a mention of the
-    /// switch in a comment is not one, and the runs are the rest, skipping
-    /// each slow name, and one run per slow name.
+    /// switch in a comment is not one.
     #[test]
     fn the_slow_tests_are_read_from_their_switch_lines() {
         let text = "/// Start with `if gp_arcade::skip_slow_test() { return; }`.\n\
@@ -3478,17 +3857,6 @@ date +%s > '{times}/just.end'
             #[test]\n    fn quick_one() {}\n}\n\
             #[test]\nfn other_long1() {\n    if skip_slow_test() {\n        return;\n    }\n}\n";
         assert_eq!(slow_in(text), ["long_one", "other_long1"]);
-        let runs = test_runs(&["a".into(), "b".into()]);
-        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            runs,
-            [
-                ("rest".to_owned(), args(&["--skip", "a", "--skip", "b"])),
-                ("a".to_owned(), args(&["a"])),
-                ("b".to_owned(), args(&["b"])),
-            ]
-        );
-        assert_eq!(test_runs(&[]), [("rest".to_owned(), vec![])]);
     }
 
     /// A patch that doesn't apply to the branch's tip is refused before

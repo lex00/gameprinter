@@ -1797,7 +1797,19 @@ fn a_session_moves_onto_a_newly_published_gp() {
     let bin = home.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     let (a, b) = (bin.join("gp-a"), bin.join("gp-b"));
-    fs::copy(env!("CARGO_BIN_EXE_gp"), &a).unwrap();
+    // A build under another name: a hard link where the folder allows one,
+    // else a copy. macOS checks a new file whole the first time it runs,
+    // and a copy of a dev gp (412 MB on 2026-12-02) took 8 to 11 s there,
+    // past the ten seconds gp mcp gives a new build to answer --version
+    // once other test binaries start beside this one (GitHub issue 117); a
+    // link to the file cargo built took under 2 s.
+    let build = |to: &Path| {
+        let from = env!("CARGO_BIN_EXE_gp");
+        if fs::hard_link(from, to).is_err() {
+            fs::copy(from, to).unwrap();
+        }
+    };
+    build(&a);
     let link = bin.join("gp");
     std::os::unix::fs::symlink(&a, &link).unwrap();
     let mut c = connect_cmd(gp_at(&link, home.path()), &tmp.path().join("work"));
@@ -1811,7 +1823,7 @@ fn a_session_moves_onto_a_newly_published_gp() {
     assert_eq!(built(), fs::canonicalize(&a).unwrap());
 
     // Another build is published, as the gate does: the link swapped.
-    fs::copy(env!("CARGO_BIN_EXE_gp"), &b).unwrap();
+    build(&b);
     let swap = bin.join("gp.new");
     std::os::unix::fs::symlink(&b, &swap).unwrap();
     fs::rename(&swap, &link).unwrap();

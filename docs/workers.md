@@ -49,7 +49,7 @@ While working, run the tests of the crate you change: `cargo test -p <crate>`. A
 
 To see whether main itself passes the tool gate (after a merge, before blaming a patch), dry-run a patch that changes a source file, even by a comment: `gp tool gate --patch FILE -m MESSAGE --dry-run`. Its FAIL line then names what is wrong on main. A patch of docs alone runs only the prose lint, so its pass says nothing of the code.
 
-`just check` (through `just test`) runs every test, the slow ones included: each slow test in a run of its own beside one run of the rest, about two minutes for the whole workspace. `gp tool gate` runs the rest and leaves the slow ones out, so a change lands in minutes; they run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
+`just check` (through `just test`) runs every test, the slow ones included: each test binary as a process of its own, several at once, so the run takes about as long as its longest binary ([docs/gate.md](gate.md), "The tests lane"; `GP_TEST_JOBS=N` sets how many at once). `gp tool gate` runs the rest and leaves the slow ones out, so a change lands in minutes; they run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
 
 ## Dependencies
 
