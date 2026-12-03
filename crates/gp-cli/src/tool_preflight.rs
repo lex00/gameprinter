@@ -766,10 +766,15 @@ mod tests {
     /// What the preflight runs is what GitHub's two workflows run (`just
     /// check` with GP_SLOW_TESTS=1, `just check-web`), so a release can't
     /// start on a tree that fails them; a workflow that runs another
-    /// recipe fails this. GitHub runs `just check` as two jobs, a lane each
-    /// (`just check-tests` and `just check-rust`, GitHub issue 117), and
-    /// the justfile holds the two to `just check`: the same first steps
-    /// and the same two lanes. The refusals that cost seconds, the release's
+    /// recipe fails this. GitHub runs `just check` as jobs, a lane each
+    /// (`just check-tests` and `just check-rust`, GitHub issue 117), the
+    /// tests lane as shards 1/N to N/N, a job each, which together are
+    /// the whole lane (GitHub issue 122;
+    /// tool_gate's the_shards_are_every_test_run_each_in_exactly_one), and
+    /// the justfile holds them to `just check`: the same first steps
+    /// and the same two lanes, and no shard in `just check` itself. A push
+    /// to main runs to its end, in a group of its own commit that nothing
+    /// cancels. The refusals that cost seconds, the release's
     /// own cut among them, come before the checks that cost minutes, and
     /// the two that need a pushed main are the ones a push leaves out.
     #[test]
@@ -783,19 +788,64 @@ mod tests {
         };
         let check_yml = include_str!("../../../.github/workflows/check.yml");
         let web_yml = include_str!("../../../.github/workflows/check-web.yml");
-        assert!(check_yml.contains("lane: [tests, rust]\n"), "check.yml");
+        // The matrix: the rust lane once, and the tests lane as shards 1/N
+        // to N/N of one N, each once, so the jobs are the whole of both.
+        let matrix: Vec<(&str, &str)> = check_yml
+            .lines()
+            .skip_while(|l| l.trim() != "include:")
+            .skip(1)
+            .take_while(|l| {
+                let l = l.trim();
+                l.starts_with("- lane: ") || l.starts_with("shard: ")
+            })
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .chunks(2)
+            .map(|c| {
+                (
+                    c[0].strip_prefix("- lane: ").expect("a lane"),
+                    c[1].strip_prefix("shard: ")
+                        .expect("a shard")
+                        .trim_matches('"'),
+                )
+            })
+            .collect();
+        assert_eq!(matrix[0], ("rust", ""), "{matrix:?}");
+        let shards: Vec<&str> = matrix[1..]
+            .iter()
+            .map(|(lane, shard)| {
+                assert_eq!(*lane, "tests", "{matrix:?}");
+                *shard
+            })
+            .collect();
+        let n = shards.len();
+        assert!(n >= 1, "{matrix:?}");
+        let want: Vec<String> = (1..=n).map(|i| format!("{i}/{n}")).collect();
+        assert_eq!(shards, want, "the tests lane's shards");
+        assert_eq!(check_yml.matches("- lane: ").count(), 1 + n, "check.yml");
+        assert_eq!(check_yml.matches("matrix:").count(), 1, "check.yml");
         assert!(
-            check_yml.contains("run: just check-${{ matrix.lane }}\n"),
+            check_yml.contains("run: just check-${{ matrix.lane }} ${{ matrix.shard }}\n"),
             "check.yml"
         );
+        // No push to main is cancelled by the next, or waits in a queue
+        // the next would take its place in.
+        assert!(
+            check_yml.contains(
+                "group: check-${{ github.ref }}${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && format('-{0}', github.sha) || '' }}\n  cancel-in-progress: false\n"
+            ),
+            "check.yml"
+        );
+        assert_eq!(check_yml.matches("cancel-in-progress").count(), 1);
         assert!(check_yml.contains("GP_SLOW_TESTS: \"1\""), "check.yml");
         // The two jobs are `just check`, lane by lane.
         let justfile = include_str!("../../../justfile");
         let recipe = |name: &str| -> Vec<&str> {
-            let head = format!("{name}:");
+            // A recipe's first line, with or without the shard it takes.
+            let heads = [format!("{name}:"), format!("{name} SHARD=\"\":")];
             let mut lines = justfile
                 .lines()
-                .skip_while(|l| !(l.starts_with(&head)))
+                .skip_while(|l| !heads.iter().any(|h| l.starts_with(h)))
                 .peekable();
             let first = lines.next().unwrap_or_else(|| panic!("no recipe {name}"));
             std::iter::once(first)
@@ -813,6 +863,11 @@ mod tests {
             "{check}"
         );
         assert_eq!(check.matches("just --no-deps").count(), 2, "{check}");
+        // `just check` is the whole tests lane: it hands no shard on.
+        assert!(
+            !check.contains("SHARD") && !check.contains("shard"),
+            "{check}"
+        );
         let rust = recipe("check-rust").join("\n");
         assert!(rust.starts_with("check-rust: _check-first\n"), "{rust}");
         assert!(
@@ -820,17 +875,40 @@ mod tests {
             "{rust}"
         );
         let tests = recipe("check-tests").join("\n");
-        assert!(tests.starts_with("check-tests: _hook-enabled\n"), "{tests}");
+        // The shard is the recipe's argument, handed down to the runner
+        // and to nothing else, and none unless one is given.
+        let handed = "{{ if SHARD == \"\" { \"\" } else { quote(SHARD) } }}";
         assert!(
-            tests.contains("lane-tests just --no-deps _check-tests\n"),
+            tests.starts_with("check-tests SHARD=\"\": _hook-enabled\n"),
+            "{tests}"
+        );
+        assert!(
+            tests.contains(&format!(
+                "lane-tests just --no-deps _check-tests {handed}\n"
+            )),
             "{tests}"
         );
         // Nothing the tests lane runs comes from the first steps.
         let lane = recipe("_check-tests").join("\n");
+        assert!(lane.starts_with("_check-tests SHARD=\"\":\n"), "{lane}");
         assert!(
-            lane.contains("exec scripts/check/step.sh test just --no-deps test"),
+            lane.ends_with(&format!(
+                "exec scripts/check/step.sh test just --no-deps test {handed}"
+            )),
             "{lane}"
         );
+        let test = recipe("test").join("\n");
+        assert!(test.starts_with("test SHARD=\"\":\n"), "{test}");
+        assert!(
+            test.contains(
+                "--serial scripts/check/serial-tests.txt {{ if SHARD == \"\" { \"\" } else { \"--times scripts/check/test-times.tsv --shard \" + quote(SHARD) } }}"
+            ),
+            "{test}"
+        );
+        assert_eq!(test.matches("SHARD").count(), 3, "{test}");
+        // No variable of the shell names a shard, so `just check` and
+        // `just test` in any shell are the whole lane.
+        assert!(!justfile.contains("GP_TEST_SHARD"));
         assert!(!lane.contains("{{gp}}") && !recipe("test").join("\n").contains("{{gp}}"));
         assert!(web_yml.contains("- run: just check-web\n"), "check-web.yml");
         assert_eq!(argv("check"), ["just", "check"]);

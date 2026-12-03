@@ -2,30 +2,46 @@ name: check
 on:
   push:
   pull_request:
-# A newer push to main cancels the run of the one before it; a branch's and
-# a pull request's runs queue (issue 64).
+# Every push to main runs to its end: a push's group is its own commit's,
+# so a newer push neither cancels it nor takes its place in a queue (GitHub
+# issue 122: 8 of 12 runs were cancelled by the next landing's push and
+# most commits on main never had a green check). A branch's and a pull
+# request's runs queue as before, a group a ref (issue 64).
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+  group: check-${{ github.ref }}${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: false
 jobs:
   check:
-    # `just check` as two jobs, a runner each (GitHub issue 117): tests is
-    # its tests lane (just check-tests), rust is all the rest (just
-    # check-rust: fmt, Moss Hop's assets, clippy, the generated files, the
-    # baselines, the interpreter, the originals, the script checks). In one
-    # job the two lanes shared the runner's four cores and the run was as
-    # long as the tests, which had clippy and the baselines beside them.
-    # Neither waits for the other, and one that fails leaves the other to
-    # finish (fail-fast off), so a push with two things wrong says both.
-    # The jobs are named check (tests) and check (rust). Nothing reads a
-    # job by name: the release waits on every check of main's head
-    # (chant.config.ts, green: forge-checks), and gp loop health reads each
-    # workflow's newest run (crates/gp-cli/src/github_checks.rs).
-    name: check (${{ matrix.lane }})
+    # `just check` as four jobs, a runner each (GitHub issues 117 and 122):
+    # rust is all but the tests lane (just check-rust: fmt, Moss Hop's
+    # assets, clippy, the generated files, the baselines, the interpreter,
+    # the originals, the script checks), and the tests lane (just
+    # check-tests) is three shards, each of which builds the tests and runs
+    # its part of the test binaries and the doctests (just check-tests I/3;
+    # scripts/check/test-binaries.py --shard). The three parts are every
+    # run, each in exactly one, cut the same on every runner from the
+    # names and scripts/check/test-times.tsv. As one job the tests took
+    # 16.9 minutes with the build (run 47037790730), most of it five runs
+    # of 221 to 329 s on three places. No job waits for another, and one
+    # that fails leaves the others to finish (fail-fast off), so a push
+    # with two things wrong says both. The jobs are named check (rust) and
+    # check (tests 1/3) to check (tests 3/3). Nothing reads a job by name:
+    # the release waits on every check of main's head (chant.config.ts,
+    # green: forge-checks), and gp loop health reads each workflow's newest
+    # run (crates/gp-cli/src/github_checks.rs).
+    name: check (${{ matrix.lane }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
       matrix:
-        lane: [tests, rust]
+        include:
+          - lane: rust
+            shard: ""
+          - lane: tests
+            shard: "1/3"
+          - lane: tests
+            shard: "2/3"
+          - lane: tests
+            shard: "3/3"
     # Hosted, so it holds no ROM: the tool and Moss Hop, built from source.
     # The browser checks are check-web.yml, run only when web code changes.
     runs-on: ubuntu-24.04
@@ -34,6 +50,14 @@ jobs:
       CARGO_TERM_COLOR: never
       # The slow tests run here, not in the tool gate, which lands in minutes.
       GP_SLOW_TESTS: "1"
+      # The dev profile's builds here carry line tables and no other debug
+      # info: a panic and a backtrace still name file and line, and no
+      # debugger is run on a runner. With the dependencies restored the
+      # tests' build was still 336 s of a job (run 47040075578), each of
+      # the 86 test binaries linked with all of its debug info. The same
+      # code and the same tests as `just check` at a desk, which keeps the
+      # profile's own.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,20 +66,29 @@ jobs:
       # What the push changed (scripts/check/what-changed.sh): docs for
       # words alone (the tool gate's rule, tool_gate.rs docs_only), version
       # for the release's stamp of the version lines alone, full otherwise.
+      # Words alone and the version alone have one job's tests, which the
+      # first shard runs: the other shards are idle, set nothing up and
+      # pass.
       - name: What changed
         id: changed
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          SHARD: ${{ matrix.shard }}
         run: |
           kind="$(bash scripts/check/what-changed.sh "$BASE" HEAD)"
+          case "$kind:$SHARD" in
+            full:* | *: | *:1/*) idle=false ;;
+            *) idle=true ;;
+          esac
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
-          echo "check: $kind"
+          echo "idle=$idle" >> "$GITHUB_OUTPUT"
+          echo "check: $kind$([ "$idle" = true ] && echo ', nothing for this shard')"
       # The build sandbox, which gp game build and its test need, and cc65
       # 2.19 for Moss Hop (the baselines pin the ROM's SHA-256, so other
       # bytes fail there). Both lanes need them: the tests build Moss Hop
       # and a module too.
       - name: System packages
-        if: steps.changed.outputs.kind != 'version'
+        if: steps.changed.outputs.kind != 'version' && steps.changed.outputs.idle == 'false'
         run: |
           # The runner's package mirror sometimes can't be reached for a minute
           # ("Temporary failure resolving"): apt retries each download, and
@@ -69,12 +102,13 @@ jobs:
       # The just the justfile is written for (Ubuntu's is too old for
       # [positional-arguments]), from its release, checked by the action.
       - uses: taiki-e/install-action@v2
+        if: steps.changed.outputs.idle == 'false'
         with:
           tool: just@1.46.0
       # The Node the owner's machine runs; the npm caches are keyed by the
       # three lock files.
       - uses: actions/setup-node@v4
-        if: steps.changed.outputs.kind != 'version'
+        if: steps.changed.outputs.kind != 'version' && steps.changed.outputs.idle == 'false'
         with:
           node-version: 24.13.1
           cache: npm
@@ -84,6 +118,7 @@ jobs:
             site/package-lock.json
       # The toolchain rust-toolchain.toml names, with its targets.
       - name: Rust
+        if: steps.changed.outputs.idle == 'false'
         run: |
           rustup toolchain install
           rustup show
@@ -91,35 +126,45 @@ jobs:
       # tests the workspace's test build, whose dev-dependencies give some
       # shared crates more features, rust the gp of `just build` and
       # clippy's check. Each lane restores and saves only its own, so
-      # neither downloads the other's dependencies.
+      # neither downloads the other's dependencies. The three shards build
+      # the same tests and share the tests lane's cache: the first to end
+      # saves it, and the others' saves find it there. The key names the
+      # pinned toolchain by rust-toolchain.toml's hash and not by the
+      # action's hash of every toolchain on the runner: the runner's own
+      # stable, which builds nothing here, was 1.100.0 on one image and
+      # 1.100.1 on the next, so runs 47029108729 and 47037790730 each
+      # found no cache.
       - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.idle == 'false'
         with:
-          key: ${{ matrix.lane }}
+          key: ${{ matrix.lane }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
           cache-all-crates: true
           # Kept when the check fails too, so the next push doesn't build
           # everything again.
           cache-on-failure: true
       - run: just setup
-      # The lane: just check-tests or just check-rust, which together run
-      # what `just check` runs (the justfile, and
+        if: steps.changed.outputs.idle == 'false'
+      # The lane: just check-rust, or just check-tests with the job's
+      # shard, which together run what `just check` runs (the justfile, and
       # tool_preflight.rs's test of this file).
-      - name: just check-${{ matrix.lane }}
+      - name: just check-${{ matrix.lane }} ${{ matrix.shard }}
         if: steps.changed.outputs.kind == 'full'
-        run: just check-${{ matrix.lane }}
-      # Words alone: the tests that read the repo's words in the tests lane
-      # (scripts/check/doc-readers.txt, held to what crates/ reads by a
-      # test), the prose lint in the rust lane.
+        run: just check-${{ matrix.lane }} ${{ matrix.shard }}
+      # Words alone: the tests that read the repo's words in the tests lane's
+      # first shard (scripts/check/doc-readers.txt, held to what crates/
+      # reads by a test), the prose lint in the rust lane.
       - name: Words alone, the tests that read them
-        if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'tests'
+        if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'tests' && steps.changed.outputs.idle == 'false'
         run: bash scripts/check/doc-tests.sh
       - name: Words alone, the prose lint
         if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'rust'
         run: just --no-deps site-prose
       # The version lines alone (the release's stamp commit): the version
-      # tests pass in the tests lane, and gp-cli still builds in the rust
-      # lane.
+      # tests pass in the tests lane's first shard, and gp-cli still builds
+      # in the rust lane.
       - name: The version alone, its tests
-        if: steps.changed.outputs.kind == 'version' && matrix.lane == 'tests'
+        if: steps.changed.outputs.kind == 'version' && matrix.lane == 'tests' && steps.changed.outputs.idle == 'false'
         run: cargo test -q -p gp-cli --bin gp -- the_plugin_is_released_with_gp a_plugin_carries_gps_version
       - name: The version alone, the build
         if: steps.changed.outputs.kind == 'version' && matrix.lane == 'rust'

@@ -2,6 +2,8 @@
 """The workspace's tests, each test binary a process of its own, several at once.
 
     test-binaries.py --logs DIR [--profile P] [--cargo CARGO] [--jobs N] [--serial FILE]
+                     [--shard I/N] [--times FILE]
+    test-binaries.py --split N [--times FILE] < NAMES
 
 `cargo test` runs the test binaries one after another, so its length is
 their sum. This builds them once (`cargo test --workspace --no-run`), then
@@ -43,9 +45,26 @@ Every test runs exactly once, and this fails when that can't be shown:
 - each binary ran what it lists: its `passed`, `failed`, `ignored` and
   `measured` add up to its `--list`'s count, with none filtered out.
 The doctests are checked by their run's exit alone.
+
+A shard: with --shard I/N the build and the question are the same, and of
+the runs (the binaries and the doctests) only part I of N is run here; the
+other parts are other machines', each with its own --shard. GitHub's check
+runs the tests that way, a part a job (.github/workflows/check.yml). The
+parts are split() of the runs' names: a function of the names, N and the
+--times file alone (NAME, a tab, seconds a line, `#` starts a comment:
+scripts/check/test-times.tsv, kept in the repo, never a machine's own
+times.tsv), so every machine that built the same commit cuts the same
+parts. The longest run goes to the part with the least in it so far, a run
+with no time kept counting as one second. Every run is in exactly one part
+whatever the names and the times: the script holds the parts it cut to
+that before it starts anything, and prints the hash of the whole list, the
+same in every part of one commit. With --shard the checks above are of
+this part's runs. --split N reads names from stdin, a line each, and
+prints each as `I`, a tab, `NAME`, with no cargo: what a test reads.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -103,6 +122,64 @@ def serial_names(path):
             if name:
                 names.append(name)
     return names
+
+
+def kept_times(path):
+    """The seconds kept for each run in the --times file."""
+    out = {}
+    if not path:
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].rstrip()
+            name, tab, secs = line.partition("\t")
+            if not tab:
+                continue
+            try:
+                out[name.strip()] = float(secs)
+            except ValueError:
+                sys.exit(f"tests: {path}: {secs!r} is no number of seconds")
+    return out
+
+
+def weight(times, name):
+    """What a run counts for in a part: its kept seconds, else one."""
+    secs = times.get(name, 1.0)
+    return secs if secs > 0 else 1.0
+
+
+def split(names, times, n):
+    """The names in n parts, each name in exactly one.
+
+    The longest by `times` first (the same length by name), each to the
+    part with the least so far, the first such part. Nothing else is read,
+    so the same names, times and n give the same parts on any machine.
+    """
+    if n < 1:
+        raise ValueError("no parts")
+    if len(set(names)) != len(names):
+        raise ValueError("a name is there twice")
+    parts = [[] for _ in range(n)]
+    load = [0.0] * n
+    for name in sorted(names, key=lambda x: (-weight(times, x), x)):
+        i = min(range(n), key=lambda k: (load[k], k))
+        parts[i].append(name)
+        load[i] += weight(times, name)
+    return parts
+
+
+def shard_of(arg):
+    """--shard's I and N."""
+    m = re.fullmatch(r"(\d+)/(\d+)", arg or "")
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        sys.exit(f"tests: --shard {arg} is not I/N with I from 1 to N")
+    return int(m.group(1)), int(m.group(2))
+
+
+def held(parts, names):
+    """Whether the parts are the names, each once."""
+    flat = [name for part in parts for name in part]
+    return sorted(flat) == sorted(names) and len(set(flat)) == len(flat)
 
 
 def step(name, start, ok=True):
@@ -237,12 +314,29 @@ def main():
         record(sys.argv[2])
         return
     ap = argparse.ArgumentParser()
-    ap.add_argument("--logs", required=True)
+    ap.add_argument("--logs")
     ap.add_argument("--profile", default="dev")
     ap.add_argument("--cargo", default="cargo")
     ap.add_argument("--jobs", type=int)
     ap.add_argument("--serial")
+    ap.add_argument("--shard")
+    ap.add_argument("--times")
+    ap.add_argument("--split", type=int)
     a = ap.parse_args()
+
+    if a.split is not None:
+        names = [l.strip() for l in sys.stdin if l.strip()]
+        try:
+            parts = split(names, kept_times(a.times), a.split)
+        except ValueError as e:
+            sys.exit(f"tests: --split {a.split}: {e}")
+        for i, part in enumerate(parts):
+            for name in part:
+                say(f"{i + 1}\t{name}")
+        return
+    if not a.logs:
+        ap.error("--logs is required")
+    shard = shard_of(a.shard) if a.shard else None
 
     jobs, why_jobs = jobs_of(a.jobs)
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -287,10 +381,32 @@ def main():
                     pass
     runs = [dict(b, serial=b["name"] in serial) for b in bins]
     runs.append({"name": DOCTESTS, "exe": None, "serial": False})
+    # A shard runs its part of the runs and leaves the rest to the others.
+    whole = len(runs)
+    if shard:
+        names = [r["name"] for r in runs]
+        times = kept_times(a.times)
+        parts = split(names, times, shard[1])
+        if not held(parts, names):
+            say(f"tests: the {shard[1]} parts are not the {whole} runs, each once")
+            sys.exit(1)
+        mine = parts[shard[0] - 1]
+        runs = [r for r in runs if r["name"] in mine]
+        digest = hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()[:12]
+        say(f"tests: shard {shard[0]}/{shard[1]}: {len(runs)} of the {whole} runs "
+            f"(the whole list is {digest}, the same in every shard of this commit); "
+            "kept seconds a shard: "
+            + ", ".join(f"{sum(weight(times, n) for n in p):.0f}" for p in parts))
+        say(f"tests: shard {shard[0]}/{shard[1]} runs: {', '.join(mine) or 'nothing'}")
     # A binary with no time on record is new: it goes first, in cargo's order.
     runs.sort(key=lambda r: -last.get(r["name"], float("inf")))
 
-    say(f"tests: {len(bins)} test binaries and the doctests, {jobs} at once ({why_jobs})"
+    if shard:
+        what = (f"{sum(1 for r in runs if r['exe'])} test binaries"
+                + (" and the doctests" if DOCTESTS in mine else ""))
+    else:
+        what = f"{len(bins)} test binaries and the doctests"
+    say(f"tests: {what}, {jobs} at once ({why_jobs})"
         + (f"; one at a time among themselves: {', '.join(serial)}" if serial else ""))
 
     started = {}
@@ -376,7 +492,7 @@ def main():
             f.write(f"{r['name']}\t{r['secs']:.1f}\n")
 
     # Each binary cargo built was started once and ended, and nothing else ran.
-    want = sorted([b["name"] for b in bins] + [DOCTESTS])
+    want = sorted(r["name"] for r in runs)
     ran = sorted(r["name"] for r in done)
     if ran != want or any(n != 1 for n in started.values()):
         say(f"tests: the binaries run are not the binaries cargo built: built {len(want)}, "
@@ -401,8 +517,10 @@ def main():
                         say(line)
         say(f"tests: {len(failed)} of {len(done)} runs failed: " + ", ".join(r["name"] for r in failed))
         sys.exit(1)
-    say(f"tests: {len(bins)} test binaries and the doctests passed in {secs:.1f} s: "
-        f"{total[0]} passed, {total[2]} ignored")
+    say(f"tests: {what} passed in {secs:.1f} s: "
+        f"{total[0]} passed, {total[2]} ignored"
+        + (f" (shard {shard[0]}/{shard[1]}; the other shards run the other "
+           f"{whole - len(runs)} runs)" if shard else ""))
 
 
 if __name__ == "__main__":

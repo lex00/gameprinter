@@ -2040,7 +2040,7 @@ mod tests {
         let justfile = include_str!("../../../justfile");
         let recipe: Vec<&str> = justfile
             .lines()
-            .skip_while(|l| *l != "test:")
+            .skip_while(|l| *l != "test SHARD=\"\":")
             .skip(1)
             .take_while(|l| l.starts_with("    ") || l.is_empty())
             .collect();
@@ -2075,7 +2075,7 @@ mod tests {
         let justfile = include_str!("../../../justfile");
         let recipe: Vec<&str> = justfile
             .lines()
-            .skip_while(|l| *l != "test:")
+            .skip_while(|l| *l != "test SHARD=\"\":")
             .skip(1)
             .take_while(|l| l.starts_with("    ") || l.is_empty())
             .map(str::trim)
@@ -2092,7 +2092,7 @@ mod tests {
         // The tests lane GitHub runs is that recipe.
         let check_tests: Vec<&str> = justfile
             .lines()
-            .skip_while(|l| *l != "_check-tests:")
+            .skip_while(|l| *l != "_check-tests SHARD=\"\":")
             .take_while(|l| !l.is_empty())
             .collect();
         assert!(
@@ -3345,6 +3345,249 @@ date +%s > '{times}/just.end'
         );
         assert_eq!(most_at_once(&c), 2, "{:?}", stamp(&c, "at-once"));
         assert_eq!(ran(&c).len(), 6);
+    }
+
+    /// The runner's own cut of names into parts (`--split N`, no cargo):
+    /// each line `I<tab>NAME` as a part's number and the name.
+    fn split_names(
+        names: &[String],
+        n: usize,
+        times: Option<&Path>,
+    ) -> std::result::Result<Vec<(usize, String)>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("test-binaries.py");
+        fs::write(&runner, TEST_BINARIES).unwrap();
+        let mut cmd = Command::new("python3");
+        cmd.args(["-I", "-B"])
+            .arg(&runner)
+            .args(["--split", &n.to_string()]);
+        if let Some(t) = times {
+            cmd.arg("--times").arg(t);
+        }
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let text: String = names.iter().map(|n| format!("{n}\n")).collect();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).into_owned());
+        }
+        Ok(String::from_utf8(o.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (i, name) = l.split_once('\t').unwrap_or_else(|| panic!("{l}"));
+                (i.parse().unwrap(), name.to_owned())
+            })
+            .collect())
+    }
+
+    /// The shards of GitHub's tests lane are every run, each in exactly one
+    /// (GitHub issue 122): whatever the names, the kept times and the count
+    /// of parts, the parts the runner cuts hold each name once and nothing
+    /// else, the same for the names in any order, so every runner of one
+    /// commit cuts the same parts. Held on the names the repo's kept times
+    /// list (scripts/check/test-times.tsv), on those with names the file
+    /// has no line for, and with no times at all. With the repo's times
+    /// three parts are even to within the fourth-longest run, and the
+    /// three longest runs are in three different parts.
+    #[test]
+    fn the_shards_are_every_test_run_each_in_exactly_one() {
+        let times_file = repo_root().join("scripts/check/test-times.tsv");
+        let times: Vec<(String, f64)> = fs::read_to_string(&times_file)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let (name, secs) = l.split_once('\t').unwrap_or_else(|| panic!("{l}"));
+                (name.to_owned(), secs.parse().unwrap())
+            })
+            .collect();
+        assert!(times.len() > 50, "{} kept times", times.len());
+        assert!(times.iter().any(|(n, _)| n == "doctests"));
+        let kept: Vec<String> = times.iter().map(|(n, _)| n.clone()).collect();
+        let mut more = kept.clone();
+        more.extend((0..7).map(|i| format!("gp-new.made_up_{i}")));
+        let few: Vec<String> = vec!["gp-a".into(), "gp-b.c".into()];
+        for names in [&kept, &more, &few] {
+            let want: BTreeSet<&String> = names.iter().collect();
+            for with_times in [true, false] {
+                let t = with_times.then_some(times_file.as_path());
+                for n in 1..=8 {
+                    let parts = split_names(names, n, t).unwrap();
+                    assert_eq!(parts.len(), names.len(), "{n} parts: a name twice or lost");
+                    let got: BTreeSet<&String> = parts.iter().map(|(_, name)| name).collect();
+                    assert_eq!(got, want, "{n} parts");
+                    assert!(parts.iter().all(|(i, _)| (1..=n).contains(i)), "{n} parts");
+                    let mut turned = (*names).clone();
+                    turned.reverse();
+                    let mut again = split_names(&turned, n, t).unwrap();
+                    let mut first = parts.clone();
+                    again.sort();
+                    first.sort();
+                    assert_eq!(first, again, "{n} parts, the names turned round");
+                }
+            }
+        }
+        // One part is the whole lane.
+        assert!(
+            split_names(&kept, 1, Some(&times_file))
+                .unwrap()
+                .iter()
+                .all(|(i, _)| *i == 1)
+        );
+        // The repo's three parts.
+        let secs = |name: &str| times.iter().find(|(n, _)| n == name).unwrap().1;
+        let parts = split_names(&kept, 3, Some(&times_file)).unwrap();
+        let load = |i: usize| -> f64 {
+            parts
+                .iter()
+                .filter(|(p, _)| *p == i)
+                .map(|(_, n)| secs(n))
+                .sum()
+        };
+        let loads = [load(1), load(2), load(3)];
+        let mut by_secs: Vec<f64> = times.iter().map(|(_, s)| *s).collect();
+        by_secs.sort_by(|a, b| b.total_cmp(a));
+        let (most, least) = (
+            loads.iter().cloned().fold(f64::MIN, f64::max),
+            loads.iter().cloned().fold(f64::MAX, f64::min),
+        );
+        assert!(most - least <= by_secs[3], "{loads:?}");
+        let mut longest = times.clone();
+        longest.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let of = |name: &str| parts.iter().find(|(_, n)| n == name).unwrap().0;
+        let three: BTreeSet<usize> = longest[..3].iter().map(|(n, _)| of(n)).collect();
+        assert_eq!(three.len(), 3, "{:?}", &longest[..3]);
+        // A name twice and no parts are refused, with nothing cut.
+        let twice = vec!["gp-a".to_owned(), "gp-a".to_owned()];
+        let why = split_names(&twice, 2, None).unwrap_err();
+        assert!(why.contains("a name is there twice"), "{why}");
+        let why = split_names(&few, 0, None).unwrap_err();
+        assert!(why.contains("no parts"), "{why}");
+    }
+
+    /// The runner with `--shard I/N` on the rig's stand-in cargo, run as a
+    /// job of GitHub's tests lane runs it: each of the three shards builds
+    /// and asks cargo the same, runs its own part, and the three together
+    /// run each of the five binaries and the doctests exactly once. Each
+    /// shard names the same whole list, and a shard's checks are of its own
+    /// runs: one whose binary runs fewer tests than it lists fails, and the
+    /// other shards pass. A shard that is no I/N is refused before cargo.
+    #[test]
+    fn the_shards_together_run_every_test_binary_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = gate_rig(dir.path());
+        let runner = dir.path().join("logs/test-binaries.py");
+        fs::create_dir_all(runner.parent().unwrap()).unwrap();
+        fs::write(&runner, TEST_BINARIES).unwrap();
+        let times = dir.path().join("kept.tsv");
+        fs::write(
+            &times,
+            "# made up\ngp-x.slow\t30.0\ndoctests\t20.0\ngp-y\t10.0\n",
+        )
+        .unwrap();
+        let shard = |s: &str| {
+            let o = Command::new("python3")
+                .args(["-I", "-B"])
+                .arg(&runner)
+                .arg("--logs")
+                .arg(dir.path().join("shard-logs").join(s.replace('/', "-of-")))
+                .args(["--profile", PROFILE, "--jobs", "2"])
+                .arg("--cargo")
+                .arg(c.home.join("bin/locked/cargo"))
+                .arg("--times")
+                .arg(&times)
+                .args(["--shard", s])
+                .current_dir(&c.repo)
+                .env("CARGO_TARGET_DIR", dir.path().join("shard-target"))
+                .env_remove("GP_SLOW_TESTS")
+                .env_remove("GP_GAMES_DIR")
+                .output()
+                .unwrap();
+            (
+                o.status.code().unwrap_or(-1),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+            )
+        };
+        let names = |c: &Cx| -> Vec<String> {
+            let mut names: Vec<String> = ran(c).iter().map(|r| r[0].clone()).collect();
+            names.sort();
+            names
+        };
+        let mut lists = BTreeSet::new();
+        let mut each = Vec::new();
+        for s in ["1/3", "2/3", "3/3"] {
+            let before = ran(&c).len();
+            let (rc, text) = shard(s);
+            assert_eq!(rc, 0, "{s}: {text}");
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(&format!("tests: shard {s}: ")))
+                .unwrap_or_else(|| panic!("{s}: {text}"));
+            assert!(
+                line.contains(" of the 6 runs (the whole list is "),
+                "{line}"
+            );
+            lists.insert(
+                line.split("the whole list is ")
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+            );
+            each.push(ran(&c).len() - before);
+            assert!(text.contains(&format!("(shard {s}; the other shards run the other ")));
+        }
+        assert_eq!(lists.len(), 1, "{lists:?}");
+        // By the made-up times: slow alone and longest, then the doctests,
+        // then gp-y, and the three with no time to the lightest part.
+        assert_eq!(each, [1, 1, 4]);
+        assert_eq!(
+            names(&c),
+            ["doctests", "gp_x", "gp_y", "slow", "why", "wide"],
+            "each run once over the three shards"
+        );
+        // A shard's own binary that runs one test of its two fails that
+        // shard and no other.
+        fs::remove_file(dir.path().join("times/ran")).unwrap();
+        switch(&c, "short", "slow");
+        let (rc, text) = shard("1/3");
+        assert_eq!(rc, 1, "{text}");
+        assert!(
+            text.contains("tests: gp-x.slow failed (it lists 2 tests and ran 1 passed"),
+            "{text}"
+        );
+        let (rc, text) = shard("2/3");
+        assert_eq!(rc, 0, "{text}");
+        for bad in ["0/3", "4/3", "2", "a/b"] {
+            fs::remove_file(dir.path().join("times/ran")).unwrap();
+            let seen = dir.path().join("shard-target/cargo-test-seen");
+            let before = fs::read_to_string(&seen).unwrap();
+            let (rc, text) = shard(bad);
+            assert_eq!(rc, 1, "{bad}: {text}");
+            assert!(
+                text.contains(&format!("--shard {bad} is not I/N with I from 1 to N")),
+                "{text}"
+            );
+            assert_eq!(fs::read_to_string(&seen).unwrap(), before, "{bad}");
+            fs::write(dir.path().join("times/ran"), "").unwrap();
+        }
     }
 
     /// The binaries the tree's serial list names never run beside each

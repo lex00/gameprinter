@@ -1,0 +1,97 @@
+# The seconds each run of the tests lane took on GitHub, by which
+# scripts/check/test-binaries.py --shard I/N cuts the runs into parts
+# (NAME, a tab, seconds; `#` starts a comment). Every runner reads this in
+# place of its own times.tsv, so every shard of one commit cuts the same
+# parts. A run with no line counts as one second, and every run is in
+# exactly one part whatever is written here: stale numbers only make the
+# parts uneven. From run 47037790730 (8c9d4d38, 2026-12-03): the tests job
+# on one runner of four cores, three runs at once, the slow tests on. To
+# renew: the `check-step: tests/NAME S s` lines of the tests jobs of one
+# run of the workflow check.
+gp-cli.mcp	329.2
+gp-cli.gp	282.6
+doctests	261.3
+gp-cli.validate	227.4
+gp-cli.model_static	221.4
+gp-cli.gate_mosshop	53.8
+gp-cli.detectors	34.2
+gp-cli.author	33.8
+gp-cli.watch	32.4
+gp-capture	31.9
+gp-track	31.6
+gp-explore.search	16.8
+gp-nes.run_until_memory	13.9
+gp-nes	8.7
+gp-mcp	8.2
+gp-cli.recordings	5.6
+gp-interp	5.0
+gp-cli.store	4.2
+gp-arcade-play	4.1
+gp-coverage.measure	3.9
+gp-oracle	3.2
+gp-cli.theme_kit_mosshop	2.3
+gp-arcade	2.0
+gp-cli.host_your_own	2.0
+gp-cli.code_reading	1.8
+gp-cli.romclean	1.8
+gp-cli.worker_confined	1.7
+gp-cli.level_data	1.4
+gp-kit.make	1.4
+gp-cli.no_rom_in_src_tests	1.3
+gp-cli.element	1.2
+gp-cli.release_person_only	1.0
+gp-model	1.0
+gp-events.shim	0.9
+gp-look	0.9
+gp-play	0.8
+gp-metrics	0.7
+gp-package	0.6
+gp-wasm-check.gp-wasm-check	0.6
+gp-cli.release_cargo_about	0.4
+gp-host	0.4
+gp-module	0.4
+gp-web	0.4
+gp-assets	0.3
+gp-events.footprint	0.3
+gp-evidence	0.3
+gp-gaps	0.3
+gp-arcade.generated	0.2
+gp-events	0.2
+gp-evidence.decoder_fuzz	0.2
+gp-runtime	0.2
+gp-cli.release_glibc	0.1
+gp-cli.schema_mapping	0.1
+gp-events.edges	0.1
+gp-events.frames	0.1
+gp-events.reset_and_watch	0.1
+gp-extract	0.1
+gp-sim	0.1
+gp-sound	0.1
+gp-sound-bank	0.1
+gp-sprites	0.1
+gp-validate	0.1
+gp-web-lift	0.1
+gp-chunks	0.0
+gp-cli.no_rom_in_tests	0.0
+gp-cli.release_builds	0.0
+gp-cli.scripted_scenes_doc	0.0
+gp-contract	0.0
+gp-controls	0.0
+gp-coverage	0.0
+gp-coverage.speed	0.0
+gp-cycles	0.0
+gp-derive	0.0
+gp-events.speed	0.0
+gp-explore	0.0
+gp-ext-game	0.0
+gp-exts	0.0
+gp-imagefmt	0.0
+gp-kit	0.0
+gp-kit.gp-kit	0.0
+gp-present	0.0
+gp-runtime.wit	0.0
+gp-theme	0.0
+gp-web-board	0.0
+gp-web-lift.gp-web-lift	0.0
+gp-web-registry	0.0
+gp-web.gp-web-prep	0.0

@@ -179,13 +179,18 @@ _check-first: _hook-enabled build mosshop
 # needs no build of gp before it and none of Moss Hop's files. The two
 # together run what `just check` runs: the same _check-first, _check-rust
 # and _check-tests (crates/gp-cli/src/tool_preflight.rs holds this file and
-# the workflow to that).
+# the workflow to that). GitHub runs the tests lane as shards, a job each
+# (GitHub issue 122): `just check-tests I/N` builds the same tests and runs
+# part I of N of the test binaries and the doctests, and the N parts are
+# every run, each in exactly one (scripts/check/test-binaries.py, --shard).
+# With no SHARD it is the whole lane, as in `just check`, which never takes
+# one: the shard is the recipe's argument and no variable of the shell.
 check-rust: _check-first
     GP_CHECK_RUN=$PPID GP_CHECK_BIN={{quote(target / "check-bin" / "gp")}} GP_CHECK_LIFTED=1 scripts/check/step.sh lane-rust just --no-deps _check-rust
     @echo "just check-rust: passed"
 
-check-tests: _hook-enabled
-    scripts/check/step.sh lane-tests just --no-deps _check-tests
+check-tests SHARD="": _hook-enabled
+    scripts/check/step.sh lane-tests just --no-deps _check-tests {{ if SHARD == "" { "" } else { quote(SHARD) } }}
     @echo "just check-tests: passed"
 
 # The browser-heavy checks, left out of `just check` so a change lands in
@@ -228,7 +233,8 @@ _check-rust:
 # The tests' lane: `just test`, unless a live tool gate run runs them
 # itself: GP_GATE_RUNS_TESTS=1 with GP_GATE_RUN the pid of a running gate.
 # GP_GATE_RUNS_TESTS=1 alone (left in a shell) is ignored, with a line.
-_check-tests:
+# SHARD is check-tests' (I/N, one part of the runs); `just check` gives none.
+_check-tests SHARD="":
     #!/usr/bin/env bash
     if [ "${GP_GATE_RUNS_TESTS:-}" = 1 ] && [ -n "${GP_GATE_RUN:-}" ] && kill -0 "$GP_GATE_RUN" 2>/dev/null; then
         echo "just check: the tests are left to the gate's own run (gate pid $GP_GATE_RUN)"
@@ -237,7 +243,7 @@ _check-tests:
     if [ "${GP_GATE_RUNS_TESTS:-}" = 1 ]; then
         echo "just check: GP_GATE_RUNS_TESTS=1 ignored, since GP_GATE_RUN names no running gate; the tests run here"
     fi
-    exec scripts/check/step.sh test just --no-deps test
+    exec scripts/check/step.sh test just --no-deps test {{ if SHARD == "" { "" } else { quote(SHARD) } }}
 
 # Formats the Rust code.
 fmt:
@@ -263,8 +269,10 @@ fmt:
 # no ROM and no games checkout (row tests-run-without-roms): GP_GAMES_DIR is
 # unset and GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a
 # shell's own don't reach them; Moss Hop, built from source, is their game.
-# The tool gate's own test run sets the same.
-test:
+# The tool gate's own test run sets the same. `just test I/N` runs part I
+# of N of the runs, as one of GitHub's tests jobs does, cut by the times
+# kept in scripts/check/test-times.tsv; the N parts are every run, once.
+test SHARD="":
     #!/usr/bin/env bash
     set -uo pipefail
     export GP_SLOW_TESTS=1
@@ -287,7 +295,7 @@ test:
     # had no fiat-crypto (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
     # Reads no network when they are all there.
     cargo fetch --locked || exit
-    exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --serial scripts/check/serial-tests.txt
+    exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --serial scripts/check/serial-tests.txt {{ if SHARD == "" { "" } else { "--times scripts/check/test-times.tsv --shard " + quote(SHARD) } }}
 
 # Builds the docs site with its link and contrast checks, then the prose lint.
 site:
