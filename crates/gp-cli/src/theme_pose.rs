@@ -186,7 +186,13 @@ pub enum PoseCmd {
         #[arg(long, value_name = "NAME", conflicts_with = "remove")]
         by: Option<String>,
         /// The day of the decision, as YYYY-MM-DD (default: today, UTC).
-        #[arg(long, value_name = "YYYY-MM-DD", conflicts_with = "remove")]
+        /// `--at` is the same flag, as gp theme element keep names it.
+        #[arg(
+            long,
+            visible_alias = "at",
+            value_name = "YYYY-MM-DD",
+            conflicts_with = "remove"
+        )]
         date: Option<String>,
         /// Take the decision out of the poses' records, in place of
         /// writing one.
