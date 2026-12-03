@@ -25,7 +25,7 @@ In order, a try of a patch (or of a batch's patches, below) on the tip:
 | Removed clips | A clip the patch removes from corpus.toml fails unless `--removes` names it |
 | Changed clips | A clip already in corpus.toml whose recipe the patch changes (its fields but `name` and `why`, or the contents of the presses files it reads) fails unless `--replaces` names it: a clip made shorter or played another way can still score 100% while it holds less |
 | Module | The game's module built for its hook code, once per hook code and kit: a patch that changes no hook file (a theme's pictures, model.toml, a clip) builds nothing, and the gate's lines say `module for hook code HASH reused`. The module is keyed by the hash of the files under the game's `ext/` and the kit's hash (`modules/KEY.wasm` in the gate's home), so no other tip's or build's module is taken for it; model.toml and themes are read when the game loads and are not in the module |
-| Package scan | A needs-rewrite item the tip doesn't have is a FAIL. The scan compares every file of the game's folder, a theme's pictures too, with the ROMs, which is minutes for a game with large pictures. The patched tree's scan (`scan patched`) always runs in full. The tip's (`scan tip`) is only the baseline, and it is kept ("The tip's scan is kept" below) |
+| Package scan | A needs-rewrite item the tip doesn't have is a FAIL. The scan compares every file of the game's folder, a theme's pictures too, with the ROMs, which is minutes for a game with large pictures. The patched tree is scanned in every run, once: by the hook when the patches change a file of the game's package, and then `scan patched` reads that scan and compares only the module, else by `scan patched` in full ("The patched tree is scanned once" below). The tip's (`scan tip`) is only the baseline, and it is kept from one gate to the next ("The tip's scan is kept" below) |
 | Model | `gp model check` against the lifted assets (an arcade map's slots are held to the asset being there), and `gp model fmt --check`: model.toml and fidelity.toml stay in canonical form (the old guard.py's `models`) |
 | Loads | No ROM the package loads only to play (a `[[rom.entry]]` whose role isn't `scored`, or a template.toml `[[loads]]`) is named as template.toml's `[source]` or corpus.toml's `[target]` (the old `ju_rom.py`): no tool may score or gate on one |
 | Themes | Each theme's files against their pins |
@@ -48,13 +48,26 @@ Every stretch of a model gate is a step in `steps.jsonl` in the gate's home: `{"
 | `checkout tip`, `module tip`, `score tip`, `assets tip`, `scan tip` | The tip: its tree, its module, its score (`kept: true` when an earlier gate kept it, and then no `assets tip`), its package scan (`kept: true` when an earlier gate kept it; the time is then the reading of its key and file) |
 | `checkout base`, `patch apply`, `patch commit`, `stack hook`, `patch hook` | A try: the tree at its base, each patch applied with its removed and changed clips looked at, each commit, the hook |
 | `clip plays` | A dry run's `--clip` plays on the page |
-| `module patched`, `scan patched`, `scan keep`, `assets patched` | The patched game's module (reused unless its hook code changed), its package scan, that scan kept under its commit, and its lifted assets |
+| `module patched`, `scan patched`, `scan keep`, `assets patched` | The patched game's module (reused unless its hook code changed), its package scan (`kept: true` when it is the scan the hook made of the same bytes in this run, and then the time is the hashing of the folder and the module's comparison), that scan kept under its commit, and its lifted assets |
 | `model check`, `model fmt`, `loads`, `themes`, `pictures`, `hook tests` | The checks of the table above |
 | `score patched`, `locked looks` | The corpus scored, the approved looks played |
 | `curves commit` | The commit of curves measured again, through the hook |
 | `land`, `land reused` | The landing, or a passing dry run's commit landed with no scoring |
 
 Steps are never one inside another, so they add up.
+
+### The patched tree is scanned once
+
+Until 2026-12-03 a landing that changed a file of the game's package scanned the game's folder twice on the same bytes: the games repo's hook ran `gp package scan` on a copy of what the patches stage (inside `stack hook`), and the gate scanned the folder in its tree (`scan patched`), 110 to 140 s each for a game with large theme pictures (GitHub issue 103). Now the hook's scan is the one scan. The gate gives the hook two variables, `GP_SCAN_KEEP` (the folder `scans/folders` in its home) and `GP_SCAN_KEEP_FOR` (a word of this run), and a `gp package scan` that is given both, no ROM file and no module writes there what it found: its exit and the count of its needs-rewrite items. `scan patched` then takes that scan as the folder's, with its lines saying "the patched tree's scan is the hook's, of the same bytes; only the module is compared again", and compares only the module with the ROMs, which the hook's scan doesn't have.
+
+It is taken only under the same key (package/kept.rs `FolderKey`), which the gate makes again from its own tree:
+
+- every file of the folder by its path, its size and the hash of its bytes, but for `.git` and `target` folders, which the scan skips. The hook scans a copy and the gate its tree, so the two are the same scan only when every byte is the same;
+- the rules of the gp that scanned (`package::scan::rules_mark`);
+- each ROM the scan compares with, by the hash its package names and the hash of its bytes;
+- the word of the gate's run, so a scan is read only by the run that asked for it, minutes after it was made by the gp that gates.
+
+And only when the kept scan passed: exit 0 and no needs-rewrite item. A scan that failed is kept as failed and never read, and the hook has refused its patch before the gate gets there. The gate scans in full, as before, when the hook scanned no such folder (a patch that changes only a theme's own package: the hook scans the theme, and the game's folder is the gate's to scan), when the folder holds a link or a file that doesn't read, when the folder in the tree holds a file the staged copy doesn't, and when the package is content with no ROM of its own. The hook is not changed and no check is taken out of it: it scans what it scanned and refuses what it refused. The theme's own scan in the hook is still made. The newest 16 are kept, and removing `scans/folders` loses nothing.
 
 ### The tip's scan is kept
 

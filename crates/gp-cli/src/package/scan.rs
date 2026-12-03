@@ -115,13 +115,32 @@ pub fn run_with(
     let found = roms::find(&pkg.rom_hashes(), given, &paths.roms)?;
     let mut outcome = scan(&pkg, &found)?.outcome();
     let sets: Vec<&str> = pkg.entries.iter().map(|e| e.id.as_str()).collect();
-    let wasm_report = scan_wasm(dir, wasm, &found, &sets)?;
+    let wasm_report = scan_wasm(Some(dir), wasm, &found, &sets)?;
     outcome.text.push_str(&wasm_report.0);
     outcome.json["wasm"] = wasm_report.1;
     if wasm_report.2 {
         outcome.exit = outcome.exit.max(1);
     }
     Ok(outcome)
+}
+
+/// The part of [`run`] that is of the modules given and not of the folder:
+/// each of `wasm` against the ROMs the package of `dir` names, and nothing
+/// of the folder's own files. For the model gate, when a scan of the same
+/// folder with no module has just passed (package/kept.rs): that scan and
+/// this one are together what [`run`] with the modules finds, since [`run`]
+/// is the folder's scan with no module, then each module given, and a pass
+/// has no item and no find. The exit is 1 when a module holds ROM bytes.
+pub(crate) fn run_modules(dir: &Path, wasm: &[PathBuf], paths: &Paths) -> Result<Outcome> {
+    let pkg = Package::load(dir)?;
+    let found = roms::find(&pkg.rom_hashes(), &[], &paths.roms)?;
+    let sets: Vec<&str> = pkg.entries.iter().map(|e| e.id.as_str()).collect();
+    let (text, wasm_json, bad) = scan_wasm(None, wasm, &found, &sets)?;
+    Ok(Outcome {
+        text,
+        json: json!({ "wasm": wasm_json }),
+        exit: u8::from(bad),
+    })
 }
 
 /// `--need-roms`: a scan that compared with no ROM fails (exit 1), for a
@@ -207,9 +226,10 @@ pub fn known_keys(text: &str) -> Result<BTreeSet<String>> {
 
 /// Every data segment and custom section of each `.wasm` of the folder, and
 /// of `extra`, against the ROMs: the text report, the JSON and whether any
-/// ROM bytes were found. `sets` are the ids of the ROM sets looked for.
+/// ROM bytes were found. `sets` are the ids of the ROM sets looked for. With
+/// no folder, only `extra`.
 fn scan_wasm(
-    dir: &Path,
+    dir: Option<&Path>,
     extra: &[PathBuf],
     found: &BTreeMap<String, Rom>,
     sets: &[&str],
@@ -218,7 +238,7 @@ fn scan_wasm(
     // Any other file that isn't text is compared whole: no field of it can
     // be read, so a slice of a ROM in one would pass unseen.
     let mut binary: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![dir.to_owned()];
+    let mut stack: Vec<PathBuf> = dir.map(Path::to_owned).into_iter().collect();
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d)? {
             let e = e?;

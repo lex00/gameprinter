@@ -22,6 +22,8 @@ Until one of the two lands, the theme's scan without the flag passes as before, 
 
 A scan with no ROM to compare with passes, since GitHub's machines hold none. `--need-roms` makes it fail (exit 1, with a `NEED ROMS` line naming the sets looked for), for a runner that holds the ROMs, where a scan that compared with nothing means a set is missing or the package names the wrong one. A scan that compared with some of the sets and not others passes with it; its `ROM comparison` line names the ones not run.
 
+A model gate gives the scans its hook runs two variables, `GP_SCAN_KEEP` (a folder) and `GP_SCAN_KEEP_FOR` (a word of its run). A scan of a game's folder that is given both, with no `--rom` and no `--wasm`, writes its exit and the count of its needs-rewrite items there, under the hash of every file it read, its rules and its ROMs, for that gate to read in place of scanning the same bytes again ([the gate](gate.md), "The patched tree is scanned once"). The scan and its report are the same with them or without, and nothing reads a kept scan but the gate that asked.
+
 A package with an open version (an `[open]` table in `package.toml`, naming a model in a folder of the package with its own `template.toml`) is scanned in two parts: the ROM game at the root, and the open version in its folder. An original (`source.how = "authored"`) isn't compared with its own image, which is built from its files.
 
 ## The buckets

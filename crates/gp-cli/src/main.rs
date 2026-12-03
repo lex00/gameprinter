@@ -2054,7 +2054,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 let paths = gp_evidence::Paths::from_env()?;
                 let game_roms = *game_roms || *need_roms;
                 let mut o = match baseline {
-                    None => package::scan::run_with(dir, rom, wasm, &paths, game_roms)?,
+                    None => package::kept::scan_keeping(dir, rom, wasm, &paths, game_roms)?,
                     Some(b) => package::scan::run_against(dir, rom, wasm, b, &paths, game_roms)?,
                 };
                 if *need_roms {
