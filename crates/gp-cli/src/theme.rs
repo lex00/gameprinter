@@ -379,6 +379,31 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_prompts::PromptsCmd,
     },
+    /// One row for every picture a theme's art.txt draws, joining what
+    /// gp keeps about it (docs/theme-kit.md, "Catalogue"): the file, its
+    /// size and sha256; its class (pose, item, building block, unknown:
+    /// a pose's picture is a pose, an element whose source is a prompt an
+    /// item, a drawn or derived one a building block, an adopted one or
+    /// one with no record unknown, unless the element's record names its
+    /// class); its owner (the pose's cell and character, or the element);
+    /// its source (the model with the prompt kept, a script, steps only,
+    /// adopted with why, none); its recipe state (complete: an approved
+    /// pose whose recipe lacks nothing, or an element whose record, run
+    /// again, gives the file; incomplete, with the unknown fields;
+    /// recorded, not rebuilt; differs; adopted; none); what changed since
+    /// it was made (an input or script of an element since its build, and
+    /// for an approved pose a shared prompt layer or its look whose
+    /// version now is not the one its recipe names) and what could not be
+    /// told; what it is made from, the art.txt lines it feeds and the
+    /// elements and poses that take it; and whether and when it was
+    /// approved. First the totals by class and by recipe state and how
+    /// many pictures can be made again from what is kept. Elements are
+    /// classed as `gp theme element check` classes them, each record's
+    /// closed steps run again; no script is ever run. The poses are read
+    /// from the theme's run folder as `gp theme pose recipe-check` reads
+    /// them, else from the copy in the theme's source folder
+    /// (GAME/themes/THEME-src/pose-run). Writes nothing.
+    Catalogue(crate::theme_catalogue::CatalogueArgs),
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
     /// record, and a record for a picture kept as it ships.
@@ -799,6 +824,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Style { cmd } => crate::theme_style::run(cmd, paths),
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
+        ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),

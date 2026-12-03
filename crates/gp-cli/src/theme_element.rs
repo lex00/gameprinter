@@ -1306,6 +1306,7 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
             id,
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Adopted(element::Adopted {
                 why,
                 made_by: made_by.clone(),
@@ -1722,6 +1723,7 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
         id: id.to_owned(),
         scene: String::new(),
         note: String::new(),
+        class: None,
         source,
         steps,
         outputs: files
@@ -1758,6 +1760,132 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
         json!({"path": path, "record": r, "written": write}),
         text,
     ))
+}
+
+/// The classes of [`inventory`], for a reader outside this module.
+pub(crate) mod class {
+    pub(crate) const POSE: &str = super::POSE;
+    pub(crate) const RECIPE: &str = super::RECIPE;
+    pub(crate) const DIFFERS: &str = super::DIFFERS;
+    pub(crate) const RECORDED: &str = super::RECORDED;
+    pub(crate) const CHANGED: &str = super::CHANGED;
+    pub(crate) const ADOPTED: &str = super::ADOPTED;
+    pub(crate) const ADOPTED_CHANGED: &str = super::ADOPTED_CHANGED;
+}
+
+/// One picture file a theme's art.txt draws, as `check` classes it.
+pub(crate) struct Classified {
+    pub file: String,
+    /// One of [`class`]'s words, or `none`.
+    pub class: &'static str,
+    /// The element whose record names it; none for a pose's picture.
+    pub element: Option<String>,
+    /// The sha256 that record keeps for it.
+    pub recorded: Option<String>,
+    /// The file's sha256 now; None when the file is not there.
+    pub sha256: Option<String>,
+    /// For `differs`: how the rebuild differs, in `check`'s words.
+    pub differs: Option<String>,
+    /// Its record has a script step and was not run.
+    pub script_not_run: bool,
+    /// The art.txt lines that name the file, each by its words before it.
+    pub feeds: Vec<String>,
+    /// For a pose's picture: the cell made-from.txt names for the game
+    /// picture it is drawn for. None for a fit's copy under another name.
+    pub cell: Option<String>,
+}
+
+/// A theme's pictures as `check` classes them, with what it read.
+pub(crate) struct Classes {
+    pub theme: PathBuf,
+    pub src: PathBuf,
+    pub pictures: Vec<Classified>,
+    /// Every element record that could be read.
+    pub records: Vec<Record>,
+    /// Each input or script whose bytes changed since its record was
+    /// built, as `ID: what`.
+    pub since: Vec<String>,
+    /// What is wrong with the records, as `check` lists it.
+    pub problems: Vec<String>,
+}
+
+/// The classified pictures of a theme as data: what `gp theme element
+/// check` prints, from the same [`inventory`], for `gp theme catalogue`.
+/// Each record's closed steps are run as `check` runs them; no script is
+/// run. Writes nothing.
+pub(crate) fn classified(
+    game: &str,
+    theme: &str,
+    theme_dir: Option<&PathBuf>,
+    src: Option<&PathBuf>,
+) -> Result<Classes> {
+    let f = folders(game, theme, theme_dir, src)?;
+    let inv = inventory(
+        &f,
+        Run {
+            build: true,
+            run_scripts: false,
+            only: None,
+        },
+    )?;
+    // The cell of each file a `cell` line's game picture is drawn with.
+    let made = fs::read_to_string(f.theme.join(MADE_FROM)).unwrap_or_default();
+    let mut cells: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(rules) = ArtRules::read(&fs::read_to_string(f.theme.join("art.txt"))?) {
+        let mut of: BTreeMap<String, String> = BTreeMap::new();
+        for l in made_lines(&made) {
+            if let MadeKind::Cell { cell, .. } = l.kind {
+                for n in l.names {
+                    of.entry(n).or_insert_with(|| cell.clone());
+                }
+            }
+        }
+        let held = rules.with_figure.iter().filter_map(|w| match &w.rule {
+            OnRule::Pic(p) => Some(p),
+            _ => None,
+        });
+        for p in plain_pics(&rules).chain(held) {
+            let body = p.build.split_once('@').map_or(p.build.as_str(), |(b, _)| b);
+            if let Some(c) = of.get(&p.build).or_else(|| of.get(body)) {
+                cells.entry(p.art.art.clone()).or_insert_with(|| c.clone());
+            }
+        }
+    }
+    let pictures = inv
+        .entries
+        .iter()
+        .map(|e| Classified {
+            file: e.file.clone(),
+            class: e.class,
+            element: e.element.clone(),
+            recorded: e.recorded.clone(),
+            sha256: e.sha256.clone(),
+            differs: e.diff.map(|d| match e.sizes {
+                Some([a, b]) => format!(
+                    "{}; the rebuild is {}x{}, the file {}x{}",
+                    diff_words(&d),
+                    a[0],
+                    a[1],
+                    b[0],
+                    b[1]
+                ),
+                None => diff_words(&d),
+            }),
+            script_not_run: e.script_not_run,
+            feeds: feeds_of(&inv.lines, &e.file),
+            cell: (e.class == POSE)
+                .then(|| cells.get(&e.file).cloned())
+                .flatten(),
+        })
+        .collect();
+    Ok(Classes {
+        theme: f.theme,
+        src: f.src,
+        pictures,
+        records: inv.records,
+        since: inv.since,
+        problems: inv.problems,
+    })
 }
 
 pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
@@ -2003,6 +2131,7 @@ mod tests {
             id: "lamp".into(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Drawn(element::Drawn {
                 canvas: [8, 5],
                 draw: vec![element::Shape::Fill {
@@ -2017,6 +2146,7 @@ mod tests {
             id: "door".into(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Derived(element::Derived {
                 inputs: vec![element::Input {
                     name: "lamp".into(),
@@ -2037,6 +2167,7 @@ mod tests {
             id: name.to_owned(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Adopted(element::Adopted {
                 why: element::Why::Hand,
                 made_by: String::new(),
@@ -2583,6 +2714,7 @@ mod tests {
             id: id.to_owned(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source,
             steps,
             outputs,

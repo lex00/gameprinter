@@ -41,6 +41,12 @@ pub struct Record {
     /// A person's words about it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// What the picture is to the theme, where the source does not say or
+    /// says otherwise: `gp theme catalogue` reads it. Left out, a prompt's
+    /// picture is an item, a drawn or derived one a building block and an
+    /// adopted one of no known class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<Class>,
     pub source: Source,
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
@@ -48,6 +54,26 @@ pub struct Record {
     pub outputs: Vec<Output>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
+}
+
+/// What an element's picture is to the theme, as a record may say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// A thing of the game with a look of its own: a lamp, a barrel.
+    Item,
+    /// A piece other pictures are made of or laid from: a tile, a swatch.
+    Block,
+}
+
+impl Class {
+    /// The class's name, as the record writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Class::Item => "item",
+            Class::Block => "block",
+        }
+    }
 }
 
 /// Where an element's pixels came from.
@@ -1081,6 +1107,7 @@ fn samples() -> Vec<Record> {
             id: "lamp".into(),
             scene: "shop".into(),
             note: "The lamp over the counter.\nMade twice.".into(),
+            class: None,
             source: Source::Prompt(Prompt {
                 model: "seedream5.5".into(),
                 ratio: "1:1".into(),
@@ -1161,6 +1188,7 @@ fn samples() -> Vec<Record> {
             id: "sign".into(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Drawn(Drawn {
                 canvas: [64, 32],
                 draw: vec![
@@ -1218,6 +1246,7 @@ fn samples() -> Vec<Record> {
             id: "floor".into(),
             scene: "shop".into(),
             note: String::new(),
+            class: None,
             source: Source::Derived(Derived {
                 inputs: vec![
                     Input {
@@ -1291,6 +1320,7 @@ fn samples() -> Vec<Record> {
             id: "door".into(),
             scene: String::new(),
             note: String::new(),
+            class: None,
             source: Source::Adopted(Adopted {
                 why: Why::Script,
                 made_by: "scripts/door.py".into(),

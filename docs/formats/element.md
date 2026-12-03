@@ -23,6 +23,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 | `id` | The element's name |
 | `scene` | The scene of the theme's prompt layers it belongs to. Left out when empty |
 | `note` | A person's words about it. Left out when empty |
+| `class` | `item` or `block`: what the picture is to the theme, where the source does not say or says otherwise. `gp theme catalogue` reads it ([the theme kit](../theme-kit.md#catalogue)); no other command does. Left out, a prompt's picture is an item, a drawn or derived one a building block, and an adopted one of no known class. Any other word is an error that names it. The format is still `gp-element 1`: a record without the field reads and writes as before, and a gp from before the field refuses a record that has it, by the field's name |
 
 ### `[source]`
 

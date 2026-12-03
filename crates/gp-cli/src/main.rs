@@ -205,6 +205,7 @@ mod theme_approve;
 mod theme_board;
 mod theme_board_kit;
 mod theme_cast;
+mod theme_catalogue;
 mod theme_character;
 mod theme_coverage;
 mod theme_element;

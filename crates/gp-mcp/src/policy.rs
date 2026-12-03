@@ -419,6 +419,12 @@ pub const TABLE: &[Row] = &[
     // Copies a picture and its record into the run's approved/ folder.
     r("theme approve", J, Write),
     r("theme cast", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // Reads what theme element check and theme pose recipe-check read
+    // (the theme's art.txt, made-from.txt, pictures and element records,
+    // and the poses' records in the run folder) and runs the records'
+    // closed steps as check does. It has no --run-scripts, so it starts
+    // no process, and writes nothing.
+    r("theme catalogue", J, Read),
     r("theme character", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme check", J, Read),
     // With --write adds adopted records (new files only, never over one
@@ -1484,6 +1490,21 @@ mod tests {
             ("theme element show", Rule::Read),
         ] {
             assert_eq!(row(p).unwrap().rule, rule, "{p}");
+        }
+    }
+
+    /// GitHub issue 116: the catalogue reads, whatever filters it is
+    /// given, and no argument of its own makes it anything else.
+    #[test]
+    fn the_catalogue_is_a_read() {
+        let c = row("theme catalogue").unwrap();
+        assert_eq!(c.rule, Rule::Read);
+        for flags in [&[][..], &["stale"], &["class", "state", "group-by", "run"]] {
+            assert_eq!(
+                decide(c, &given(flags), &[]),
+                Decision::Run { writes: false },
+                "{flags:?}"
+            );
         }
     }
 
