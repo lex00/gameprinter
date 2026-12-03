@@ -221,7 +221,7 @@ pub enum ElementCmd {
         theme_dir: Option<PathBuf>,
     },
     /// Make elements again from their records: run each record's source
-    /// (a one-colour drawing, other pictures of the theme, or a prompt's
+    /// (a drawing of shapes, other pictures of the theme, or a prompt's
     /// kept result; no paid call is ever made) and its steps, and say
     /// for each output whether it equals the theme's file or how it
     /// differs (pixels, their share, the mean difference of a channel).
@@ -229,8 +229,8 @@ pub enum ElementCmd {
     /// record with a script step is skipped, with or without --write,
     /// and its scripts are listed with their sha256. With no ID, every
     /// record, an element after the elements it takes pictures from. An
-    /// adopted record is skipped, and a drawing of shapes other than
-    /// fill is refused by name. Without
+    /// adopted record is skipped, and a drawing with a rounded_rect or
+    /// an arc is refused by name. Without
     /// --write it writes nothing. With it, it writes each output that
     /// differs to the theme, and into the record each output's sha256 and
     /// size and each input's and script's sha256 as they are now; a
@@ -773,19 +773,6 @@ enum Build {
     Built(Box<Built>),
 }
 
-fn shape_word(s: &element::Shape) -> &'static str {
-    use element::Shape as S;
-    match s {
-        S::Fill { .. } => "fill",
-        S::Rect { .. } => "rect",
-        S::RoundedRect { .. } => "rounded_rect",
-        S::Ellipse { .. } => "ellipse",
-        S::Line { .. } => "line",
-        S::Arc { .. } => "arc",
-        S::Polygon { .. } => "polygon",
-    }
-}
-
 /// What a record with a script step says with no script run: the files
 /// it names are read and hashed, and no process is started.
 fn not_run(f: &Folders, r: &Record) -> NotRun {
@@ -858,7 +845,7 @@ fn not_run(f: &Folders, r: &Record) -> NotRun {
     NotRun { since, scripts }
 }
 
-/// Runs a record: its source's picture (a drawing of fills, a prompt's
+/// Runs a record: its source's picture (a drawing's shapes, a prompt's
 /// kept result, a derived source's inputs), then its steps, a script step
 /// in a folder of its own ([`crate::theme_script`]) and only with
 /// `run_scripts`: without it a record that has one is read and not run
@@ -880,21 +867,14 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
     let start: Option<Rgba> = match &r.source {
         Source::Adopted(_) => None,
         Source::Drawn(d) => {
-            let mut canvas = None;
-            for (i, s) in d.draw.iter().enumerate() {
-                let element::Shape::Fill { color } = s else {
-                    return Build::Failed(format!(
-                        "source.draw {} is a {}: of a drawing's shapes only fill is drawn yet",
-                        i + 1,
-                        shape_word(s)
-                    ));
-                };
-                match theme_ops::color(color) {
-                    Ok(c) => canvas = Some(theme_ops::fill(d.canvas, c)),
+            if d.draw.is_empty() {
+                None
+            } else {
+                match theme_ops::draw(d.canvas, &d.draw) {
+                    Ok(img) => Some(img),
                     Err(e) => return Build::Failed(e),
                 }
             }
-            canvas
         }
         Source::Prompt(p) => {
             if p.result == element::UNKNOWN {
@@ -4284,6 +4264,118 @@ mod tests {
         assert!(run(&build_cmd(&theme, &src, &["gate"], false), &p).is_err());
     }
 
+    /// GitHub issue 101, the drawn shapes: a made-up record of two rects
+    /// one pixel wide, each half clear and one across the other, builds
+    /// a file whose pixels and whose bytes are literals here, the pixel
+    /// where they cross laid by gp's alpha rule; check then calls it a
+    /// recipe. A box of no size is a problem check names by the shape's
+    /// place, and a field no shape has is a record check can't read,
+    /// named too; neither is built.
+    #[test]
+    fn a_drawing_of_two_thin_rects_with_alpha_builds_the_bytes_of_a_literal() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = unbuilt_theme(d.path());
+        let thin = |at, color: &str| element::Shape::Rect {
+            at,
+            color: color.into(),
+            outline: String::new(),
+            outline_width: None,
+        };
+        let mut cross = element::read(&src, "swatch").unwrap();
+        cross.source = Source::Drawn(element::Drawn {
+            canvas: [4, 3],
+            draw: vec![
+                thin([1, 0, 1, 3], "ff000080"),
+                thin([0, 1, 4, 1], "0000ff80"),
+            ],
+        });
+        element::write(&src, &cross).unwrap();
+        let text = fs::read_to_string(element::record_path(&src, "swatch")).unwrap();
+        assert!(
+            text.contains(
+                "[source]\nkind = \"drawn\"\ncanvas = [4, 3]\n\n[[source.draw]]\nshape = \"rect\"\nat = [1, 0, 1, 3]\ncolor = \"ff000080\"\n\n[[source.draw]]\nshape = \"rect\"\nat = [0, 1, 4, 1]\ncolor = \"0000ff80\"\n\n[[output]]\n"
+            ),
+            "{text}"
+        );
+        let o = run(&build_cmd(&theme, &src, &["swatch"], true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let bytes = fs::read(theme.join("art/swatch.png")).unwrap();
+        let (red, blue, none) = ([255, 0, 0, 128], [0, 0, 255, 128], [0u8; 4]);
+        // Half blue over half red: three quarters solid, a third red.
+        let both = [85, 0, 170, 192];
+        let want = Rgba {
+            width: 4,
+            height: 3,
+            pixels: vec![
+                none, red, none, none, blue, both, blue, blue, none, red, none, none,
+            ],
+        };
+        assert_eq!(Rgba::from_png(&bytes).unwrap(), want);
+        assert_eq!(bytes, want.png());
+        // The file itself, as this gp's PNG writer gives those pixels:
+        // read off a first run, where the pixels above were worked out
+        // by hand.
+        assert_eq!(
+            element::sha_of(&bytes),
+            "eed8fa5b0570c7a2e1cc25ab5ffb83fbc86ffe6c2bc25a9fc41fa54910d3543c"
+        );
+        let r = element::read(&src, "swatch").unwrap();
+        assert_eq!(r.outputs[0].sha256, element::sha_of(&bytes));
+        assert_eq!(r.outputs[0].size, [4, 3]);
+        let o = run(&check_built(&theme, &src, Some("swatch"), true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(class_of(&o, "art/swatch.png"), "recipe");
+        // Built again on another day: the same bytes, nothing written.
+        let o = run(&build_cmd(&theme, &src, &["swatch"], true), &p).unwrap();
+        assert!(
+            o.text.starts_with("swatch: art/swatch.png equal\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(fs::read(theme.join("art/swatch.png")).unwrap(), bytes);
+
+        // A box of no size.
+        let good = fs::read_to_string(element::record_path(&src, "swatch")).unwrap();
+        let record = element::record_path(&src, "swatch");
+        fs::write(
+            &record,
+            good.replace("at = [1, 0, 1, 3]", "at = [1, 0, 0, 3]"),
+        )
+        .unwrap();
+        let o = run(&check_built(&theme, &src, Some("swatch"), true), &p).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text
+                .contains("source.draw 1: its box has no width or height"),
+            "{}",
+            o.text
+        );
+        let b = run(&build_cmd(&theme, &src, &["swatch"], true), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert!(
+            b.text.starts_with(
+                "swatch: not built: its record has something wrong: source.draw 1: its box has no width or height\n"
+            ),
+            "{}",
+            b.text
+        );
+        // A field no shape has.
+        fs::write(
+            &record,
+            good.replace("at = [1, 0, 1, 3]\n", "at = [1, 0, 1, 3]\nblur = 2\n"),
+        )
+        .unwrap();
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains("swatch.toml") && o.text.contains("blur"),
+            "{}",
+            o.text
+        );
+        assert_eq!(fs::read(theme.join("art/swatch.png")).unwrap(), bytes);
+    }
+
     /// A rebuild equal to the file is a recipe; one changed pixel is a
     /// picture that differs, named with its count; --strict fails on it.
     #[test]
@@ -4586,11 +4678,12 @@ mod tests {
         )
         .unwrap();
 
-        // A drawing with a shape other than fill.
+        // A drawing with a shape gp does not draw yet.
         let mut swatch = element::read(&src, "swatch").unwrap();
         if let Source::Drawn(dr) = &mut swatch.source {
-            dr.draw.push(element::Shape::Rect {
+            dr.draw.push(element::Shape::RoundedRect {
                 at: [1, 1, 2, 2],
+                radius: 1,
                 color: "ffffff".into(),
             });
         }
@@ -4599,7 +4692,7 @@ mod tests {
         assert_eq!(b.exit, 1);
         assert!(
             b.text.starts_with(
-                "swatch: not built: source.draw 2 is a rect: of a drawing's shapes only fill is drawn yet\n"
+                "swatch: not built: source.draw 2 (rounded_rect): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet\n"
             ),
             "{}",
             b.text

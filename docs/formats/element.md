@@ -43,7 +43,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 | `kind` | The picture named `source` |
 |---|---|
 | `prompt` | `elements/kept/RESULT.png`, whose bytes must have that sha256. No call is ever made: a result that is not kept can't be built (`its approved candidate's picture is gone` for an approved record), nor can a record no candidate was approved for yet |
-| `drawn` | The canvas in the colour of its `fill`. Any other shape is refused by name: only `fill` is drawn yet |
+| `drawn` | A clear canvas with its shapes drawn on it in order ("A drawing's shapes", below). A `rounded_rect` or an `arc` is refused by name: they are not drawn yet |
 | `derived` | Its first input; each input is also a picture by its `name` |
 | `adopted` | None: the record is skipped |
 
@@ -57,16 +57,50 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 | `file:PATH` | `PATH` in the theme's source folder |
 | `picture:NAME` | A script step's input only: a picture of this record made before the step (`source`, an input, a step's `as`), given to the script as a PNG |
 
-A shape of a `drawn` source has `shape` and its own fields. Coordinates are whole pixels, a box is `[x, y, w, h]` and a colour is `RRGGBB` or `RRGGBBAA`.
+#### A drawing's shapes
 
-| `shape` | Fields |
-|---|---|
-| `fill` | `color` (the whole canvas) |
-| `rect`, `ellipse` | `at`, `color` |
-| `rounded_rect` | `at`, `radius`, `color` |
-| `line` | `from = [x, y]`, `to = [x, y]`, `width`, `color` |
-| `arc` | `at`, `start`, `end` (degrees), `width`, `color` |
-| `polygon` | `points = [[x, y], ...]` (three or more), `color` |
+A shape of a `drawn` source has `shape` and its own fields. Coordinates are whole pixels with `[0, 0]` the canvas's top left pixel, a box is `[x, y, w, h]` and a colour is `RRGGBB` or `RRGGBBAA`. The canvas starts clear and the shapes are drawn in order, a later one over an earlier (`theme_ops::draw`). This is what a theme's simple building blocks are drawn with: a swatch, a stripe, a frame, a dot.
+
+| `shape` | Fields | The pixels it draws |
+|---|---|---|
+| `fill` | `color` | Every pixel of the canvas, set to the colour with its alpha: it replaces what is there. A flat swatch is one `fill` |
+| `rect` | `at`, `color`, `outline`, `outline_width` | The pixels of the box |
+| `ellipse` | `at`, `color`, `outline`, `outline_width` | The pixels of the box whose centre is inside or on the ellipse the box holds, tested at each pixel's midpoint in whole numbers: for the pixel `i` across and `j` down in a box `w` by `h`, `(2i + 1 - w)^2 h^2 + (2j + 1 - h)^2 w^2 <= w^2 h^2`. A box of an even size and of an odd one are both exact |
+| `line` | `from = [x, y]`, `to = [x, y]`, `width`, `color` | Bresenham's line algorithm from `from` to `to`, both ends drawn: level, upright or sloped, one pixel a column on a shallow line and one a row on a steep one. `width` is 1 to 8: a square that many pixels a side at each pixel of the line, the pixel in its middle, and for an even width with its odd pixel to the right and below |
+| `polygon` | `points = [[x, y], ...]` (three or more), `color`, `outline`, `outline_width` | The points are pixels, joined in order and the last to the first. A pixel is drawn when its centre is on one of those edges, or inside them by the even-odd scanline rule: on the pixel's row, an odd number of edges cross to its right, an edge counted on the rows from its upper end to the row above its lower one. So a part the edges go round twice is not drawn. A square of points `[0, 0]`, `[4, 0]`, `[4, 4]`, `[0, 4]` is five pixels a side |
+| `point` | `at = [x, y]`, `color` | One pixel |
+| `rounded_rect` | `at`, `radius`, `color` | Read and written; not drawn yet |
+| `arc` | `at`, `start`, `end` (degrees), `width`, `color` | Read and written; not drawn yet |
+
+Every test of a pixel is in whole numbers, and there is no anti-aliasing: a pixel is the shape's or it is not. So one record gives the same bytes on every machine.
+
+`outline` is a colour and `outline_width` its depth in pixels, 1 to 8 (left out, 1); both are left out for a shape with no outline. For a `rect` and an `ellipse` the outline is inside the box: the pixels of the shape that are not in the same shape of the box drawn in by the width on every side take the outline's colour, and the rest take `color`. For a `polygon` it is Bresenham's line along each edge at that width, as a `line` draws it, and the shape's other pixels take `color`. Each pixel takes one of the two colours, never one over the other.
+
+A shape's colour is laid over what is under it, each of the shape's pixels once however its parts overlap, by the alpha rule a `compose` step's layers are laid by (`theme_ops::over`): with alpha 255 it replaces the pixel, with less the two are mixed by their alphas in whole numbers, each channel rounded to the nearest with halves up, and with alpha 0 nothing is drawn, so a `color` of `00000000` with an outline is the outline alone. `fill` is the one shape that does not lay over: it sets the canvas.
+
+What of a shape falls outside the canvas is left off, and a shape wholly outside draws nothing. A box with no width or height, a `width` or an `outline_width` outside 1 to 8, an `outline_width` with no `outline`, a polygon of under three points, a colour that is none and a number past 16384 either side of 0 are problems `gp theme element check` names by the shape's place (`source.draw 2: its box has no width or height`), and such a record is not built. A field a shape does not have, and a shape that is no word of the table, are refused when the file is read, by name.
+
+Two bars one pixel wide, each half clear, one across the other on a canvas of 4 by 3:
+
+```toml
+[source]
+kind = "drawn"
+canvas = [4, 3]
+
+[[source.draw]]
+shape = "rect"
+at = [1, 0, 1, 3]
+color = "ff000080"
+
+[[source.draw]]
+shape = "rect"
+at = [0, 1, 4, 1]
+color = "0000ff80"
+```
+
+The pixel where they cross is `(85, 0, 170, 192)`: half blue over half red.
+
+`gp theme element new --kind drawn` writes a canvas with one `fill`.
 
 `[source.near]` is what an import found nearest to an adopted picture: `sample` (a picture, as an input's `from` names one), `sha256`, `pixels` and `of` (how many pixels differ, of how many), and `[[source.near.step]]`, the steps found. No command writes it yet.
 
@@ -713,7 +747,8 @@ feeds = ["stage_piece lamp-left"]
 | An adopted record with steps, or a script's hash with no script named | |
 | An approval that names a file the record doesn't write | |
 | A `[fit]` in a record that is not a prompt's, or a `min_iou` over 1000 | |
+| A drawing's shape with a box of no size, a width out of its range, an outline's width with no outline, under three points, or a number too large ("A drawing's shapes") | `source.draw 2: its width is 9, not from 1 to 8` |
 
-What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a shape other than `fill`.
+What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a `rounded_rect` or an `arc`.
 
-Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box`, `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, `an_items_outline_is_its_solid_pixels_in_black_on_white_enlarged_and_centred`, `new_with_outline_writes_the_reference_and_needs_like`, `an_outline_reference_sends_the_files_silhouette_and_the_recipe_names_both_hashes` and `the_silhouette_of_the_originals_own_art_is_sent_and_never_kept_in_the_source_folder`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words` and `an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own`.
+Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name`, `problems_names_each_fault_of_a_record` and `a_drawings_shapes_round_trip_and_each_bad_one_is_named`; each step's pixels in `theme_ops::tests`, and each shape's there too (`a_rect_and_a_point_draw_their_pixels`, `a_line_draws_bresenhams_pixels_at_its_width`, `an_ellipse_draws_the_pixels_whose_centre_is_in_it`, `a_polygon_fills_by_the_even_odd_rule_with_its_edges`, `shapes_are_drawn_in_order_and_alpha_is_laid_over`), with a drawn record built to a file in `theme_element::tests::a_drawing_of_two_thin_rects_with_alpha_builds_the_bytes_of_a_literal`; a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box`, `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, `an_items_outline_is_its_solid_pixels_in_black_on_white_enlarged_and_centred`, `new_with_outline_writes_the_reference_and_needs_like`, `an_outline_reference_sends_the_files_silhouette_and_the_recipe_names_both_hashes` and `the_silhouette_of_the_originals_own_art_is_sent_and_never_kept_in_the_source_folder`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words` and `an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own`.

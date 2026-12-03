@@ -24,12 +24,15 @@
 //! | `compose` | [`compose`] | Pictures laid over one another, one optionally a hole |
 //! | `tile` | [`tile`] | Laid side by side and row by row to a size |
 //!
+//! [`draw`] draws a `drawn` source's shapes, the picture such a record's
+//! steps start from, by the same rule: whole numbers, and no anti-aliasing.
+//!
 //! [`cut`], [`strip_rim`], `parts`, [`flip`], [`lean`] and [`shrink`] are
 //! `gp theme look cut`'s own, moved here as they were; it calls them here.
 
 use std::collections::BTreeMap;
 
-use gp_mcp::element::{Across, Filter, FitBy, KEY_INSIDE, SOURCE, Stand, Step};
+use gp_mcp::element::{Across, Filter, FitBy, KEY_INSIDE, SOURCE, Shape, Stand, Step};
 use gp_theme::color::Rgb;
 use gp_theme::pix::Rgba;
 
@@ -534,7 +537,8 @@ pub(crate) fn fit_box(img: &Rgba, size: [u32; 2], by: FitBy, stand: Stand) -> Rg
     out
 }
 
-/// A canvas of one colour: a `drawn` source's `fill`.
+/// A canvas of one colour.
+#[cfg(test)]
 pub(crate) fn fill(canvas: [u32; 2], c: [u8; 4]) -> Rgba {
     let mut out = Rgba::new(canvas[0], canvas[1]);
     out.pixels.fill(c);
@@ -654,24 +658,262 @@ pub(crate) fn compose(size: [u32; 2], layers: &[(&Rgba, [i32; 2], bool)]) -> Rgb
                     }
                     continue;
                 }
-                let d = out.get(ox, oy);
-                let (sa, da) = (i64::from(s[3]), i64::from(d[3]));
-                // The alpha over, times 255.
-                let oa = sa * 255 + da * (255 - sa);
-                if oa == 0 {
-                    continue;
-                }
-                let ch = |k: usize| {
-                    round_div(
-                        i64::from(s[k]) * sa * 255 + i64::from(d[k]) * da * (255 - sa),
-                        oa,
-                    ) as u8
-                };
-                out.set(ox, oy, [ch(0), ch(1), ch(2), round_div(oa, 255) as u8]);
+                out.set(ox, oy, over(out.get(ox, oy), s));
             }
         }
     }
     out
+}
+
+/// Pixel `s` laid over pixel `d` by its alpha, in whole numbers, each
+/// result rounded to the nearest with halves up: gp's one alpha rule,
+/// which a `compose` step's layers and a drawing's shapes ([`draw`]) are
+/// both laid by. A solid `s` is `s`, and where both are wholly clear `d`
+/// is left as it is.
+pub(crate) fn over(d: [u8; 4], s: [u8; 4]) -> [u8; 4] {
+    let (sa, da) = (i64::from(s[3]), i64::from(d[3]));
+    // The alpha over, times 255.
+    let oa = sa * 255 + da * (255 - sa);
+    if oa == 0 {
+        return d;
+    }
+    let ch = |k: usize| {
+        round_div(
+            i64::from(s[k]) * sa * 255 + i64::from(d[k]) * da * (255 - sa),
+            oa,
+        ) as u8
+    };
+    [ch(0), ch(1), ch(2), round_div(oa, 255) as u8]
+}
+
+/// Whether the centre of pixel `(px, py)` is inside or on the ellipse
+/// the box `[x, y, w, h]` holds, in whole numbers: with every length
+/// doubled the centre is `(2(px - x) + 1, 2(py - y) + 1)`, the ellipse's
+/// middle `(w, h)` and its half widths `w` and `h`.
+fn in_ellipse([x, y, w, h]: [i64; 4], px: i64, py: i64) -> bool {
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let (dx, dy) = (2 * (px - x) + 1 - w, 2 * (py - y) + 1 - h);
+    dx * dx * h * h + dy * dy * w * w <= w * w * h * h
+}
+
+/// Whether pixel `(px, py)` is one a polygon fills: on one of its edges,
+/// or inside by the even-odd rule. The points are pixels, so every test
+/// is between pixel centres and in whole numbers. Inside is counted on
+/// the pixel's row: an edge is crossed when the row is at or under its
+/// upper end and above its lower one, and the pixel is inside when an odd
+/// number of edges cross the row to its right.
+fn in_polygon(points: &[[i64; 2]], px: i64, py: i64) -> bool {
+    let mut odd = false;
+    for (i, &[x0, y0]) in points.iter().enumerate() {
+        let [x1, y1] = points[(i + 1) % points.len()];
+        let on_line = (x1 - x0) * (py - y0) == (y1 - y0) * (px - x0);
+        if on_line
+            && (x0.min(x1)..=x0.max(x1)).contains(&px)
+            && (y0.min(y1)..=y0.max(y1)).contains(&py)
+        {
+            return true;
+        }
+        let ([xa, ya], [xb, yb]) = if y0 < y1 {
+            ([x0, y0], [x1, y1])
+        } else {
+            ([x1, y1], [x0, y0])
+        };
+        // The edge's place on this row less the pixel's, times the
+        // edge's height, which is above 0.
+        if ya <= py && py < yb && (xa - px) * (yb - ya) + (py - ya) * (xb - xa) > 0 {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// The pixels of a line from one pixel to another by Bresenham's
+/// algorithm, walked from `from` and both ends given, each handed to
+/// `put` as the top left of a square `width` pixels a side around it:
+/// the pixel itself is `(width - 1) / 2` right of and under that corner,
+/// so an even width has its odd pixel to the right and below.
+fn line(from: [i64; 2], to: [i64; 2], width: i64, put: &mut dyn FnMut(i64, i64)) {
+    let ([mut x, mut y], [x1, y1]) = (from, to);
+    let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
+    let (sx, sy) = (if x < x1 { 1 } else { -1 }, if y < y1 { 1 } else { -1 });
+    let mut err = dx + dy;
+    let o = (width - 1) / 2;
+    loop {
+        for j in 0..width {
+            for i in 0..width {
+                put(x - o + i, y - o + j);
+            }
+        }
+        if x == x1 && y == y1 {
+            return;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// A `drawn` source's picture: a clear canvas with the shapes drawn on it
+/// in order (docs/formats/element.md, the shape table). Every test of a
+/// pixel is in whole numbers and there is no anti-aliasing: a pixel is a
+/// shape's or it is not, so one record gives the same bytes anywhere.
+///
+/// - `fill` sets every pixel of the canvas to its colour, alpha and all.
+/// - Every other shape picks its pixels and lays its colour over each of
+///   them once, by [`over`]: a solid colour replaces what is there, and
+///   one with alpha under 255 is mixed over it. What falls outside the
+///   canvas is left off.
+/// - `rect` is the pixels of its box; `ellipse` the pixels of its box
+///   whose centre is inside or on the ellipse the box holds
+///   ([`in_ellipse`]). With an outline, the pixels that are not also in
+///   the same shape of the box drawn in by the outline's width on every
+///   side take the outline's colour and the rest take `color`.
+/// - `line` is Bresenham's line from `from` to `to` ([`line`]), a square
+///   of its width at each pixel; `point` is one pixel.
+/// - `polygon` is the pixels on the closed line through its points or
+///   inside it by the even-odd rule ([`in_polygon`]). With an outline,
+///   Bresenham's line along each edge, of the outline's width, takes the
+///   outline's colour and the other pixels take `color`.
+///
+/// An error names the shape by its place: one whose numbers are wrong
+/// ([`Shape::problems`]), and a `rounded_rect` or an `arc`, which are not
+/// drawn yet.
+pub(crate) fn draw(canvas: [u32; 2], shapes: &[Shape]) -> Result<Rgba, String> {
+    let mut out = Rgba::new(canvas[0], canvas[1]);
+    let (w, h) = (i64::from(canvas[0]), i64::from(canvas[1]));
+    let wide = |b: [i32; 4]| b.map(i64::from);
+    let point = |p: [i32; 2]| p.map(i64::from);
+    // A box drawn in by `n` on every side.
+    let inset = |[x, y, bw, bh]: [i64; 4], n: i64| [x + n, y + n, bw - 2 * n, bh - 2 * n];
+    let none = String::new();
+    for (i, s) in shapes.iter().enumerate() {
+        if let Some(p) = s.problems().first() {
+            return Err(format!("source.draw {} ({}): {p}", i + 1, s.word()));
+        }
+        // Each pixel of the canvas: 0 not the shape's, 1 its colour's, 2
+        // its outline's.
+        let mut mask = vec![0u8; out.pixels.len()];
+        let mut put = |x: i64, y: i64, v: u8| {
+            if x >= 0 && y >= 0 && x < w && y < h {
+                mask[(y * w + x) as usize] = v;
+            }
+        };
+        // The pixels of a box that are on the canvas, each given to
+        // `part`, which says whose it is.
+        let mut boxed = |[x, y, bw, bh]: [i64; 4], part: &dyn Fn(i64, i64) -> u8| {
+            for py in y.max(0)..(y + bh).min(h) {
+                for px in x.max(0)..(x + bw).min(w) {
+                    put(px, py, part(px, py));
+                }
+            }
+        };
+        let (c, outline) = match s {
+            Shape::Fill { color: c } => {
+                out.pixels.fill(color(c)?);
+                continue;
+            }
+            Shape::Rect {
+                at,
+                color,
+                outline,
+                outline_width,
+            } => {
+                let b = wide(*at);
+                let [ix, iy, iw, ih] = inset(b, i64::from(outline_width.unwrap_or(1)));
+                let ring = !outline.is_empty();
+                boxed(b, &|px, py| {
+                    let inner = px >= ix && py >= iy && px < ix + iw && py < iy + ih;
+                    if ring && !inner { 2 } else { 1 }
+                });
+                (color, outline)
+            }
+            Shape::Ellipse {
+                at,
+                color,
+                outline,
+                outline_width,
+            } => {
+                let b = wide(*at);
+                let inner = inset(b, i64::from(outline_width.unwrap_or(1)));
+                let ring = !outline.is_empty();
+                boxed(b, &|px, py| {
+                    if !in_ellipse(b, px, py) {
+                        0
+                    } else if ring && !in_ellipse(inner, px, py) {
+                        2
+                    } else {
+                        1
+                    }
+                });
+                (color, outline)
+            }
+            Shape::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                line(point(*from), point(*to), i64::from(*width), &mut |x, y| {
+                    put(x, y, 1);
+                });
+                (color, &none)
+            }
+            Shape::Point { at, color } => {
+                put(i64::from(at[0]), i64::from(at[1]), 1);
+                (color, &none)
+            }
+            Shape::Polygon {
+                points,
+                color,
+                outline,
+                outline_width,
+            } => {
+                let pts: Vec<[i64; 2]> = points.iter().map(|p| point(*p)).collect();
+                let low = |k: usize| pts.iter().map(|p| p[k]).min().unwrap_or(0);
+                let high = |k: usize| pts.iter().map(|p| p[k]).max().unwrap_or(-1);
+                let around = [low(0), low(1), high(0) - low(0) + 1, high(1) - low(1) + 1];
+                boxed(around, &|px, py| u8::from(in_polygon(&pts, px, py)));
+                if !outline.is_empty() {
+                    let width = i64::from(outline_width.unwrap_or(1));
+                    for (k, from) in pts.iter().enumerate() {
+                        line(*from, pts[(k + 1) % pts.len()], width, &mut |x, y| {
+                            put(x, y, 2);
+                        });
+                    }
+                }
+                (color, outline)
+            }
+            Shape::RoundedRect { .. } | Shape::Arc { .. } => {
+                return Err(format!(
+                    "source.draw {} ({}): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet",
+                    i + 1,
+                    s.word()
+                ));
+            }
+        };
+        let fill = color(c)?;
+        let ring = if outline.is_empty() {
+            fill
+        } else {
+            color(outline)?
+        };
+        for (p, m) in out.pixels.iter_mut().zip(&mask) {
+            match m {
+                1 => *p = over(*p, fill),
+                2 => *p = over(*p, ring),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The picture laid side by side and row by row from the top left to
@@ -1677,6 +1919,499 @@ mod tests {
                 vec![[0, 0, 200, 128], O, O, G],
             ]
         );
+    }
+
+    /// A drawing on a canvas as rows of letters: `.` clear, `F` the
+    /// shape's colour (solid red), `O` its outline's (solid blue), `?`
+    /// anything else.
+    fn drawn(canvas: [u32; 2], shapes: &[Shape]) -> Vec<String> {
+        let img = draw(canvas, shapes).unwrap();
+        rows(&img)
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|p| match *p {
+                        O => '.',
+                        R => 'F',
+                        B => 'O',
+                        _ => '?',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    const RED: &str = "c80000";
+    const BLUE: &str = "0000c8";
+
+    fn rect(at: [i32; 4], outline: Option<u32>) -> Shape {
+        Shape::Rect {
+            at,
+            color: RED.into(),
+            outline: outline.map(|_| BLUE.to_owned()).unwrap_or_default(),
+            outline_width: outline.filter(|w| *w != 1),
+        }
+    }
+
+    fn ellipse(at: [i32; 4], outline: Option<u32>) -> Shape {
+        Shape::Ellipse {
+            at,
+            color: RED.into(),
+            outline: outline.map(|_| BLUE.to_owned()).unwrap_or_default(),
+            outline_width: outline.filter(|w| *w != 1),
+        }
+    }
+
+    fn line_of(from: [i32; 2], to: [i32; 2], width: u32) -> Shape {
+        Shape::Line {
+            from,
+            to,
+            width,
+            color: RED.into(),
+        }
+    }
+
+    fn polygon(points: &[[i32; 2]], outline: Option<u32>) -> Shape {
+        Shape::Polygon {
+            points: points.to_vec(),
+            color: RED.into(),
+            outline: outline.map(|_| BLUE.to_owned()).unwrap_or_default(),
+            outline_width: outline.filter(|w| *w != 1),
+        }
+    }
+
+    /// GitHub issue 101, the drawn shapes: a `rect` is its box's pixels,
+    /// with an outline its border that many pixels deep is the outline's
+    /// and the rest the colour's, an outline as deep as half the box
+    /// takes it all, and what is outside the canvas is left off. A
+    /// `point` is one pixel, and one outside the canvas draws nothing.
+    #[test]
+    fn a_rect_and_a_point_draw_their_pixels() {
+        assert_eq!(
+            drawn([6, 4], &[rect([1, 1, 4, 2], None)]),
+            ["......", ".FFFF.", ".FFFF.", "......"]
+        );
+        assert_eq!(
+            drawn([6, 4], &[rect([0, 0, 5, 4], Some(1))]),
+            ["OOOOO.", "OFFFO.", "OFFFO.", "OOOOO."]
+        );
+        assert_eq!(
+            drawn([7, 6], &[rect([0, 0, 7, 6], Some(2))]),
+            [
+                "OOOOOOO", "OOOOOOO", "OOFFFOO", "OOFFFOO", "OOOOOOO", "OOOOOOO"
+            ]
+        );
+        assert_eq!(
+            drawn([5, 4], &[rect([0, 0, 5, 4], Some(2))]),
+            ["OOOOO", "OOOOO", "OOOOO", "OOOOO"]
+        );
+        // Half off the canvas at each corner.
+        assert_eq!(
+            drawn([4, 3], &[rect([-2, -1, 4, 3], Some(1))]),
+            ["FO..", "OO..", "...."]
+        );
+        assert_eq!(
+            drawn([4, 3], &[rect([2, 1, 9, 9], Some(1))]),
+            ["....", "..OO", "..OF"]
+        );
+        assert_eq!(
+            drawn(
+                [4, 3],
+                &[rect([4, 0, 2, 2], None), rect([-9, -9, 9, 9], None)]
+            ),
+            ["....", "....", "...."]
+        );
+        let dot = |at| Shape::Point {
+            at,
+            color: RED.into(),
+        };
+        assert_eq!(
+            drawn(
+                [3, 2],
+                &[
+                    dot([2, 0]),
+                    dot([0, 1]),
+                    dot([3, 0]),
+                    dot([-1, 1]),
+                    dot([1, 2])
+                ]
+            ),
+            ["..F", "F.."]
+        );
+    }
+
+    /// A `line` is Bresenham's from `from` to `to` with both ends drawn:
+    /// level, upright, at 45 degrees and shallow, the same pixels walked
+    /// from either end for these; a width is a square at each pixel, an
+    /// even one with its odd pixel right and below; and a line that
+    /// starts and ends off the canvas draws what is on it.
+    #[test]
+    fn a_line_draws_bresenhams_pixels_at_its_width() {
+        assert_eq!(
+            drawn([6, 3], &[line_of([1, 1], [4, 1], 1)]),
+            ["......", ".FFFF.", "......"]
+        );
+        assert_eq!(
+            drawn([3, 5], &[line_of([1, 3], [1, 0], 1)]),
+            [".F.", ".F.", ".F.", ".F.", "..."]
+        );
+        assert_eq!(
+            drawn([4, 4], &[line_of([0, 0], [3, 3], 1)]),
+            ["F...", ".F..", "..F.", "...F"]
+        );
+        assert_eq!(
+            drawn([4, 4], &[line_of([0, 3], [3, 0], 1)]),
+            ["...F", "..F.", ".F..", "F..."]
+        );
+        let shallow = ["FF....", "..FF..", "....FF"];
+        assert_eq!(drawn([6, 3], &[line_of([0, 0], [5, 2], 1)]), shallow);
+        assert_eq!(drawn([6, 3], &[line_of([5, 2], [0, 0], 1)]), shallow);
+        // Steep: one pixel a row.
+        assert_eq!(
+            drawn([3, 6], &[line_of([0, 0], [2, 5], 1)]),
+            ["F..", "F..", ".F.", ".F.", "..F", "..F"]
+        );
+        // A line of one pixel.
+        assert_eq!(drawn([2, 2], &[line_of([1, 1], [1, 1], 1)]), ["..", ".F"]);
+        // Widths: 3 is a pixel either side, 2 the pixel, its right and
+        // the two below.
+        assert_eq!(
+            drawn([7, 5], &[line_of([2, 2], [4, 2], 3)]),
+            [".......", ".FFFFF.", ".FFFFF.", ".FFFFF.", "......."]
+        );
+        assert_eq!(
+            drawn([5, 4], &[line_of([1, 1], [2, 1], 2)]),
+            [".....", ".FFF.", ".FFF.", "....."]
+        );
+        assert_eq!(
+            drawn([5, 5], &[line_of([0, 0], [3, 3], 2)]),
+            ["FF...", "FFF..", ".FFF.", "..FFF", "...FF"]
+        );
+        // Clipped at both ends, and wholly off the canvas.
+        assert_eq!(
+            drawn([4, 3], &[line_of([-3, 1], [9, 1], 1)]),
+            ["....", "FFFF", "...."]
+        );
+        assert_eq!(
+            drawn([3, 3], &[line_of([-2, 1], [1, -2], 1)]),
+            ["...", "...", "..."]
+        );
+        assert_eq!(
+            drawn([3, 3], &[line_of([-1, 1], [1, -1], 1)]),
+            ["F..", "...", "..."]
+        );
+    }
+
+    /// An `ellipse` is the pixels whose centre is inside or on the
+    /// ellipse its box holds, the same for an even box and an odd one;
+    /// its outline is what the same test leaves out of the box drawn in
+    /// by the width; and one half off the canvas keeps its shape.
+    #[test]
+    fn an_ellipse_draws_the_pixels_whose_centre_is_in_it() {
+        assert_eq!(
+            drawn([4, 4], &[ellipse([0, 0, 4, 4], None)]),
+            [".FF.", "FFFF", "FFFF", ".FF."]
+        );
+        assert_eq!(
+            drawn([5, 5], &[ellipse([0, 0, 5, 5], None)]),
+            [".FFF.", "FFFFF", "FFFFF", "FFFFF", ".FFF."]
+        );
+        assert_eq!(
+            drawn([8, 6], &[ellipse([1, 1, 6, 4], None)]),
+            [
+                "........", "..FFFF..", ".FFFFFF.", ".FFFFFF.", "..FFFF..", "........"
+            ]
+        );
+        // A box of one pixel, of one row, and of three by three.
+        assert_eq!(drawn([2, 1], &[ellipse([1, 0, 1, 1], None)]), [".F"]);
+        assert_eq!(drawn([5, 1], &[ellipse([0, 0, 5, 1], None)]), ["FFFFF"]);
+        assert_eq!(
+            drawn([3, 3], &[ellipse([0, 0, 3, 3], None)]),
+            ["FFF", "FFF", "FFF"]
+        );
+        assert_eq!(
+            drawn([6, 4], &[ellipse([0, 0, 6, 4], Some(1))]),
+            [".OOOO.", "OFFFFO", "OFFFFO", ".OOOO."]
+        );
+        assert_eq!(
+            drawn([8, 8], &[ellipse([0, 0, 8, 8], Some(2))]),
+            [
+                "..OOOO..", ".OOOOOO.", "OOOFFOOO", "OOFFFFOO", "OOFFFFOO", "OOOFFOOO", ".OOOOOO.",
+                "..OOOO.."
+            ]
+        );
+        // An outline as deep as half the box takes it all.
+        assert_eq!(
+            drawn([4, 4], &[ellipse([0, 0, 4, 4], Some(2))]),
+            [".OO.", "OOOO", "OOOO", ".OO."]
+        );
+        // The lower right quarter of a 4 by 4 one.
+        assert_eq!(
+            drawn([3, 3], &[ellipse([-2, -2, 4, 4], None)]),
+            ["FF.", "F..", "..."]
+        );
+    }
+
+    /// A `polygon`'s points are pixels: it is the pixels on its edges
+    /// and those inside by the even-odd rule, so a part its line goes
+    /// round twice is left out; its outline is Bresenham's line along
+    /// each edge; and one half off the canvas draws what is on it.
+    #[test]
+    fn a_polygon_fills_by_the_even_odd_rule_with_its_edges() {
+        let triangle = [[0, 0], [4, 0], [0, 4]];
+        assert_eq!(
+            drawn([5, 5], &[polygon(&triangle, None)]),
+            ["FFFFF", "FFFF.", "FFF..", "FF...", "F...."]
+        );
+        // The same pixels whichever way round and wherever it starts.
+        assert_eq!(
+            drawn([5, 5], &[polygon(&[[0, 4], [4, 0], [0, 0]], None)]),
+            ["FFFFF", "FFFF.", "FFF..", "FF...", "F...."]
+        );
+        assert_eq!(
+            drawn([5, 5], &[polygon(&[[1, 1], [3, 1], [3, 3], [1, 3]], None)]),
+            [".....", ".FFF.", ".FFF.", ".FFF.", "....."]
+        );
+        // A bow: its two edges cross in the middle.
+        assert_eq!(
+            drawn([5, 5], &[polygon(&[[0, 0], [4, 4], [4, 0], [0, 4]], None)]),
+            ["F...F", "FF.FF", "FFFFF", "FF.FF", "F...F"]
+        );
+        // Two squares on one line: the pixel inside both is inside
+        // neither, and their edges are drawn.
+        let two = [
+            [0, 0],
+            [4, 0],
+            [4, 4],
+            [0, 4],
+            [0, 0],
+            [2, 2],
+            [6, 2],
+            [6, 6],
+            [2, 6],
+            [2, 2],
+        ];
+        assert_eq!(
+            drawn([7, 7], &[polygon(&two, None)]),
+            [
+                "FFFFF..", "FFFFF..", "FFFFFFF", "FFF.FFF", "FFFFFFF", "..FFFFF", "..FFFFF"
+            ]
+        );
+        // A slope that is no whole number of pixels a row.
+        assert_eq!(
+            drawn([6, 4], &[polygon(&[[0, 0], [5, 0], [0, 3]], None)]),
+            ["FFFFFF", "FFFF..", "FF....", "F....."]
+        );
+        assert_eq!(
+            drawn([5, 5], &[polygon(&triangle, Some(1))]),
+            ["OOOOO", "OFFO.", "OFO..", "OO...", "O...."]
+        );
+        let square = [[0, 0], [6, 0], [6, 6], [0, 6]];
+        assert_eq!(
+            drawn([7, 7], &[polygon(&square, Some(3))]),
+            [
+                "OOOOOOO", "OOOOOOO", "OOFFFOO", "OOFFFOO", "OOFFFOO", "OOOOOOO", "OOOOOOO"
+            ]
+        );
+        // An even width has its odd pixel right and below, where this
+        // square's canvas ends.
+        assert_eq!(
+            drawn([7, 7], &[polygon(&square, Some(2))]),
+            [
+                "OOOOOOO", "OOOOOOO", "OOFFFFO", "OOFFFFO", "OOFFFFO", "OOFFFFO", "OOOOOOO"
+            ]
+        );
+        assert_eq!(
+            drawn([3, 3], &[polygon(&[[-2, -2], [2, -2], [-2, 2]], None)]),
+            ["F..", "...", "..."]
+        );
+        assert_eq!(
+            drawn([3, 3], &[polygon(&[[1, 1], [5, 1], [1, 5]], None)]),
+            ["...", ".FF", ".FF"]
+        );
+    }
+
+    /// Shapes are drawn in order, a later one over an earlier. A solid
+    /// colour replaces what is under it and one with alpha is laid over
+    /// it by [`over`], the rule a `compose` step's layers are laid by,
+    /// each pixel of a shape once however its parts overlap; `fill` sets
+    /// the whole canvas, alpha and all. A shape gp does not draw yet and
+    /// one whose numbers are wrong are named by their place.
+    #[test]
+    fn shapes_are_drawn_in_order_and_alpha_is_laid_over() {
+        let fill_of = |c: &str| Shape::Fill { color: c.into() };
+        let glass = |at| Shape::Rect {
+            at,
+            color: "0000c880".into(),
+            outline: String::new(),
+            outline_width: None,
+        };
+        let half = [100, 0, 100, 255];
+        // The later shape is on top, whichever it is.
+        let green = Shape::Point {
+            at: [1, 0],
+            color: "00c800".into(),
+        };
+        let img = draw([3, 1], &[rect([0, 0, 2, 1], None), green.clone()]).unwrap();
+        assert_eq!(rows(&img), [vec![R, G, O]]);
+        let img = draw([3, 1], &[green.clone(), rect([0, 0, 2, 1], None)]).unwrap();
+        assert_eq!(rows(&img), [vec![R, R, O]]);
+        // Half blue over red, over nothing, and over itself.
+        let img = draw(
+            [4, 1],
+            &[
+                rect([0, 0, 2, 1], None),
+                glass([1, 0, 2, 1]),
+                glass([3, 0, 1, 1]),
+                glass([3, 0, 1, 1]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&img),
+            [vec![R, half, [0, 0, 200, 128], [0, 0, 200, 192]]]
+        );
+        // The same as compose's layers give.
+        let red = fill([2, 1], R);
+        let blue = fill([2, 1], [0, 0, 200, 128]);
+        let dot = fill([1, 1], [0, 0, 200, 128]);
+        let laid = compose(
+            [4, 1],
+            &[
+                (&red, [0, 0], false),
+                (&blue, [1, 0], false),
+                (&dot, [3, 0], false),
+                (&dot, [3, 0], false),
+            ],
+        );
+        assert_eq!(img, laid);
+        // A wide line with alpha crosses its own squares and is laid
+        // once; an outline with alpha does not show the colour under it.
+        let img = draw(
+            [3, 3],
+            &[Shape::Line {
+                from: [0, 0],
+                to: [2, 2],
+                width: 3,
+                color: "0000c880".into(),
+            }],
+        )
+        .unwrap();
+        assert!(
+            img.pixels.iter().all(|p| *p == [0, 0, 200, 128]),
+            "{:?}",
+            rows(&img)
+        );
+        let img = draw(
+            [3, 3],
+            &[Shape::Rect {
+                at: [0, 0, 3, 3],
+                color: RED.into(),
+                outline: "0000c880".into(),
+                outline_width: None,
+            }],
+        )
+        .unwrap();
+        let ring = [0, 0, 200, 128];
+        assert_eq!(
+            rows(&img),
+            [
+                vec![ring, ring, ring],
+                vec![ring, R, ring],
+                vec![ring, ring, ring]
+            ]
+        );
+        // A colour that is wholly clear draws nothing: an outline alone.
+        let img = draw(
+            [3, 3],
+            &[
+                fill_of("00c800"),
+                Shape::Ellipse {
+                    at: [0, 0, 3, 3],
+                    color: "00000000".into(),
+                    outline: BLUE.into(),
+                    outline_width: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(rows(&img), [vec![B, B, B], vec![B, G, B], vec![B, B, B]]);
+        // fill is the whole canvas whatever was there, its alpha too.
+        let img = draw([2, 1], &[rect([0, 0, 1, 1], None), fill_of("0000c880")]).unwrap();
+        assert_eq!(rows(&img), [vec![[0, 0, 200, 128]; 2]]);
+        let img = draw([2, 1], &[fill_of("c8000000")]).unwrap();
+        assert_eq!(rows(&img), [vec![[200, 0, 0, 0]; 2]]);
+        assert_eq!(fill([2, 1], [200, 0, 0, 0]), img);
+        // No shape: a clear canvas.
+        assert_eq!(draw([2, 1], &[]).unwrap(), Rgba::new(2, 1));
+        // Refusals, each by the shape's place.
+        let e = draw(
+            [4, 4],
+            &[
+                fill_of("ffffff"),
+                Shape::RoundedRect {
+                    at: [0, 0, 4, 4],
+                    radius: 1,
+                    color: RED.into(),
+                },
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            "source.draw 2 (rounded_rect): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet"
+        );
+        let e = draw(
+            [4, 4],
+            &[Shape::Arc {
+                at: [0, 0, 4, 4],
+                start: 0,
+                end: 90,
+                width: 1,
+                color: RED.into(),
+            }],
+        )
+        .unwrap_err();
+        assert!(
+            e.starts_with("source.draw 1 (arc): of a drawing's shapes"),
+            "{e}"
+        );
+        for (shape, want) in [
+            (
+                rect([0, 0, 0, 4], None),
+                "source.draw 2 (rect): its box has no width or height",
+            ),
+            (
+                ellipse([0, 0, 4, -4], None),
+                "source.draw 2 (ellipse): its box has no width or height",
+            ),
+            (
+                line_of([0, 0], [3, 3], 9),
+                "source.draw 2 (line): its width is 9, not from 1 to 8",
+            ),
+            (
+                line_of([0, 0], [3, 3], 0),
+                "source.draw 2 (line): its width is 0, not from 1 to 8",
+            ),
+            (
+                rect([0, 0, 4, 4], Some(9)),
+                "source.draw 2 (rect): its outline_width is 9, not from 1 to 8",
+            ),
+            (
+                polygon(&[[0, 0], [3, 3]], None),
+                "source.draw 2 (polygon): a polygon has three points or more",
+            ),
+            (
+                fill_of("red"),
+                "source.draw 2 (fill): \"red\" is not a colour (RRGGBB or RRGGBBAA)",
+            ),
+            (
+                line_of([0, 0], [20000, 3], 1),
+                "source.draw 2 (line): a number of its place or size is past 16384 either side of 0",
+            ),
+        ] {
+            assert_eq!(draw([4, 4], &[fill_of("ffffff"), shape]).unwrap_err(), want);
+        }
     }
 
     /// `tile`: side by side and row by row to the size, the last copy

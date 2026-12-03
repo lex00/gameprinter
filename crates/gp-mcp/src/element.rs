@@ -171,28 +171,49 @@ pub struct Drawn {
     pub draw: Vec<Shape>,
 }
 
+/// The widest a drawn line or a shape's outline is, in pixels.
+pub const DRAW_WIDTH_MAX: u32 = 8;
+
+/// The largest number a drawn shape's point or box may hold, either side
+/// of zero: what keeps a drawing's whole-number arithmetic far inside an
+/// i64 and a line's walk short.
+pub const DRAW_COORD_MAX: i32 = 16384;
+
 /// One shape of a drawn source. Coordinates are whole pixels, a box is
-/// `[x, y, w, h]`, a colour `RRGGBB` or `RRGGBBAA`.
+/// `[x, y, w, h]`, a colour `RRGGBB` or `RRGGBBAA`. gp-cli's
+/// `theme_ops::draw` draws them, in order; `rounded_rect` and `arc` are
+/// read and written and not drawn yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shape {
     /// The whole canvas in one colour: a flat swatch is this alone.
-    Fill {
-        color: String,
-    },
+    Fill { color: String },
+    /// A box. With `outline`, its border `outline_width` pixels deep
+    /// (left out: 1) is in that colour and the rest in `color`.
     Rect {
         at: [i32; 4],
         color: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        outline: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline_width: Option<u32>,
     },
     RoundedRect {
         at: [i32; 4],
         radius: u32,
         color: String,
     },
+    /// The ellipse a box holds, with an outline as a rect's.
     Ellipse {
         at: [i32; 4],
         color: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        outline: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline_width: Option<u32>,
     },
+    /// From one pixel to another, both drawn, `width` pixels wide (1 to
+    /// [`DRAW_WIDTH_MAX`]).
     Line {
         from: [i32; 2],
         to: [i32; 2],
@@ -207,10 +228,130 @@ pub enum Shape {
         width: u32,
         color: String,
     },
+    /// The pixels inside a closed line through `points`, each a pixel,
+    /// and on it. With `outline`, the line itself is in that colour.
     Polygon {
         points: Vec<[i32; 2]>,
         color: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        outline: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline_width: Option<u32>,
     },
+    /// One pixel.
+    Point { at: [i32; 2], color: String },
+}
+
+/// Every shape's name, the closed set.
+pub const SHAPES: [&str; 8] = [
+    "fill",
+    "rect",
+    "rounded_rect",
+    "ellipse",
+    "line",
+    "arc",
+    "polygon",
+    "point",
+];
+
+impl Shape {
+    /// The shape's name, as the record writes it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Shape::Fill { .. } => "fill",
+            Shape::Rect { .. } => "rect",
+            Shape::RoundedRect { .. } => "rounded_rect",
+            Shape::Ellipse { .. } => "ellipse",
+            Shape::Line { .. } => "line",
+            Shape::Arc { .. } => "arc",
+            Shape::Polygon { .. } => "polygon",
+            Shape::Point { .. } => "point",
+        }
+    }
+
+    /// What is wrong with the shape's own numbers and colours, each fault
+    /// a line: a colour that isn't one, a box with no width or height, a
+    /// width out of its range, an outline's width with no outline, a
+    /// polygon of under three points, a number past [`DRAW_COORD_MAX`].
+    /// Empty when the shape is sound.
+    pub fn problems(&self) -> Vec<String> {
+        type Outline<'a> = Option<(&'a String, Option<u32>)>;
+        let mut out = Vec::new();
+        let (color, at, outline): (&String, Option<&[i32; 4]>, Outline) = match self {
+            Shape::Fill { color } | Shape::Line { color, .. } | Shape::Point { color, .. } => {
+                (color, None, None)
+            }
+            Shape::Rect {
+                at,
+                color,
+                outline,
+                outline_width,
+            }
+            | Shape::Ellipse {
+                at,
+                color,
+                outline,
+                outline_width,
+            } => (color, Some(at), Some((outline, *outline_width))),
+            Shape::RoundedRect { at, color, .. } | Shape::Arc { at, color, .. } => {
+                (color, Some(at), None)
+            }
+            Shape::Polygon {
+                color,
+                outline,
+                outline_width,
+                ..
+            } => (color, None, Some((outline, *outline_width))),
+        };
+        if !color_ok(color) {
+            out.push(format!("{color:?} is not a colour (RRGGBB or RRGGBBAA)"));
+        }
+        if at.is_some_and(|[_, _, w, h]| *w <= 0 || *h <= 0) {
+            out.push("its box has no width or height".to_owned());
+        }
+        if let Some((colour, width)) = outline {
+            if !colour.is_empty() && !color_ok(colour) {
+                out.push(format!(
+                    "its outline {colour:?} is not a colour (RRGGBB or RRGGBBAA)"
+                ));
+            }
+            match width {
+                Some(_) if colour.is_empty() => {
+                    out.push("`outline_width` is given without `outline`, its colour".to_owned());
+                }
+                Some(n) if n == 0 || n > DRAW_WIDTH_MAX => out.push(format!(
+                    "its outline_width is {n}, not from 1 to {DRAW_WIDTH_MAX}"
+                )),
+                _ => {}
+            }
+        }
+        if let Shape::Line { width, .. } | Shape::Arc { width, .. } = self
+            && (*width == 0 || *width > DRAW_WIDTH_MAX)
+        {
+            out.push(format!(
+                "its width is {width}, not from 1 to {DRAW_WIDTH_MAX}"
+            ));
+        }
+        if matches!(self, Shape::Polygon { points, .. } if points.len() < 3) {
+            out.push("a polygon has three points or more".to_owned());
+        }
+        let numbers: Vec<i32> = match self {
+            Shape::Fill { .. } => Vec::new(),
+            Shape::Line { from, to, .. } => [*from, *to].concat(),
+            Shape::Point { at, .. } => at.to_vec(),
+            Shape::Polygon { points, .. } => points.concat(),
+            _ => at.map(|a| a.to_vec()).unwrap_or_default(),
+        };
+        if numbers
+            .iter()
+            .any(|n| !(-DRAW_COORD_MAX..=DRAW_COORD_MAX).contains(n))
+        {
+            out.push(format!(
+                "a number of its place or size is past {DRAW_COORD_MAX} either side of 0"
+            ));
+        }
+        out
+    }
 }
 
 /// A derived source: the pictures the steps start from.
@@ -1041,27 +1182,11 @@ pub fn problems(r: &Record) -> Vec<String> {
                 out.push("source.canvas has no width or height".to_owned());
             }
             for (i, s) in d.draw.iter().enumerate() {
-                let c = match s {
-                    Shape::Fill { color }
-                    | Shape::Rect { color, .. }
-                    | Shape::RoundedRect { color, .. }
-                    | Shape::Ellipse { color, .. }
-                    | Shape::Line { color, .. }
-                    | Shape::Arc { color, .. }
-                    | Shape::Polygon { color, .. } => color,
-                };
-                if !color_ok(c) {
-                    out.push(format!(
-                        "source.draw {}: {c:?} is not a colour (RRGGBB or RRGGBBAA)",
-                        i + 1
-                    ));
-                }
-                if matches!(s, Shape::Polygon { points, .. } if points.len() < 3) {
-                    out.push(format!(
-                        "source.draw {}: a polygon has three points or more",
-                        i + 1
-                    ));
-                }
+                out.extend(
+                    s.problems()
+                        .into_iter()
+                        .map(|p| format!("source.draw {}: {p}", i + 1)),
+                );
             }
             source_gives = !d.draw.is_empty() && d.canvas[0] > 0 && d.canvas[1] > 0;
         }
@@ -1501,6 +1626,8 @@ fn samples() -> Vec<Record> {
                     Shape::Rect {
                         at: [2, 2, 60, 28],
                         color: "405060".into(),
+                        outline: "00000080".into(),
+                        outline_width: Some(2),
                     },
                     Shape::RoundedRect {
                         at: [4, 4, 56, 24],
@@ -1510,6 +1637,8 @@ fn samples() -> Vec<Record> {
                     Shape::Ellipse {
                         at: [8, 8, 16, 16],
                         color: "ffffff".into(),
+                        outline: String::new(),
+                        outline_width: None,
                     },
                     Shape::Line {
                         from: [0, 31],
@@ -1527,6 +1656,12 @@ fn samples() -> Vec<Record> {
                     Shape::Polygon {
                         points: vec![[0, 0], [8, 0], [0, 8]],
                         color: "ff0000".into(),
+                        outline: "200000".into(),
+                        outline_width: None,
+                    },
+                    Shape::Point {
+                        at: [63, 0],
+                        color: "ffffff".into(),
                     },
                 ],
             }),
@@ -1724,6 +1859,174 @@ mod tests {
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["door", "floor", "lamp", "sign"]);
         assert_eq!(problems_across(&records), Vec::<String>::new());
+    }
+
+    /// GitHub issue 101, the drawn shapes: a drawing with every shape of
+    /// the closed set is written as a literal and read back to the same
+    /// bytes, an outline is left out when a shape has none, a field no
+    /// shape has and a shape that is no word are refused by name when the
+    /// file is read, and `problems` names a box of no size, a width out of
+    /// its range, an outline's width alone, a polygon of two points, a
+    /// colour that is none and a number too large.
+    #[test]
+    fn a_drawings_shapes_round_trip_and_each_bad_one_is_named() {
+        let sign = samples().remove(1);
+        let Source::Drawn(d) = &sign.source else {
+            panic!("the drawn sample")
+        };
+        assert_eq!(d.draw.iter().map(Shape::word).collect::<Vec<_>>(), SHAPES);
+        let text = to_text(&sign).unwrap();
+        let shapes = "\
+[source]
+kind = \"drawn\"
+canvas = [64, 32]
+
+[[source.draw]]
+shape = \"fill\"
+color = \"102030\"
+
+[[source.draw]]
+shape = \"rect\"
+at = [2, 2, 60, 28]
+color = \"405060\"
+outline = \"00000080\"
+outline_width = 2
+
+[[source.draw]]
+shape = \"rounded_rect\"
+at = [4, 4, 56, 24]
+radius = 3
+color = \"40506080\"
+
+[[source.draw]]
+shape = \"ellipse\"
+at = [8, 8, 16, 16]
+color = \"ffffff\"
+
+[[source.draw]]
+shape = \"line\"
+from = [0, 31]
+to = [63, 31]
+width = 1
+color = \"000000\"
+
+[[source.draw]]
+shape = \"arc\"
+at = [30, 6, 20, 20]
+start = -90
+end = 90
+width = 2
+color = \"c0c0c0\"
+
+[[source.draw]]
+shape = \"polygon\"
+points = [[0, 0], [8, 0], [0, 8]]
+color = \"ff0000\"
+outline = \"200000\"
+
+[[source.draw]]
+shape = \"point\"
+at = [63, 0]
+color = \"ffffff\"
+";
+        assert!(text.contains(shapes), "{text}");
+        assert_eq!(to_text(&from_text(&text).unwrap()).unwrap(), text);
+        // Refused when the file is read, by name.
+        for (from, to, word) in [
+            ("width = 1\n", "width = 1\ndash = 2\n", "dash"),
+            (
+                "shape = \"point\"\n",
+                "shape = \"point\"\nsize = 2\n",
+                "size",
+            ),
+            (
+                "outline_width = 2\n",
+                "outline_width = 2\nfill = true\n",
+                "fill",
+            ),
+            ("shape = \"point\"", "shape = \"star\"", "star"),
+            ("at = [63, 0]\n", "", "at"),
+            ("width = 1\n", "width = \"thin\"\n", "thin"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let e = from_text(&text.replace(from, to)).unwrap_err();
+            assert!(e.contains(word), "{to}: {e}");
+        }
+        // Named by problems, each with its shape's place in the drawing.
+        let said = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            problems(&from_text(&text.replace(from, to)).unwrap())
+        };
+        for (from, to, want) in [
+            (
+                "at = [2, 2, 60, 28]",
+                "at = [2, 2, 0, 28]",
+                "source.draw 2: its box has no width or height",
+            ),
+            (
+                "at = [8, 8, 16, 16]",
+                "at = [8, 8, 16, -1]",
+                "source.draw 4: its box has no width or height",
+            ),
+            (
+                "width = 1\n",
+                "width = 0\n",
+                "source.draw 5: its width is 0, not from 1 to 8",
+            ),
+            (
+                "width = 1\n",
+                "width = 9\n",
+                "source.draw 5: its width is 9, not from 1 to 8",
+            ),
+            (
+                "outline_width = 2",
+                "outline_width = 9",
+                "source.draw 2: its outline_width is 9, not from 1 to 8",
+            ),
+            (
+                "outline_width = 2",
+                "outline_width = 0",
+                "source.draw 2: its outline_width is 0, not from 1 to 8",
+            ),
+            (
+                "outline = \"00000080\"\n",
+                "",
+                "source.draw 2: `outline_width` is given without `outline`, its colour",
+            ),
+            (
+                "outline = \"200000\"",
+                "outline = \"dark\"",
+                "source.draw 7: its outline \"dark\" is not a colour (RRGGBB or RRGGBBAA)",
+            ),
+            (
+                "points = [[0, 0], [8, 0], [0, 8]]",
+                "points = [[0, 0], [8, 0]]",
+                "source.draw 7: a polygon has three points or more",
+            ),
+            (
+                "at = [63, 0]\ncolor = \"ffffff\"",
+                "at = [63, 0]\ncolor = \"white\"",
+                "source.draw 8: \"white\" is not a colour (RRGGBB or RRGGBBAA)",
+            ),
+            (
+                "to = [63, 31]",
+                "to = [16385, 31]",
+                "source.draw 5: a number of its place or size is past 16384 either side of 0",
+            ),
+            (
+                "at = [63, 0]",
+                "at = [63, -16385]",
+                "source.draw 8: a number of its place or size is past 16384 either side of 0",
+            ),
+        ] {
+            assert_eq!(said(from, to), [want], "{to}");
+        }
+        // The largest numbers are sound.
+        assert_eq!(
+            said("to = [63, 31]", "to = [16384, -16384]"),
+            Vec::<String>::new()
+        );
+        assert_eq!(said("width = 1\n", "width = 8\n"), Vec::<String>::new());
     }
 
     /// A fit_box step's `by` is `height`, `box` or `stretch`, each written
