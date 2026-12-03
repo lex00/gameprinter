@@ -169,6 +169,14 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub leave_args: bool,
+    /// Set by the page's remake (`POST api/poses/remake`; GitHub issue
+    /// 115), never by a flag: a pose approved in the pose editor gets its
+    /// call all the same, and the result is one more candidate beside the
+    /// approved one. The pose's record, its approval among it, is not
+    /// written.
+    #[arg(skip)]
+    #[serde(skip)]
+    pub beside_approved: bool,
     /// With --enhance: the model to redraw each frame on: seedream5.5 (the
     /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
     /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
@@ -2227,6 +2235,7 @@ fn enhance_calls(
     add: Option<&str>,
     silhouette: bool,
     characters: &[String],
+    beside_approved: bool,
 ) -> Result<(Vec<Call>, Vec<String>)> {
     // The game's own template and its slots' lines, from its words file.
     let kit_words = crate::theme_words::load(game).ok().flatten();
@@ -2313,8 +2322,9 @@ fn enhance_calls(
     let mut said = Vec::new();
     let pieces = run.join("pieces");
     for id in cells {
-        // A pose approved in the pose editor is locked (gp_mcp::pose).
-        if gp_mcp::pose::approved(run, &id) {
+        // A pose approved in the pose editor is locked (gp_mcp::pose),
+        // but for the page's remake, which keeps the approval as it is.
+        if !beside_approved && gp_mcp::pose::approved(run, &id) {
             said.push(format!(
                 "{id}: approved in the pose editor, so locked: no call for it"
             ));
@@ -3411,6 +3421,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             a.enhance_add.as_deref(),
             a.silhouette,
             &a.character,
+            a.beside_approved,
         )?;
         for l in said {
             eprintln!("{l}");
@@ -3881,7 +3892,7 @@ fn may_ask(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paid_run(
+pub(crate) fn paid_run(
     a: &GenerateArgs,
     tdir: &Path,
     run: &Path,

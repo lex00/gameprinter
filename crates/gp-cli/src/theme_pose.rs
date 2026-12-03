@@ -156,7 +156,7 @@ fn run_of(paths: &Paths, game: &str, theme: &str, copy: Option<&PathBuf>) -> Res
 }
 
 /// What `gp theme pose recipe-check` says: a line for each approved pose.
-fn check_text(all: &[pose::Checked]) -> String {
+pub(crate) fn check_text(all: &[pose::Checked]) -> String {
     let mut t = String::new();
     for c in all {
         if c.complete() {
@@ -256,7 +256,7 @@ fn size(bytes: u64) -> String {
 
 /// What a prune says: each candidate that goes with its pose, round and
 /// size, each older one left because it is in use, and the sum.
-fn prune_text(p: &pose::Prune) -> String {
+pub(crate) fn prune_text(p: &pose::Prune) -> String {
     let short = |s: &str| s[..s.len().min(12)].to_owned();
     let mut t = String::new();
     for g in &p.goes {

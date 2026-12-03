@@ -1210,6 +1210,69 @@ made-up run, and sends nothing to a generate route. Not driven there:
 TRY ON THIS POSE, MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and the question
 on leaving with unsaved words.
 
+### The run's recipe check, prune and remake
+
+Three flows of a theme's run have routes and, so far, no control on the
+page (GitHub issue 115). All take the theme as `?look=THEME` like the
+other pose routes, answer JSON, and answer 404 for a theme with no run.
+
+`GET api/poses/recipe-check` is `gp theme pose recipe-check` for a page:
+`poses`, one for each approved pose with `cell`, `state` (`complete` or
+`incomplete`), `recipe` (whether its record has one), `unknown` (the
+fields that say unknown) and `missing` (each picture the recipe names
+that the run no longer has, in words); the counts `approved`, `complete`,
+`with_unknown` and `with_missing`; `all_complete`; and `text`, the
+command's own lines. It reads only.
+
+`GET api/poses/prune?keep=N` is `gp theme pose prune` without `--write`
+(`keep` 0 when left out): `goes` (each older candidate whose picture
+would go, with `cell`, `sha256`, `round` and `bytes`), `bytes` (their
+sum), `in_use` (each older candidate that stays, with `why`), `approved`
+(how many approved poses were looked at), `written` (false), `keep` and
+`text`. `POST api/poses/prune` with `{"keep": N, "expect_bytes": B}`
+removes those pictures as `--write` does, and only when the list as it
+stands at that moment still sums to `B`, the bytes the person was shown.
+When it does not (a pose was approved, a look changed, another `keep`),
+it answers 409 with the list as it is now and an `error`, and removes
+nothing; without `expect_bytes` it answers 400. The list and the
+removal happen under one lock of the page server, so two such POSTs
+cannot take pictures between each other's list and write; a `gp theme
+pose prune --write` run in a terminal at that moment is not held by it.
+
+`POST api/poses/remake` makes poses again beside what they have, to
+compare. Its body names the poses, `{"cells": ["R01", "R02"]}` or
+`{"character": NAME}` (every pose whose record names that character),
+and may give `"models": [...]` (the editor's models; left out, the run's
+own) and `"each": N` (1 to 4 rounds, default 1). For each pose it makes
+one call a model and a round with the words and references the pose
+keeps now, the call GENERATE would make, and writes none of the pose's
+words. An approved pose is not unlocked: its record is not written, the
+new picture is one more candidate beside the approved one, and when the
+pose's calls end its approved picture is pasted back into its cell of
+the run's sheet, which each call's result had taken. It is paid, and it
+follows GENERATE's rules: 409 with nothing started while any named pose
+is being made, in the moment gp serve moves onto a new build, when the
+run has no enhance options, and for a look anchor with no picked picture
+unless the body has `"anchor": true` (an anchor with a picked picture
+changes nothing for the poses that follow it). A pose's calls go one
+after another, and at most 4 poses of a remake are being made at a time
+(`REMAKE_AT_ONCE` in the page server); the rest are `waiting`, taken in
+the order given. The editor's own GENERATE has no such limit. From the
+remake's start to a pose's end that pose counts as being made, waiting
+or not, so its own GENERATE is refused and gp serve stays on its build. It answers at once with the remake: `id`, `state` (`making`, then
+`done`), `calls` (the paid calls it started) and `poses`.
+
+`GET api/poses/remake/ID` gives the remake as it stands. Each pose has
+`cell`, `state` (`waiting`, `making`, `made`, or `failed` with `why`
+when any of its calls failed), `approved` (the candidate that was
+approved when the remake started: `sha256`, `outline`, `round`, `model`;
+null for an open pose), `new` (the newest candidate the remake added,
+the same four fields) and `calls`, each with its `model`, `state`, `why`
+and `new`. A page draws `api/poses/CELL/SHA.png` of `approved` beside
+that of `new`. The remake is kept as `RUN/remakes/ID.json`, so it can be
+read after gp serve starts again; a pose it had not finished then reads
+as failed.
+
 ## Shared looks
 
 `mechanic/ui.css` holds the looks every page builds from (GitHub issue
@@ -1309,6 +1372,9 @@ yet but the sprite runs), and the headings.
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |
 | `GET /api/screen/sprite-runs?id=ID` | A corpus clip's sprite runs (SPRITE RUNS): `scanning` while `gp picture --sprites` scans it off the page's thread, then each run's frames, sprites and missing boxes, kept by the clip and the model's version |
+| `GET /api/poses/recipe-check?look=THEME` | Each approved pose's recipe: complete, its unknown fields, or the pictures the run no longer has, with counts ([above](#the-runs-recipe-check-prune-and-remake)) |
+| `GET /api/poses/prune?look=THEME&keep=N`, `POST /api/poses/prune?look=THEME` | The old candidates a prune would take, and `{keep, expect_bytes}` to take them, refused with 409 when the list no longer sums to `expect_bytes` |
+| `POST /api/poses/remake?look=THEME`, `GET /api/poses/remake/ID?look=THEME` | `{character}` or `{cells}`, `models`, `each`: makes each pose again beside its approved or picked picture (paid), and the remake's state for each pose |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 

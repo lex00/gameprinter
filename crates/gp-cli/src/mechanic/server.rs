@@ -1128,6 +1128,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             &req.method,
             &p["/api/poses".len()..],
             req.param("look"),
+            req.param("keep"),
             &req.body,
         )),
         ("GET" | "HEAD", "/pose-editor.js") => {
@@ -1849,13 +1850,16 @@ fn level_key(file: &Path) -> Option<(u16, std::collections::HashMap<u8, String>)
 /// as the pose's and makes it again on its own, in the background, as the
 /// run's last enhance run made it (`gp theme generate`, the same ledger),
 /// and a POST to `api/poses/CELL/approve` (`{"sha256": SHA}`, default the
-/// last) puts that candidate into the theme and locks it.
+/// last) puts that candidate into the theme and locks it. For the whole
+/// run: `api/poses/recipe-check`, `api/poses/prune` (`keep`: its ?keep=N)
+/// and `api/poses/remake`.
 fn poses_route(
     paths: &Paths,
     game: &str,
     method: &str,
     rest: &str,
     look: Option<&str>,
+    keep: Option<&str>,
     body: &[u8],
 ) -> Response {
     use gp_mcp::pose;
@@ -2036,6 +2040,41 @@ fn poses_route(
                 Err(e) => Response::error(409, &e),
             }
         }
+        // Three flows of a theme's run that had no control on the page
+        // (GitHub issue 115): the recipe check, the prune of old
+        // candidates, and a remake of poses beside what they have.
+        ("GET" | "HEAD" | "POST", ["recipe-check" | "prune" | "remake", ..])
+            if !fs::exists(&run).unwrap_or(false) =>
+        {
+            Response::error(404, &format!("{theme}: no run of that theme"))
+        }
+        ("GET" | "HEAD", ["recipe-check"]) => Response::json(&recipe_check_reply(&run)),
+        ("GET" | "HEAD", ["prune"]) => {
+            let Ok(keep) = keep.map_or(Ok(0), str::parse::<usize>) else {
+                return Response::error(
+                    400,
+                    "keep: how many of the newest older candidates each pose keeps, a number",
+                );
+            };
+            match prune_reply(&run, keep, false) {
+                Ok(v) => Response::json(&v),
+                Err(e) => Response::error(500, &e),
+            }
+        }
+        ("POST", ["prune"]) => {
+            prune_write(&run, &serde_json::from_slice(body).unwrap_or(Value::Null))
+        }
+        ("POST", ["remake"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match remake_start(paths, &run, &v) {
+                Ok(v) => Response::json(&v),
+                Err((status, e)) => Response::error(status, &e),
+            }
+        }
+        ("GET" | "HEAD", ["remake", id]) => match remake_show(&run, id) {
+            Some(v) => Response::json(&v),
+            None => Response::error(404, &format!("no remake {id} of this run")),
+        },
         ("GET" | "HEAD", [cell]) => Response::json(&show(cell)),
         ("GET" | "HEAD", [cell, "original.png"]) => {
             match fs::read(pose::original_path(&run, cell)) {
@@ -3099,6 +3138,72 @@ fn call_pictures(
     }
 }
 
+/// The options of one pose's own call, as the pose editor's GENERATE makes
+/// it: the run's last enhance run's (`poses/enhance.json`) for this cell
+/// alone, with the pose's own references in place of the run's (`anchor`:
+/// the pose is a look anchor to be made again; `try_layer`: a layer whose
+/// draft the call composes with). It is the person's call, made again
+/// (paid again), with no fit after it. The page's remake builds its calls
+/// with it too, so both send the same thing.
+fn pose_call_args(
+    run: &Path,
+    cell: &str,
+    anchor: bool,
+    try_layer: Option<String>,
+) -> Result<crate::theme_generate::GenerateArgs, String> {
+    let mut a = enhance_args(run)?;
+    a.person = true;
+    // A look anchor the person said to make again ([`poses_route`]).
+    a.anchor = anchor;
+    a.try_layer = try_layer;
+    a.only = vec![cell.to_owned()];
+    let mine = pose_settings(run, cell);
+    a.silhouette = mine.outline.unwrap_or(a.silhouette);
+    if !mine.run_refs {
+        a.face.clear();
+        a.character.clear();
+        a.shape.clear();
+        a.with.clear();
+    }
+    call_pictures(run, cell, &mine, &mut a);
+    for p in mine.poses {
+        let f = run
+            .join("poses")
+            .join(gp_mcp::pose::safe(cell))
+            .join(format!("ref-{}.png", gp_mcp::pose::safe(&p)));
+        if let Some(d) = f.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        if let Some(b) = pose_thumb(run, &p)
+            && fs::write(&f, b).is_ok()
+            && let Ok(img) = gp_theme::pix::Rgba::load(&f)
+        {
+            let k = (1024 / img.height.max(1)).max(1);
+            let mut out = gp_theme::pix::Rgba::new(img.width * k, img.height * k);
+            for y in 0..out.height {
+                for x in 0..out.width {
+                    out.set(x, y, img.get(x / k, y / k));
+                }
+            }
+            if fs::write(&f, out.png()).is_ok() {
+                a.with.push(format!("pose_{p}={}", f.display()));
+            }
+        }
+    }
+    a.again = true;
+    a.yes = true;
+    a.no_fit = true;
+    // gp theme generate keeps the options it ran with as the run's
+    // (poses/enhance.json); a pose's own references must not become every
+    // pose's (owner 2026-11-29: the cowboy's B01 sent the bartender's R01
+    // and R09), so this call leaves the run's as they are. They were put
+    // back when the call ended, which let a GENERATE of another pose
+    // started meanwhile read this pose's options as the run's and put
+    // those back for good (GitHub issue 104).
+    a.leave_args = true;
+    Ok(a)
+}
+
 /// GENERATE: the pose's whole prompt kept in its record (refused when a
 /// character's pose's prompt drops a shared line), then one call for it
 /// alone (`anchor`: the pose is a look anchor and the person said to make
@@ -3201,48 +3306,7 @@ fn pose_generate(
     if !composed {
         pose::by_person(run, cell, &pose::same_character(&run.join("sheets"), cell))?;
     }
-    let mut a = enhance_args(run)?;
-    a.person = true;
-    // A look anchor the person said to make again ([`poses_route`]).
-    a.anchor = anchor;
-    a.try_layer = try_layer;
-    a.only = vec![cell.to_owned()];
-    let mine = pose_settings(run, cell);
-    a.silhouette = mine.outline.unwrap_or(a.silhouette);
-    if !mine.run_refs {
-        a.face.clear();
-        a.character.clear();
-        a.shape.clear();
-        a.with.clear();
-    }
-    call_pictures(run, cell, &mine, &mut a);
-    for p in mine.poses {
-        let f = run
-            .join("poses")
-            .join(gp_mcp::pose::safe(cell))
-            .join(format!("ref-{}.png", gp_mcp::pose::safe(&p)));
-        if let Some(d) = f.parent() {
-            let _ = fs::create_dir_all(d);
-        }
-        if let Some(b) = pose_thumb(run, &p)
-            && fs::write(&f, b).is_ok()
-            && let Ok(img) = gp_theme::pix::Rgba::load(&f)
-        {
-            let k = (1024 / img.height.max(1)).max(1);
-            let mut out = gp_theme::pix::Rgba::new(img.width * k, img.height * k);
-            for y in 0..out.height {
-                for x in 0..out.width {
-                    out.set(x, y, img.get(x / k, y / k));
-                }
-            }
-            if fs::write(&f, out.png()).is_ok() {
-                a.with.push(format!("pose_{p}={}", f.display()));
-            }
-        }
-    }
-    a.again = true;
-    a.yes = true;
-    a.no_fit = true;
+    let a = pose_call_args(run, cell, anchor, try_layer)?;
     said(json!({"state": "making", "at_ms": now_ms()}));
     let (paths, run, cell) = (paths.clone(), run.to_owned(), cell.to_owned());
     // One call for each model ticked (owner 2026-11-29: side by side with
@@ -3254,14 +3318,6 @@ fn pose_generate(
         models.to_vec()
     };
     making_set(&run, &cell, true);
-    // gp theme generate keeps the options it ran with as the run's
-    // (poses/enhance.json); a pose's own references must not become every
-    // pose's (owner 2026-11-29: the cowboy's B01 sent the bartender's R01
-    // and R09), so this call leaves the run's as they are. They were put
-    // back when the call ended, which let a GENERATE of another pose
-    // started meanwhile read this pose's options as the run's and put
-    // those back for good (GitHub issue 104).
-    a.leave_args = true;
     std::thread::spawn(move || {
         let mut failed = Vec::new();
         for m in &models {
@@ -3284,6 +3340,560 @@ fn pose_generate(
         making_set(&run, &cell, false);
     });
     Ok(())
+}
+
+/// `GET api/poses/recipe-check`: what `gp theme pose recipe-check` prints,
+/// for a page (GitHub issue 115): each approved pose of the run with its
+/// recipe's state, the fields that say unknown and the pictures it names
+/// that the run no longer has, and the counts. Reads only.
+fn recipe_check_reply(run: &Path) -> Value {
+    let all = gp_mcp::pose::recipe_check(run);
+    let count = |f: &dyn Fn(&gp_mcp::pose::Checked) -> bool| all.iter().filter(|c| f(c)).count();
+    let complete = count(&gp_mcp::pose::Checked::complete);
+    json!({
+        "poses": all.iter().map(|c| json!({
+            "cell": c.cell,
+            "state": if c.complete() { "complete" } else { "incomplete" },
+            "recipe": c.recipe,
+            "unknown": c.unknown,
+            "missing": c.missing,
+        })).collect::<Vec<_>>(),
+        "approved": all.len(),
+        "complete": complete,
+        "with_unknown": count(&|c| !c.unknown.is_empty()),
+        "with_missing": count(&|c| !c.missing.is_empty()),
+        "all_complete": complete == all.len(),
+        "text": crate::theme_pose::check_text(&all),
+    })
+}
+
+/// A prune of the run as `gp theme pose prune` gives it (`write`: with
+/// --write), with the command's own words as `text`.
+fn prune_reply(run: &Path, keep: usize, write: bool) -> Result<Value, String> {
+    let p = gp_mcp::pose::prune(run, keep, write)?;
+    let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+    v["run"] = json!(run);
+    v["keep"] = json!(keep);
+    v["text"] = json!(crate::theme_pose::prune_text(&p));
+    Ok(v)
+}
+
+/// `POST api/poses/prune` (`{"keep": N, "expect_bytes": B}`): takes the
+/// older candidates' pictures away, as `gp theme pose prune --write`, when
+/// the list as it stands now still sums to the bytes the person was shown;
+/// else 409 with the list as it is now, and nothing is removed.
+fn prune_write(run: &Path, v: &Value) -> Response {
+    let keep = match &v["keep"] {
+        Value::Null => Some(0),
+        k => k.as_u64().and_then(|k| usize::try_from(k).ok()),
+    };
+    let (Some(keep), Some(expect)) = (keep, v["expect_bytes"].as_u64()) else {
+        return Response::error(
+            400,
+            "say {\"keep\": N, \"expect_bytes\": B}: B the bytes the list (GET api/poses/prune?keep=N) said would go",
+        );
+    };
+    // The list and the write under one hold, so no other prune of this
+    // server takes pictures between them.
+    static PRUNING: Mutex<()> = Mutex::new(());
+    let _held = PRUNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = match gp_mcp::pose::prune(run, keep, false) {
+        Ok(p) => p,
+        Err(e) => return Response::error(500, &e),
+    };
+    if now.bytes != expect {
+        let mut list = prune_reply(run, keep, false).unwrap_or(Value::Null);
+        list["error"] = json!(format!(
+            "the list has changed: {} bytes would go now, not the {expect} you were shown; nothing was removed. Read the list again",
+            now.bytes
+        ));
+        let mut r = Response::json(&list);
+        r.status = 409;
+        return r;
+    }
+    match prune_reply(run, keep, true) {
+        Ok(v) => Response::json(&v),
+        Err(e) => Response::error(500, &e),
+    }
+}
+
+/// A candidate as a remake names it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct RemakePicture {
+    sha256: String,
+    /// The share of the original's outline it keeps, when measured.
+    outline: Option<f64>,
+    round: u32,
+    model: String,
+}
+
+impl RemakePicture {
+    fn of(c: &gp_mcp::pose::Candidate) -> Self {
+        Self {
+            sha256: c.sha256.clone(),
+            outline: c.outline,
+            round: c.round,
+            model: c.model.clone(),
+        }
+    }
+}
+
+/// One paid call of a remake: `waiting`, `making`, `made` (with the
+/// candidate it added) or `failed` (with why).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RemakeCall {
+    model: String,
+    state: String,
+    why: Option<String>,
+    new: Option<RemakePicture>,
+}
+
+/// One pose of a remake: its state (`waiting`, `making`, `made`, or
+/// `failed` with why when any of its calls failed), the candidate that was
+/// approved when the remake started (none for an open pose), the newest
+/// candidate the remake added, and each call.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RemakePose {
+    cell: String,
+    state: String,
+    why: Option<String>,
+    approved: Option<RemakePicture>,
+    new: Option<RemakePicture>,
+    calls: Vec<RemakeCall>,
+    /// Anything else to say: the approved picture could not be put back
+    /// into its cell of the run's sheet.
+    note: Option<String>,
+}
+
+/// A remake (`POST api/poses/remake`; GitHub issue 115): the poses named,
+/// each made again beside what it has, kept as `RUN/remakes/ID.json` as it
+/// goes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Remake {
+    id: String,
+    /// `making` until every pose is made or failed, then `done`.
+    state: String,
+    started_ms: u64,
+    /// How many paid calls it started.
+    calls: usize,
+    poses: Vec<RemakePose>,
+}
+
+impl Remake {
+    fn settle(&mut self) {
+        let open = |p: &RemakePose| p.state == "waiting" || p.state == "making";
+        self.state = if self.poses.iter().any(open) {
+            "making"
+        } else {
+            "done"
+        }
+        .to_owned();
+    }
+}
+
+/// What makes one call of a pose: `gp theme generate`'s run, but in the
+/// server's tests, which have no ROM to cut a piece from.
+type Maker =
+    Arc<dyn Fn(&crate::theme_generate::GenerateArgs, &Paths) -> Result<Outcome> + Send + Sync>;
+
+/// The tests' makers, by run folder.
+#[cfg(test)]
+static REMAKE_MAKERS: Mutex<Vec<(PathBuf, Maker)>> = Mutex::new(Vec::new());
+
+fn remake_maker(run: &Path) -> Maker {
+    #[cfg(test)]
+    if let Some((_, m)) = REMAKE_MAKERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(r, _)| r == run)
+    {
+        return m.clone();
+    }
+    let _ = run;
+    Arc::new(crate::theme_generate::run)
+}
+
+/// How many poses of one remake are being made at a time; the rest wait
+/// their turn in the order given. The editor's GENERATE has no such limit:
+/// each pose pressed there is a call of its own at once.
+const REMAKE_AT_ONCE: usize = 4;
+
+/// The remakes this server started, by run folder.
+static REMAKES: Mutex<Vec<(PathBuf, Arc<Mutex<Remake>>)>> = Mutex::new(Vec::new());
+
+fn remake_path(run: &Path, id: &str) -> PathBuf {
+    run.join("remakes").join(format!("{id}.json"))
+}
+
+fn remake_save(run: &Path, r: &Remake) {
+    let f = remake_path(run, &r.id);
+    if let Some(d) = f.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let _ = fs::write(f, serde_json::to_string(r).unwrap_or_default());
+}
+
+/// `GET api/poses/remake/ID`: the remake as it stands. One this server is
+/// not running (gp serve restarted) is read from its file, and a pose it
+/// left unfinished is failed, as a GENERATE cut off the same way is.
+fn remake_show(run: &Path, id: &str) -> Option<Value> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let live = REMAKES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(r, m)| {
+            r == run
+                && m.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .id
+                    == id
+        })
+        .map(|(_, m)| m.clone());
+    if let Some(m) = live {
+        let r = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        return serde_json::to_value(&*r).ok();
+    }
+    let mut r: Remake =
+        serde_json::from_str(&fs::read_to_string(remake_path(run, id)).ok()?).ok()?;
+    for p in &mut r.poses {
+        if p.state == "waiting" || p.state == "making" {
+            p.state = "failed".to_owned();
+            p.why = Some(
+                "gp serve restarted while it was being made: a call may have finished at the image service; ask the agent to pick it up from the ledger without paying again"
+                    .to_owned(),
+            );
+        }
+    }
+    r.settle();
+    serde_json::to_value(&r).ok()
+}
+
+/// The poses of a character: those whose record names it, as a
+/// character's pose or as a layered pose's character, in the sheets' order.
+fn character_cells(run: &Path, name: &str) -> Vec<String> {
+    gp_mcp::pose::list(run)["poses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["cell"].as_str())
+        .filter(|c| {
+            gp_mcp::pose::read(run, c).is_some_and(|r| {
+                r.character == name || r.layers.as_ref().is_some_and(|l| l.character == name)
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `POST api/poses/remake` (`{"character": NAME}` or `{"cells": [...]}`,
+/// with `"models": [...]`, default the run's own, and `"each": N`, default
+/// 1): makes each named pose again with the words and references it keeps
+/// now, exactly the call the editor's GENERATE would make for it, and
+/// writes none of its words. An approved pose stays approved: its record
+/// is not written, its new picture is one more candidate beside the
+/// approved one, and the approved picture is put back into its cell of the
+/// run's sheet when the calls end. Paid: one call a pose, a model and a
+/// round. It follows GENERATE's rules: refused whole, with nothing
+/// started, while any named pose is being made, in the moment gp serve
+/// moves onto a new build, and for a look anchor with no picked picture
+/// without `"anchor": true`. A pose's calls go one after another, and at
+/// most [`REMAKE_AT_ONCE`] poses are being made at a time, the rest
+/// `waiting` in the order given. It answers at once with the remake as it
+/// stands.
+fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, String)> {
+    use gp_mcp::pose;
+    let no = |s: u16, e: String| Err((s, e));
+    let mut cells: Vec<String> = match (v["character"].as_str(), v["cells"].as_array()) {
+        (Some(name), None) => {
+            let c = character_cells(run, name);
+            if c.is_empty() {
+                return no(404, format!("no pose of this run is of a character {name}"));
+            }
+            c
+        }
+        (None, Some(c)) => c
+            .iter()
+            .filter_map(|c| c.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut seen = BTreeSet::new();
+    cells.retain(|c| seen.insert(c.clone()));
+    if cells.is_empty() {
+        return no(
+            400,
+            "say which poses: {\"character\": NAME} or {\"cells\": [CELL, ...]}".to_owned(),
+        );
+    }
+    let each = match &v["each"] {
+        Value::Null => 1,
+        n => match n.as_u64() {
+            Some(n @ 1..=4) => n as usize,
+            _ => return no(400, "each: a number of rounds from 1 to 4".to_owned()),
+        },
+    };
+    let mut models: Vec<String> = v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect();
+    if let Some(m) = models.iter().find(|m| !POSE_MODELS.contains(&m.as_str())) {
+        return no(
+            400,
+            format!(
+                "{m} is not a model the pose editor offers: {}",
+                POSE_MODELS.join(", ")
+            ),
+        );
+    }
+    let known: Vec<String> = pose::list(run)["poses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["cell"].as_str().map(str::to_owned))
+        .collect();
+    for c in &cells {
+        if !known.contains(c) && pose::read(run, c).is_none() {
+            return no(404, format!("{c} is no pose of this run"));
+        }
+    }
+    // GENERATE's own refusals, for the whole remake before anything is
+    // paid: a pose being made, and the moment of a move onto a new build.
+    if let Some(c) = cells.iter().find(|c| making_now(run, c)) {
+        return no(
+            409,
+            format!("{c} is being made already: nothing was started; ask again when it has ended"),
+        );
+    }
+    if crate::serve::reload::sealed() {
+        return no(
+            409,
+            "gp serve is moving onto a newly published gp this moment: ask again in a few seconds, so no call is cut off"
+                .to_owned(),
+        );
+    }
+    let mut plan = Vec::new();
+    for c in &cells {
+        let record = pose::read(run, c);
+        let approved = record.as_ref().is_some_and(|r| r.approved);
+        let picked = record.map(|r| r.picked).unwrap_or_default();
+        // A look anchor's followers copy its picked picture, else its
+        // last: an anchor with a picked one changes nothing for them, and
+        // one with none is made again only on the person's word.
+        let follow = pose::followers(run, c);
+        if !follow.is_empty() && picked.is_empty() && v["anchor"] != true {
+            return no(
+                409,
+                format!(
+                    "{c} is a look anchor with no picked picture: {} would copy its new one ({}). To make it again all the same, send \"anchor\": true",
+                    if follow.len() == 1 {
+                        "1 pose".to_owned()
+                    } else {
+                        format!("{} poses", follow.len())
+                    },
+                    follow.join(", ")
+                ),
+            );
+        }
+        let mut a = pose_call_args(run, c, !follow.is_empty(), None).map_err(|e| (409, e))?;
+        a.beside_approved = approved;
+        let was = approved
+            .then(|| {
+                pose::candidates(run, c)
+                    .into_iter()
+                    .find(|x| x.sha256 == picked)
+            })
+            .flatten();
+        plan.push((c.clone(), a, was));
+    }
+    if models.is_empty() {
+        models.push(plan[0].1.enhance_model.clone());
+    }
+    let calls: Vec<String> = (0..each).flat_map(|_| models.iter().cloned()).collect();
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let id = format!(
+        "{:x}n{}",
+        now_ms(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    let remake = Remake {
+        id,
+        state: "making".to_owned(),
+        started_ms: now_ms(),
+        calls: plan.len() * calls.len(),
+        poses: plan
+            .iter()
+            .map(|(c, _, was)| RemakePose {
+                cell: c.clone(),
+                state: "waiting".to_owned(),
+                why: None,
+                approved: was.as_ref().map(RemakePicture::of),
+                new: None,
+                calls: calls
+                    .iter()
+                    .map(|m| RemakeCall {
+                        model: m.clone(),
+                        state: "waiting".to_owned(),
+                        why: None,
+                        new: None,
+                    })
+                    .collect(),
+                note: None,
+            })
+            .collect(),
+    };
+    remake_save(run, &remake);
+    let reply = serde_json::to_value(&remake).map_err(|e| (500, e.to_string()))?;
+    let shared = Arc::new(Mutex::new(remake));
+    REMAKES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((run.to_owned(), shared.clone()));
+    let make = remake_maker(run);
+    for (c, _, _) in &plan {
+        making_set(run, c, true);
+        let _ = fs::write(
+            making_path(run, c),
+            json!({"state": "making", "at_ms": now_ms()}).to_string(),
+        );
+    }
+    // At most REMAKE_AT_ONCE poses' calls at a time: that many threads
+    // take the poses in the order given, and the rest wait.
+    let workers = REMAKE_AT_ONCE.min(plan.len());
+    let queue: Arc<Mutex<std::collections::VecDeque<_>>> =
+        Arc::new(Mutex::new(plan.into_iter().enumerate().collect()));
+    for _ in 0..workers {
+        let (paths, run, shared, make, queue) = (
+            paths.clone(),
+            run.to_owned(),
+            shared.clone(),
+            make.clone(),
+            queue.clone(),
+        );
+        std::thread::spawn(move || {
+            loop {
+                // A pose is taken and said to be making under one hold of
+                // the queue, so none reads as begun before an earlier one.
+                let next = {
+                    let mut q = queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let next = q.pop_front();
+                    if let Some((i, _)) = &next {
+                        let mut r = shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        r.poses[*i].state = "making".to_owned();
+                        remake_save(&run, &r);
+                    }
+                    next
+                };
+                let Some((i, (cell, a, was))) = next else {
+                    break;
+                };
+                remake_pose(&paths, &run, &shared, i, &cell, &a, was.as_ref(), &make);
+            }
+        });
+    }
+    Ok(reply)
+}
+
+/// One pose's calls of a remake, one after another, in a thread of their
+/// own: each call's new candidate is the one the pose did not have before
+/// it. The pose's record is never written here.
+#[allow(clippy::too_many_arguments)]
+fn remake_pose(
+    paths: &Paths,
+    run: &Path,
+    shared: &Mutex<Remake>,
+    i: usize,
+    cell: &str,
+    a: &crate::theme_generate::GenerateArgs,
+    approved: Option<&gp_mcp::pose::Candidate>,
+    make: &Maker,
+) {
+    use gp_mcp::pose;
+    let change = |f: &dyn Fn(&mut RemakePose)| {
+        let mut r = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut r.poses[i]);
+        r.settle();
+        remake_save(run, &r);
+    };
+    let models: Vec<String> = {
+        let r = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        r.poses[i].calls.iter().map(|c| c.model.clone()).collect()
+    };
+    let mut failed = Vec::new();
+    for (k, m) in models.iter().enumerate() {
+        change(&|p| p.calls[k].state = "making".to_owned());
+        let had: BTreeSet<String> = pose::candidates(run, cell)
+            .into_iter()
+            .map(|c| c.sha256)
+            .collect();
+        let mut a = a.clone();
+        a.enhance_model.clone_from(m);
+        let why = match make(&a, paths) {
+            Ok(o) if o.exit == 0 => None,
+            Ok(o) => Some(crate::theme_generate::failure(&o)),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        let new = pose::candidates(run, cell)
+            .into_iter()
+            .rfind(|c| !had.contains(&c.sha256))
+            .map(|c| RemakePicture::of(&c));
+        if let Some(w) = &why {
+            failed.push(format!("{m}: {w}"));
+        }
+        change(&|p| {
+            let c = &mut p.calls[k];
+            c.state = if why.is_some() { "failed" } else { "made" }.to_owned();
+            c.why.clone_from(&why);
+            // A call that ended well with no new candidate drew a picture
+            // the pose already has, byte for byte.
+            if why.is_none() && new.is_none() {
+                c.why = Some("the same picture as a candidate the pose already has".to_owned());
+            }
+            c.new.clone_from(&new);
+            if new.is_some() {
+                p.new.clone_from(&new);
+            }
+        });
+    }
+    // A call pastes its result into the pose's cell of the run's sheet;
+    // an approved pose's cell holds its approved picture again, so a later
+    // fit of the sheet draws what was approved.
+    let mut note = None;
+    if let Some(was) = approved
+        && let Some(p) = crate::theme_generate::paste_of(run, cell)
+        && let Err(e) = crate::theme_generate::paste(&pose::picture(run, cell, &was.sha256), &p)
+    {
+        note = Some(format!(
+            "the approved picture was not put back into its cell of the run's sheet: {e:#}"
+        ));
+    }
+    let end = if failed.is_empty() {
+        json!({"state": "done", "at_ms": now_ms()})
+    } else {
+        json!({"state": "failed", "why": failed.join("; "), "at_ms": now_ms()})
+    };
+    let _ = fs::write(making_path(run, cell), end.to_string());
+    making_set(run, cell, false);
+    change(&|p| {
+        p.state = if failed.is_empty() { "made" } else { "failed" }.to_owned();
+        p.why = (!failed.is_empty()).then(|| failed.join("; "));
+        p.note.clone_from(&note);
+    });
 }
 
 /// APPROVE: the candidate (default the pose's last) pasted into its cell
@@ -6477,5 +7087,830 @@ mod tests {
         let mut a = args();
         call_pictures(&run, "R01", &pose_settings(&run, "R01"), &mut a);
         assert!(a.with.is_empty(), "{:?}", a.with);
+    }
+
+    /// A candidate of a made-up pose, its picture the bytes `bytes`, with
+    /// all a call keeps of what it sent when `sent`.
+    fn kept_candidate(
+        run: &Path,
+        d: &Path,
+        cell: &str,
+        bytes: &[u8],
+        prompt: &str,
+        sent: bool,
+    ) -> gp_mcp::pose::Candidate {
+        use gp_mcp::pose;
+        let f = d.join("made.png");
+        fs::write(&f, bytes).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: Some(0.9),
+            prompt,
+            refs: vec!["orig".into()],
+        };
+        let orig = d.join("orig.png");
+        fs::write(&orig, "the frame").unwrap();
+        let all = pose::Sent {
+            settings: [("ratio".to_owned(), "auto_1k".to_owned())]
+                .into_iter()
+                .collect(),
+            references: vec![pose::sent_ref(
+                run,
+                cell,
+                "orig",
+                &orig,
+                &pose::sha_of("the frame"),
+                None,
+            )],
+            call: format!("enhance:{cell}@aa11"),
+            task: "task-1".into(),
+            ..pose::Sent::default()
+        };
+        pose::add_candidate_sent(run, cell, &f, &made, sent.then_some(&all)).unwrap()
+    }
+
+    /// GitHub issue 115: the recipe check as a page reads it. A pose whose
+    /// recipe is whole is complete, one approved before the recipe was
+    /// kept names every field as unknown, one whose approved picture is
+    /// gone names it, and the counts and the words are the command's.
+    #[test]
+    fn the_recipe_check_route_names_complete_incomplete_and_missing_poses() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        let (st, b) = get(&srv, "/api/poses/recipe-check?look=chalk");
+        assert_eq!(st, 404, "no run of that theme yet: {b}");
+        assert_eq!(get(&srv, "/api/poses/recipe-check").0, 400);
+        let placed = || pose::Placed {
+            rect: [8, 8, 16, 16],
+            fit_to: None,
+            figure: false,
+            placement: String::new(),
+        };
+        // R01: all of its recipe kept.
+        kept_candidate(&run, d.path(), "R01", b"R01, drawn", "Draw him.", true);
+        pose::approve_placed(&run, "R01", None, Some(placed())).unwrap();
+        // R02: approved before the recipe was kept.
+        kept_candidate(&run, d.path(), "R02", b"R02, drawn", "Draw him.", false);
+        pose::approve(&run, "R02", None).unwrap();
+        let mut r = pose::read(&run, "R02").unwrap();
+        r.approved_recipe = None;
+        pose::write(&run, &r).unwrap();
+        // R03: its approved picture is gone.
+        let c = kept_candidate(&run, d.path(), "R03", b"R03, drawn", "Draw him.", true);
+        pose::approve_placed(&run, "R03", None, Some(placed())).unwrap();
+        fs::remove_file(pose::picture(&run, "R03", &c.sha256)).unwrap();
+        // R04 is open: not in the check.
+        kept_candidate(&run, d.path(), "R04", b"R04, drawn", "Draw him.", true);
+
+        let (st, b) = get(&srv, "/api/poses/recipe-check?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(
+            v["poses"][0],
+            json!({"cell": "R01", "state": "complete", "recipe": true, "unknown": [], "missing": []}),
+            "{v}"
+        );
+        assert_eq!(
+            v["poses"][1],
+            json!({"cell": "R02", "state": "incomplete", "recipe": false,
+                "unknown": ["every field: the record has no recipe"], "missing": []}),
+        );
+        assert_eq!(v["poses"][2]["cell"], "R03");
+        assert_eq!(v["poses"][2]["state"], "incomplete");
+        assert_eq!(v["poses"][2]["unknown"], json!([]));
+        assert_eq!(
+            v["poses"][2]["missing"],
+            json!([format!("the approved picture ({})", &c.sha256[..12])])
+        );
+        assert_eq!(v["poses"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            (
+                &v["approved"],
+                &v["complete"],
+                &v["with_unknown"],
+                &v["with_missing"]
+            ),
+            (&json!(3), &json!(1), &json!(1), &json!(1))
+        );
+        assert_eq!(v["all_complete"], false);
+        // The command's own words and poses.
+        let o = crate::theme_pose::run(
+            &crate::theme_pose::PoseCmd::RecipeCheck {
+                game: "mosshop".into(),
+                theme: "chalk".into(),
+                run: None,
+            },
+            &srv.paths,
+        )
+        .unwrap();
+        assert_eq!(v["text"], o.text);
+        assert!(o.text.contains("1 of 3 approved poses"), "{}", o.text);
+        for (mine, theirs) in v["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(o.json["poses"].as_array().unwrap())
+        {
+            for k in ["cell", "recipe", "unknown", "missing"] {
+                assert_eq!(mine[k], theirs[k]);
+            }
+        }
+    }
+
+    /// GitHub issue 115: the prune's list on the page is the command's
+    /// without --write, the POST removes exactly the pictures listed, and
+    /// a list that no longer sums to the bytes the person was shown is
+    /// refused with nothing removed.
+    #[test]
+    fn the_prune_route_lists_as_the_command_and_removes_only_what_was_shown() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        assert_eq!(get(&srv, "/api/poses/prune?look=chalk").0, 404);
+        let mut shas: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (cell, tries) in [
+            ("R01", &["one", "one, again", "one, a third time"][..]),
+            ("R02", &["two", "two, once more"][..]),
+            ("R03", &["three, a long first try", "three"][..]),
+        ] {
+            for t in tries {
+                let c = kept_candidate(&run, d.path(), cell, t.as_bytes(), "Draw him.", false);
+                shas.entry(cell).or_default().push(c.sha256);
+            }
+        }
+        pose::approve(&run, "R01", None).unwrap();
+        pose::approve(&run, "R02", None).unwrap();
+        let cmd = |keep: usize| {
+            crate::theme_pose::run(
+                &crate::theme_pose::PoseCmd::Prune {
+                    game: "mosshop".into(),
+                    theme: "chalk".into(),
+                    write: false,
+                    keep,
+                },
+                &srv.paths,
+            )
+            .unwrap()
+        };
+        let list = |keep: &str| {
+            let (st, b) = get(&srv, &format!("/api/poses/prune?look=chalk{keep}"));
+            assert_eq!(st, 200, "{b}");
+            serde_json::from_str::<Value>(&b).unwrap()
+        };
+        // The list, with no keep and with one: the command's, and its words.
+        for (query, keep) in [("", 0), ("&keep=0", 0), ("&keep=1", 1)] {
+            let (v, o) = (list(query), cmd(keep));
+            let mut mine = v.clone();
+            mine.as_object_mut().unwrap().remove("text");
+            assert_eq!(mine, o.json, "{query}");
+            assert_eq!(v["text"], o.text);
+            assert_eq!(v["written"], false);
+        }
+        let shown = list("");
+        let total = "one".len() + "one, again".len() + "two".len();
+        assert_eq!(shown["bytes"], total);
+        assert_eq!(shown["goes"].as_array().unwrap().len(), 3);
+        assert_eq!(list("&keep=1")["goes"].as_array().unwrap().len(), 1);
+        assert_eq!(get(&srv, "/api/poses/prune?look=chalk&keep=some").0, 400);
+        let every = || -> Vec<bool> {
+            shas.iter()
+                .flat_map(|(cell, s)| s.iter().map(|s| pose::picture(&run, cell, s).is_file()))
+                .collect()
+        };
+        assert_eq!(every(), vec![true; 7]);
+        // No total said: nothing is removed.
+        let (st, v) = post(&srv, "/api/poses/prune?look=chalk", json!({"keep": 0}));
+        assert_eq!(st, 400, "{v}");
+        // The list changes after the person read it: another pose is
+        // approved, so its older candidate would go too.
+        pose::approve(&run, "R03", None).unwrap();
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prune?look=chalk",
+            json!({"keep": 0, "expect_bytes": total}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let now = total + "three, a long first try".len();
+        assert_eq!(v["bytes"], now, "the list as it is now: {v}");
+        assert_eq!(v["written"], false);
+        assert!(
+            v["error"].as_str().unwrap().contains("nothing was removed"),
+            "{v}"
+        );
+        assert_eq!(every(), vec![true; 7]);
+        // The same total with another keep is another list: refused too.
+        let (st, _) = post(
+            &srv,
+            "/api/poses/prune?look=chalk",
+            json!({"keep": 1, "expect_bytes": now}),
+        );
+        assert_eq!(st, 409);
+        assert_eq!(every(), vec![true; 7]);
+        // What was shown, removed: exactly the listed pictures.
+        let shown = list("");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prune?look=chalk",
+            json!({"keep": 0, "expect_bytes": now}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["written"], true);
+        assert_eq!(v["goes"], shown["goes"]);
+        assert_eq!(v["bytes"], now);
+        let gone: Vec<(String, String)> = shown["goes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["cell"].as_str().unwrap().to_owned(),
+                    g["sha256"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(gone.len(), 4);
+        for (cell, s) in &shas {
+            for sha in s {
+                let listed = gone.iter().any(|(c, g)| c == cell && g == sha);
+                assert_eq!(
+                    pose::picture(&run, cell, sha).is_file(),
+                    !listed,
+                    "{cell} {sha}"
+                );
+            }
+            // Every line stays, the pruned ones marked.
+            let c = pose::candidates(&run, cell);
+            assert_eq!(c.len(), s.len());
+            assert!(
+                c.iter()
+                    .all(|c| c.pruned == (c.sha256 != *s.last().unwrap()))
+            );
+        }
+        // Nothing more to take.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/prune?look=chalk",
+            json!({"expect_bytes": 0}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!((&v["goes"], &v["bytes"]), (&json!([]), &json!(0)));
+    }
+
+    /// A stand-in for the image service on this machine, as
+    /// theme_generate's tests have one: each text_to_image is a task that
+    /// has succeeded at once, its output a small picture of a figure, of
+    /// another colour each task. A request whose words hold `refuse-this`
+    /// is answered HTTP 400 with the service's too-long reply. Every
+    /// request is said on the channel.
+    fn stand_in_service() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read as _, Write as _};
+        const REFUSAL: &str = r#"{"error":"Validation of body failed","issues":[{"code":"too_big","maximum":4000,"path":["promptText"],"message":"Too big: expected string to have <=4000 characters"}]}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = base.clone();
+        std::thread::spawn(move || {
+            let mut tasks = 0u32;
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while req.len() < head_end + len {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let mut words = head.split_whitespace();
+                let (method, path) = (
+                    words.next().unwrap_or("").to_owned(),
+                    words.next().unwrap_or("").to_owned(),
+                );
+                let _ = tx.send(format!("{method} {path}"));
+                let said = String::from_utf8_lossy(&req[head_end..]).to_string();
+                let (status, kind, body): (&str, &str, Vec<u8>) =
+                    if method == "POST" && said.contains("refuse-this") {
+                        ("400 Bad Request", "application/json", REFUSAL.into())
+                    } else if method == "POST" {
+                        tasks += 1;
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({"id": format!("t{tasks}")}).to_string().into(),
+                        )
+                    } else if path == "/v1/organization" {
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({"creditBalance": 100_000}).to_string().into(),
+                        )
+                    } else if let Some(t) = path.strip_prefix("/v1/tasks/") {
+                        let out = format!("{me}/out/{t}.png");
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({"status": "SUCCEEDED", "output": [out]})
+                                .to_string()
+                                .into(),
+                        )
+                    } else {
+                        let n: u8 = path
+                            .trim_start_matches("/out/t")
+                            .trim_end_matches(".png")
+                            .parse()
+                            .unwrap_or(0);
+                        ("200 OK", "image/png", figure([20 * n, 60, 200, 255]).png())
+                    };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+        (base, rx)
+    }
+
+    /// A made-up figure: a box of one colour on the key colour.
+    fn figure(colour: [u8; 4]) -> gp_theme::pix::Rgba {
+        let mut p = gp_theme::pix::Rgba::new(32, 32);
+        p.pixels.fill([255, 0, 255, 255]);
+        for y in 4..28 {
+            for x in 4..28 {
+                p.set(x, y, colour);
+            }
+        }
+        p
+    }
+
+    /// GitHub issue 115: a remake makes each named pose again beside what
+    /// it has. An approved pose gets one more candidate and its record,
+    /// its approval and picked candidate among it, is byte for byte as it
+    /// was, with the approved picture back in its cell of the run's sheet;
+    /// an open pose gets one too with its words unwritten; a call the
+    /// service rejects is reported failed with the service's reason; and a
+    /// pose that is being made refuses the whole remake with nothing paid.
+    /// The image service is a stand-in on this machine, and each call is
+    /// made by gp theme generate's own paid run with a made-up call, since
+    /// the real plan cuts its piece from a ROM.
+    #[test]
+    fn a_remake_adds_a_candidate_beside_each_pose_and_leaves_its_record_as_it_was() {
+        use crate::theme_generate as tg;
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::create_dir_all(run.join("pieces")).unwrap();
+        fs::create_dir_all(run.join("poses")).unwrap();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "R01", "slot": "entity.baker", "label": "baker", "pose": "stands"},
+                {"cell": "R02", "slot": "entity.baker", "label": "baker", "pose": "kneads"},
+                {"cell": "R03", "slot": "entity.baker", "label": "baker", "pose": "waves"},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: tg::GenerateArgs,
+        }
+        let a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            "mosshop",
+            "--style",
+            "chalk",
+            "--enhance",
+            "--silhouette",
+        ])
+        .a;
+        let own_model = a.enhance_model.clone();
+        fs::write(
+            tg::enhance_args_path(&run),
+            serde_json::to_string(&a).unwrap(),
+        )
+        .unwrap();
+        for cell in ["R01", "R02", "R03"] {
+            fs::write(
+                run.join("pieces").join(format!("{cell}.png")),
+                figure([90, 50, 30, 255]).png(),
+            )
+            .unwrap();
+        }
+        // R01 and R03 are approved, R03's words more than the service
+        // takes; R02 is open, with words of its own and no candidate.
+        let was1 = kept_candidate(
+            &run,
+            d.path(),
+            "R01",
+            &figure([10, 200, 10, 255]).png(),
+            "Draw the baker standing.",
+            true,
+        );
+        let was3 = kept_candidate(
+            &run,
+            d.path(),
+            "R03",
+            &figure([10, 10, 200, 255]).png(),
+            "Draw the baker waving. refuse-this",
+            true,
+        );
+        // R01's cell of the run's sheet, holding its approved picture.
+        let sheet = d.path().join("sheet-01.out.png");
+        fs::write(&sheet, gp_theme::pix::Rgba::new(256, 256).png()).unwrap();
+        fs::create_dir_all(run.join("poses").join("R01")).unwrap();
+        fs::write(
+            pose::frame_path(&run, "R01"),
+            json!({"size": [16, 16], "paste": {
+                "sheet": sheet, "rect": [8, 8, 16, 16], "grid": [64, 64],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        tg::paste(
+            &pose::picture(&run, "R01", &was1.sha256),
+            &tg::paste_of(&run, "R01").unwrap(),
+        )
+        .unwrap();
+        pose::approve(&run, "R01", None).unwrap();
+        pose::approve(&run, "R03", None).unwrap();
+        pose::set_prompt(&run, "R02", "Draw the baker kneading.").unwrap();
+        let sheet_was = fs::read(&sheet).unwrap();
+        let records = || -> Vec<Vec<u8>> {
+            ["R01", "R02", "R03"]
+                .iter()
+                .map(|c| fs::read(pose::record_path(&run, c)).unwrap())
+                .collect()
+        };
+        let records_were = records();
+        let lines = |cell: &str| {
+            fs::read_to_string(run.join("poses").join(format!("{cell}.candidates.jsonl")))
+                .unwrap_or_default()
+        };
+        let (line1, line3) = (lines("R01"), lines("R03"));
+
+        // What makes a call here: the paid run, on the stand-in service.
+        let (api, said) = stand_in_service();
+        let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
+        let sheet_after_call = Arc::new(Mutex::new(None::<Vec<u8>>));
+        // The calls being made now, and the most there were at a moment.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct InFlight<'a>(&'a AtomicUsize);
+        impl Drop for InFlight<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let in_flight = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let maker: Maker = {
+            let (run, game, sheet, seen, flight) = (
+                run.clone(),
+                d.path().to_owned(),
+                sheet.clone(),
+                sheet_after_call.clone(),
+                in_flight.clone(),
+            );
+            Arc::new(move |a, _| {
+                let cell = a.only.first().cloned().unwrap_or_default();
+                let now = flight.0.fetch_add(1, Ordering::SeqCst) + 1;
+                flight.1.fetch_max(now, Ordering::SeqCst);
+                let held = InFlight(&flight.0);
+                // The call is the editor's GENERATE's, for this pose alone.
+                if a.only.len() != 1 || !a.person || !a.leave_args || !a.again || !a.no_fit {
+                    bail!("{cell}: not the call the editor's GENERATE makes");
+                }
+                // gp theme generate's own gate on an approved pose.
+                if pose::approved(&run, &cell) != a.beside_approved {
+                    bail!("{cell}: approved in the pose editor, so locked: no call for it");
+                }
+                let id = format!("enhance:{cell}");
+                let call = tg::Call {
+                    id: id.clone(),
+                    kind: "cell".into(),
+                    model: a.enhance_model.clone(),
+                    ratio: "auto_1k".into(),
+                    quality: None,
+                    background: None,
+                    prompt: pose::next_prompt(&run, &cell).unwrap_or_default(),
+                    refs: vec![(
+                        "orig".into(),
+                        tg::Source::File(run.join("pieces").join(format!("{cell}.png"))),
+                    )],
+                    out: run.join(format!("{cell}.enhanced.png")),
+                    paste: tg::paste_of(&run, &cell),
+                    credits: 2,
+                    slots: Vec::new(),
+                    cells: vec![cell.clone()],
+                };
+                let mut a = a.clone();
+                a.api.clone_from(&api);
+                a.poll_ms = 1;
+                a.concurrency = 1;
+                let key = crate::theme_runway::Key::new("test-key-12345", "the test").unwrap();
+                let client = crate::theme_runway::Client::new(&api, key);
+                let ledger = tg::Ledger::open(&run.join("ledger.jsonl"))?;
+                let o = tg::paid_run(
+                    &a,
+                    &game,
+                    &run,
+                    &run.join("sheets"),
+                    &tg::Manifest::default(),
+                    vec![call],
+                    ledger,
+                    100_000,
+                    "",
+                    2,
+                    &[id].into_iter().collect(),
+                    &client,
+                );
+                if cell == "R01" {
+                    *seen.lock().unwrap() = fs::read(&sheet).ok();
+                }
+                // The six poses of the last remake hold their turn a
+                // while, so those made side by side are counted.
+                if cell.starts_with('S') {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                drop(held);
+                o
+            })
+        };
+        REMAKE_MAKERS.lock().unwrap().push((run.clone(), maker));
+        let wait = |id: &str| -> Value {
+            for _ in 0..3000 {
+                let (st, b) = get(&srv, &format!("/api/poses/remake/{id}?look=chalk"));
+                assert_eq!(st, 200, "{b}");
+                let v: Value = serde_json::from_str(&b).unwrap();
+                if v["state"] == "done" {
+                    return v;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the remake did not end");
+        };
+
+        // What is refused before anything is paid.
+        for (body, status) in [
+            (json!({}), 400),
+            (json!({"cells": []}), 400),
+            (json!({"cells": ["R01"], "character": "baker"}), 400),
+            (
+                json!({"cells": ["R01"], "models": ["a_model_of_ours"]}),
+                400,
+            ),
+            (json!({"cells": ["R01"], "each": 9}), 400),
+            (json!({"cells": ["R09"]}), 404),
+            (json!({"character": "nobody"}), 404),
+        ] {
+            let (st, v) = post(&srv, "/api/poses/remake?look=chalk", body.clone());
+            assert_eq!(st, status, "{body}: {v}");
+        }
+        assert_eq!(get(&srv, "/api/poses/remake/nothing?look=chalk").0, 404);
+        // A pose that is being made refuses the whole remake.
+        making_set(&run, "R02", true);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/remake?look=chalk",
+            json!({"cells": ["R01", "R02"]}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("R02 is being made already"),
+            "{v}"
+        );
+        making_set(&run, "R02", false);
+        assert!(!making_now(&run, "R01"), "nothing was started");
+        assert_eq!(posts(), 0);
+        assert!(!run.join("remakes").exists());
+
+        // The remake: it answers at once, with its id and its paid calls.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/remake?look=chalk",
+            json!({"cells": ["R01", "R02", "R03"]}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["calls"], 3);
+        assert_eq!(v["state"], "making");
+        assert_eq!(v["poses"][0]["approved"]["sha256"], was1.sha256);
+        assert_eq!(v["poses"][1]["approved"], Value::Null);
+        assert_eq!(v["poses"][2]["calls"][0]["model"], own_model);
+        let id = v["id"].as_str().unwrap().to_owned();
+        let v = wait(&id);
+        assert_eq!(posts(), 3, "one paid call a pose");
+        let pose_of = |v: &Value, cell: &str| -> Value {
+            v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["cell"] == cell)
+                .unwrap()
+                .clone()
+        };
+        // R01, approved: one more candidate beside the approved one.
+        let p = pose_of(&v, "R01");
+        assert_eq!(p["state"], "made", "{p}");
+        assert_eq!(
+            p["approved"],
+            json!({"sha256": was1.sha256, "outline": 0.9, "round": 1, "model": "seedream5.5"})
+        );
+        let c1 = pose::candidates(&run, "R01");
+        assert_eq!(c1.len(), 2);
+        assert_eq!(p["new"]["sha256"], c1[1].sha256);
+        assert_ne!(c1[1].sha256, was1.sha256);
+        assert_eq!(p["new"]["outline"], json!(c1[1].outline));
+        assert!(c1[1].outline.is_some(), "scored against its piece");
+        assert_eq!(p["new"]["round"], 2);
+        assert_eq!(p["calls"][0]["new"], p["new"]);
+        assert_eq!(c1[1].prompt, "Draw the baker standing.");
+        assert!(
+            lines("R01").starts_with(&line1),
+            "the earlier line as it was"
+        );
+        let r = pose::read(&run, "R01").unwrap();
+        assert!(r.approved && r.picked == was1.sha256);
+        assert!(pose::picture(&run, "R01", &was1.sha256).is_file());
+        // The call pasted its picture into the cell, and the approved one
+        // is back there.
+        let after_call = sheet_after_call.lock().unwrap().clone().unwrap();
+        assert_ne!(after_call, sheet_was);
+        assert_eq!(fs::read(&sheet).unwrap(), sheet_was);
+        assert_eq!(p["note"], Value::Null);
+        // R02, open: its first candidate, made with its saved words.
+        let p = pose_of(&v, "R02");
+        assert_eq!(p["state"], "made", "{p}");
+        assert_eq!(p["approved"], Value::Null);
+        let c2 = pose::candidates(&run, "R02");
+        assert_eq!(c2.len(), 1);
+        assert_eq!(p["new"]["sha256"], c2[0].sha256);
+        assert_eq!(c2[0].prompt, "Draw the baker kneading.");
+        assert!(!pose::approved(&run, "R02"));
+        // R03: the service's reason, and no candidate.
+        let p = pose_of(&v, "R03");
+        assert_eq!(p["state"], "failed", "{p}");
+        let reason = "HTTP 400: promptText: Too big: expected string to have <=4000 characters";
+        assert_eq!(
+            p["why"],
+            format!("{own_model}: enhance:R03: {reason}"),
+            "{p}"
+        );
+        assert_eq!(p["calls"][0]["state"], "failed");
+        assert_eq!(p["new"], Value::Null);
+        assert_eq!(p["approved"]["sha256"], was3.sha256);
+        assert_eq!(lines("R03"), line3);
+        assert!(pose::approved(&run, "R03"));
+        // No record was written: approved, picked and the words, byte for
+        // byte.
+        assert_eq!(records(), records_were);
+        // Each pose's state is the editor's too, and none is being made.
+        for (cell, state) in [("R01", "done"), ("R02", "done"), ("R03", "failed")] {
+            assert!(!making_now(&run, cell));
+            let m: Value =
+                serde_json::from_str(&fs::read_to_string(making_path(&run, cell)).unwrap())
+                    .unwrap();
+            assert_eq!(m["state"], state, "{cell}");
+        }
+        // The remake is kept in the run, for a server started again.
+        let kept: Value =
+            serde_json::from_str(&fs::read_to_string(remake_path(&run, &id)).unwrap()).unwrap();
+        assert_eq!(kept, v);
+
+        // Several models and rounds: a call each, one after another.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/remake?look=chalk",
+            json!({"cells": ["R02"], "models": ["seedream5.5", "gen4_image_turbo"], "each": 2}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["calls"], 4);
+        let v = wait(v["id"].as_str().unwrap());
+        assert_eq!(posts(), 4);
+        let c2 = pose::candidates(&run, "R02");
+        assert_eq!(c2.len(), 5);
+        let models: Vec<&str> = c2[1..].iter().map(|c| c.model.as_str()).collect();
+        assert_eq!(
+            models,
+            [
+                "seedream5.5",
+                "gen4_image_turbo",
+                "seedream5.5",
+                "gen4_image_turbo"
+            ]
+        );
+        let p = pose_of(&v, "R02");
+        assert_eq!(p["new"]["sha256"], c2[4].sha256, "the newest");
+        assert!(
+            p["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["state"] == "made")
+        );
+        assert_eq!(records(), records_were);
+
+        // A character's poses are those whose record names it.
+        let mut r = pose::read(&run, "R02").unwrap();
+        r.character = "baker".into();
+        pose::write(&run, &r).unwrap();
+        assert_eq!(character_cells(&run, "baker"), vec!["R02".to_owned()]);
+        making_set(&run, "R02", true);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/remake?look=chalk",
+            json!({"character": "baker"}),
+        );
+        making_set(&run, "R02", false);
+        assert_eq!(st, 409, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("R02"), "{v}");
+        assert_eq!(posts(), 0);
+
+        // Six poses in one remake: at most REMAKE_AT_ONCE are being made
+        // at any moment, the rest wait in the order given, and all end
+        // made.
+        let six = ["S01", "S02", "S03", "S04", "S05", "S06"];
+        for cell in six {
+            fs::write(
+                run.join("pieces").join(format!("{cell}.png")),
+                figure([90, 50, 30, 255]).png(),
+            )
+            .unwrap();
+            pose::set_prompt(&run, cell, "Draw the baker's stool.").unwrap();
+        }
+        in_flight.1.store(0, Ordering::SeqCst);
+        let (st, v) = post(&srv, "/api/poses/remake?look=chalk", json!({"cells": six}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["calls"], 6);
+        let id = v["id"].as_str().unwrap().to_owned();
+        let mut most = 0;
+        let mut waited = false;
+        let v = loop {
+            let (_, b) = get(&srv, &format!("/api/poses/remake/{id}?look=chalk"));
+            let v: Value = serde_json::from_str(&b).unwrap();
+            let states: Vec<&str> = v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["state"].as_str().unwrap())
+                .collect();
+            let making = states.iter().filter(|s| **s == "making").count();
+            assert!(making <= REMAKE_AT_ONCE, "{states:?}");
+            most = most.max(making);
+            // The order given: no pose is begun before one named earlier.
+            if let Some(w) = states.iter().position(|s| *s == "waiting") {
+                waited = true;
+                assert!(states[w..].iter().all(|s| *s == "waiting"), "{states:?}");
+            }
+            if v["state"] == "done" {
+                break v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert!(waited, "some poses waited their turn");
+        assert_eq!(most, REMAKE_AT_ONCE, "and four were made side by side");
+        assert_eq!(in_flight.1.load(Ordering::SeqCst), REMAKE_AT_ONCE);
+        assert_eq!(in_flight.0.load(Ordering::SeqCst), 0);
+        for (p, cell) in v["poses"].as_array().unwrap().iter().zip(six) {
+            assert_eq!(
+                (&p["cell"], &p["state"]),
+                (&json!(cell), &json!("made")),
+                "{p}"
+            );
+            assert_eq!(pose::candidates(&run, cell).len(), 1);
+            assert!(!making_now(&run, cell));
+        }
+        assert_eq!(posts(), 6);
+        REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
     }
 }
