@@ -20,6 +20,13 @@
 //! temp folder (a test's) never asks GitHub. Where `gh` can't say (not
 //! installed, not logged in, no network), health prints an UNREAD line and
 //! counts no problem.
+//!
+//! One more line, for gameprinter alone (GitHub issue 122): how many of
+//! the last day's commits on main got a green run of the workflow `check`
+//! ([`green_commits`], [`green_line`]), an OK line when at least half did
+//! and a LOW line otherwise. A LOW line is no PROBLEM: the share falls when
+//! pushes come in batches or runs are cancelled, which no tools row fixes,
+//! so nothing is filed and health's exit is not changed by it.
 
 use serde_json::{Value, json};
 use std::io::Read;
@@ -560,6 +567,161 @@ pub(crate) fn past_on_main(repo: &Path, sha: &str) -> usize {
     .unwrap_or(0)
 }
 
+/// The workflow whose green run on a commit is the commit's green check.
+const CHECK: &str = "check";
+
+/// The time [`green_commits`] counts over.
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The most runs of [`CHECK`] read for a day: a day of landings every few
+/// minutes is under it.
+const DAY_RUNS: &str = "300";
+
+/// The last day's commits on main against GitHub's runs of [`CHECK`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Green {
+    /// The commits on main in the day.
+    pub commits: usize,
+    /// Those with a run of the workflow on them, whatever it came to. A
+    /// commit pushed together with later ones has no run of its own:
+    /// GitHub runs a push's last commit.
+    pub with_run: usize,
+    /// Those with a run on them that concluded success.
+    pub green: usize,
+}
+
+/// `commits` (full hashes) counted against `runs`, a `gh run list --json
+/// workflowName,headSha,status,conclusion` listing: a commit has a run
+/// when a run of [`CHECK`] names it as its head, and is green when one of
+/// those is completed with the conclusion success. A cancelled, failed or
+/// still going run is a run and not a green one; with two runs on one
+/// commit, one success makes it green. A run on a commit not in `commits`
+/// (an older one, or a run of another workflow) counts nowhere.
+pub(crate) fn green_commits(commits: &[String], runs: &Value) -> Green {
+    let of = |sha: &str| {
+        runs.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["workflowName"] == json!(CHECK))
+            .filter(|r| r["headSha"].as_str() == Some(sha))
+            .collect::<Vec<&Value>>()
+    };
+    let mut g = Green {
+        commits: commits.len(),
+        with_run: 0,
+        green: 0,
+    };
+    for c in commits {
+        let mine = of(c);
+        g.with_run += usize::from(!mine.is_empty());
+        g.green += usize::from(
+            mine.iter()
+                .any(|r| r["status"] == json!("completed") && r["conclusion"] == json!("success")),
+        );
+    }
+    g
+}
+
+/// [`Green`] as health's words: Ok for an OK line, when at least half of
+/// the commits are green or there was no commit, and Err for a LOW line.
+/// Both say the three numbers: the commits, those with a run, those green.
+pub(crate) fn green_line(g: Green, repo: Repo) -> Result<String, String> {
+    let repo = repo.name();
+    if g.commits == 0 {
+        return Ok(format!(
+            "No commit came to main of {repo} in the last day, so none waits for a green {CHECK} on GitHub"
+        ));
+    }
+    let half = g.green * 2 >= g.commits;
+    let words = format!(
+        "{} of the last day's {} commit(s) on main of {repo} got a green {CHECK} on GitHub, {}: {} had a run of {CHECK} of their own (a commit pushed together with later ones has none), {} of them green",
+        g.green,
+        g.commits,
+        if half { "at least half" } else { "under half" },
+        g.with_run,
+        g.green
+    );
+    if half { Ok(words) } else { Err(words) }
+}
+
+/// The commits of the checkout `repo`'s main made since `since_s` (seconds
+/// since 1970, by the committer's date), newest first: of origin/main,
+/// what GitHub has, and of the checkout's own main when it has no
+/// origin/main. None when git can't say.
+pub(crate) fn main_commits_since(repo: &Path, since_s: u64) -> Option<Vec<String>> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let main = ["refs/remotes/origin/main", "refs/heads/main"]
+        .into_iter()
+        .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some())?;
+    let since = format!("--since=@{since_s} +0000");
+    let out = git(&["log", &since, "--format=%H", main])?;
+    Some(
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The kept line on the last day's commits of `which` (its checkout
+/// `repo`): `ok` or `low` from [`green_line`], or `unread` with why when
+/// git or gh gave no list. One `gh run list` of [`CHECK`]'s runs on main
+/// made since the day before `now`'s day began, and none when the day has
+/// no commit.
+fn green_read(which: Repo, repo: &Path, now: u64) -> Value {
+    let since = now.saturating_sub(DAY_MS);
+    let unread = |why: String| {
+        json!({"unread": format!(
+            "The last day's commits on main of {} with a green {CHECK}: {why}",
+            which.name()
+        )})
+    };
+    let Some(commits) = main_commits_since(repo, since / 1000) else {
+        return unread("git gave no list of main's commits".to_owned());
+    };
+    let runs = if commits.is_empty() {
+        Ok(json!([]))
+    } else {
+        let created = format!(">={}", crate::worker_runs::day_of(since));
+        gh_out(
+            repo,
+            &[
+                "run",
+                "list",
+                "--branch",
+                "main",
+                "--workflow",
+                CHECK,
+                "--created",
+                &created,
+                "--limit",
+                DAY_RUNS,
+                "--json",
+                "workflowName,headSha,status,conclusion",
+            ],
+        )
+        .and_then(|o| {
+            serde_json::from_str::<Value>(&o).map_err(|e| format!("gh run list said no list: {e}"))
+        })
+    };
+    match runs.map(|r| green_line(green_commits(&commits, &r), which)) {
+        Ok(Ok(l)) => json!({"ok": l}),
+        Ok(Err(l)) => json!({"low": l}),
+        Err(why) => unread(why),
+    }
+}
+
 /// The `gh` to run: $GP_GH, else gh on the PATH, else Homebrew's (gp serve
 /// started from launchd has a short PATH).
 fn gh() -> String {
@@ -726,6 +888,11 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64) -> Value
             lines.push(json!({"problem": p, "under": under}));
         }
     }
+    // The last day's commits on main with a green check, for the tools
+    // repo (GitHub issue 122).
+    if which == Repo::Gameprinter {
+        lines.push(green_read(which, repo, now));
+    }
     json!({"read_ms": now, "lines": lines})
 }
 
@@ -840,7 +1007,9 @@ pub(crate) fn held(home: &Path) -> Option<Vec<String>> {
 
 /// Health's lines from the kept reads, gameprinter's then the games
 /// repo's: Ok lines, Err problems with the lines that go under each, and an
-/// UNREAD line for a repo gh couldn't say of.
+/// UNREAD line for a repo gh couldn't say of. The Ok lines are OK, WAITING,
+/// LOW (under half of the last day's commits with a green check,
+/// [`green_line`]) and UNREAD for that count alone.
 pub(crate) fn health_lines(home: &Path, now: u64) -> Vec<Result<String, (String, Vec<String>)>> {
     REPOS
         .iter()
@@ -870,6 +1039,10 @@ fn repo_lines(home: &Path, repo: Repo, now: u64) -> Vec<Result<String, (String, 
             out.push(Ok(format!("OK       {ok} ({read})")));
         } else if let Some(w) = l["waiting"].as_str() {
             out.push(Ok(format!("WAITING  {w} ({read})")));
+        } else if let Some(w) = l["low"].as_str() {
+            out.push(Ok(format!("LOW      {w} ({read})")));
+        } else if let Some(w) = l["unread"].as_str() {
+            out.push(Ok(format!("UNREAD   {w} ({read})")));
         } else if let Some(p) = l["problem"].as_str() {
             let under = l["under"]
                 .as_array()
@@ -1215,6 +1388,150 @@ mod tests {
             health_lines(home.path(), 1000)[3],
             Ok("UNREAD   GitHub's checks of the games repo's main (read under a minute ago): gh auth status failed: not logged in".to_owned())
         );
+    }
+
+    /// GitHub issue 122: the last day's commits on main counted against a
+    /// listing of the runs of check, as `gh run list --json` prints it. A
+    /// commit is green when a run of check on it concluded success, also
+    /// beside a cancelled one; a cancelled, failed or going run is a run
+    /// and not a green one; a commit pushed with later ones has no run.
+    #[test]
+    fn the_last_days_commits_are_counted_against_the_runs_of_check() {
+        let runs: Value = serde_json::from_str(
+            r#"[
+          {"workflowName": "check", "headSha": "a1", "status": "in_progress", "conclusion": ""},
+          {"workflowName": "check", "headSha": "b2", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check", "headSha": "c3", "status": "completed", "conclusion": "cancelled"},
+          {"workflowName": "check", "headSha": "d4", "status": "completed", "conclusion": "failure"},
+          {"workflowName": "check", "headSha": "e5", "status": "completed", "conclusion": "cancelled"},
+          {"workflowName": "check", "headSha": "e5", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check-web", "headSha": "f6", "status": "completed", "conclusion": "success"},
+          {"workflowName": "check", "headSha": "0ld", "status": "completed", "conclusion": "success"}
+        ]"#,
+        )
+        .unwrap();
+        // Newest first, as git log gives them: f6 has only another
+        // workflow's run, and g7 was pushed with f6 and has none.
+        let commits: Vec<String> = ["a1", "b2", "c3", "d4", "e5", "f6", "g7"]
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        let g = green_commits(&commits, &runs);
+        assert_eq!(
+            g,
+            Green {
+                commits: 7,
+                with_run: 5,
+                green: 2
+            }
+        );
+        assert_eq!(
+            green_line(g, Repo::Gameprinter),
+            Err("2 of the last day's 7 commit(s) on main of gameprinter got a green check on GitHub, under half: 5 had a run of check of their own (a commit pushed together with later ones has none), 2 of them green".to_owned())
+        );
+        // Half is enough, and the three numbers are said the same way.
+        let four = green_commits(&commits[..4], &runs);
+        assert_eq!(
+            four,
+            Green {
+                commits: 4,
+                with_run: 4,
+                green: 1
+            }
+        );
+        assert!(green_line(four, Repo::Gameprinter).is_err());
+        let half = green_commits(&commits[1..5], &runs);
+        assert_eq!(
+            green_line(half, Repo::Gameprinter),
+            Ok("2 of the last day's 4 commit(s) on main of gameprinter got a green check on GitHub, at least half: 4 had a run of check of their own (a commit pushed together with later ones has none), 2 of them green".to_owned())
+        );
+        // No run read, and no commit.
+        assert_eq!(
+            green_commits(&commits, &json!([])),
+            Green {
+                commits: 7,
+                with_run: 0,
+                green: 0
+            }
+        );
+        assert!(green_line(green_commits(&commits, &json!(null)), Repo::Gameprinter).is_err());
+        assert_eq!(
+            green_line(green_commits(&[], &runs), Repo::Gameprinter),
+            Ok("No commit came to main of gameprinter in the last day, so none waits for a green check on GitHub".to_owned())
+        );
+    }
+
+    /// GitHub issue 122: the day's commits are those of origin/main, which
+    /// GitHub has, by the committer's date; a checkout with no origin/main
+    /// gives its own main's. The kept line is OK, LOW or UNREAD in health,
+    /// never a problem, and a LOW line holds no failure back.
+    #[test]
+    fn the_days_commits_are_origin_mains_and_a_low_share_is_no_problem() {
+        let d = tempfile::tempdir().unwrap();
+        let now_s = gp_mcp::asks::now_ms() / 1000;
+        let git = |at: u64, args: &[&str]| {
+            let date = format!("@{at} +0000");
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_COMMITTER_DATE", &date)
+                .env("GIT_AUTHOR_DATE", &date)
+                .current_dir(d.path())
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {o:?}");
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        let hour = 3600;
+        assert_eq!(main_commits_since(d.path(), 0), None, "no repository");
+        git(now_s, &["init", "-q", "-b", "main"]);
+        assert_eq!(main_commits_since(d.path(), 0), None, "no main yet");
+        git(
+            now_s - 30 * hour,
+            &["commit", "-q", "--allow-empty", "-m", "old"],
+        );
+        git(
+            now_s - 20 * hour,
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        );
+        let one = git(now_s, &["rev-parse", "HEAD"]);
+        git(
+            now_s - 2 * hour,
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        let two = git(now_s, &["rev-parse", "HEAD"]);
+        let since = now_s - 24 * hour;
+        // No origin/main: the checkout's own main, newest first.
+        assert_eq!(
+            main_commits_since(d.path(), since),
+            Some(vec![two.clone(), one.clone()])
+        );
+        assert_eq!(main_commits_since(d.path(), now_s - hour), Some(Vec::new()));
+        assert_eq!(main_commits_since(d.path(), 0).map(|c| c.len()), Some(3));
+        // origin/main behind: the commit not pushed is not counted.
+        git(now_s, &["update-ref", "refs/remotes/origin/main", &one]);
+        assert_eq!(main_commits_since(d.path(), since), Some(vec![one.clone()]));
+
+        // The kept lines in health: LOW and UNREAD are lines, not problems.
+        let home = tempfile::tempdir().unwrap();
+        keep(
+            home.path(),
+            Repo::Gameprinter,
+            &json!({"read_ms": 0, "lines": [
+            {"ok": "9 of the last day's 14 commit(s) got a green check"},
+            {"low": "2 of the last day's 14 commit(s) got a green check"},
+            {"unread": "The last day's commits: gh run list failed: no network"}]}),
+        );
+        assert_eq!(
+            health_lines(home.path(), 60_000),
+            vec![
+                Ok("OK       9 of the last day's 14 commit(s) got a green check (read 1 min ago)".to_owned()),
+                Ok("LOW      2 of the last day's 14 commit(s) got a green check (read 1 min ago)".to_owned()),
+                Ok("UNREAD   The last day's commits: gh run list failed: no network (read 1 min ago)".to_owned()),
+            ]
+        );
+        assert_eq!(held(home.path()), Some(Vec::new()));
     }
 
     /// The games repo's check runs a job on a self-hosted runner that was
