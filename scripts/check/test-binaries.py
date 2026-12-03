@@ -2,7 +2,7 @@
 """The workspace's tests, each test binary a process of its own, several at once.
 
     test-binaries.py --logs DIR [--profile P] [--cargo CARGO] [--jobs N] [--serial FILE]
-                     [--shard I/N] [--times FILE]
+                     [--parts FILE] [--shard I/N] [--times FILE]
     test-binaries.py --split N [--times FILE] < NAMES
 
 `cargo test` runs the test binaries one after another, so its length is
@@ -45,6 +45,19 @@ Every test runs exactly once, and this fails when that can't be shown:
 - each binary ran what it lists: its `passed`, `failed`, `ignored` and
   `measured` add up to its `--list`'s count, with none filtered out.
 The doctests are checked by their run's exit alone.
+
+A binary in parts: a line `NAME PREFIX...` of the --parts file (`#` starts a
+comment) runs the binary NAME as several processes at once in place of one:
+a part for each PREFIX, the tests it lists whose names start with it (a test
+goes to the first PREFIX that fits), and a last part with the rest. The
+tests of one binary share its threads, and some slow each other in one
+process. A part is the run NAME.KofN: the binary started with `--exact` and
+the names of its tests. The parts are cut from the binary's `--list` and
+held, before any starts, to be every listed test exactly once; each part
+must then run as many tests as it was given, with exactly the other parts'
+tests filtered out. A part with no test is left out, and a binary all of
+whose tests fall in one part runs whole. A NAME that is no test binary fails
+the run. Not with --shard, whose parts are cut by kept names.
 
 A shard: with --shard I/N the build and the question are the same, and of
 the runs (the binaries and the doctests) only part I of N is run here; the
@@ -285,8 +298,8 @@ def named(built):
     return out
 
 
-def listed(b):
-    """How many tests the binary lists, or why it can't say."""
+def names_listed(b):
+    """The tests the binary lists, by name, or None and why it can't say."""
     try:
         o = subprocess.run([b["exe"], "--list", "--format", "terse"], cwd=b["cwd"], env=b["env"],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
@@ -294,7 +307,41 @@ def listed(b):
         return None, f"it can't be run: {e}"
     if o.returncode != 0:
         return None, f"its --list exited {o.returncode}: {o.stderr.strip()[-300:]}"
-    return sum(1 for l in o.stdout.splitlines() if l.endswith((": test", ": benchmark"))), ""
+    return [l.rsplit(": ", 1)[0] for l in o.stdout.splitlines()
+            if l.endswith((": test", ": benchmark"))], ""
+
+
+def listed(b):
+    """How many tests the binary lists, or why it can't say."""
+    names, why = names_listed(b)
+    return (None if names is None else len(names)), why
+
+
+def parts_named(path):
+    """The --parts file: each binary named there with its prefixes, in order."""
+    out = {}
+    if not path or not os.path.isfile(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            words = line.split("#", 1)[0].split()
+            if not words:
+                continue
+            if len(words) < 2 or words[0] in out or len(set(words[1:])) != len(words) - 1:
+                sys.exit(f"tests: {path}: `{line.strip()}` is not a binary's name, once, "
+                         "and one or more prefixes, each once")
+            out[words[0]] = words[1:]
+    return out
+
+
+def cut(names, prefixes):
+    """The names in len(prefixes) + 1 parts: for each prefix the names that
+    start with it and with no prefix before it, then the rest."""
+    parts = [[] for _ in range(len(prefixes) + 1)]
+    for name in names:
+        at = next((i for i, p in enumerate(prefixes) if name.startswith(p)), len(prefixes))
+        parts[at].append(name)
+    return parts
 
 
 def counts(log):
@@ -319,6 +366,7 @@ def main():
     ap.add_argument("--cargo", default="cargo")
     ap.add_argument("--jobs", type=int)
     ap.add_argument("--serial")
+    ap.add_argument("--parts")
     ap.add_argument("--shard")
     ap.add_argument("--times")
     ap.add_argument("--split", type=int)
@@ -337,6 +385,8 @@ def main():
     if not a.logs:
         ap.error("--logs is required")
     shard = shard_of(a.shard) if a.shard else None
+    if shard and a.parts:
+        sys.exit("tests: --parts is not for a shard, whose parts are cut by the kept names")
 
     jobs, why_jobs = jobs_of(a.jobs)
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -379,7 +429,39 @@ def main():
                     last[name] = float(secs)
                 except ValueError:
                     pass
-    runs = [dict(b, serial=b["name"] in serial) for b in bins]
+    # A binary named in the --parts file runs as its parts, each a run.
+    in_parts = parts_named(a.parts)
+    unknown = sorted(set(in_parts) - {b["name"] for b in bins})
+    if unknown:
+        say(f"tests: {a.parts} names {', '.join(unknown)}, which cargo built no test binary for")
+        sys.exit(1)
+    runs = []
+    for b in bins:
+        b = dict(b, serial=b["name"] in serial)
+        if b["name"] not in in_parts:
+            runs.append(b)
+            continue
+        names, why = names_listed(b)
+        if names is None:
+            say(f"tests: {b['name']} can't be cut in parts: {why}")
+            sys.exit(1)
+        parts = cut(names, in_parts[b["name"]])
+        if not held(parts, names):
+            say(f"tests: the parts of {b['name']} are not the {len(names)} tests it lists, each once")
+            sys.exit(1)
+        parts = [p for p in parts if p]
+        if len(parts) < 2:
+            runs.append(b)
+            continue
+        say(f"tests: {b['name']} runs as {len(parts)} parts at once, of "
+            + ", ".join(str(len(p)) for p in parts) + f" of its {len(names)} tests")
+        for k, part in enumerate(parts):
+            runs.append(dict(b, name=f"{b['name']}.{k + 1}of{len(parts)}", part=part,
+                             others=len(names) - len(part)))
+    names = [r["name"] for r in runs]
+    if len(set(names)) != len(names):
+        say("tests: two runs have one name: " + ", ".join(sorted({n for n in names if names.count(n) > 1})))
+        sys.exit(1)
     runs.append({"name": DOCTESTS, "exe": None, "serial": False})
     # A shard runs its part of the runs and leaves the rest to the others.
     whole = len(runs)
@@ -405,7 +487,9 @@ def main():
         what = (f"{sum(1 for r in runs if r['exe'])} test binaries"
                 + (" and the doctests" if DOCTESTS in mine else ""))
     else:
-        what = f"{len(bins)} test binaries and the doctests"
+        what = (f"{len(bins)} test binaries"
+                + (f" ({len(runs) - 1} runs)" if len(runs) - 1 != len(bins) else "")
+                + " and the doctests")
     say(f"tests: {what}, {jobs} at once ({why_jobs})"
         + (f"; one at a time among themselves: {', '.join(serial)}" if serial else ""))
 
@@ -422,6 +506,10 @@ def main():
             cmd = [a.cargo, "test", "-q", "--workspace", "--profile", a.profile, "--doc"]
             cwd, env = None, None
             r["want"], r["why"] = None, ""
+        elif "part" in r:
+            cmd = [r["exe"], "--quiet", "--exact"] + r["part"]
+            cwd, env = r["cwd"], r["env"]
+            r["want"], r["why"] = len(r["part"]), ""
         else:
             cmd = [r["exe"], "--quiet"]
             cwd, env = r["cwd"], r["env"]
@@ -447,7 +535,11 @@ def main():
                 why = r["why"]
             elif got is None:
                 why = "it printed no `test result:` line"
-            elif got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]:
+            elif "part" in r and (got[4] != r["others"] or got[0] + got[1] + got[2] + got[3] != r["want"]):
+                why = (f"it was given {r['want']} tests by name, the other parts {r['others']}, and ran "
+                       f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
+                       f"{got[4]} filtered out")
+            elif "part" not in r and (got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]):
                 why = (f"it lists {r['want']} tests and ran {got[0]} passed, {got[1]} failed, "
                        f"{got[2]} ignored, {got[3]} measured, {got[4]} filtered out")
         r["failed"] = why

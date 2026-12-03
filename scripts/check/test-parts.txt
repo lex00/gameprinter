@@ -1,0 +1,14 @@
+# The test binaries the tool gate runs as several processes at once, one a
+# line: the binary's name as scripts/check/test-binaries.py names it, then
+# the starts of the test names that get a process of their own. A test goes
+# to the first start that fits, and the tests no start fits run together in
+# one more process. The runner cuts the parts from the binary's own list of
+# its tests and fails unless they are every test once and each part ran
+# exactly the tests it was given, so a line here changes only what runs at
+# once. A name that is no test binary fails the lane.
+
+# gp's unit tests are the tests lane's longest run. The tool gate's own
+# tests each run a whole gate on stand-in programs, and beside the other
+# unit tests in one process each took 8 s where it takes 2 s alone: 50.2 s
+# for the binary on 2026-12-03, and 30 s as these two parts side by side.
+gp-cli.gp tool_gate::
