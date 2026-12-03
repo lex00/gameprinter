@@ -829,6 +829,13 @@ pub struct Manifest {
     pub code: Vec<(String, String)>,
     /// Refs the style card already has: id -> picture.
     pub given: BTreeMap<String, PathBuf>,
+    /// The calls whose prompt file could not be read, each with why. Such
+    /// a call's prompt is empty here, and [`Manifest::need`] refuses a run
+    /// that would make it. A run folder made from a theme's source holds
+    /// sheets.json and none of the prompt files `gp theme sheet` wrote
+    /// beside it, and an enhance call of a cell sends none of them
+    /// (GitHub issue 129).
+    pub unread: BTreeMap<String, String>,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -903,6 +910,14 @@ impl Manifest {
                 .unwrap_or_default()
         };
         let mut m = Manifest::default();
+        // A call's prompt, or none with why kept under the call's id.
+        let prompt_of = |m: &mut Manifest, call: &str, file: &str| match read_prompt(dir, file) {
+            Ok(p) => p,
+            Err(e) => {
+                m.unread.insert(call.to_owned(), format!("{e:#}"));
+                String::new()
+            }
+        };
         let q = |model: &str| (model == "gpt_image_2").then(|| quality.to_owned());
         // A ref named in `refs` -> where its picture comes from.
         let source = |m: &Manifest, id: &str| match m.given.get(id) {
@@ -920,12 +935,14 @@ impl Manifest {
                 .iter()
                 .map(|t| (tag(t), source(&m, t)))
                 .collect();
+            let call = format!("ref:{id}");
+            let prompt = prompt_of(&mut m, &call, &s(&r, "prompt_file").unwrap_or_default());
             m.calls.push(Call {
-                id: format!("ref:{id}"),
+                id: call,
                 kind: s(&r, "kind").unwrap_or_else(|| "turnaround".into()),
                 quality: q(&model),
                 background: None,
-                prompt: read_prompt(dir, &s(&r, "prompt_file").unwrap_or_default())?,
+                prompt,
                 refs,
                 out: dir.join(s(&r, "out").unwrap_or_else(|| format!("refs/{id}.png"))),
                 paste: None,
@@ -961,12 +978,13 @@ impl Manifest {
                 m.cells
                     .insert(c.cell.clone(), (c.clone(), call.clone(), size));
             }
+            let prompt = prompt_of(&mut m, &call, &pfile);
             m.calls.push(Call {
                 id: call,
                 kind: "sheet".into(),
                 quality: q(&model),
                 background: (model == "gpt_image_2").then(|| "opaque".into()),
-                prompt: read_prompt(dir, &pfile)?,
+                prompt,
                 refs,
                 out: dir.join(s(&sh, "out").unwrap_or_else(|| format!("{id}.out.png"))),
                 paste: None,
@@ -994,12 +1012,14 @@ impl Manifest {
                     refs.push((tag(&t), source(&m, &t)));
                 }
             }
+            let call = format!("picture:{id}");
+            let prompt = prompt_of(&mut m, &call, &s(&p, "prompt_file").unwrap_or_default());
             m.calls.push(Call {
-                id: format!("picture:{id}"),
+                id: call,
                 kind: "picture".into(),
                 quality: q(&model),
                 background: None,
-                prompt: read_prompt(dir, &s(&p, "prompt_file").unwrap_or_default())?,
+                prompt,
                 refs,
                 out: dir.join(s(&p, "out").unwrap_or_else(|| format!("pictures/{id}.out.png"))),
                 paste: None,
@@ -1020,6 +1040,19 @@ impl Manifest {
             c.credits = rw::credits(&c.model, &c.ratio, c.quality.as_deref(), 1)?;
         }
         Ok(m)
+    }
+
+    /// Refuses a run that would make a call whose prompt file could not be
+    /// read, with the reading's own error: the first such call of `calls`.
+    /// A retry round's call (`ID#rN`) is its call's.
+    pub fn need<'a>(&self, calls: impl IntoIterator<Item = &'a Call>) -> Result<()> {
+        for c in calls {
+            let id = c.id.split("#r").next().unwrap_or(&c.id);
+            if let Some(why) = self.unread.get(id) {
+                bail!("{}: {why}", c.id);
+            }
+        }
+        Ok(())
     }
 
     /// A single-cell call for a cell, in round `round`, on
@@ -1093,11 +1126,40 @@ impl Manifest {
 /// Pastes a cell's picture into its sheet's filled grid: scaled to fit
 /// the cell's rect (the grid scaled to the filled grid's size), standing
 /// on the rect's bottom, centered, on the key color.
+/// The empty grid a filled sheet starts from (`sheet-01.png` beside
+/// `sheet-01.out.png`).
+fn grid_of(p: &Paste) -> String {
+    p.sheet.to_string_lossy().replace(".out.png", ".png")
+}
+
+/// Whether the run folder has neither the filled sheet a paste goes into
+/// nor the grid that sheet starts from. A run folder made from a theme's
+/// source holds sheets.json and no sheet (GitHub issue 129).
+pub(crate) fn no_sheet(p: &Paste) -> bool {
+    !p.sheet.is_file() && !Path::new(&grid_of(p)).is_file()
+}
+
+/// Why an enhance call's result goes into no sheet, when the run folder
+/// has none for it ([`no_sheet`]). The result is the pose's candidate all
+/// the same. A paste that failed there failed the call after it was paid,
+/// and the pose got no candidate. None for any other call, and where
+/// either file is there: those paste as ever.
+fn unpasted(c: &Call, p: &Paste) -> Option<String> {
+    (c.id.starts_with("enhance:") && no_sheet(p)).then(|| {
+        format!(
+            "{}: pasted into no sheet: this run folder has neither {} nor its grid {}. gp theme sheet writes the grids, and gp theme fit reads the sheets",
+            c.id,
+            p.sheet.display(),
+            grid_of(p)
+        )
+    })
+}
+
 pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     // A sheet no grid call filled yet starts from its empty grid
     // (`sheet-01.png` beside `sheet-01.out.png`).
     if !p.sheet.is_file() {
-        let grid = p.sheet.to_string_lossy().replace(".out.png", ".png");
+        let grid = grid_of(p);
         fs::copy(&grid, &p.sheet)
             .with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
     }
@@ -1671,6 +1733,20 @@ fn made_again(again: bool, st: &State) -> bool {
     again && !matches!(st, State::Live(..))
 }
 
+/// Whether a call's live task is one whose result the ledger says was
+/// downloaded: the call was made whole, and only its result's file is
+/// gone. A run folder made from a theme's source is so for every call of
+/// its ledger: the source keeps a pose's picture by its hash and no
+/// `sheets/cells/CELL.enhanced.png` (GitHub issue 129). --again makes
+/// such a call again, as it does where the file is there. Without --again
+/// its task is picked up, as before.
+fn fetched_before(l: &Ledger, key: &str, st: &State) -> bool {
+    matches!(st, State::Live(_, n) if l
+        .attempts(key)
+        .and_then(|at| at.get(n))
+        .is_some_and(|a| a.result.is_some()))
+}
+
 /// How a scheduling pass ended.
 #[derive(Debug, Default, Serialize)]
 pub struct Pass {
@@ -1816,7 +1892,10 @@ impl Runner<'_> {
             ));
         }
         if let Some(p) = &c.paste {
-            paste(&to, p)?;
+            match unpasted(c, p) {
+                Some(why) => self.say(why),
+                None => paste(&to, p)?,
+            }
         }
         let mut e = self.entry(c, key, attempt, "downloaded");
         e.result = Some(c.out.display().to_string());
@@ -3553,6 +3632,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     } else {
         select(&manifest, &a.only)?
     };
+    // A call of the sheets is made only with its prompt file read: here,
+    // before the plan, for the calls this run would make and no others.
+    manifest.need(&calls)?;
     // Pictures the person names go with every call --only names, and not
     // with the references it pulls in (a style board's prompt would run
     // past its model's limit); with no --only, with every call. A piece
@@ -3849,8 +3931,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     for c in &calls {
         let k = format!("{}@{}", c.id, c.hash(&keys));
         let (st, _) = state_of(&ledger, &k, &c.out);
+        let fetched = fetched_before(&ledger, &k, &st);
         keys.insert(c.id.clone(), k);
-        if made_again(a.again, &st) {
+        if made_again(a.again, &st) || (a.again && fetched) {
             again.insert(c.id.clone());
         }
         let done =
@@ -4258,7 +4341,9 @@ pub(crate) fn paid_run(
                 {
                     fs::write(p, turn(&pi, 360 - a.rotate).png())?;
                 }
-                if let Some(p) = &c.paste {
+                if let Some(p) = &c.paste
+                    && unpasted(c, p).is_none()
+                {
                     paste(&c.out, p)?;
                 }
             }
@@ -4275,6 +4360,7 @@ pub(crate) fn paid_run(
             if let Some(p) = &c.paste
                 && c.out.is_file()
                 && !first.done.iter().any(|d| d == &c.id)
+                && unpasted(c, p).is_none()
             {
                 paste(&c.out, p)?;
             }
@@ -4308,7 +4394,10 @@ pub(crate) fn paid_run(
                 .map(|k| out.with_extension(format!("s{k}.png")))
                 .collect();
             let cell = frame.trim_start_matches("enhance:");
-            let paste = manifest.cell_call(cell, 0).and_then(|c| c.paste);
+            let paste = manifest
+                .cell_call(cell, 0)
+                .and_then(|c| c.paste)
+                .filter(|p| unpasted(secs[0], p).is_none());
             if stitch(&piece, &parts, a.slices, 8, &out, paste.as_ref())? {
                 runner.say(format!(
                     "{frame}: stitched from {} sections, {}",
@@ -4549,6 +4638,12 @@ pub(crate) fn paid_run(
                 .cloned()
                 .collect();
             with_refs.extend(again_calls.iter().cloned());
+            // A round is made only with every prompt file of its calls
+            // read (GitHub issue 129): none goes out with an empty prompt.
+            if let Err(e) = manifest.need(&with_refs) {
+                runner.say(format!("round {} not made: {e:#}", round + 1));
+                break;
+            }
             let p = runner.pass(&with_refs, &BTreeSet::new())?;
             if p.stopped.is_some() {
                 rounds.push(json!({"stopped": p.stopped}));
@@ -5680,6 +5775,309 @@ mod tests {
         assert!(made_again(true, &State::Failed(1)));
         assert!(made_again(true, &State::New));
         assert!(!made_again(false, &State::Done));
+    }
+
+    /// GitHub issue 129: a run folder made from a theme's source has the
+    /// ledger and no `sheets/cells/CELL.enhanced.png`. A call the ledger
+    /// says was downloaded read there as a live task, so --again made no
+    /// new call and picked the old task up. It is made again, as in a
+    /// folder that has the file. A task cut off before its download is
+    /// still picked up, and without --again nothing changes.
+    #[test]
+    fn again_makes_a_downloaded_call_again_when_its_file_is_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        let out = t.path().join("cells").join("P1.enhanced.png");
+        let mut l = Ledger::open(&f).unwrap();
+        let e = |event: &str, key: &str, attempt: u32| Entry {
+            event: event.into(),
+            call: "enhance:P1".into(),
+            key: key.into(),
+            attempt,
+            credits_est: 2,
+            ..Default::default()
+        };
+        for (key, downloaded) in [("enhance:P1@whole", true), ("enhance:P1@cut", false)] {
+            l.write(e("submitting", key, 0)).unwrap();
+            l.write(Entry {
+                task: Some("t0".into()),
+                ..e("submitted", key, 0)
+            })
+            .unwrap();
+            l.write(Entry {
+                task: Some("t0".into()),
+                status: Some("SUCCEEDED".into()),
+                credits: Some(2),
+                ..e("ended", key, 0)
+            })
+            .unwrap();
+            if downloaded {
+                l.write(Entry {
+                    result: Some(out.display().to_string()),
+                    ..e("downloaded", key, 0)
+                })
+                .unwrap();
+            }
+        }
+        let l = Ledger::open(&f).unwrap();
+        // The file is gone: both read as a live task.
+        let (whole, _) = state_of(&l, "enhance:P1@whole", &out);
+        let (cut, _) = state_of(&l, "enhance:P1@cut", &out);
+        assert_eq!(whole, State::Live("t0".into(), 0));
+        assert_eq!(cut, State::Live("t0".into(), 0));
+        assert!(fetched_before(&l, "enhance:P1@whole", &whole));
+        assert!(!fetched_before(&l, "enhance:P1@cut", &cut));
+        assert!(!made_again(true, &cut), "a cut-off task is picked up");
+        // With the file there the call is done, and --again's as before.
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        fs::write(&out, Rgba::new(8, 8).png()).unwrap();
+        let (st, _) = state_of(&l, "enhance:P1@whole", &out);
+        assert_eq!(st, State::Done);
+        assert!(!fetched_before(&l, "enhance:P1@whole", &st));
+        assert!(made_again(true, &st));
+    }
+
+    /// The sheets folder of a run folder made from a theme's source:
+    /// sheets.json, and none of the prompt files, grids and guides `gp
+    /// theme sheet` wrote beside it.
+    fn sheets_of_a_source() -> tempfile::TempDir {
+        let t = manifest_dir();
+        for f in [
+            "refs/style-board.gen4_image.txt",
+            "refs/turn-hero.gen4_image.txt",
+            "sheet-01.gpt_image_2.txt",
+            "sheet-01.gen4_image.txt",
+            "pictures/picture-stage.gen4_image.txt",
+            "pictures/picture-stage.guide.png",
+            "sheet-01.png",
+        ] {
+            fs::remove_file(t.path().join(f)).unwrap();
+        }
+        t
+    }
+
+    /// GitHub issue 129: sheets.json names the prompt file of every call of
+    /// the sheet pipeline, and a run folder made from a theme's source has
+    /// none of them. Reading it failed on the first, so an enhance call of
+    /// one cell, which sends none of them, was never planned. The sheets
+    /// read, a cell's call is what it is with every file there, and a run
+    /// that would make a call of the sheets fails naming that call's file.
+    #[test]
+    fn sheets_without_their_prompt_files_read_and_refuse_only_their_own_calls() {
+        let full = manifest_dir();
+        let whole = Manifest::read(full.path(), "high").unwrap();
+        assert!(whole.unread.is_empty());
+        let t = sheets_of_a_source();
+        let m = Manifest::read(t.path(), "high").unwrap();
+        assert_eq!(
+            m.unread.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "picture:picture-stage",
+                "ref:style-board",
+                "ref:turn-hero",
+                "sheet:sheet-01"
+            ]
+        );
+        // The cell's call, which an enhance call is built from: the same
+        // but for the folder its files are in.
+        let here = |c: &Call| {
+            format!("{c:?}").replace(t.path().to_str().unwrap(), full.path().to_str().unwrap())
+        };
+        let (cell, was) = (
+            m.cell_call("A01", 0).unwrap(),
+            whole.cell_call("A01", 0).unwrap(),
+        );
+        assert_eq!(here(&cell), format!("{was:?}"));
+        let mut enhance = cell.clone();
+        enhance.id = "enhance:A01".into();
+        m.need([&cell, &enhance]).unwrap();
+        whole.need(&whole.calls).unwrap();
+        // A call of the sheets, and a retry round's.
+        let board = select(&m, &["style-board".into()]).unwrap();
+        let e = format!("{:#}", m.need(&board).unwrap_err());
+        let file = t.path().join("refs/style-board.gen4_image.txt");
+        assert!(
+            e.starts_with(&format!("ref:style-board: reading {}: ", file.display())),
+            "{e}"
+        );
+        let mut again = m.calls[3].clone();
+        again.id = "picture:picture-stage#r1".into();
+        let e = format!("{:#}", m.need([&again]).unwrap_err());
+        assert!(e.contains("picture-stage.gen4_image.txt"), "{e}");
+
+        // The command: a dry run of the style board, of everything, and of
+        // a cell's own call, which pulls the references in, all fail on
+        // the style board's file. Nothing is planned or sent.
+        let game = tempfile::tempdir().unwrap();
+        fs::write(
+            game.path().join("template.toml"),
+            "[template]\nid = \"agame\"\n",
+        )
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let run_dir = home.path().join("work/theme-runs/agame/alook");
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "alook",
+            "--dry-run",
+        ])
+        .a;
+        a.sheets = Some(t.path().to_owned());
+        a.run = Some(run_dir.clone());
+        // Nothing listens here: a call made would fail, not pass.
+        a.api = "http://127.0.0.1:9".into();
+        for only in [
+            vec!["style-board".to_owned()],
+            Vec::new(),
+            vec!["A01".into()],
+        ] {
+            a.only = only;
+            let Err(e) = run(&a, &paths) else {
+                panic!("planned {:?} with no prompt file", a.only);
+            };
+            let e = format!("{e:#}");
+            assert!(
+                e.contains("ref:style-board") && e.contains(file.to_str().unwrap()),
+                "{e}"
+            );
+            assert!(!run_dir.join("plan.json").exists());
+        }
+        // With the files there the same commands plan as ever.
+        a.sheets = Some(full.path().to_owned());
+        a.only = vec!["style-board".into()];
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["calls"][0]["id"], "ref:style-board");
+    }
+
+    /// GitHub issue 129: an enhance call's result is pasted into its cell
+    /// of the run's filled sheet, which starts from the sheet's grid. A run
+    /// folder made from a theme's source has neither, and the paste failed
+    /// the call after it was paid: no candidate was kept. The call is done,
+    /// its result is the pose's candidate, and the run says no sheet took
+    /// it. With the grid there the paste is made as before. The service is
+    /// a stand-in on this machine.
+    #[test]
+    fn an_enhance_call_with_no_sheet_to_paste_into_keeps_its_candidate() {
+        for with_grid in [false, true] {
+            let game = tempfile::tempdir().unwrap();
+            let sheets = sheets_of_a_source();
+            let grid = sheets.path().join("sheet-01.png");
+            let filled = sheets.path().join("sheet-01.out.png");
+            if with_grid {
+                fs::write(&grid, Rgba::new(1024, 1024).png()).unwrap();
+            }
+            let home = tempfile::tempdir().unwrap();
+            let run_dir = home.path().join("work/theme-runs/agame/alook");
+            fs::create_dir_all(run_dir.join("pieces")).unwrap();
+            let (api, said) = fake_runway_that(None);
+            #[derive(clap::Parser)]
+            struct Cli {
+                #[command(flatten)]
+                a: GenerateArgs,
+            }
+            let mut a = <Cli as clap::Parser>::parse_from([
+                "gp",
+                game.path().to_str().unwrap(),
+                "--style",
+                "alook",
+                "--enhance",
+                "--no-fit",
+                "--yes",
+            ])
+            .a;
+            a.api.clone_from(&api);
+            a.poll_ms = 1;
+            a.concurrency = 1;
+            let mut piece = Rgba::new(32, 32);
+            piece.pixels.fill([255, 0, 255, 255]);
+            for y in 4..28 {
+                for x in 4..28 {
+                    piece.set(x, y, [90, 50, 30, 255]);
+                }
+            }
+            let pf = run_dir.join("pieces").join("A01.png");
+            fs::write(&pf, piece.png()).unwrap();
+            let manifest = Manifest::read(sheets.path(), "high").unwrap();
+            // The cell's call as enhance_calls leaves it: its own id,
+            // model, words and piece, and the cell's paste.
+            let mut call = manifest.cell_call("A01", 0).unwrap();
+            call.id = "enhance:A01".into();
+            call.model = "seedream5.5".into();
+            call.ratio = "auto_1k".into();
+            call.prompt = "Redraw @orig.".into();
+            call.refs = vec![("orig".into(), Source::File(pf))];
+            call.out = sheets.path().join("cells").join("A01.enhanced.png");
+            let paste = call.paste.clone().unwrap();
+            assert_eq!(paste.sheet, filled);
+            assert_eq!(no_sheet(&paste), !with_grid);
+            let key = rw::Key::new("test-key-12345", "the test").unwrap();
+            let client = Client::new(&api, key);
+            let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+            let o = paid_run(
+                &a,
+                game.path(),
+                &run_dir,
+                sheets.path(),
+                &manifest,
+                vec![call],
+                ledger,
+                10,
+                "",
+                2,
+                &BTreeSet::new(),
+                &client,
+            )
+            .unwrap();
+            assert_eq!(o.exit, 0, "{}", o.text);
+            assert_eq!(said.try_iter().filter(|r| r.starts_with("POST")).count(), 1);
+            assert_eq!(
+                gp_mcp::pose::candidates(&run_dir, "A01").len(),
+                1,
+                "{}",
+                o.text
+            );
+            let ledger = fs::read_to_string(run_dir.join("ledger.jsonl")).unwrap();
+            assert!(ledger.contains("\"downloaded\""), "{ledger}");
+            assert_eq!(filled.is_file(), with_grid, "{}", o.text);
+            assert_eq!(
+                o.text.contains("enhance:A01: pasted into no sheet"),
+                !with_grid,
+                "{}",
+                o.text
+            );
+            if !with_grid {
+                assert!(o.text.contains(grid.to_str().unwrap()), "{}", o.text);
+            }
+        }
+    }
+
+    /// A call of the sheet pipeline is no enhance call: its result has to
+    /// go into its sheet, and a missing grid is still its error.
+    #[test]
+    fn a_cell_call_of_the_sheets_still_needs_its_grid() {
+        let sheets = sheets_of_a_source();
+        let m = Manifest::read(sheets.path(), "high").unwrap();
+        let call = m.cell_call("A01", 0).unwrap();
+        let p = call.paste.clone().unwrap();
+        assert!(no_sheet(&p));
+        assert!(unpasted(&call, &p).is_none());
+        let f = sheets.path().join("got.png");
+        fs::write(&f, Rgba::new(8, 8).png()).unwrap();
+        let e = format!("{:#}", paste(&f, &p).unwrap_err());
+        assert!(e.contains("sheet-01.png"), "{e}");
     }
 
     #[test]

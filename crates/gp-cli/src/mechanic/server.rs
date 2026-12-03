@@ -4094,10 +4094,13 @@ fn remake_pose(
     }
     // A call pastes its result into the pose's cell of the run's sheet;
     // an approved pose's cell holds its approved picture again, so a later
-    // fit of the sheet draws what was approved.
+    // fit of the sheet draws what was approved. A run folder with no sheet
+    // for the cell (one made from the theme's source) had no paste, so
+    // there is nothing to put back.
     let mut note = None;
     if let Some(was) = approved
         && let Some(p) = crate::theme_generate::paste_of(run, cell)
+        && !crate::theme_generate::no_sheet(&p)
         && let Err(e) = crate::theme_generate::paste(&pose::picture(run, cell, &was.sha256), &p)
     {
         note = Some(format!(
