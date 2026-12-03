@@ -87,22 +87,24 @@ function oneSentence(text, max = 160) {
   return s;
 }
 
-/** A span of `text` cut to one sentence, with MORE showing the rest. */
+/** A span of `text` cut to one sentence, with SHOW ALL showing the rest
+ * (MORE is a card's detail, and nothing else's). */
 function shortText(cls, text) {
   const full = String(text ?? "").trim();
   const short = oneSentence(full);
   const s = el("span", cls, short);
   if (short === full) return s;
   s.title = full;
-  const more = el("button", "btn s quiet more", "MORE");
+  const more = el("button", "btn s quiet more", "SHOW ALL");
   more.type = "button";
-  more.title = "Show all of it";
+  more.title = "Shows the whole of these words here; nothing else changes";
   more.addEventListener("click", (e) => {
     e.stopPropagation();
     e.currentTarget.blur();
-    const open = more.textContent === "MORE";
+    const open = more.textContent === "SHOW ALL";
     s.firstChild.textContent = open ? full : short;
-    more.textContent = open ? "LESS" : "MORE";
+    more.textContent = open ? "SHOW LESS" : "SHOW ALL";
+    more.title = open ? "Shows the first sentence alone again" : "Shows the whole of these words here; nothing else changes";
   });
   s.append(more);
   return s;
@@ -1111,12 +1113,13 @@ function confirmButton(r) {
   return b;
 }
 
-/** LAND IT on a row marked iterating (`r.iterating`): the person says to
- * gate it now, as one patch on one card (api/land-it); null for any other
- * row. */
+/** MAKE ITS CARD on a row marked iterating (`r.iterating`): the person
+ * says to gate it now, as one patch on one card (api/land-it); null for
+ * any other row. It lands nothing, so it doesn't say LAND IT: the card's
+ * YES, LAND IT does that. */
 function landItButton(r) {
   if (!r.iterating) return null;
-  const b = el("button", "btn s primary judge confirm", "LAND IT");
+  const b = el("button", "btn s primary judge confirm", "MAKE ITS CARD");
   b.type = "button";
   b.title = "You are done trying it: a worker gates all of its work as one patch and puts one card up for your YES. Nothing lands before that YES";
   b.addEventListener("click", async (e) => {
@@ -1130,7 +1133,7 @@ function landItButton(r) {
       await refreshLists(true);
     } catch (err) {
       btn.disabled = false;
-      fault(`LAND IT didn't save: ${err.message ?? err}`, 8000);
+      fault(`MAKE ITS CARD didn't save: ${err.message ?? err}`, 8000);
     }
   });
   return b;
@@ -1321,6 +1324,7 @@ function drawSpriteRuns(v) {
     const li = el("li");
     const b = el("button", "btn s link sprite-run", runWords(r));
     b.type = "button";
+    b.title = "Stands the clip at this run's first frame, the missing sprites boxed on the original: nothing else changes";
     b.dataset.from = String(r.from);
     b.addEventListener("click", (e) => {
       e.currentTarget.blur();
@@ -1661,6 +1665,7 @@ function commentBox(host, mechanic, clips, label, word = "COMMENT") {
     t.placeholder = label;
     const go = el("button", "btn s", "SEND");
     go.type = "submit";
+    go.title = `Sends these words to your agent in ${mechanic}'s talk${clips.length ? `, naming clip ${clips[0]}` : ""}`;
     f.append(t, go);
     for (const x of [f, t, go]) x.addEventListener("click", (ev) => ev.stopPropagation());
     t.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.code === "Escape") f.remove(); });
@@ -1878,8 +1883,8 @@ function queueRow(r, g, open) {
   else if (r.measure_needed) more.append(noteLine("NO MEASURE YET", `what would measure it: ${r.measure_needed}`, "qscore"));
   // Parked on another row: the runner moves it to next when that one lands.
   if (r.waits_on && r.status === "in line") more.append(noteLine("WAITS ON", `${r.waits_on}: the loop takes it up when that lands or is done`, "qscore"));
-  // Iterating: nothing of it is gated until the person's LAND IT.
-  if (r.iterating) more.append(noteLine("ITERATING", `${r.iterating}: nothing lands until you press LAND IT${r.iterating_on?.length ? ` (its work: ${r.iterating_on.join(", ")})` : ""}`, "qscore"));
+  // Iterating: nothing of it is gated until the person's MAKE ITS CARD.
+  if (r.iterating) more.append(noteLine("ITERATING", `${r.iterating}: nothing lands until you press MAKE ITS CARD and then YES, LAND IT on the card${r.iterating_on?.length ? ` (its work: ${r.iterating_on.join(", ")})` : ""}`, "qscore"));
   // Who wrote it: the person's words from the page (by: person) stay theirs
   // (asked) once the agent's note takes the row over.
   if (r.asked) more.append(noteLine("YOU ASKED", r.asked));
@@ -1889,7 +1894,7 @@ function queueRow(r, g, open) {
   const acts = el("div", "qacts");
   const here = el("button", "btn s quiet qhere", "RECORD INTO THIS ROW");
   here.type = "button";
-  here.title = "Recordings go to this row from now on";
+  here.title = "Recordings go to this row from now on: RECORD (or R) sends what you play to it";
   here.addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); void pickRow(r.mechanic); });
   acts.append(here);
   more.append(acts);
@@ -2064,6 +2069,7 @@ const ASK_DONE_SHOWS_MS = 60 * 1000;
 const asksOpen = new Set(); // MORE is open
 const asksWording = new Set(); // the words box is open
 const askWords = new Map(); // what is typed in it
+const askDuplicate = new Map(); // the other card chosen under A DUPLICATE OF...
 // The cards whose answer is on its way to the server: their controls are
 // off until it comes back, through a redraw too, so a second press is not
 // a second answer (the server refuses one all the same).
@@ -2175,6 +2181,13 @@ async function sendAnswer(a, answer, o = {}) {
 function cardButton(cls, word, title, control) {
   const b = el("button", `btn ${cls}`, word);
   b.type = "button";
+  // A paid word in its parts: what it does, and the filled tab (ui.css,
+  // .btn.paid); its text is still the word whole.
+  const paid = /^(.*\S) · PAID$/.exec(word);
+  if (paid) {
+    b.textContent = "";
+    b.append(el("span", "what", paid[1]), el("span", "sep", " · "), el("span", "paid-tab", "PAID"));
+  }
   if (title) b.title = title;
   b.dataset.control = control;
   // A press with the mouse leaves no cursor on the button (the game's
@@ -2382,7 +2395,9 @@ function drawCard(a, c) {
     // the box is open with words in it (answerBody).
     const answers = el("div", "card-answers");
     for (const b of [controls.yes, controls.no]) {
-      const btn = cardButton(b.answer === "yes" ? "l primary card-yes" : "l card-no", b.word, b.title, b.answer);
+      // A yes that spends money is of the paid kind, and its word says
+      // what it pays (card-answer.js, paidYes).
+      const btn = cardButton(b.answer === "yes" ? `l ${/\bPAID\b/.test(b.word) ? "paid" : "primary"} card-yes` : "l card-no", b.word, b.title, b.answer);
       btn.disabled = sending;
       btn.addEventListener("click", () => void sendAnswer(a, b.answer));
       answers.append(btn);
@@ -2401,7 +2416,9 @@ function drawCard(a, c) {
       t.placeholder = "What should be fixed, in your words";
       t.value = askWords.get(a.id) ?? "";
       t.disabled = sending;
-      const send = cardButton("l primary card-fix-send", `SEND: ${controls.fix.word}`, controls.fix.title, "fix");
+      // ANSWER: the card's answer with these words. SEND is words to an
+      // agent's talk, which answers no card.
+      const send = cardButton("l primary card-fix-send", `ANSWER: ${controls.fix.word}`, controls.fix.title, "fix");
       send.disabled = !canSend("fix", t.value, sending);
       t.addEventListener("input", () => {
         askWords.set(a.id, t.value);
@@ -2429,7 +2446,7 @@ function drawCard(a, c) {
   // The quieter line: KEEP IT AND FIX THIS..., NOT NEEDED ANY MORE, MORE.
   const second = el("div", "card-second");
   if (asking && controls.fix && !asksWording.has(a.id)) {
-    const b = cardButton("l card-fix-open", `${controls.fix.word}...`, `${controls.fix.title}. Opens a box for your words; nothing is sent until you press its SEND`, "fix-open");
+    const b = cardButton("l card-fix-open", `${controls.fix.word}...`, `${controls.fix.title}. Opens a box for your words; nothing is sent until you press its ANSWER`, "fix-open");
     b.disabled = sending;
     b.addEventListener("click", () => {
       asksWording.add(a.id);
@@ -2499,19 +2516,32 @@ function moreOf(a, c, o) {
   const others = o.asking ? c.list.filter((x) => x.id !== a.id && !x.ran && (x.state === "open" || x.state === "yes") && (x.game ?? "") === (a.game ?? "")) : [];
   if (others.length) {
     const d = el("select", "field quiet card-duplicate");
-    d.title = "Say NO because another card already makes this change: this card's row waits for that one";
-    d.setAttribute("aria-label", "Refuse this card as a duplicate of another card");
+    d.title = "The other card that already makes this change. Choosing sends nothing: ANSWER: NO, A DUPLICATE beside it does";
+    d.setAttribute("aria-label", "The card this one is a duplicate of");
     d.dataset.control = "duplicate";
     d.disabled = o.sending;
-    d.append(new Option("NO, A DUPLICATE OF...", ""));
+    d.append(new Option("A DUPLICATE OF...", ""));
     for (const x of others) {
       const xs = argOf(x, "--message") || String(x.says ?? "");
       const xw = xs.replace(new RegExp(`^${x.game ?? ""}\\s*:\\s*`, "i"), "").split(" Expect:")[0].trim();
       const xr = askRow(x);
       d.append(new Option(`${x.short ? `${x.short} ` : ""}${xr ? `${xr}: ` : ""}${xw.length > 70 ? `${xw.slice(0, 70)}...` : xw}`, x.id));
     }
-    d.addEventListener("change", () => { if (d.value) void sendAnswer(a, "no", { duplicateOf: d.value }); });
-    more.append(d);
+    // Choosing a card sends nothing (a list that answered a card as it
+    // was chosen looked like one that only changes the view): the button
+    // beside it sends the NO, once a card is chosen. What is chosen stays
+    // through a redraw.
+    if (others.some((x) => x.id === askDuplicate.get(a.id))) d.value = askDuplicate.get(a.id);
+    const go = cardButton("l card-duplicate-send", "ANSWER: NO, A DUPLICATE", "Says NO to this card because the chosen card already makes its change: this card's row waits for that one", "duplicate-send");
+    go.disabled = o.sending || !d.value;
+    d.addEventListener("change", () => {
+      if (d.value) askDuplicate.set(a.id, d.value); else askDuplicate.delete(a.id);
+      go.disabled = asksSending.has(a.id) || !d.value;
+    });
+    go.addEventListener("click", () => { if (d.value) void sendAnswer(a, "no", { duplicateOf: d.value }); });
+    const dup = el("div", "card-duplicate-line");
+    dup.append(d, go);
+    more.append(dup);
   }
   return more;
 }
@@ -2580,8 +2610,9 @@ function confirmSays(r) {
  * across the lists' redraws. */
 const typedWords = new Map();
 
-/** An ANSWER box, open: the person's words go into row `m`'s talk, which a
- * worker waiting on the row hears. `o` names it otherwise: its words
+/** A box for words with its SEND, open: the person's words go into row
+ * `m`'s talk, which a worker waiting on the row hears (SEND is words to an
+ * agent's talk wherever it stands; ANSWER is a card's). `o` names it otherwise: its words
  * (`placeholder`), its button (`word`) and what the page says once sent
  * (`sent`); `o.kind` keeps its typed words apart from another box's. */
 function answerBox(m, clips, o = {}) {
@@ -2594,8 +2625,9 @@ function answerBox(m, clips, o = {}) {
   t.setAttribute("aria-label", t.placeholder);
   t.value = typedWords.get(keep) ?? "";
   t.addEventListener("input", () => { if (t.value) typedWords.set(keep, t.value); else typedWords.delete(keep); });
-  const go = el("button", "btn s primary", o.word ?? "ANSWER");
+  const go = el("button", "btn s primary", o.word ?? "SEND");
   go.type = "submit";
+  go.title = `Sends these words to ${cardTitle(m)}'s talk, where its agent reads them`;
   f.append(t, go);
   for (const x of [f, t, go]) x.addEventListener("click", (ev) => ev.stopPropagation());
   t.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.code === "Escape") t.blur(); });
@@ -2624,11 +2656,13 @@ function answerBox(m, clips, o = {}) {
   return f;
 }
 
-/** A LOOK AT IT button for a clip a turn of the talk names. */
+/** A SHOW CLIP button for a clip a turn of the talk names: the clip as it
+ * is, on the screens (LOOK AT IT sets up a row's or a card's judged clip
+ * at its frames, with the card's change). */
 function lookButton(m, c) {
-  const b = el("button", "btn s judge", `LOOK AT IT: CLIP ${c.n}${c.frame ? `, FRAME ${c.frame}` : ""}`);
+  const b = el("button", "btn s judge", `SHOW CLIP ${c.n}${c.frame ? `, FRAME ${c.frame}` : ""}`);
   b.type = "button";
-  b.title = "Shows this clip on the screens above: the original beside the model";
+  b.title = "Shows this clip on the screens above, the original beside the model: nothing else changes";
   b.addEventListener("click", (e) => {
     e.stopPropagation();
     e.currentTarget.blur();
@@ -3310,7 +3344,7 @@ async function refreshSteps() {
     if (row) {
       const open = el("button", "btn s quiet sopen", "OPEN THE ROW");
       open.type = "button";
-      open.title = `Open ${row} in the quest log`;
+      open.title = `Opens ${row} in the quest log: nothing changes`;
       open.addEventListener("click", (e) => { e.stopPropagation(); toQuestLog(row); });
       acts.append(open);
     }
@@ -3333,8 +3367,10 @@ async function refreshSteps() {
       why.setAttribute("aria-label", "What is wrong with this step");
       const send = el("button", "btn s danger", "HALT THE LOOP");
       send.type = "submit";
-      const keep = el("button", "btn s", "CANCEL");
+      send.title = "Halts the loop with your reason: no step starts until a change to the tool that names your objection lands";
+      const keep = el("button", "btn s", "NO, LEAVE IT");
       keep.type = "button";
+      keep.title = "Closes this box: the step stays as it is and the loop goes on. Nothing is sent";
       keep.addEventListener("click", () => { f.remove(); stepsWriting = false; });
       f.addEventListener("submit", async (e) => {
         e.preventDefault();

@@ -75,18 +75,25 @@
 }
 
 /* The button. Plain is a white outline on black, 28px tall. Its kinds:
-   primary (the next step: gold, filled), paid (it spends money, and its
-   label says PAID: a gold outline with a thick gold right end), danger
-   (it stops or drops something: red), quiet (it can wait: muted) and link
-   (it goes somewhere: underlined words, no box). Its sizes: s, 22px, only
-   inside a dense list or a band; l, 44px, for a card's answers. */
+   primary (the next step: gold, filled), paid (it spends money: a gold
+   outline whose label ends in a filled gold tab that reads PAID, after
+   what it does and how many calls it makes), danger (it stops or drops
+   something: red), quiet (it can wait: muted) and link (it goes somewhere:
+   underlined words, no box). Its sizes: s, 22px, only inside a dense list
+   or a band; l, 44px, for a card's answers. */
 .btn { min-height: var(--h-m); padding: 0 10px; font: bold var(--f-s)/1.2 var(--mono); color: var(--fg); background: var(--bg); border: 2px solid var(--line); cursor: pointer; text-decoration: none; }
 a.btn { display: inline-flex; align-items: center; }
 a.btn[hidden] { display: none; }
 .btn.s { min-height: var(--h-s); padding: 0 8px; }
 .btn.l { min-height: var(--h-l); padding: 0 14px; font-size: var(--f-m); }
 .btn.primary { color: var(--bg); background: var(--gold); border-color: var(--gold); }
-.btn.paid { color: var(--gold); border-color: var(--gold); border-right-width: 10px; }
+.btn.paid { display: inline-flex; align-items: stretch; padding-right: 0; vertical-align: top; color: var(--gold); border-color: var(--gold); }
+/* A paid button's label in its parts (pose-refs.js, paidInto): what it
+   does, and the tab. The dot between them is in the label's text and not
+   drawn, since the tab's edge stands for it. */
+.btn.paid > .what { display: flex; align-items: center; text-align: left; }
+.btn.paid > .sep { display: none; }
+.btn.paid > .paid-tab { display: flex; align-items: center; margin-left: 10px; padding: 0 8px; color: var(--bg); background: var(--gold); letter-spacing: 0.08em; }
 .btn.danger { color: var(--rec); border-color: var(--rec); }
 .btn.quiet { color: var(--muted); border-color: var(--muted); }
 .btn.link { padding-left: 0; padding-right: 0; color: var(--accent); background: transparent; border-color: transparent; text-decoration: underline; }
@@ -108,6 +115,8 @@ button.tile.small { gap: 0; margin: 3px; padding: 3px; min-width: 0; }
 .tile.on { outline: 3px solid var(--pick); }
 .tile.ok { outline: 2px solid var(--ok); }
 .tile.gone { cursor: default; opacity: 0.6; }
+/* A picture that takes no press now (a candidate of an approved pose). */
+.tile.locked { cursor: default; }
 
 /* The card: a box that asks or tells, in its tone. */
 .card { border: 2px solid var(--line); background: var(--bg); padding: var(--s4); }
@@ -147,6 +156,14 @@ button.tile.small { gap: 0; margin: 3px; padding: 3px; min-width: 0; }
 select { font: bold var(--f-s) var(--mono); padding: 1px 4px; cursor: pointer; }
 .field.quiet { border-color: var(--muted); }
 .field.prose { font: 16px/1.5 var(--prose); padding: 6px 8px; }
+/* A box that can be read and copied and not typed in looks it: a dashed,
+   muted edge and muted words. */
+.field[readonly], textarea[readonly] { border-style: dashed; border-color: var(--muted); color: var(--muted); cursor: default; }
+/* A select that saves what is chosen as it is chosen, with no button of
+   its own (the pose's look, face, character and scene), has the accent
+   edge and the words SAVES WHEN CHOSEN beside it (.tag.work), so it is
+   told from one that only changes the view. */
+select.sends { border-color: var(--accent); }
 
 /* The ask: a question in the page with its buttons, in the warn tone. As
    a line it has only the left edge, and strong it is bold. */

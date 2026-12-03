@@ -207,6 +207,7 @@ button.judge { flex: none; margin-left: 6px; white-space: nowrap; }
 /* The two primary answers. */
 .asks .card-answers { display: flex; flex-wrap: wrap; gap: 12px; }
 .asks .qcard .card-yes, .asks .qcard .card-no { padding: 0 22px; font-size: 15px; }
+.asks .qcard .card-yes.paid { padding-right: 0; }
 /* KEEP IT AND FIX THIS, open: the words box and its own send. */
 .asks .card-fix { display: flex; flex-direction: column; gap: 10px; border: 2px solid var(--gold); padding: 14px; }
 .asks .card-fix-label { font: bold 13px var(--mono); color: var(--gold); letter-spacing: 0.06em; }
@@ -221,6 +222,7 @@ button.judge { flex: none; margin-left: 6px; white-space: nowrap; }
 .asks .card-more-label { font-weight: 700; color: var(--accent); letter-spacing: 0.06em; }
 .asks .card-more-line.muted { color: var(--muted); }
 .asks .card-more-line.gold { color: var(--gold); }
+.asks .card-duplicate-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .asks .qcard .card-duplicate { align-self: flex-start; max-width: 100%; min-height: 44px; padding: 0 14px; font: 13px var(--mono); }
 /* A card answered, running or finished: smaller, under CARDS YOU ANSWERED. */
 .asks .qcard.ran { gap: 8px; padding: 10px 14px; border-color: var(--muted); background: var(--panel); }
@@ -363,6 +365,7 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #pose-ref-opts { display: block; margin: 8px 0; }
 #pose-ref-opts .opt { margin-right: 16px; }
 #pose-ref-opts .opt-pick { margin-left: 16px; }
+.sends-says { white-space: nowrap; }
 #pose-more-refs { display: block; margin: 10px 0; padding: 8px; border: 1px solid var(--grey-4); }
 #pose-more-refs .head { margin-bottom: 6px; }
 #pose-more-refs img { height: 96px; display: block; }
@@ -412,7 +415,6 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #pose-tags { font-family: var(--mono); font-size: 13px; margin-top: 4px; }
 #pose-tags span { margin-right: 14px; white-space: nowrap; }
 #pose-tags span[data-sent="0"] { font-weight: bold; color: var(--warn); }
-#pose-models label[data-over="1"] { opacity: .7; }
 #pose-models .why { font-size: 12px; margin-left: 4px; color: var(--warn); }
 /* FULL HEIGHT: the box over the pose panel (pose-editor.js places it on
    the panel's part of the window). */

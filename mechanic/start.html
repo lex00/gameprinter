@@ -14,16 +14,16 @@
     <span id="title">What do you want to do?</span>
     <select id="copy-pick" hidden title="What is open: a game you are porting, or one of your copies. The tabs follow it" aria-label="What is open"></select>
   </header>
-  <nav id="tabs" class="seg" hidden aria-label="The open copy's tabs"><button id="tab-clips" class="btn l" type="button" hidden title="Record clips of the original: only for a game you are porting">CLIPS</button><button id="tab-work" class="btn l" type="button" hidden title="The background work on a port: only for a game you are porting">REFINE</button><button id="tab-play" class="btn l" type="button" title="Play it">PLAY</button><button id="tab-themes" class="btn l" type="button" hidden title="Your theme, step by step, and your theme beside the original">THEMES</button><button id="tab-steps" class="btn l" type="button" hidden title="Your new game, step by step">STEPS</button></nav>
+  <nav id="tabs" class="seg" hidden aria-label="The open copy's tabs"><button id="tab-clips" class="btn l" type="button" hidden title="Record clips of the original: only for a game you are porting">CLIPS</button><button id="tab-work" class="btn l" type="button" hidden title="The background work on a port: only for a game you are porting">REFINE</button><button id="tab-play" class="btn l" type="button" title="Play the open copy here, as it is now: nothing changes">PLAY</button><button id="tab-themes" class="btn l" type="button" hidden title="Your theme, step by step, and your theme beside the original">THEMES</button><button id="tab-steps" class="btn l" type="button" hidden title="Your new game, step by step">STEPS</button></nav>
   <p id="away" class="jr-wait" hidden aria-live="polite"></p>
   <main id="start">
     <section id="first">
       <p id="intro">Game Printer lets you create original games that run in your browser with nothing to install. It has powerful tools to help you port mechanics from your old ROMs and breathe new life into old games.</p>
       <h2>What do you want to do?</h2>
       <div id="start-choices" role="group" aria-label="What you want to do">
-        <button type="button" class="tile" data-journey="port"><b>PORT A GAME I OWN</b><span>Bring a game you have a copy of, and the tools write down its rules until it plays the same here.</span></button>
-        <button type="button" class="tile" data-journey="theme"><b>MAKE A THEME FOR A GAME</b><span>New pictures for a game in a style you describe. It changes how the game looks, never how it plays.</span></button>
-        <button type="button" class="tile" data-journey="new"><b>MAKE A NEW GAME</b><span>Start from nothing or from a template, then change its stage and give it a look of its own.</span></button>
+        <button type="button" class="tile" data-journey="port" title="Shows how to port a game you own. Choosing it makes nothing yet"><b>PORT A GAME I OWN</b><span>Bring a game you have a copy of, and the tools write down its rules until it plays the same here.</span></button>
+        <button type="button" class="tile" data-journey="theme" title="Opens the form for a new theme: a game, a name and a style. Nothing is made until MAKE MY THEME"><b>MAKE A THEME FOR A GAME</b><span>New pictures for a game in a style you describe. It changes how the game looks, never how it plays.</span></button>
+        <button type="button" class="tile" data-journey="new" title="Opens the form for a new game: from nothing or from a template. Nothing is made until MAKE MY GAME"><b>MAKE A NEW GAME</b><span>Start from nothing or from a template, then change its stage and give it a look of its own.</span></button>
       </div>
       <section id="port-start" class="jr-box" hidden>
         <h2>Port a game you own</h2>

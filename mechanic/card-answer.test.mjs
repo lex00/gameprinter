@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   answerBody, answeredNote, boxHint, boxKey, canSend, cardAge, cardControls, cardKind, cardQuestion, cardSays,
-  commandLine, drawnState, isAsking, messageParts, yesWord,
+  commandLine, drawnState, isAsking, messageParts, paidYes, yesWord,
 } from "./card-answer.js";
 
 const gate = (o = {}) => ({
@@ -71,6 +71,24 @@ test("a card's kind and the word on its yes come from the ask", () => {
   assert.equal(yesWord("GAME CHANGE"), "YES, LAND IT");
   assert.equal(yesWord("TOOLS CHANGE"), "YES, LAND IT");
   assert.equal(yesWord("REGISTRY PUBLISH"), "YES");
+});
+
+// GitHub issue 115, landing 2: the yes of a card that pays read only YES.
+test("the yes of a card that pays for pictures says what it pays, and PAID", () => {
+  const paid = { id: "7-p", command: "theme generate", kind: "PAID PICTURES", state: "open", cost: "about $1.20 for 6 pictures", buttons: [{ word: "YES", answer: "yes", title: "t" }, { word: "NO", answer: "no", title: "n" }] };
+  assert.equal(paidYes(paid), "YES, PAY ABOUT $1.20 FOR 6 PICTURES · PAID");
+  // The page's word for it, whatever the server's list says the yes is.
+  const c = cardControls(paid);
+  assert.equal(c.yes.word, "YES, PAY ABOUT $1.20 FOR 6 PICTURES · PAID");
+  assert.equal(c.yes.answer, "yes");
+  assert.match(c.yes.title, /paid call.*about \$1\.20 for 6 pictures/);
+  assert.equal(c.no.word, "NO");
+  // With no cost on the card it still says it pays.
+  assert.equal(paidYes({ command: "theme generate" }), "YES, PAY FOR THEM · PAID");
+  assert.equal(yesWord("PAID PICTURES"), "YES, PAY FOR THEM · PAID");
+  assert.equal(cardControls({ id: "8-q", command: "theme generate", state: "open" }).yes.word, "YES, PAY FOR THEM · PAID");
+  // No other kind's yes says PAID.
+  for (const k of ["POSE", "GAME CHANGE", "TOOLS CHANGE", "TRAIN", "YOUR YES"]) assert.ok(!/PAID/.test(yesWord(k)), k);
 });
 
 test("an asking card offers YES and NO, then KEEP IT AND FIX THIS, NOT NEEDED ANY MORE and MORE", () => {
@@ -177,7 +195,7 @@ test("the screen page answers a card in one place, with the body card-answer.js 
   assert.ok(posts === 1 && made === 1, `${made} of ${posts} card answers go through answerBody`);
   assert.ok(page.split("sendAnswer(").length - 1 >= 6, "the card's controls call sendAnswer");
   // The state a redraw must keep lives outside the cards' elements.
-  for (const kept of ["asksWording", "askWords", "asksOpen", "asksSending"]) assert.ok(page.includes(`const ${kept} = new `), `${kept} is kept across redraws`);
+  for (const kept of ["asksWording", "askWords", "askDuplicate", "asksOpen", "asksSending"]) assert.ok(page.includes(`const ${kept} = new `), `${kept} is kept across redraws`);
   // Every control of a card is at least 44px tall.
   assert.ok(/\.asks \.qcard button,[^{]*\{[^}]*min-height: 44px/.test(css), "a card's buttons are at least 44px tall");
 });

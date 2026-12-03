@@ -190,7 +190,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
  * its three heights (22px with s, 44px with l, else 28px), or a tile (a
  * picture to press, as tall as its picture); a disabled one has opacity
  * 0.45 and the default cursor; one whose label holds PAID is of the paid
- * kind, and no other is. Nothing inside `panels` writes a colour, a ground,
+ * kind, and no other is, and a paid one has its PAID in a filled tab; each
+ * has a title that says what it does. Nothing inside `panels` writes a colour, a ground,
  * a border or an outline into a style attribute. With `need`, each kind
  * and size named there has to be among what is in sight, so the check
  * can't pass on a page that shows none. The line for ok(). */
@@ -199,7 +200,7 @@ async function sharedLooks(page, where, panels = [], need = []) {
     const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
     const KINDS = ["primary", "paid", "danger", "quiet", "link"];
     const wrong = [], have = new Set();
-    let n = 0, off = 0, tiles = 0;
+    let n = 0, off = 0, tiles = 0, paid = 0;
     for (const b of document.querySelectorAll("button")) {
       if (!seen(b)) continue;
       n += 1;
@@ -212,6 +213,13 @@ async function sharedLooks(page, where, panels = [], need = []) {
       } else if (cs.opacity !== "1" || cs.cursor !== "pointer") wrong.push(`${name} is enabled with opacity ${cs.opacity} and cursor ${cs.cursor}`);
       const says = /\bPAID\b/.test(b.textContent);
       if (says !== c.contains("paid")) wrong.push(`${name} ${says ? "says PAID and is not of the paid kind" : "is of the paid kind and its label doesn't say PAID"}`);
+      if (says) {
+        paid += 1;
+        const tab = b.querySelector(".paid-tab");
+        if (!tab || tab.textContent !== "PAID" || getComputedStyle(tab).backgroundColor === "rgba(0, 0, 0, 0)" || getComputedStyle(tab).backgroundColor === cs.backgroundColor) wrong.push(`${name} has no filled PAID tab`);
+        else if (!/ · PAID$/.test(b.textContent.trim())) wrong.push(`${name} doesn't end in · PAID`);
+      }
+      if ((b.title ?? "").trim().length < 12) wrong.push(`${name} has no title that says what it does ("${b.title ?? ""}")`);
       if (c.contains("tile")) { tiles += 1; have.add("tile"); if (c.contains("btn")) wrong.push(`${name} is both a tile and a button`); continue; }
       if (!c.contains("btn")) { wrong.push(`${name} is no button of ui.css (class "${b.className}")`); continue; }
       const kinds = KINDS.filter((k) => c.contains(k));
@@ -233,13 +241,13 @@ async function sharedLooks(page, where, panels = [], need = []) {
         if (set.length) wrong.push(`${sel}: <${e.tagName.toLowerCase()}${e.id ? ` id=${e.id}` : ""}> has ${set.join(", ")} in its style ("${e.getAttribute("style")}")`);
       }
     }
-    return { n, off, tiles, styled, wrong, have: [...have] };
+    return { n, off, tiles, paid, styled, wrong, have: [...have] };
   }, panels);
   if (v.wrong.length) fail(`${where}: ${v.wrong.join("; ")}`);
   if (!v.n) fail(`${where}: no button is in sight`);
   const missing = need.filter((k) => !v.have.includes(k));
   if (missing.length) fail(`${where}: nothing in sight is ${missing.join(" or ")} (in sight: ${v.have.join(", ")})`);
-  return `${where}: each of the ${v.n} buttons in sight is a button of ui.css of one kind at 22, 28 or 44px (${v.tiles} of them tiles), the ${v.off} disabled at opacity 0.45 with the default cursor, PAID in a label exactly where the kind is paid${panels.length ? `, and no colour or border in a style inside ${panels.join(" and ")} (${v.styled} elements with a style, each a size or a place)` : ""}`;
+  return `${where}: each of the ${v.n} buttons in sight is a button of ui.css of one kind at 22, 28 or 44px (${v.tiles} of them tiles), the ${v.off} disabled at opacity 0.45 with the default cursor, each with a title, PAID in a label exactly where the kind is paid (${v.paid}, each with its filled tab)${panels.length ? `, and no colour or border in a style inside ${panels.join(" and ")} (${v.styled} elements with a style, each a size or a place)` : ""}`;
 }
 
 /** What `page` shows, in one line, for a wait on it that timed out: its
@@ -485,14 +493,14 @@ async function onTheScreenPage() {
     if (!(await text(page, ctl(id, "row"))).includes(ROW)) fail(`the card's row link reads ${await text(page, ctl(id, "row"))}`);
     await page.click(ctl(id, "fix-open"));
     await until("the words box", () => page.isVisible(ctl(id, "words")));
-    if (!(await page.isDisabled(ctl(id, "fix")))) fail("SEND: KEEP IT AND FIX THIS is on with no words");
-    if ((await text(page, ctl(id, "fix"))) !== "SEND: KEEP IT AND FIX THIS") fail(`the box's send reads ${await text(page, ctl(id, "fix"))}`);
+    if (!(await page.isDisabled(ctl(id, "fix")))) fail("ANSWER: KEEP IT AND FIX THIS is on with no words");
+    if ((await text(page, ctl(id, "fix"))) !== "ANSWER: KEEP IT AND FIX THIS") fail(`the box's send reads ${await text(page, ctl(id, "fix"))}`);
     const words = "the moss should be greener";
     await page.click(ctl(id, "words"));
     await page.keyboard.type(words);
     // Enter sends nothing and the card stays.
     await page.keyboard.press("Enter");
-    if (await page.isDisabled(ctl(id, "fix"))) fail("SEND: KEEP IT AND FIX THIS is off with words written");
+    if (await page.isDisabled(ctl(id, "fix"))) fail("ANSWER: KEEP IT AND FIX THIS is off with words written");
     await shot(page, "card-fix");
     ok(await sharedLooks(page, "a row's card with its words box and MORE open"));
     await page.click(ctl(id, "more"));
@@ -1428,7 +1436,8 @@ function pngOf(w, h, at) {
  * request naming that reference alone; a look taken off is still off
  * after the page is loaded again; and an approved pose's controls are
  * disabled. A look anchor (R02, which R01 takes its look from) says so
- * with the count, and its GENERATE asks first and sends nothing on CANCEL.
+ * with the count, and its GENERATE asks first and sends nothing on NO,
+ * LEAVE IT.
  * The page sends no request to a generate route; the check's own one, on
  * the anchor without the person's word, is refused before anything is
  * kept or made. */
@@ -1514,24 +1523,24 @@ async function poseReferences() {
 
   // R01 takes its look from R02, so R02 is a look anchor (GitHub issue
   // 106): it says so with the count, and its GENERATE asks first, naming
-  // R01, and sends nothing until the person answers. CANCEL sends nothing.
+  // R01, and sends nothing until the person answers. NO, LEAVE IT sends nothing.
   const anchorLine = await page.evaluate(() => document.querySelector("#pose-anchor")?.textContent ?? "");
   if (!anchorLine.startsWith("LOOK ANCHOR: 1 pose takes its look from this (R01).")) fail(`a look anchor's line: ${JSON.stringify(anchorLine)}`);
   const beforeAsk = posts.length;
   await page.click("#pose-generate");
   await until("the question before an anchor's GENERATE", () => page.isVisible("#pose-anchor-ask"));
   const anchorAsk = await page.evaluate(() => ({ text: document.querySelector("#pose-anchor-ask").firstChild.textContent, buttons: [...document.querySelectorAll("#pose-anchor-ask button")].map((b) => b.textContent) }));
-  if (!anchorAsk.text.startsWith("R02 is the look anchor of 1 pose: R01.") || !same(anchorAsk.buttons, ["MAKE THE ANCHOR AGAIN (PAID)", "CANCEL"])) fail(`the question before an anchor's GENERATE: ${JSON.stringify(anchorAsk)}`);
+  if (!anchorAsk.text.startsWith("R02 is the look anchor of 1 pose: R01.") || !/^MAKE THE ANCHOR AGAIN · [1-9] CALLS? · PAID$/.test(anchorAsk.buttons[0]) || anchorAsk.buttons[0] !== (await page.evaluate(() => document.querySelector("#pose-generate").textContent)).replace("GENERATE", "MAKE THE ANCHOR AGAIN") || !same(anchorAsk.buttons.slice(1), ["NO, LEAVE IT"])) fail(`the question before an anchor's GENERATE: ${JSON.stringify(anchorAsk)}`);
   if (posts.length !== beforeAsk) fail(`GENERATE on a look anchor sent ${posts.at(-1).body} before its answer`);
-  await page.click('#pose-anchor-ask button:text-is("CANCEL")');
+  await page.click('#pose-anchor-ask button:text-is("NO, LEAVE IT")');
   await until("the question gone", async () => !(await page.isVisible("#pose-anchor-ask")));
-  if (posts.length !== beforeAsk) fail(`CANCEL on the anchor's question sent ${posts.at(-1).body}`);
+  if (posts.length !== beforeAsk) fail(`NO, LEAVE IT on the anchor's question sent ${posts.at(-1).body}`);
   // The server holds the same line: a GENERATE without the person's word
   // is refused before anything is kept or made.
   const refusedAnchor = await fetch(`${api}/R02/generate?look=${theme}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: await box(), models: [] }) });
   const refusedWhy = (await refusedAnchor.json().catch(() => ({}))).error ?? "";
   if (refusedAnchor.status !== 409 || !refusedWhy.includes("look anchor") || !refusedWhy.includes("R01")) fail(`a GENERATE on a look anchor without "anchor": true answered ${refusedAnchor.status} ${refusedWhy}`);
-  ok(`a look anchor says "${anchorLine.split(".")[0]}", its GENERATE asks first naming R01 and sends nothing on CANCEL, and the route refuses it without the person's word`);
+  ok(`a look anchor says "${anchorLine.split(".")[0]}", its GENERATE asks first naming R01 ("${anchorAsk.buttons[0]}") and sends nothing on NO, LEAVE IT, and the route refuses it without the person's word`);
 
   // Each reference with its REMOVE, all but the original.
   const listed = await refs();
@@ -1540,6 +1549,29 @@ async function poseReferences() {
   const pictures = await until("each reference's picture", () => page.evaluate(() => { const i = [...document.querySelectorAll("#pose-refs figure[data-ref] img")]; return i.every((x) => x.complete) && i.map((x) => x.naturalWidth); }));
   if (pictures.some((w) => !w)) fail(`a reference shows no picture: ${pictures}`);
   ok(`REFERENCES SENT lists ${listed.map((r) => "@" + r.tag).join(", ")}, each with its picture and each but @orig with a REMOVE`);
+  // REMOVE is the one way to take a reference off (GitHub issue 115,
+  // landing 2): what adds a reference is ticked and takes no press while
+  // it is sent, the two lists have no line that takes one off and say
+  // that they save when chosen, and a press on any of them sends nothing.
+  const adders = await page.evaluate(() => ({
+    boxes: [...document.querySelectorAll("#pose-ref-opts input[type=checkbox]")].map((c) => ({ label: c.parentElement.textContent.trim().slice(0, 24), on: c.checked, off: c.disabled, title: c.parentElement.title })),
+    look: { value: document.querySelector("#pose-look").value, options: [...document.querySelector("#pose-look").options].map((o) => o.value), sends: document.querySelector("#pose-look").classList.contains("sends"), says: document.querySelector("#pose-look").parentElement.querySelector(".sends-says")?.textContent ?? "", edge: getComputedStyle(document.querySelector("#pose-look")).borderTopColor },
+    face: { value: document.querySelector("#pose-face").value, options: [...document.querySelector("#pose-face").options].map((o) => o.value), says: document.querySelector("#pose-face").parentElement.querySelector(".sends-says")?.textContent ?? "" },
+    plain: getComputedStyle(document.querySelector("#pose-fb-x")).borderTopColor,
+    more: [...document.querySelectorAll("#pose-more-refs button")].map((b) => ({ cell: b.title, on: b.classList.contains("on"), off: b.disabled })),
+  }));
+  const sentBox = adders.boxes.filter((b) => b.on);
+  if (!sentBox.length || sentBox.some((b) => !b.off || !/REMOVE under its picture takes it off/.test(b.title))) fail(`a ticked reference box still takes a press: ${JSON.stringify(adders.boxes)}`);
+  if (adders.look.value !== "R01" || adders.look.options.includes("") || !adders.look.sends || adders.look.says !== "SAVES WHEN CHOSEN" || adders.look.edge === adders.plain) fail(`MATCH THE LOOK OF with a look sent: ${JSON.stringify(adders.look)} (a plain field's edge is ${adders.plain})`);
+  if (adders.face.value !== "baker-head.png" || adders.face.options.includes("") || adders.face.says !== "SAVES WHEN CHOSEN") fail(`THE FACE with a face sent: ${JSON.stringify(adders.face)}`);
+  const sentPose = adders.more.filter((b) => b.on);
+  if (sentPose.length !== 1 || !sentPose[0].off || !/@pose_R01 is sent: REMOVE/.test(sentPose[0].cell)) fail(`an added pose's thumbnail still takes a press: ${JSON.stringify(adders.more)}`);
+  const beforePress = posts.length;
+  await page.click("#pose-more-refs button.on", { force: true });
+  await page.click("#pose-ref-opts input[type=checkbox]:checked", { force: true });
+  await new Promise((r) => setTimeout(r, 300));
+  if (posts.length !== beforePress || !same(await tags(), listed.map((r) => r.tag))) fail(`a press on what adds a sent reference sent ${JSON.stringify(posts.slice(beforePress))} and left ${await tags()}`);
+  ok(`REMOVE is the one way to take a reference off: the ${sentBox.length} ticked box${sentBox.length === 1 ? "" : "es"} and @pose_R01's thumbnail are off and say so, a press on them sent nothing, and the two lists have no empty line and say "${adders.look.says}" with an edge of their own`);
 
   // The picked candidate cut into its parts, the flipped one from its twin.
   const parts = await until("the pose as the game draws it", () => page.evaluate(() => {
@@ -1601,11 +1633,11 @@ async function poseReferences() {
   let n = posts.length;
   await remove("face");
   const choices = await until("the question about the face's sentence", async () => { const a = await asked(); return a.length === 3 && a; });
-  if (!same(choices, ["REMOVE IT AND ITS SENTENCE", "REMOVE IT, KEEP THE SENTENCE", "CANCEL"])) fail(`the question's answers: ${JSON.stringify(choices)}`);
+  if (!same(choices, ["REMOVE IT AND ITS SENTENCE", "REMOVE IT, KEEP THE SENTENCE", "NO, LEAVE IT"])) fail(`the question's answers: ${JSON.stringify(choices)}`);
   if (posts.length !== n) fail(`REMOVE on a named reference sent ${posts.at(-1).body} before its answer`);
-  await answer("CANCEL");
+  await answer("NO, LEAVE IT");
   await until("the question gone", async () => !(await asked()).length);
-  if (posts.length !== n || !(await tags()).includes("face")) fail(`CANCEL changed something: ${JSON.stringify(posts.slice(n))} ${await tags()}`);
+  if (posts.length !== n || !(await tags()).includes("face")) fail(`NO, LEAVE IT changed something: ${JSON.stringify(posts.slice(n))} ${await tags()}`);
   await remove("face");
   await until("the question again", async () => (await asked()).length === 3);
   await answer("REMOVE IT, KEEP THE SENTENCE");
@@ -1627,7 +1659,7 @@ async function poseReferences() {
   const cut = typed.replace(`${face} `, "");
   if ((await box()) !== cut) fail(`the box after the face's sentence went:\n${await box()}\n---\n${cut}`);
   if (await flag()) fail(`a flag after the sentence went: ${await flag()}`);
-  ok("REMOVE on @face asks about its sentence: CANCEL sends nothing, KEEP THE SENTENCE sends {face: null} alone and the sentence is flagged, AND ITS SENTENCE sends {face: null, sentence: true} and the sentence leaves the box, the typed words kept");
+  ok("REMOVE on @face asks about its sentence: NO, LEAVE IT sends nothing, KEEP THE SENTENCE sends {face: null} alone and the sentence is flagged, AND ITS SENTENCE sends {face: null, sentence: true} and the sentence leaves the box, the typed words kept");
 
   // A look taken off stays off when the page is loaded again.
   await remove("look");
@@ -1824,6 +1856,11 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
     put(`pieces/${cell}.outline.png`, pic);
     put(`poses/${cell}.candidates.jsonl`, `${JSON.stringify({ sha256: sha(pic), round: 1, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig", "outline"], made_ms: 1 })}\n`);
   }
+  // A second, later candidate of R03 with another picture: the approved
+  // pose's candidates take no click (GitHub issue 115, landing 2).
+  const pic2 = pngOf(32, 32, (x, y) => (x - 16) ** 2 + (y - 16) ** 2 < 60 ? [200, 90, 60, 255] : [255, 0, 255, 255]);
+  put(`poses/R03/${sha(pic2)}.png`, pic2);
+  put("poses/R03.candidates.jsonl", [1, 2].map((round) => JSON.stringify({ sha256: sha(round === 1 ? pic : pic2), round, model: "seedream5.5", credits: 2, outline: 0.9, prompt: approvedWith, refs: ["orig", "outline"], made_ms: round })).join("\n") + "\n");
   // R03's record: approved before the picture's words were kept, its
   // prompt edited since.
   put("poses/R03.toml", `cell = "R03"\nprompt = ${JSON.stringify(approvedNow)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${sha(pic)}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
@@ -1936,11 +1973,33 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
   await page.fill("#pose-prompt", short);
   const m2 = await until("the two models enabled", async () => { const m = await models(); return !m.gen4_image.off && !m.gen4_image_turbo.off && m; });
   if (m2.gen4_image.on || m2.gen4_image_turbo.on || m2.gen4_image.why) fail(`a model enabled again was ticked or kept its reason: ${JSON.stringify(m2.gen4_image)}`);
+  // GENERATE says PAID and how many calls it makes, one for each model
+  // ticked, and follows the ticks (GitHub issue 115, landing 2).
+  const generate = () => page.evaluate(() => {
+    const b = document.querySelector("#pose-generate"), tab = b.querySelector(".paid-tab");
+    return { label: b.textContent, paid: b.classList.contains("paid"), tab: tab?.textContent ?? "", tabGround: tab ? getComputedStyle(tab).backgroundColor : "", ground: getComputedStyle(b).backgroundColor, ticked: document.querySelectorAll("#pose-models input:checked").length, title: b.title };
+  });
+  const says = (n) => `GENERATE · ${n} CALL${n === 1 ? "" : "S"} · PAID`;
+  const g1 = await generate();
+  if (g1.ticked < 1 || g1.label !== says(g1.ticked) || !g1.paid || g1.tab !== "PAID" || g1.tabGround === g1.ground || !/paid call for each model ticked/.test(g1.title)) fail(`GENERATE with ${g1.ticked} models ticked: ${JSON.stringify(g1)}`);
+  const sentAtTick = posts.length;
   await page.check('#pose-models input[value="gen4_image"]');
+  const g2 = await generate();
+  if (g2.ticked !== g1.ticked + 1 || g2.label !== says(g2.ticked)) fail(`GENERATE after one more model was ticked: ${JSON.stringify(g2)}`);
+  await page.check('#pose-models input[value="gen4_image_turbo"]');
+  const g3 = await generate();
+  if (g3.label !== says(g1.ticked + 2)) fail(`GENERATE after a third tick: ${JSON.stringify(g3)}`);
+  await page.uncheck('#pose-models input[value="gen4_image_turbo"]');
+  const g4 = await generate();
+  if (g4.label !== g2.label) fail(`GENERATE after a model was unticked: ${JSON.stringify(g4)}`);
+  if (posts.length !== sentAtTick) fail(`ticking a model sent ${JSON.stringify(posts.slice(sentAtTick))}`);
+  ok(`GENERATE reads "${g1.label}" with ${g1.ticked} model${g1.ticked === 1 ? "" : "s"} ticked, "${g2.label}" with one more and "${g3.label}" with two more, and "${g4.label}" again with one unticked; it is of the paid kind with a filled PAID tab, and ticking sent nothing`);
   const c2 = await count();
   if (c2.n !== short.length || !c2.says.includes("gen4_image takes 1,000")) fail(`the count for the short prompt with gen4_image ticked: ${JSON.stringify(c2)}`);
   await page.fill("#pose-prompt", long);
   const m3 = await until("gen4_image off again", async () => { const m = await models(); return m.gen4_image.off && m; });
+  const g5 = await generate();
+  if (g5.label !== g1.label) fail(`GENERATE after the long prompt unticked gen4_image: ${JSON.stringify(g5)}`);
   if (m3.gen4_image.on || !m3.gpt_image_2.on) fail(`a prompt grown past 1,000 left gen4_image ticked, or unticked another: ${JSON.stringify(m3)}`);
   const shrunk = await page.evaluate(() => { const p = document.querySelector("#pose-prompt"); return { client: p.clientHeight, scroll: p.scrollHeight }; });
   ok(`a prompt of ${short.length} characters enables gen4_image and gen4_image_turbo without ticking them ("${c2.says}"), and one grown past 1,000 unticks and disables the one ticked (the box ${shrunk.client}px for ${shrunk.scroll}px of text)`);
@@ -1955,6 +2014,28 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
   if (!made || made.differs !== "1" || made.head !== "THE APPROVED PICTURE WAS MADE WITH OTHER WORDS THAN THE PROMPT BELOW" || JSON.stringify(made.items) !== JSON.stringify(["Keep the green ground.", "No glow."]) || made.whole !== approvedWith || !made.readOnly) fail(`an approved pose made with other words says: ${JSON.stringify(made)}`);
   if ((await box()) !== approvedNow) fail(`the approved pose's box isn't its record's prompt: ${await box()}`);
   ok(`an approved pose whose prompt was edited since says its picture was made with other words, lists "${made.items.join('" and "')}", and holds the whole approved prompt; its box shows the record's prompt, read-only`);
+
+  // A locked pose's candidates take no click: the click sends nothing and
+  // moves neither the outline nor the result, and a read-only box looks it.
+  const cands = () => page.evaluate(() => ({
+    list: [...document.querySelectorAll("#pose-candidates [data-sha]")].map((li) => ({ sha: li.dataset.sha, on: li.classList.contains("on"), locked: li.classList.contains("locked"), tab: li.tabIndex, cursor: getComputedStyle(li).cursor, title: li.title })),
+    result: document.querySelector("#pose-result")?.innerHTML.length ?? 0,
+    drawn: (() => { const c = document.querySelector("#pose-result canvas"); return c ? c.toDataURL() : ""; })(),
+    why: document.querySelector("#pose-approve-why")?.textContent ?? null,
+    box: (() => { const c = getComputedStyle(document.querySelector("#pose-prompt")); return { edge: c.borderTopStyle, cursor: c.cursor }; })(),
+  }));
+  const lockedBefore = await cands();
+  const other = lockedBefore.list.find((c) => !c.on);
+  if (lockedBefore.list.length !== 2 || !other || other.sha !== sha(pic2) || lockedBefore.list.some((c) => !c.locked || c.tab === 0 || c.cursor !== "default" || !/UNLOCK/.test(c.title))) fail(`an approved pose's candidates: ${JSON.stringify(lockedBefore.list)}`);
+  if (lockedBefore.box.edge !== "dashed" || lockedBefore.box.cursor !== "default") fail(`a read-only prompt box looks ${JSON.stringify(lockedBefore.box)}`);
+  const sentLocked = posts.length;
+  await page.click(`#pose-candidates [data-sha="${other.sha}"]`, { force: true });
+  await page.click(`#pose-candidates [data-sha="${other.sha}"] img`, { force: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const lockedAfter = await cands();
+  if (posts.length !== sentLocked) fail(`a click on a locked pose's candidate sent ${JSON.stringify(posts.slice(sentLocked))}`);
+  if (JSON.stringify(lockedAfter.list) !== JSON.stringify(lockedBefore.list) || lockedAfter.drawn !== lockedBefore.drawn || lockedAfter.result !== lockedBefore.result || lockedAfter.why !== lockedBefore.why) fail(`a click on a locked pose's candidate moved something: ${JSON.stringify(lockedAfter.list)}, beside APPROVE ${JSON.stringify(lockedAfter.why)}`);
+  ok(`an approved pose's ${lockedBefore.list.length} candidates are locked (no tab stop, the default cursor, a title naming UNLOCK): a click on the one not approved sent nothing and moved neither the outline nor the picture drawn; its read-only prompt box has a dashed edge`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
   if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
@@ -2153,7 +2234,7 @@ async function posePromptLayers() {
   await page.fill("#pose-own-words", mine);
   await page.click(`${band("scene.only")} button.band-own-save`);
   await until("R02's own words in the band", async () => { const b = (await bands()).find((x) => x.slot === "scene.only"); return b?.text === mine && !!b.own; });
-  if (last().path !== "/R02/own" || !same(last().body, { replace: { "scene.only": mine } })) fail(`KEEP THESE WORDS FOR THIS POSE ONLY sent ${JSON.stringify(last())}`);
+  if (last().path !== "/R02/own" || !same(last().body, { replace: { "scene.only": mine } })) fail(`KEEP FOR THIS POSE ONLY sent ${JSON.stringify(last())}`);
   const ownBand = (await bands()).find((b) => b.slot === "scene.only");
   if (ownBand.label !== "THIS POSE'S OWN WORDS · in place of SCENE yard, ONLY" || !ownBand.own) fail(`the replaced band is labelled ${JSON.stringify(ownBand)}`);
   if ((await read("R01")).prompt.includes("tray rack")) fail("R02's own words reached R01");

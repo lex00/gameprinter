@@ -17,9 +17,13 @@
 // models it is too long for (fitBox, fullBox, boxSays; GitHub issue 95).
 // A pose whose prompt is composed from the theme's layers shows it as
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
+// A button that spends money says so with the count of calls it makes, one
+// for each model ticked (paidCounts); REMOVE is the one way to take a
+// reference off, and what adds one takes no press while it is sent; an
+// approved pose's candidates take no click (GitHub issue 115, landing 2).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -58,10 +62,11 @@ function thumb(cell, h) {
   return img;
 }
 
-function card(pic, text, onClick, data = {}) {
+function card(pic, text, onClick, data = {}, title = "") {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "tile";
+  b.title = title;
   const t = document.createElement("span");
   t.textContent = text;
   b.append(pic, t);
@@ -108,7 +113,7 @@ async function list() {
   for (const [label, ps] of order) {
     const first = ps.find((p) => p.candidates) ?? ps[0];
     const done = ps.filter((p) => p.approved).length;
-    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps), { group: label }));
+    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps), { group: label }, `Show ${label}'s ${ps.length === 1 ? "pose" : `${ps.length} poses`}: nothing changes`));
   }
 }
 
@@ -118,7 +123,7 @@ function poses(label, ps) {
   ul.replaceChildren();
   $("pose-panel").hidden = true;
   say(`${label}: ${ps.length} poses. Pick one to edit it.`);
-  ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list()));
+  ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list(), {}, "Back to the list of the theme's sprites: nothing changes"));
   for (const p of ps) {
     const pair = document.createElement("span");
     pair.className = "pose-pair";
@@ -129,7 +134,7 @@ function poses(label, ps) {
     o.className = "px on-key t128";
     o.onerror = () => { o.classList.add("no-pic"); };
     pair.append(o, thumb(p.cell, 128));
-    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell), { cell: p.cell }));
+    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell), { cell: p.cell }, `Open ${p.cell}: its original, its prompt, its candidates and its result. Opening changes nothing`));
   }
 }
 
@@ -158,6 +163,13 @@ function modelBoxes() {
   return box;
 }
 const ticked = () => [...modelBoxes().querySelectorAll("input:checked")].map((c) => c.value);
+
+/** Every button that spends money says how many paid calls it makes now:
+ *  one for each model ticked (`data-paid` holds what the button does). */
+function paidCounts() {
+  const n = ticked().length;
+  for (const b of document.querySelectorAll("button[data-paid]")) labelInto(b, paidLabel(b.dataset.paid, n));
+}
 
 /** The picked candidate drawn at the game's size, standing on the bottom. */
 function drawResult(v) {
@@ -266,18 +278,19 @@ async function changeRefs(body, gone = []) {
     ask.className = "ask";
     const names = named.map((t) => `@${t}`).join(", ");
     ask.append(`The prompt names ${names}. `);
-    const button = (text, then, kind = "") => {
+    const button = (text, title, then, kind = "") => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = text;
+      b.title = title;
       b.className = buttonClass(text, kind);
       b.addEventListener("click", then);
       ask.append(b);
       return b;
     };
-    button("REMOVE IT AND ITS SENTENCE", () => void changeRefs({ ...body, sentence: true }, gone)).dataset.sentence = "1";
-    button("REMOVE IT, KEEP THE SENTENCE", () => void changeRefs({ ...body, sentence: false }, gone));
-    button("CANCEL", () => { ask.remove(); if (shown) render(shown); }, "quiet");
+    button("REMOVE IT AND ITS SENTENCE", `Stops sending ${names} and takes each sentence that names it out of this pose's prompt`, () => void changeRefs({ ...body, sentence: true }, gone)).dataset.sentence = "1";
+    button("REMOVE IT, KEEP THE SENTENCE", `Stops sending ${names} and leaves the prompt as it is: it then names a reference the call doesn't send`, () => void changeRefs({ ...body, sentence: false }, gone));
+    button(LEAVE, `${names} stays sent and the prompt stays as it is: nothing is sent`, () => { ask.remove(); if (shown) render(shown); }, "quiet");
     $("pose-refs").after(ask);
     return;
   }
@@ -447,14 +460,18 @@ function render(v) {
   $("pose-ref-opts")?.remove();
   const opts = document.createElement("div");
   opts.id = "pose-ref-opts";
+  // A box adds its reference. While the reference is sent the box is
+  // ticked and takes no press: REMOVE under its picture is the one way to
+  // take it off.
   const box = (label, on, key, tags) => {
     const l = document.createElement("label");
     l.className = "opt";
     const c = document.createElement("input");
     c.type = "checkbox";
     c.checked = !!on;
-    c.disabled = !!v.approved;
-    c.addEventListener("change", () => void changeRefs({ [key]: c.checked }, c.checked ? [] : tags));
+    c.disabled = !!v.approved || !!on;
+    l.title = v.approved ? "UNLOCK the pose to change its references" : on ? sentWhy(tags[0]) : `Send ${tags.map((t) => `@${t}`).join(", ")} with this pose's calls: kept at once, no call is made`;
+    c.addEventListener("change", () => { if (c.checked) void changeRefs({ [key]: true }); });
     l.append(c, ` ${label}`);
     opts.append(l);
   };
@@ -472,27 +489,37 @@ function render(v) {
     c.id = "pose-own-on";
     c.checked = mineOwn.on;
     c.disabled = mineOwn.disabled;
-    c.addEventListener("change", () => void changeRefs(mineOwn.body(c.checked), c.checked ? [] : mineOwn.tags));
+    c.addEventListener("change", () => { if (c.checked) void changeRefs(mineOwn.body(true)); });
     l.append(c, ` ${mineOwn.label}${mineOwn.why && !v.approved ? ` (${mineOwn.why})` : ""}`);
     opts.append(l);
   }
   refs.after(opts);
   // MATCH THE LOOK OF: another pose's picked result sent as @look. The
-  // dropdown chooses one; REMOVE on @look above takes it off.
+  // list chooses one, and what is chosen is kept as it is chosen, which
+  // its edge and the words beside it say (ui.css, select.sends); REMOVE
+  // on @look above is the one way to take it off, so the list of a pose
+  // that sends a look has no empty line.
+  const saves = () => {
+    const t = document.createElement("span");
+    t.className = "tag work sends-says";
+    t.textContent = "SAVES WHEN CHOSEN";
+    return t;
+  };
   const lookable = allPoses.filter((x) => x.cell !== v.cell && mine && x.group === mine.group && (x.candidates ?? 0) > 0);
   if (lookable.length || v.look) {
     const l = document.createElement("label");
     l.className = "opt-pick";
     const sel = document.createElement("select");
     sel.id = "pose-look";
-    sel.className = "field";
+    sel.className = "field sends";
     sel.disabled = !!v.approved;
-    sel.append(new Option(v.look ? "no look (the same as REMOVE on @look)" : "no look sent", ""));
+    sel.title = v.approved ? "UNLOCK the pose to change its references" : "The pose whose picked result this pose's calls send as @look. It is kept as soon as it is chosen; no call is made";
+    if (!v.look) sel.append(new Option("no look sent", ""));
     for (const x of lookable) sel.append(new Option(`${x.cell}${x.approved ? " (approved)" : ""}`, x.cell));
     if (v.look && !lookable.some((x) => x.cell === v.look)) sel.append(new Option(v.look, v.look));
     sel.value = v.look ?? "";
-    sel.addEventListener("change", () => void (sel.value ? changeRefs({ look: sel.value }) : changeRefs({ look: null }, ["look"])));
-    l.append("MATCH THE LOOK OF (its picked result goes as @look): ", sel);
+    sel.addEventListener("change", () => { if (sel.value) void changeRefs({ look: sel.value }); });
+    l.append("MATCH THE LOOK OF (its picked result goes as @look): ", sel, " ", saves());
     opts.append(l);
   }
   // THE FACE: a picture in the run's refs folder sent as @face.
@@ -501,13 +528,15 @@ function render(v) {
     l.className = "opt-pick";
     const sel = document.createElement("select");
     sel.id = "pose-face";
-    sel.className = "field";
+    sel.className = "field sends";
     sel.disabled = !!v.approved;
-    sel.append(new Option(v.face ? "no face (the same as REMOVE on @face)" : "no face sent", ""));
+    sel.title = v.approved ? "UNLOCK the pose to change its references" : "The picture of the run's refs folder this pose's calls send as @face. It is kept as soon as it is chosen; no call is made";
+    if (!v.face) sel.append(new Option("no face sent", ""));
     for (const n of v.ref_files ?? []) sel.append(new Option(n, n));
+    if (v.face && !(v.ref_files ?? []).includes(v.face)) sel.append(new Option(v.face, v.face));
     sel.value = v.face ?? "";
-    sel.addEventListener("change", () => void (sel.value ? changeRefs({ face: sel.value }) : changeRefs({ face: null }, ["face"])));
-    l.append("THE FACE (a picture in the run's refs folder, sent as @face): ", sel);
+    sel.addEventListener("change", () => { if (sel.value) void changeRefs({ face: sel.value }); });
+    l.append("THE FACE (a picture in the run's refs folder, sent as @face): ", sel, " ", saves());
     opts.append(l);
   }
   $("pose-more-refs")?.remove();
@@ -515,24 +544,22 @@ function render(v) {
     const row = document.createElement("div");
     row.id = "pose-more-refs";
     const h = document.createElement("div");
-    h.textContent = "ADD ANOTHER ORIGINAL POSE AS A REFERENCE: click one to send it too (as @pose_CELL; say in the prompt what it is for), click again to stop";
+    h.textContent = "ADD ANOTHER ORIGINAL POSE AS A REFERENCE: click one to send it too (as @pose_CELL; say in the prompt what it is for). REMOVE under its picture above stops it";
     h.className = "head";
     row.append(h);
     for (const x of same) {
       const b = document.createElement("button");
       b.type = "button";
-      b.title = chosen.has(x.cell) ? `${x.cell}: sent as @pose_${x.cell}; click to stop sending it` : `send ${x.cell}'s original as @pose_${x.cell}`;
+      b.title = v.approved ? "UNLOCK the pose to change its references" : chosen.has(x.cell) ? sentWhy(`pose_${x.cell}`) : `Send ${x.cell}'s original as @pose_${x.cell} with this pose's calls: kept at once, no call is made`;
       b.className = `tile small${chosen.has(x.cell) ? " on" : ""}`;
       const i = new Image();
       i.src = api(`/${encodeURIComponent(x.cell)}/orig.png`);
       i.className = "px";
       b.append(i, x.cell);
-      // One pose added or taken off, by name: never the whole list as
-      // this page read it earlier.
-      b.disabled = !!v.approved;
-      b.addEventListener("click", () => void (chosen.has(x.cell)
-        ? changeRefs({ remove_pose: x.cell }, [`pose_${x.cell}`])
-        : changeRefs({ add_pose: x.cell })));
+      // One pose added, by name: never the whole list as this page read
+      // it earlier. One that is sent takes no press.
+      b.disabled = !!v.approved || chosen.has(x.cell);
+      b.addEventListener("click", () => void changeRefs({ add_pose: x.cell }));
       row.append(b);
     }
     opts.after(row);
@@ -588,22 +615,34 @@ function render(v) {
       ol.append(li);
       continue;
     }
-    li.tabIndex = 0;
-    // The picked one has ui.css's pick outline (.tile.on).
-    li.className = `cand tile${c.sha256 === (picked ?? v.picked) ? " on" : ""}`;
+    // The picked one has ui.css's pick outline (.tile.on). An approved
+    // pose is locked: its candidates take no click and no key, so the
+    // outline stays on the approved one until UNLOCK.
+    li.className = `cand tile${v.approved ? " locked" : ""}${c.sha256 === (picked ?? v.picked) ? " on" : ""}`;
     const img = new Image();
     img.src = api(`/${encodeURIComponent(v.cell)}/${c.sha256}.png`);
     img.alt = `round ${c.round}`;
     li.append(img, t);
-    li.addEventListener("click", () => { picked = c.sha256; render(shown); });
+    if (v.approved) li.title = "This pose is approved and locked: UNLOCK it to pick another candidate";
+    else {
+      li.tabIndex = 0;
+      li.title = "Pick this candidate: APPROVE then takes it. Picking changes nothing yet";
+      li.addEventListener("click", () => { picked = c.sha256; render(shown); });
+    }
     ol.append(li);
   }
   drawResult(v);
   const m = v.making;
   $("pose-making").textContent = m?.state === "making" ? "MAKING..." : m?.state === "failed" ? `the last GENERATE failed: ${m.why ?? ""}` : "";
   $("pose-generate").disabled = !!v.approved || m?.state === "making";
+  $("pose-generate").title = v.approved
+    ? "This pose is approved and locked: UNLOCK it to make it again"
+    : "Keeps this prompt as the pose's and makes the pose again, alone, through gp theme generate: one paid call for each model ticked, in the run's ledger. Its result is a new candidate";
   const why = approveWhy(v, picked);
   $("pose-approve").disabled = !!why;
+  $("pose-approve").title = why
+    ? `APPROVE can't be pressed: ${why}`
+    : "Puts the picked candidate into the theme and locks the pose: no later round or fit changes it. No call is made";
   // UNLOCK opens an approved pose again, to redo it.
   let u = $("pose-unlock");
   if (!u) {
@@ -662,7 +701,7 @@ function drawFigureBox(v) {
   const off = !!v.approved || !v.original;
   for (const f of boxFields()) {
     f.disabled = off;
-    f.title = v.approved ? "UNLOCK the pose to change its figure box" : "";
+    f.title = v.approved ? "UNLOCK the pose to change its figure box" : "A whole number, in the original's own pixels";
   }
   $("pose-fb-set").disabled = off;
   $("pose-fb-clear").disabled = off || !v.figure_box;
@@ -736,12 +775,13 @@ function boxSays() {
     c.disabled = over;
     const why = over ? `over its ${num(limit)} characters` : "";
     l.querySelector(".why").textContent = why ? ` (${why})` : "";
-    l.title = over ? `${c.value} takes ${num(limit)} characters and this prompt has ${num(n)}: shorten it to tick ${c.value}` : "";
+    l.title = over ? `${c.value} takes ${num(limit)} characters and this prompt has ${num(n)}: shorten it to tick ${c.value}` : `Ticked, GENERATE sends this pose to ${c.value} too: one more paid call`;
   }
   const takes = ticked().filter((m) => limits[m] != null).map((m) => `${m} takes ${num(limits[m])}`);
   const len = $("pose-length");
   len.dataset.n = n;
   len.textContent = [`${num(n)} characters`, ...takes].join(" · ");
+  paidCounts();
 }
 
 /** For an approved pose, the words that made its picture (the picked
@@ -843,6 +883,7 @@ function sharedBox(v) {
     save.type = "button";
     save.id = "pose-description-save";
     save.className = "btn primary";
+    save.title = "Keeps this description for the character: every pose of the character sends it at its next call. No call is made";
     save.addEventListener("click", async () => {
       const name = shown?.character_record?.name;
       if (!name) return;
@@ -872,23 +913,25 @@ function sharedBox(v) {
  *  it named, and only their yes runs it, with `{anchor: true}`. */
 function whenSure(go, at = $("pose-making")) {
   $("pose-anchor-ask")?.remove();
-  const q = anchorAsk(shown);
+  const q = anchorAsk(shown, ticked().length);
   if (!q) return void go({});
   const ask = document.createElement("div");
   ask.id = "pose-anchor-ask";
   ask.dataset.cell = shown.cell;
   ask.className = "ask";
   ask.append(q.question);
-  const button = (text, then, kind = "") => {
+  const button = (text, title, then, kind = "") => {
     const b = document.createElement("button");
     b.type = "button";
-    b.textContent = text;
+    labelInto(b, text);
+    b.title = title;
     b.className = buttonClass(text, kind);
     b.addEventListener("click", then);
     ask.append(b);
+    return b;
   };
-  button(q.yes, () => { ask.remove(); void go(q.body); });
-  button(q.no, () => ask.remove(), "quiet");
+  button(q.yes, `Makes ${shown.cell} again: one paid call for each model ticked. The poses that follow it copy its new picture once you approve it`, () => { ask.remove(); void go(q.body); }).dataset.paid = "MAKE THE ANCHOR AGAIN";
+  button(q.no, `${shown.cell} is not made again: nothing is sent and nothing is paid`, () => ask.remove(), "quiet");
   at.after(ask);
 }
 

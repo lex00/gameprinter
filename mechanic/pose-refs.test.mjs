@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP } from "./pose-refs.js";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -72,7 +72,71 @@ test("a look anchor says how many poses follow it, and its GENERATE asks first",
   const ask = anchorAsk(anchor);
   assert.match(ask.question, /R01 is the look anchor of 2 poses: R02, R03\./);
   assert.deepEqual(ask.body, { anchor: true }, "the yes sends what the server asks for");
-  assert.deepEqual([ask.yes, ask.no], ["MAKE THE ANCHOR AGAIN (PAID)", "CANCEL"]);
+  // Its yes is a paid label with the count of calls, one for each model
+  // ticked; its no is the one word for declining what the page asks.
+  assert.deepEqual([ask.yes, ask.no], ["MAKE THE ANCHOR AGAIN · 1 CALL · PAID", "NO, LEAVE IT"]);
+  assert.equal(anchorAsk(anchor, 3).yes, "MAKE THE ANCHOR AGAIN · 3 CALLS · PAID");
+  assert.equal(ask.no, LEAVE);
+});
+
+// GitHub issue 115, landing 2: what spends money says so, with the count.
+test("a paid button's label says what it does, how many calls it makes and PAID, in one form", () => {
+  assert.equal(paidLabel("GENERATE", 1), "GENERATE · 1 CALL · PAID");
+  assert.equal(paidLabel("GENERATE", 2), "GENERATE · 2 CALLS · PAID");
+  assert.equal(paidLabel("UNLOCK AND GENERATE", 6), "UNLOCK AND GENERATE · 6 CALLS · PAID");
+  // No model ticked: the count says so, and the form is the same.
+  assert.equal(paidLabel("GENERATE", 0), "GENERATE · 0 CALLS · PAID");
+  // A button that only leads to the paid one makes no call and counts none.
+  assert.equal(paidLabel("MAKE IT AGAIN WITH TODAY'S WORDS"), "MAKE IT AGAIN WITH TODAY'S WORDS · PAID");
+  // Each is of the paid kind whatever kind was asked for, and its parts
+  // are what it does and the tab's word.
+  for (const n of [0, 1, 2]) {
+    const label = paidLabel("TRY ON THIS POSE", n);
+    assert.equal(buttonClass(label, "primary"), "btn paid");
+    assert.deepEqual(paidParts(label), [label.slice(0, -" · PAID".length), "PAID"]);
+  }
+  assert.deepEqual(paidParts("GENERATE · 2 CALLS · PAID"), ["GENERATE · 2 CALLS", "PAID"]);
+  assert.equal(paidParts("COPY PROMPT"), null);
+  assert.equal(paidParts("UNPAID"), null);
+  assert.equal(paidParts(null), null);
+});
+
+test("a paid label is written as what it does and a tab, its text the label whole", () => {
+  class Node {
+    constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.text = ""; }
+    set textContent(t) { this.text = String(t); this.children = []; }
+    get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
+    replaceChildren(...xs) { this.text = ""; this.children = xs; }
+  }
+  const was = globalThis.document;
+  globalThis.document = { createElement: (t) => new Node(t) };
+  try {
+    const b = labelInto(new Node("button"), paidLabel("GENERATE", 2));
+    assert.equal(b.textContent, "GENERATE · 2 CALLS · PAID");
+    assert.deepEqual(b.children.map((c) => [c.className, c.textContent]), [["what", "GENERATE · 2 CALLS"], ["sep", " · "], ["paid-tab", "PAID"]]);
+    // Written again with another count, it has the three parts once.
+    labelInto(b, paidLabel("GENERATE", 1));
+    assert.equal(b.textContent, "GENERATE · 1 CALL · PAID");
+    assert.equal(b.children.length, 3);
+    const plain = labelInto(new Node("button"), "APPROVE");
+    assert.equal(plain.textContent, "APPROVE");
+    assert.equal(plain.children.length, 0);
+  } finally { globalThis.document = was; }
+});
+
+test("REMOVE is the one way to take a reference off: what adds one takes no press while it is sent", () => {
+  assert.equal(sentWhy("outline"), "@outline is sent: REMOVE under its picture takes it off");
+  const anchor = { cell: "R01", anchor_of: ["R02"], refs: ["orig", "own"], own_on: true, own_can: true };
+  const on = ownControl(anchor);
+  assert.equal(on.on, true);
+  assert.equal(on.disabled, true);
+  assert.equal(on.why, sentWhy("own"));
+  // Off, it can be turned on; and its REMOVE is the reference's own.
+  assert.equal(ownControl({ ...anchor, own_on: false, refs: ["orig"] }).disabled, false);
+  assert.deepEqual(removal("own", anchor).body, { own: false });
+  // The two words the page's asks share.
+  assert.equal(LEAVE, "NO, LEAVE IT");
+  assert.equal(DROP, "DROP MY CHANGES");
 });
 
 test("a disabled APPROVE says why, and an enabled one says nothing", () => {

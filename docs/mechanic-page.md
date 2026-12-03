@@ -528,7 +528,7 @@ does). It leads with progress (owner, loop-page-progress-first):
   with no lines.
 - YOUR TURN, the screen page's, under it: each card still asking, with its
   clip and its answers (The card, below), and each row's question with its clip and its
-  ANSWER box; NOTHING NEEDS YOU when there is none.
+  box for words with SEND; NOTHING NEEDS YOU when there is none.
 - WHAT THE AGENTS ARE DOING, one heading, folded until clicked (kept in the
   browser), with the counts on it: rows in work, rows waiting, rows done
   today (`done_ms` on the scoreboard's endpoint). Open, it holds CARDS YOU
@@ -561,7 +561,7 @@ answered a card is under WHAT THE AGENTS ARE DOING), the
 loop's steps for this game that are the person's and have a button (PLAY
 FROM HERE: the row opens, its request's path plays to its frame, the model
 starts there and RECORD records into the row, so the clip goes to the step's
-row), and the rows' questions, each with an ANSWER box open beside it and
+row), and the rows' questions, each with a box for words and SEND open beside it and
 the clip it is about. A question is a worker's newest turn in the row's
 talk when it asks something and waits on the person (`gp mechanic say`;
 the clip it shows gets LOOK AT IT), its status line when that asks
@@ -727,10 +727,10 @@ for the page):
 | NO | `{answer: "no", words?}` | closed; nothing is done and the change is dropped | next, with the words for its worker to do it again |
 | KEEP IT AND FIX THIS | `{answer: "fix", words}` | closed; nothing lands and the change is kept | next at once, with the words and the kept change for its next worker to start from |
 | NOT NEEDED ANY MORE | `{answer: "not_needed", words?}` | closed | done at once, its note "closed from its card: not needed any more" with the words; no worker starts |
-| DUPLICATE OF (under MORE) | `{answer: "no", duplicate_of: ID}` | closed | in line, waiting on the other card's row |
+| A DUPLICATE OF... then ANSWER: NO, A DUPLICATE (under MORE) | `{answer: "no", duplicate_of: ID}` | closed | in line, waiting on the other card's row |
 
 KEEP IT AND FIX THIS... opens a box for words under the answers. Its own
-button, SEND: KEEP IT AND FIX THIS, stays off until something is written,
+button, ANSWER: KEEP IT AND FIX THIS, stays off until something is written,
 and the server refuses a `fix` with no words or for a card with no row, so
 the button is on a row's cards only: "fix this" needs a this, and a worker
 to take it up. YES, NO and NOT NEEDED ANY MORE take the box's words with
@@ -740,7 +740,12 @@ one the person can't close; a card with no row (the train's, one raised
 outside the loop) just closes. MORE opens the detail that crowded the
 card: what changes, what to expect, the checks and what was not checked
 (the parts of a gate's message), another card on the same lines, the
-command in full, the card's whole id and DUPLICATE OF; LESS closes it.
+command in full, the card's whole id and A DUPLICATE OF...; LESS closes it.
+Choosing a card in that list sends nothing: ANSWER: NO, A DUPLICATE beside
+it sends the NO, and is off until a card is chosen. The yes of a card that
+pays for pictures is of the paid kind and says what it pays, from the
+card's cost: YES, PAY ABOUT $1.20 FOR 6 PICTURES · PAID (`card-answer.js`,
+`paidYes`).
 
 What the person has open and typed on a card is kept apart from the page's
 elements (which box is open, its text, which MORE is open, which answer is
@@ -922,9 +927,14 @@ pointing at the figure in the game:
   (`pose_refs_change`), so a page opened before another change can't put
   back what that change took off; the page draws the pose again from the
   reply. A look taken off is kept as `false`, so a character's look
-  anchor doesn't come back in its place. Two dropdowns choose a look
+  anchor doesn't come back in its place. Two lists choose a look
   (another pose's picked result) and a face (a PNG in the run's `refs`
-  folder), and `{"add_pose": "R01"}` adds one other pose's original. The
+  folder), and `{"add_pose": "R01"}` adds one other pose's original.
+  REMOVE is the one way to take a reference off: a box that adds one is
+  ticked and takes no press while its reference is sent, an added pose's
+  thumbnail likewise, and the two lists have no line that takes a look or
+  a face off. Each list keeps what is chosen as it is chosen, which its
+  blue edge and SAVES WHEN CHOSEN beside it say. The
   pose's reply lists `dangling`: each `@tag` its prompt names that the
   call doesn't send. The page says so above the references before
   GENERATE, as the prompt is typed, and stops nothing. Where the prompt
@@ -1018,7 +1028,7 @@ pointing at the figure in the game:
   no `@look` itself, so only its words steer its style, and each pose
   that follows it copies its next approved picture. GENERATE on an
   anchor asks first, inline, naming those poses (MAKE THE ANCHOR AGAIN
-  (PAID), or CANCEL, which sends nothing); TRY ON THIS POSE and MAKE IT
+  · 1 CALL · PAID, or NO, LEAVE IT, which sends nothing); TRY ON THIS POSE and MAKE IT
   AGAIN WITH TODAY'S WORDS ask the same way. The route holds the same
   line: `POST api/poses/CELL/generate` on an anchor answers 409, keeping
   no words and making no call, unless its body has `"anchor": true`.
@@ -1136,7 +1146,7 @@ or `{scene}`).
 
 A shared band is read-only and offers three things. EDIT FOR ALL n opens
 the layer editor. CHANGE FOR THIS POSE ONLY opens a box holding the shared
-words; KEEP THESE WORDS FOR THIS POSE ONLY saves them as the pose's own
+words; KEEP FOR THIS POSE ONLY saves them as the pose's own
 (`own` with `{replace: {SLOT: text}}`), the band then reads THIS POSE'S
 OWN WORDS, and USE THE SHARED WORDS AGAIN takes them off. LEAVE OUT FOR
 THIS POSE drops the part from this pose's prompt (`{off: [SLOT]}`). Under
@@ -1168,7 +1178,7 @@ call. Opened from a pose it also has TRY ON THIS POSE, which keeps the
 words as the layer's draft (`prompts/draft`) and makes that one pose with
 them (`generate` with `try: KEY`, a paid call for each model ticked);
 KEEP FOR THIS POSE ONLY, which makes the draft the pose's own words
-(`CELL/keep-draft`); and DISCARD, which drops the draft. A draft changes
+(`CELL/keep-draft`); and DROP THE DRAFT, which drops the draft. A draft changes
 no pose's composed prompt. The band of the pose it was tried on says
 "DRAFT of GLOBAL, not saved: tried on this pose only" with a button that
 opens it.
@@ -1303,23 +1313,68 @@ The parts, each a class:
 |---|---|
 | `.btn` | A button: white outline on black, 28px tall |
 | `.btn.primary` | The next step: gold, filled |
-| `.btn.paid` | It spends money: a gold outline with a thick gold right end. A button has it exactly when its label holds PAID |
+| `.btn.paid` | It spends money: a gold outline around what it does, and PAID in a filled gold tab at its right end. A button has it exactly when its label holds PAID |
 | `.btn.danger` | It stops or drops something: red |
 | `.btn.quiet` | It can wait: muted |
 | `.btn.link` | It goes somewhere: underlined words, no box |
 | `.btn.s`, `.btn.l` | 22px, only inside a dense list or a band; 44px, a card's answers |
 | `.btn[aria-pressed="true"]`, `.btn.toggle.on`, `.seg .btn.on` | A button that stays pressed, inverted; `.seg` joins a row of them |
-| `.tile`, `.tile.on`, `.tile.ok` | A picture to press with its words under it (a sprite, a pose, a candidate, a choice); the picked one; an approved one |
+| `.tile`, `.tile.on`, `.tile.ok`, `.tile.locked` | A picture to press with its words under it (a sprite, a pose, a candidate, a choice); the picked one; an approved one; one that takes no press (a locked pose's candidate) |
 | `.card`, `.card.ask`, `.card.done`, `.card.info`, `.card.halt` | A box that asks or tells, in its tone |
 | `.row` | A compact card in a list |
 | `.panel`, `.panel.box`, `.panel-head`, `.panel-body` | A region of the page; with an outline; its head; its body, which scrolls on its own |
 | `.band`, `.band.own`, `.band.plain` | A label at the left edge with its words beside it, under a rule; this pose's own; one with no label column |
 | `.tag`, `.tag.ok`, `.tag.warn`, `.tag.ask`, `.tag.work` | One or two words in a thin outline, in a tone |
-| `.field`, `.field.quiet`, `.field.prose` | Where a person types or chooses; with a muted edge; prose at 16px |
+| `.field`, `.field.quiet`, `.field.prose` | Where a person types or chooses; with a muted edge; prose at 16px. A read-only one has a dashed muted edge and the default cursor |
+| `select.sends` | A list that keeps or sends what is chosen as it is chosen: a blue edge, with a `.tag.work` beside it that says so (SAVES WHEN CHOSEN) |
 | `.ask`, `.ask.line`, `.ask.line.strong` | A question in the page with its buttons, in the warn tone; as a line with only the left edge; bold |
 
 Every disabled button, select and input is dimmed to opacity 0.45 with
 the default cursor.
+
+### Words and warnings
+
+Landing 2 of issue 115 changed labels and added warnings, and moved
+nothing.
+
+A button that spends money says what it does, how many paid calls it
+makes and PAID, in one form: GENERATE · 2 CALLS · PAID. The count is the
+number of models ticked and follows the ticks (`pose-refs.js`,
+`paidLabel`; `pose-editor.js`, `paidCounts`, over every button with
+`data-paid`). GENERATE, UNLOCK AND GENERATE, TRY ON THIS POSE and MAKE
+THE ANCHOR AGAIN count; MAKE IT AGAIN WITH TODAY'S WORDS, which only asks,
+reads · PAID with no count. `labelInto` writes such a label as what it
+does and the tab.
+
+One word stands for one action:
+
+| Was | Is | Where | Why |
+|---|---|---|---|
+| GENERATE | GENERATE · N CALLS · PAID | the pose editor | it spends money |
+| UNLOCK AND GENERATE | UNLOCK AND GENERATE · N CALLS · PAID | the older-words ask | it spends money |
+| TRY ON THIS POSE (PAID) | TRY ON THIS POSE · N CALLS · PAID | the layer editor | one form for a paid label |
+| MAKE THE ANCHOR AGAIN (PAID) | MAKE THE ANCHOR AGAIN · N CALLS · PAID | the anchor's ask | the same |
+| MAKE IT AGAIN WITH TODAY'S WORDS (PAID) | MAKE IT AGAIN WITH TODAY'S WORDS · PAID | an approved pose made with older words | the same |
+| YES | YES, PAY COST · PAID | a paid-pictures card | the yes says what it pays |
+| LAND IT | MAKE ITS CARD | a quest-log row marked iterating | it makes the card; the card's YES, LAND IT lands |
+| MORE, LESS | SHOW ALL, SHOW LESS | a long sentence in a row or a turn | MORE is a card's detail only |
+| LOOK AT IT: CLIP N | SHOW CLIP N | a clip a turn of the talk names | LOOK AT IT sets up a row's or a card's judged clip |
+| SEND: KEEP IT AND FIX THIS | ANSWER: KEEP IT AND FIX THIS | a card's words box | SEND is words to an agent's talk, which answers no card |
+| ANSWER | SEND | the box beside a row's question | the same |
+| NO, A DUPLICATE OF... (sent when chosen) | A DUPLICATE OF... and ANSWER: NO, A DUPLICATE | a card's MORE | choosing no longer answers |
+| CANCEL | NO, LEAVE IT | the asks before a removal, an anchor's GENERATE, an older pose's remake and a step's objection | declining an ask |
+| CANCEL | DROP MY CHANGES | the box that words a part for one pose | it drops typed words, as the layer editor's does |
+| DISCARD | DROP THE DRAFT | the layer editor | it drops the kept draft, which DROP MY CHANGES does not |
+| KEEP THESE WORDS FOR THIS POSE ONLY | KEEP FOR THIS POSE ONLY | the same box | one label where a pose takes its own words |
+| EDIT | EDIT FOR ALL N | the PROMPTS list | the band's label for the same editor |
+
+CLOSE THE BOX keeps its label: it closes a card's words box and keeps the
+words. CLOSE closes the layer editor and asks first when words are typed.
+
+Every button has a title that says what it does and what it changes,
+"No call is made" among them where that is so. A locked pose's candidates
+take no click and no key (`.tile.locked`), and its read-only prompt box
+has the dashed edge.
 
 The rules a change to a page keeps:
 
@@ -1339,7 +1394,7 @@ The rules a change to a page keeps:
 third rule and for the tokens and classes; `scripts/web/check-mechanic.mjs`
 (`sharedLooks`) reads the first in the browser, on the screen page with a
 card, the loop's page, an open pose, the layer editor and the PROMPTS
-list, with every disabled button's opacity and cursor and, inside the
+list, with every button's title, a paid label's filled tab, every disabled button's opacity and cursor and, inside the
 pose editor and PROMPTS, that no style attribute holds a colour or a
 border.
 

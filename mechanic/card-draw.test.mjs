@@ -172,8 +172,22 @@ test("each control posts its own answer, and the page says what was done", async
   c = cards().find((x) => x.dataset.ask === "3-c");
   await ctl(c, "more").click();
   c = cards().find((x) => x.dataset.ask === "3-c");
+  // Choosing the other card sends nothing: the button beside the list
+  // does, and it is off until a card is chosen (GitHub issue 115).
+  const sentBefore = net.posts.length;
+  assert.equal(ctl(c, "duplicate-send").disabled, true, "no card chosen: the answer is off");
+  assert.equal(ctl(c, "duplicate-send").textContent, "ANSWER: NO, A DUPLICATE");
   await ctl(c, "duplicate").change("2-b"); await settle();
+  assert.equal(net.posts.length, sentBefore, "choosing a card sends nothing");
+  assert.equal(ctl(c, "duplicate-send").disabled, false);
+  // What is chosen stays through a redraw.
+  m.drawAsks();
+  c = cards().find((x) => x.dataset.ask === "3-c");
+  assert.equal(ctl(c, "duplicate").value, "2-b");
+  assert.equal(ctl(c, "duplicate-send").disabled, false);
+  await ctl(c, "duplicate-send").click(); await settle();
   assert.deepEqual(net.posts.at(-1), ["/api/asks/3-c", { answer: "no", duplicate_of: "2-b" }]);
+  c = cards().find((x) => x.dataset.ask === "3-c");
   await ctl(c, "no").click(); await settle();
   assert.deepEqual(net.posts.at(-1), ["/api/asks/3-c", { answer: "no" }]);
 });
@@ -189,12 +203,14 @@ test("answered, running, came-back, rowless and grouped cards draw", async () =>
     gate({ id: "9-i", short: "FFFF", came_back: { at_ms: now, why: "Your yes to this was not run." } }),
     { id: "10-j", short: "GGGG", kind: "TRAIN", command: "loop train", state: "open", made_ms: now, says: "Land 3 hand-ins.", argv: [] },
     gate({ id: "11-k", short: "HHHH", game: "hilltop", row: "hilltop/gate", clip: { id: "hilltop.a.001" } }),
+    { id: "12-l", short: "JJJJ", kind: "PAID PICTURES", command: "theme generate", game: "rooftop", state: "open", made_ms: now, line: "Pay for 6 pictures of rooftop", says: "Pay for 6 pictures.", cost: "about $1.20 for 6 pictures", argv: [],
+      buttons: [{ word: "YES", answer: "yes", title: "y" }, { word: "NO", answer: "no", title: "n" }, { word: "KEEP IT AND FIX THIS", answer: "fix", title: "f" }, { word: "NOT NEEDED ANY MORE", answer: "not_needed", title: "x" }] },
   ];
   net.posts.length = 0;
   net.reply = () => ({ ok: true, body: {} });
   await m.refreshAsks();
   const by = (id) => cards().find((x) => x.dataset.ask === id);
-  assert.equal(cards().length, 8);
+  assert.equal(cards().length, 9);
   assert.match(by("4-d").querySelector(".card-stands").textContent, /YOU SAID YES: WAITS, 2 OF 2/);
   assert.equal(ctl(by("4-d"), "yes"), undefined);
   assert.ok(ctl(by("4-d"), "more"));
@@ -204,6 +220,14 @@ test("answered, running, came-back, rowless and grouped cards draw", async () =>
   assert.ok(ctl(by("9-i"), "not_needed") && ctl(by("9-i"), "yes"));
   assert.equal(ctl(by("10-j"), "fix-open"), undefined, "no row: no KEEP IT AND FIX THIS");
   assert.equal(ctl(by("10-j"), "yes").textContent, "YES, LAND THEM");
+  assert.ok(ctl(by("10-j"), "yes").classList.contains("primary") && !ctl(by("10-j"), "yes").classList.contains("paid"));
+  // A card that pays for pictures: its yes says what it pays, is of the
+  // paid kind, and is written as what it does and the tab.
+  const yes = ctl(by("12-l"), "yes");
+  assert.equal(yes.textContent, "YES, PAY ABOUT $1.20 FOR 6 PICTURES · PAID");
+  assert.ok(yes.classList.contains("paid") && !yes.classList.contains("primary"), yes.className);
+  assert.deepEqual(yes.children.map((x) => [x.className, x.textContent]), [["what", "YES, PAY ABOUT $1.20 FOR 6 PICTURES"], ["sep", " · "], ["paid-tab", "PAID"]]);
+  assert.equal(ctl(by("12-l"), "no").textContent, "NO");
   assert.ok(ctl(by("10-j"), "not_needed"));
   assert.match(by("11-k").querySelector(".card-other").textContent, /FOR HILLTOP/);
   assert.match(by("5-e").querySelector(".card-question").textContent, /^--only a: /);

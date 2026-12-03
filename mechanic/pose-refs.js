@@ -6,6 +6,55 @@
 // control sends a value it read earlier for a field it isn't changing. A
 // prompt that names a reference the call doesn't send is said before
 // GENERATE (the sentence left behind when its reference was taken off).
+//
+// REMOVE is the one way to take a reference off (GitHub issue 115, landing
+// 2): the box, the list and the thumbnail that add one say it is sent and
+// take no press while it is (sentWhy). The words of a button that spends
+// money are made here too (paidLabel), with the count of calls it makes.
+
+/** Why a control that adds the reference `tag` takes no press while the
+ *  reference is sent: there is one way to take it off. */
+export function sentWhy(tag) {
+  return `@${tag} is sent: REMOVE under its picture takes it off`;
+}
+
+/** The word on the answer that declines a question the page asks before it
+ *  does something (a reference's sentence, an anchor's GENERATE, making an
+ *  approved pose again, halting the loop): nothing is sent and nothing
+ *  changes. One word for that one thing. */
+export const LEAVE = "NO, LEAVE IT";
+
+/** The word on what drops words typed and not saved. */
+export const DROP = "DROP MY CHANGES";
+
+/**
+ * The label of a button that spends money: what it does, how many paid
+ * calls it makes (one for each model ticked), and PAID, in one form:
+ * "GENERATE · 2 CALLS · PAID". With `calls` null it only leads to such a
+ * button and makes no call itself: "MAKE IT AGAIN · PAID".
+ */
+export function paidLabel(what, calls = null) {
+  const n = calls == null ? "" : ` · ${Number(calls) || 0} ${Number(calls) === 1 ? "CALL" : "CALLS"}`;
+  return `${what}${n} · PAID`;
+}
+
+/** A paid label in its two parts, what it does and the tab's word, or null
+ *  for a label that doesn't end in PAID after a dot. */
+export function paidParts(label) {
+  const m = /^(.*\S) · PAID$/s.exec(String(label ?? ""));
+  return m ? [m[1], "PAID"] : null;
+}
+
+/** Writes `label` on the button `b`: a paid label as what it does and the
+ *  filled tab (ui.css, .btn.paid), its text still the label whole; any
+ *  other as its text. */
+export function labelInto(b, label) {
+  const parts = paidParts(label);
+  if (!parts) { b.textContent = label; return b; }
+  const span = (cls, text) => { const s = document.createElement("span"); s.className = cls; s.textContent = text; return s; };
+  b.replaceChildren(span("what", parts[0]), span("sep", " · "), span("paid-tab", parts[1]));
+  return b;
+}
 
 /**
  * How the reference `tag` of the pose `v` (api/poses/CELL's reply) is taken
@@ -76,7 +125,8 @@ export function anchorWords(v) {
 export function ownControl(v) {
   if (!v?.own_on && !followers(v).length) return null;
   const why = v.approved ? "UNLOCK the pose to change its references"
-    : !v.own_on && !v.own_can ? "no approved or picked picture of its own yet: approve one first" : "";
+    : v.own_on ? sentWhy("own")
+    : !v.own_can ? "no approved or picked picture of its own yet: approve one first" : "";
   return {
     on: !!v.own_on,
     disabled: !!why,
@@ -99,20 +149,20 @@ export function recipeOf(v) {
  * What the person is asked before a GENERATE of a look anchor is sent: the
  * question, naming the poses that follow it, and the two answers. Null for
  * a pose no other follows, whose GENERATE is sent as ever. A yes sends the
- * call with `anchor: true`, which the server asks for.
+ * call with `anchor: true`, which the server asks for. `calls` is how many
+ * paid calls the yes makes (the models ticked), said on its label.
  */
-export function anchorAsk(v) {
+export function anchorAsk(v, calls = 1) {
   const f = followers(v);
   if (!f.length) return null;
   return {
     question: `${v.cell} is the look anchor of ${f.length} ${f.length === 1 ? "pose" : "poses"}: ${f.join(", ")}. A new picture here can come out in another style, and once approved ${f.length === 1 ? "that pose's" : "each of those poses'"} next call copies it as @look. `,
-    yes: "MAKE THE ANCHOR AGAIN (PAID)",
-    no: "CANCEL",
+    yes: paidLabel("MAKE THE ANCHOR AGAIN", calls),
+    no: LEAVE,
     body: { anchor: true },
   };
 }
 
-/** The references a prompt names, each @tag once, in order. */
 /** Why APPROVE can't be pressed, said beside it; "" when it can. */
 export function approveWhy(v, picked = null) {
   if (v?.approved) return "already approved: UNLOCK first";
@@ -155,6 +205,7 @@ export function typedBox(values) {
   return n;
 }
 
+/** The references a prompt names, each @tag once, in order. */
 export function tagsNamed(prompt) {
   const out = [];
   for (const m of String(prompt ?? "").matchAll(/(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]*)/g)) {
@@ -198,7 +249,7 @@ export function cutSentences(text, sentences) {
  * The classes of a button of the pose editor (ui.css): `btn`, its kind and
  * its size. A label that holds PAID is of the paid kind whatever was asked
  * for, and no other label is, so what spends money looks it and nothing
- * else does. `kind` is "", primary, danger, quiet or link; `size` is "", s
+ * else does (its label is written with labelInto, which gives it the tab). `kind` is "", primary, danger, quiet or link; `size` is "", s
  * or l.
  */
 export function buttonClass(label, kind = "", size = "") {

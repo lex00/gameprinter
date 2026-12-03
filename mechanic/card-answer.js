@@ -69,12 +69,23 @@ export function cardKind(a) {
   return command ? command.toUpperCase() : "YOUR YES";
 }
 
-/** The word on the yes of a card of `kind`: what the yes does. */
+/** The word on the yes of a card of `kind`: what the yes does. A card of
+ * paid pictures has its own (paidYes), which needs the card for its cost. */
 export function yesWord(kind) {
   if (kind === "POSE") return "YES, USE IT";
   if (kind === "GAME CHANGE" || kind === "TOOLS CHANGE") return "YES, LAND IT";
   if (kind === "TRAIN") return "YES, LAND THEM";
+  if (kind === "PAID PICTURES") return paidYes(null);
   return "YES";
+}
+
+/** The word on the yes of a card that pays for pictures (`a`, of kind
+ * PAID PICTURES): what it pays, from the card's cost ("about $1.20 for 6
+ * pictures"), and PAID, in the form every paid button has (GitHub issue
+ * 115). The yes read only YES while the cost stood in the card's words. */
+export function paidYes(a) {
+  const cost = String(a?.cost ?? "").trim().replace(/[.\s]+$/, "");
+  return `YES, PAY ${cost ? cost.toUpperCase() : "FOR THEM"} · PAID`;
 }
 
 /** Whether card `a` still asks: open, and nothing has run it. */
@@ -92,7 +103,9 @@ export const isAsking = (a) => !a?.ran && a?.state === "open";
  *
  * A card answered, running or finished offers no answer. The words come
  * from the server's list (`a.buttons`, gp_mcp::asks::buttons, the one list
- * gp's words about a card name too), else from the card's kind. */
+ * gp's words about a card name too), else from the card's kind; but the
+ * yes of a card that pays for pictures is the page's own (paidYes), since
+ * the server's is a plain YES. */
 export function cardControls(a) {
   const none = { yes: null, no: null, fix: null, notNeeded: null, more: true };
   if (!isAsking(a)) return none;
@@ -101,8 +114,11 @@ export function cardControls(a) {
     const b = given.get(answer);
     return { word: b?.word ?? word, answer, title: b?.title ?? title };
   };
+  const paid = cardKind(a) === "PAID PICTURES";
   return {
-    yes: of("yes", yesWord(cardKind(a)), "Let your agent do this, once"),
+    yes: paid
+      ? { word: paidYes(a), answer: "yes", title: `Lets your agent make this paid call, once${a.cost ? `: ${a.cost}` : ""}. The money is spent when it runs` }
+      : of("yes", yesWord(cardKind(a)), "Let your agent do this, once"),
     no: of("no", "NO", "Nothing is done and the change is dropped; with words, its row goes back to its worker"),
     fix: a.row ? of("fix", "KEEP IT AND FIX THIS", "Nothing lands and the change is kept: a worker takes up what you write") : null,
     notNeeded: of("not_needed", "NOT NEEDED ANY MORE", "Closes the card and its row with your words. No worker starts"),
