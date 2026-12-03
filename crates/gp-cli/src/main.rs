@@ -90,6 +90,7 @@ mod interp_draws;
 mod journeys;
 mod labels;
 mod labels_propose;
+mod ladder;
 mod laya;
 mod leads;
 mod level_edit;
@@ -218,6 +219,7 @@ mod theme_frame_words;
 mod theme_generate;
 mod theme_geometry;
 mod theme_kit;
+mod theme_ladder;
 mod theme_look;
 mod theme_look_cut;
 mod theme_look_item;
@@ -356,7 +358,10 @@ enum Cmd {
     /// How far along printing a game is: a ladder of nine stages from the
     /// ROM to the whole game played identically (docs/progress.md). With
     /// `--next`, where the port stands and the one next step, and who does
-    /// it.
+    /// it. With GAME/THEME, a ROM theme's ladder: each stage's count over
+    /// the theme's catalogue, what is not done, and the first unfinished
+    /// stage's next step, all derived on the call; with `--next`, only
+    /// that step. Given a subject, it writes nothing.
     Progress(progress::ProgressArgs),
     /// Lift a ROM's assets into files and pack them back.
     Assets {

@@ -40,10 +40,23 @@ pub(crate) const VERSION: &str = "progress 2";
 
 #[derive(Args, Debug, Clone)]
 pub struct ProgressArgs {
+    /// What to read the ladder of, and this form writes nothing. GAME/THEME
+    /// is a theme of a game in the games checkout, by their folders' names:
+    /// a ROM theme's ladder, each stage a question over the theme's
+    /// catalogue with its count, what is not done and the first unfinished
+    /// stage's next step, all derived on this call (docs/progress.md, "A
+    /// ROM theme's ladder"); with --next, only that step. A bare GAME is
+    /// the game, as --template GAME names it. It takes no --measure,
+    /// --write-ignore or --propose-mapping. Example: mosshop/chalk
+    #[arg(
+        value_name = "SUBJECT",
+        conflicts_with_all = ["template", "copy", "measure", "write_ignore", "propose_mapping"]
+    )]
+    pub subject: Option<String>,
     /// The game: a name in the games checkout, or a folder holding
     /// model.toml (game-printer's template). With `--next`, by default the
     /// game whose page was opened last.
-    #[arg(long, required_unless_present = "next")]
+    #[arg(long, required_unless_present_any = ["next", "subject"])]
     pub template: Option<String>,
     /// Where the port stands in a sentence, the one next step and who does
     /// it (the tools, your agent or you), up to two other steps, what runs
@@ -1571,13 +1584,24 @@ fn code_labels(path: Option<&Path>) -> BTreeMap<u16, String> {
 
 /// `gp progress`.
 pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Outcome> {
-    if args.next {
-        return crate::next::run(paths, args.template.as_deref(), args.copy.as_deref());
-    }
-    let template = args
-        .template
+    // A subject is a theme of a game (its ladder is the theme's), or the
+    // game itself, which reads exactly as --template GAME does.
+    if let Some((game, theme)) = args
+        .subject
         .as_deref()
-        .context("--template names the game")?;
+        .and_then(crate::theme_ladder::subject)
+    {
+        anyhow::ensure!(
+            args.run.is_none(),
+            "--run names a game's gp serve run; a theme's ladder ({game}/{theme}) reads the theme's own run folder"
+        );
+        return crate::theme_ladder::run(paths, game, theme, args.next);
+    }
+    let template = args.template.as_deref().or(args.subject.as_deref());
+    if args.next {
+        return crate::next::run(paths, template, args.copy.as_deref());
+    }
+    let template = template.context("--template names the game")?;
     let mut notes = Vec::new();
     let mut trial = None;
     if args.measure {
@@ -2178,4 +2202,45 @@ ids = [6]
             Some("walker")
         );
     }
+
+    /// GitHub issue 116, landing 2: `gp progress GAME` is the game's
+    /// ladder byte for byte as `gp progress --template GAME` prints it,
+    /// text and JSON, on Moss Hop's folder in this repo; and the ladder's
+    /// own words there are the ones it had.
+    #[test]
+    fn a_bare_game_reads_byte_for_byte_as_template_does() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/mosshop");
+        let game = game.to_str().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let p = crate::test_paths(&d.path().join("home"));
+        let args = |subject: Option<&str>, template: Option<&str>| ProgressArgs {
+            subject: subject.map(str::to_owned),
+            template: template.map(str::to_owned),
+            next: false,
+            copy: None,
+            run: None,
+            measure: false,
+            playthrough: None,
+            no_clips: false,
+            no_whole: false,
+            write_ignore: None,
+            propose_mapping: None,
+            module: None,
+            no_save: false,
+        };
+        let by_flag = run(&args(None, Some(game)), &p).unwrap();
+        let bare = run(&args(Some(game), None), &p).unwrap();
+        assert_eq!(bare.text, by_flag.text);
+        assert_eq!(bare.json, by_flag.json);
+        assert_eq!(bare.exit, by_flag.exit);
+        let text = by_flag.text.replace(game, "GAME");
+        assert_eq!(text, MOSSHOP, "{text}");
+        // Reading it kept nothing in the home.
+        assert!(!p.home.join("work").exists());
+    }
+
+    /// What `gp progress --template GAME` prints for Moss Hop's folder,
+    /// with the folder's path written GAME: the form whose code the
+    /// subject left as it was.
+    const MOSSHOP: &str = "Progress on GAME: 0 of 9 stages done\n1 Source              75%  mosshop: not yet the ROM found by its hash\n                         measure: gp roms add FILE (docs/sources.md)\n2 Memory map           -  not measured: needs a full playthrough played on the original\n                         measure: gp progress --template GAME --run RUN --measure (a run is the game, as gp serve names it)\n3 Objects            100%  1 of the model's 1 kinds of object are measured against the original\n                         the mapping has no [slots], so the kinds the ROM handles aren't counted\n4 Levels             100%  1 of the game's 1 levels are in the model\n                         starts: not known without --run\n5 Mechanics           86%  160 of the model's 184 facts cite the game's code\n                         missing-mechanic findings: not measured\n                         measure: gp solve --run GAME --missing\n6 Clips                -  code coverage not measured: needs the playthrough and the clips played on the original\n                         mutants: the game's corpus names none\n                         measure: gp progress --template GAME --run RUN --measure (a run is the game, as gp serve names it)\n7 Behaviour            -  not measured: no run's clips are scored\n                         measure: gp progress --template GAME --run RUN (a run is the game, as gp serve names it)\n8 Picture and sound    -  picture not measured: no clip has a screen score\n                         picture-gap groups: not measured (gp picture GAME --run RUN)\n                         sound: not measured (gp sound fidelity)\n                         measure: gp picture GAME --run RUN (gameprinter's serve keeps no screen score yet)\n9 Whole game           -  not measured: the playthrough isn't replayed on the rebuilt game yet\n                         measure: gp progress --template GAME --run RUN --measure (a run is the game, as gp serve names it)";
 }

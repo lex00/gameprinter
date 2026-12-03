@@ -288,7 +288,20 @@ struct Row {
     approved: bool,
     /// When it was approved, in ms since the epoch; 0 when not kept.
     approved_ms: u64,
+    /// An approved pose whose recipe lacks gp's version and nothing else
+    /// ([`LACKS_ONLY_GP`]): still incomplete, and counted apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lacks_only_gp: bool,
 }
+
+/// The note on a pose whose recipe has every field but gp's version and
+/// still has every picture it names. A candidate made before gp kept its
+/// version never recorded it and nothing can fill it in, while all the
+/// call was sent is kept, so such a pose is counted as one that can be
+/// made again, apart from the complete ones and with these words (GitHub
+/// issue 116, landing 2; `gp progress GAME/THEME` counts by the same
+/// rule).
+pub(crate) const LACKS_ONLY_GP: &str = "its recipe lacks only gp's version, which a candidate made before gp kept it never recorded: counted as one that can be made again, apart from the complete ones";
 
 /// One group of `--group-by`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,6 +326,10 @@ struct Report {
     by_state: BTreeMap<String, usize>,
     /// How many can be made again from what is kept: the complete ones.
     remake: usize,
+    /// How many more are poses whose recipe lacks only gp's version
+    /// ([`LACKS_ONLY_GP`]).
+    #[serde(default)]
+    remake_noted: usize,
     /// The filters given, in words; empty with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filters: Vec<String>,
@@ -680,6 +697,7 @@ fn pose_row(
             row.unknown.clone_from(&c.unknown);
             row.detail
                 .extend(c.missing.iter().map(|m| format!("no longer there: {m}")));
+            row.lacks_only_gp = c.recipe && c.missing.is_empty() && c.unknown == ["gp"];
         }
         None => row.state = State::Incomplete,
     }
@@ -818,6 +836,7 @@ fn rows(c: &Classes, run: Option<&Path>, run_note: &str) -> Vec<Row> {
                 used_by: Vec::new(),
                 approved: false,
                 approved_ms: 0,
+                lacks_only_gp: false,
             };
             let record = p
                 .element
@@ -925,6 +944,9 @@ fn row_text(r: &Row) -> String {
     if !r.unknown.is_empty() {
         line("unknown", r.unknown.join(", "));
     }
+    if r.lacks_only_gp {
+        line("note", LACKS_ONLY_GP.to_owned());
+    }
     line(
         "approved",
         match (r.approved, r.approved_ms) {
@@ -982,6 +1004,15 @@ fn text(rep: &Report) -> String {
     t.push_str(&format!(
         "{} of {} pictures can be made again from what is kept\n",
         rep.remake, rep.pictures
+    ));
+    t.push_str(&format!(
+        "{} of {} counting the {} whose recipe lacks only gp's version, which older candidates never recorded\n",
+        rep.remake + rep.remake_noted,
+        rep.pictures,
+        match rep.remake_noted {
+            1 => "1 pose's picture".to_owned(),
+            n => format!("{n} poses' pictures"),
+        }
     ));
     t.push_str(&match &rep.run {
         Some(run) => format!("poses read from {}\n", run.display()),
@@ -1067,6 +1098,7 @@ pub fn run(a: &CatalogueArgs, paths: &Paths) -> Result<Outcome> {
         by_class,
         by_state,
         remake: all.iter().filter(|r| r.state == State::Complete).count(),
+        remake_noted: all.iter().filter(|r| r.lacks_only_gp).count(),
         filters,
         group_by: a.group_by,
         groups: a.group_by.map(|by| groups(by, &shown)).unwrap_or_default(),
@@ -1077,8 +1109,34 @@ pub fn run(a: &CatalogueArgs, paths: &Paths) -> Result<Outcome> {
     Ok(Outcome::ok(serde_json::to_value(&rep)?, text))
 }
 
+/// The whole catalogue of a theme as its JSON, no filter and no grouping,
+/// from the folders named: what a reader inside gp asks its questions of
+/// (crate::theme_ladder). `run` None finds the run folder as the command
+/// does.
+pub(crate) fn read(
+    paths: &Paths,
+    game: &str,
+    theme: &str,
+    theme_dir: &Path,
+    src: &Path,
+    run: Option<&Path>,
+) -> Result<serde_json::Value> {
+    let a = CatalogueArgs {
+        game: game.to_owned(),
+        theme: theme.to_owned(),
+        class: None,
+        state: None,
+        stale: false,
+        group_by: None,
+        run: run.map(Path::to_owned),
+        src: Some(src.to_owned()),
+        theme_dir: Some(theme_dir.to_owned()),
+    };
+    Ok(self::run(&a, paths)?.json)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use gp_mcp::element::{Adopted, Approved, ApprovedOutput, Derived, Input, Output, Prompt};
@@ -1088,7 +1146,7 @@ mod tests {
     use super::*;
     use crate::theme_element::ElementCmd;
 
-    fn paths(d: &Path) -> Paths {
+    pub(crate) fn paths(d: &Path) -> Paths {
         let home = d.join("home");
         Paths {
             store: home.join("store"),
@@ -1098,7 +1156,7 @@ mod tests {
     }
 
     /// A PNG of one colour, `w` by `h`; its bytes' sha256.
-    fn png(p: &Path, w: u32, h: u32, c: [u8; 4]) -> String {
+    pub(crate) fn png(p: &Path, w: u32, h: u32, c: [u8; 4]) -> String {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         let mut img = Rgba::new(w, h);
         img.pixels.iter_mut().for_each(|x| *x = c);
@@ -1107,12 +1165,12 @@ mod tests {
         element::sha_of(&bytes)
     }
 
-    const GLOBAL: &str = "Bright pixel art.";
+    pub(crate) const GLOBAL: &str = "Bright pixel art.";
 
     /// An approved pose in the run with a candidate's picture and a
     /// recipe that lacks nothing; `edit` changes the recipe before it is
     /// written. Gives the candidate's sha256.
-    fn approved_pose(
+    pub(crate) fn approved_pose(
         run: &Path,
         cell: &str,
         character: &str,
@@ -1178,7 +1236,7 @@ mod tests {
     /// - art/sign.png: a building block a script makes, which is not run.
     /// - art/wall.png: adopted. art/shelf.png: adopted, and its record
     ///   says it is an item. art/cup.png: no record.
-    fn made_up(d: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    pub(crate) fn made_up(d: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let (theme, src, run) = (d.join("theme"), d.join("src"), d.join("run"));
         let names = [
             "hero", "guest", "lamp", "tile", "sign", "wall", "shelf", "cup",
@@ -1452,20 +1510,21 @@ mod tests {
         let o = super::run(&args(&theme, &src, &run), &paths(d.path())).unwrap();
         assert_eq!(o.exit, 0);
         let rep = report(&o);
-        let head: Vec<&str> = o.text.lines().take(5).collect();
+        let head: Vec<&str> = o.text.lines().take(6).collect();
         assert_eq!(
-            head[..4],
+            head[..5],
             [
                 "8 pictures art.txt draws",
                 "by class: 2 pose; 2 item; 2 building block; 2 unknown",
                 "by recipe state: 2 complete; 1 incomplete; 1 recorded, not rebuilt; 1 differs; 2 adopted; 1 none",
                 "2 of 8 pictures can be made again from what is kept",
+                "2 of 8 counting the 0 poses' pictures whose recipe lacks only gp's version, which older candidates never recorded",
             ],
             "{}",
             o.text
         );
-        assert_eq!(head[4], format!("poses read from {}", run.display()));
-        assert_eq!(rep.remake, 2);
+        assert_eq!(head[5], format!("poses read from {}", run.display()));
+        assert_eq!((rep.remake, rep.remake_noted), (2, 0));
         assert_eq!(rep.by_class["block"], 2);
         assert_eq!(rep.by_state["recorded"], 1);
         // In art.txt's order.
@@ -1734,6 +1793,72 @@ mod tests {
             a.state = Some(State::Complete);
         });
         assert_eq!(keys(&rep), want(&[("pose", 1), ("item", 1)]));
+    }
+
+    /// GitHub issue 116, landing 2: an approved pose whose recipe lacks
+    /// gp's version and nothing else is still incomplete, and is counted
+    /// apart on a second line as one that can be made again, with the
+    /// note on its row. Another unknown field, or a picture the recipe
+    /// names that the run no longer has, takes it out of that count.
+    #[test]
+    fn a_pose_that_lacks_only_gps_version_is_counted_apart_with_a_note() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let p = paths(d.path());
+        let counts = || {
+            let o = super::run(&args(&theme, &src, &run), &p).unwrap();
+            let lines: Vec<String> = o.text.lines().skip(3).take(2).map(str::to_owned).collect();
+            (report(&o), o.text.clone(), lines)
+        };
+        let recipe = |edit: &dyn Fn(&mut ApprovedRecipe)| {
+            let mut r = pose::read(&run, "R02").unwrap();
+            edit(r.approved_recipe.as_mut().unwrap());
+            pose::write(&run, &r).unwrap();
+        };
+        // The guest's settings and gp are unknown: not the note's case.
+        let (rep, text, _) = counts();
+        assert!(!row(&rep, "guest").lacks_only_gp);
+        assert!(!text.contains("  note: "), "{text}");
+        // Its settings known: only gp's version is unknown.
+        recipe(&|a| a.settings = Kept::Is(BTreeMap::new()));
+        let (rep, text, lines) = counts();
+        let guest = row(&rep, "guest");
+        assert_eq!(guest.state, State::Incomplete);
+        assert_eq!(guest.unknown, ["gp"]);
+        assert!(guest.lacks_only_gp);
+        assert_eq!((rep.remake, rep.remake_noted), (2, 1));
+        assert_eq!(
+            lines,
+            [
+                "2 of 8 pictures can be made again from what is kept",
+                "3 of 8 counting the 1 pose's picture whose recipe lacks only gp's version, which older candidates never recorded",
+            ]
+        );
+        assert!(
+            text.contains(&format!("  unknown: gp\n  note: {LACKS_ONLY_GP}\n")),
+            "{text}"
+        );
+        assert_eq!(rep.by_state["complete"], 2, "the strict count is unchanged");
+        // The text is still written from the JSON alone.
+        let o = super::run(&args(&theme, &src, &run), &p).unwrap();
+        assert_eq!(super::text(&report(&o)), o.text);
+        // Its model unknown too: more than gp's version.
+        recipe(&|a| a.model = pose::UNKNOWN.into());
+        let (rep, _, lines) = counts();
+        assert!(!row(&rep, "guest").lacks_only_gp);
+        assert_eq!(rep.remake_noted, 0);
+        assert!(
+            lines[1].starts_with("2 of 8 counting the 0 poses' pictures"),
+            "{lines:?}"
+        );
+        // Only gp unknown again, and its approved picture gone.
+        recipe(&|a| a.model = "seedream5.5".into());
+        assert_eq!(counts().0.remake_noted, 1);
+        let sha = pose::read(&run, "R02").unwrap().picked;
+        fs::remove_file(pose::picture(&run, "R02", &sha)).unwrap();
+        let (rep, _, _) = counts();
+        assert!(!row(&rep, "guest").lacks_only_gp);
+        assert_eq!((rep.remake, rep.remake_noted), (2, 0));
     }
 
     /// The JSON is the report the text is written from: read back from

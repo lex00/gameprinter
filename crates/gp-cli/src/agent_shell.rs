@@ -267,6 +267,52 @@ mod tests {
         }
     }
 
+    /// GitHub issue 116, landing 2: gp progress with its subject (a
+    /// theme's ladder, or a game's) is a read, with --next too, so an
+    /// agent's shell runs it; the command without one is the write it
+    /// was, and a subject is refused beside each of the writing flags.
+    #[test]
+    fn progress_with_a_subject_is_a_read() {
+        for argv in [
+            &["gp", "progress", "mosshop/hilltop"][..],
+            &["gp", "progress", "mosshop/hilltop", "--next"],
+            &["gp", "progress", "mosshop"],
+            &["gp", "progress", "mosshop", "--next"],
+        ] {
+            let (name, d) = decided(argv);
+            assert_eq!(name, "progress");
+            assert_eq!(d, Decision::Run { writes: false }, "{argv:?}");
+            assert_eq!(refusal(&name, &d, true), None, "{argv:?}");
+        }
+        for argv in [
+            &["gp", "progress", "--template", "mosshop"][..],
+            &["gp", "progress", "--next"],
+            &[
+                "gp",
+                "progress",
+                "--template",
+                "mosshop",
+                "--run",
+                "mosshop",
+                "--measure",
+            ],
+        ] {
+            let (_, d) = decided(argv);
+            assert_ne!(d, Decision::Run { writes: false }, "{argv:?}");
+        }
+        let cmd = <crate::Cli as clap::CommandFactory>::command();
+        for flags in [
+            &["--measure"][..],
+            &["--write-ignore", "m.toml"],
+            &["--propose-mapping", "p.toml"],
+            &["--template", "mosshop"],
+            &["--next", "--copy", "clay"],
+        ] {
+            let argv = [&["gp", "progress", "mosshop/hilltop"][..], flags].concat();
+            assert!(cmd.clone().try_get_matches_from(&argv).is_err(), "{argv:?}");
+        }
+    }
+
     /// Each flag that makes a write a read is one its command has, and its
     /// help says the call writes nothing.
     #[test]
@@ -285,7 +331,13 @@ mod tests {
                     .iter()
                     .find(|a| a["name"] == *f)
                     .unwrap_or_else(|| panic!("gp {path} has no --{f}"));
-                assert_eq!(arg["kind"], "switch", "gp {path} --{f}");
+                // A switch, or the argument a form of the command is
+                // given by (gp progress SUBJECT), which clap refuses
+                // beside the command's writing flags.
+                assert!(
+                    arg["kind"] == "switch" || !arg["position"].is_null(),
+                    "gp {path} --{f}"
+                );
                 let help = arg["help"].as_str().unwrap_or("").to_lowercase();
                 assert!(
                     [

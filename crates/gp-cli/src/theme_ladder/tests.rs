@@ -1,0 +1,774 @@
+//! A ROM theme's ladder on a made-up theme (crate::theme_catalogue's, in
+//! a made-up games checkout and home in a temp folder): no ROM, no call.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use gp_mcp::pose::Kept;
+use gp_mcp::{element, layers};
+use serde_json::json;
+
+use super::*;
+use crate::theme_catalogue::tests as cat;
+use crate::theme_element::ElementCmd;
+
+const G: &str = "mosshop";
+const T: &str = "hilltop";
+
+/// The catalogue's made-up theme where gp finds a theme: the games
+/// checkout's GAME/themes/THEME/theme and THEME-src, and the run folder
+/// in the home.
+///
+/// Eight pictures: two approved poses (hero, pose R01, a complete recipe;
+/// guest, pose R02, whose recipe's settings and gp are unknown and whose
+/// look is R01), an item with an approved prompt record (lamp), a
+/// building block whose input changed (tile), one a script makes (sign),
+/// two adopted pictures (wall; shelf, whose record says item) and one
+/// with no record (cup).
+struct Made {
+    _d: tempfile::TempDir,
+    paths: Paths,
+    games: PathBuf,
+    theme: PathBuf,
+    src: PathBuf,
+    run: PathBuf,
+}
+
+fn made() -> Made {
+    let d = tempfile::tempdir().unwrap();
+    let (theme0, src0, run0) = cat::made_up(d.path());
+    let paths = cat::paths(d.path());
+    let games = d.path().join("games");
+    let themes = games.join(G).join("themes");
+    let (theme, src) = folders(&games, G, T);
+    let run = pose::run_dir(&paths.home, G, T);
+    fs::create_dir_all(themes.join(T)).unwrap();
+    fs::create_dir_all(run.parent().unwrap()).unwrap();
+    fs::write(games.join(G).join("package.toml"), "").unwrap();
+    fs::rename(theme0, &theme).unwrap();
+    fs::rename(src0, &src).unwrap();
+    fs::rename(run0, &run).unwrap();
+    Made {
+        _d: d,
+        paths,
+        games,
+        theme,
+        src,
+        run,
+    }
+}
+
+impl Made {
+    fn ladder(&self) -> Ladder {
+        derive(&self.paths, &self.games, G, T, None).unwrap()
+    }
+
+    /// Sets whether pose `cell` is approved.
+    fn approve(&self, cell: &str, on: bool) {
+        let mut r = pose::read(&self.run, cell).unwrap();
+        r.approved = on;
+        pose::write(&self.run, &r).unwrap();
+    }
+
+    /// An adopted record for every picture that has none.
+    fn adopt_the_rest(&self) {
+        let cmd = ElementCmd::Adopt {
+            game: G.into(),
+            theme: T.into(),
+            files: Vec::new(),
+            id: None,
+            why: None,
+            made_by: None,
+            all_unrecorded: true,
+            write: true,
+            src: Some(self.src.clone()),
+            theme_dir: Some(self.theme.clone()),
+        };
+        assert_eq!(
+            crate::theme_element::run(&cmd, &self.paths).unwrap().exit,
+            0
+        );
+    }
+
+    /// The guest's recipe with its settings known, so that only gp's
+    /// version is unknown.
+    fn guest_lacks_only_gp(&self) {
+        let mut r = pose::read(&self.run, "R02").unwrap();
+        let a = r.approved_recipe.as_mut().unwrap();
+        a.settings = Kept::Is(BTreeMap::from([("ratio".to_owned(), "1:1".to_owned())]));
+        assert_eq!(a.unknown(), ["gp"]);
+        pose::write(&self.run, &r).unwrap();
+    }
+}
+
+fn stage<'a>(l: &'a Ladder, key: &str) -> &'a Stage {
+    l.stages
+        .iter()
+        .find(|s| s.key == key)
+        .unwrap_or_else(|| panic!("no stage {key}"))
+}
+
+/// A stage's count and whether it is finished.
+fn at(l: &Ladder, key: &str) -> (usize, usize, bool) {
+    let s = stage(l, key);
+    assert!(s.measured, "{key} is not measured");
+    (s.done, s.total, s.finished)
+}
+
+fn first(l: &Ladder) -> &str {
+    l.first_unfinished.as_deref().unwrap_or("none")
+}
+
+fn next(l: &Ladder) -> &Next {
+    l.next.as_ref().expect("a next step")
+}
+
+/// GitHub issue 116, landing 2: the made-up theme taken up the ladder a
+/// stage at a time. At each point the first unfinished stage, its count
+/// and its one step (who, the command or the page, why) are what the
+/// theme's data gives, and the stages before it are done.
+#[test]
+fn a_theme_at_each_point_up_the_ladder_gives_its_first_unfinished_stage_count_and_step() {
+    let m = made();
+
+    // As made: one picture has no record.
+    let l = m.ladder();
+    assert_eq!(l.subject, "mosshop/hilltop");
+    assert_eq!(l.kind, "rom theme");
+    assert_eq!(
+        l.stages.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        STAGES.map(|(k, _)| k)
+    );
+    assert_eq!(first(&l), "catalogue");
+    assert_eq!(at(&l, "catalogue"), (7, 8, false));
+    assert_eq!(stage(&l, "catalogue").not_done, ["art/cup.png: no record"]);
+    assert_eq!(
+        stage(&l, "catalogue").notes,
+        ["2 pose, 2 item, 2 building block, 1 of unknown class with an adopted record"]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some(
+            "gp theme element new mosshop hilltop ID --kind derived --out FILE --write, or gp theme element adopt mosshop hilltop FILE --write"
+        )
+    );
+    assert_eq!(
+        n.why,
+        "1 picture art.txt draws has no record, so nothing says what made it; the first is art/cup.png."
+    );
+    // Only an unfinished stage has a step, and the ladder's is the first's.
+    assert_eq!(stage(&l, "catalogue").next.as_ref(), Some(n));
+    assert!(stage(&l, "look").next.is_none());
+
+    // The cup adopted: every picture has a record. The look anchor not
+    // approved: no character has an approved look.
+    m.adopt_the_rest();
+    m.approve("R01", false);
+    let l = m.ladder();
+    assert_eq!(at(&l, "catalogue"), (8, 8, true));
+    assert_eq!(first(&l), "look");
+    assert_eq!(at(&l, "look"), (0, 2, false));
+    assert_eq!(
+        stage(&l, "look").not_done,
+        [
+            "guest: its look anchor, pose R01, is not approved",
+            "hero: its look anchor, pose R01, is not approved"
+        ]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Person);
+    assert_eq!(
+        n.says,
+        "Approve guest's look anchor, pose R01: GENERATE, pick a candidate, APPROVE."
+    );
+    assert_eq!(n.cli, None);
+    assert_eq!(
+        n.page.as_deref(),
+        Some("gp serve's page for mosshop with the theme hilltop picked: POSES, pose R01")
+    );
+    assert!(
+        n.why.ends_with("0 of 2 characters have an approved one."),
+        "{}",
+        n.why
+    );
+
+    // The anchor approved and its follower not: the look is decided, a
+    // pose's picture is open.
+    m.approve("R01", true);
+    m.approve("R02", false);
+    let l = m.ladder();
+    assert_eq!(at(&l, "look"), (2, 2, true));
+    assert_eq!(first(&l), "characters");
+    assert_eq!(at(&l, "characters"), (1, 2, false));
+    assert_eq!(
+        stage(&l, "characters").not_done,
+        ["art/guest.png (pose R02): not approved"]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Person);
+    assert_eq!(
+        n.says,
+        "Approve pose R02: GENERATE, pick a candidate, APPROVE."
+    );
+    assert!(n.page.as_deref().unwrap().ends_with("POSES, pose R02"));
+    // Only approved poses have a recipe to ask for.
+    assert_eq!(at(&l, "recipes"), (1, 1, true));
+
+    // Both approved: the guest's recipe lacks its settings and gp.
+    m.approve("R02", true);
+    let l = m.ladder();
+    assert_eq!(at(&l, "characters"), (2, 2, true));
+    assert_eq!(first(&l), "recipes");
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert_eq!(
+        stage(&l, "recipes").not_done,
+        ["pose R02: unknown settings, gp"]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Gp);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some("gp theme pose recipe-fill mosshop hilltop --write")
+    );
+    assert_eq!(
+        n.why,
+        "1 of 2 approved poses' recipes lack more than gp's version; the first is pose R02: unknown settings, gp."
+    );
+
+    // The settings known: the recipes are done, and an item is adopted.
+    m.guest_lacks_only_gp();
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (2, 2, true));
+    assert_eq!(first(&l), "items");
+    assert_eq!(at(&l, "items"), (1, 2, false));
+    assert_eq!(
+        stage(&l, "items").not_done,
+        ["art/shelf.png (element shelf): its record's source is adopted, not a prompt"]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some(
+            "gp theme element new mosshop hilltop shelf --kind prompt --like art/shelf.png --write, then gp theme element generate mosshop hilltop shelf, then gp theme element candidates mosshop hilltop shelf, then gp theme element approve mosshop hilltop shelf --write"
+        )
+    );
+    assert!(
+        n.says
+            .starts_with("Give item shelf a prompt record in place of the one it has"),
+        "{}",
+        n.says
+    );
+
+    // The shelf no item, and the lamp's prompt record not approved: the
+    // step makes it and approves a candidate.
+    let mut shelf = element::read(&m.src, "shelf").unwrap();
+    shelf.class = None;
+    element::write(&m.src, &shelf).unwrap();
+    let lamp = element::read(&m.src, "lamp").unwrap();
+    let mut open = lamp.clone();
+    open.approved = None;
+    element::write(&m.src, &open).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "items"), (0, 1, false));
+    assert_eq!(
+        stage(&l, "items").not_done,
+        ["art/lamp.png (element lamp): its prompt record is not approved"]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some(
+            "gp theme element generate mosshop hilltop lamp, then gp theme element candidates mosshop hilltop lamp, then gp theme element approve mosshop hilltop lamp --write"
+        )
+    );
+    assert!(n.says.contains("asks for the person's yes"), "{}", n.says);
+
+    // The lamp approved as it was: the building blocks do not rebuild.
+    element::write(&m.src, &lamp).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "items"), (1, 1, true));
+    assert_eq!(first(&l), "blocks");
+    assert_eq!(at(&l, "blocks"), (0, 2, false));
+    let left = &stage(&l, "blocks").not_done;
+    assert!(
+        left[0].starts_with("art/tile.png (element tile): differs: 64 pixels differ (100%)"),
+        "{left:?}"
+    );
+    assert!(
+        left[1].starts_with("art/sign.png (element sign): recorded: its script was not run"),
+        "{left:?}"
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some("gp theme element build mosshop hilltop tile")
+    );
+    // The tile's input as it was at its build: it rebuilds, and the
+    // script's picture is the one left, with the step that runs a script.
+    fs::copy(m.theme.join("art/tile.png"), m.src.join("swatch.png")).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "blocks"), (1, 2, false));
+    let n = next(&l);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some("gp theme element check mosshop hilltop --only sign --run-scripts")
+    );
+    assert!(n.says.contains("asks for the person's yes"), "{}", n.says);
+
+    // The sign adopted in place of its script's record: the blocks are
+    // done. The global words saved again: both poses were made from the
+    // old ones.
+    fs::remove_file(element::record_path(&m.src, "sign")).unwrap();
+    m.adopt_the_rest();
+    layers::save(&m.run, "global", "Soft chalk.", "person").unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "blocks"), (1, 1, true));
+    assert_eq!(first(&l), "stale");
+    assert_eq!(at(&l, "stale"), (6, 8, false));
+    let left = &stage(&l, "stale").not_done;
+    assert_eq!(left.len(), 2);
+    assert!(
+        left[0].starts_with(
+            "art/hero.png (pose R01): layer global changed since its approved picture"
+        ),
+        "{left:?}"
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Person);
+    assert_eq!(
+        n.says,
+        "Make pose R01 again with its words and look as they are now, and approve the result."
+    );
+    assert!(n.page.as_deref().unwrap().ends_with("POSES, pose R01"));
+
+    // The words as they were: nothing is stale, and what is left is the
+    // pictures gp cannot make again.
+    layers::save(&m.run, "global", cat::GLOBAL, "person").unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "stale"), (8, 8, true));
+    assert_eq!(first(&l), "rebuilds");
+    assert_eq!(at(&l, "rebuilds"), (4, 8, false));
+    assert_eq!(
+        stage(&l, "rebuilds").not_done,
+        [
+            "art/sign.png (element sign): adopted",
+            "art/wall.png (element wall): adopted",
+            "art/shelf.png (element shelf): adopted",
+            "art/cup.png (element cup): adopted",
+        ]
+    );
+    let n = next(&l);
+    assert_eq!(n.who, Who::Agent);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some(
+            "gp theme catalogue mosshop hilltop --state adopted, then gp theme element new mosshop hilltop ID --kind derived --out FILE --write, then gp theme element build mosshop hilltop ID --write"
+        )
+    );
+    assert_eq!(
+        n.why,
+        "4 of 8 pictures can be made again; the first that cannot is art/sign.png: adopted."
+    );
+    // Seven measured stages are done, one is not, four are not measured.
+    let text = crate::ladder::text(&l);
+    assert!(
+        text.starts_with(
+            "mosshop/hilltop: a rom theme's ladder, 12 stages (7 done, 1 not done, 4 not measured yet)\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nFirst unfinished: 8. Rebuilds, 4 of 8 pictures.\nNext (your agent): List the pictures in state adopted"),
+        "{text}"
+    );
+}
+
+/// The rule for gp's version: an approved pose whose recipe's only
+/// unknown field is gp's version counts as done in Recipes and as one
+/// that can be made again in Rebuilds, apart from the complete ones, and
+/// both numbers are printed, by the ladder and by the catalogue's own
+/// line. Any other unknown field blocks, and so does a picture the recipe
+/// names that the run no longer has.
+#[test]
+fn a_recipe_that_lacks_only_gps_version_counts_with_a_note_and_both_numbers_are_printed() {
+    let m = made();
+    let catalogue = || {
+        let v = crate::theme_catalogue::read(&m.paths, G, T, &m.theme, &m.src, None).unwrap();
+        let rows = v["rows"].as_array().unwrap().clone();
+        let guest = rows
+            .into_iter()
+            .find(|r| r["file"] == "art/guest.png")
+            .unwrap();
+        (v, guest)
+    };
+    // Settings and gp unknown: not the note's case.
+    let (v, guest) = catalogue();
+    assert_eq!(
+        (v["remake"].as_u64(), v["remake_noted"].as_u64()),
+        (Some(2), Some(0))
+    );
+    assert_eq!(guest["state"], "incomplete");
+    assert!(guest.get("lacks_only_gp").is_none(), "{guest}");
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    assert_eq!(
+        stage(&l, "recipes").notes[0],
+        "strict, every field known: 1 of 2; counting the 0 whose only unknown field is gp's version: 1 of 2"
+    );
+    assert_eq!(at(&l, "rebuilds"), (2, 8, false));
+
+    // Only gp unknown: counted, with the note, and both numbers.
+    m.guest_lacks_only_gp();
+    let (v, guest) = catalogue();
+    assert_eq!(
+        (v["remake"].as_u64(), v["remake_noted"].as_u64()),
+        (Some(2), Some(1))
+    );
+    assert_eq!(guest["state"], "incomplete", "the strict state is kept");
+    assert_eq!(guest["lacks_only_gp"], true);
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (2, 2, true));
+    assert_eq!(
+        stage(&l, "recipes").notes,
+        [
+            "strict, every field known: 1 of 2; counting the 1 whose only unknown field is gp's version: 2 of 2",
+            "a recipe whose only unknown field is gp's version counts as done: a candidate made before gp kept its version never recorded it and nothing can fill it in. Any other unknown field, and a picture the recipe names that the run no longer has, blocks",
+        ]
+    );
+    assert_eq!(at(&l, "rebuilds"), (3, 8, false));
+    assert_eq!(
+        stage(&l, "rebuilds").notes[0],
+        "strict, as the catalogue counts complete: 2 of 8; counting the 1 pose's picture whose recipe lacks only gp's version: 3 of 8"
+    );
+    assert!(
+        !stage(&l, "rebuilds")
+            .not_done
+            .iter()
+            .any(|n| n.contains("guest")),
+        "{:?}",
+        stage(&l, "rebuilds").not_done
+    );
+    let text = crate::ladder::text(&l);
+    for line in [
+        " 4. Recipes: 2 of 2 approved poses, done",
+        "    note: strict, every field known: 1 of 2; counting the 1 whose only unknown field is gp's version: 2 of 2",
+        " 8. Rebuilds: 3 of 8 pictures, not done",
+        "    note: strict, as the catalogue counts complete: 2 of 8; counting the 1 pose's picture whose recipe lacks only gp's version: 3 of 8",
+    ] {
+        assert!(
+            text.lines().any(|l| l == line),
+            "no line {line:?} in\n{text}"
+        );
+    }
+
+    // The approved picture gone from the run: gp's version is no longer
+    // all it lacks, and nothing fills a picture in.
+    let sha = pose::read(&m.run, "R02").unwrap().picked;
+    fs::remove_file(pose::picture(&m.run, "R02", &sha)).unwrap();
+    let (v, guest) = catalogue();
+    assert_eq!(v["remake_noted"].as_u64(), Some(0));
+    assert!(guest.get("lacks_only_gp").is_none(), "{guest}");
+    let l = m.ladder();
+    assert_eq!(at(&l, "recipes"), (1, 2, false));
+    let left = &stage(&l, "recipes").not_done;
+    assert!(
+        left[0].starts_with("pose R02: unknown gp; no longer there: the approved picture ("),
+        "{left:?}"
+    );
+    // recipe-fill still has a field to try for.
+    assert_eq!(stage(&l, "recipes").next.as_ref().unwrap().who, Who::Gp);
+}
+
+/// A stage nothing answers says not measured yet with what would measure
+/// it, has no count and no step, and is never the first unfinished one.
+/// Without a run folder the three stages that ask the poses say so too,
+/// and the ladder goes on from what the catalogue alone answers.
+#[test]
+fn a_stage_with_no_data_says_not_measured_yet_and_what_would_measure_it() {
+    let m = made();
+    let l = m.ladder();
+    for (key, would) in [
+        (
+            "sound",
+            "A record with a recipe for each sound role would measure it",
+        ),
+        (
+            "in_game",
+            "Checks graded against the approved poses' candidates would measure it",
+        ),
+        ("played", "Reports as records and an ACCEPT on a version"),
+        (
+            "published",
+            "A read of the index against the theme's files would measure it",
+        ),
+    ] {
+        let s = stage(&l, key);
+        assert!(!s.measured && !s.finished, "{key}");
+        assert_eq!((s.done, s.total), (0, 0), "{key}");
+        assert!(s.next.is_none() && s.not_done.is_empty(), "{key}");
+        assert!(s.not_measured.contains(would), "{key}: {}", s.not_measured);
+        assert_eq!(s.count(), "not measured yet");
+    }
+    let text = crate::ladder::text(&l);
+    assert!(
+        text.contains(
+            "\n11. Played: not measured yet\n    asks: did the owner play the theme and accept this version, with no report open?\n    nothing records the owner's acceptance of a theme as played: no report is kept as data and no accept names a theme version."
+        ),
+        "{text}"
+    );
+
+    // No run folder: the poses' stages are not measured, with why.
+    m.adopt_the_rest();
+    let away = m.run.with_file_name("away");
+    fs::rename(&m.run, &away).unwrap();
+    let l = m.ladder();
+    for key in ["look", "characters", "recipes"] {
+        let s = stage(&l, key);
+        assert!(!s.measured, "{key}");
+        assert!(
+            s.not_measured
+                .starts_with("no run folder was read (neither ")
+                && s.not_measured.ends_with("(pose-run), would measure it."),
+            "{key}: {}",
+            s.not_measured
+        );
+    }
+    assert_eq!(at(&l, "catalogue"), (8, 8, true));
+    // The first unfinished stage is the next one that is measured.
+    assert_eq!(first(&l), "items");
+    assert!(
+        l.read[1].starts_with("no run folder (neither "),
+        "{:?}",
+        l.read
+    );
+    let text = crate::ladder::text(&l);
+    assert!(
+        text.starts_with(
+            "mosshop/hilltop: a rom theme's ladder, 12 stages (1 done, 4 not done, 7 not measured yet)\n"
+        ),
+        "{text}"
+    );
+    // The copy an approval keeps in the source folder is read in its place.
+    fs::rename(&away, m.src.join("pose-run")).unwrap();
+    let l = m.ladder();
+    assert_eq!(at(&l, "characters"), (2, 2, true));
+    assert_eq!(first(&l), "recipes");
+}
+
+/// The JSON is the ladder the text is written from: read back from the
+/// JSON alone it prints the same text, whole and as --next, and the
+/// fields a page needs are there by name. Not-done things past the
+/// text's cap are all in the JSON.
+#[test]
+fn the_json_holds_everything_the_text_says() {
+    let m = made();
+    let l = m.ladder();
+    let v = serde_json::to_value(&l).unwrap();
+    let back: Ladder = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(back, l);
+    assert_eq!(crate::ladder::text(&back), crate::ladder::text(&l));
+    assert_eq!(
+        crate::ladder::next_text(&back),
+        crate::ladder::next_text(&l)
+    );
+    assert_eq!(v["subject"], "mosshop/hilltop");
+    assert_eq!(v["first_unfinished"], "catalogue");
+    assert_eq!(v["next"]["who"], "agent");
+    let s = &v["stages"][0];
+    assert_eq!(
+        (
+            &s["n"],
+            &s["key"],
+            &s["name"],
+            &s["measured"],
+            &s["done"],
+            &s["total"],
+            &s["unit"],
+            &s["finished"]
+        ),
+        (
+            &json!(1),
+            &json!("catalogue"),
+            &json!("Catalogue"),
+            &json!(true),
+            &json!(7),
+            &json!(8),
+            &json!("pictures"),
+            &json!(false)
+        )
+    );
+    assert_eq!(s["not_done"], json!(["art/cup.png: no record"]));
+    assert_eq!(s["next"], v["next"]);
+    assert_eq!(v["stages"][10]["measured"], false);
+    assert!(
+        v["stages"][10]["not_measured"]
+            .as_str()
+            .unwrap()
+            .contains("ACCEPT")
+    );
+    // Every word of the text is in the JSON's strings or is a label.
+    let text = crate::ladder::text(&l);
+    for s in &l.stages {
+        assert!(
+            text.contains(&format!("{:>2}. {}: {}", s.n, s.name, s.count())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("    asks: {}", s.question)),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        crate::ladder::next_text(&l),
+        "mosshop/hilltop, a rom theme: First unfinished: 1. Catalogue, 7 of 8 pictures.\nNext (your agent): Give each picture with no record one: an element's record gp can run again, or an adopted record for a picture kept as it ships.\n  in a terminal: gp theme element new mosshop hilltop ID --kind derived --out FILE --write, or gp theme element adopt mosshop hilltop FILE --write\n  why: 1 picture art.txt draws has no record, so nothing says what made it; the first is art/cup.png."
+    );
+
+    // Seven pictures with no record: the text lists five and says how
+    // many more, the JSON has all seven.
+    for id in ["lamp", "tile", "sign", "wall", "shelf"] {
+        fs::remove_file(element::record_path(&m.src, id)).unwrap();
+    }
+    let mut art = fs::read_to_string(m.theme.join("art.txt")).unwrap();
+    art.push_str("pic frame-8-0.png art/mug.png 16 16 0 0\n");
+    fs::write(m.theme.join("art.txt"), art).unwrap();
+    cat::png(&m.theme.join("art/mug.png"), 8, 8, [9, 9, 9, 255]);
+    let l = m.ladder();
+    assert_eq!(at(&l, "catalogue"), (2, 9, false));
+    assert_eq!(stage(&l, "catalogue").not_done.len(), 7);
+    let text = crate::ladder::text(&l);
+    assert!(
+        text.contains(
+            "    not done: art/lamp.png: no record\n    not done: art/tile.png: no record\n    not done: art/sign.png: no record\n    not done: art/wall.png: no record\n    not done: art/shelf.png: no record\n    and 2 more (--json lists all)\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("art/cup.png: no record"), "{text}");
+    assert_eq!(
+        stage(&l, "catalogue").not_done[5..],
+        ["art/cup.png: no record", "art/mug.png: no record"]
+    );
+    assert_eq!(
+        serde_json::to_value(&l).unwrap()["stages"][0]["not_done"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+/// The loop lists one derived step for a theme that has a source folder
+/// in the games checkout: `gp loop steps` has it open with the commands
+/// its command line names, a write citing it may run those and no other,
+/// its id is the one the ladder's own answer has and changes when a
+/// stage's count does, and nothing is written to list it. A theme with no
+/// source folder has no step, and the runner starts no worker on a
+/// theme's step.
+#[test]
+fn the_loop_lists_a_themes_step_with_the_commands_it_allows() {
+    let m = made();
+    // A second theme with no source folder: no ladder, no step.
+    let bare = m.games.join(G).join("themes/plain/theme");
+    fs::create_dir_all(&bare).unwrap();
+    fs::write(bare.join("art.txt"), "gp-art 1\nscale 4\n").unwrap();
+    assert_eq!(themes_in(&m.games, G), ["hilltop"]);
+
+    let snapshot = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+        crate::theme_look::files_under(dir)
+            .into_iter()
+            .map(|f| {
+                let bytes = fs::read(dir.join(&f)).unwrap();
+                (f, bytes)
+            })
+            .collect()
+    };
+    let was = (snapshot(&m.games), snapshot(&m.run));
+    let steps = |m: &Made| -> Vec<Value> {
+        crate::loop_cmd::steps_json(&m.paths, Some(&m.games))["open"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let themes = |open: &[Value]| -> Vec<Value> {
+        open.iter()
+            .filter(|s| s["journey"] == "rom theme")
+            .cloned()
+            .collect()
+    };
+    let open = steps(&m);
+    let mine = themes(&open);
+    assert_eq!(mine.len(), 1, "{open:?}");
+    let s = &mine[0];
+    assert_eq!(s["subject"], "mosshop/hilltop");
+    assert_eq!(s["who"], "agent");
+    assert_eq!(s["touches"], json!(["theme:mosshop/hilltop"]));
+    assert_eq!(
+        s["commands"],
+        json!(["theme element new", "theme element adopt"])
+    );
+    assert!(
+        s["says"]
+            .as_str()
+            .unwrap()
+            .starts_with("Give each picture with no record one"),
+        "{s}"
+    );
+    // Listing it derived it: no file of the theme or its run changed.
+    assert!(was == (snapshot(&m.games), snapshot(&m.run)));
+    // The same step, by the same id, from the ladder's own answer.
+    let a = answer(&m.ladder()).unwrap();
+    let id = s["id"].as_str().unwrap();
+    assert_eq!(a.next.id, id);
+    assert_eq!(
+        (a.journey, a.stage.id.as_str(), a.stage.n, a.stage.of),
+        ("rom theme", "catalogue", 1, 12)
+    );
+    assert!(
+        a.stands.starts_with(
+            "First unfinished: 1. Catalogue, 7 of 8 pictures. 1 picture art.txt draws has no record"
+        ),
+        "{}",
+        a.stands
+    );
+    // A write citing the step runs the commands it names and no other.
+    assert!(crate::steps::step_allows(&open, id, "theme element adopt"));
+    assert!(crate::steps::step_allows(&open, id, "theme element new"));
+    assert!(!crate::steps::step_allows(&open, id, "theme generate"));
+    assert!(!crate::steps::step_allows(&open, id, "theme fit"));
+    // The runner starts no worker on it: its workers are for quest-log rows.
+    let started = crate::serve::runner::plan(&mine, &[], &BTreeSet::new(), 2, 0);
+    assert_eq!(started, Vec::<Value>::new());
+
+    // The stage moved: another step, with another id, the person's.
+    m.adopt_the_rest();
+    m.approve("R02", false);
+    let mine = themes(&steps(&m));
+    assert_eq!(mine.len(), 1);
+    assert_ne!(mine[0]["id"], *id);
+    assert_eq!(mine[0]["who"], "person");
+    assert_eq!(mine[0]["commands"], json!([]));
+    assert_eq!(
+        mine[0]["how"]["page"],
+        "gp serve's page for mosshop with the theme hilltop picked: POSES, pose R02"
+    );
+}
+
+/// `GAME/THEME` is two folder names; a folder that holds a game's model
+/// is a game whatever its path, and so is one name.
+#[test]
+fn a_subject_is_a_theme_when_it_is_two_names() {
+    assert_eq!(subject("mosshop/hilltop"), Some(("mosshop", "hilltop")));
+    assert_eq!(subject("mosshop"), None);
+    assert_eq!(subject("a/b/c"), None);
+    assert_eq!(subject("../hilltop"), None);
+    assert_eq!(subject("mosshop/"), None);
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path().join("g");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("model.toml"), "").unwrap();
+    assert_eq!(subject(game.to_str().unwrap()), None);
+}

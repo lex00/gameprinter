@@ -29,7 +29,7 @@ Many tools run `gp` as a child process; every command they need is in gameprinte
 
 | Tool | Needs |
 |---|---|
-| next | `gp progress --next` |
+| next | `gp progress --next`; with `theme`, `gp progress GAME/THEME --next` |
 | registry_search, template_fork, surface_describe, model_edit, contract_edit, run_preview, assets_*, sound_* | gp-mcp itself, `gp model check`, `gp roms scan` |
 | watch_start, watch_events, watch_watch, watch_hook, watch_explore, watch_point | `gp watch` |
 | watch_detail | `gp watch detail`, over `gp reach` |
@@ -124,7 +124,7 @@ The server's instructions tell the agent to call `next` at the start of every co
 
 | Roadmap name | MCP name | Status | Backed by | Read-only |
 |---|---|---|---|---|
-| | `next` | Built: where the port of a game stands, the one next step and who does it, other steps, what runs and anything waiting for the person's yes, with `wait_s` (at most 30 s) to hear a hand-off ([what next](progress.md#what-next)) | `gp progress --next` | Yes |
+| | `next` | Built: where the port of a game stands, the one next step and who does it, other steps, what runs and anything waiting for the person's yes, with `wait_s` (at most 30 s) to hear a hand-off ([what next](progress.md#what-next)); with `theme` set to `GAME/THEME`, the first unfinished stage of that theme's ladder and its step ([a ROM theme's ladder](progress.md#a-rom-themes-ladder)) | `gp progress --next`, `gp progress GAME/THEME --next` | Yes |
 | | `host_your_own` | Built: the road to a registry and a page of the person's own, step by step (a repo, the registry, their namespace, their theme, the check from outside, the public page with `r=`, which adds their themes to its own registry's games, a page of their own), each step's commands for `gp_run` and whether it writes to the outside world, which `gp_run` asks the person's yes for ([host your own](host-your-own.md)) | `gp registry host` | Yes |
 | `registry.search` | `registry_search` | Built, the repo's `templates/` and `sources/` | `sources/*.toml`, each `template.toml` and model, `gp roms scan`, and the mechanic index (`gp_mcp::registry::mechanics`, [originals](originals.md#the-mechanic-index)) | Yes |
 | `template.fork` | `template_fork` | Built, local templates only | Copies `templates/<name>/` | No |
@@ -335,7 +335,7 @@ The rules are one table, crates/gp-mcp/src/policy.rs, with a row for every comma
 
 The same table holds for a gp an agent runs from its own shell (crates/gp-cli/src/agent_shell.rs, row agent-shell-runs-gp-run-policy): when `GP_CALLER`, `AI_AGENT` or `CLAUDECODE` is set and no gp started this one, gp makes gp_run's decision on the call and refuses (exit 3) anything gp_run would hold, ask or refuse, naming the way through gp_run. A read runs, and so does a dry run. A write to the person's games is refused, since only gp_run's net holds a change for their yes; a landing, publish, spend or download is refused whatever the agent passes, `--yes` included, since only the person's YES on the card gp_run raises is their yes; and with `steps_required` on, every write is refused, since a shell can't cite a step. gp's own front ends (`mcp`, `serve`, `worker`, `help`) aren't checked, nor a gp a gp started (gp_run's commands, a gate's checks) or one on a test's home in the temp folder.
 
-A write is decided by the call, not only by its command (row read-only-flags-are-decided-as-reads): `READS_WITH` in policy.rs lists the writes whose `--check` or `--dry-run` makes the call write nothing (`model fmt --check`, `self docs --check`, `theme fit --dry-run` and the rest), and a call that gives that flag is a read, for gp_run, an agent's shell and a loop worker's shell alike. A gp-cli test holds each listed flag's help to saying it writes nothing. `just check` and `just check-web` set `GP_CHECK_RUN` on each line to the pid of the `just` running the recipe; a gp that finds that `just` among its own ancestors is the check's own line, and the agent's-shell, worker's-shell and no-runner checks leave it be, as they do a gp a gp started. The variable alone, with no such `just` above the gp, counts for nothing.
+A write is decided by the call, not only by its command (row read-only-flags-are-decided-as-reads): `READS_WITH` in policy.rs lists the writes whose `--check` or `--dry-run` makes the call write nothing (`model fmt --check`, `self docs --check`, `theme fit --dry-run` and the rest), and a call that gives that flag is a read, for gp_run, an agent's shell and a loop worker's shell alike. `progress` is listed with its `subject`: `gp progress GAME/THEME` (a theme's ladder, [progress.md](progress.md#a-rom-themes-ladder)) and `gp progress GAME` are reads, with `--next` too, since gp refuses a subject beside `--measure`, `--write-ignore` and `--propose-mapping`; `gp progress --template GAME` and a bare `gp progress --next` stay the write its row says. A gp-cli test holds each listed flag's help to saying it writes nothing. `just check` and `just check-web` set `GP_CHECK_RUN` on each line to the pid of the `just` running the recipe; a gp that finds that `just` among its own ancestors is the check's own line, and the agent's-shell, worker's-shell and no-runner checks leave it be, as they do a gp a gp started. The variable alone, with no such `just` above the gp, counts for nothing.
 
 | Rule | Commands | What runs |
 |---|---|---|

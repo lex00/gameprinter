@@ -1,0 +1,882 @@
+//! A ROM theme's ladder: `gp progress GAME/THEME` (docs/progress.md, "A
+//! ROM theme's ladder"; GitHub issue 116, landing 2).
+//!
+//! Every stage is a question over the theme's catalogue
+//! (crate::theme_catalogue, read as its JSON) and what the pose run
+//! records of its characters' looks ([`gp_mcp::pose`]). Nothing is kept:
+//! each call reads the theme and derives every count and the one next
+//! step. A stage of the issue's ladder that nothing answers today is
+//! listed as not measured yet, with what would measure it, and is never
+//! guessed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use gp_evidence::Paths;
+use gp_mcp::pose;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::Outcome;
+use crate::ladder::{Ladder, Next, Stage, Who};
+
+/// The ladder's kind, and its steps' journey in the loop.
+pub(crate) const KIND: &str = "rom theme";
+
+/// The stages, in order: key and name.
+const STAGES: [(&str, &str); 12] = [
+    ("catalogue", "Catalogue"),
+    ("look", "Look"),
+    ("characters", "Characters"),
+    ("recipes", "Recipes"),
+    ("items", "Items"),
+    ("blocks", "Building blocks"),
+    ("stale", "Stale"),
+    ("rebuilds", "Rebuilds"),
+    ("sound", "Sound"),
+    ("in_game", "In the game"),
+    ("played", "Played"),
+    ("published", "Published"),
+];
+
+fn name_of(key: &str) -> &'static str {
+    STAGES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, n)| n)
+}
+
+/// A catalogue row's source, as far as a stage asks.
+#[derive(Debug, Default, Deserialize)]
+struct Src {
+    #[serde(default)]
+    kind: String,
+}
+
+/// One picture of the catalogue's JSON: the fields the stages ask of.
+#[derive(Debug, Deserialize)]
+struct Pic {
+    file: String,
+    class: String,
+    state: String,
+    #[serde(default)]
+    pose: Option<String>,
+    #[serde(default)]
+    element: Option<String>,
+    #[serde(default)]
+    character: String,
+    #[serde(default)]
+    source: Src,
+    #[serde(default)]
+    detail: Vec<String>,
+    #[serde(default)]
+    unknown: Vec<String>,
+    #[serde(default)]
+    stale: Vec<String>,
+    #[serde(default)]
+    untold: Vec<String>,
+    #[serde(default)]
+    approved: bool,
+    #[serde(default)]
+    lacks_only_gp: bool,
+}
+
+impl Pic {
+    /// The picture with its owner, for a line of what is not done.
+    fn named(&self) -> String {
+        match (&self.pose, &self.element) {
+            (Some(c), _) => format!("{} (pose {c})", self.file),
+            (None, Some(e)) => format!("{} (element {e})", self.file),
+            (None, None) => self.file.clone(),
+        }
+    }
+}
+
+/// The catalogue's JSON, as far as the ladder reads it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Cat {
+    pictures: usize,
+    remake: usize,
+    #[serde(default)]
+    remake_noted: usize,
+    #[serde(default)]
+    run: Option<PathBuf>,
+    #[serde(default)]
+    run_note: String,
+    theme: PathBuf,
+    rows: Vec<Pic>,
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The pose editor, as a place on the page.
+fn editor(game: &str, theme: &str, cell: &str) -> String {
+    format!("gp serve's page for {game} with the theme {theme} picked: POSES, pose {cell}")
+}
+
+/// Why a stage that needs the pose run is not measured without one.
+fn no_run(cat: &Cat) -> String {
+    format!(
+        "no run folder was read ({}). The theme's run folder in the home, or the copy an approval keeps in its source folder (pose-run), would measure it.",
+        cat.run_note
+    )
+}
+
+/// Catalogue: every picture art.txt draws has a class other than unknown,
+/// or a record.
+fn catalogue(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "does every picture art.txt draws have a class other than unknown, or a record?";
+    let none: Vec<&Pic> = cat
+        .rows
+        .iter()
+        .filter(|r| r.class == "unknown" && r.element.is_none())
+        .collect();
+    let count = |c: &str| cat.rows.iter().filter(|r| r.class == c).count();
+    let adopted = cat
+        .rows
+        .iter()
+        .filter(|r| r.class == "unknown" && r.element.is_some())
+        .count();
+    Stage::counted(
+        "catalogue",
+        name_of("catalogue"),
+        q,
+        "pictures",
+        cat.pictures,
+        none.iter().map(|r| format!("{}: no record", r.file)).collect(),
+    )
+    .note(format!(
+        "{} pose, {} item, {} building block, {} of unknown class with an adopted record",
+        count("pose"),
+        count("item"),
+        count("block"),
+        adopted
+    ))
+    .step(|| Next {
+        who: Who::Agent,
+        says: "Give each picture with no record one: an element's record gp can run again, or an adopted record for a picture kept as it ships.".into(),
+        why: format!(
+            "{} art.txt draws {} no record, so nothing says what made {}; the first is {}.",
+            plural(none.len(), "picture", "pictures"),
+            if none.len() == 1 { "has" } else { "have" },
+            if none.len() == 1 { "it" } else { "them" },
+            none[0].file
+        ),
+        cli: Some(format!(
+            "gp theme element new {g} {t} ID --kind derived --out FILE --write, or gp theme element adopt {g} {t} FILE --write"
+        )),
+        page: None,
+    })
+}
+
+/// Each character's poses, by cell, in the catalogue's order.
+fn characters_of(cat: &Cat) -> BTreeMap<&str, Vec<&str>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in cat.rows.iter().filter(|r| r.class == "pose") {
+        if let (Some(c), false) = (r.pose.as_deref(), r.character.is_empty()) {
+            let cells = out.entry(r.character.as_str()).or_default();
+            if !cells.contains(&c) {
+                cells.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Look: each character that has poses has a look anchor that is
+/// approved. A character's anchors are the pose its character record
+/// names as its look and every pose its poses name as theirs; a
+/// character of one pose that names none is its own look.
+fn look(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "does each character that has poses have a look anchor that is approved?";
+    let Some(run) = cat.run.as_deref() else {
+        return Stage::not_measured("look", name_of("look"), q, &no_run(cat));
+    };
+    let chars = characters_of(cat);
+    // What is not done, with the pose the step is about (None: no anchor).
+    let mut left: Vec<(String, &str, Option<String>)> = Vec::new();
+    for (name, cells) in &chars {
+        let mut anchors: BTreeSet<String> = BTreeSet::new();
+        anchors.extend(pose::read_character(run, name).and_then(|c| c.look));
+        anchors.extend(cells.iter().filter_map(|c| pose::look_of(run, c)));
+        if anchors.is_empty() && cells.len() == 1 {
+            anchors.insert(cells[0].to_owned());
+        }
+        if anchors.is_empty() {
+            left.push((
+                format!(
+                    "{name}: {} poses and no look anchor (its character record names none, and none of its poses names a look)",
+                    cells.len()
+                ),
+                name,
+                None,
+            ));
+        } else if let Some(a) = anchors.iter().find(|a| !pose::approved(run, a)) {
+            left.push((
+                format!("{name}: its look anchor, pose {a}, is not approved"),
+                name,
+                Some(a.clone()),
+            ));
+        }
+    }
+    let unnamed = cat
+        .rows
+        .iter()
+        .filter(|r| r.class == "pose" && r.character.is_empty())
+        .count();
+    let mut s = Stage::counted(
+        "look",
+        name_of("look"),
+        q,
+        "characters",
+        chars.len(),
+        left.iter().map(|(l, _, _)| l.clone()).collect(),
+    );
+    if unnamed > 0 {
+        s = s.note(format!(
+            "{} no character and {} not counted",
+            plural(unnamed, "pose picture names", "pose pictures name"),
+            if unnamed == 1 { "is" } else { "are" }
+        ));
+    }
+    if chars.is_empty() {
+        s = s.note("no pose names a character, so there is no look to ask for");
+    }
+    s.step(|| {
+        let (_, name, anchor) = &left[0];
+        let why = format!(
+            "every other pose of {name} is sent its anchor's picked picture as @look, so the anchor is decided before them; {} of {} have an approved one.",
+            chars.len() - left.len(),
+            plural(chars.len(), "character", "characters")
+        );
+        match anchor {
+            Some(a) => Next {
+                who: Who::Person,
+                says: format!(
+                    "Approve {name}'s look anchor, pose {a}: GENERATE, pick a candidate, APPROVE."
+                ),
+                why,
+                cli: None,
+                page: Some(editor(g, t, a)),
+            },
+            None => Next {
+                who: Who::Person,
+                says: format!(
+                    "Pick the pose of {name} the others copy, and name it as their look in the pose editor."
+                ),
+                why,
+                cli: None,
+                page: Some(editor(g, t, chars[name][0])),
+            },
+        }
+    })
+}
+
+/// Characters: every pose's picture is approved.
+fn characters(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "is every pose's picture approved?";
+    if cat.run.is_none() {
+        return Stage::not_measured("characters", name_of("characters"), q, &no_run(cat));
+    }
+    let poses: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "pose").collect();
+    let open: Vec<&&Pic> = poses.iter().filter(|r| !r.approved).collect();
+    Stage::counted(
+        "characters",
+        name_of("characters"),
+        q,
+        "pose pictures",
+        poses.len(),
+        open.iter()
+            .map(|r| match &r.pose {
+                Some(_) => format!("{}: not approved", r.named()),
+                None => format!(
+                    "{}: which pose it is a picture of could not be told",
+                    r.file
+                ),
+            })
+            .collect(),
+    )
+    .step(|| {
+        let first = open[0];
+        let why = format!(
+            "{} of {} are approved; the first that is not is {}.",
+            poses.len() - open.len(),
+            plural(poses.len(), "pose picture", "pose pictures"),
+            first.file
+        );
+        match &first.pose {
+            Some(c) => Next {
+                who: Who::Person,
+                says: format!("Approve pose {c}: GENERATE, pick a candidate, APPROVE."),
+                why,
+                cli: None,
+                page: Some(editor(g, t, c)),
+            },
+            None => Next {
+                who: Who::Agent,
+                says: format!(
+                    "Find which pose {} is a picture of: made-from.txt names no cell for it.",
+                    first.file
+                ),
+                why,
+                cli: Some(format!(
+                    "gp theme catalogue {g} {t} --class pose --state none"
+                )),
+                page: None,
+            },
+        }
+    })
+}
+
+/// Recipes: every approved pose's recipe is complete. A recipe whose only
+/// unknown field is gp's version counts, with a note
+/// ([`crate::theme_catalogue::LACKS_ONLY_GP`]); any other unknown field,
+/// or a picture the recipe names that the run no longer has, blocks.
+fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "is every approved pose's recipe complete?";
+    if cat.run.is_none() {
+        return Stage::not_measured("recipes", name_of("recipes"), q, &no_run(cat));
+    }
+    // One row a pose: a pose drawn by several pictures is one recipe.
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let poses: Vec<&Pic> = cat
+        .rows
+        .iter()
+        .filter(|r| r.class == "pose" && r.approved)
+        .filter(|r| r.pose.as_deref().is_some_and(|c| seen.insert(c)))
+        .collect();
+    let strict = poses.iter().filter(|r| r.state == "complete").count();
+    let noted = poses.iter().filter(|r| r.lacks_only_gp).count();
+    let left: Vec<&&Pic> = poses
+        .iter()
+        .filter(|r| r.state != "complete" && !r.lacks_only_gp)
+        .collect();
+    let lacks = |r: &Pic| {
+        let mut parts = Vec::new();
+        if !r.unknown.is_empty() {
+            parts.push(format!("unknown {}", r.unknown.join(", ")));
+        }
+        parts.extend(r.detail.iter().cloned());
+        if parts.is_empty() {
+            parts.push("its recipe was not read".to_owned());
+        }
+        parts.join("; ")
+    };
+    Stage::counted(
+        "recipes",
+        name_of("recipes"),
+        q,
+        "approved poses",
+        poses.len(),
+        left.iter()
+            .map(|r| format!("pose {}: {}", r.pose.as_deref().unwrap_or("?"), lacks(r)))
+            .collect(),
+    )
+    .note(format!(
+        "strict, every field known: {strict} of {}; counting the {noted} whose only unknown field is gp's version: {} of {}",
+        poses.len(),
+        strict + noted,
+        poses.len()
+    ))
+    .note("a recipe whose only unknown field is gp's version counts as done: a candidate made before gp kept its version never recorded it and nothing can fill it in. Any other unknown field, and a picture the recipe names that the run no longer has, blocks")
+    .step(|| {
+        let first = left[0];
+        let cell = first.pose.as_deref().unwrap_or("?");
+        let why = format!(
+            "{} of {} lack more than gp's version; the first is pose {cell}: {}.",
+            left.len(),
+            plural(poses.len(), "approved pose's recipe", "approved poses' recipes"),
+            lacks(first)
+        );
+        if first.unknown.is_empty() {
+            Next {
+                who: Who::Person,
+                says: format!(
+                    "Pose {cell}'s recipe names a picture the run no longer has, which nothing can bring back: make the pose again (UNLOCK AND GENERATE, pick, APPROVE)."
+                ),
+                why,
+                cli: None,
+                page: Some(editor(g, t, cell)),
+            }
+        } else {
+            Next {
+                who: Who::Gp,
+                says: "Fill the recipes from what the run still records.".into(),
+                why,
+                cli: Some(format!("gp theme pose recipe-fill {g} {t} --write")),
+                page: None,
+            }
+        }
+    })
+}
+
+/// Items: every item's picture has a prompt record that is approved.
+fn items(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "does every item have a prompt record that is approved?";
+    let all: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "item").collect();
+    let lacks = |r: &Pic| match (r.source.kind == "prompt", r.approved) {
+        (false, _) => format!("its record's source is {}, not a prompt", r.source.kind),
+        (true, false) => "its prompt record is not approved".to_owned(),
+        (true, true) => String::new(),
+    };
+    let left: Vec<&&Pic> = all.iter().filter(|r| !lacks(r).is_empty()).collect();
+    let mut s = Stage::counted(
+        "items",
+        name_of("items"),
+        q,
+        "item pictures",
+        all.len(),
+        left.iter()
+            .map(|r| format!("{}: {}", r.named(), lacks(r)))
+            .collect(),
+    );
+    if all.is_empty() {
+        s = s.note("no picture is classed item");
+    }
+    s.step(|| {
+        let first = left[0];
+        let id = first.element.as_deref().unwrap_or("ID");
+        let why = format!(
+            "{} of {} have an approved prompt record; the first that does not is {}: {}.",
+            all.len() - left.len(),
+            plural(all.len(), "item picture", "item pictures"),
+            first.file,
+            lacks(first)
+        );
+        // Made on a model and approved, as a pose is: the paid call asks
+        // for the person's yes, and --write on approve takes a candidate
+        // into the theme.
+        let make = format!(
+            "gp theme element generate {g} {t} {id}, then gp theme element candidates {g} {t} {id}, then gp theme element approve {g} {t} {id} --write"
+        );
+        if first.source.kind == "prompt" {
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "Make item {id} from its prompt record and approve a candidate. The paid call asks for the person's yes."
+                ),
+                why,
+                cli: Some(make),
+                page: None,
+            }
+        } else {
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "Give item {id} a prompt record in place of the one it has (gp refuses an id that has a record, so take that one away first), then make it and approve a candidate. The paid call asks for the person's yes."
+                ),
+                why,
+                cli: Some(format!(
+                    "gp theme element new {g} {t} {id} --kind prompt --like {} --write, then {make}",
+                    first.file
+                )),
+                page: None,
+            }
+        }
+    })
+}
+
+/// Building blocks: every block's record, run again, gives its file.
+fn blocks(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "does every building block's record, run again, give its file?";
+    let all: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "block").collect();
+    let left: Vec<&&Pic> = all.iter().filter(|r| r.state != "complete").collect();
+    let lacks = |r: &Pic| {
+        if r.detail.is_empty() {
+            r.state.clone()
+        } else {
+            format!("{}: {}", r.state, r.detail.join("; "))
+        }
+    };
+    let mut s = Stage::counted(
+        "blocks",
+        name_of("blocks"),
+        q,
+        "building block pictures",
+        all.len(),
+        left.iter()
+            .map(|r| format!("{}: {}", r.named(), lacks(r)))
+            .collect(),
+    );
+    if all.is_empty() {
+        s = s.note("no picture is classed building block");
+    }
+    s.step(|| {
+        let first = left[0];
+        let id = first.element.as_deref().unwrap_or("ID");
+        let why = format!(
+            "{} of {} rebuild; the first that does not is {}: {}.",
+            all.len() - left.len(),
+            plural(all.len(), "building block picture", "building block pictures"),
+            first.file,
+            lacks(first)
+        );
+        if first.state == "recorded" {
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "Run element {id}'s record with its script, so the check can say whether it still gives the file. The call asks for the person's yes, since it runs a program."
+                ),
+                why,
+                cli: Some(format!("gp theme element check {g} {t} --only {id} --run-scripts")),
+                page: None,
+            }
+        } else {
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "See how element {id}'s record differs from its file, then fix the record, or write the record's result with --write."
+                ),
+                why,
+                cli: Some(format!("gp theme element build {g} {t} {id}")),
+                page: None,
+            }
+        }
+    })
+}
+
+/// Stale: no picture was made from something that changed since.
+fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "is every picture made from what its inputs are now?";
+    let left: Vec<&Pic> = cat.rows.iter().filter(|r| !r.stale.is_empty()).collect();
+    let untold = cat.rows.iter().filter(|r| !r.untold.is_empty()).count();
+    let mut s = Stage::counted(
+        "stale",
+        name_of("stale"),
+        q,
+        "pictures",
+        cat.pictures,
+        left.iter()
+            .map(|r| {
+                format!(
+                    "{}: {}{}",
+                    r.named(),
+                    r.stale[0],
+                    match r.stale.len() {
+                        1 => String::new(),
+                        n => format!(" (and {} more)", n - 1),
+                    }
+                )
+            })
+            .collect(),
+    );
+    if untold > 0 {
+        s = s.note(format!(
+            "for {} the catalogue could not tell whether something changed, and {} counted as not stale (gp theme catalogue {g} {t} says why under `could not tell`)",
+            plural(untold, "picture", "pictures"),
+            if untold == 1 { "it is" } else { "they are" }
+        ));
+    }
+    s.step(|| {
+        let first = left[0];
+        let why = format!(
+            "{} made from something that changed since; the first is {}: {}.",
+            plural(left.len(), "picture was", "pictures were"),
+            first.file,
+            first.stale[0]
+        );
+        match (&first.pose, &first.element) {
+            (Some(c), _) => Next {
+                who: Who::Person,
+                says: format!(
+                    "Make pose {c} again with its words and look as they are now, and approve the result."
+                ),
+                why,
+                cli: None,
+                page: Some(editor(g, t, c)),
+            },
+            (None, Some(e)) => Next {
+                who: Who::Agent,
+                says: format!(
+                    "Build element {e} again from its inputs as they are now; --write makes the file the record's result."
+                ),
+                why,
+                cli: Some(format!("gp theme element build {g} {t} {e}")),
+                page: None,
+            },
+            (None, None) => Next {
+                who: Who::Agent,
+                says: "List the stale pictures with what changed under each.".into(),
+                why,
+                cli: Some(format!("gp theme catalogue {g} {t} --stale")),
+                page: None,
+            },
+        }
+    })
+}
+
+/// Rebuilds: the catalogue's count of pictures that can be made again
+/// from what is kept, strict and with the gp-version note.
+fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
+    let q = "can every picture be made again from what is kept?";
+    let left: Vec<&Pic> = cat
+        .rows
+        .iter()
+        .filter(|r| r.state != "complete" && !r.lacks_only_gp)
+        .collect();
+    let adopted = left.iter().filter(|r| r.state == "adopted").count();
+    Stage::counted(
+        "rebuilds",
+        name_of("rebuilds"),
+        q,
+        "pictures",
+        cat.pictures,
+        left.iter()
+            .map(|r| format!("{}: {}", r.named(), r.state))
+            .collect(),
+    )
+    .note(format!(
+        "strict, as the catalogue counts complete: {} of {}; counting the {} whose recipe lacks only gp's version: {} of {}",
+        cat.remake,
+        cat.pictures,
+        plural(cat.remake_noted, "pose's picture", "poses' pictures"),
+        cat.remake + cat.remake_noted,
+        cat.pictures
+    ))
+    .note(format!(
+        "{} adopted, kept as shipped, which gp cannot make again. Nothing records the owner's keep-as-shipped for a picture yet, so each counts as not done",
+        plural(adopted, "picture is", "pictures are")
+    ))
+    .step(|| {
+        let first = left[0];
+        Next {
+            who: Who::Agent,
+            says: format!(
+                "List the pictures in state {} and give each a record gp can run again, then build it.",
+                first.state
+            ),
+            why: format!(
+                "{} of {} can be made again; the first that cannot is {}: {}.",
+                cat.pictures - left.len(),
+                plural(cat.pictures, "picture", "pictures"),
+                first.file,
+                first.state
+            ),
+            cli: Some(format!(
+                "gp theme catalogue {g} {t} --state {}, then gp theme element new {g} {t} ID --kind derived --out FILE --write, then gp theme element build {g} {t} ID --write",
+                first.state
+            )),
+            page: None,
+        }
+    })
+}
+
+/// The ladder of theme `t` of game `g`, from its catalogue.
+pub(crate) fn ladder(g: &str, t: &str, cat: &Cat) -> Ladder {
+    let nm = |key: &str, q: &str, why: &str| Stage::not_measured(key, name_of(key), q, why);
+    let stages = vec![
+        catalogue(g, t, cat),
+        look(g, t, cat),
+        characters(g, t, cat),
+        recipes(g, t, cat),
+        items(g, t, cat),
+        blocks(g, t, cat),
+        stale(g, t, cat),
+        rebuilds(g, t, cat),
+        nm(
+            "sound",
+            "does every sound role have a file with a recipe?",
+            "nothing records what made a theme's sound files: no sound has a record or a recipe. A record with a recipe for each sound role would measure it (GitHub issue 116, section 2.2, T5).",
+        ),
+        nm(
+            "in_game",
+            "do the theme's checks in the game all pass, on checks that were graded?",
+            "the frame checks and gp theme look check exist, and nothing says which of them agree with the owner's own picks, so their pass or fail decides nothing yet. Checks graded against the approved poses' candidates would measure it (GitHub issue 116, section 3.5).",
+        ),
+        nm(
+            "played",
+            "did the owner play the theme and accept this version, with no report open?",
+            "nothing records the owner's acceptance of a theme as played: no report is kept as data and no accept names a theme version. Reports as records and an ACCEPT on a version, the hash of art.txt and its files, would measure it (GitHub issue 116, section 2.4).",
+        ),
+        nm(
+            "published",
+            "does the page offer this version of the theme?",
+            "this ladder does not read the game's theme index, so it cannot say whether the version that is here is the one published. A read of the index against the theme's files would measure it.",
+        ),
+    ];
+    let mut read = vec![format!("the catalogue of {}", cat.theme.display())];
+    read.push(match &cat.run {
+        Some(r) => format!("the poses of {}", r.display()),
+        None => format!("no run folder ({})", cat.run_note),
+    });
+    Ladder::of(&format!("{g}/{t}"), KIND, stages, read)
+}
+
+/// The folders of theme `t` of game `g` in the games checkout: its
+/// theme/ folder and its source folder.
+fn folders(games: &Path, g: &str, t: &str) -> (PathBuf, PathBuf) {
+    let themes = games.join(g).join("themes");
+    (
+        themes.join(t).join("theme"),
+        themes.join(format!("{t}-src")),
+    )
+}
+
+/// The ladder of a theme in the games checkout `games`, derived now. `run`
+/// names the run folder; None finds it as the catalogue does.
+pub(crate) fn derive(
+    paths: &Paths,
+    games: &Path,
+    g: &str,
+    t: &str,
+    run: Option<&Path>,
+) -> Result<Ladder> {
+    let (theme_dir, src) = folders(games, g, t);
+    if !theme_dir.join("art.txt").is_file() {
+        bail!(
+            "no theme {t} of {g}: {} has no art.txt",
+            theme_dir.display()
+        );
+    }
+    let v = crate::theme_catalogue::read(paths, g, t, &theme_dir, &src, run)?;
+    let cat: Cat = serde_json::from_value(v).context("reading the catalogue's JSON")?;
+    Ok(ladder(g, t, &cat))
+}
+
+/// The themes of game `g` that have a ladder: each folder of GAME/themes
+/// with a theme/art.txt and a source folder beside it (NAME-src).
+pub(crate) fn themes_in(games: &Path, g: &str) -> Vec<String> {
+    let dir = games.join(g).join("themes");
+    let mut out: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|t| {
+            let (theme_dir, src) = folders(games, g, t);
+            theme_dir.join("art.txt").is_file() && src.is_dir()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The ladder's first unfinished stage as the loop's answer, with its
+/// step open (crate::steps): one derived step a theme, touching
+/// `theme:GAME/THEME`, whose commands are the ones its command line
+/// names. None when no measured stage has anything left.
+pub(crate) fn answer(l: &Ladder) -> Option<crate::next::Answer> {
+    use crate::next as n;
+    let (stage, next) = (l.first()?, l.next.as_ref()?);
+    let mut s = n::step(
+        match next.who {
+            Who::Gp => n::Who::Tools,
+            Who::Agent => n::Who::Agent,
+            Who::Person => n::Who::Person,
+        },
+        next.says.clone(),
+    )
+    .touch(format!("theme:{}", l.subject));
+    if let Some(c) = &next.cli {
+        s = s.cli(c.clone());
+    }
+    if let Some(p) = &next.page {
+        s = s.page(p.clone());
+    }
+    // The id holds while every stage's count does.
+    let facts = json!({
+        "stages": l.stages.iter().map(|s| json!({
+            "key": s.key,
+            "measured": s.measured,
+            "done": s.done,
+            "total": s.total,
+        })).collect::<Vec<_>>(),
+    });
+    let mut steps = [s];
+    let open = crate::steps::settle(KIND, Some(&l.subject), &facts, &mut steps);
+    let [next_step] = steps;
+    Some(n::Answer {
+        version: n::VERSION,
+        journey: KIND,
+        subject: Some(l.subject.clone()),
+        stage: n::StageId {
+            id: stage.key.clone(),
+            n: u8::try_from(stage.n).unwrap_or(u8::MAX),
+            of: u8::try_from(l.stages.len()).unwrap_or(u8::MAX),
+            name: name_of(&stage.key),
+        },
+        stands: format!("{} {}", crate::ladder::stands(l), next.why),
+        next: next_step,
+        also: Vec::new(),
+        open,
+        halted: None,
+        running: Vec::new(),
+        waits_for_yes: Vec::new(),
+        clue: None,
+        changes: 0,
+        page_changes: 0,
+        facts,
+        steps: Vec::new(),
+        copies: Vec::new(),
+    })
+}
+
+/// Every theme's answer in the games checkout, for `gp loop steps`: each
+/// game's themes that have a source folder, in the games' order.
+pub(crate) fn answers(paths: &Paths, games: &Path, all: &[String]) -> Vec<crate::next::Answer> {
+    let mut out = Vec::new();
+    for g in all {
+        for t in themes_in(games, g) {
+            if let Some(a) = derive(paths, games, g, &t, None)
+                .ok()
+                .and_then(|l| answer(&l))
+            {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+/// `GAME/THEME` as a ladder's subject: two names with one slash between
+/// them. A folder that holds a game's model is a game, whatever its path.
+pub(crate) fn subject(s: &str) -> Option<(&str, &str)> {
+    let name = |n: &str| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if Path::new(s).join("model.toml").is_file() {
+        return None;
+    }
+    s.split_once('/').filter(|(g, t)| name(g) && name(t))
+}
+
+/// `gp progress GAME/THEME [--next]`.
+pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool) -> Result<Outcome> {
+    let games = crate::roms_cmd::games_dir(None)
+        .context("no games checkout found: run it there, or set GP_GAMES_DIR")?;
+    let l = derive(paths, &games, g, t, None)?;
+    if !next {
+        return Ok(Outcome::ok(
+            serde_json::to_value(&l)?,
+            crate::ladder::text(&l),
+        ));
+    }
+    // The step as the loop lists it, so the id here is the one gp loop
+    // steps and gp_run's `step` know.
+    let text = crate::ladder::next_text(&l);
+    let mut v: Value = match answer(&l) {
+        Some(mut a) => {
+            crate::wrong::apply_home(&paths.home, &mut a);
+            crate::next::json_of(&a)
+        }
+        None => json!({
+            "version": crate::next::VERSION,
+            "journey": KIND,
+            "subject": l.subject,
+            "stands": crate::ladder::stands(&l),
+            "next": null,
+            "open": [],
+        }),
+    };
+    v["why"] = json!(l.next.as_ref().map(|n| n.why.clone()));
+    v["text"] = json!(text);
+    Ok(Outcome::ok(v, text))
+}
+
+#[cfg(test)]
+mod tests;

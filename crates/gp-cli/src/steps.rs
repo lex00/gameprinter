@@ -697,7 +697,8 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
     out
 }
 
-/// Every answer the home has: each game's port and each of the person's
+/// Every answer the home has: each game's port, each theme of a game that
+/// has a source folder in the games checkout, and each of the person's
 /// copies.
 pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<Answer> {
     let mut out = Vec::new();
@@ -720,6 +721,15 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
         && let Ok(f) = crate::next::gather(paths, games, None, None)
     {
         out.push(crate::next::answer(&f));
+    }
+    // Each game's themes that have a source folder: the first unfinished
+    // stage of the theme's ladder, derived now (crate::theme_ladder).
+    if let Some(dir) = &dir {
+        let t = std::time::Instant::now();
+        out.extend(crate::theme_ladder::answers(paths, dir, &all));
+        if timing {
+            eprintln!("answers: theme ladders {:?}", t.elapsed());
+        }
     }
     use crate::journeys as j;
     let copies = j::list(&paths.home, games);

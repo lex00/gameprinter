@@ -35,6 +35,13 @@ pub struct NextArgs {
     /// game.
     #[serde(default)]
     pub copy: Option<String>,
+    /// A theme of a game in the games checkout instead, as GAME/THEME by
+    /// their folders' names (rooftop/chalk): the first unfinished stage of
+    /// the theme's ladder and its one next step, as `gp progress GAME/THEME
+    /// --next` derives them from the theme's catalogue. Not with game or
+    /// copy.
+    #[serde(default)]
+    pub theme: Option<String>,
     /// Seconds to wait for the answer to change (a hand-off or an answer
     /// from the page, a score), at most 30. 0 answers at once.
     #[serde(default)]
@@ -96,6 +103,21 @@ pub fn next(config: &Config, a: NextArgs) -> Result<Reply, String> {
         }
         args.push("--copy".as_ref());
         args.push(c.as_ref());
+    }
+    if let Some(t) = &a.theme {
+        if !t
+            .split_once('/')
+            .is_some_and(|(g, n)| game_ok(g) && game_ok(n))
+        {
+            return Err(format!(
+                "a theme is GAME/THEME, the two folders' names: letters, digits, - and _ (got {t:?})"
+            ));
+        }
+        if a.game.is_some() || a.copy.is_some() {
+            return Err("give theme alone, without game or copy".into());
+        }
+        // gp progress GAME/THEME --next: the subject, then the flag.
+        args.insert(1, t.as_ref());
     }
     let ask = || -> Result<Value, String> {
         let (code, v) = run_gp(config, &args)?;
@@ -203,6 +225,7 @@ mod tests {
             NextArgs {
                 game: Some("rooftop".into()),
                 copy: None,
+                theme: None,
                 wait_s: 0,
             },
         )
@@ -218,6 +241,7 @@ mod tests {
                 NextArgs {
                     game: Some("../x".into()),
                     copy: None,
+                    theme: None,
                     wait_s: 0
                 }
             )
@@ -229,6 +253,7 @@ mod tests {
             NextArgs {
                 game: None,
                 copy: Some("theme/clay".into()),
+                theme: None,
                 wait_s: 0,
             },
         )
@@ -242,10 +267,31 @@ mod tests {
                 NextArgs {
                     game: None,
                     copy: Some(bad.into()),
+                    theme: None,
                     wait_s: 0,
                 },
             );
             assert!(r.is_err(), "{bad}");
         }
+        // A theme of a game: gp progress GAME/THEME --next (GitHub issue
+        // 116, landing 2), alone and by two folder names.
+        let theme = |t: &str, game: Option<&str>| {
+            next(
+                &config,
+                NextArgs {
+                    game: game.map(str::to_owned),
+                    copy: None,
+                    theme: Some(t.into()),
+                    wait_s: 0,
+                },
+            )
+        };
+        assert!(!theme("rooftop/chalk", None).unwrap().is_error);
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert_eq!(args.trim(), "--json progress rooftop/chalk --next");
+        for bad in ["chalk", "rooftop/../x", "a/b/c", "/chalk", "rooftop/"] {
+            assert!(theme(bad, None).is_err(), "{bad}");
+        }
+        assert!(theme("rooftop/chalk", Some("rooftop")).is_err());
     }
 }

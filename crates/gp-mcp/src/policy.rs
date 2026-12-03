@@ -268,6 +268,10 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("mechanic import", DRY_RUN),
     ("mechanic triage", DRY_RUN),
     ("model fmt", &["check"]),
+    // gp progress SUBJECT (a game, or GAME/THEME for a theme's ladder)
+    // takes none of the command's writing flags: clap refuses it with
+    // --measure, --write-ignore and --propose-mapping.
+    ("progress", &["subject"]),
     ("self docs", &["check"]),
     ("self schemas", &["check"]),
     ("self shell", &["check"]),
