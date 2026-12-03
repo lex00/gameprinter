@@ -42,6 +42,15 @@
 //!   outline, another pose's original) is named in the recipe by its hash
 //!   and never brought.
 //!
+//! The card's message says what the patch changes of what the game draws
+//! (GitHub issue 124): how many of the theme's picture files that art.txt
+//! draws it changes, and each element record of the theme's source folder
+//! that takes one of the card's poses by an earlier picture
+//! (`pose:CELL@SHA`) or reads a theme file the patch writes
+//! (`theme:FILE`), which waits to be built again. When no picture art.txt
+//! draws changes, the message says the game draws what it drew, and never
+//! that the approved picture comes into the theme.
+//!
 //! The card is no question for the person (row
 //! approval-cards-one-a-pose-on-the-loops-yes): they approved the picture
 //! in the editor, and it changes no play. It is raised holding the loop's
@@ -592,8 +601,18 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         fs::write(&patch, format!("{diff}\n"))?;
         poses.retain(|p| p != a.cell);
         poses.push(a.cell.to_owned());
-        let ask = card(a, &patch, &after, changed.len(), &poses)?;
-        Ok(json!({"ask": ask, "patch": patch, "files": changed, "after": after, "holds": holds}))
+        let lands = landing(&wt, &theme_rel, &src_rel, &base, &top, &poses)?;
+        let ask = card(a, &patch, &after, changed.len(), &poses, &lands)?;
+        Ok(json!({
+            "ask": ask,
+            "patch": patch,
+            "files": changed,
+            "after": after,
+            "holds": holds,
+            "drawn": lands.drawn,
+            "undrawn": lands.undrawn,
+            "waiting": lands.waiting,
+        }))
     })();
     let _ = git(&root, &["worktree", "remove", "--force", &w]);
     let _ = fs::remove_dir_all(&wt);
@@ -615,6 +634,91 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         }
     }
     out
+}
+
+/// What a card's patch changes of what the game draws.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Landing {
+    /// The picture files of `theme/` the patch writes or takes away that
+    /// art.txt draws, by their paths below `theme/`.
+    drawn: Vec<String>,
+    /// Those it writes that no line of art.txt draws: a fitted part the
+    /// theme draws through another picture.
+    undrawn: Vec<String>,
+    /// Each element record that waits to be built again, as `ID (why)`.
+    waiting: Vec<String>,
+}
+
+/// What the worktree's tree `top` changes from `base` of what the game
+/// draws, for a card holding the approvals of `poses`: the picture files
+/// under the theme's `theme/` by whether the worktree's art.txt draws
+/// them, and the element records of the theme's source folder there that
+/// name one of `poses` by another picture than the pose's record picks
+/// now, or read a theme file the patch writes. An art.txt that can't be
+/// read counts every picture as drawn.
+fn landing(
+    wt: &Path,
+    theme_rel: &str,
+    src_rel: &str,
+    base: &str,
+    top: &str,
+    poses: &[String],
+) -> Result<Landing> {
+    let under = format!("{theme_rel}/theme/");
+    let names = git(wt, &["diff", "--name-only", base, top, "--", &under])?;
+    let pictures: Vec<String> = names
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(&under))
+        .filter(|f| crate::theme_look::is_picture(f))
+        .map(str::to_owned)
+        .collect();
+    let theme = wt.join(theme_rel).join("theme");
+    let draws: Option<BTreeSet<String>> = fs::read_to_string(theme.join("art.txt"))
+        .ok()
+        .and_then(|t| gp_present::art::ArtRules::read(&t).ok())
+        .map(|r| r.files().into_iter().collect());
+    let (drawn, undrawn): (Vec<String>, Vec<String>) = pictures
+        .iter()
+        .cloned()
+        .partition(|f| draws.as_ref().is_none_or(|d| d.contains(f)));
+    let run = wt.join(src_rel);
+    let picks: BTreeMap<&str, String> = poses
+        .iter()
+        .filter_map(|c| Some((c.as_str(), gp_mcp::pose::read(&run, c)?.picked)))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    let short = |s: &str| s[..s.len().min(12)].to_owned();
+    let mut waiting = Vec::new();
+    let src = run.parent().unwrap_or(&run);
+    for r in gp_mcp::element::read_all(src).0 {
+        let mut why: Vec<String> = Vec::new();
+        for (what, from) in crate::theme_catalogue::froms(&r) {
+            if let Some((cell, sha)) = from.strip_prefix("pose:").and_then(|x| x.split_once('@')) {
+                if let Some(now) = picks.get(cell).filter(|now| now.as_str() != sha) {
+                    why.push(format!(
+                        "its {what} names pose {cell}'s earlier picture {}, not {}",
+                        short(sha),
+                        short(now)
+                    ));
+                }
+                continue;
+            }
+            let file = from
+                .strip_prefix("theme:")
+                .or_else(|| from.strip_prefix("element:")?.split_once('#').map(|x| x.1));
+            if let Some(f) = file.filter(|f| pictures.iter().any(|p| p == f)) {
+                why.push(format!("its {what} reads theme/{f}, which this writes"));
+            }
+        }
+        if !why.is_empty() {
+            waiting.push(format!("{} ({})", r.id, why.join("; ")));
+        }
+    }
+    Ok(Landing {
+        drawn,
+        undrawn,
+        waiting,
+    })
 }
 
 /// Writes the approval into the worktree's theme folder `theme` and pose
@@ -682,6 +786,7 @@ fn card(
     after: &[String],
     n: usize,
     poses: &[String],
+    lands: &Landing,
 ) -> Result<String> {
     let earlier: Vec<&str> = poses
         .iter()
@@ -695,28 +800,113 @@ fn card(
             earlier.join(", ")
         ),
     };
+    // What the game draws after it: said from the patch, never assumed.
+    let none_drawn = lands.drawn.is_empty();
+    let lead = if none_drawn {
+        format!(
+            "{}: pose {} approved in the pose editor: its record comes into themes/{}-src/pose-run{also}, and no picture file that art.txt draws changes in themes/{}",
+            a.game, a.cell, a.theme, a.theme
+        )
+    } else {
+        format!(
+            "{}: pose {} approved in the pose editor comes into themes/{}{also}",
+            a.game, a.cell, a.theme
+        )
+    };
+    let parts = match lands.undrawn.len() {
+        0 => String::new(),
+        k => format!(
+            " {k} of the pictures written {} no line of art.txt draws, the pose's fitted part{} the theme draws through another picture: {}.",
+            if k == 1 { "is one" } else { "are ones" },
+            if k == 1 { "" } else { "s" },
+            lands.undrawn.join(", ")
+        ),
+    };
+    let wait = match lands.waiting.len() {
+        0 => String::new(),
+        k => format!(
+            " {k} element record{} built from {} {} to be built again, and until then the game draws the picture {} made before: {}. `gp theme element check {} {}` names each as changed.",
+            if k == 1 { "" } else { "s" },
+            if poses.len() == 1 {
+                "the pose"
+            } else {
+                "these poses"
+            },
+            if k == 1 { "waits" } else { "wait" },
+            if k == 1 { "it" } else { "they" },
+            lands.waiting.join("; "),
+            a.game,
+            a.theme
+        ),
+    };
+    let expect = match (none_drawn, lands.waiting.is_empty()) {
+        (false, true) => format!(
+            "{} in play draws the approved picture for each pose, as the page's copy does",
+            a.theme
+        ),
+        (false, false) => format!(
+            "{} in play draws the approved picture where art.txt draws a pose's fitted pictures ({} picture file{} it draws changed), and the earlier one where it draws a picture one of the records above builds",
+            a.theme,
+            lands.drawn.len(),
+            if lands.drawn.len() == 1 { "" } else { "s" }
+        ),
+        (true, true) => format!(
+            "{} in play draws what it drew before: no picture file art.txt draws changed",
+            a.theme
+        ),
+        (true, false) => format!(
+            "{} in play draws what it drew before, the pose's earlier picture, until the records above are built again from the new one",
+            a.theme
+        ),
+    };
     let message = format!(
-        "{}: pose {} approved in the pose editor comes into themes/{}{also}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand, the pictures of the run's refs folder the pose sends and each picture its recipe names by hash that isn't the original's own art) goes into themes/{}-src/pose-run. Expect: {} in play draws the approved picture for each pose, as the page's copy does. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
-        a.game,
-        a.cell,
-        a.theme,
+        "{lead}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand, the pictures of the run's refs folder the pose sends and each picture its recipe names by hash that isn't the original's own art) goes into themes/{}-src/pose-run.{parts}{wait} Expect: {expect}. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
         &a.sha[..a.sha.len().min(12)],
         n,
         if n == 1 { "" } else { "s" },
         a.theme,
-        a.theme,
     );
-    let see = format!(
-        "The {} theme in the game's own repository gets the {} you approved in the pose editor for {} {}. Nothing changes in play, so it lands on the loop's own yes.",
-        a.theme,
-        if poses.len() == 1 {
-            "picture"
-        } else {
-            "pictures"
-        },
-        if poses.len() == 1 { "pose" } else { "poses" },
-        poses.join(", ")
-    );
+    let ids: Vec<&str> = lands
+        .waiting
+        .iter()
+        .map(|w| w.split_once(' ').map_or(w.as_str(), |x| x.0))
+        .collect();
+    let waits = match ids.len() {
+        0 => String::new(),
+        1 => format!(
+            " One picture the game draws is built from the pose by a record, {}, and stays as it was until that record is built again.",
+            ids[0]
+        ),
+        k => format!(
+            " {k} pictures the game draws are built from the pose by records ({}), and stay as they were until those are built again.",
+            ids.join(", ")
+        ),
+    };
+    let see = if none_drawn {
+        format!(
+            "The {} theme in the game's own repository gets the record of the {} you approved in the pose editor for {} {}. No picture the game draws changes with it.{waits} Nothing changes in play, so it lands on the loop's own yes.",
+            a.theme,
+            if poses.len() == 1 {
+                "picture"
+            } else {
+                "pictures"
+            },
+            if poses.len() == 1 { "pose" } else { "poses" },
+            poses.join(", ")
+        )
+    } else {
+        format!(
+            "The {} theme in the game's own repository gets the {} you approved in the pose editor for {} {}.{waits} Nothing changes in play, so it lands on the loop's own yes.",
+            a.theme,
+            if poses.len() == 1 {
+                "picture"
+            } else {
+                "pictures"
+            },
+            if poses.len() == 1 { "pose" } else { "poses" },
+            poses.join(", ")
+        )
+    };
     let p = patch.to_string_lossy().into_owned();
     let mut argv = vec![
         "--patch".to_owned(),
@@ -907,6 +1097,23 @@ mod tests {
         let text = String::from_utf8_lossy(&patch);
         assert!(!text.contains("original.png"), "{text}");
         assert!(text.contains("rooftop/themes/neon-src/pose-run/poses/R01.toml"));
+        // A picture art.txt draws changed, and no record waits: the
+        // message says the picture comes in.
+        let said = message_of(&card);
+        assert!(
+            said.starts_with(
+                "rooftop: pose R01 approved in the pose editor comes into themes/neon. "
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                " Expect: neon in play draws the approved picture for each pose, as the page's copy does. "
+            ),
+            "{said}"
+        );
+        assert_eq!(v["drawn"], json!(["art/sprite-cook-0f.png"]));
+        assert_eq!((&v["undrawn"], &v["waiting"]), (&json!([]), &json!([])));
 
         // Applied to the tip in a worktree of its own.
         let wt = d.path().join("check");
@@ -994,6 +1201,188 @@ mod tests {
         assert_eq!(
             sha_hex(&fs::read(theme2.join("art/sprite-cook-0f.png")).unwrap()),
             sha_hex(&sprite)
+        );
+    }
+
+    /// A card's `--message`.
+    fn message_of(card: &Value) -> String {
+        let argv = card["argv"].as_array().unwrap();
+        let i = argv.iter().position(|v| v == "--message").unwrap();
+        argv[i + 1].as_str().unwrap().to_owned()
+    }
+
+    /// GitHub issue 124, the second case: the theme draws a pose through
+    /// one picture a script record composes from the pose's picked
+    /// picture and its fitted part, and no line of art.txt draws the
+    /// part's own file. Approving the pose again writes that file and
+    /// the pose's record, and no picture the game draws. The card's
+    /// message says so and never that the picture comes into the theme:
+    /// no picture file art.txt draws changes, the part's file is one no
+    /// line draws, and the record waits to be built again, named with
+    /// both reasons (the earlier pick it names, the theme file it reads).
+    /// A record that names the new pick and reads no file written is not
+    /// named.
+    #[test]
+    fn an_approval_that_changes_no_drawn_picture_says_so_and_names_the_records_that_wait() {
+        use gp_mcp::element::{self, Record, ScriptInput, ScriptOutput, Source, Step};
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("rooftop");
+        let repo_theme = gdir.join("themes/neon/theme");
+        fs::create_dir_all(repo_theme.join("art/close")).unwrap();
+        fs::write(gdir.join("model.toml"), "").unwrap();
+        let art = "gp-art 1\npic sprite-cook-0f art/close/cook.png 32 32 0 0\n";
+        fs::write(repo_theme.join("art.txt"), art).unwrap();
+        fs::write(repo_theme.join("made-from.txt"), "made-with seedream5.5\n").unwrap();
+        fs::write(repo_theme.join("art/close/cook.png"), b"composed").unwrap();
+        fs::write(repo_theme.join("art/sprite-cook-0f.png"), b"old part").unwrap();
+
+        // The pose run, with the candidate picked now.
+        let run = gp_mcp::pose::run_dir(&home, "rooftop", "neon");
+        let pick = d.path().join("pick.png");
+        fs::write(&pick, b"the cook, redrawn").unwrap();
+        let made = gp_mcp::pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "draw the cook",
+            refs: vec!["orig".into()],
+        };
+        let c = gp_mcp::pose::add_candidate(&run, "R01", &pick, &made).unwrap();
+        gp_mcp::pose::approve(&run, "R01", Some(&c.sha256)).unwrap();
+
+        // The records of the theme's source folder: one built from the
+        // pose's earlier pick and its fitted part, one from the new pick
+        // and a file the approval does not write.
+        let earlier = "a".repeat(64);
+        let composed = |id: &str, pick: &str, part: &str, file: &str| Record {
+            id: id.to_owned(),
+            scene: String::new(),
+            note: String::new(),
+            class: None,
+            source: Source::Derived(element::Derived { inputs: Vec::new() }),
+            steps: vec![Step::Script {
+                run: vec!["/bin/sh".into(), "scripts/compose.sh".into()],
+                script_sha256: element::UNKNOWN.into(),
+                timeout_s: None,
+                env: BTreeMap::new(),
+                inputs: vec![
+                    ScriptInput {
+                        name: "picked.png".into(),
+                        from: format!("pose:R01@{pick}"),
+                        sha256: pick.to_owned(),
+                    },
+                    ScriptInput {
+                        name: "part.png".into(),
+                        from: format!("theme:{part}"),
+                        sha256: element::UNKNOWN.into(),
+                    },
+                ],
+                outputs: vec![ScriptOutput {
+                    name: "close".into(),
+                    file: "made.png".into(),
+                }],
+            }],
+            outputs: vec![element::Output {
+                file: file.to_owned(),
+                from: "close".into(),
+                size: [32, 32],
+                sha256: "0".repeat(64),
+                feeds: vec!["pic sprite-cook-0f".into()],
+            }],
+            fit: None,
+            approved: None,
+            kept: None,
+        };
+        let src = gdir.join("themes/neon-src");
+        element::write(
+            &src,
+            &composed(
+                "close-up",
+                &earlier,
+                "art/sprite-cook-0f.png",
+                "art/close/cook.png",
+            ),
+        )
+        .unwrap();
+        element::write(
+            &src,
+            &composed("poster", &c.sha256, "art/close/cook.png", "art/poster.png"),
+        )
+        .unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+
+        // The page's copy as the repo has it, then what the fit wrote: the
+        // part's own file, which no line draws.
+        let copy = home.join("work/themes/neon");
+        fs::create_dir_all(copy.join("theme/art/close")).unwrap();
+        fs::write(copy.join("theme/art.txt"), art).unwrap();
+        fs::write(copy.join("theme/made-from.txt"), "made-with seedream5.5\n").unwrap();
+        fs::write(copy.join("theme/art/close/cook.png"), b"composed").unwrap();
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"old part").unwrap();
+        let before = Before::of(&copy);
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"new part").unwrap();
+
+        let v = raise(&Approval {
+            home: &home,
+            game: "rooftop",
+            game_dir: &gdir,
+            theme: "neon",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "R01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        assert_eq!(v["drawn"], json!([]));
+        assert_eq!(v["undrawn"], json!(["art/sprite-cook-0f.png"]));
+        let waits = format!(
+            "close-up (its script input picked.png names pose R01's earlier picture aaaaaaaaaaaa, not {}; its script input part.png reads theme/art/sprite-cook-0f.png, which this writes)",
+            &c.sha256[..12]
+        );
+        assert_eq!(v["waiting"], json!([waits]));
+        let card = gp_mcp::asks::read(&home, v["ask"].as_str().unwrap()).unwrap();
+        let said = message_of(&card);
+        assert!(
+            said.starts_with(
+                "rooftop: pose R01 approved in the pose editor: its record comes into themes/neon-src/pose-run, and no picture file that art.txt draws changes in themes/neon. "
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("comes into themes/neon."), "{said}");
+        assert!(
+            said.contains(
+                " 1 of the pictures written is one no line of art.txt draws, the pose's fitted part the theme draws through another picture: art/sprite-cook-0f.png. "
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!(
+                " 1 element record built from the pose waits to be built again, and until then the game draws the picture it made before: {waits}. `gp theme element check rooftop neon` names each as changed. "
+            )),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                " Expect: neon in play draws what it drew before, the pose's earlier picture, until the records above are built again from the new one. "
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("poster"), "{said}");
+        // What the person reads on the page.
+        let i = card["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|v| v == "--see")
+            .unwrap();
+        assert_eq!(
+            card["argv"][i + 1],
+            "The neon theme in the game's own repository gets the record of the picture you approved in the pose editor for pose R01. No picture the game draws changes with it. One picture the game draws is built from the pose by a record, close-up, and stays as it was until that record is built again. Nothing changes in play, so it lands on the loop's own yes."
         );
     }
 

@@ -36,7 +36,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::theme_fit_large::{MADE_FROM, MadeKind, fitted_names, made_lines};
+use crate::theme_fit_large::{MADE_FROM, MadeKind, copies_cells, fitted_names, made_lines};
 use crate::theme_ops::{self, Diff, Pictures};
 use gp_theme::pix::Rgba;
 
@@ -788,6 +788,25 @@ fn changed_since(what: &str, recorded: &str, now: &str) -> Option<String> {
     })
 }
 
+/// What an input `pose:CELL@SHA` says when its pose has another picked
+/// picture now than the one it names (GitHub issue 124): the record pins
+/// the earlier pick by its hash, whose kept picture reads equal, so
+/// without this nothing said the record is built from a picture the pose
+/// no longer has. The pose is read from the source folder's `pose-run`,
+/// where an approval's patch brings its record; nothing is said for a
+/// pose with no record there or no picked picture.
+fn pose_moved(f: &Folders, what: &str, from: &str) -> Option<String> {
+    let (cell, sha) = from.strip_prefix("pose:")?.split_once('@')?;
+    let now = gp_mcp::pose::read(&f.src.join("pose-run"), cell)?.picked;
+    (!now.is_empty() && now != sha).then(|| {
+        format!(
+            "{what}: pose {cell} has another picked picture now: the record names {}, the pose's is {}. Name pose:{cell}@{now} in the record and build it again",
+            short(sha),
+            short(&now)
+        )
+    })
+}
+
 /// What running one record gave: its pictures by name, and what of its
 /// inputs is not as it was when the record was built.
 struct Built {
@@ -864,6 +883,11 @@ fn not_run(f: &Folders, r: &Record) -> NotRun {
                     &i.sha256,
                     &sha,
                 ));
+                since.extend(pose_moved(
+                    f,
+                    &format!("input {} ({})", i.name, i.from),
+                    &i.from,
+                ));
             }
         }
     }
@@ -916,6 +940,11 @@ fn not_run(f: &Folders, r: &Record) -> NotRun {
                     &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
                     &i.sha256,
                     &sha,
+                ));
+                since.extend(pose_moved(
+                    f,
+                    &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
+                    &i.from,
                 ));
             }
         }
@@ -999,6 +1028,11 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
                     &i.sha256,
                     &sha,
                 ));
+                since.extend(pose_moved(
+                    f,
+                    &format!("input {} ({})", i.name, i.from),
+                    &i.from,
+                ));
                 inputs_now.push(sha);
                 first.get_or_insert_with(|| img.clone());
                 inputs.insert(i.name.clone(), img);
@@ -1048,6 +1082,11 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
                         &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
                         &i.sha256,
                         &sha,
+                    ));
+                    since.extend(pose_moved(
+                        f,
+                        &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
+                        &i.from,
                     ));
                     now.push(Some(sha));
                     bytes
@@ -2787,7 +2826,9 @@ pub(crate) struct Classified {
     /// The art.txt lines that name the file, each by its words before it.
     pub feeds: Vec<String>,
     /// For a pose's picture: the cell made-from.txt names for the game
-    /// picture it is drawn for. None for a fit's copy under another name.
+    /// picture it is drawn for, and for a fit's copy under another
+    /// entity's name the cell of the picture its `fit` line names beside
+    /// it ([`copies_cells`]). None for a copy the record says no more of.
     pub cell: Option<String>,
 }
 
@@ -2835,6 +2876,13 @@ pub(crate) fn classified(
                     of.entry(n).or_insert_with(|| cell.clone());
                 }
             }
+        }
+        // A fit's copy under another entity's name is the cell's whose
+        // picture its `fit` line names beside it (GitHub issue 124: a
+        // copy the theme then cut for itself has other bytes than the
+        // pose's picture, and no cell could be told for it).
+        for (n, cell) in copies_cells(&made) {
+            of.entry(n).or_insert(cell);
         }
         let held = rules.with_figure.iter().filter_map(|w| match &w.rule {
             OnRule::Pic(p) => Some(p),
@@ -5430,6 +5478,153 @@ mod tests {
         let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);
         assert_eq!(o.json["counts"]["recipe"], 4);
+    }
+
+    /// GitHub issue 124: a record that takes a pose's picture by
+    /// `pose:CELL@SHA` is named by the check when the pose has another
+    /// picked picture now, as a derived source's input and as a script
+    /// step's input of a script that is not run. The record pins the
+    /// earlier pick, whose kept picture still reads equal, so before
+    /// this the check said nothing. While the pose's pick is the one the
+    /// record names, or the source folder has no record of the pose,
+    /// nothing is said. And a fit's copy under another entity's name is
+    /// the pose's picture of the cell its `fit` line names beside it.
+    #[test]
+    fn a_pose_input_whose_pose_picked_another_picture_is_named_by_the_check() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = unbuilt_theme(d.path());
+        // The pose's earlier pick, kept in the source folder.
+        let pose_run = src.join("pose-run");
+        let pick = pose_run.join("kept/pick.png");
+        png(&pick, 4, 4, [9, 9, 9, 255]);
+        let was = sha_of_file(&pick);
+        fs::rename(&pick, pose_run.join(format!("kept/{was}.png"))).unwrap();
+        let from = format!("pose:R01@{was}");
+        let flip = |name: &str| Step::Flip {
+            on: String::new(),
+            name: name.to_owned(),
+            across: element::Across::X,
+        };
+        let records = [
+            record(
+                "badge",
+                Source::Derived(element::Derived {
+                    inputs: vec![element::Input {
+                        name: "pick".into(),
+                        sha256: was.clone(),
+                        from: from.clone(),
+                    }],
+                }),
+                vec![flip("flipped")],
+                vec![unbuilt("art/badge.png", "flipped", "pic frame-5-0.png")],
+            ),
+            record(
+                "seal",
+                Source::Derived(element::Derived { inputs: Vec::new() }),
+                vec![
+                    Step::Script {
+                        run: vec!["/bin/sh".into(), "scripts/stamp.sh".into()],
+                        script_sha256: element::UNKNOWN.into(),
+                        timeout_s: None,
+                        env: BTreeMap::new(),
+                        inputs: vec![element::ScriptInput {
+                            name: "picked.png".into(),
+                            from: from.clone(),
+                            sha256: was.clone(),
+                        }],
+                        outputs: vec![element::ScriptOutput {
+                            name: "copied".into(),
+                            file: "made.png".into(),
+                        }],
+                    },
+                    flip("sealed"),
+                ],
+                vec![unbuilt("art/seal.png", "sealed", "pic frame-6-0.png")],
+            ),
+        ];
+        for r in records {
+            assert_eq!(element::problems(&r), Vec::<String>::new(), "{}", r.id);
+            element::write(&src, &r).unwrap();
+        }
+        // The hero's copy under another entity's name, cut for itself.
+        let art = fs::read_to_string(theme.join("art.txt"))
+            .unwrap()
+            .replace("pic frame-0-0.png ", "pic sprite-hero-0f ")
+            + "pic frame-5-0.png art/badge.png 16 16 0 0\n\
+               pic frame-6-0.png art/seal.png 16 16 0 0\n\
+               pic sprite-bench-0f art/bench.png 16 16 0 0\n";
+        fs::write(theme.join("art.txt"), art).unwrap();
+        png(&theme.join("art/bench.png"), 4, 4, [7, 7, 7, 255]);
+        fs::write(
+            theme.join(MADE_FROM),
+            "gp-made-from 1\nsheets sheets.json\ncell sheet-01 R01 sprite-hero-0f\nplaced sprite-bench-0f\nfit model sprite-bench-0f sprite-hero-0f\n",
+        )
+        .unwrap();
+        let moved = |o: &Outcome| -> Vec<String> {
+            o.json["changed_since_build"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|l| l.as_str())
+                .filter(|l| l.contains("pose R01"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let check = || run(&check_scripts(&theme, &src, None, false, false), &p).unwrap();
+        // No record of the pose in the source folder: nothing to say.
+        assert_eq!(moved(&check()), Vec::<String>::new());
+        // The pose's pick is the one the records name.
+        let pose = |picked: &str| {
+            gp_mcp::pose::write(
+                &pose_run,
+                &gp_mcp::pose::Record {
+                    cell: "R01".into(),
+                    picked: picked.to_owned(),
+                    approved: true,
+                    ..gp_mcp::pose::Record::default()
+                },
+            )
+            .unwrap();
+        };
+        pose(&was);
+        assert_eq!(moved(&check()), Vec::<String>::new());
+        // Approved again with another picture.
+        let now = "b".repeat(64);
+        pose(&now);
+        let o = check();
+        let tail = format!(
+            "pose R01 has another picked picture now: the record names {}, the pose's is bbbbbbbbbbbb. Name pose:R01@{now} in the record and build it again",
+            short(&was)
+        );
+        assert_eq!(
+            moved(&o),
+            [
+                format!("badge: input pick ({from}): {tail}"),
+                format!("seal: step 1's input picked.png ({from}): {tail}"),
+            ]
+        );
+        assert!(
+            o.text
+                .contains(&format!("changed since the record was built:\n  badge: input pick ({from}): pose R01 has another picked picture now")),
+            "{}",
+            o.text
+        );
+        // The catalogue's reader has the same lines, and the copy's cell.
+        let c = classified("mosshop", "hilltop", Some(&theme), Some(&src)).unwrap();
+        assert_eq!(
+            c.since.iter().filter(|l| l.contains("pose R01")).count(),
+            2,
+            "{:?}",
+            c.since
+        );
+        let bench = c
+            .pictures
+            .iter()
+            .find(|x| x.file == "art/bench.png")
+            .unwrap();
+        assert_eq!(bench.class, class::POSE);
+        assert_eq!(bench.cell.as_deref(), Some("R01"));
     }
 
     /// An input whose bytes changed since the record was built is named

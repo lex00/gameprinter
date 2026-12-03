@@ -836,6 +836,60 @@ pub(crate) fn fitted_names(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// A board sprite's name in its parts: its entity, its code and its
+/// colour bank (`sprite-ENTITY-CODE@BANK`). None for any other name.
+pub(crate) fn sprite_parts(name: &str) -> Option<(&str, &str, Option<&str>)> {
+    let rest = name.strip_prefix("sprite-")?;
+    let (body, bank) = rest
+        .split_once('@')
+        .map_or((rest, None), |(b, k)| (b, Some(k)));
+    let (entity, code) = body.rsplit_once('-')?;
+    Some((entity, code, bank))
+}
+
+/// The cell of each copy a fit made under another entity's name, by a
+/// made-from.txt alone: a name on a `fit WAY NAME...` line that no `cell`
+/// line names is the copy of the picture on that same line with its
+/// sprite code and colour bank that a `cell` line does name (a sprite
+/// code is the same picture whichever entity the board draws it as, and
+/// a fit names every picture it drew on its `fit` line, its copies too),
+/// so it is that cell's. A name with no such picture beside it is in no
+/// entry: the record does not say whose it is.
+pub(crate) fn copies_cells(text: &str) -> BTreeMap<String, String> {
+    let mut of: BTreeMap<String, String> = BTreeMap::new();
+    for l in made_lines(text) {
+        if let MadeKind::Cell { cell, .. } = l.kind {
+            for n in l.names {
+                of.entry(n).or_insert_with(|| cell.clone());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for l in text.lines().skip(1) {
+        let mut w = l.split_whitespace();
+        if w.next() != Some("fit") {
+            continue;
+        }
+        let names: Vec<&str> = w.skip(1).collect();
+        for n in &names {
+            if of.contains_key(*n) || out.contains_key(*n) {
+                continue;
+            }
+            let Some((_, code, bank)) = sprite_parts(n) else {
+                continue;
+            };
+            let from = names.iter().find_map(|m| {
+                let (_, c, b) = sprite_parts(m)?;
+                (c == code && b == bank).then(|| of.get(*m)).flatten()
+            });
+            if let Some(cell) = from {
+                out.insert((*n).to_owned(), cell.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The theme's pictures drawn for their own name, which a fit of another
 /// entity's cell never draws over: those `made-from.txt` names under a
 /// `cell`, `picture` or `hand` line. A `placed` one, or one with a `pic`
@@ -1960,6 +2014,18 @@ pub(crate) fn fit_large(
     // A pose's pictures the theme draws itself are left as they are: a pose
     // of only those fits nothing, and is still approved.
     let mut kept_own = 0usize;
+    // A pose's fitted part the theme draws through another picture (a
+    // record composes the pose's parts into one picture, and art.txt
+    // hangs that on one part and draws the others as nothing): the fit's
+    // own file of the part, which an earlier fit left in the theme and no
+    // line of art.txt draws, is written again from this pick, by its
+    // path below theme/. So a record that reads it (`theme:FILE`) is
+    // named changed by `gp theme element check`, and is never built from
+    // the parts of an earlier pick (GitHub issue 124).
+    let mut pieces: BTreeMap<String, Rgba> = BTreeMap::new();
+    let drawn_files = rules.files();
+    // The record as it was: what it says of each name.
+    let made_before = fs::read_to_string(theme.join(MADE_FROM)).unwrap_or_default();
     // The cells this fit reads (--only's): an earlier record line naming
     // one of them is written again by this fit, or goes.
     let mut cells_now: BTreeSet<String> = BTreeSet::new();
@@ -2127,6 +2193,7 @@ pub(crate) fn fit_large(
                     // file is fitted again (row
                     // theme-fit-only-redraws-hand-placed-picture).
                     let fit_file = art_file(&out_name.replace('@', "-bank"));
+                    let mut piece_only = false;
                     if rules.pics.iter().any(|p| {
                         p.build == out_name
                             && (p.art.art != fit_file || !fitted_before.contains(&out_name))
@@ -2134,9 +2201,18 @@ pub(crate) fn fit_large(
                         if !drawn.contains_key(&out_name) {
                             kept_own += 1;
                         }
-                        continue;
+                        // The fit's own file of the part, left by an
+                        // earlier fit and drawn by no line now, is still
+                        // this pose's fitted part: written again below,
+                        // with no line of art.txt or of the record.
+                        piece_only = !drawn_files.contains(&fit_file)
+                            && theme.join(&fit_file).is_file()
+                            && !pieces.contains_key(&fit_file);
+                        if !piece_only {
+                            continue;
+                        }
                     }
-                    if drawn.contains_key(&out_name)
+                    if !piece_only && drawn.contains_key(&out_name)
                         || (!partial
                             && rules.pics.iter().all(|p| p.build != name)
                             && rules.also.iter().any(|p| p.build == name))
@@ -2147,6 +2223,10 @@ pub(crate) fn fit_large(
                     // others: with --fit outline cut to its outline, never
                     // moved.
                     let shape = local.as_ref().and_then(|l| by_name(&l.board_shapes, &name));
+                    // A part written as a file only is in no report and no
+                    // frame check: the theme draws another picture there.
+                    let mut quiet = Fits::default();
+                    let fits = if piece_only { &mut quiet } else { &mut fits };
                     let img = fits.fit(
                         by,
                         img,
@@ -2203,6 +2283,10 @@ pub(crate) fn fit_large(
                         loose
                     };
                     let (img, top, bottom) = grow_part(&img, &loose, scale);
+                    if piece_only {
+                        pieces.insert(fit_file, img);
+                        continue;
+                    }
                     let (whole, _, _) = grow_part(&whole, &loose, scale);
                     let [sw, sh] = gp_look::board::SPRITE_SIZE;
                     figure_of.insert(out_name.clone(), (c.slot.clone(), member_of(c)));
@@ -2381,6 +2465,8 @@ pub(crate) fn fit_large(
     // A held part's copy beside another figure's own picture of that name:
     // its name, the pictures its `#+ with` line names, its picture.
     let mut beside: Vec<(String, Vec<String>, Drawn)> = Vec::new();
+    // The names this fit decided are not a drawn part's figure's.
+    let mut not_placed: BTreeSet<String> = BTreeSet::new();
     if let Some(l) = local.as_ref() {
         let own = own_pictures(&theme, &rules);
         let named = |n: &str| {
@@ -2486,6 +2572,7 @@ pub(crate) fn fit_large(
                     // record, went at the next fit).
                     CopyTo::Not => {
                         record.push(format!("not placed {n} (not {name}'s figure)"));
+                        not_placed.insert(n);
                         continue;
                     }
                 };
@@ -2515,11 +2602,96 @@ pub(crate) fn fit_large(
                 }
             }
         }
+        // A copy the theme already draws that the local kit's frames
+        // don't lead to: art.txt has a plain `pic` line for the same
+        // sprite code in the same colour bank under another entity's
+        // name, drawing the fit's own file for that name, and the record
+        // says nothing of the name or says a fit drew it. An earlier fit
+        // made that picture from this pose, and the kit's frames of that
+        // entity no longer show the code (or never did), so the loop
+        // above passes it by and the copy kept the pose's earlier
+        // picture when the pose was approved again (GitHub issue 124:
+        // five scene pictures stayed an older fit of five poses). It is
+        // made again here, with a `placed` line and its name on the
+        // `fit` line, which also makes it the pose's picture for `gp
+        // theme element check` and the catalogue. A name the record
+        // gives to a cell, a whole picture, a hand or a cut (`placed`
+        // with no `fit` line holding it) is the theme's own and stays,
+        // as does a line drawing any other file.
+        let said: BTreeSet<String> = made_lines(&made_before)
+            .into_iter()
+            .flat_map(|l| l.names)
+            .collect();
+        let by_fit = fitted_names(&made_before);
+        let taken: BTreeSet<String> = more
+            .iter()
+            .map(|(n, ..)| n.clone())
+            .chain(beside.iter().map(|(n, ..)| n.clone()))
+            .collect();
+        let mut orphans: Vec<(String, Drawn)> = Vec::new();
+        for (name, d) in &drawn {
+            let Some((entity, code, bank)) = sprite_parts(name) else {
+                continue;
+            };
+            for p in &rules.pics {
+                let n = &p.build;
+                let Some((e2, c2, b2)) = sprite_parts(n) else {
+                    continue;
+                };
+                if e2 == entity || c2 != code || b2 != bank {
+                    continue;
+                }
+                if drawn.contains_key(n)
+                    || own.contains(n)
+                    || taken.contains(n)
+                    || not_placed.contains(n)
+                    || orphans.iter().any(|(o, _)| o == n)
+                    || p.art.art != art_file(&n.replace('@', "-bank"))
+                    || (said.contains(n) && !by_fit.contains(n))
+                {
+                    continue;
+                }
+                // A name another figure's cell fits stays that figure's.
+                let plain = body_name(n);
+                let from = figure_of.get(name);
+                if owners
+                    .get(plain)
+                    .is_some_and(|f| f.iter().any(|k| Some(k) != from))
+                {
+                    continue;
+                }
+                let img = if d.uncut {
+                    d.whole.clone()
+                } else {
+                    theme_cut(
+                        &rules,
+                        plain,
+                        d.whole.clone(),
+                        scale,
+                        [(-d.offset[0]) as u32, (-d.offset[1]) as u32],
+                    )
+                };
+                orphans.push((
+                    n.clone(),
+                    Drawn {
+                        img,
+                        size: d.size,
+                        offset: d.offset,
+                        whole: d.whole.clone(),
+                        uncut: d.uncut,
+                    },
+                ));
+            }
+        }
         for (n, d, held) in more {
             record.push(format!("placed {n}"));
             if !held.is_empty() {
                 with_of.entry(n.clone()).or_insert(held);
             }
+            drawn.entry(n).or_insert(d);
+        }
+        for (n, d) in orphans {
+            record.push(format!("placed {n}"));
             drawn.entry(n).or_insert(d);
         }
     }
@@ -2537,6 +2709,10 @@ pub(crate) fn fit_large(
         files.insert(name.clone(), f);
     }
     write_checks(&theme, &fits.checked, &hashes)?;
+    // The parts the theme draws through another picture: their files only.
+    for (f, img) in &pieces {
+        fs::write(theme.join(f), img.png()).with_context(|| format!("writing {f}"))?;
+    }
     // A copy beside another figure's picture: its own file, named by the
     // figure's first picture.
     let mut beside_files: Vec<String> = Vec::new();
@@ -2615,11 +2791,15 @@ pub(crate) fn fit_large(
         .unwrap_or_else(|_| sheets.join(crate::theme_sheet::SHEETS_FILE));
     // How each picture drawn now was fitted (the way chosen per pose, with
     // --only for some cells).
-    record.push(format!(
-        "fit {} {}",
-        by.way.word(),
-        drawn.keys().cloned().collect::<Vec<_>>().join(" ")
-    ));
+    // A fit that drew no game picture (every part the theme's own, or
+    // another pose's) has no such line: an empty one named nothing.
+    if !drawn.is_empty() {
+        record.push(format!(
+            "fit {} {}",
+            by.way.word(),
+            drawn.keys().cloned().collect::<Vec<_>>().join(" ")
+        ));
+    }
     let mut rec = format!(
         "{MADE_FROM_FORMAT}\n{MADE_FROM_NOTE}sheets {}\n",
         home_form(&sheets_abs, &paths.home)
@@ -2638,6 +2818,15 @@ pub(crate) fn fit_large(
         "fitted {n} game pictures into {} at scale {scale}: theme/art/, a `pic` line each in theme/art.txt, and theme/{MADE_FROM} naming the cell each came from",
         out.display()
     );
+    if !pieces.is_empty() {
+        let _ = write!(
+            msg,
+            "\n{} fitted part{} the theme draws through another picture written again as a file only, with no line of art.txt changed: {}. A record that reads one is named changed by `gp theme element check`, and the game draws the new pose once that record is built again",
+            pieces.len(),
+            if pieces.len() == 1 { "" } else { "s" },
+            pieces.keys().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     if let Some(ch) = &chosen {
         let _ = write!(
             msg,
@@ -2814,6 +3003,50 @@ fn write_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 124: a made-from.txt alone says whose a fit's copy
+    /// under another entity's name is. A name on a `fit` line that no
+    /// `cell` line names is the cell's whose picture, on that same line,
+    /// has its sprite code and colour bank; the `fit` line may come long
+    /// after the copy's `placed` line and under another cell's lines, as
+    /// a record merged over many fits has it. A name with no such
+    /// picture beside it, a bank that differs, and a name a `cell` line
+    /// names itself are in no entry.
+    #[test]
+    fn a_fits_copy_is_the_cell_its_fit_line_names_beside_it() {
+        let rec = "gp-made-from 1\n\
+             sheets sheets.json\n\
+             cell sheet-01 R14 sprite-cook-41 sprite-cook_part-24\n\
+             placed sprite-table-24\n\
+             placed sprite-rail-4e\n\
+             cell sheet-02 A03 sprite-prop-6c\n\
+             fit model sprite-prop-6c\n\
+             kept sprite-prop-4e (A01's; A03 shares it)\n\
+             cell sheet-02 A01 sprite-prop-4e\n\
+             fit model sprite-rail-4e sprite-prop-4e\n\
+             cell sheet-03 X01 sprite-guest-1a@3\n\
+             placed sprite-seat-1a@3\n\
+             placed sprite-seat-1a\n\
+             fit model sprite-guest-1a@3 sprite-seat-1a@3 sprite-seat-1a sprite-lone-77\n";
+        let cells = copies_cells(rec);
+        let of = |n: &str| cells.get(n).map(String::as_str);
+        assert_eq!(of("sprite-rail-4e"), Some("A01"));
+        assert_eq!(of("sprite-seat-1a@3"), Some("X01"));
+        // Another bank's picture is not on the line, and neither is any
+        // picture of the lone one's code.
+        assert_eq!(of("sprite-seat-1a"), None);
+        assert_eq!(of("sprite-lone-77"), None);
+        // On no `fit` line at all.
+        assert_eq!(of("sprite-table-24"), None);
+        // A cell's own names are the `cell` lines' to say.
+        assert_eq!(of("sprite-prop-4e"), None);
+        assert_eq!(cells.len(), 2, "{cells:?}");
+        assert_eq!(
+            sprite_parts("sprite-scene_guest-1a@3"),
+            Some(("scene_guest", "1a", Some("3")))
+        );
+        assert_eq!(sprite_parts("letter-A"), None);
+    }
 
     /// A part two cast members' figures share (a hand, 22, beside the
     /// rider's bodies 1a and 1b and the miner's 30) is listed with each

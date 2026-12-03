@@ -54,7 +54,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 |---|---|
 | `theme:FILE` | `theme/FILE` as it is now |
 | `element:ID#FILE` | `theme/FILE` as it is now: the file element ID writes. `build` with no ID builds ID first |
-| `pose:CELL@SHA` | The source folder's copy of that picture of the pose: `pose-run/poses/CELL/SHA.png`, else `pose-run/kept/SHA.png`, else `elements/kept/SHA.png` |
+| `pose:CELL@SHA` | The source folder's copy of that picture of the pose: `pose-run/poses/CELL/SHA.png`, else `pose-run/kept/SHA.png`, else `elements/kept/SHA.png`. The hash pins one picture: when the pose's record there (`pose-run/poses/CELL.toml`) has another picked picture, `gp theme element check` names the input as changed, and the record is edited to name the new one |
 | `file:PATH` | `PATH` in the theme's source folder |
 | `picture:NAME` | A script step's input only: a picture of this record made before the step (`source`, an input, a step's `as`), given to the script as a PNG |
 

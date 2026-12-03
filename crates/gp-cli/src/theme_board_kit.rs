@@ -3433,6 +3433,207 @@ screen = "stage"
         }
     }
 
+    /// One fit of pose R01 of the shared-cup theme at scale 1.
+    fn fit_r01(
+        game: &std::path::Path,
+        sheets: &std::path::Path,
+        out: &std::path::Path,
+        paths: &gp_evidence::Paths,
+    ) -> anyhow::Result<crate::Outcome> {
+        crate::theme_fit_large::fit_large(
+            game,
+            sheets,
+            out,
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            None,
+            &["R01".to_owned()],
+            None,
+            None,
+            None,
+            paths,
+        )
+    }
+
+    /// GitHub issue 124, the scene copies: art.txt draws the cup under
+    /// the shelf's name from the fit's own file for that name, the record
+    /// says nothing of that name, and the local kit's frames of the shelf
+    /// do not show the cup's code, so the kit never leads the fit there.
+    /// Fitting R01 again, twice, makes that copy again from this fit: its
+    /// file is the new picture, the record says `placed` with the name on
+    /// the `fit` line, and the record alone then says it is R01's.
+    /// Before, the copy kept the picture of whichever fit first made it.
+    /// A picture of the same code the record gives to a cut (`placed`,
+    /// on no `fit` line) and one drawn from a file of its own stay.
+    #[test]
+    fn a_copy_art_txt_draws_from_the_fits_file_is_fitted_again_without_the_kits_frames() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, sheets, out, paths) = shared_cup_theme(
+            d.path(),
+            "gp-art 1\n\
+             pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
+             pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
+             pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0\n\
+             pic sprite-crate-03 art/sprite-crate-03.png 32 32 0 0\n\
+             pic sprite-rack-03 art/hand/rack.png 32 32 0 0\n",
+            "gp-made-from 1\n\
+             sheets /nowhere/sheets.json\n\
+             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+             placed sprite-crate-03\n\
+             fit model sprite-player-02 sprite-player-03\n",
+        );
+        // The kit's frames of the shelf show another code only.
+        let local = crate::theme_kit::local_dir(&paths, "cab").join("local.json");
+        let mut l: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
+        l["board_frames"]["entity.shelf"] = serde_json::json!(["07"]);
+        std::fs::write(&local, l.to_string()).unwrap();
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        std::fs::create_dir_all(out.join("theme/art/hand")).unwrap();
+        for f in [
+            "art/sprite-player-02.png",
+            "art/sprite-player-03.png",
+            "art/sprite-shelf-03.png",
+            "art/sprite-crate-03.png",
+            "art/hand/rack.png",
+        ] {
+            std::fs::write(out.join("theme").join(f), &blank).unwrap();
+        }
+        for time in ["first", "second"] {
+            fit_r01(&game, &sheets, &out, &paths)
+                .unwrap_or_else(|e| panic!("the {time} fit: {e:#}"));
+            let art = std::fs::read_to_string(out.join("theme/art.txt")).unwrap();
+            let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+            assert_eq!(
+                art.lines()
+                    .filter(|l| *l == "pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0")
+                    .count(),
+                1,
+                "the {time} fit:\n{art}"
+            );
+            let pic =
+                gp_theme::pix::Rgba::load(&out.join("theme/art/sprite-shelf-03.png")).unwrap();
+            assert_eq!(
+                pic.get(16, 16),
+                [0, 200, 0, 255],
+                "the {time} fit left the shelf's copy as it was:\n{art}\n{rec}"
+            );
+            assert!(
+                rec.lines().any(|l| l == "placed sprite-shelf-03"),
+                "the {time} fit:\n{rec}"
+            );
+            assert!(
+                rec.lines()
+                    .any(|l| l == "fit model sprite-player-02 sprite-player-03 sprite-shelf-03"),
+                "the {time} fit:\n{rec}"
+            );
+            // The record alone says whose the copy is.
+            let cells = crate::theme_fit_large::copies_cells(&rec);
+            assert_eq!(
+                cells.get("sprite-shelf-03").map(String::as_str),
+                Some("R01"),
+                "{rec}"
+            );
+            // A cut's picture and one from a file of its own stay.
+            for f in ["art/sprite-crate-03.png", "art/hand/rack.png"] {
+                assert_eq!(
+                    std::fs::read(out.join("theme").join(f)).unwrap(),
+                    blank,
+                    "the {time} fit changed {f}"
+                );
+            }
+            assert!(!rec.contains("placed sprite-rack-03"), "{rec}");
+            assert!(!cells.contains_key("sprite-crate-03"), "{rec}");
+        }
+    }
+
+    /// GitHub issue 124, the second case: art.txt draws a pose's parts
+    /// through one composed picture, hung on one part, and draws the
+    /// other part as nothing. The fit's own files of the two parts are in
+    /// the theme from an earlier fit, and no line draws them. Fitting the
+    /// pose again writes each of those files from the new pick and leaves
+    /// art.txt's lines, the composed picture and the blank as they are,
+    /// with no `cell` line and no empty `fit` line in the record, and its
+    /// report names the files. Before, the fit wrote nothing for the
+    /// pose, so a record built from the parts took the earlier pick's. A
+    /// part with no file of the fit's in the theme gets none.
+    #[test]
+    fn a_pose_drawn_through_a_composed_picture_still_has_its_fitted_parts_written() {
+        let d = tempfile::tempdir().unwrap();
+        let art = "gp-art 1\n\
+             pic sprite-player-02 art/close/whole.png 32 64 0 0\n\
+             pic sprite-player-03 art/obj/blank.png 32 32 0 0\n";
+        let (game, sheets, out, paths) = shared_cup_theme(
+            d.path(),
+            art,
+            "gp-made-from 1\nsheets /nowhere/sheets.json\nmade-with a-model\n",
+        );
+        let theme = out.join("theme");
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        std::fs::create_dir_all(theme.join("art/close")).unwrap();
+        std::fs::create_dir_all(theme.join("art/obj")).unwrap();
+        let whole = gp_theme::pix::Rgba::new(32, 64).png();
+        std::fs::write(theme.join("art/close/whole.png"), &whole).unwrap();
+        std::fs::write(theme.join("art/obj/blank.png"), &blank).unwrap();
+        // Only the first part's file is there yet.
+        std::fs::write(theme.join("art/sprite-player-02.png"), &blank).unwrap();
+        let o = fit_r01(&game, &sheets, &out, &paths).unwrap();
+        let part = |n: &str| gp_theme::pix::Rgba::load(&theme.join(format!("art/{n}.png")));
+        assert_eq!(
+            part("sprite-player-02").unwrap().get(16, 16),
+            [0, 200, 0, 255]
+        );
+        assert!(
+            !theme.join("art/sprite-player-03.png").exists(),
+            "a part with no file of the fit's got one"
+        );
+        assert!(
+            o.text.contains(
+                "1 fitted part the theme draws through another picture written again as a file only, with no line of art.txt changed: art/sprite-player-02.png."
+            ),
+            "{}",
+            o.text
+        );
+        // Both parts' files there, as an earlier fit left them.
+        std::fs::write(theme.join("art/sprite-player-02.png"), &blank).unwrap();
+        std::fs::write(theme.join("art/sprite-player-03.png"), &blank).unwrap();
+        let o = fit_r01(&game, &sheets, &out, &paths).unwrap();
+        for n in ["sprite-player-02", "sprite-player-03"] {
+            assert_eq!(part(n).unwrap().get(16, 16), [0, 200, 0, 255], "{n}");
+        }
+        assert!(
+            o.text.contains("2 fitted parts the theme draws"),
+            "{}",
+            o.text
+        );
+        // What the game draws is as it was, and so are its lines.
+        let after = std::fs::read_to_string(theme.join("art.txt")).unwrap();
+        for l in art.lines().skip(1) {
+            assert_eq!(
+                after.lines().filter(|x| *x == l).count(),
+                1,
+                "{l}:\n{after}"
+            );
+        }
+        assert!(!after.contains("art/sprite-player-0"), "{after}");
+        assert_eq!(
+            std::fs::read(theme.join("art/close/whole.png")).unwrap(),
+            whole
+        );
+        assert_eq!(
+            std::fs::read(theme.join("art/obj/blank.png")).unwrap(),
+            blank
+        );
+        let rec = std::fs::read_to_string(theme.join("made-from.txt")).unwrap();
+        assert!(
+            rec.lines()
+                .all(|l| !l.starts_with("cell ") && !l.starts_with("fit ")),
+            "{rec}"
+        );
+        assert!(rec.contains("made-with a-model\n"), "{rec}");
+    }
+
     /// GitHub issue 105, the rest: a fit of one pose takes no plain `pic`
     /// line away. The theme has four plain lines for the cup that were put
     /// in by hand, none with a `placed` record: under the shelf's name, plain

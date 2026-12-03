@@ -490,7 +490,7 @@ fn pose_cell(from: &str) -> Option<&str> {
 
 /// Every `from` a record takes a picture by: its derived inputs, its
 /// prompt's references and its script steps' declared inputs.
-fn froms(r: &Record) -> Vec<(String, &str)> {
+pub(crate) fn froms(r: &Record) -> Vec<(String, &str)> {
     let mut out: Vec<(String, &str)> = Vec::new();
     match &r.source {
         element::Source::Derived(d) => out.extend(
