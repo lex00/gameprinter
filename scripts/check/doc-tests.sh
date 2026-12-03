@@ -10,6 +10,14 @@
 # holds the list to what crates/ reads, so a new reader can't be left out.
 #   scripts/check/doc-tests.sh [CARGO TEST ARGS...]
 set -euo pipefail
+
+# A test's thread has 2 MB of stack, and building gp's whole command tree
+# in a dev build takes nearly all of it. `just test` gives its runs 8 MB
+# (see the justfile); this script ran its cargo test without, and on
+# 2026-12-03 two tests that parse a command line overflowed on GitHub's
+# runners (hints::tests, then theme_element::tests), each ending its whole
+# test binary. The same 8 MB here.
+export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 declare -A filters=()
