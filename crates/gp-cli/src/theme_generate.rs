@@ -1179,40 +1179,24 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     // placement of the figure is not held by the piece (GitHub issue 109:
     // over nine tries its bottom edge drifted by up to 5% of the frame).
     if let Some([fx, fy, fw, fh]) = p.fit_to.filter(|_| !same_shape || p.figure) {
-        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-        for yy in 0..img.height {
-            for xx in 0..img.width {
-                if img.get(xx, yy)[3] >= 128 {
-                    x0 = x0.min(xx);
-                    y0 = y0.min(yy);
-                    x1 = x1.max(xx + 1);
-                    y1 = y1.max(yy + 1);
-                }
-            }
-        }
-        if x1 > x0 && y1 > y0 {
-            let fig = crate::theme_sheet::crop(&img, [x0, y0, x1 - x0, y1 - y0]);
-            // One scale both ways, so the figure keeps its proportions
-            // (owner 2026-11-29: stretched to the box, he looked squashed
-            // or pulled), standing on the box's bottom, centred across it.
-            let (bx, by) = ((f64::from(fx) * sx) as u32, (f64::from(fy) * sy) as u32);
-            let (bw, bh) = (
-                ((f64::from(fw) * sx) as u32).max(1),
-                ((f64::from(fh) * sy) as u32).max(1),
-            );
-            // The original's height: his head reaches where the original's
-            // does (a fit inside the box left gaps conform filled with
-            // stripes); a wider figure is trimmed at the cell's sides.
-            let k = f64::from(bh) / f64::from(fig.height.max(1));
-            let (tw, th) = (
-                ((f64::from(fig.width) * k).round() as u32).max(1),
-                ((f64::from(fig.height) * k).round() as u32).max(1),
-            );
-            let (tx, ty) = (
-                (i64::from(bx) + (i64::from(bw) - i64::from(tw)) / 2).max(0) as u32,
-                by + (bh - th.min(bh)),
-            );
-            let small = crate::theme_fit::area_scale(&fig, tw, th);
+        // One scale both ways, so the figure keeps its proportions
+        // (owner 2026-11-29: stretched to the box, he looked squashed
+        // or pulled), standing on the box's bottom, centred across it.
+        let (bx, by) = ((f64::from(fx) * sx) as u32, (f64::from(fy) * sy) as u32);
+        let (bw, bh) = (
+            ((f64::from(fw) * sx) as u32).max(1),
+            ((f64::from(fh) * sy) as u32).max(1),
+        );
+        // The original's height: his head reaches where the original's
+        // does (a fit inside the box left gaps conform filled with
+        // stripes); a wider figure is trimmed at the cell's sides. The
+        // fit itself is theme_ops's, an element's `fit_box` step too.
+        use gp_mcp::element::{FitBy, Stand};
+        if let Some((small, dx, dy)) =
+            crate::theme_ops::fit_figure(&img, bw, bh, FitBy::Height, Stand::Bottom)
+        {
+            let (tw, th) = (small.width, small.height);
+            let (tx, ty) = ((i64::from(bx) + dx).max(0) as u32, by + dy);
             for yy in 0..th {
                 for xx in 0..tw {
                     let c = small.get(xx, yy);
@@ -3836,6 +3820,216 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     res.map_err(|e| anyhow!("{}", client.redact(&format!("{e:#}"))))
 }
 
+/// The calls of an item, a picture of a theme that is no pose's (`gp theme
+/// element generate`), to plan and make the way [`run`] makes a pose's.
+pub(crate) struct ItemRun<'a> {
+    /// The theme's run folder: its ledger, and where the results go.
+    pub run: &'a Path,
+    pub calls: Vec<Call>,
+    /// The folders a reference may be sent from, besides the run folder.
+    pub allowed: Vec<&'a Path>,
+    /// The game is played from the player's own ROM.
+    pub rom_game: bool,
+    /// The game's denied words, held for an original game's theme only.
+    pub deny: &'a [String],
+    /// What the caller found wrong before any check here.
+    pub problems: Vec<String>,
+    pub budget: Option<u32>,
+    pub yes: bool,
+    pub dry_run: bool,
+    pub api: &'a str,
+    pub poll_ms: u64,
+}
+
+/// What [`item_run`] planned and, unless it was a dry run or the plan had
+/// problems, made.
+pub(crate) struct ItemRan {
+    /// The calls as a table with their credits, the totals and the cap,
+    /// then what is wrong with the plan.
+    pub text: String,
+    /// Each call: `id`, `model`, `ratio`, `quality`, `references`,
+    /// `credits`, `in_ledger`.
+    pub calls: Value,
+    pub problems: Vec<String>,
+    pub credits: u32,
+    pub cap: u32,
+    /// The pass, when calls were made; `made` has each call's key and task.
+    pub pass: Option<Pass>,
+    /// The run's lines as it went.
+    pub log: Vec<String>,
+}
+
+/// Before a paid pass: the account's balance (a free call) held against
+/// the plan's `total`, then the person's yes on the terminal unless `yes`.
+fn confirm_spend(client: &Client, yes: bool, text: &str, cap: u32, total: u32) -> Result<()> {
+    let org = client.request("GET", "/v1/organization", None)?;
+    if org.status == 401 {
+        bail!("Runway refused the key (HTTP 401): {}", org.body);
+    }
+    let balance = org.json()["creditBalance"].as_u64();
+    if let Some(b) = balance
+        && b < u64::from(total)
+    {
+        bail!("the account has {b} credits and the plan needs {total}; nothing was spent");
+    }
+    if !yes {
+        eprintln!("{text}");
+        if let Some(b) = balance {
+            eprintln!("The account has {b} credits.");
+        }
+        eprint!("Spend up to {cap} credits ({})? Type yes: ", dollars(cap));
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        if line.trim() != "yes" {
+            bail!("not confirmed; nothing was spent");
+        }
+    }
+    Ok(())
+}
+
+/// An item's calls through a pose call's own path: the same checks before
+/// anything is paid ([`validate`], with [`forbidden`] for each reference,
+/// and the denied words of an original game), the run folder's ledger (a
+/// call it already has is not paid again), the cap, the refusal without
+/// `--yes` when no person is at a terminal ([`may_ask`]), the key, the
+/// run's lock, and the pass that submits, polls and downloads. A dry run
+/// and a plan with problems make no call and read no key. `service` is a
+/// client to use in place of one made from the home's key (a test's
+/// stand-in on this machine).
+pub(crate) fn item_run(r: ItemRun, paths: &Paths, service: Option<&Client>) -> Result<ItemRan> {
+    let mut allowed: Vec<&Path> = vec![r.run];
+    allowed.extend(r.allowed.iter().copied());
+    let mut errs = r.problems.clone();
+    errs.extend(validate(&r.calls, paths, &allowed, r.rom_game));
+    if !r.rom_game {
+        for c in &r.calls {
+            let d = crate::theme_words::denied(&c.prompt, r.deny);
+            if !d.is_empty() {
+                errs.push(format!(
+                    "{}: its prompt holds {}, which the game's words file denies",
+                    c.id,
+                    d.join(", ")
+                ));
+            }
+        }
+    }
+    fs::create_dir_all(r.run)?;
+    let ledger = Ledger::open(&r.run.join("ledger.jsonl"))?;
+    let none = BTreeMap::new();
+    let mut marked = Vec::new();
+    for c in &r.calls {
+        let k = format!("{}@{}", c.id, c.hash(&none));
+        let (st, _) = state_of(&ledger, &k, &c.out);
+        marked.push((
+            c,
+            matches!(st, State::Done | State::Live(..) | State::Final(_)),
+        ));
+    }
+    let paid = ledger.spent();
+    let total: u32 = marked.iter().filter(|x| !x.1).map(|x| x.0.credits).sum();
+    let cap = run_cap(paid, total, r.budget);
+    let mut text = format!(
+        "{:<28} {:<22} {:<10} {:<7} {:<24} {:>7}\n",
+        "call", "model", "ratio", "quality", "references", "credits"
+    );
+    for (c, done) in &marked {
+        let refs: Vec<&str> = c.refs.iter().map(|(t, _)| t.as_str()).collect();
+        text.push_str(&format!(
+            "{:<28} {:<22} {:<10} {:<7} {:<24} {:>7}{}\n",
+            c.id,
+            c.model,
+            c.ratio,
+            c.quality.as_deref().unwrap_or("-"),
+            if refs.is_empty() {
+                "-".to_owned()
+            } else {
+                refs.join(",")
+            },
+            c.credits,
+            if *done {
+                "  (in the ledger: not paid again)"
+            } else {
+                ""
+            }
+        ));
+    }
+    let n = marked.iter().filter(|x| !x.1).count();
+    text.push_str(&format!(
+        "\n{n} {} to make, {total} credits ({}). In this run's ledger already: {paid} credits ({}).\nCap: {cap} credits ({}) with what the ledger holds.",
+        if n == 1 { "call" } else { "calls" },
+        dollars(total),
+        dollars(paid),
+        dollars(cap),
+    ));
+    if !errs.is_empty() {
+        text.push_str(&format!(
+            "\n\nProblems the API or the rules would refuse ({}); no paid run starts until they are fixed:\n  {}",
+            errs.len(),
+            errs.join("\n  ")
+        ));
+    }
+    let calls = Value::Array(
+        marked
+            .iter()
+            .map(|(c, done)| {
+                json!({
+                    "id": c.id, "model": c.model, "ratio": c.ratio, "quality": c.quality,
+                    "references": c.refs.iter().map(|(t, s)| json!({"tag": t, "from": s})).collect::<Vec<_>>(),
+                    "prompt_sha256": gp_theme::format::sha256_hex(c.prompt.as_bytes()),
+                    "credits": c.credits, "in_ledger": done, "out": c.out,
+                })
+            })
+            .collect(),
+    );
+    let mut ran = ItemRan {
+        text,
+        calls,
+        problems: errs,
+        credits: total,
+        cap,
+        pass: None,
+        log: Vec::new(),
+    };
+    if r.dry_run || !ran.problems.is_empty() {
+        return Ok(ran);
+    }
+    may_ask(r.yes, std::io::stdin().is_terminal(), &|k| {
+        std::env::var_os(k)
+    })?;
+    let made;
+    let client = match service {
+        Some(c) => c,
+        None => {
+            made = Client::new(r.api, rw::load_key(&paths.home)?);
+            &made
+        }
+    };
+    lock(r.run)?;
+    let res = (|| -> Result<(Pass, Vec<String>)> {
+        confirm_spend(client, r.yes, &ran.text, cap, total)?;
+        let mut runner = Runner {
+            client,
+            run: r.run.to_owned(),
+            ledger,
+            cap,
+            concurrency: 2,
+            retries: 1,
+            poll: Duration::from_millis(r.poll_ms.max(1)),
+            results: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            log: Vec::new(),
+        };
+        let pass = runner.pass(&r.calls, &BTreeSet::new())?;
+        Ok((pass, runner.log))
+    })();
+    unlock(r.run);
+    let (pass, log) = res.map_err(|e| anyhow!("{}", client.redact(&format!("{e:#}"))))?;
+    ran.pass = Some(pass);
+    ran.log = log;
+    Ok(ran)
+}
+
 /// Why a run that ended with a failure failed, for the pose editor's
 /// `poses/CELL.making.json`: each failed call with its reason (the
 /// service's own words for a call it rejected or failed) and why the run
@@ -3908,29 +4102,7 @@ pub(crate) fn paid_run(
 ) -> Result<Outcome> {
     lock(run)?;
     // The balance, a free call, before asking.
-    let org = client.request("GET", "/v1/organization", None)?;
-    if org.status == 401 {
-        bail!("Runway refused the key (HTTP 401): {}", org.body);
-    }
-    let balance = org.json()["creditBalance"].as_u64();
-    if let Some(b) = balance
-        && b < u64::from(total)
-    {
-        bail!("the account has {b} credits and the plan needs {total}; nothing was spent");
-    }
-    if !a.yes {
-        eprintln!("{text}");
-        if let Some(b) = balance {
-            eprintln!("The account has {b} credits.");
-        }
-        eprint!("Spend up to {cap} credits ({})? Type yes: ", dollars(cap));
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if line.trim() != "yes" {
-            bail!("not confirmed; nothing was spent");
-        }
-    }
+    confirm_spend(client, a.yes, text, cap, total)?;
     let mut runner = Runner {
         client,
         run: run.to_owned(),

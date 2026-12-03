@@ -1234,6 +1234,7 @@ mod tests {
             source,
             steps,
             outputs: vec![out(id, from)],
+            fit: None,
             approved: None,
         };
         fs::create_dir_all(element::kept(&src)).unwrap();
@@ -1365,6 +1366,77 @@ mod tests {
             .iter()
             .map(|r| r.file.trim_start_matches("art/").trim_end_matches(".png"))
             .collect()
+    }
+
+    /// GitHub issue 101, landing 3: a prompt record through its states. One
+    /// written by `gp theme element new --kind prompt` is an item because
+    /// its record says so, and before an approval its row says no
+    /// candidate was approved; an approved one whose kept result and steps
+    /// give the file is complete; and with the approved candidate's kept
+    /// picture gone its row is recorded, with that said.
+    #[test]
+    fn a_prompt_record_is_an_item_whose_row_follows_its_approval_and_its_kept_picture() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let a = args(&theme, &src, &run);
+        fs::remove_file(element::record_path(&src, "wall")).unwrap();
+        crate::theme_element::run(
+            &ElementCmd::New {
+                game: "mosshop".into(),
+                theme: "hilltop".into(),
+                id: "wall".into(),
+                kind: crate::theme_element::KindArg::Prompt,
+                out: Vec::new(),
+                like: Some("art/wall.png".into()),
+                write: true,
+                src: Some(src.clone()),
+                theme_dir: Some(theme.clone()),
+            },
+            &paths(d.path()),
+        )
+        .unwrap();
+        let text = fs::read_to_string(element::record_path(&src, "wall")).unwrap();
+        assert!(text.contains("id = \"wall\"\nclass = \"item\"\n"), "{text}");
+        let rep = report(&super::run(&a, &paths(d.path())).unwrap());
+        let wall = row(&rep, "wall");
+        assert_eq!(
+            (
+                wall.class,
+                wall.class_by.as_str(),
+                wall.state,
+                wall.approved
+            ),
+            (ClassOf::Item, "its record says so", State::Differs, false)
+        );
+        assert_eq!(
+            wall.unknown,
+            ["quality", "prompt", "call", "result"],
+            "{wall:?}"
+        );
+        assert!(
+            wall.detail
+                .iter()
+                .any(|l| l.starts_with("can't be built: it has no approved candidate yet")),
+            "{:?}",
+            wall.detail
+        );
+        // The lamp is approved and its kept result gives the file.
+        let lamp = row(&rep, "lamp");
+        assert_eq!((lamp.state, lamp.approved), (State::Complete, true));
+        // Its kept picture deleted: recorded, and the row says which
+        // picture is gone.
+        let lamp_sha = element::sha_of(&fs::read(theme.join("art/lamp.png")).unwrap());
+        fs::remove_file(element::kept_path(&src, &lamp_sha)).unwrap();
+        let rep = report(&super::run(&a, &paths(d.path())).unwrap());
+        let lamp = row(&rep, "lamp");
+        assert_eq!((lamp.state, lamp.approved), (State::Recorded, true));
+        assert!(
+            lamp.detail.iter().any(
+                |l| l.starts_with("can't be built: its approved candidate's picture is gone: ")
+            ),
+            "{:?}",
+            lamp.detail
+        );
     }
 
     /// GitHub issue 116, landing 1: a made-up theme with an approved pose

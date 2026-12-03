@@ -19,6 +19,7 @@
 //! | `flip` | [`flip`], [`flip_y`] | Mirrored |
 //! | `lean` | [`lean`] | Each row moved right of the row below it |
 //! | `pad` | [`pad`] | On a clear canvas at an offset |
+//! | `fit_box` | [`fit_box`] | The solid pixels' box scaled into a box of a fixed size, standing on its bottom row or centred ([`fit_figure`], which `gp theme generate`'s paste of a pose's figure calls too) |
 //! | `recolor` | [`recolor`] | Exact colours swapped, then a palette rule's saturation, lightness and tint |
 //! | `compose` | [`compose`] | Pictures laid over one another, one optionally a hole |
 //! | `tile` | [`tile`] | Laid side by side and row by row to a size |
@@ -28,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use gp_mcp::element::{Across, Filter, SOURCE, Step};
+use gp_mcp::element::{Across, Filter, FitBy, SOURCE, Stand, Step};
 use gp_theme::color::Rgb;
 use gp_theme::pix::Rgba;
 
@@ -405,6 +406,76 @@ pub(crate) fn pad(img: &Rgba, size: [u32; 2], at: [i32; 2]) -> Rgba {
             );
             if ox >= 0 && oy >= 0 && ox < i64::from(size[0]) && oy < i64::from(size[1]) {
                 out.set(ox as u32, oy as u32, img.get(x, y));
+            }
+        }
+    }
+    out
+}
+
+/// The picture's figure, its solid pixels' box (alpha 128 or more),
+/// scaled at one scale both ways for a box `bw` by `bh`: by the box's
+/// height, whatever the width comes to, or to fit inside it. Gives the
+/// scaled figure (by `gp theme fit`'s area averaging) and where its top
+/// left goes from the box's: across, centred (negative where the figure is
+/// wider than the box), and down, on the box's bottom row or centred. None
+/// for a picture with no solid pixel.
+///
+/// This is how `gp theme generate` stands a pose's figure in its figure
+/// box, lifted from its paste, which calls it: the same numbers in the
+/// same order, so the same bytes.
+pub(crate) fn fit_figure(
+    img: &Rgba,
+    bw: u32,
+    bh: u32,
+    by: FitBy,
+    stand: Stand,
+) -> Option<(Rgba, i64, u32)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for yy in 0..img.height {
+        for xx in 0..img.width {
+            if img.get(xx, yy)[3] >= 128 {
+                x0 = x0.min(xx);
+                y0 = y0.min(yy);
+                x1 = x1.max(xx + 1);
+                y1 = y1.max(yy + 1);
+            }
+        }
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    let fig = crate::theme_sheet::crop(img, [x0, y0, x1 - x0, y1 - y0]);
+    let mut k = f64::from(bh) / f64::from(fig.height.max(1));
+    if by == FitBy::Box {
+        k = k.min(f64::from(bw) / f64::from(fig.width.max(1)));
+    }
+    let (tw, th) = (
+        ((f64::from(fig.width) * k).round() as u32).max(1),
+        ((f64::from(fig.height) * k).round() as u32).max(1),
+    );
+    let dx = (i64::from(bw) - i64::from(tw)) / 2;
+    let dy = match stand {
+        Stand::Bottom => bh - th.min(bh),
+        Stand::Centre => (bh - th.min(bh)) / 2,
+    };
+    Some((crate::theme_fit::area_scale(&fig, tw, th), dx, dy))
+}
+
+/// The picture's figure in a box of `size` ([`fit_figure`]), on a clear
+/// canvas of that size: each pixel solid where the scaled figure is half
+/// solid or more, clear elsewhere, and what falls outside the box left
+/// off. A picture with no solid pixel gives a clear canvas.
+pub(crate) fn fit_box(img: &Rgba, size: [u32; 2], by: FitBy, stand: Stand) -> Rgba {
+    let mut out = Rgba::new(size[0], size[1]);
+    let Some((small, dx, dy)) = fit_figure(img, size[0], size[1], by, stand) else {
+        return out;
+    };
+    for y in 0..small.height {
+        for x in 0..small.width {
+            let c = small.get(x, y);
+            let (ox, oy) = (i64::from(x) + dx, y + dy);
+            if c[3] >= 128 && ox >= 0 && ox < i64::from(size[0]) && oy < size[1] {
+                out.set(ox as u32, oy, [c[0], c[1], c[2], 255]);
             }
         }
     }
@@ -887,6 +958,9 @@ pub(crate) fn run_with(
                 lean(taken().map_err(here)?, f64::from(*thousandths) / 1000.0)
             }
             Step::Pad { size, at, .. } => pad(taken().map_err(here)?, *size, *at),
+            Step::FitBox {
+                size, by, stand, ..
+            } => fit_box(taken().map_err(here)?, *size, *by, *stand),
             Step::Recolor {
                 colors,
                 saturation,

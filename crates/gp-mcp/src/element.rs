@@ -52,6 +52,9 @@ pub struct Record {
     pub steps: Vec<Step>,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    /// How near the picture it replaces a new candidate has to land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<FitRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
 }
@@ -74,6 +77,20 @@ impl Class {
             Class::Block => "block",
         }
     }
+}
+
+/// What a prompt record asks of a candidate's fit ([`Fit`]): a candidate
+/// under either is marked, never dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitRule {
+    /// The least share of the two silhouettes they must have in common, in
+    /// thousandths (800 is four fifths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_iou: Option<u32>,
+    /// The most pixels the solid box may move or change size by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_box_shift: Option<u32>,
 }
 
 /// Where an element's pixels came from.
@@ -133,8 +150,8 @@ pub struct Prompt {
 pub struct Reference {
     pub tag: String,
     pub sha256: String,
-    /// Where it came from: `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH`
-    /// or `unknown`.
+    /// Where it came from: `element:ID#FILE`, `theme:FILE`,
+    /// `pose:CELL@SHA`, `file:PATH` or `unknown`.
     pub from: String,
 }
 
@@ -319,6 +336,27 @@ pub enum Across {
     Y,
 }
 
+/// What a fit_box step scales the object by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitBy {
+    /// To the box's height, whatever its width comes to: a wider object
+    /// is trimmed at the box's sides.
+    Height,
+    /// To fit inside the box both ways.
+    Box,
+}
+
+/// Where a fit_box step stands the object in the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stand {
+    /// On the box's bottom row, centred across it.
+    Bottom,
+    /// Centred both ways.
+    Centre,
+}
+
 /// One picture of a compose step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -399,6 +437,20 @@ pub enum Step {
         size: [u32; 2],
         at: [i32; 2],
     },
+    /// The picture's solid pixels' box scaled, at one scale both ways, onto
+    /// a clear canvas of `size` (the box): `by` its height or to fit
+    /// inside, standing on the bottom row or centred, each pixel solid or
+    /// clear. Whatever size and margin the object came with, it lands in
+    /// the same box: what `gp theme generate` does for a pose's figure box.
+    FitBox {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        size: [u32; 2],
+        by: FitBy,
+        stand: Stand,
+    },
     /// Each pixel of a colour drawn in another: pairs `[FROM, TO]`. Then,
     /// for a pixel no pair names, a theme's palette rule: `saturation`
     /// and `lightness` multiply (in thousandths, 1000 as it is), and
@@ -461,8 +513,8 @@ pub enum Step {
 }
 
 /// Every step's name, the closed set.
-pub const OPS: [&str; 10] = [
-    "key", "cut", "scale", "flip", "lean", "pad", "recolor", "compose", "tile", "script",
+pub const OPS: [&str; 11] = [
+    "key", "cut", "scale", "flip", "lean", "pad", "fit_box", "recolor", "compose", "tile", "script",
 ];
 
 impl Step {
@@ -474,6 +526,7 @@ impl Step {
             Step::Flip { .. } => "flip",
             Step::Lean { .. } => "lean",
             Step::Pad { .. } => "pad",
+            Step::FitBox { .. } => "fit_box",
             Step::Recolor { .. } => "recolor",
             Step::Compose { .. } => "compose",
             Step::Tile { .. } => "tile",
@@ -491,6 +544,7 @@ impl Step {
             | Step::Flip { on, .. }
             | Step::Lean { on, .. }
             | Step::Pad { on, .. }
+            | Step::FitBox { on, .. }
             | Step::Recolor { on, .. }
             | Step::Tile { on, .. } => on,
             Step::Compose { .. } | Step::Script { .. } => "",
@@ -507,6 +561,7 @@ impl Step {
             | Step::Flip { name, .. }
             | Step::Lean { name, .. }
             | Step::Pad { name, .. }
+            | Step::FitBox { name, .. }
             | Step::Recolor { name, .. }
             | Step::Compose { name, .. }
             | Step::Tile { name, .. } => name,
@@ -727,6 +782,7 @@ fn step_problems(
             },
             Step::Scale { size, .. }
             | Step::Pad { size, .. }
+            | Step::FitBox { size, .. }
             | Step::Compose { size, .. }
             | Step::Tile { size, .. }
                 if size[0] == 0 || size[1] == 0 =>
@@ -917,7 +973,10 @@ pub fn problems(r: &Record) -> Vec<String> {
                 said(&format!("{n}'s sha256"), &f.sha256, true);
                 said(&format!("{n}'s from"), &f.from, false);
             }
-            source_gives = hash_ok(&p.result);
+            // A prompt's picture is its approved candidate's, or the one
+            // a call has yet to make: the steps and outputs take it by
+            // name either way.
+            source_gives = true;
         }
         Source::Drawn(d) => {
             if d.canvas[0] == 0 || d.canvas[1] == 0 {
@@ -1034,7 +1093,6 @@ pub fn problems(r: &Record) -> Vec<String> {
             ))
         } else if from == SOURCE && !source_gives {
             Some(match &r.source {
-                Source::Prompt(_) => "the source's result is not known".to_owned(),
                 Source::Drawn(_) => "the source draws nothing".to_owned(),
                 _ => "the source has no input".to_owned(),
             })
@@ -1045,6 +1103,14 @@ pub fn problems(r: &Record) -> Vec<String> {
         };
         if let Some(w) = why {
             out.push(format!("output {f} has no source of pixels: {w}"));
+        }
+    }
+    if let Some(f) = &r.fit {
+        if !matches!(r.source, Source::Prompt(_)) {
+            out.push("[fit] is for a prompt record: only its candidates are measured".to_owned());
+        }
+        if f.min_iou.is_some_and(|v| v > 1000) {
+            out.push("fit.min_iou is 0 to 1000 thousandths".to_owned());
         }
     }
     if let Some(a) = &r.approved {
@@ -1088,6 +1154,138 @@ pub fn problems_across(all: &[Record]) -> Vec<String> {
         }
     }
     out
+}
+
+/// How a candidate's built output sits against the picture the theme has
+/// for it: the item's equivalent of a pose's outline score.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fit {
+    /// The output measured (the one with the least in common, when the
+    /// record writes several).
+    pub file: String,
+    /// The candidate's solid box less the theme's picture's: its left and
+    /// top edge, then its width and height, in pixels.
+    pub box_dx: i32,
+    pub box_dy: i32,
+    pub box_dw: i32,
+    pub box_dh: i32,
+    /// The share of the two silhouettes (alpha 128 or more) they have in
+    /// common: intersection over union, 0 to 1.
+    pub iou: f64,
+    /// What of the record's `[fit]` it is under, in words; empty when it
+    /// passes or the record asks nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<String>,
+}
+
+/// One output of a candidate as its record's steps built it, kept beside
+/// the candidate ([`built_dir`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltOutput {
+    pub file: String,
+    pub size: [u32; 2],
+    pub sha256: String,
+}
+
+/// One result a paid call made for a prompt record, a line of
+/// `elements/ID.candidates.jsonl`: all that the call sent, as a pose's
+/// candidate keeps it ([`crate::pose::Candidate`]), and what the record's
+/// steps made of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Candidate {
+    /// The result's sha256; its bytes are `elements/kept/SHA.png`.
+    pub sha256: String,
+    /// 1 for the element's first result, and one more for each after.
+    pub round: u32,
+    pub model: String,
+    pub credits: u32,
+    /// The prompt as sent, whole.
+    pub prompt: String,
+    /// When it was made, in ms since the epoch.
+    pub made_ms: u64,
+    /// The ratio and quality as the request had them, and the result's
+    /// size.
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
+    /// The shared layers the prompt was composed from, by version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerVersion>,
+    /// The element's own words then, by part.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own: BTreeMap<String, String>,
+    /// The paid call in the run's ledger, by its key, and its task.
+    pub call: String,
+    pub task: String,
+    /// gp's version when the call was made.
+    pub gp: String,
+    /// The record's outputs as its steps built them from this result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<BuiltOutput>,
+    /// Why the steps made no outputs of it, when they did not.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub not_built: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
+}
+
+/// An element's candidates file.
+pub fn candidates_path(src: &Path, id: &str) -> PathBuf {
+    dir(src).join(format!("{id}.candidates.jsonl"))
+}
+
+/// A kept picture, by its sha256.
+pub fn kept_path(src: &Path, sha: &str) -> PathBuf {
+    kept(src).join(format!("{sha}.png"))
+}
+
+/// Where a candidate's built outputs are kept, each at its output's own
+/// path: `elements/built/ID/SHA/`. Never the theme.
+pub fn built_dir(src: &Path, id: &str, sha: &str) -> PathBuf {
+    dir(src).join("built").join(id).join(sha)
+}
+
+/// Every result made for the element, oldest first.
+pub fn candidates(src: &Path, id: &str) -> Vec<Candidate> {
+    fs::read_to_string(candidates_path(src, id))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Keeps a result as a candidate: its bytes as `elements/kept/SHA.png`
+/// and `c` as a line of the element's candidates, its sha256 the bytes'
+/// and its round the next. The same picture made again is the candidate
+/// it already is.
+pub fn add_candidate(
+    src: &Path,
+    id: &str,
+    bytes: &[u8],
+    mut c: Candidate,
+) -> Result<Candidate, String> {
+    use std::io::Write as _;
+    c.sha256 = sha_of(bytes);
+    let have = candidates(src, id);
+    let pic = kept_path(src, &c.sha256);
+    fs::create_dir_all(kept(src)).map_err(|e| format!("{}: {e}", kept(src).display()))?;
+    if !pic.is_file() {
+        fs::write(&pic, bytes).map_err(|e| format!("writing {}: {e}", pic.display()))?;
+    }
+    if let Some(was) = have.iter().find(|x| x.sha256 == c.sha256) {
+        return Ok(was.clone());
+    }
+    c.round = have.iter().map(|x| x.round).max().unwrap_or(0) + 1;
+    let f = candidates_path(src, id);
+    let line = serde_json::to_string(&c).map_err(|e| e.to_string())?;
+    let mut out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&f)
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    writeln!(out, "{line}").map_err(|e| format!("writing {}: {e}", f.display()))?;
+    Ok(c)
 }
 
 /// A made-up record of each source kind, with every step among them, for
@@ -1176,6 +1374,10 @@ fn samples() -> Vec<Record> {
                 out("pieces/lamp.png", "right", '4'),
                 out("pieces/lamp-left.png", "left", '5'),
             ],
+            fit: Some(FitRule {
+                min_iou: Some(800),
+                max_box_shift: Some(2),
+            }),
             approved: Some(Approved {
                 at_ms: 1_800_000_000_000,
                 outputs: vec![ApprovedOutput {
@@ -1240,6 +1442,7 @@ fn samples() -> Vec<Record> {
                 out("pieces/sign.png", SOURCE, '6'),
                 out("pieces/sign-night.png", "night", '7'),
             ],
+            fit: None,
             approved: None,
         },
         Record {
@@ -1314,6 +1517,7 @@ fn samples() -> Vec<Record> {
                 },
             ],
             outputs: vec![out("pieces/floor.png", "edge", 'a')],
+            fit: None,
             approved: None,
         },
         Record {
@@ -1344,11 +1548,19 @@ fn samples() -> Vec<Record> {
                             size: [64, 32],
                             filter: Filter::Box,
                         },
+                        Step::FitBox {
+                            on: String::new(),
+                            name: String::new(),
+                            size: [64, 32],
+                            by: FitBy::Height,
+                            stand: Stand::Bottom,
+                        },
                     ],
                 }),
             }),
             steps: Vec::new(),
             outputs: vec![out("pieces/door.png", SHIPPED, 'd')],
+            fit: None,
             approved: None,
         },
     ]
@@ -1525,10 +1737,24 @@ mod tests {
         r.steps.clear();
         r.outputs.truncate(1);
         r.outputs[0].from = SOURCE.into();
-        has(
-            &r,
-            "has no source of pixels: the source's result is not known",
+        // A prompt record not made yet has no fault for that: its picture
+        // is the one a call makes.
+        assert!(
+            !problems(&r).iter().any(|l| l.contains("source of pixels")),
+            "{:?}",
+            problems(&r)
         );
+        r.fit = Some(FitRule {
+            min_iou: Some(1001),
+            max_box_shift: None,
+        });
+        has(&r, "fit.min_iou is 0 to 1000 thousandths");
+        let mut r = sign.clone();
+        r.fit = Some(FitRule {
+            min_iou: None,
+            max_box_shift: Some(1),
+        });
+        has(&r, "[fit] is for a prompt record");
         let mut r = sign.clone();
         if let Source::Drawn(d) = &mut r.source {
             d.draw.clear();

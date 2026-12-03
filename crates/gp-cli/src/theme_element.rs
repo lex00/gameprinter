@@ -14,6 +14,9 @@
 //!   [`crate::theme_script`]) and says how each output compares with the
 //!   file; with `--write` it writes the files and the hashes.
 //! - `new` writes a record to fill in.
+//! - `generate`, `candidates` and `approve` make a prompt record's picture
+//!   on an image model, list what was made and take one into the theme
+//!   ([`crate::theme_element_item`]).
 //!
 //! The theme is `GAME/themes/NAME/theme` in the games checkout and its
 //! records are in `GAME/themes/NAME-src/elements`.
@@ -216,11 +219,16 @@ pub enum ElementCmd {
     },
     /// Write a new element's record for a person to fill in
     /// (GAME/themes/THEME-src/elements/ID.toml): derived (one input and
-    /// one step), drawn (a canvas and one fill) or script (a script step
-    /// with one output), with an output for each --out, its sha256 all
-    /// zeros until `gp theme element build --write` sets it. Refused for
-    /// an id that has a record. Without --write it prints the record and
-    /// writes nothing.
+    /// one step), drawn (a canvas and one fill), script (a script step
+    /// with one output) or prompt (an object an image model draws on a
+    /// flat key-colour background: words that ask for that background,
+    /// and the steps key, cut object 1, fit_box and pad, which land any
+    /// result in one box of one canvas; --like FILE takes the canvas and
+    /// the box from a picture the theme ships), with an output for each
+    /// --out, its sha256 all zeros until `gp theme element build --write`
+    /// or `gp theme element approve --write` sets it. Refused for an id
+    /// that has a record. Without --write it prints the record and writes
+    /// nothing.
     New {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -231,10 +239,15 @@ pub enum ElementCmd {
         /// What the record starts as.
         #[arg(long, value_enum)]
         kind: KindArg,
-        /// A file it writes, as art.txt names it (default: art/ID.png).
-        /// Repeatable.
+        /// A file it writes, as art.txt names it (default: art/ID.png, or
+        /// --like's file). Repeatable.
         #[arg(long, value_name = "FILE")]
         out: Vec<String>,
+        /// With --kind prompt: a picture the theme ships, as art.txt
+        /// names it, whose size is the record's canvas and whose solid
+        /// pixels' box is where the steps land the object.
+        #[arg(long, value_name = "FILE")]
+        like: Option<String>,
         /// Write the record. Without it, the record is only printed.
         #[arg(long)]
         write: bool,
@@ -243,6 +256,110 @@ pub enum ElementCmd {
         src: Option<PathBuf>,
         /// The theme's theme/ folder (art.txt, for the lines each file
         /// feeds), in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Make a prompt record's picture on an image model, as a pose's is
+    /// made: compose its prompt (its own words, and with a scene the
+    /// theme's look, the scene's setting and the text of each reference
+    /// sent), send it with the record's references through the paid path
+    /// of `gp theme generate` (the theme's run folder's ledger, the same
+    /// checks and refusals; a reference that is the original game's own
+    /// art is refused), and keep each result as a candidate: a line in
+    /// GAME/themes/THEME-src/elements/ID.candidates.jsonl with the model,
+    /// settings, prompt as sent, references by sha256, layer versions,
+    /// call and task, and the picture as elements/kept/SHA.png. The
+    /// record's steps are then run on each result, the outputs kept
+    /// under elements/built/ID/SHA (never the theme), and each measured
+    /// against the picture the theme has (its solid box and the share of
+    /// silhouette in common); one under the record's `[fit]` is marked.
+    /// It never changes the record or the theme. --dry-run prints the
+    /// prompt, the references, the calls and their credits and makes no
+    /// call; a paid run needs --yes.
+    Generate {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// The models to make it on, one call each (default: the
+        /// record's own). Comma-separated or repeated.
+        #[arg(long, value_delimiter = ',', value_name = "MODEL")]
+        models: Vec<String>,
+        /// How many results to make on each model.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=8))]
+        count: u32,
+        /// Print the prompt, the references, the calls and the credits;
+        /// make no call.
+        #[arg(long)]
+        dry_run: bool,
+        /// Spend without asking on the terminal: the person paying has
+        /// agreed to the dry run's estimate.
+        #[arg(long)]
+        yes: bool,
+        /// The most credits this run may spend.
+        #[arg(long, value_name = "CREDITS")]
+        budget: Option<u32>,
+        /// The theme's run folder (its ledger and prompt layers), in
+        /// place of $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder, in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+        /// The API's address.
+        #[arg(long, default_value = crate::theme_runway::API)]
+        api: String,
+        #[arg(long, default_value_t = 2000, hide = true)]
+        poll_ms: u64,
+    },
+    /// The candidates made for a prompt record, oldest first: each with
+    /// its round, model, credits, sha256, whether its picture is still
+    /// kept, what the record's steps built of it, and its fit against the
+    /// theme's picture, marked where it is under the record's `[fit]`;
+    /// and which one is approved. Writes nothing.
+    Candidates {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+    },
+    /// Take one candidate of a prompt record into the theme: run the
+    /// record's steps on its kept picture and list each output against
+    /// the theme's file. Without --write it writes nothing. With it, it
+    /// writes each output that differs to the theme, and into the record
+    /// each output's sha256 and size, `[approved]`, and the source as the
+    /// candidate's call sent it (model, ratio, quality, prompt, call,
+    /// result, each reference's sha256, the layers' versions), so the
+    /// record alone is the recipe and `gp theme element check` says
+    /// recipe. The candidate is the newest one built, or --candidate.
+    Approve {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// The candidate, by its sha256 or the start of it, or `rN` for
+        /// its round.
+        #[arg(long, value_name = "SHA")]
+        candidate: Option<String>,
+        /// Write the files and the record. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder, in place of GAME/themes/THEME/theme.
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
@@ -257,16 +374,18 @@ pub enum KindArg {
     Drawn,
     /// Made by a kept script gp runs.
     Script,
+    /// Drawn by an image model, then landed in a box by gp's steps.
+    Prompt,
 }
 
 /// The folders a command reads: the theme's `theme/` and its source
 /// folder, in the games checkout unless named.
-struct Folders {
-    theme: PathBuf,
-    src: PathBuf,
+pub(crate) struct Folders {
+    pub(crate) theme: PathBuf,
+    pub(crate) src: PathBuf,
 }
 
-fn folders(
+pub(crate) fn folders(
     game: &str,
     theme: &str,
     theme_dir: Option<&PathBuf>,
@@ -448,7 +567,7 @@ fn older_copies(
 }
 
 /// Whether `p` is a path inside a folder: its parts, with no `..`.
-fn inside(p: &str) -> bool {
+pub(crate) fn inside(p: &str) -> bool {
     !p.is_empty()
         && !p.starts_with('/')
         && !p.contains('\\')
@@ -459,7 +578,7 @@ fn inside(p: &str) -> bool {
 /// are the theme's file as it is now, `pose:CELL@SHA` a picture of the
 /// pose's the source folder keeps, `file:PATH` a file of the source
 /// folder.
-fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
+pub(crate) fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
     let bad = || format!("{from:?} is not element:ID#FILE, pose:CELL@SHA, theme:FILE or file:PATH");
     let (kind, rest) = from.split_once(':').ok_or_else(bad)?;
     match kind {
@@ -700,12 +819,22 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
             canvas
         }
         Source::Prompt(p) => {
+            if p.result == element::UNKNOWN {
+                return Build::Failed(
+                    "it has no approved candidate yet: `gp theme element generate` makes candidates and `gp theme element approve` takes one".to_owned(),
+                );
+            }
             let kept = element::kept(&f.src).join(format!("{}.png", p.result));
             let bytes = match fs::read(&kept) {
                 Ok(b) => b,
                 Err(_) => {
                     return Build::Failed(format!(
-                        "its prompt's result is not kept: {} is not there, and gp makes no call to get it again",
+                        "{}: {} is not there, and gp makes no call to get it again",
+                        if r.approved.is_some() {
+                            "its approved candidate's picture is gone"
+                        } else {
+                            "its prompt's result is not kept"
+                        },
                         kept.display()
                     ));
                 }
@@ -828,7 +957,7 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
 
 /// The art.txt lines a file feeds: each line that names it, by the line's
 /// words before the file's name.
-fn feeds_of(lines: &[Vec<String>], file: &str) -> Vec<String> {
+pub(crate) fn feeds_of(lines: &[Vec<String>], file: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in lines {
         if let Some(at) = w.iter().position(|x| x == file) {
@@ -1005,11 +1134,11 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
     })
 }
 
-fn short(sha: &str) -> &str {
+pub(crate) fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -1150,7 +1279,7 @@ fn classes(build: bool) -> &'static [&'static str] {
 }
 
 /// A difference in words: `3 pixels differ (7.5%), mean 1.25 a channel`.
-fn diff_words(d: &Diff) -> String {
+pub(crate) fn diff_words(d: &Diff) -> String {
     format!(
         "{} ({}%), mean {} a channel",
         if d.pixels == 1 {
@@ -1190,7 +1319,7 @@ fn id_for(file: &str, taken: &dyn Fn(&str) -> bool) -> Option<String> {
 
 /// A file as art.txt names it, from what the person typed: `theme/` in
 /// front is taken off.
-fn as_art_names(file: &str) -> String {
+pub(crate) fn as_art_names(file: &str) -> String {
     let f = file.replace('\\', "/");
     let f = f.strip_prefix("./").unwrap_or(&f);
     f.strip_prefix("theme/").unwrap_or(f).to_owned()
@@ -1315,6 +1444,7 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
             }),
             steps: Vec::new(),
             outputs: files.iter().map(output).collect::<Result<_>>()?,
+            fit: None,
             approved: None,
         };
         let wrong = element::problems(&r);
@@ -1656,7 +1786,18 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
 }
 
 /// `gp theme element new`: a record of one kind for a person to fill in.
-fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Result<Outcome> {
+fn new(
+    f: &Folders,
+    id: &str,
+    kind: KindArg,
+    out: &[String],
+    like: Option<&str>,
+    write: bool,
+) -> Result<Outcome> {
+    if like.is_some() && kind != KindArg::Prompt {
+        bail!("--like is for --kind prompt: the picture a new object has to land like");
+    }
+    let like = like.map(as_art_names);
     if !element::id_ok(id) {
         bail!("{id:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`");
     }
@@ -1673,11 +1814,17 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
         .map(|l| l.split_whitespace().map(str::to_owned).collect())
         .collect();
     let files: Vec<String> = if out.is_empty() {
-        vec![format!("art/{id}.png")]
+        vec![like.clone().unwrap_or_else(|| format!("art/{id}.png"))]
     } else {
         out.iter().map(|o| as_art_names(o)).collect()
     };
+    let mut size = [1, 1];
     let (source, steps, from) = match kind {
+        KindArg::Prompt => {
+            let s = crate::theme_element_item::skeleton(f, like.as_deref())?;
+            size = s.size;
+            (s.source, s.steps, crate::theme_element_item::PLACED)
+        }
         KindArg::Drawn => (
             Source::Drawn(element::Drawn {
                 canvas: [16, 16],
@@ -1723,7 +1870,8 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
         id: id.to_owned(),
         scene: String::new(),
         note: String::new(),
-        class: None,
+        // An object made on a model is an item, and its record says so.
+        class: (kind == KindArg::Prompt).then_some(element::Class::Item),
         source,
         steps,
         outputs: files
@@ -1731,11 +1879,12 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
             .map(|file| element::Output {
                 file: file.clone(),
                 from: from.to_owned(),
-                size: [1, 1],
+                size,
                 sha256: "0".repeat(64),
                 feeds: feeds_of(&lines, file),
             })
             .collect(),
+        fit: None,
         approved: None,
     };
     let wrong = element::problems(&r);
@@ -1747,9 +1896,14 @@ fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Res
     }
     let body = element::to_text(&r).map_err(|e| anyhow!("{e}"))?;
     let text = format!(
-        "{} {}\n\n{body}\nfill it in, then `gp theme element build` shows what it makes{}\n",
+        "{} {}\n\n{body}\nfill it in, then {}{}\n",
         if write { "wrote" } else { "would write" },
         path.display(),
+        if kind == KindArg::Prompt {
+            "`gp theme element generate --dry-run` shows what it would send"
+        } else {
+            "`gp theme element build` shows what it makes"
+        },
         if write {
             ""
         } else {
@@ -1888,7 +2042,7 @@ pub(crate) fn classified(
     })
 }
 
-pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
+pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         ElementCmd::Check {
             game,
@@ -2044,6 +2198,7 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
             id,
             kind,
             out,
+            like,
             write,
             src,
             theme_dir,
@@ -2056,7 +2211,63 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
                 theme_dir.as_ref().or(src.as_ref()),
                 src.as_ref(),
             )?;
-            new(&f, id, *kind, out, *write)
+            new(&f, id, *kind, out, like.as_deref(), *write)
+        }
+        ElementCmd::Generate {
+            game,
+            theme,
+            id,
+            models,
+            count,
+            dry_run,
+            yes,
+            budget,
+            run,
+            src,
+            theme_dir,
+            api,
+            poll_ms,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            crate::theme_element_item::generate(
+                &f,
+                &crate::theme_element_item::Generate {
+                    game,
+                    theme,
+                    id,
+                    models,
+                    count: *count,
+                    dry_run: *dry_run,
+                    yes: *yes,
+                    budget: *budget,
+                    run: run.as_deref(),
+                    api,
+                    poll_ms: *poll_ms,
+                },
+                paths,
+                None,
+            )
+        }
+        ElementCmd::Candidates {
+            game,
+            theme,
+            id,
+            src,
+        } => {
+            let f = folders(game, theme, src.as_ref(), src.as_ref())?;
+            crate::theme_element_item::candidates(&f, id)
+        }
+        ElementCmd::Approve {
+            game,
+            theme,
+            id,
+            candidate,
+            write,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            crate::theme_element_item::approve(&f, id, candidate.as_deref(), *write)
         }
     }
 }
@@ -2140,6 +2351,7 @@ mod tests {
             }),
             steps: Vec::new(),
             outputs: vec![out("lamp", element::SOURCE, 1, sha("lamp"))],
+            fit: None,
             approved: None,
         };
         let door = Record {
@@ -2161,6 +2373,7 @@ mod tests {
             }],
             // Not the file's hash.
             outputs: vec![out("door", "door", 2, "0".repeat(64))],
+            fit: None,
             approved: None,
         };
         let adopted = |name: &str, n: u32| Record {
@@ -2176,6 +2389,7 @@ mod tests {
             }),
             steps: Vec::new(),
             outputs: vec![out(name, element::SHIPPED, n, sha(name))],
+            fit: None,
             approved: None,
         };
         for r in [lamp, door, adopted("wall", 3), adopted("rug", 4)] {
@@ -2718,6 +2932,7 @@ mod tests {
             source,
             steps,
             outputs,
+            fit: None,
             approved: None,
         }
     }
@@ -3819,6 +4034,7 @@ mod tests {
             id: id.to_owned(),
             kind,
             out: out.iter().map(|o| (*o).to_owned()).collect(),
+            like: None,
             write,
             src: Some(src.clone()),
             theme_dir: Some(theme.clone()),

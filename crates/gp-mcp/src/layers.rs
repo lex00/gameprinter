@@ -74,6 +74,16 @@ pub struct Theme {
     /// The words every pose sends.
     #[serde(default)]
     pub global: String,
+    /// The words of the theme's look that a picture which is no character
+    /// sends too (an element of a scene: [`compose_element`]). `global`
+    /// stays the poses' own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look: String,
+    /// Each scene's place itself, by the scene's name, for a picture of a
+    /// thing in it that is no character ([`compose_element`]): its light,
+    /// materials and mood. A scene's own file is a pose's framing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
     /// The words for something the game draws itself and the picture must
     /// leave out, with `{thing}` where a pose's thing goes (its glass). A
     /// pose that names a thing sends them; a pose that names none doesn't.
@@ -442,6 +452,7 @@ pub fn text_of(l: &Layers, key: &str) -> Option<String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => Some(l.theme.global.clone()),
+        ["look"] => Some(l.theme.look.clone()),
         ["game_draws"] => Some(l.theme.game_draws.clone()),
         ["ref", "own"] => Some(ref_text(l, "own")),
         ["ref", tag] => l.theme.refs.get(*tag).cloned(),
@@ -451,6 +462,7 @@ pub fn text_of(l: &Layers, key: &str) -> Option<String> {
         }
         ["scene", name, "proportions"] => l.scenes.get(*name).map(|s| s.proportions.clone()),
         ["scene", name, "only"] => l.scenes.get(*name).map(|s| s.only.clone()),
+        ["scene", name, "setting"] => l.theme.settings.get(*name).cloned(),
         _ => None,
     }
 }
@@ -464,6 +476,7 @@ pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => l.theme.global = text,
+        ["look"] => l.theme.look = text,
         ["game_draws"] => l.theme.game_draws = text,
         ["ref", tag] if !tag.is_empty() => {
             l.theme.refs.insert((*tag).to_owned(), text);
@@ -480,6 +493,13 @@ pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
                 c.look_features = text;
             } else {
                 c.description = text;
+            }
+        }
+        ["scene", name, "setting"] if !name.is_empty() => {
+            if text.is_empty() {
+                l.theme.settings.remove(*name);
+            } else {
+                l.theme.settings.insert((*name).to_owned(), text);
             }
         }
         ["scene", name, field @ ("proportions" | "only")] if !name.is_empty() => {
@@ -733,6 +753,105 @@ pub fn made_from(
         None => l,
     };
     (plain(&compose(&l, &p, sent).text) == plain(prompt)).then(|| (versions(&l, &p, sent), p))
+}
+
+// ---------------------------------------------------------------------
+// A picture that is no character: an element of a theme.
+
+/// The part of an element's own words that says what the thing is.
+pub const ELEMENT: &str = "element";
+/// The part of an element's own words sent last.
+pub const EXTRA: &str = "extra";
+
+/// The prompt of a picture that is no character's pose, an element of a
+/// theme (gp_mcp::element; GitHub issue 101). [`compose`] is a pose's: its
+/// `global`, a character, a scene's body parts. Of the shared layers an
+/// element takes only what is not about a figure, and only when it names a
+/// scene: the theme's `look`, the scene's setting (`[settings]`), and the text of each
+/// reference its call sends (`[refs]`, with nothing where a character's
+/// look features would go). Then its own words (`own`): `element`, what
+/// the thing is, and `extra`; `ref.TAG` is its own words for a reference
+/// in place of the theme's. The parts go in that order, one a line, empty
+/// ones left out. An element with no scene sends its own words alone.
+pub fn compose_element(
+    l: &Layers,
+    scene: &str,
+    own: &BTreeMap<String, String>,
+    sent: &[String],
+) -> Composed {
+    let shared = !scene.is_empty();
+    let mut parts: Vec<(String, String, bool, String)> = Vec::new();
+    if shared {
+        parts.push(("look".into(), "look".into(), false, l.theme.look.clone()));
+        parts.push((
+            "scene.setting".into(),
+            format!("scene:{scene}:setting"),
+            false,
+            l.theme.settings.get(scene).cloned().unwrap_or_default(),
+        ));
+    }
+    for tag in sent {
+        let slot = format!("ref.{tag}");
+        match own.get(&slot) {
+            Some(t) => parts.push((slot, ELEMENT.into(), true, t.clone())),
+            None if shared => parts.push((
+                slot,
+                format!("ref:{tag}"),
+                false,
+                l.theme
+                    .refs
+                    .get(tag)
+                    .map(|t| plain(&t.replace(LOOK_FEATURES, "")))
+                    .unwrap_or_default(),
+            )),
+            None => {}
+        }
+    }
+    for slot in [ELEMENT, EXTRA] {
+        parts.push((
+            slot.into(),
+            ELEMENT.into(),
+            true,
+            own.get(slot).cloned().unwrap_or_default(),
+        ));
+    }
+    let mut out = Composed::default();
+    for (slot, layer, own, text) in parts {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        if !out.text.is_empty() {
+            out.text.push('\n');
+        }
+        let start = out.text.len();
+        out.text.push_str(&text);
+        out.parts.push(Part {
+            slot,
+            layer,
+            own,
+            start,
+            end: out.text.len(),
+            text,
+        });
+    }
+    out
+}
+
+/// The shared layers an element's composed prompt takes words from, each
+/// with the sha256 of its words as `l` holds them ([`versions`], for a
+/// pose).
+pub fn element_versions(c: &Composed, l: &Layers) -> Vec<LayerVersion> {
+    c.parts
+        .iter()
+        .filter(|p| !p.own)
+        .filter_map(|p| {
+            text_of(l, &p.layer).map(|t| LayerVersion {
+                layer: p.layer.clone(),
+                sha256: pose::sha_of(t.trim()),
+            })
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -1901,6 +2020,82 @@ mod tests {
             );
         }
         l
+    }
+
+    /// GitHub issue 101: an element of a scene, a thing that is no
+    /// character, composes from the theme's look, the scene's setting, the
+    /// text of each reference it sends and its own words, in that order,
+    /// and takes nothing of a pose's global, character or body words. With
+    /// no scene it sends its own words alone. A pose composes as before
+    /// with the two new layers kept.
+    #[test]
+    fn an_element_composes_from_the_look_the_setting_and_its_own_words() {
+        let mut l = chalk();
+        let a_pose = compose(&l, &own("baker", "yard", "kneading"), &sent()).text;
+        l.theme.look = "Chalk on slate, flat colours.".into();
+        l.theme
+            .refs
+            .insert("style".into(), "Match @style's line.".into());
+        l.theme
+            .settings
+            .insert("yard".into(), "A yard at noon.".into());
+        assert_eq!(
+            compose(&l, &own("baker", "yard", "kneading"), &sent()).text,
+            a_pose,
+            "no pose's prompt holds the look or the setting"
+        );
+        let mine: BTreeMap<String, String> = [
+            (ELEMENT.to_owned(), "A water barrel.".to_owned()),
+            (EXTRA.to_owned(), "On flat magenta.".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let c = compose_element(&l, "yard", &mine, &tags(&["style", "look", "plain"]));
+        assert_eq!(
+            c.text,
+            "Chalk on slate, flat colours.\nA yard at noon.\nMatch @style's line.\nMatch @look's shading exactly: take only his look from it (his ); the pose comes from @orig.\nA water barrel.\nOn flat magenta."
+        );
+        let layers: Vec<(&str, bool)> = c.parts.iter().map(|p| (p.layer.as_str(), p.own)).collect();
+        assert_eq!(
+            layers,
+            [
+                ("look", false),
+                ("scene:yard:setting", false),
+                ("ref:style", false),
+                ("ref:look", false),
+                ("element", true),
+                ("element", true),
+            ]
+        );
+        assert!(!c.text.contains(GLOBAL) && !c.text.contains(YARD));
+        let v = element_versions(&c, &l);
+        let keys: Vec<&str> = v.iter().map(|x| x.layer.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["look", "scene:yard:setting", "ref:style", "ref:look"]
+        );
+        assert_eq!(v[0].sha256, pose::sha_of("Chalk on slate, flat colours."));
+        // Its own words for a reference stand in place of the theme's, and
+        // a reference not sent sends no words.
+        let mut worded = mine.clone();
+        worded.insert("ref.look".into(), "Take @look's wood grain.".into());
+        let c = compose_element(&l, "yard", &worded, &tags(&["look"]));
+        assert_eq!(
+            c.text,
+            "Chalk on slate, flat colours.\nA yard at noon.\nTake @look's wood grain.\nA water barrel.\nOn flat magenta."
+        );
+        assert_eq!(element_versions(&c, &l).len(), 2);
+        // No scene: its own words alone.
+        let c = compose_element(&l, "", &mine, &tags(&["style"]));
+        assert_eq!(c.text, "A water barrel.\nOn flat magenta.");
+        assert!(element_versions(&c, &l).is_empty());
+        // The two layers are kept and saved like any other.
+        assert_eq!(
+            text_of(&l, "look").unwrap(),
+            "Chalk on slate, flat colours."
+        );
+        let l2 = with_text(&l, "scene:shed:setting", "A dim shed.").unwrap();
+        assert_eq!(text_of(&l2, "scene:shed:setting").unwrap(), "A dim shed.");
     }
 
     fn own(character: &str, scene: &str, words: &str) -> PoseLayers {

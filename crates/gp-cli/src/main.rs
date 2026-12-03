@@ -209,6 +209,7 @@ mod theme_catalogue;
 mod theme_character;
 mod theme_coverage;
 mod theme_element;
+mod theme_element_item;
 mod theme_fit;
 mod theme_fit_dry;
 mod theme_fit_large;

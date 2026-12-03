@@ -432,6 +432,13 @@ pub const TABLE: &[Row] = &[
     // GAME/themes/NAME-src/elements, under gp_run's net like theme fit and
     // theme look cut; without it, a list only.
     r("theme element adopt", J, Write),
+    // With --write writes one candidate's built outputs into the theme
+    // (GAME/themes/NAME/theme) and the candidate's call into the record
+    // (GAME/themes/NAME-src/elements), in the games checkout: the write
+    // theme element build makes, under gp_run's net, which holds a change
+    // to a file that is there for the person's yes. It makes no call and
+    // runs no script. Without --write, a list only.
+    r("theme element approve", J, Write),
     // With --write writes the theme's pictures a record's rebuild gives
     // (GAME/themes/NAME/theme) and the hashes into the record
     // (GAME/themes/NAME-src/elements), in the games checkout: the rule
@@ -447,6 +454,8 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::AskWith(Ask::Script, RUN_SCRIPTS, Base::Write),
     ),
+    // Reads an element's candidates and whether each picture is kept.
+    r("theme element candidates", J, Read),
     // Reads the theme's art.txt, made-from.txt, pictures and element
     // records, and runs each record's closed steps again to hold its
     // result against the file; writes nothing to the theme or its source
@@ -457,6 +466,10 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::AskWith(Ask::Script, RUN_SCRIPTS, Base::Read),
     ),
+    // Paid calls for an item's picture, through theme generate's own paid
+    // path, key and ledger: the rule theme generate has. --dry-run prints
+    // the prompt, the references and the credits and makes no call.
+    r("theme element generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     // With --write adds one new record to the theme's source folder,
     // never over one that is there; without it, prints it.
     r("theme element new", J, Write),
@@ -1483,8 +1496,35 @@ mod tests {
         assert_eq!(check.rule.name(), "read; ask with an argument");
         assert_eq!(build.rule.name(), "write; ask with an argument");
         assert!(Ask::Script.before().contains("by path and sha256"));
+        // An item's paid calls are ruled as a pose's: a yes to spend,
+        // none for a dry run.
+        let generate = row("theme element generate").unwrap();
+        assert_eq!(generate.rule, row("theme generate").unwrap().rule);
+        assert_eq!(generate.rule, Rule::Ask(Ask::Spend, DRY_RUN));
+        for flags in [&[][..], &["yes"], &["models"], &["count"]] {
+            assert_eq!(
+                decide(generate, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Spend),
+                "{flags:?}"
+            );
+        }
+        assert_eq!(
+            decide(generate, &given(&["dry-run"]), &[]),
+            Decision::Run { writes: false }
+        );
+        // An approval is a write under the net, as a build's is.
+        let approve = row("theme element approve").unwrap();
+        for flags in [&[][..], &["write"], &["candidate"]] {
+            assert_eq!(
+                decide(approve, &given(flags), &[]),
+                Decision::RunHeld,
+                "{flags:?}"
+            );
+        }
         // The other element commands start no process.
         for (p, rule) in [
+            ("theme element approve", Rule::Write),
+            ("theme element candidates", Rule::Read),
             ("theme element adopt", Rule::Write),
             ("theme element new", Rule::Write),
             ("theme element show", Rule::Read),

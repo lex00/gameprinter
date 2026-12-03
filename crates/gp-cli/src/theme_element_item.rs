@@ -1,0 +1,1886 @@
+//! An item of a theme, a picture that is no character's pose, made on an
+//! image model from its element record and approved into the theme, the
+//! way a pose is (docs/theme-kit.md, "Elements"; docs/formats/element.md;
+//! GitHub issue 101; gp_mcp::element).
+//!
+//! - [`generate`] composes a prompt record's prompt, sends it with the
+//!   record's references through `gp theme generate`'s own paid path
+//!   ([`crate::theme_generate::item_run`]), keeps each result as a
+//!   candidate, runs the record's steps on it and measures the built
+//!   output against the picture the theme has ([`measure`]).
+//! - [`candidates`] lists them.
+//! - [`approve`] writes one candidate's outputs into the theme and fills
+//!   the record's source from it, so the record alone is the recipe.
+//! - [`skeleton`] is what `gp theme element new --kind prompt` starts a
+//!   record with: the steps that land an object drawn on a flat backdrop
+//!   in one box of one canvas, whatever size and margin the model gave it.
+//!
+//! The steps are what make a new generation usable: `key`, `cut` by
+//! object and `fit_box` take no number fitted to one sample, so a result
+//! of another size, with its object elsewhere, comes out at the same size
+//! in the same place.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use gp_evidence::Paths;
+use gp_mcp::element::{self, Candidate, Fit, FitBy, Prompt, Record, Source, Stand, Step, UNKNOWN};
+use gp_mcp::layers;
+use gp_theme::pix::Rgba;
+use serde_json::json;
+
+use crate::Outcome;
+use crate::theme_element::{Folders, diff_words, from_file, plural, short};
+use crate::theme_fit::opaque_box;
+use crate::theme_generate::{Call, ItemRun, Source as RefSource, item_run};
+use crate::theme_ops::{self, Pictures};
+use crate::theme_runway::{self as rw, Client};
+
+/// The name a skeleton's last step gives its picture, which its output is.
+pub(crate) const PLACED: &str = "placed";
+
+/// The model a new prompt record names.
+const MODEL: &str = "seedream5.5";
+
+/// What a new prompt record's own words ask for: the thing alone on the
+/// flat backdrop the `key` step clears.
+const STUB: &str = "THE THING, in the theme's style, whole and alone, seen from the front. A flat pure magenta (#FF00FF) background fills the rest of the picture: no floor, no shadow, no border, no text, nothing else.";
+
+/// What `gp theme element new --kind prompt` starts a record with.
+pub(crate) struct Skeleton {
+    pub source: Source,
+    pub steps: Vec<Step>,
+    /// The canvas, the output's size.
+    pub size: [u32; 2],
+}
+
+/// A prompt record's start: words that ask for a flat key-colour backdrop,
+/// and the general steps for an object drawn on one: `key` (the backdrop
+/// found and cleared, with its rim), `cut` (object 1), `fit_box` (the
+/// object scaled into the box, standing on its bottom row) and `pad` (the
+/// box at its place on the canvas). With `like`, a picture the theme
+/// ships as art.txt names it, the canvas is that picture's size, the box
+/// its solid pixels' box, and the ratio asked of the model the one
+/// nearest the box's; without, a canvas of 32 by 32 that is all box.
+pub(crate) fn skeleton(f: &Folders, like: Option<&str>) -> Result<Skeleton> {
+    let (size, bx) = match like {
+        None => ([32, 32], [0, 0, 32, 32]),
+        Some(file) => {
+            let p = f.theme.join(file);
+            let img = Rgba::load(&p).map_err(|e| anyhow!("--like {file}: {}: {e}", p.display()))?;
+            let b = opaque_box(&img).ok_or_else(|| {
+                anyhow!("--like {file}: it has no solid pixel, so no box to land an object in")
+            })?;
+            ([img.width, img.height], b)
+        }
+    };
+    let (bw, bh) = (bx[2] - bx[0], bx[3] - bx[1]);
+    let step = |name: &str| (String::new(), name.to_owned());
+    let (on, keyed) = step("keyed");
+    let steps = vec![
+        Step::Key {
+            on,
+            name: keyed,
+            color: "auto".to_owned(),
+            near: None,
+            rim: true,
+        },
+        Step::Cut {
+            on: String::new(),
+            name: "object".to_owned(),
+            rect: None,
+            object: Some(1),
+        },
+        Step::FitBox {
+            on: String::new(),
+            name: "boxed".to_owned(),
+            size: [bw, bh],
+            by: FitBy::Box,
+            stand: Stand::Bottom,
+        },
+        Step::Pad {
+            on: String::new(),
+            name: PLACED.to_owned(),
+            size,
+            at: [bx[0] as i32, bx[1] as i32],
+        },
+    ];
+    let source = Source::Prompt(Prompt {
+        model: MODEL.to_owned(),
+        ratio: rw::nearest_ratio(MODEL, bw, bh),
+        quality: UNKNOWN.to_owned(),
+        prompt: UNKNOWN.to_owned(),
+        call: UNKNOWN.to_owned(),
+        result: UNKNOWN.to_owned(),
+        own: [(layers::ELEMENT.to_owned(), STUB.to_owned())]
+            .into_iter()
+            .collect(),
+        layers: Vec::new(),
+        references: Vec::new(),
+    });
+    Ok(Skeleton {
+        source,
+        steps,
+        size,
+    })
+}
+
+/// The solid pixels' box as `[x, y, w, h]`, all 0 for a picture with none.
+fn solid_box(img: &Rgba) -> [i64; 4] {
+    opaque_box(img).map_or([0; 4], |b| {
+        [
+            i64::from(b[0]),
+            i64::from(b[1]),
+            i64::from(b[2] - b[0]),
+            i64::from(b[3] - b[1]),
+        ]
+    })
+}
+
+/// How a built output sits against the picture the theme has for it
+/// (GitHub issue 101; a pose's outline score, for an item): the solid
+/// pixels' box of `built` less that of `shipped`, edge by edge and side by
+/// side, and the share of the two silhouettes they have in common, over a
+/// canvas that holds both from their top left (1 for two empty pictures).
+/// `under` is filled against the record's `[fit]`, and names a size that
+/// is not the theme's picture's, which the steps should have fixed.
+pub(crate) fn measure(
+    file: &str,
+    built: &Rgba,
+    shipped: &Rgba,
+    rule: Option<&element::FitRule>,
+) -> Fit {
+    let (a, b) = (solid_box(built), solid_box(shipped));
+    let (w, h) = (
+        built.width.max(shipped.width),
+        built.height.max(shipped.height),
+    );
+    let (mut both, mut either) = (0u64, 0u64);
+    for y in 0..h {
+        for x in 0..w {
+            let p = x < built.width && y < built.height && built.get(x, y)[3] >= 128;
+            let q = x < shipped.width && y < shipped.height && shipped.get(x, y)[3] >= 128;
+            both += u64::from(p && q);
+            either += u64::from(p || q);
+        }
+    }
+    // To four places, so the line a candidate keeps reads the same on
+    // every machine.
+    let iou = if either == 0 {
+        1.0
+    } else {
+        ((both * 20000 + either) / (2 * either)) as f64 / 10000.0
+    };
+    let d = |k: usize| (a[k] - b[k]) as i32;
+    let mut under = Vec::new();
+    if [built.width, built.height] != [shipped.width, shipped.height] {
+        under.push(format!(
+            "it is {}x{} and the theme's picture is {}x{}: the steps do not fix its size",
+            built.width, built.height, shipped.width, shipped.height
+        ));
+    }
+    if let Some(r) = rule {
+        if let Some(min) = r.min_iou
+            && iou * 1000.0 < f64::from(min)
+        {
+            under.push(format!(
+                "iou {iou:.3} is under min_iou {:.3}",
+                f64::from(min) / 1000.0
+            ));
+        }
+        let shift = (0..4).map(|k| d(k).unsigned_abs()).max().unwrap_or(0);
+        if let Some(max) = r.max_box_shift
+            && shift > max
+        {
+            under.push(format!(
+                "its box moved or changed by {shift} pixels, over max_box_shift {max}"
+            ));
+        }
+    }
+    Fit {
+        file: file.to_owned(),
+        box_dx: d(0),
+        box_dy: d(1),
+        box_dw: d(2),
+        box_dh: d(3),
+        iou,
+        under,
+    }
+}
+
+/// A fit in a line's words.
+fn fit_words(f: &Fit) -> String {
+    format!(
+        "fit {}: box {:+},{:+} size {:+},{:+}, iou {:.3}{}",
+        f.file,
+        f.box_dx,
+        f.box_dy,
+        f.box_dw,
+        f.box_dh,
+        f.iou,
+        if f.under.is_empty() {
+            String::new()
+        } else {
+            format!("  UNDER: {}", f.under.join("; "))
+        }
+    )
+}
+
+/// The record's steps run on one result: each output's picture by file,
+/// in the outputs' order. A script step is not run here.
+fn build_from(r: &Record, result: &Rgba) -> Result<Vec<(String, Rgba)>, String> {
+    if r.steps.iter().any(|s| matches!(s, Step::Script { .. })) {
+        return Err(
+            "it has a script step, and a candidate is built by the closed steps only".to_owned(),
+        );
+    }
+    let pictures = theme_ops::run(&r.steps, Some(result), &Pictures::new())?;
+    r.outputs
+        .iter()
+        .map(|o| {
+            pictures
+                .get(&o.from)
+                .map(|p| (o.file.clone(), p.clone()))
+                .ok_or_else(|| {
+                    format!(
+                        "output {} is from {:?}, a picture its steps did not make",
+                        o.file, o.from
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The fit of a candidate's built outputs: each output the theme has a
+/// picture for is measured, and the one with the least in common kept.
+/// None for an item the theme has no picture of yet.
+fn fit_of(f: &Folders, r: &Record, built: &[(String, Rgba)]) -> Option<Fit> {
+    built
+        .iter()
+        .filter_map(|(file, pic)| {
+            let shipped = Rgba::load(&f.theme.join(file)).ok()?;
+            Some(measure(file, pic, &shipped, r.fit.as_ref()))
+        })
+        .min_by(|a, b| a.iou.total_cmp(&b.iou))
+}
+
+/// The record of a prompt element, or why `id` has none to generate.
+fn prompt_record(f: &Folders, id: &str) -> Result<(Record, Prompt)> {
+    let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
+    let Source::Prompt(p) = r.source.clone() else {
+        bail!(
+            "element {id} is a {} record: only a prompt record's picture is made on a model (gp theme element build makes the others)",
+            r.source.kind()
+        );
+    };
+    let wrong = element::problems(&r);
+    if !wrong.is_empty() {
+        bail!(
+            "element {id}'s record has something wrong:\n  {}",
+            wrong.join("\n  ")
+        );
+    }
+    Ok((r, p))
+}
+
+/// The cells of a pose run that keep candidates or a record.
+fn pose_cells(run: &Path) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for e in fs::read_dir(run.join("poses"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some(c) = n
+            .strip_suffix(".candidates.jsonl")
+            .or_else(|| n.strip_suffix(".toml"))
+        {
+            out.insert(c.to_owned());
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Why a picture is the original game's own art, when a pose's run marks
+/// it so: its bytes are ones a pose's call sent as its original's frame,
+/// the outline cut from it or another pose's original
+/// ([`gp_mcp::pose::SentRef::of_the_original`], the rule that keeps such a
+/// picture out of every repo, named by its hash only), or it is a pose's
+/// own `original.png`. `runs` are the pose runs to read: the theme's run
+/// folder and the source folder's copy of it.
+fn original_art(runs: &[PathBuf], file: &Path, sha: &str) -> Option<String> {
+    if file.file_name().is_some_and(|n| n == "original.png") {
+        return Some("it is a pose's original.png, the original's own frame".to_owned());
+    }
+    for run in runs {
+        for cell in pose_cells(run) {
+            let approved = gp_mcp::pose::read(run, &cell)
+                .and_then(|r| r.approved_recipe)
+                .and_then(|a| a.references.get().cloned())
+                .unwrap_or_default();
+            let sent = gp_mcp::pose::candidates(run, &cell)
+                .into_iter()
+                .flat_map(|c| c.references)
+                .chain(approved);
+            for x in sent {
+                if x.sha256 == sha && x.of_the_original() {
+                    return Some(format!(
+                        "pose {cell} sent these bytes as @{} ({})",
+                        x.tag,
+                        match x.from.as_str() {
+                            "orig" => "the original's frame",
+                            "outline" => "the outline cut from the original",
+                            "pose" => "another pose's original",
+                            _ => "a file made from the original",
+                        }
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// One reference of a record, found: its file and its bytes' sha256 now.
+struct Found {
+    tag: String,
+    from: String,
+    file: PathBuf,
+    sha256: String,
+}
+
+/// What `gp theme element generate` is asked.
+pub(crate) struct Generate<'a> {
+    pub game: &'a str,
+    pub theme: &'a str,
+    pub id: &'a str,
+    pub models: &'a [String],
+    pub count: u32,
+    pub dry_run: bool,
+    pub yes: bool,
+    pub budget: Option<u32>,
+    pub run: Option<&'a Path>,
+    pub api: &'a str,
+    pub poll_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The ratio to ask `model` for: the record's when the model has it, the
+/// model's nearest to it when it is `W:H`, else the model's square.
+fn ratio_for(model: &str, want: &str) -> String {
+    if rw::ratios(model).contains(&want) {
+        return want.to_owned();
+    }
+    let wh: Vec<u32> = want
+        .split(':')
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    match wh[..] {
+        [w, h] if w > 0 && h > 0 => rw::nearest_ratio(model, w, h),
+        _ => rw::nearest_ratio(model, 1, 1),
+    }
+}
+
+/// `gp theme element generate`: a prompt record's picture made on a model,
+/// each result a candidate with what its call sent, built by the record's
+/// steps and measured. `service` stands in for the image service (a test's,
+/// on this machine). Neither the record nor the theme is written.
+pub(crate) fn generate(
+    f: &Folders,
+    g: &Generate,
+    paths: &Paths,
+    service: Option<&Client>,
+) -> Result<Outcome> {
+    let id = g.id;
+    let (r, p) = prompt_record(f, id)?;
+    let run = g.run.map_or_else(
+        || gp_mcp::pose::run_dir(&paths.home, g.game, g.theme),
+        Path::to_owned,
+    );
+    let repo_run = f.src.join("pose-run");
+    // The layers as the run keeps them, else the source folder's copy.
+    let (l, layers_from) = match (layers::read(&run), layers::read(&repo_run)) {
+        (Some(l), _) => (l, Some(run.clone())),
+        (None, Some(l)) => (l, Some(repo_run.clone())),
+        (None, None) => (layers::Layers::default(), None),
+    };
+    // The references, each from where its `from` says.
+    let mut problems: Vec<String> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
+    let runs = [run.clone(), repo_run];
+    for x in &p.references {
+        let file = match from_file(f, &x.from) {
+            Ok(file) if file.is_file() => file,
+            Ok(file) => {
+                problems.push(format!(
+                    "@{} ({}): {} is not there",
+                    x.tag,
+                    x.from,
+                    file.display()
+                ));
+                continue;
+            }
+            Err(e) => {
+                problems.push(format!("@{}: {e}", x.tag));
+                continue;
+            }
+        };
+        let sha256 = element::sha_of(&fs::read(&file).with_context(|| file.display().to_string())?);
+        if let Some(why) = original_art(&runs, &file, &sha256) {
+            problems.push(format!(
+                "won't send @{} ({}): it is the original game's own art ({why}), and such a picture is named by its hash only: it goes into no element's call and no repo",
+                x.tag, x.from
+            ));
+            continue;
+        }
+        found.push(Found {
+            tag: x.tag.clone(),
+            from: x.from.clone(),
+            file,
+            sha256,
+        });
+    }
+    let sent: Vec<String> = found.iter().map(|x| x.tag.clone()).collect();
+    // The prompt: composed from the record's own words (and the shared
+    // layers, with a scene), or the record's whole prompt where it keeps
+    // no words of its own.
+    let has_own = p
+        .own
+        .get(layers::ELEMENT)
+        .is_some_and(|t| !t.trim().is_empty());
+    let composed = has_own.then(|| layers::compose_element(&l, &r.scene, &p.own, &sent));
+    let (prompt, versions) = match &composed {
+        Some(c) => (c.text.clone(), layers::element_versions(c, &l)),
+        None if p.prompt != UNKNOWN => (p.prompt.clone(), p.layers.clone()),
+        None => bail!(
+            "element {id} has no words to send: write what the thing is under [source.own] as `element`"
+        ),
+    };
+    let models: Vec<String> = if g.models.is_empty() {
+        if p.model == UNKNOWN {
+            bail!("element {id}'s record names no model: give --models MODEL");
+        }
+        vec![p.model.clone()]
+    } else {
+        g.models.to_vec()
+    };
+    let had = element::candidates(&f.src, id);
+    let mut round = had.iter().map(|c| c.round).max().unwrap_or(0);
+    let mut calls: Vec<Call> = Vec::new();
+    for model in &models {
+        let ratio = ratio_for(model, &p.ratio);
+        let quality = match (model.as_str(), p.quality.as_str()) {
+            ("gpt_image_2", UNKNOWN | "none") => Some("high".to_owned()),
+            (_, UNKNOWN | "none") => None,
+            (_, q) => Some(q.to_owned()),
+        };
+        let credits = match rw::credits(model, &ratio, quality.as_deref(), 1) {
+            Ok(c) => c,
+            Err(e) => {
+                problems.push(format!("{e}"));
+                0
+            }
+        };
+        for _ in 0..g.count.max(1) {
+            round += 1;
+            calls.push(Call {
+                id: format!("element:{id}#r{round}"),
+                kind: "element".into(),
+                model: model.clone(),
+                ratio: ratio.clone(),
+                quality: quality.clone(),
+                background: (model == "gpt_image_2").then(|| "opaque".into()),
+                prompt: prompt.clone(),
+                refs: found
+                    .iter()
+                    .map(|x| (x.tag.clone(), RefSource::File(x.file.clone())))
+                    .collect(),
+                out: run.join("elements").join(id).join(format!("r{round}.png")),
+                paste: None,
+                credits,
+                slots: Vec::new(),
+                cells: Vec::new(),
+            });
+        }
+    }
+    // The game's folder, when the theme is in a games checkout: whether
+    // it is played from a ROM, and an original game's denied words.
+    let tdir = crate::theme_template::games_root()
+        .map(|d| d.join(g.game))
+        .filter(|d| d.is_dir());
+    let rom_game = tdir.as_ref().is_some_and(|d| d.join("roms.toml").is_file());
+    let deny = match (&tdir, rom_game) {
+        (Some(d), false) => crate::theme_words::load(d)
+            .ok()
+            .flatten()
+            .map(|w| w.deny)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    // What the dry run and the paid run both say first.
+    let mut head = format!(
+        "{id}: a prompt record{}{}\n",
+        if r.scene.is_empty() {
+            ", no scene".to_owned()
+        } else {
+            format!(", scene {}", r.scene)
+        },
+        if r.approved.is_some() {
+            ", approved (new candidates are added; the record and the theme stay as they are)"
+        } else {
+            ""
+        }
+    );
+    match &composed {
+        Some(c) => {
+            head.push_str(&format!(
+                "prompt ({}, {} characters):\n",
+                plural(c.parts.len(), "part", "parts"),
+                c.text.chars().count()
+            ));
+            for part in &c.parts {
+                head.push_str(&format!(
+                    "  [{}] {}\n",
+                    if part.own { &part.slot } else { &part.layer },
+                    part.text
+                ));
+            }
+            if !r.scene.is_empty() && layers_from.is_none() {
+                head.push_str(
+                    "  (the theme keeps no prompt layers, so its own words are all it sends)\n",
+                );
+            }
+            if r.approved.is_some() && layers::plain(&c.text) != layers::plain(&p.prompt) {
+                head.push_str(
+                    "  (these are not the words its approved picture was made with: its own words or a layer changed since)\n",
+                );
+            }
+        }
+        None => head.push_str(&format!(
+            "prompt (the record's whole prompt, {} characters):\n  {}\n",
+            prompt.chars().count(),
+            prompt.replace('\n', "\n  ")
+        )),
+    }
+    if found.is_empty() {
+        head.push_str("references: none\n");
+    } else {
+        head.push_str("references:\n");
+        for x in &found {
+            let was = p.references.iter().find(|y| y.tag == x.tag);
+            head.push_str(&format!(
+                "  @{}  {}  sha256 {}{}\n",
+                x.tag,
+                x.from,
+                short(&x.sha256),
+                match was {
+                    Some(y) if y.sha256 != UNKNOWN && y.sha256 != x.sha256 => format!(
+                        "  (the record has {}: the file changed since)",
+                        short(&y.sha256)
+                    ),
+                    _ => String::new(),
+                }
+            ));
+        }
+    }
+    head.push_str(&format!(
+        "steps: {} -> {}\n\n",
+        if r.steps.is_empty() {
+            "none".to_owned()
+        } else {
+            r.steps.iter().map(Step::op).collect::<Vec<_>>().join(", ")
+        },
+        r.outputs
+            .iter()
+            .map(|o| o.file.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    let ran = item_run(
+        ItemRun {
+            run: &run,
+            calls: calls.clone(),
+            allowed: vec![&f.src, &f.theme],
+            rom_game,
+            deny: &deny,
+            problems,
+            budget: g.budget,
+            yes: g.yes,
+            dry_run: g.dry_run,
+            api: g.api,
+            poll_ms: g.poll_ms,
+        },
+        paths,
+        service,
+    )?;
+    let references: Vec<element::Reference> = found
+        .iter()
+        .map(|x| element::Reference {
+            tag: x.tag.clone(),
+            sha256: x.sha256.clone(),
+            from: x.from.clone(),
+        })
+        .collect();
+    let plan = json!({
+        "element": id,
+        "src": f.src,
+        "run": run,
+        "prompt": prompt,
+        "parts": composed.as_ref().map(|c| &c.parts),
+        "layers": versions,
+        "references": references,
+        "calls": ran.calls,
+        "credits": ran.credits,
+        "cap": ran.cap,
+        "problems": ran.problems,
+    });
+    let Some(pass) = &ran.pass else {
+        if g.dry_run {
+            let mut json = plan;
+            json["dry_run"] = json!(true);
+            return Ok(Outcome {
+                json,
+                text: format!("{head}{}\ndry run: no call made\n", ran.text),
+                exit: u8::from(!ran.problems.is_empty()),
+            });
+        }
+        bail!(
+            "the plan has problems ({}), and nothing was sent:\n  {}",
+            ran.problems.len(),
+            ran.problems.join("\n  ")
+        );
+    };
+    // Each result this run made: a candidate, built and measured.
+    let mut text = format!("{head}{}\n", ran.text);
+    for l in &ran.log {
+        text.push_str(l);
+        text.push('\n');
+    }
+    let mut made: Vec<Candidate> = Vec::new();
+    for c in calls.iter().filter(|c| pass.done.contains(&c.id)) {
+        let bytes = fs::read(&c.out).with_context(|| c.out.display().to_string())?;
+        let sha = element::sha_of(&bytes);
+        let (key, task) = pass.made.get(&c.id).cloned().unwrap_or_default();
+        let mut settings = BTreeMap::new();
+        settings.insert("ratio".to_owned(), c.ratio.clone());
+        if let Some(q) = &c.quality {
+            settings.insert("quality".to_owned(), q.clone());
+        }
+        if let Some(b) = &c.background {
+            settings.insert("background".to_owned(), b.clone());
+        }
+        let result = Rgba::from_png(&bytes);
+        if let Ok(img) = &result {
+            settings.insert("size".to_owned(), format!("{}x{}", img.width, img.height));
+        }
+        let built = result
+            .map_err(|e| format!("the result is no PNG gp reads: {e}"))
+            .and_then(|img| build_from(&r, &img));
+        let (mut outputs, mut not_built, mut fit) = (Vec::new(), String::new(), None);
+        match &built {
+            Ok(pics) => {
+                let dir = element::built_dir(&f.src, id, &sha);
+                for (file, pic) in pics {
+                    let to = dir.join(file);
+                    if let Some(d) = to.parent() {
+                        fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+                    }
+                    let png = pic.png();
+                    fs::write(&to, &png).with_context(|| to.display().to_string())?;
+                    outputs.push(element::BuiltOutput {
+                        file: file.clone(),
+                        size: [pic.width, pic.height],
+                        sha256: element::sha_of(&png),
+                    });
+                }
+                fit = fit_of(f, &r, pics);
+            }
+            Err(e) => not_built.clone_from(e),
+        }
+        let kept = element::add_candidate(
+            &f.src,
+            id,
+            &bytes,
+            Candidate {
+                model: c.model.clone(),
+                credits: c.credits,
+                prompt: c.prompt.clone(),
+                made_ms: now_ms(),
+                settings,
+                references: references.clone(),
+                layers: versions.clone(),
+                own: if composed.is_some() {
+                    p.own.clone()
+                } else {
+                    BTreeMap::new()
+                },
+                call: key,
+                task,
+                gp: gp_mcp::pose::GP_VERSION.to_owned(),
+                outputs,
+                not_built,
+                fit,
+                ..Candidate::default()
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        text.push_str(&candidate_line(&f.src, &kept));
+        made.push(kept);
+    }
+    let spent: u32 = made.iter().map(|c| c.credits).sum();
+    text.push_str(&format!(
+        "{} kept, {} failed{}\n{}",
+        plural(made.len(), "candidate", "candidates"),
+        pass.failed.len(),
+        pass.stopped
+            .as_ref()
+            .map(|s| format!("; stopped: {s}; run the same command again to continue"))
+            .unwrap_or_default(),
+        if made.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "candidates: {}\nkept pictures: {}\nbuilt outputs: {}\nledger: {}\nneither the record nor the theme was changed: `gp theme element approve` takes one\n",
+                element::candidates_path(&f.src, id).display(),
+                element::kept(&f.src).display(),
+                element::dir(&f.src).join("built").join(id).display(),
+                run.join("ledger.jsonl").display()
+            )
+        }
+    ));
+    for (call, why) in &pass.failed {
+        text.push_str(&format!("{call}: {why}\n"));
+    }
+    let mut json = plan;
+    json["dry_run"] = json!(false);
+    json["candidates"] = json!(made);
+    json["failed"] = json!(pass.failed);
+    json["stopped"] = json!(pass.stopped);
+    json["credits_spent"] = json!(spent);
+    Ok(Outcome {
+        json,
+        text,
+        exit: u8::from(pass.stopped.is_some() || !pass.failed.is_empty()),
+    })
+}
+
+/// A candidate in one line of a list.
+fn candidate_line(src: &Path, c: &Candidate) -> String {
+    let kept = element::kept_path(src, &c.sha256).is_file();
+    format!(
+        "  r{}  {}  {}  {}  {}  {}{}\n",
+        c.round,
+        c.model,
+        plural(c.credits as usize, "credit", "credits"),
+        short(&c.sha256),
+        if kept { "picture kept" } else { "PICTURE GONE" },
+        if c.not_built.is_empty() {
+            format!(
+                "built {}",
+                c.outputs
+                    .iter()
+                    .map(|o| format!("{} {}x{}", o.file, o.size[0], o.size[1]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            format!("not built: {}", c.not_built)
+        },
+        match &c.fit {
+            Some(f) => format!("  {}", fit_words(f)),
+            None if c.not_built.is_empty() =>
+                "  fit: the theme has no picture to hold it against".to_owned(),
+            None => String::new(),
+        }
+    )
+}
+
+/// `gp theme element candidates`: what was made for a prompt record.
+pub(crate) fn candidates(f: &Folders, id: &str) -> Result<Outcome> {
+    let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
+    let all = element::candidates(&f.src, id);
+    let approved = match &r.source {
+        Source::Prompt(p) if r.approved.is_some() => Some(p.result.clone()),
+        _ => None,
+    };
+    let mut text = format!("{id}: {}\n", plural(all.len(), "candidate", "candidates"));
+    for c in &all {
+        text.push_str(&candidate_line(&f.src, c));
+    }
+    match &approved {
+        Some(sha) => text.push_str(&match all.iter().find(|c| &c.sha256 == sha) {
+            Some(c) => format!("approved: r{} {}\n", c.round, short(sha)),
+            None => format!(
+                "approved: {}, a picture that is no candidate listed here\n",
+                short(sha)
+            ),
+        }),
+        None if all.is_empty() => {
+            text.push_str("none made yet: `gp theme element generate` makes them\n");
+        }
+        None => text.push_str("approved: none\n"),
+    }
+    let list: Vec<serde_json::Value> = all
+        .iter()
+        .map(|c| {
+            let mut v = json!(c);
+            v["kept"] = json!(element::kept_path(&f.src, &c.sha256).is_file());
+            v["approved"] = json!(approved.as_deref() == Some(c.sha256.as_str()));
+            v
+        })
+        .collect();
+    Ok(Outcome::ok(
+        json!({"element": id, "candidates": list, "approved": approved}),
+        text,
+    ))
+}
+
+/// `gp theme element approve`: one candidate's outputs into the theme and
+/// its call into the record's source. The outputs are built now, from the
+/// kept picture by the record's steps as they are, so what is written is
+/// what `gp theme element check` will build.
+pub(crate) fn approve(
+    f: &Folders,
+    id: &str,
+    candidate: Option<&str>,
+    write: bool,
+) -> Result<Outcome> {
+    let (r, p) = prompt_record(f, id)?;
+    let all = element::candidates(&f.src, id);
+    if all.is_empty() {
+        bail!("element {id} has no candidate: `gp theme element generate` makes them");
+    }
+    let c = match candidate {
+        Some(want) => {
+            let hits: Vec<&Candidate> = all
+                .iter()
+                .filter(|c| c.sha256.starts_with(want) || format!("r{}", c.round) == want)
+                .collect();
+            match hits[..] {
+                [one] => one,
+                [] => bail!("element {id} has no candidate {want} (gp theme element candidates lists them)"),
+                _ => bail!("{want} is the start of {} candidates' sha256: give more of it", hits.len()),
+            }
+        }
+        None => all
+            .iter()
+            .rev()
+            .find(|c| c.not_built.is_empty())
+            .ok_or_else(|| anyhow!("none of element {id}'s candidates was built by its steps: name one with --candidate"))?,
+    };
+    let kept = element::kept_path(&f.src, &c.sha256);
+    let bytes = fs::read(&kept).map_err(|_| {
+        anyhow!(
+            "candidate r{}'s picture is gone: {} is not there, so it can't be approved",
+            c.round,
+            kept.display()
+        )
+    })?;
+    if element::sha_of(&bytes) != c.sha256 {
+        bail!(
+            "{} is not the picture its name says: its sha256 is {}",
+            kept.display(),
+            short(&element::sha_of(&bytes))
+        );
+    }
+    let img = Rgba::from_png(&bytes).map_err(|e| anyhow!("{}: {e}", kept.display()))?;
+    let built = build_from(&r, &img).map_err(|e| anyhow!("candidate r{}: {e}", c.round))?;
+    if let Some(o) = r.outputs.iter().find(|o| !o.file.ends_with(".png")) {
+        bail!(
+            "output {} is not a PNG, and an approval writes PNGs",
+            o.file
+        );
+    }
+    let mut new = r.clone();
+    let mut text = format!(
+        "{id}: candidate r{} {} ({}, {})\n",
+        c.round,
+        short(&c.sha256),
+        c.model,
+        plural(c.credits as usize, "credit", "credits")
+    );
+    let mut outs = Vec::new();
+    let mut approved_outputs = Vec::new();
+    for ((file, pic), new_o) in built.iter().zip(&mut new.outputs) {
+        let path = f.theme.join(file);
+        let shipped = Rgba::load(&path).ok();
+        let d = theme_ops::diff(pic, shipped.as_ref().unwrap_or(&Rgba::new(0, 0)));
+        let same = shipped.is_some() && d.pixels == 0;
+        // An equal file keeps its own bytes, as a build leaves it.
+        let png = (!same).then(|| pic.png());
+        let sha256 = match &png {
+            Some(b) => element::sha_of(b),
+            None => element::sha_of(&fs::read(&path).with_context(|| file.clone())?),
+        };
+        let fit = shipped
+            .as_ref()
+            .map(|s| measure(file, pic, s, r.fit.as_ref()));
+        text.push_str(&format!(
+            "  {file}: {}x{} {}, {}{}\n",
+            pic.width,
+            pic.height,
+            short(&sha256),
+            match (&shipped, same) {
+                (None, _) => "the theme has no such file yet".to_owned(),
+                (Some(_), true) => "equal to the theme's file".to_owned(),
+                (Some(_), false) => format!("the theme's file differs: {}", diff_words(&d)),
+            },
+            match (&fit, same) {
+                (Some(x), false) => format!("; {}", fit_words(x)),
+                _ => String::new(),
+            }
+        ));
+        if let (true, Some(b)) = (write, &png) {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+            }
+            fs::write(&path, b).with_context(|| format!("writing {}", path.display()))?;
+        }
+        new_o.sha256.clone_from(&sha256);
+        new_o.size = [pic.width, pic.height];
+        approved_outputs.push(element::ApprovedOutput {
+            file: file.clone(),
+            sha256: sha256.clone(),
+        });
+        outs.push(json!({
+            "file": file, "size": [pic.width, pic.height], "sha256": sha256,
+            "equal": same, "diff": (!same).then_some(d), "fit": fit, "wrote": write && !same,
+        }));
+    }
+    // The source as the candidate's call sent it: the recipe.
+    let setting = |k: &str| c.settings.get(k).cloned();
+    new.source = Source::Prompt(Prompt {
+        model: c.model.clone(),
+        ratio: setting("ratio").unwrap_or_else(|| UNKNOWN.to_owned()),
+        quality: setting("quality").unwrap_or_else(|| "none".to_owned()),
+        prompt: c.prompt.clone(),
+        call: if c.call.is_empty() {
+            UNKNOWN.to_owned()
+        } else {
+            c.call.clone()
+        },
+        result: c.sha256.clone(),
+        own: if c.own.is_empty() {
+            p.own.clone()
+        } else {
+            c.own.clone()
+        },
+        layers: c.layers.clone(),
+        references: c.references.clone(),
+    });
+    new.approved = Some(element::Approved {
+        at_ms: now_ms(),
+        outputs: approved_outputs,
+    });
+    let wrong = element::problems(&new);
+    if !wrong.is_empty() {
+        bail!(
+            "{id}: the approved record would have something wrong: {}",
+            wrong.join("; ")
+        );
+    }
+    let said = [
+        ("model", p.model != c.model),
+        ("prompt", p.prompt != c.prompt),
+        ("call", p.call != c.call),
+        ("result", p.result != c.sha256),
+    ];
+    let changed: Vec<&str> = said.iter().filter(|x| x.1).map(|x| x.0).collect();
+    text.push_str(&format!(
+        "  record: [approved], {} sha256{}{}\n",
+        plural(new.outputs.len(), "output's", "outputs'"),
+        if changed.is_empty() {
+            String::new()
+        } else {
+            format!(", source's {} from the candidate", changed.join(", "))
+        },
+        match &r.approved {
+            Some(_) if p.result != c.sha256 =>
+                format!(" (in place of the approved {})", short(&p.result)),
+            _ => String::new(),
+        }
+    ));
+    if let Some(x) = c.fit.as_ref().filter(|x| !x.under.is_empty()) {
+        text.push_str(&format!(
+            "  this candidate is marked under the record's fit: {}\n",
+            x.under.join("; ")
+        ));
+    }
+    let path = element::record_path(&f.src, id);
+    if write {
+        element::write(&f.src, &new).map_err(|e| anyhow!("{e}"))?;
+        text.push_str(&format!(
+            "approved: the theme's files and {} are written\n",
+            path.display()
+        ));
+    } else {
+        text.push_str("nothing was written: give --write\n");
+    }
+    Ok(Outcome::ok(
+        json!({
+            "element": id,
+            "candidate": c.sha256,
+            "round": c.round,
+            "outputs": outs,
+            "record": new,
+            "path": path,
+            "written": write,
+        }),
+        text,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::theme_element::{ElementCmd, KindArg};
+
+    const BROWN: [u8; 4] = [120, 70, 30, 255];
+    const MAGENTA: [u8; 4] = [255, 0, 255, 255];
+    const LOOK: &str = "Chalk on slate, flat colours.";
+    const SETTING: &str = "A yard at noon.";
+    const STYLE: &str = "Match @style's planks.";
+    const WORDS: &str = "A water barrel, whole and alone, on a flat pure magenta background.";
+
+    fn paths(d: &Path) -> Paths {
+        let home = d.join("home");
+        Paths {
+            store: home.join("store"),
+            roms: home.join("roms"),
+            home,
+        }
+    }
+
+    /// A picture `w` by `h` of one colour with a box `[x, y, w, h]` of
+    /// another.
+    fn boxed(w: u32, h: u32, ground: [u8; 4], b: [u32; 4], c: [u8; 4]) -> Rgba {
+        let mut img = Rgba::new(w, h);
+        img.pixels.fill(ground);
+        for y in b[1]..b[1] + b[3] {
+            for x in b[0]..b[0] + b[2] {
+                img.set(x, y, c);
+            }
+        }
+        img
+    }
+
+    /// What a model might send back: an object on flat magenta, at a size
+    /// and place of its own choosing.
+    fn result(w: u32, h: u32, object: [u32; 4], c: [u8; 4]) -> Vec<u8> {
+        boxed(w, h, MAGENTA, object, c).png()
+    }
+
+    /// A stand-in for the image service on this machine: each
+    /// text_to_image is a task that has succeeded at once, task N's output
+    /// the N-th of `pictures` (round again past the last). Every request
+    /// is said on the channel as `METHOD PATH`.
+    fn service(pictures: Vec<Vec<u8>>) -> (Client, Receiver<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = base.clone();
+        std::thread::spawn(move || {
+            let mut tasks = 0usize;
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while req.len() < head_end + len {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let mut words = head.split_whitespace();
+                let (method, path) = (
+                    words.next().unwrap_or("").to_owned(),
+                    words.next().unwrap_or("").to_owned(),
+                );
+                let _ = tx.send(format!("{method} {path}"));
+                let (kind, body): (&str, Vec<u8>) = if method == "POST" {
+                    tasks += 1;
+                    (
+                        "application/json",
+                        json!({"id": format!("t{tasks}")}).to_string().into(),
+                    )
+                } else if path == "/v1/organization" {
+                    (
+                        "application/json",
+                        json!({"creditBalance": 100000}).to_string().into(),
+                    )
+                } else if let Some(t) = path.strip_prefix("/v1/tasks/") {
+                    let v = json!({"status": "SUCCEEDED", "output": [format!("{me}/out/{t}.png")]});
+                    ("application/json", v.to_string().into())
+                } else {
+                    let n: usize = path
+                        .trim_start_matches("/out/t")
+                        .trim_end_matches(".png")
+                        .parse()
+                        .unwrap_or(1);
+                    ("image/png", pictures[(n - 1) % pictures.len()].clone())
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+        let key = rw::Key::new("test-key-12345", "the test").unwrap();
+        (Client::new(&base, key), rx)
+    }
+
+    /// A made-up theme under `d` and its barrel's record, written by `gp
+    /// theme element new --kind prompt --like`: `theme/` draws a barrel
+    /// (32 by 32, its solid box 16 by 24 at 8,8) and a wall, the run
+    /// folder keeps a look, the yard's setting and a text for `@style`,
+    /// and the record is of the yard, sends the wall as `@style` and asks
+    /// a fit of 0.8 and 2 pixels.
+    fn made_up(d: &Path) -> (Folders, PathBuf) {
+        let f = Folders {
+            theme: d.join("theme"),
+            src: d.join("src"),
+        };
+        let run = d.join("run");
+        fs::create_dir_all(f.theme.join("art")).unwrap();
+        fs::write(
+            f.theme.join("art.txt"),
+            "gp-art 1\nscale 4\npic frame-0-0.png art/barrel.png 32 32 0 0\npic frame-1-0.png art/wall.png 16 16 0 0\n",
+        )
+        .unwrap();
+        fs::write(
+            f.theme.join("art/barrel.png"),
+            boxed(32, 32, [0; 4], [8, 8, 16, 24], [90, 90, 90, 255]).png(),
+        )
+        .unwrap();
+        fs::write(
+            f.theme.join("art/wall.png"),
+            boxed(16, 16, [40, 40, 60, 255], [0, 0, 16, 8], [60, 60, 80, 255]).png(),
+        )
+        .unwrap();
+        for (key, text) in [
+            ("look", LOOK),
+            ("scene:yard:setting", SETTING),
+            ("ref:style", STYLE),
+        ] {
+            layers::save(&run, key, text, "person").unwrap();
+        }
+        let o = crate::theme_element::run(
+            &ElementCmd::New {
+                game: "mosshop".into(),
+                theme: "hilltop".into(),
+                id: "barrel".into(),
+                kind: KindArg::Prompt,
+                out: Vec::new(),
+                like: Some("art/barrel.png".into()),
+                write: true,
+                src: Some(f.src.clone()),
+                theme_dir: Some(f.theme.clone()),
+            },
+            &paths(d),
+        )
+        .unwrap();
+        assert!(o.text.contains("generate --dry-run"), "{}", o.text);
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        r.scene = "yard".into();
+        r.fit = Some(element::FitRule {
+            min_iou: Some(800),
+            max_box_shift: Some(2),
+        });
+        let Source::Prompt(p) = &mut r.source else {
+            panic!("a prompt record")
+        };
+        p.own.insert(layers::ELEMENT.into(), WORDS.into());
+        p.references.push(element::Reference {
+            tag: "style".into(),
+            sha256: UNKNOWN.into(),
+            from: "theme:art/wall.png".into(),
+        });
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        element::write(&f.src, &r).unwrap();
+        (f, run)
+    }
+
+    fn ask(run: &Path, count: u32, dry_run: bool) -> Generate<'_> {
+        Generate {
+            game: "mosshop",
+            theme: "hilltop",
+            id: "barrel",
+            models: &[],
+            count,
+            dry_run,
+            yes: true,
+            budget: None,
+            run: Some(run),
+            api: "http://127.0.0.1:9",
+            poll_ms: 1,
+        }
+    }
+
+    /// Every file under a folder with its bytes' sha256.
+    fn snapshot(d: &Path) -> BTreeMap<String, String> {
+        crate::theme_look::files_under(d)
+            .into_iter()
+            .map(|p| {
+                let sha = element::sha_of(&fs::read(d.join(&p)).unwrap());
+                (p, sha)
+            })
+            .collect()
+    }
+
+    fn posts(said: &Receiver<String>) -> usize {
+        said.try_iter().filter(|r| r.starts_with("POST")).count()
+    }
+
+    fn prompt() -> String {
+        format!("{LOOK}\n{SETTING}\n{STYLE}\n{WORDS}")
+    }
+
+    /// GitHub issue 101: `new --kind prompt --like FILE` writes the
+    /// general steps for an object on a flat backdrop, the canvas and the
+    /// box taken from the shipped picture.
+    #[test]
+    fn a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, _) = made_up(d.path());
+        let text = fs::read_to_string(element::record_path(&f.src, "barrel")).unwrap();
+        for want in [
+            "kind = \"prompt\"\nmodel = \"seedream5.5\"\n",
+            "prompt = \"unknown\"\ncall = \"unknown\"\nresult = \"unknown\"\n",
+            "[[step]]\nop = \"key\"\nas = \"keyed\"\ncolor = \"auto\"\nrim = true\n",
+            "[[step]]\nop = \"cut\"\nas = \"object\"\nobject = 1\n",
+            "[[step]]\nop = \"fit_box\"\nas = \"boxed\"\nsize = [16, 24]\nby = \"box\"\nstand = \"bottom\"\n",
+            "[[step]]\nop = \"pad\"\nas = \"placed\"\nsize = [32, 32]\nat = [8, 8]\n",
+            "[[output]]\nfile = \"art/barrel.png\"\nfrom = \"placed\"\nsize = [32, 32]\n",
+            "feeds = [\"pic frame-0-0.png\"]",
+            "[fit]\nmin_iou = 800\nmax_box_shift = 2\n",
+        ] {
+            assert!(text.contains(want), "{want}\nin\n{text}");
+        }
+        // The stub asks for the backdrop the key step clears.
+        let s = skeleton(&f, None).unwrap();
+        let Source::Prompt(p) = &s.source else {
+            panic!("a prompt source")
+        };
+        assert!(p.own[layers::ELEMENT].contains("flat pure magenta"));
+        assert_eq!(s.size, [32, 32]);
+        // --like is the prompt kind's.
+        let e = crate::theme_element::run(
+            &ElementCmd::New {
+                game: "mosshop".into(),
+                theme: "hilltop".into(),
+                id: "sky".into(),
+                kind: KindArg::Drawn,
+                out: Vec::new(),
+                like: Some("art/barrel.png".into()),
+                write: false,
+                src: Some(f.src.clone()),
+                theme_dir: Some(f.theme.clone()),
+            },
+            &paths(d.path()),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("--like is for --kind prompt"), "{e}");
+    }
+
+    /// `generate --dry-run` prints the composed prompt part by part, the
+    /// references, the call and its credits, and makes no call: nothing
+    /// reaches the service and no candidate, picture or ledger is written.
+    #[test]
+    fn a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        let (client, said) = service(vec![result(64, 64, [8, 8, 16, 24], BROWN)]);
+        let before = (snapshot(&f.src), snapshot(&f.theme));
+        let o = generate(&f, &ask(&run, 1, true), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        for want in [
+            "barrel: a prompt record, scene yard\n",
+            "prompt (4 parts, ",
+            &format!("  [look] {LOOK}\n"),
+            &format!("  [scene:yard:setting] {SETTING}\n"),
+            &format!("  [ref:style] {STYLE}\n"),
+            &format!("  [element] {WORDS}\n"),
+            "references:\n  @style  theme:art/wall.png  sha256 ",
+            "steps: key, cut, fit_box, pad -> art/barrel.png\n",
+            "element:barrel#r1 ",
+            "seedream5.5",
+            "1 call to make, 2 credits ($0.02).",
+            "dry run: no call made\n",
+        ] {
+            assert!(o.text.contains(want), "{want}\nin\n{}", o.text);
+        }
+        assert_eq!(o.json["prompt"], prompt());
+        assert_eq!(o.json["dry_run"], true);
+        assert_eq!(o.json["calls"][0]["references"][0]["tag"], "style");
+        assert_eq!(said.try_iter().count(), 0, "nothing reached the service");
+        assert_eq!((snapshot(&f.src), snapshot(&f.theme)), before);
+        assert!(!run.join("ledger.jsonl").exists());
+        assert!(element::candidates(&f.src, "barrel").is_empty());
+    }
+
+    /// `generate` against the stand-in keeps the result as a candidate
+    /// with every field of the recipe, the picture by its hash and the
+    /// outputs its steps built beside it; the record and the theme are as
+    /// they were.
+    #[test]
+    fn generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        let sent = result(200, 200, [20, 30, 60, 90], BROWN);
+        let (client, said) = service(vec![sent.clone()]);
+        let record = fs::read(element::record_path(&f.src, "barrel")).unwrap();
+        let theme = snapshot(&f.theme);
+        let o = generate(&f, &ask(&run, 1, false), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(posts(&said), 1);
+        let all = element::candidates(&f.src, "barrel");
+        assert_eq!(all.len(), 1, "{}", o.text);
+        let c = &all[0];
+        let sha = element::sha_of(&sent);
+        assert_eq!((c.sha256.as_str(), c.round), (sha.as_str(), 1));
+        assert_eq!((c.model.as_str(), c.credits), ("seedream5.5", 2));
+        assert_eq!(c.prompt, prompt());
+        assert_eq!(c.settings["size"], "200x200");
+        assert!(rw::ratios("seedream5.5").contains(&c.settings["ratio"].as_str()));
+        assert_eq!(c.gp, gp_mcp::pose::GP_VERSION);
+        assert_eq!(c.task, "t1");
+        assert!(c.call.starts_with("element:barrel#r1@"), "{}", c.call);
+        let ledger = fs::read_to_string(run.join("ledger.jsonl")).unwrap();
+        assert!(ledger.contains(&format!("\"{}\"", c.call)), "{ledger}");
+        assert!(c.made_ms > 0);
+        let wall = element::sha_of(&fs::read(f.theme.join("art/wall.png")).unwrap());
+        assert_eq!(
+            c.references,
+            [element::Reference {
+                tag: "style".into(),
+                sha256: wall,
+                from: "theme:art/wall.png".into(),
+            }]
+        );
+        let layer_keys: Vec<&str> = c.layers.iter().map(|l| l.layer.as_str()).collect();
+        assert_eq!(layer_keys, ["look", "scene:yard:setting", "ref:style"]);
+        assert_eq!(c.layers[0].sha256, gp_mcp::pose::sha_of(LOOK));
+        assert_eq!(c.own[layers::ELEMENT], WORDS);
+        // The picture by its hash, and the outputs built beside it.
+        assert_eq!(fs::read(element::kept_path(&f.src, &sha)).unwrap(), sent);
+        assert_eq!(c.outputs.len(), 1);
+        assert_eq!(c.outputs[0].file, "art/barrel.png");
+        assert_eq!(c.outputs[0].size, [32, 32]);
+        let built = element::built_dir(&f.src, "barrel", &sha).join("art/barrel.png");
+        assert_eq!(
+            element::sha_of(&fs::read(&built).unwrap()),
+            c.outputs[0].sha256
+        );
+        assert!(c.not_built.is_empty());
+        assert!(c.fit.is_some());
+        // Neither the record nor the theme changed.
+        assert_eq!(
+            fs::read(element::record_path(&f.src, "barrel")).unwrap(),
+            record
+        );
+        assert_eq!(snapshot(&f.theme), theme);
+        assert!(o.text.contains("1 candidate kept, 0 failed"), "{}", o.text);
+        // The list.
+        let l = candidates(&f, "barrel").unwrap();
+        assert!(
+            l.text
+                .starts_with("barrel: 1 candidate\n  r1  seedream5.5  2 credits  "),
+            "{}",
+            l.text
+        );
+        assert!(
+            l.text.contains(
+                "picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n"
+            ),
+            "{}",
+            l.text
+        );
+        assert!(l.text.ends_with("approved: none\n"), "{}", l.text);
+        assert_eq!(l.json["candidates"][0]["kept"], true);
+    }
+
+    /// The point of the landing: two results whose objects the service
+    /// drew at other sizes and other places both come out of the record's
+    /// steps at the output's size with the object in the same box, and are
+    /// measured against the theme's picture. A third, of another shape,
+    /// lands on the box's bottom row and is marked under the record's
+    /// min_iou and max_box_shift, and kept all the same.
+    #[test]
+    fn results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        let (client, _said) = service(vec![
+            result(200, 200, [20, 30, 60, 90], BROWN),
+            result(300, 260, [150, 40, 120, 180], BROWN),
+            result(240, 200, [30, 60, 180, 90], BROWN),
+        ]);
+        let o = generate(&f, &ask(&run, 3, false), &paths(d.path()), Some(&client)).unwrap();
+        let all = element::candidates(&f.src, "barrel");
+        assert_eq!(all.len(), 3, "{}", o.text);
+        let built = |c: &Candidate| {
+            Rgba::load(&element::built_dir(&f.src, "barrel", &c.sha256).join("art/barrel.png"))
+                .unwrap()
+        };
+        let by_size = |size: &str| {
+            all.iter()
+                .find(|c| c.settings["size"] == size)
+                .unwrap_or_else(|| panic!("{size} in {all:?}"))
+        };
+        let (a, b, wide) = (by_size("200x200"), by_size("300x260"), by_size("240x200"));
+        for c in [a, b] {
+            let pic = built(c);
+            assert_eq!((pic.width, pic.height), (32, 32));
+            assert_eq!(opaque_box(&pic), Some([8, 8, 24, 32]), "r{}", c.round);
+            let fit = c.fit.as_ref().unwrap();
+            assert_eq!(
+                (fit.box_dx, fit.box_dy, fit.box_dw, fit.box_dh),
+                (0, 0, 0, 0)
+            );
+            assert!((fit.iou - 1.0).abs() < 1e-9, "{fit:?}");
+            assert!(fit.under.is_empty(), "{fit:?}");
+            assert_eq!(fit.file, "art/barrel.png");
+        }
+        assert_eq!(built(a).pixels, built(b).pixels, "the same pixels");
+        // The wide one: 16 by 8 on the box's bottom row.
+        let pic = built(wide);
+        assert_eq!((pic.width, pic.height), (32, 32));
+        assert_eq!(opaque_box(&pic), Some([8, 24, 24, 32]));
+        let fit = wide.fit.as_ref().unwrap();
+        assert_eq!(
+            (fit.box_dx, fit.box_dy, fit.box_dw, fit.box_dh),
+            (0, 16, 0, -16)
+        );
+        assert!((fit.iou - 0.3333).abs() < 1e-9, "{fit:?}");
+        assert_eq!(
+            fit.under,
+            [
+                "iou 0.333 is under min_iou 0.800",
+                "its box moved or changed by 16 pixels, over max_box_shift 2"
+            ]
+        );
+        assert!(wide.not_built.is_empty() && !wide.outputs.is_empty());
+        let l = candidates(&f, "barrel").unwrap();
+        assert!(
+            l.text
+                .contains("iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; "),
+            "{}",
+            l.text
+        );
+        assert_eq!(l.text.matches("UNDER").count(), 1, "{}", l.text);
+    }
+
+    /// `approve` without --write changes nothing. With it the theme's
+    /// file is the built output, the record has the outputs' hashes,
+    /// `[approved]` and the source as the candidate's call sent it, and
+    /// `check` says recipe. A later `generate` adds a candidate and leaves
+    /// the approved record as it is. With the kept picture deleted, check
+    /// names the approved candidate's picture as gone.
+    #[test]
+    fn approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let (client, _said) = service(vec![
+            result(200, 200, [20, 30, 60, 90], BROWN),
+            result(120, 160, [10, 10, 80, 120], [30, 90, 150, 255]),
+        ]);
+        generate(&f, &ask(&run, 1, false), &p, Some(&client)).unwrap();
+        let before = (snapshot(&f.src), snapshot(&f.theme));
+        let o = approve(&f, "barrel", None, false).unwrap();
+        assert_eq!((snapshot(&f.src), snapshot(&f.theme)), before);
+        assert!(o.text.contains("barrel: candidate r1 "), "{}", o.text);
+        assert!(
+            o.text
+                .contains("the theme's file differs: 384 pixels differ"),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text
+                .contains("source's prompt, call, result from the candidate"),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.ends_with("nothing was written: give --write\n"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["written"], false);
+        // Not approved yet: check can't build it.
+        let check = |strict: bool| {
+            crate::theme_element::run(
+                &ElementCmd::Check {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    only: Some("barrel".into()),
+                    strict,
+                    no_build: false,
+                    run_scripts: false,
+                    src: Some(f.src.clone()),
+                    theme_dir: Some(f.theme.clone()),
+                },
+                &p,
+            )
+            .unwrap()
+        };
+        let c = check(true);
+        assert_eq!(c.exit, 1);
+        assert!(
+            c.text.contains("it has no approved candidate yet"),
+            "{}",
+            c.text
+        );
+
+        let o = approve(&f, "barrel", None, true).unwrap();
+        assert!(
+            o.text.contains("approved: the theme's files and "),
+            "{}",
+            o.text
+        );
+        let cand = element::candidates(&f.src, "barrel").remove(0);
+        let shipped = Rgba::load(&f.theme.join("art/barrel.png")).unwrap();
+        assert_eq!(opaque_box(&shipped), Some([8, 8, 24, 32]));
+        assert_eq!(shipped.get(10, 10), BROWN);
+        let r = element::read(&f.src, "barrel").unwrap();
+        let file_sha = element::sha_of(&fs::read(f.theme.join("art/barrel.png")).unwrap());
+        assert_eq!(r.outputs[0].sha256, file_sha);
+        assert_eq!(r.outputs[0].size, [32, 32]);
+        let a = r.approved.as_ref().unwrap();
+        assert!(a.at_ms > 0);
+        assert_eq!(
+            a.outputs,
+            [element::ApprovedOutput {
+                file: "art/barrel.png".into(),
+                sha256: file_sha,
+            }]
+        );
+        let Source::Prompt(s) = &r.source else {
+            panic!("a prompt source")
+        };
+        assert_eq!(s.model, "seedream5.5");
+        assert_eq!(s.ratio, cand.settings["ratio"]);
+        assert_eq!(s.quality, "none");
+        assert_eq!(s.prompt, prompt());
+        assert_eq!(s.call, cand.call);
+        assert_eq!(s.result, cand.sha256);
+        assert_eq!(s.references, cand.references);
+        assert_ne!(s.references[0].sha256, UNKNOWN);
+        assert_eq!(s.layers, cand.layers);
+        assert_eq!(s.layers.len(), 3);
+        assert_eq!(s.own[layers::ELEMENT], WORDS);
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        // The record alone is the recipe.
+        let c = check(true);
+        assert_eq!(c.exit, 0, "{}", c.text);
+        assert_eq!(c.json["counts"]["recipe"], 1, "{}", c.text);
+        assert!(
+            c.text.contains("  art/barrel.png  element barrel\n"),
+            "{}",
+            c.text
+        );
+        let l = candidates(&f, "barrel").unwrap();
+        assert!(
+            l.text
+                .ends_with(&format!("approved: r1 {}\n", short(&cand.sha256))),
+            "{}",
+            l.text
+        );
+
+        // An approved record is locked: generate adds a candidate and
+        // writes neither the record nor the theme.
+        let locked = (
+            fs::read(element::record_path(&f.src, "barrel")).unwrap(),
+            snapshot(&f.theme),
+        );
+        let o = generate(&f, &ask(&run, 1, false), &p, Some(&client)).unwrap();
+        assert!(
+            o.text.contains(", approved (new candidates are added"),
+            "{}",
+            o.text
+        );
+        assert_eq!(element::candidates(&f.src, "barrel").len(), 2);
+        assert_eq!(
+            (
+                fs::read(element::record_path(&f.src, "barrel")).unwrap(),
+                snapshot(&f.theme)
+            ),
+            locked
+        );
+        assert_eq!(check(true).exit, 0);
+        // The new one by its round, listed without --write.
+        let o = approve(&f, "barrel", Some("r2"), false).unwrap();
+        assert!(o.text.contains("candidate r2 "), "{}", o.text);
+        assert!(o.text.contains("in place of the approved "), "{}", o.text);
+        assert!(approve(&f, "barrel", Some("r9"), false).is_err());
+
+        // The approved candidate's picture deleted: check names it, and
+        // the list says so.
+        fs::remove_file(element::kept_path(&f.src, &cand.sha256)).unwrap();
+        let c = check(true);
+        assert_eq!(c.exit, 1);
+        assert!(
+            c.text
+                .contains("barrel: can't be built: its approved candidate's picture is gone: "),
+            "{}",
+            c.text
+        );
+        assert!(
+            c.text
+                .contains(&format!("{}.png is not there", cand.sha256)),
+            "{}",
+            c.text
+        );
+        assert_eq!(c.json["counts"]["recorded"], 1, "{}", c.text);
+        let l = candidates(&f, "barrel").unwrap();
+        assert!(l.text.contains("PICTURE GONE"), "{}", l.text);
+        let e = approve(&f, "barrel", Some("r1"), true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("candidate r1's picture is gone"), "{e}");
+    }
+
+    /// A reference whose bytes a pose's run marks as the original game's
+    /// own art (its call sent them as the original's frame) is refused by
+    /// the rule that keeps such a picture out of every repo: the dry run
+    /// names it and exits 1, and a paid run sends nothing.
+    #[test]
+    fn a_reference_that_is_the_originals_own_art_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let shape = boxed(24, 24, MAGENTA, [4, 4, 16, 16], [10, 200, 10, 255]).png();
+        fs::create_dir_all(f.src.join("refs")).unwrap();
+        fs::write(f.src.join("refs/shape.png"), &shape).unwrap();
+        // The pose run's copy in the source folder: R01's call sent those
+        // bytes as @orig.
+        fs::create_dir_all(f.src.join("pose-run/poses")).unwrap();
+        fs::write(
+            f.src.join("pose-run/poses/R01.candidates.jsonl"),
+            format!(
+                "{}\n",
+                json!({
+                    "sha256": "a".repeat(64), "round": 1, "model": "seedream5.5", "credits": 2,
+                    "references": [
+                        {"tag": "orig", "sha256": element::sha_of(&shape), "from": "orig"},
+                        {"tag": "face", "sha256": "b".repeat(64), "from": "file", "file": "refs/face.png"},
+                    ],
+                })
+            ),
+        )
+        .unwrap();
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(s) = &mut r.source else {
+            panic!("a prompt source")
+        };
+        s.references.push(element::Reference {
+            tag: "shape".into(),
+            sha256: UNKNOWN.into(),
+            from: "file:refs/shape.png".into(),
+        });
+        element::write(&f.src, &r).unwrap();
+        let (client, said) = service(vec![result(64, 64, [8, 8, 16, 24], BROWN)]);
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        let want = "won't send @shape (file:refs/shape.png): it is the original game's own art (pose R01 sent these bytes as @orig (the original's frame)), and such a picture is named by its hash only";
+        assert!(o.text.contains(want), "{}", o.text);
+        // The wall, the theme's own, still goes; the refused one is in no
+        // call.
+        assert!(
+            o.text.contains("  @style  theme:art/wall.png"),
+            "{}",
+            o.text
+        );
+        assert!(!o.text.contains("  @shape  "), "{}", o.text);
+        let e = generate(&f, &ask(&run, 1, false), &p, Some(&client))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("nothing was sent") && e.contains(want), "{e}");
+        assert_eq!(said.try_iter().count(), 0);
+        assert!(element::candidates(&f.src, "barrel").is_empty());
+        // A pose's original.png is refused by its name too, and a picture
+        // a pose sent from its refs folder is not the original's.
+        assert!(original_art(&[], Path::new("poses/R01/original.png"), "").is_some());
+        assert!(
+            original_art(
+                &[f.src.join("pose-run")],
+                Path::new("refs/face.png"),
+                &"b".repeat(64)
+            )
+            .is_none()
+        );
+    }
+
+    /// The fit lifted out of `gp theme generate`'s paste gives the paste's
+    /// own bytes: a result pasted into a pose's figure box is, pixel for
+    /// pixel, the lifted fit's figure laid where the paste lays it, and
+    /// for a figure no wider than the box that is the `key` and `fit_box`
+    /// steps' picture at the box. (A wider figure the paste lets run past
+    /// the box's sides; the step trims it to its box.)
+    #[test]
+    fn the_lifted_fit_box_gives_pastes_bytes() {
+        use crate::theme_generate::{Paste, paste};
+        let d = tempfile::tempdir().unwrap();
+        let sheet = d.path().join("sheet-01.out.png");
+        let mut grid = Rgba::new(64, 64);
+        grid.pixels.fill(MAGENTA);
+        for (n, (w, h, object, wider)) in [
+            (120, 100, [30, 10, 41, 70], false),
+            (90, 150, [5, 20, 77, 33], true),
+            (64, 64, [1, 1, 9, 62], false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // An object of two colours, so a flip or a shift would show.
+            let mut raw = boxed(w, h, MAGENTA, object, BROWN);
+            for y in object[1]..object[1] + object[3] / 2 {
+                for x in object[0]..=object[0] + object[2] / 3 {
+                    raw.set(x, y, [20, 40, 160, 255]);
+                }
+            }
+            let cell = d.path().join(format!("cell{n}.png"));
+            fs::write(&cell, raw.png()).unwrap();
+            fs::write(&sheet, grid.png()).unwrap();
+            let fit_to = [16, 12, 18, 30];
+            paste(
+                &cell,
+                &Paste {
+                    sheet: sheet.clone(),
+                    rect: [8, 8, 40, 48],
+                    grid: [64, 64],
+                    clear: None,
+                    fit_to: Some(fit_to),
+                    figure: true,
+                },
+            )
+            .unwrap();
+            let got = Rgba::load(&sheet).unwrap();
+            let keyed = theme_ops::key(&raw, None, theme_ops::KEY_NEAR, true);
+            // The lifted fit, laid as the paste lays it: from the box's
+            // left less the overhang, never left of the sheet.
+            let (small, dx, dy) =
+                theme_ops::fit_figure(&keyed, fit_to[2], fit_to[3], FitBy::Height, Stand::Bottom)
+                    .unwrap();
+            assert_eq!(small.height, fit_to[3], "result {n}");
+            assert_eq!(small.width > fit_to[2], wider, "result {n}");
+            let left = (i64::from(fit_to[0]) + dx).max(0) as u32;
+            let mut want = grid.clone();
+            for y in 0..small.height {
+                for x in 0..small.width {
+                    let c = small.get(x, y);
+                    if c[3] >= 128 && left + x < 64 {
+                        want.set(left + x, fit_to[1] + dy + y, [c[0], c[1], c[2], 255]);
+                    }
+                }
+            }
+            assert_eq!(got.pixels, want.pixels, "result {n}");
+            // The step: the same picture on a canvas of the box.
+            let fitted =
+                theme_ops::fit_box(&keyed, [fit_to[2], fit_to[3]], FitBy::Height, Stand::Bottom);
+            let b = opaque_box(&fitted).unwrap();
+            assert_eq!((b[1], b[3]), (0, fit_to[3]), "result {n}");
+            if !wider {
+                let mut want = grid.clone();
+                for y in 0..fitted.height {
+                    for x in 0..fitted.width {
+                        let c = fitted.get(x, y);
+                        if c[3] >= 128 {
+                            want.set(fit_to[0] + x, fit_to[1] + y, c);
+                        }
+                    }
+                }
+                assert_eq!(got.pixels, want.pixels, "result {n}, by the step");
+            }
+        }
+        // The step's other ways: inside the box, and centred.
+        let wide = boxed(100, 60, [0; 4], [10, 10, 80, 20], BROWN);
+        let inside = theme_ops::fit_box(&wide, [16, 24], FitBy::Box, Stand::Bottom);
+        assert_eq!(opaque_box(&inside), Some([0, 20, 16, 24]));
+        let centred = theme_ops::fit_box(&wide, [16, 24], FitBy::Box, Stand::Centre);
+        assert_eq!(opaque_box(&centred), Some([0, 10, 16, 14]));
+        let trimmed = theme_ops::fit_box(&wide, [16, 24], FitBy::Height, Stand::Bottom);
+        assert_eq!(opaque_box(&trimmed), Some([0, 0, 16, 24]));
+        assert_eq!(
+            opaque_box(&theme_ops::fit_box(
+                &Rgba::new(4, 4),
+                [8, 8],
+                FitBy::Box,
+                Stand::Bottom
+            )),
+            None
+        );
+    }
+
+    /// The fit measure: the box's offset and size and the silhouettes'
+    /// share, against a rule or none.
+    #[test]
+    fn measure_gives_the_boxs_offset_and_the_silhouettes_share() {
+        let shipped = boxed(32, 32, [0; 4], [8, 8, 16, 24], BROWN);
+        let same = measure("a.png", &shipped, &shipped, None);
+        assert_eq!(
+            (same.box_dx, same.box_dy, same.box_dw, same.box_dh),
+            (0, 0, 0, 0)
+        );
+        assert!((same.iou - 1.0).abs() < 1e-9 && same.under.is_empty());
+        // Two pixels right and one narrower: 14 of 16 columns shared, of
+        // 17 in either.
+        let moved = boxed(32, 32, [0; 4], [10, 8, 15, 24], BROWN);
+        let rule = element::FitRule {
+            min_iou: Some(900),
+            max_box_shift: Some(2),
+        };
+        let m = measure("a.png", &moved, &shipped, Some(&rule));
+        assert_eq!((m.box_dx, m.box_dy, m.box_dw, m.box_dh), (2, 0, -1, 0));
+        assert!((m.iou - 0.8235).abs() < 1e-9, "{m:?}");
+        assert_eq!(m.under, ["iou 0.824 is under min_iou 0.900"]);
+        // Another size is named whatever the rule.
+        let big = boxed(40, 32, [0; 4], [8, 8, 16, 24], BROWN);
+        let m = measure("a.png", &big, &shipped, None);
+        assert!(
+            m.under[0].contains("it is 40x32 and the theme's picture is 32x32"),
+            "{m:?}"
+        );
+        // Nothing solid in either: all in common.
+        let m = measure("a.png", &Rgba::new(4, 4), &Rgba::new(4, 4), None);
+        assert!((m.iou - 1.0).abs() < 1e-9);
+    }
+}

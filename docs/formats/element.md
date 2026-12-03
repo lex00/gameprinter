@@ -2,7 +2,7 @@
 
 An element is one picture of a theme that is not a pose's, or one group of pictures made together: a wall, a lamp, a row of floor tiles, a flat swatch. Its record says where its pixels came from, the steps that turn them into the theme's files, and each file's sha256, so the picture can be made again later or, where it can't, so the record says that plainly ([the theme kit](../theme-kit.md#elements), GitHub issue 101). A pose's picture has the pose's own record and recipe instead ([An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)).
 
-The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
+The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
 
 ## Where it lives
 
@@ -10,13 +10,15 @@ The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme e
 |---|---|
 | A record | `GAME/themes/NAME-src/elements/ID.toml` in the games checkout, one file an element |
 | ID | Lower-case letters, digits, `-`, `_` and `.`, starting with a letter or digit; the file's name and the record's `id` are the same |
-| Pictures a record names by hash | `GAME/themes/NAME-src/elements/kept/SHA.png` (a prompt's result, a reference sent). `build` and `check` read a prompt's result there. No command writes there yet |
+| Pictures a record names by hash | `GAME/themes/NAME-src/elements/kept/SHA.png`: each result `gp theme element generate` got, by its bytes' sha256. `build` and `check` read a prompt's result there |
+| A prompt record's candidates | `GAME/themes/NAME-src/elements/ID.candidates.jsonl`, a line a result ("Candidates", below) |
+| A candidate's built outputs | `GAME/themes/NAME-src/elements/built/ID/SHA/FILE`: the record's steps run on result SHA, each output under the name the theme has for it. They are for looking at; `approve` builds again from the kept result |
 | A script a step runs | Under `GAME/themes/NAME-src`, in a folder of its own (`scripts/NAME.py`) |
 | The files it writes | Under the theme's `theme/` folder, named as art.txt names them (`art/NAME.png`) |
 
 ## The file
 
-The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]` and `[approved]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
+The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]`, `[fit]` and `[approved]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
 
 | Field | Meaning |
 |---|---|
@@ -31,7 +33,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 
 | `kind` | Fields | Meaning |
 |---|---|---|
-| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH` or `unknown` |
+| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `theme:FILE`, `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH` or `unknown`. Before an approval the record says what to ask for (`model`, `ratio`, `[source.own]`, the references by tag and `from`) and `prompt`, `call` and `result` are `unknown`; `gp theme element approve` fills every field from the candidate it takes ("Generating and approving", below) |
 | `drawn` | `canvas = [W, H]`, `[[source.draw]]` | Drawn by gp from a closed list of shapes, in order. A flat swatch is one `fill` |
 | `derived` | `[[source.input]]` (`name`, `sha256`, `from`) | Made from other pictures by the steps alone. `from` says where an input is read ("Where an input is read", below). `sha256` is the input's hash when the element was built, or `unknown`: it is what lets a check say an input changed since. A record with no input is one whose script step makes its picture from nothing |
 | `adopted` | `why` (`hand`, `script` or `lost`), `made_by`, `script_sha256`, `[source.near]` | A file kept as the theme ships it. gp cannot make it again. `made_by` is a script's path in the source folder or words, and `script_sha256` that script's hash when the file is kept; gp never runs an adopted record's script (a script gp runs is a `script` step of a record that is not adopted). An adopted record has no `[[step]]` |
@@ -40,7 +42,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 
 | `kind` | The picture named `source` |
 |---|---|
-| `prompt` | `elements/kept/RESULT.png`, whose bytes must have that sha256. No call is ever made: a result that is not kept can't be built |
+| `prompt` | `elements/kept/RESULT.png`, whose bytes must have that sha256. No call is ever made: a result that is not kept can't be built (`its approved candidate's picture is gone` for an approved record), nor can a record no candidate was approved for yet |
 | `drawn` | The canvas in the colour of its `fill`. Any other shape is refused by name: only `fill` is drawn yet |
 | `derived` | Its first input; each input is also a picture by its `name` |
 | `adopted` | None: the record is skipped |
@@ -81,6 +83,7 @@ Each step but `script` is a pure function in gp: whole-number arithmetic, or f64
 | `scale` | `size = [W, H]`, `filter` | Resize: the filters below |
 | `flip` | `across` (`x` left to right, `y` top to bottom) | Mirror |
 | `lean` | `thousandths` | Each row that many thousandths of a pixel right of the row below it, the bottom row kept, on a canvas as wide as it needs; negative leans left |
+| `fit_box` | `size = [W, H]`, `by` (`height` or `box`), `stand` (`bottom` or `centre`) | The picture's solid pixels (alpha 128 or more), cropped to their box, scaled by one number both ways and put on a clear canvas of `size`, centred left to right. `by = "height"` makes the object as tall as the canvas, and what is then wider is trimmed evenly at the sides; `by = "box"` makes it as large as fits both ways. `stand = "bottom"` puts it on the bottom row, `centre` half way. This is the fit `gp theme generate` pastes a figure into its pose's box with, the same code (`theme_ops::fit_figure`), by height and standing on the bottom there. It takes no number from the picture it is given, so results of any size with the object anywhere come out in one box |
 | `pad` | `size = [W, H]`, `at = [x, y]` | Put the picture on a clear canvas, its top left at `at`; what falls outside is left off |
 | `recolor` | `colors = [[FROM, TO], ...]`, `saturation`, `lightness`, `tint`, `tint_amount` | A theme's [palette rule](theme.md#palette-rules) on one picture, in its order. A pixel a pair names takes TO and skips the rest: FROM as `RRGGBB` matches whatever the pixel's alpha, as `RRGGBBAA` that alpha only, and TO as `RRGGBB` keeps the pixel's alpha. Every other pixel has its saturation and lightness multiplied in HSL (in thousandths: 1000 as it is, 0 to 4000) and `tint` (`RRGGBB`) mixed in `tint_amount` thousandths of the way (left out, 500). A wholly clear pixel is left. One of the fields at least |
 | `compose` | `size = [W, H]`, `[[step.layer]]` (`picture`, `at = [x, y]`, `hole`) | Pictures laid on a clear canvas in order, each drawn over what is under it by its alpha; one with `hole = true` clears what is under its solid pixels (alpha 128 or more) and draws nothing. It has no `on` |
@@ -151,9 +154,20 @@ From a tool (gp_run) or an agent's shell, a call with `--run-scripts` needs the 
 | `sha256` | The file's hash when the record was written |
 | `feeds` | The art.txt lines it feeds, each by the line's words before the file's name (`pic frame-0-0.png`, `stage_piece wall`) |
 
+### `[fit]`
+
+A prompt record only, and both fields optional: how near a new result's built output must be to the picture the theme has before a candidate is marked.
+
+| Field | Meaning |
+|---|---|
+| `min_iou` | In thousandths, 0 to 1000: the least share the two silhouettes may have in common |
+| `max_box_shift` | In pixels: the most the solid pixels' box may move or change, taking the largest of its left edge, top edge, width and height |
+
+A candidate under them is marked and kept, never dropped: the mark is for the person who picks.
+
 ### `[approved]`
 
-`at_ms`, and `[[approved.output]]` (`file`, `sha256`): each output's hash as approved. No command writes it yet.
+`at_ms`, and `[[approved.output]]` (`file`, `sha256`): each output's hash as approved. `gp theme element approve --write` writes it.
 
 ## A record with closed steps
 
@@ -270,9 +284,219 @@ sha256 = "588aa54a7cd3de6d1b29b3e4b757d1e8711c3cef79b2693146a10b9921370c85"
 feeds = ["pic frame-5-0.png"]
 ```
 
+## Generating and approving
+
+An item, a picture that is no pose's, is made on an image model from a prompt record the way a pose is from its own: candidates first, and one of them approved. The owner on 2026-12-02: scripts don't give the flexibility an AI sprite does, and are fine for textures and building blocks. So an object's record is a prompt and steps that hold for any result.
+
+`gp theme element new GAME THEME ID --kind prompt [--like FILE] [--write]` writes the record to start from. With `--like art/barrel.png`, a picture the theme ships, the canvas is that picture's size and the box its solid pixels' box, and the output is that file:
+
+```toml
+format = "gp-element 1"
+id = "barrel"
+scene = "yard"
+class = "item"
+
+[source]
+kind = "prompt"
+model = "seedream5.5"
+ratio = "832:1248"
+quality = "unknown"
+prompt = "unknown"
+call = "unknown"
+result = "unknown"
+
+[source.own]
+element = "A water barrel, whole and alone, on a flat pure magenta background."
+
+[[source.reference]]
+tag = "style"
+sha256 = "unknown"
+from = "theme:art/wall.png"
+
+[[step]]
+op = "key"
+as = "keyed"
+color = "auto"
+rim = true
+
+[[step]]
+op = "cut"
+as = "object"
+object = 1
+
+[[step]]
+op = "fit_box"
+as = "boxed"
+size = [16, 24]
+by = "box"
+stand = "bottom"
+
+[[step]]
+op = "pad"
+as = "placed"
+size = [32, 32]
+at = [8, 8]
+
+[[output]]
+file = "art/barrel.png"
+from = "placed"
+size = [32, 32]
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+feeds = ["pic frame-0-0.png"]
+
+[fit]
+min_iou = 800
+max_box_shift = 2
+```
+
+(`class = "item"` is the skeleton's own, which `gp theme catalogue` reads; `scene`, the words under `[source.own]`, the reference and `[fit]` here were written by hand after; the skeleton's own words are a stub that asks for the thing alone on a flat pure magenta background, which is what `key` clears.) The four steps take no number from a sample: the backdrop is found, the first object cut, scaled into the box and put at the box's place on the canvas. Two results of 200 by 200 and 300 by 260 pixels, the object at other places in each, give the same 32 by 32 picture with the object in the same 16 by 24 box.
+
+### The prompt
+
+A record with words under `[source.own]` as `element` composes its prompt from parts, in this order, each a line:
+
+| Part | From |
+|---|---|
+| `look` | The theme's prompt layers, `look` in `prompts/theme.toml`: the words of the theme's look that hold for a thing as for a character. Only for a record that names a `scene` |
+| `scene:NAME:setting` | The layers' `[settings]` table, by the record's scene: the place itself, its light and materials |
+| `ref:TAG` | For each reference the call sends, the layers' `[refs]` text for its tag, or the record's own `ref.TAG` under `[source.own]` in its place |
+| `element` | The record's own words: what the thing is, and the flat backdrop |
+| `extra` | The record's own, when it has some |
+
+The layers are read from the theme's run folder (`RUN/prompts`), else from the source folder's copy (`NAME-src/pose-run/prompts`). The poses' layers (`global`, a scene's `proportions` and `only`, a character's) are not sent: they speak of a character and its frame. A record with no scene sends its own words alone, and one with no `element` words sends its `prompt` whole, which is how an approved record made elsewhere is sent again. `look` and `[settings]` are kept and versioned as every layer is (`prompts/history.jsonl`), so a candidate names each by its version's hash.
+
+### `gp theme element generate`
+
+`gp theme element generate GAME THEME ID [--models M,...] [--count N] [--dry-run]` sends the prompt with the record's references, each read from where its `from` says, `--count` times on each model (the record's own unless `--models`), through `gp theme generate`'s paid path: the same key, the same refusals, the run's lock, cap (`--budget`) and ledger (`RUN/ledger.jsonl`, the call `element:ID#rN`), and the same yes before money. `--dry-run` prints the prompt part by part, the references and the calls with their credits, and makes no call:
+
+```
+barrel: a prompt record, scene yard
+prompt (4 parts, 136 characters):
+  [look] Chalk on slate, flat colours.
+  [scene:yard:setting] A yard at noon.
+  [ref:style] Match @style's planks.
+  [element] A water barrel, whole and alone, on a flat pure magenta background.
+references:
+  @style  theme:art/wall.png  sha256 43397d0f490e
+steps: key, cut, fit_box, pad -> art/barrel.png
+
+call                         model                  ratio      quality references               credits
+element:barrel#r1            seedream5.5            832:1248   -       style                          2
+
+1 call to make, 2 credits ($0.02). In this run's ledger already: 0 credits ($0.00).
+Cap: 3 credits ($0.03) with what the ledger holds.
+
+dry run: no call made
+```
+
+A reference that is the original game's own art is refused, by the rule that keeps such a picture out of every repo and names it by hash only: a file whose bytes a pose's call sent as its original's frame, the outline cut from it or another pose's original (read from the candidates and approved recipes of the theme's pose run and of the source folder's copy), or a pose's `original.png`. The dry run names it and exits 1, and a paid run sends nothing. `gp theme generate`'s own checks of a reference's path hold too.
+
+Each result is kept as a candidate, built by the record's steps and measured. Neither the record nor the theme is written, so an approved record is as it was after any number of new candidates. A record with a script step keeps its candidates unbuilt: generate runs no script.
+
+### Candidates
+
+A line of `elements/ID.candidates.jsonl` (`gp_mcp::element::Candidate`), oldest first:
+
+| Field | Meaning |
+|---|---|
+| `sha256` | The result's bytes, kept at `elements/kept/SHA.png` |
+| `round` | 1 for the first, counted up |
+| `model`, `credits`, `made_ms`, `gp` | The model, what the call cost, when, and gp's version |
+| `prompt` | The prompt as sent |
+| `settings` | `ratio`, `quality` and `background` as sent, and the result's `size` |
+| `references` | Each reference sent: `tag`, the `sha256` of its bytes then, `from` |
+| `layers` | Each shared layer the prompt held, by that version's hash |
+| `own` | The record's own parts then |
+| `call`, `task` | The call's key in the run's ledger, and the service's task |
+| `outputs` | Each output the steps built: `file`, `size`, `sha256` (the PNG under `elements/built/ID/SHA`) |
+| `not_built` | Why the steps could not build it, when they could not |
+| `fit` | The built output against the theme's picture, when the theme has one: `file`, `box_dx`, `box_dy`, `box_dw`, `box_dh` (the solid pixels' box of the built picture less the theme's: left edge, top edge, width, height), `iou` (the share the two silhouettes have in common, to four places) and `under` (each way it is under the record's `[fit]`, and a size that is not the theme's picture's). Of several outputs, the one with the least in common |
+
+`gp theme element candidates GAME THEME ID` lists them:
+
+```
+barrel: 3 candidates
+  r1  seedream5.5  2 credits  e6946cb3c67a  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+  r2  seedream5.5  2 credits  0c1d5a2b7e44  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+  r3  seedream5.5  2 credits  9a7f3e10b6c2  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2
+approved: none
+```
+
+### `gp theme element approve`
+
+`gp theme element approve GAME THEME ID [--candidate SHA|rN] [--write]` takes one candidate, the newest that was built unless one is named by the start of its sha256 or its round. It runs the record's steps as they are on the kept picture and lists each output against the theme's file. Without `--write` it writes nothing:
+
+```
+barrel: candidate r1 e6946cb3c67a (seedream5.5, 2 credits)
+  art/barrel.png: 32x32 5b8f95f6f1f4, the theme's file differs: 384 pixels differ (37.5%), mean 10.31 a channel; fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000
+  record: [approved], 1 output's sha256, source's prompt, call, result from the candidate
+nothing was written: give --write
+```
+
+With `--write` each output that differs is written to the theme as a PNG (one whose pixels equal the file's is left, as `build` leaves it), each output takes its file's sha256 and size, `[approved]` is written, and `[source]` is filled from the candidate: the model, ratio and quality sent (`none` for a quality the call had not), the prompt as sent, the call, the result, each reference with its hash and each layer's version. After it the record alone is the recipe, and `gp theme element check` classes the picture `recipe`:
+
+```toml
+[source]
+kind = "prompt"
+model = "seedream5.5"
+ratio = "832:1248"
+quality = "none"
+prompt = """
+Chalk on slate, flat colours.
+A yard at noon.
+Match @style's planks.
+A water barrel, whole and alone, on a flat pure magenta background."""
+call = "element:barrel#r1@157d3dad703684a9"
+result = "e6946cb3c67a422f48b056df85cd09b2c26a8e36e2631ce2166948ee3fe0e695"
+
+[source.own]
+element = "A water barrel, whole and alone, on a flat pure magenta background."
+
+[[source.layers]]
+layer = "look"
+sha256 = "7b65ccb5aa4be5f5dcf6e1f6cd4bbd86d3c31ed6d03eea9cda023574e0ef0ba3"
+
+[[source.layers]]
+layer = "scene:yard:setting"
+sha256 = "d9f2d74f2a1143ceff6d685c2df79cbfa331365fb93b6b4f243cafeff96614ea"
+
+[[source.layers]]
+layer = "ref:style"
+sha256 = "a09f6a2329d45b27ad0d6e5fd504d96bb56ebaec8c940c422406fc238eb2f650"
+
+[[source.reference]]
+tag = "style"
+sha256 = "43397d0f490e2660914e40ea4cd37dd12af93c2157620c117019013d24965620"
+from = "theme:art/wall.png"
+```
+
+The steps and `[fit]` are as they were. The output has the written file's hash, and the record ends with the approval:
+
+```toml
+[[output]]
+file = "art/barrel.png"
+from = "placed"
+size = [32, 32]
+sha256 = "5b8f95f6f1f42b84e9a620d77c2674e2e7cf4286d1dbb5f25cbf31921988af2c"
+feeds = ["pic frame-0-0.png"]
+
+[fit]
+min_iou = 800
+max_box_shift = 2
+
+[approved]
+at_ms = 1796261302867
+
+[[approved.output]]
+file = "art/barrel.png"
+sha256 = "5b8f95f6f1f42b84e9a620d77c2674e2e7cf4286d1dbb5f25cbf31921988af2c"
+```
+
+A candidate whose kept picture is gone can't be approved. When the approved one's picture is deleted later, `check` says so and the picture is classed by its hash: `barrel: can't be built: its approved candidate's picture is gone: .../elements/kept/SHA.png is not there, and gp makes no call to get it again`.
+
 ## A prompt record
 
-A made-up one, as the format keeps a call and its steps. No command writes one yet; `build` runs one whose result is kept.
+A made-up one with two outputs, as the format keeps a call and its steps.
 
 ```toml
 format = "gp-element 1"
@@ -355,11 +579,12 @@ feeds = ["stage_piece lamp-left"]
 | A hash or colour that isn't one | `source.reference 1's sha256 is not a sha256 (64 hex digits) or "unknown"` |
 | A step that takes a picture nothing makes, has no arguments it needs, or gives a name twice | `step 2 (cut): it takes one of box and object` |
 | A script step with no `run` words, no output, a time limit of 0, an `env` name it can't set, an input whose name is not a plain file name or whose `from` is no known form, an output outside its working folder | `step 3 (script): "GP_ELEMENT_IN" can't be set in env: capitals, digits and _, and not gp's own GP_ELEMENT_ names` |
-| An output with no source of pixels: its `from` is empty, names no input and no step's result, is `source` where the source gives no picture (a prompt whose result is unknown, a drawing with no shape, no input), or is not `shipped` in an adopted record | `output pieces/lamp.png has no source of pixels: "middle" names no input and no step's result` |
+| An output with no source of pixels: its `from` is empty, names no input and no step's result, is `source` where the source gives no picture (a drawing with no shape, no input), or is not `shipped` in an adopted record. A prompt record whose result is unknown is not a fault: it is one no candidate was approved for yet | `output pieces/lamp.png has no source of pixels: "middle" names no input and no step's result` |
 | The same output file twice in one record, or in two (`problems_across`) | `output pieces/door.png is written by two records, door and gate` |
 | An adopted record with steps, or a script's hash with no script named | |
 | An approval that names a file the record doesn't write | |
+| A `[fit]` in a record that is not a prompt's, or a `min_iou` over 1000 | |
 
 What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a shape other than `fill`.
 
-Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder).
+Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes` and `measure_gives_the_boxs_offset_and_the_silhouettes_share`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words`.
