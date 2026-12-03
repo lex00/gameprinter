@@ -305,6 +305,8 @@ sha256 = "588aa54a7cd3de6d1b29b3e4b757d1e8711c3cef79b2693146a10b9921370c85"
 feeds = ["pic frame-5-0.png"]
 ```
 
+With `--class item` or `--class block` and `--note TEXT` the record has `class` and `note` after its `id`. `gp theme element adopt GAME THEME --plan FILE` writes one such record for each group of a JSON file, every group checked before any record is written ([the theme kit](../theme-kit.md#elements) has the file's shape).
+
 ## Generating and approving
 
 An item, a picture that is no pose's, is made on an image model from a prompt record the way a pose is from its own: candidates first, and one of them approved. The owner on 2026-12-02: scripts don't give the flexibility an AI sprite does, and are fine for textures and building blocks. So an object's record is a prompt and steps that hold for any result.

@@ -59,6 +59,25 @@ impl WhyArg {
     }
 }
 
+/// What an adopted picture is to the theme, as `--class` takes it: the
+/// record's `class` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ClassArg {
+    /// A thing of the game with a look of its own.
+    Item,
+    /// A piece other pictures are made of or laid from.
+    Block,
+}
+
+impl ClassArg {
+    fn class(self) -> element::Class {
+        match self {
+            ClassArg::Item => element::Class::Item,
+            ClassArg::Block => element::Class::Block,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum ElementCmd {
     /// Give every picture file a theme's art.txt draws one class, by the
@@ -137,11 +156,19 @@ pub enum ElementCmd {
     /// FILE is a picture as art.txt names it (art/NAME.png);
     /// --all-unrecorded takes every picture `check` calls none. One
     /// record a file, named by the file, or one record for all of them
-    /// with --id. Refused for a pose's picture, a picture a record
-    /// already names, a file art.txt does not draw, and an id that has a
-    /// record. Without --write it writes nothing: it lists the records it
-    /// would write. With it, it writes them to
-    /// GAME/themes/THEME-src/elements and changes no file that is there.
+    /// with --id; --class and --note are written to each record. Refused
+    /// for a pose's picture, a picture a record already names, a file
+    /// art.txt does not draw, and an id that has a record. --plan FILE
+    /// takes the records from a JSON file in place of the arguments: a
+    /// list of groups, or an object with a `groups` list, each group
+    /// `id`, `files`, `why` and, where it has them, `made_by`, `class`
+    /// and `note`; any other key of a group is ignored and named once.
+    /// Every group is checked before anything is written, an id or a file
+    /// given twice refused too, and when a group is refused nothing is
+    /// written, each refusal is listed with its group and the exit is 1.
+    /// Without --write it writes nothing: it lists the records it would
+    /// write. With it, it writes them to GAME/themes/THEME-src/elements
+    /// and changes no file that is there.
     Adopt {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -161,10 +188,27 @@ pub enum ElementCmd {
         /// sha256 is kept when the file is there, or words.
         #[arg(long, value_name = "TEXT")]
         made_by: Option<String>,
+        /// What the picture is to the theme, the record's `class`, which
+        /// `gp theme catalogue` reads (default: none, an adopted picture
+        /// of no known class).
+        #[arg(long, value_enum)]
+        class: Option<ClassArg>,
+        /// Words about it, the record's `note`.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
         /// Every picture art.txt draws that has no record and is no
         /// pose's.
         #[arg(long)]
         all_unrecorded: bool,
+        /// A JSON file of groups, one record each: a list, or an object
+        /// with a `groups` list, of `{"id", "files", "why", "made_by",
+        /// "class", "note"}` (the last three optional).
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["files", "id", "why", "made_by", "class", "note", "all_unrecorded"]
+        )]
+        plan: Option<PathBuf>,
         /// Write the records. Without it, a list only.
         #[arg(long)]
         write: bool,
@@ -1356,8 +1400,120 @@ struct AdoptArgs<'a> {
     id: Option<&'a str>,
     why: Option<WhyArg>,
     made_by: Option<&'a str>,
+    class: Option<element::Class>,
+    note: &'a str,
     all_unrecorded: bool,
     write: bool,
+}
+
+/// One adopted record to write: its name, its pictures as art.txt names
+/// them, and what the record says of them.
+struct Adoption<'a> {
+    id: &'a str,
+    files: &'a [String],
+    /// None: script when `made_by` names a file kept in the source
+    /// folder, else lost.
+    why: Option<element::Why>,
+    made_by: &'a str,
+    class: Option<element::Class>,
+    note: &'a str,
+}
+
+/// A picture adopt may take, as art.txt names it: one art.txt draws that
+/// is no pose's and that no record names.
+fn adoptable(f: &Folders, inv: &Inventory, raw: &str) -> Result<String> {
+    let file = as_art_names(raw);
+    let Some(e) = inv.entries.iter().find(|e| e.file == file) else {
+        bail!("{file}: art.txt draws no such file, so it is no picture of the theme to adopt");
+    };
+    match (e.class, &e.element) {
+        (POSE, _) => bail!(
+            "{file} is a pose's picture: its record is the pose's (gp theme pose show), and it is never adopted"
+        ),
+        (_, Some(id)) => bail!(
+            "{file}: element {id} already names it. Its record is {}",
+            element::record_path(&f.src, id).display()
+        ),
+        _ => {}
+    }
+    Ok(file)
+}
+
+/// A name adopt may give a new record: an id's letters, and no record of
+/// that name there.
+fn id_free(f: &Folders, id: &str) -> Result<()> {
+    if !element::id_ok(id) {
+        bail!("{id:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`");
+    }
+    if element::record_path(&f.src, id).exists() {
+        bail!(
+            "element {id} has a record, {}: adopt writes a new record and changes none",
+            element::record_path(&f.src, id).display()
+        );
+    }
+    Ok(())
+}
+
+/// The adopted record of `a`: each file's sha256 and size as the theme
+/// ships it and the art.txt lines it feeds. Nothing is written.
+fn adopted_record(f: &Folders, inv: &Inventory, a: &Adoption) -> Result<Record> {
+    // What made it: a script kept in the source folder gives its hash.
+    let made_by = a.made_by.trim().to_owned();
+    let script = Some(made_by.as_str())
+        .filter(|m| !m.is_empty() && !m.starts_with('/') && !m.split('/').any(|p| p == ".."))
+        .map(|m| f.src.join(m))
+        .filter(|p| p.is_file());
+    let script_sha256 = match &script {
+        Some(p) => element::sha_of(&fs::read(p).with_context(|| p.display().to_string())?),
+        None => String::new(),
+    };
+    let why = a.why.unwrap_or(if script.is_some() {
+        element::Why::Script
+    } else {
+        element::Why::Lost
+    });
+    let output = |file: &String| -> Result<element::Output> {
+        let p = f.theme.join(file);
+        let bytes = fs::read(&p).with_context(|| format!("{}", p.display()))?;
+        let img = gp_theme::pix::Rgba::load(&p)
+            .map_err(|e| anyhow!("{file}: can't be read as a PNG for its size ({e})"))?;
+        Ok(element::Output {
+            file: file.clone(),
+            from: element::SHIPPED.to_owned(),
+            size: [img.width, img.height],
+            sha256: element::sha_of(&bytes),
+            feeds: feeds_of(&inv.lines, file),
+        })
+    };
+    let r = Record {
+        id: a.id.to_owned(),
+        scene: String::new(),
+        note: a.note.trim().to_owned(),
+        class: a.class,
+        source: Source::Adopted(element::Adopted {
+            why,
+            made_by,
+            script_sha256,
+            near: None,
+        }),
+        steps: Vec::new(),
+        outputs: a.files.iter().map(output).collect::<Result<_>>()?,
+        fit: None,
+        approved: None,
+    };
+    let wrong = element::problems(&r);
+    if !wrong.is_empty() {
+        bail!("{}: {}", r.id, wrong.join("; "));
+    }
+    Ok(r)
+}
+
+/// An adopted record's why, as its file writes it.
+fn why_of(r: &Record) -> &'static str {
+    match &r.source {
+        Source::Adopted(a) => a.why.word(),
+        _ => "",
+    }
 }
 
 fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
@@ -1367,20 +1523,7 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
     let inv = inventory(f, BY_HASH)?;
     let mut files: Vec<String> = Vec::new();
     for raw in a.files {
-        let file = as_art_names(raw);
-        let Some(e) = inv.entries.iter().find(|e| e.file == file) else {
-            bail!("{file}: art.txt draws no such file, so it is no picture of the theme to adopt");
-        };
-        match (e.class, &e.element) {
-            (POSE, _) => bail!(
-                "{file} is a pose's picture: its record is the pose's (gp theme pose show), and it is never adopted"
-            ),
-            (_, Some(id)) => bail!(
-                "{file}: element {id} already names it. Its record is {}",
-                element::record_path(&f.src, id).display()
-            ),
-            _ => {}
-        }
+        let file = adoptable(f, &inv, raw)?;
         if !files.contains(&file) {
             files.push(file);
         }
@@ -1399,50 +1542,11 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
                 .to_owned(),
         ));
     }
-    // What made it: a script kept in the source folder gives its hash.
-    let made_by = a.made_by.unwrap_or("").trim().to_owned();
-    let script = Some(made_by.as_str())
-        .filter(|m| !m.is_empty() && !m.starts_with('/') && !m.split('/').any(|p| p == ".."))
-        .map(|m| f.src.join(m))
-        .filter(|p| p.is_file());
-    let script_sha256 = match &script {
-        Some(p) => element::sha_of(&fs::read(p).with_context(|| p.display().to_string())?),
-        None => String::new(),
-    };
-    let why = a.why.map_or(
-        if script.is_some() {
-            element::Why::Script
-        } else {
-            element::Why::Lost
-        },
-        WhyArg::why,
-    );
-    let output = |file: &String| -> Result<element::Output> {
-        let p = f.theme.join(file);
-        let bytes = fs::read(&p).with_context(|| format!("{}", p.display()))?;
-        let img = gp_theme::pix::Rgba::load(&p)
-            .map_err(|e| anyhow!("{file}: can't be read as a PNG for its size ({e})"))?;
-        Ok(element::Output {
-            file: file.clone(),
-            from: element::SHIPPED.to_owned(),
-            size: [img.width, img.height],
-            sha256: element::sha_of(&bytes),
-            feeds: feeds_of(&inv.lines, file),
-        })
-    };
     let exists = |id: &str| element::record_path(&f.src, id).exists();
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     match a.id {
         Some(id) => {
-            if !element::id_ok(id) {
-                bail!("{id:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`");
-            }
-            if exists(id) {
-                bail!(
-                    "element {id} has a record, {}: adopt writes a new record and changes none",
-                    element::record_path(&f.src, id).display()
-                );
-            }
+            id_free(f, id)?;
             groups.push((id.to_owned(), files));
         }
         None => {
@@ -1456,28 +1560,19 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
         }
     }
     let mut records = Vec::new();
-    for (id, files) in groups {
-        let r = Record {
-            id,
-            scene: String::new(),
-            note: String::new(),
-            class: None,
-            source: Source::Adopted(element::Adopted {
-                why,
-                made_by: made_by.clone(),
-                script_sha256: script_sha256.clone(),
-                near: None,
-            }),
-            steps: Vec::new(),
-            outputs: files.iter().map(output).collect::<Result<_>>()?,
-            fit: None,
-            approved: None,
-        };
-        let wrong = element::problems(&r);
-        if !wrong.is_empty() {
-            bail!("{}: {}", r.id, wrong.join("; "));
-        }
-        records.push(r);
+    for (id, files) in &groups {
+        records.push(adopted_record(
+            f,
+            &inv,
+            &Adoption {
+                id,
+                files,
+                why: a.why.map(WhyArg::why),
+                made_by: a.made_by.unwrap_or(""),
+                class: a.class,
+                note: a.note,
+            },
+        )?);
     }
     let mut text = String::new();
     for r in &records {
@@ -1489,7 +1584,7 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
             "{} {}: adopted ({}), {}\n",
             if a.write { "wrote" } else { "would write" },
             path.display(),
-            why.word(),
+            why_of(r),
             r.outputs
                 .iter()
                 .map(|o| format!(
@@ -1512,6 +1607,265 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
     Ok(Outcome::ok(
         json!({"src": f.src, "records": records, "written": a.write}),
         text,
+    ))
+}
+
+/// The keys of a plan's group that adopt reads.
+const PLAN_KEYS: [&str; 6] = ["id", "files", "why", "made_by", "class", "note"];
+
+/// One group of a plan as its JSON says it.
+struct PlanGroup {
+    id: String,
+    files: Vec<String>,
+    why: element::Why,
+    made_by: String,
+    class: Option<element::Class>,
+    note: String,
+}
+
+/// Reads one group of a plan. `Err` holds every fault of its fields.
+fn plan_group(g: &serde_json::Map<String, serde_json::Value>) -> Result<PlanGroup, Vec<String>> {
+    use serde_json::Value;
+    let mut wrong: Vec<String> = Vec::new();
+    // A key that holds words: None when it is not there (or null).
+    let mut words = |key: &str, needed: bool| -> Option<String> {
+        match g.get(key) {
+            Some(Value::String(s)) if !(needed && s.trim().is_empty()) => Some(s.clone()),
+            None | Some(Value::Null) if !needed => None,
+            None | Some(Value::Null) => {
+                wrong.push(format!("it has no `{key}`"));
+                None
+            }
+            Some(v) => {
+                wrong.push(format!("its `{key}` is {v}, not words"));
+                None
+            }
+        }
+    };
+    let id = words("id", true);
+    let why = words("why", true);
+    let made_by = words("made_by", false).unwrap_or_default();
+    let class = words("class", false);
+    let note = words("note", false).unwrap_or_default();
+    let why = why.and_then(|w| match w.as_str() {
+        "hand" => Some(element::Why::Hand),
+        "script" => Some(element::Why::Script),
+        "lost" => Some(element::Why::Lost),
+        _ => {
+            wrong.push(format!(
+                "its `why` is {w:?}: one of `hand`, `script`, `lost`"
+            ));
+            None
+        }
+    });
+    let class = match class.as_deref() {
+        None => None,
+        Some("item") => Some(element::Class::Item),
+        Some("block") => Some(element::Class::Block),
+        Some(c) => {
+            wrong.push(format!("its `class` is {c:?}: `item` or `block`"));
+            None
+        }
+    };
+    let mut files: Vec<String> = Vec::new();
+    match g.get("files") {
+        Some(Value::Array(a)) if !a.is_empty() => {
+            for v in a {
+                match v.as_str() {
+                    Some(s) => files.push(s.to_owned()),
+                    None => wrong.push(format!("its `files` holds {v}, not a file's name")),
+                }
+            }
+        }
+        Some(Value::Array(_)) => wrong.push("its `files` is empty".to_owned()),
+        None => wrong.push("it has no `files`".to_owned()),
+        Some(v) => wrong.push(format!("its `files` is {v}, not a list of files")),
+    }
+    match (id, why) {
+        (Some(id), Some(why)) if wrong.is_empty() => Ok(PlanGroup {
+            id,
+            files,
+            why,
+            made_by,
+            class,
+            note,
+        }),
+        _ => Err(wrong),
+    }
+}
+
+/// `gp theme element adopt GAME THEME --plan FILE`: one adopted record
+/// for each group of the plan, every group checked before any is written.
+fn adopt_plan(f: &Folders, plan: &std::path::Path, write: bool) -> Result<Outcome> {
+    let text = fs::read_to_string(plan).with_context(|| format!("{}", plan.display()))?;
+    let whole: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| anyhow!("{}: not JSON ({e})", plan.display()))?;
+    let Some(groups) = whole
+        .as_array()
+        .or_else(|| whole.get("groups").and_then(|g| g.as_array()))
+    else {
+        bail!(
+            "{}: a plan is a list of groups, or an object with a `groups` list",
+            plan.display()
+        );
+    };
+    if groups.is_empty() {
+        bail!("{}: the plan has no group", plan.display());
+    }
+    let inv = inventory(f, BY_HASH)?;
+    let mut ignored: BTreeSet<String> = BTreeSet::new();
+    let mut records: Vec<Record> = Vec::new();
+    // Each refusal: the group's number from 1, its id or empty, and why.
+    let mut refused: Vec<(usize, String, String)> = Vec::new();
+    // The ids and the files of the groups before, with the group's number.
+    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    let mut taken: BTreeMap<String, usize> = BTreeMap::new();
+    for (n, g) in groups.iter().enumerate() {
+        let n = n + 1;
+        let said = g
+            .get("id")
+            .and_then(|i| i.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let Some(map) = g.as_object() else {
+            refused.push((n, said, format!("it is {g}, not a group")));
+            continue;
+        };
+        ignored.extend(
+            map.keys()
+                .filter(|k| !PLAN_KEYS.contains(&k.as_str()))
+                .cloned(),
+        );
+        let pg = match plan_group(map) {
+            Ok(pg) => pg,
+            Err(wrong) => {
+                refused.extend(wrong.into_iter().map(|w| (n, said.clone(), w)));
+                continue;
+            }
+        };
+        let mut wrong: Vec<String> = Vec::new();
+        if let Some(first) = ids.get(&pg.id) {
+            wrong.push(format!("the id {} is group {first}'s too", pg.id));
+        } else if let Err(e) = id_free(f, &pg.id) {
+            wrong.push(e.to_string());
+        }
+        ids.entry(pg.id.clone()).or_insert(n);
+        let mut files: Vec<String> = Vec::new();
+        for raw in &pg.files {
+            match adoptable(f, &inv, raw) {
+                Ok(file) => {
+                    match taken.get(&file) {
+                        Some(first) if *first != n => {
+                            wrong.push(format!("{file} is in group {first} too"));
+                        }
+                        _ => {}
+                    }
+                    taken.entry(file.clone()).or_insert(n);
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+                Err(e) => wrong.push(e.to_string()),
+            }
+        }
+        if wrong.is_empty() {
+            match adopted_record(
+                f,
+                &inv,
+                &Adoption {
+                    id: &pg.id,
+                    files: &files,
+                    why: Some(pg.why),
+                    made_by: &pg.made_by,
+                    class: pg.class,
+                    note: &pg.note,
+                },
+            ) {
+                Ok(r) => records.push(r),
+                Err(e) => wrong.push(e.to_string()),
+            }
+        }
+        refused.extend(wrong.into_iter().map(|w| (n, pg.id.clone(), w)));
+    }
+    let ignored: Vec<String> = ignored.into_iter().collect();
+    let ignored_line = if ignored.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ignored keys of the plan's groups: {}\n",
+            ignored.join(", ")
+        )
+    };
+    if !refused.is_empty() {
+        let bad: BTreeSet<usize> = refused.iter().map(|r| r.0).collect();
+        let mut t = format!(
+            "{} of {} refused; nothing was written:\n",
+            bad.len(),
+            plural(groups.len(), "group", "groups")
+        );
+        for (n, id, why) in &refused {
+            if id.is_empty() {
+                t.push_str(&format!("  group {n}: {why}\n"));
+            } else {
+                t.push_str(&format!("  group {n} ({id}): {why}\n"));
+            }
+        }
+        t.push_str(&ignored_line);
+        let mut o = Outcome::ok(
+            json!({
+                "src": f.src,
+                "plan": plan,
+                "groups": groups.len(),
+                "records": [],
+                "refused": refused
+                    .iter()
+                    .map(|(n, id, why)| json!({"group": n, "id": id, "why": why}))
+                    .collect::<Vec<_>>(),
+                "ignored_keys": ignored,
+                "written": false,
+            }),
+            t,
+        );
+        o.exit = 1;
+        return Ok(o);
+    }
+    let mut t = String::new();
+    for r in &records {
+        if write {
+            element::write(&f.src, r).map_err(|e| anyhow!("{e}"))?;
+        }
+        t.push_str(&format!(
+            "{} {}: {}, adopted ({}), class {}\n",
+            if write { "wrote" } else { "would write" },
+            r.id,
+            plural(r.outputs.len(), "picture", "pictures"),
+            why_of(r),
+            r.class.map_or("none", element::Class::word),
+        ));
+    }
+    let pictures: usize = records.iter().map(|r| r.outputs.len()).sum();
+    let n = format!(
+        "{} of {}",
+        plural(records.len(), "record", "records"),
+        plural(pictures, "picture", "pictures")
+    );
+    t.push_str(&if write {
+        format!("{n} written\n")
+    } else {
+        format!("{n} would be written; nothing was written: give --write\n")
+    });
+    t.push_str(&ignored_line);
+    Ok(Outcome::ok(
+        json!({
+            "src": f.src,
+            "plan": plan,
+            "groups": groups.len(),
+            "records": records,
+            "refused": [],
+            "ignored_keys": ignored,
+            "written": write,
+        }),
+        t,
     ))
 }
 
@@ -2200,12 +2554,18 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             id,
             why,
             made_by,
+            class,
+            note,
             all_unrecorded,
+            plan,
             write,
             src,
             theme_dir,
         } => {
             let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            if let Some(plan) = plan {
+                return adopt_plan(&f, plan, *write);
+            }
             adopt(
                 &f,
                 &AdoptArgs {
@@ -2213,6 +2573,8 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     id: id.as_deref(),
                     why: *why,
                     made_by: made_by.as_deref(),
+                    class: class.map(ClassArg::class),
+                    note: note.as_deref().unwrap_or(""),
                     all_unrecorded: *all_unrecorded,
                     write: *write,
                 },
@@ -2474,7 +2836,10 @@ mod tests {
             id: id.map(str::to_owned),
             why: None,
             made_by: None,
+            class: None,
+            note: None,
             all_unrecorded: all,
+            plan: None,
             write,
             src: Some(src.to_owned()),
             theme_dir: Some(theme.to_owned()),
@@ -2861,7 +3226,10 @@ mod tests {
             id: Some(id.to_owned()),
             why: None,
             made_by: Some("scripts/props.py".into()),
+            class: None,
+            note: None,
             all_unrecorded: false,
+            plan: None,
             write,
             src: Some(src.clone()),
             theme_dir: Some(theme.clone()),
@@ -2889,6 +3257,457 @@ mod tests {
         let c = run(&check(&theme, &src, Some("props"), true), &p).unwrap();
         assert_eq!(c.exit, 0);
         assert_eq!(c.json["counts"]["adopted"], 2);
+    }
+
+    /// The made-up theme with four more pictures that have no record
+    /// (art/sky.png, art/hill.png, art/brick.png, art/tile.png) and a
+    /// script kept in the source folder.
+    fn made_up_for_a_plan(d: &Path) -> (PathBuf, PathBuf) {
+        let (theme, src) = made_up(d);
+        let mut art = fs::read_to_string(theme.join("art.txt")).unwrap();
+        for (n, name) in ["sky", "hill", "brick", "tile"].iter().enumerate() {
+            art.push_str(&format!(
+                "pic frame-{}-0.png art/{name}.png 16 16 0 0\n",
+                n + 6
+            ));
+            png(
+                &theme.join(format!("art/{name}.png")),
+                4,
+                4 + n as u32,
+                [0, n as u8 * 40, 200, 255],
+            );
+        }
+        fs::write(theme.join("art.txt"), art).unwrap();
+        fs::create_dir_all(src.join("scripts")).unwrap();
+        fs::write(src.join("scripts/props.py"), "print('props')\n").unwrap();
+        (theme, src)
+    }
+
+    fn plan_cmd(theme: &Path, src: &Path, plan: &Path, write: bool) -> ElementCmd {
+        ElementCmd::Adopt {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            files: Vec::new(),
+            id: None,
+            why: None,
+            made_by: None,
+            class: None,
+            note: None,
+            all_unrecorded: false,
+            plan: Some(plan.to_owned()),
+            write,
+            src: Some(src.to_owned()),
+            theme_dir: Some(theme.to_owned()),
+        }
+    }
+
+    /// Every file under `d` with its bytes.
+    fn files_under(d: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![d.to_owned()];
+        while let Some(dir) = todo.pop() {
+            for e in fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    out.insert(p.clone(), fs::read(&p).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    /// GitHub issue 101: a plan of three groups is listed without --write
+    /// with nothing written, and with it gives three adopted records with
+    /// each group's why, made-by, class and note and its files' hashes;
+    /// check then calls their pictures adopted, a group's keys adopt does
+    /// not read are named once, and no file that was there is changed.
+    #[test]
+    fn a_plan_of_three_groups_is_listed_then_written_as_three_records() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up_for_a_plan(d.path());
+        let groups = json!([
+            {"id": "cups", "files": ["art/cup.png"], "why": "hand", "class": "item",
+             "note": "The cup on the shelf.", "sure": true, "rom": "none"},
+            {"id": "skies", "files": ["theme/art/sky.png", "art/hill.png", "art/sky.png"],
+             "why": "lost", "inputs_kind": "unknown", "sure": false},
+            {"id": "tiles", "files": ["art/brick.png", "art/tile.png"], "why": "script",
+             "made_by": "scripts/props.py", "class": "block", "note": "Laid in rows."},
+        ]);
+        let plan = d.path().join("plan.json");
+        fs::write(
+            &plan,
+            json!({"theme": "hilltop", "found": 5, "groups": groups}).to_string(),
+        )
+        .unwrap();
+        let before = files_under(d.path());
+
+        // The dry run: the three groups and the totals, and no file new
+        // or changed.
+        let o = run(&plan_cmd(&theme, &src, &plan, false), &p).unwrap();
+        assert_eq!(
+            o.text,
+            "would write cups: 1 picture, adopted (hand), class item\n\
+             would write skies: 2 pictures, adopted (lost), class none\n\
+             would write tiles: 2 pictures, adopted (script), class block\n\
+             3 records of 5 pictures would be written; nothing was written: give --write\n\
+             ignored keys of the plan's groups: inputs_kind, rom, sure\n"
+        );
+        assert_eq!(o.exit, 0);
+        assert_eq!(o.json["written"], false);
+        assert_eq!(
+            o.json["ignored_keys"],
+            json!(["inputs_kind", "rom", "sure"])
+        );
+        let listed = o.json["records"].as_array().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0]["class"], "item");
+        assert_eq!(listed[1]["output"].as_array().unwrap().len(), 2);
+        assert_eq!(files_under(d.path()), before);
+
+        // A plan that is the list alone reads the same.
+        let bare = d.path().join("bare.json");
+        fs::write(&bare, groups.to_string()).unwrap();
+        let b = run(&plan_cmd(&theme, &src, &bare, false), &p).unwrap();
+        assert_eq!(b.text, o.text);
+        fs::remove_file(&bare).unwrap();
+
+        // Written: three new records, and every file that was there as it
+        // was.
+        let w = run(&plan_cmd(&theme, &src, &plan, true), &p).unwrap();
+        assert_eq!(
+            w.text,
+            o.text.replace("would write ", "wrote ").replace(
+                "would be written; nothing was written: give --write",
+                "written"
+            )
+        );
+        assert_eq!(w.json["written"], true);
+        assert_eq!(w.json["records"], o.json["records"]);
+        let after = files_under(d.path());
+        let new: Vec<&PathBuf> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+        assert_eq!(
+            new,
+            [
+                &src.join("elements/cups.toml"),
+                &src.join("elements/skies.toml"),
+                &src.join("elements/tiles.toml")
+            ]
+        );
+        assert!(before.iter().all(|(k, v)| after.get(k) == Some(v)));
+
+        let sha =
+            |name: &str| element::sha_of(&fs::read(theme.join(format!("art/{name}.png"))).unwrap());
+        let cups = element::read(&src, "cups").unwrap();
+        assert_eq!(cups.class, Some(element::Class::Item));
+        assert_eq!(cups.note, "The cup on the shelf.");
+        assert_eq!(
+            cups.source,
+            Source::Adopted(element::Adopted {
+                why: element::Why::Hand,
+                made_by: String::new(),
+                script_sha256: String::new(),
+                near: None,
+            })
+        );
+        assert_eq!(cups.outputs.len(), 1);
+        assert_eq!(cups.outputs[0].sha256, sha("cup"));
+        assert_eq!(cups.outputs[0].feeds, ["pic frame-5-0.png"]);
+        let skies = element::read(&src, "skies").unwrap();
+        assert_eq!((skies.class, skies.note.as_str()), (None, ""));
+        let of = |r: &Record| -> Vec<(String, String, [u32; 2])> {
+            r.outputs
+                .iter()
+                .map(|o| (o.file.clone(), o.sha256.clone(), o.size))
+                .collect()
+        };
+        assert_eq!(
+            of(&skies),
+            [
+                ("art/sky.png".to_owned(), sha("sky"), [4, 4]),
+                ("art/hill.png".to_owned(), sha("hill"), [4, 5])
+            ]
+        );
+        let tiles = element::read(&src, "tiles").unwrap();
+        assert_eq!(tiles.class, Some(element::Class::Block));
+        assert_eq!(tiles.note, "Laid in rows.");
+        assert_eq!(
+            tiles.source,
+            Source::Adopted(element::Adopted {
+                why: element::Why::Script,
+                made_by: "scripts/props.py".into(),
+                script_sha256: element::sha_of(b"print('props')\n"),
+                near: None,
+            })
+        );
+        assert_eq!(
+            of(&tiles),
+            [
+                ("art/brick.png".to_owned(), sha("brick"), [4, 6]),
+                ("art/tile.png".to_owned(), sha("tile"), [4, 7])
+            ]
+        );
+        let c = run(&check(&theme, &src, None, false), &p).unwrap();
+        for name in ["cup", "sky", "hill", "brick", "tile"] {
+            assert_eq!(
+                class_of(&c, &format!("art/{name}.png")),
+                "adopted",
+                "{name}"
+            );
+        }
+        assert_eq!(c.json["counts"]["none"], 0);
+        assert_eq!(c.json["counts"]["adopted"], 6);
+        assert!(
+            c.json["problems"].as_array().unwrap().is_empty(),
+            "{}",
+            c.text
+        );
+
+        // The same plan again: every group's id has a record now, and its
+        // files are a record's, so all three are refused and nothing
+        // changes.
+        let again = run(&plan_cmd(&theme, &src, &plan, true), &p).unwrap();
+        assert_eq!(again.exit, 1);
+        assert!(
+            again
+                .text
+                .starts_with("3 of 3 groups refused; nothing was written:\n"),
+            "{}",
+            again.text
+        );
+        assert_eq!(files_under(d.path()), after);
+    }
+
+    /// One bad group of three, each refusal in turn: with --write nothing
+    /// is written, the exit is 1, and the group is named with why. A file
+    /// or an id in two groups is refused too, and every refusal of a plan
+    /// is listed, not the first alone.
+    #[test]
+    fn a_plan_with_a_refused_group_writes_nothing_and_names_the_group_and_why() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up_for_a_plan(d.path());
+        let plan = d.path().join("plan.json");
+        let before = files_under(d.path());
+        let good = |id: &str, file: &str| json!({"id": id, "files": [file], "why": "hand"});
+        let run_plan = |groups: serde_json::Value| -> Outcome {
+            fs::write(&plan, groups.to_string()).unwrap();
+            let o = run(&plan_cmd(&theme, &src, &plan, true), &p).unwrap();
+            fs::remove_file(&plan).unwrap();
+            // Nothing written, whatever was refused.
+            assert_eq!(files_under(d.path()), before, "{}", o.text);
+            o
+        };
+        let lamp_toml = src.join("elements/lamp.toml");
+        let cases: Vec<(serde_json::Value, String)> = vec![
+            (
+                good("heroes", "art/hero.png"),
+                "group 2 (heroes): art/hero.png is a pose's picture".to_owned(),
+            ),
+            (
+                good("lamps", "art/lamp.png"),
+                format!(
+                    "group 2 (lamps): art/lamp.png: element lamp already names it. Its record is {}",
+                    lamp_toml.display()
+                ),
+            ),
+            (
+                good("spares", "art/spare.png"),
+                "group 2 (spares): art/spare.png: art.txt draws no such file".to_owned(),
+            ),
+            (
+                good("lamp", "art/hill.png"),
+                format!(
+                    "group 2 (lamp): element lamp has a record, {}: adopt writes a new record and changes none",
+                    lamp_toml.display()
+                ),
+            ),
+            (
+                good("cups", "art/hill.png"),
+                "group 2 (cups): the id cups is group 1's too".to_owned(),
+            ),
+            (
+                good("hills", "theme/art/cup.png"),
+                "group 2 (hills): art/cup.png is in group 1 too".to_owned(),
+            ),
+            (
+                good("Hills", "art/hill.png"),
+                "group 2 (Hills): \"Hills\" can't name an element".to_owned(),
+            ),
+            (
+                json!({"id": "hills", "files": ["art/hill.png"], "why": "hand", "class": "prop"}),
+                "group 2 (hills): its `class` is \"prop\": `item` or `block`".to_owned(),
+            ),
+            (
+                json!({"id": "hills", "files": ["art/hill.png"], "why": "found"}),
+                "group 2 (hills): its `why` is \"found\": one of `hand`, `script`, `lost`"
+                    .to_owned(),
+            ),
+            (
+                json!({"id": "hills", "files": ["art/hill.png"]}),
+                "group 2 (hills): it has no `why`".to_owned(),
+            ),
+            (
+                json!({"id": "hills", "files": [], "why": "hand"}),
+                "group 2 (hills): its `files` is empty".to_owned(),
+            ),
+            (
+                json!({"files": ["art/hill.png"], "why": "hand"}),
+                "group 2: it has no `id`".to_owned(),
+            ),
+            (
+                json!("hills"),
+                "group 2: it is \"hills\", not a group".to_owned(),
+            ),
+        ];
+        for (bad, why) in cases {
+            let o = run_plan(json!([
+                good("cups", "art/cup.png"),
+                bad,
+                good("skies", "art/sky.png")
+            ]));
+            assert_eq!(o.exit, 1, "{}", o.text);
+            assert!(
+                o.text
+                    .starts_with("1 of 3 groups refused; nothing was written:\n  group 2"),
+                "{}",
+                o.text
+            );
+            assert!(o.text.contains(&format!("  {why}")), "{why}\n{}", o.text);
+            assert_eq!(o.text.lines().count(), 2, "{}", o.text);
+            assert_eq!(o.json["written"], false);
+            assert_eq!(o.json["refused"].as_array().unwrap().len(), 1);
+            assert_eq!(o.json["refused"][0]["group"], 2);
+            assert!(o.json["records"].as_array().unwrap().is_empty());
+        }
+
+        // Two bad groups, one with two faults: all three are listed, with
+        // the keys that were ignored.
+        let o = run_plan(json!({"groups": [
+            {"id": "cups", "files": ["art/cup.png", "art/hero.png", "art/spare.png"],
+             "why": "hand", "sure": true},
+            good("skies", "art/sky.png"),
+            good("hills", "art/cup.png"),
+        ]}));
+        assert_eq!(o.exit, 1);
+        assert_eq!(
+            o.text,
+            "2 of 3 groups refused; nothing was written:\n  \
+             group 1 (cups): art/hero.png is a pose's picture: its record is the pose's (gp theme pose show), and it is never adopted\n  \
+             group 1 (cups): art/spare.png: art.txt draws no such file, so it is no picture of the theme to adopt\n  \
+             group 3 (hills): art/cup.png is in group 1 too\n\
+             ignored keys of the plan's groups: sure\n"
+        );
+
+        // A file that is no plan at all is an error, and so is one that
+        // is not there.
+        for (text, why) in [
+            ("{\"records\": []}", "a plan is a list of groups"),
+            ("[]", "the plan has no group"),
+            ("groups", "not JSON"),
+        ] {
+            fs::write(&plan, text).unwrap();
+            let e = run(&plan_cmd(&theme, &src, &plan, true), &p)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(e.contains(why), "{e}");
+            fs::remove_file(&plan).unwrap();
+        }
+        assert!(run(&plan_cmd(&theme, &src, &plan, true), &p).is_err());
+        assert_eq!(files_under(d.path()), before);
+    }
+
+    /// --class and --note on the plain form are the record's class and
+    /// note, on each record it writes; without them a record has neither,
+    /// as before. --plan goes with none of the arguments it replaces.
+    #[test]
+    fn class_and_note_are_written_to_the_record_and_a_plan_goes_with_no_file_or_id() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up_for_a_plan(d.path());
+        let cmd = |files: &[&str], id: Option<&str>, class, note: Option<&str>| ElementCmd::Adopt {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            id: id.map(str::to_owned),
+            why: Some(WhyArg::Hand),
+            made_by: None,
+            class,
+            note: note.map(str::to_owned),
+            all_unrecorded: false,
+            plan: None,
+            write: true,
+            src: Some(src.clone()),
+            theme_dir: Some(theme.clone()),
+        };
+        run(
+            &cmd(
+                &["art/brick.png", "art/tile.png"],
+                Some("tiles"),
+                Some(ClassArg::Block),
+                Some(" Laid in rows. "),
+            ),
+            &p,
+        )
+        .unwrap();
+        let tiles = element::read(&src, "tiles").unwrap();
+        assert_eq!(tiles.class, Some(element::Class::Block));
+        assert_eq!(tiles.note, "Laid in rows.");
+        assert_eq!(tiles.outputs.len(), 2);
+        let text = fs::read_to_string(src.join("elements/tiles.toml")).unwrap();
+        assert!(
+            text.starts_with(
+                "format = \"gp-element 1\"\nid = \"tiles\"\nnote = \"Laid in rows.\"\nclass = \"block\"\n"
+            ),
+            "{text}"
+        );
+        // One record a file, each with the class and the note.
+        run(
+            &cmd(
+                &["art/sky.png", "art/hill.png"],
+                None,
+                Some(ClassArg::Item),
+                Some("Far off."),
+            ),
+            &p,
+        )
+        .unwrap();
+        for id in ["sky", "hill"] {
+            let r = element::read(&src, id).unwrap();
+            assert_eq!(r.class, Some(element::Class::Item), "{id}");
+            assert_eq!(r.note, "Far off.", "{id}");
+        }
+        // Neither given: neither written.
+        run(&cmd(&["art/cup.png"], None, None, None), &p).unwrap();
+        let text = fs::read_to_string(src.join("elements/cup.toml")).unwrap();
+        assert!(!text.contains("class") && !text.contains("note"), "{text}");
+        // Check reads the record with its class and note as any other.
+        let c = run(&check(&theme, &src, Some("tiles"), true), &p).unwrap();
+        assert_eq!(c.json["counts"]["adopted"], 2);
+
+        use clap::Parser as _;
+        let base = ["gp", "theme", "element", "adopt", "mosshop", "hilltop"];
+        let with = |more: &[&str]| crate::Cli::try_parse_from(base.iter().chain(more));
+        assert!(with(&["--plan", "plan.json"]).is_ok());
+        assert!(with(&["--plan", "plan.json", "--write", "--src", "s"]).is_ok());
+        assert!(with(&["art/cup.png", "--class", "item", "--note", "A cup."]).is_ok());
+        assert!(with(&["art/cup.png", "--class", "prop"]).is_err());
+        for more in [
+            &["art/cup.png"][..],
+            &["--id", "cups"],
+            &["--all-unrecorded"],
+            &["--why", "hand"],
+            &["--made-by", "a brush"],
+            &["--class", "item"],
+            &["--note", "A cup."],
+        ] {
+            let mut v = vec!["--plan", "plan.json"];
+            v.extend(more);
+            assert!(with(&v).is_err(), "{more:?}");
+        }
     }
 
     /// The made-from.txt reader the fit and this check share: a pose's

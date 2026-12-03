@@ -1544,6 +1544,16 @@ mod tests {
                 "{flags:?}"
             );
         }
+        // An adopt from a plan file is the write the plain form is, under
+        // the net with and without --write: its row has no rule by flag.
+        let adopt = row("theme element adopt").unwrap();
+        for flags in [&[][..], &["write"], &["plan"], &["plan", "write"]] {
+            assert_eq!(
+                decide(adopt, &given(flags), &[]),
+                Decision::RunHeld,
+                "{flags:?}"
+            );
+        }
         // The other element commands start no process.
         for (p, rule) in [
             ("theme element approve", Rule::Write),

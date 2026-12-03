@@ -609,7 +609,47 @@ With `--write` it writes each output that differs to the theme as a PNG, and int
 
 `gp theme element new GAME THEME ID --kind derived|drawn|script|prompt [--out FILE]... [--like FILE] [--write]` writes a record to fill in: one input and one step, a canvas with one fill, a script step with one output, or a prompt with the steps for an object on a flat backdrop (below), and an output for each `--out` (default `art/ID.png`) with the art.txt lines that file feeds and a sha256 of zeros until `build --write` sets it. It is refused for an id that has a record. Without `--write` it prints the record and writes nothing.
 
-`gp theme element adopt GAME THEME FILE... [--id ID] [--why hand|script|lost] [--made-by TEXT] [--all-unrecorded] [--write]` gives pictures that have no record an adopted one: each file's sha256 and size as shipped and the art.txt lines it feeds (each line that names the file, by its words before the file's name). FILE is a picture as art.txt names it, and `--all-unrecorded` takes every picture check calls none. It writes one record a file, named by the file's name (with its folder before it when that name is taken), or one record for all the files with `--id`. `--why` is `script` when `--made-by` names a file kept in the source folder, whose sha256 the record then keeps, and `lost` otherwise. It is refused for a pose's picture, a picture a record already names, a file art.txt does not draw and an id that has a record, so it never changes a record that is there. Without `--write` it writes nothing and lists the records it would write.
+`gp theme element adopt GAME THEME FILE... [--id ID] [--why hand|script|lost] [--made-by TEXT] [--class item|block] [--note TEXT] [--all-unrecorded] [--write]` gives pictures that have no record an adopted one: each file's sha256 and size as shipped and the art.txt lines it feeds (each line that names the file, by its words before the file's name). FILE is a picture as art.txt names it, and `--all-unrecorded` takes every picture check calls none. It writes one record a file, named by the file's name (with its folder before it when that name is taken), or one record for all the files with `--id`. `--why` is `script` when `--made-by` names a file kept in the source folder, whose sha256 the record then keeps, and `lost` otherwise. `--class` and `--note` are written to each record as its `class` and its `note` ([the format](formats/element.md#the-file)); without `--class` an adopted picture is of no known class to the catalogue. It is refused for a pose's picture, a picture a record already names, a file art.txt does not draw and an id that has a record, so it never changes a record that is there. Without `--write` it writes nothing and lists the records it would write.
+
+`gp theme element adopt GAME THEME --plan FILE [--write]` writes many adopted records in one call, for a theme that comes with hundreds of pictures and no record: one record for each family of pictures, as a research of the theme sorted them. FILE is JSON, a list of groups or an object with a `groups` list (its other keys are not read). A group is one record:
+
+| Key | What |
+|---|---|
+| `id` | The record's name |
+| `files` | Its pictures, as art.txt names them. A file named twice in one group counts once |
+| `why` | `hand`, `script` or `lost`. A plan says it for every group: there is no default |
+| `made_by` | Optional: a script's path in the source folder, whose sha256 is kept when the file is there, or words |
+| `class` | Optional: `item` or `block`, the record's `class` |
+| `note` | Optional: the record's `note` |
+
+Any other key of a group is ignored, and the keys ignored are named once, in one line after the list (a research file may say more of a group than a record keeps).
+
+```json
+{
+  "groups": [
+    {"id": "cups", "files": ["art/cup.png"], "why": "hand", "class": "item", "note": "The cup on the shelf.", "sure": true},
+    {"id": "skies", "files": ["art/sky.png", "art/hill.png"], "why": "lost"},
+    {"id": "tiles", "files": ["art/brick.png", "art/tile.png"], "why": "script", "made_by": "scripts/props.py", "class": "block"}
+  ]
+}
+```
+
+Every group is checked before anything is written, by the refusals of the plain form (a pose's picture, a picture a record already names, a file art.txt does not draw, an id that has a record or can't name one), and also for an id or a file that an earlier group has, a `why` or a `class` that is no word of theirs, and a group with no `id`, `why` or `files`. When any group is refused nothing is written, with or without `--write`: every refusal is listed with its group's number and id, and the command exits 1. Without `--write` it lists what it would write, a line a group and then the totals, and `--json` has every record whole under `records`, with `refused`, `ignored_keys` and `written`:
+
+```
+would write cups: 1 picture, adopted (hand), class item
+would write skies: 2 pictures, adopted (lost), class none
+would write tiles: 2 pictures, adopted (script), class block
+3 records of 5 pictures would be written; nothing was written: give --write
+ignored keys of the plan's groups: sure
+```
+
+```
+1 of 3 groups refused; nothing was written:
+  group 2 (skies): art/hero.png is a pose's picture: its record is the pose's (gp theme pose show), and it is never adopted
+```
+
+With `--write` it writes all the records and changes no file that is there. `--plan` goes with no FILE, `--id`, `--why`, `--made-by`, `--class`, `--note` or `--all-unrecorded`: the plan says all of those.
 
 `gp theme element show GAME THEME ID` prints one record and anything wrong with it.
 
@@ -625,7 +665,7 @@ An item is made on a model as a pose is ([the format](formats/element.md#generat
 
 The prompt is the theme's `look`, the scene's setting, the text of each reference sent and the record's own words ([Prompts in layers](#prompts-in-layers)). The fit is the built output's solid box less the theme's picture's (left, top, width, height) and the share of the two silhouettes in common. A reference that is the original game's own art is refused. After an approval the record alone says which model, words, reference bytes and layer versions made the picture, and `check` classes it `recipe` while the kept result and the steps still give the file; with the kept picture gone it says `its approved candidate's picture is gone`.
 
-All eight take `--src DIR` for the source folder, and all but show `--theme-dir DIR` for the theme's `theme/` folder, in place of the games checkout's (candidates reads the theme only with `--rebuild`). Not built yet: `import`, a page for an item's candidates, a drawing's shapes other than `fill`, and a step for what `gp theme look cut` cuts without `--each`. Tests: `theme_element::tests::check_sorts_a_themes_pictures_into_their_classes_with_the_counts`, `strict_exits_1_until_no_picture_is_none_or_changed`, `adopt_lists_without_write_and_its_record_makes_the_picture_adopted`, `all_unrecorded_adopts_the_pictures_with_no_record_and_never_a_poses`, `a_poses_pictures_are_the_cells_and_their_held_copies`, `build_lists_then_writes_the_files_and_sets_the_output_hashes`, `a_rebuild_equal_to_the_file_is_a_recipe_and_a_changed_pixel_is_counted`, `a_changed_input_and_a_changed_script_are_named_since_the_build`, `a_record_that_cant_be_built_is_named_and_fails_strict`, `a_script_is_run_only_with_run_scripts`, `an_unreadable_or_faulty_record_fails_strict`, `a_fits_plain_copy_of_a_poses_part_is_classed_pose`, `new_writes_a_record_to_fill_in_and_build_makes_it_a_recipe` and `an_input_is_read_from_where_its_from_says`; the steps' in `theme_ops::tests`, a script's run in `theme_script::tests` and an item's generate, candidates and approve in `theme_element_item::tests`.
+All eight take `--src DIR` for the source folder, and all but show `--theme-dir DIR` for the theme's `theme/` folder, in place of the games checkout's (candidates reads the theme only with `--rebuild`). Not built yet: `import`, a page for an item's candidates, a drawing's shapes other than `fill`, and a step for what `gp theme look cut` cuts without `--each`. Tests: `theme_element::tests::check_sorts_a_themes_pictures_into_their_classes_with_the_counts`, `strict_exits_1_until_no_picture_is_none_or_changed`, `adopt_lists_without_write_and_its_record_makes_the_picture_adopted`, `all_unrecorded_adopts_the_pictures_with_no_record_and_never_a_poses`, `a_plan_of_three_groups_is_listed_then_written_as_three_records`, `a_plan_with_a_refused_group_writes_nothing_and_names_the_group_and_why`, `class_and_note_are_written_to_the_record_and_a_plan_goes_with_no_file_or_id`, `a_poses_pictures_are_the_cells_and_their_held_copies`, `build_lists_then_writes_the_files_and_sets_the_output_hashes`, `a_rebuild_equal_to_the_file_is_a_recipe_and_a_changed_pixel_is_counted`, `a_changed_input_and_a_changed_script_are_named_since_the_build`, `a_record_that_cant_be_built_is_named_and_fails_strict`, `a_script_is_run_only_with_run_scripts`, `an_unreadable_or_faulty_record_fails_strict`, `a_fits_plain_copy_of_a_poses_part_is_classed_pose`, `new_writes_a_record_to_fill_in_and_build_makes_it_a_recipe` and `an_input_is_read_from_where_its_from_says`; the steps' in `theme_ops::tests`, a script's run in `theme_script::tests` and an item's generate, candidates and approve in `theme_element_item::tests`.
 
 ### Catalogue
 
