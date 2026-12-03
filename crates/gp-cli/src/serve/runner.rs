@@ -3020,6 +3020,16 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
         if freed > 0 {
             rec["build_removed"] = json!(freed);
         }
+        // And the target folder inside its tree, when it built one there
+        // (a cargo run with no target of the worker's own): the tree
+        // stays for its hours, its build need not (GitHub issue 120).
+        if crate::builds::step_id_ok(&id)
+            && let Some(size) = crate::build_folders::remove_tree_target(
+                &crate::trees::trees_dir(&setup.home).join(&id),
+            )
+        {
+            rec["tree_target_removed"] = json!(size.words());
+        }
         // A worker the person stopped leaves its row parked in line, so no
         // worker takes it up again until they set it next (before its record
         // ends, so no look finds the step open with no worker).

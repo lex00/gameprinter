@@ -23,6 +23,7 @@ mod bench;
 mod bench_clips;
 mod bench_grade;
 mod bench_scratch;
+mod build_folders;
 mod builds;
 mod bundle;
 mod capture;

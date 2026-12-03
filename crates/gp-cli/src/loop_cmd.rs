@@ -30,8 +30,13 @@ pub enum LoopCmd {
     /// the home on the published build, the runner on with a worker
     /// command, no halt, the yes cards taken and none failing, no row
     /// marked working with no worker on it, the games checkout clean
-    /// (local changes block every landing), 20 GB free on the home's disk
-    /// (else the biggest folders gp loop clean clears), the workers' trees and
+    /// (local changes block every landing), free disk on the home's and
+    /// the checkout's volume over a floor (50 GB unless gp loop set
+    /// --disk-floor says; under it, the five largest build folders gp
+    /// knows with their sizes: the checkout's target, each agent
+    /// worktree's under .claude/worktrees, the loop's trees' and workers'
+    /// builds and the gate's, a size read for at most 5 s a folder and
+    /// said to be not measured past that), the workers' trees and
     /// branches left, how the last day's workers ended, the open rows with no
     /// target, whether the installed agent takes the flags the runner gives a
     /// worker, and, when nothing runs, what the loop waits on. Each problem says how to fix it. Then each game's
@@ -55,7 +60,8 @@ pub enum LoopCmd {
     /// waits.
     /// gp serve's runner removes a worker's build itself when its step
     /// ends; this is for what is left (gp loop health says PROBLEM under
-    /// 20 GB free).
+    /// its floor of free disk). The target folders of agents' worktrees
+    /// are gp loop trees clean's.
     Clean {
         /// Also clear the tool gate's build folders (tool/target and
         /// tool/target-tests in its home, $GP_GATE_HOME else
@@ -67,6 +73,12 @@ pub enum LoopCmd {
         /// List what would be cleared, with sizes, and remove nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// The worktrees' build folders (docs/loop.md, "Build folders and the
+    /// disk").
+    Trees {
+        #[command(subcommand)]
+        cmd: TreesCmd,
     },
     /// What the loop's workers cost and did over the last days: runs,
     /// landings (by workers and by hand), the cost of a worker's landing,
@@ -294,6 +306,11 @@ pub enum LoopCmd {
         /// on main meanwhile a problem.
         #[arg(long, value_name = "BRANCH")]
         in_progress: Option<String>,
+        /// The least free disk, in GB, on the home's and the checkout's
+        /// volume (default 50): under it gp loop health says PROBLEM and
+        /// lists the largest build folders. 0 for the default.
+        #[arg(long, value_name = "GB")]
+        disk_floor: Option<u64>,
     },
     /// Mark an open step wrong, with why: the loop halts (next emits no
     /// steps, gp_run runs none, the runner starts no worker) until a change
@@ -455,6 +472,10 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
             s.in_progress.trim()
         )
     };
+    let limits = match s.disk_floor_gb {
+        0 => limits,
+        n => format!("{limits}\ndisk floor: {n} GB free, under which gp loop health says PROBLEM"),
+    };
     format!(
         "steps required by gp_run: {}\nquest-log items of: {}{}\nrunner: {}, at most {} workers, model {}, effort {}{}{limits}",
         w(s.steps_required),
@@ -593,6 +614,35 @@ fn steps_text(v: &Value) -> String {
     out.join("\n")
 }
 
+/// `gp loop trees`.
+#[derive(Subcommand)]
+pub enum TreesCmd {
+    /// List the cargo target folders of worktrees that nothing uses, with
+    /// their sizes, and with --write remove them: each worktree under the
+    /// gameprinter checkout's .claude/worktrees (an agent's) and each of
+    /// the loop's trees ($GP_HOME/work/loop/trees/STEP) that has a target
+    /// folder of its own. Only the target folder goes, never a tree, its
+    /// branch or any other file in it; the next build there makes it
+    /// again. A tree is left, with why, when its work may not be finished
+    /// or something may be using it: a change not committed (or a status
+    /// git can't give), a lock on the worktree that names a process that
+    /// runs or names no pid (an agent's tool locks its worktree with its
+    /// pid), a loop worker at work on it, a cargo lock in the folder that
+    /// a build holds, something built there in the last 10 minutes, a
+    /// folder that is no git worktree, and a target that is a link. A size
+    /// is read for at most 5 s a folder and said to be not measured past
+    /// that. Without --write it lists and removes nothing.
+    Clean {
+        /// Remove the folders listed. Without it nothing is removed.
+        #[arg(long)]
+        write: bool,
+        /// The gameprinter checkout whose .claude/worktrees to read
+        /// (default: the one gp was built from).
+        #[arg(long)]
+        repo: Option<std::path::PathBuf>,
+    },
+}
+
 pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
     match cmd {
         LoopCmd::Health => {
@@ -676,6 +726,32 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 o.text = format!("{}\n{l}", o.text);
             }
             o.json["branches"] = json!(branches);
+            Ok(o)
+        }
+        LoopCmd::Trees {
+            cmd: TreesCmd::Clean { write, repo },
+        } => {
+            let checkout = own_checkout(repo.as_deref());
+            let mut o = crate::build_folders::clean(
+                &paths.home,
+                checkout.as_deref(),
+                *write,
+                crate::build_folders::BUILT_LATELY,
+                crate::build_folders::SIZE_LIMIT,
+            );
+            if checkout.is_none() {
+                o.text.push_str(
+                    "\nNo gameprinter checkout was found (--repo names one): only the loop's trees were read.",
+                );
+            }
+            if let Some(v) = crate::build_folders::volume(&paths.home) {
+                o.text.push_str(&format!(
+                    "\n{} free on the home's disk ({})",
+                    crate::builds::gb(v.free),
+                    v.mount
+                ));
+            }
+            o.json["checkout"] = json!(checkout);
             Ok(o)
         }
         LoopCmd::Replay {
@@ -817,6 +893,7 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             go_on,
             move_on,
             in_progress,
+            disk_floor,
         } => {
             let home = &paths.home;
             if let Some(b) = in_progress {
@@ -898,7 +975,11 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                         .collect()
                 };
             }
+            if let Some(n) = disk_floor {
+                s.disk_floor_gb = *n;
+            }
             let changed = games.is_some()
+                || disk_floor.is_some()
                 || hold.is_some()
                 || go_on.is_some()
                 || steps_required.is_some()
@@ -956,6 +1037,16 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             Ok(Outcome::ok(v, text))
         }
     }
+}
+
+/// The person's own gameprinter checkout, whose `.claude/worktrees` holds
+/// the agents' worktrees: the one `repo` names, else the one gp was built
+/// from, and of a worktree the checkout it is a worktree of.
+fn own_checkout(repo: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    repo.map(std::path::Path::to_path_buf)
+        .or_else(crate::repo::built)
+        .filter(|r| r.join(".git").exists())
+        .map(|r| crate::serve::runner::tools_checkout(&r))
 }
 
 /// The checkouts that hold workers' branches: the games checkout and the
@@ -1678,8 +1769,24 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     for r in crate::port_run::all(home) {
         ok(&mut lines, crate::port_run::says(home, &r));
     }
-    // The home's free disk: workers' builds fill it (loop-cleans-its-builds).
-    match crate::builds::disk_line(home) {
+    // Free disk on the home's and the checkout's volume against the floor,
+    // and under it the largest build folders (crate::build_folders): the
+    // workers' builds fill it (loop-cleans-its-builds), and so do the
+    // targets of agents' worktrees (GitHub issue 120). A test's home in
+    // the temp folder has no checkout or gate of its own.
+    let (checkout, gate_home) = if crate::trouble::live_home(home) {
+        (own_checkout(None), crate::gate::gate_home(None).ok())
+    } else {
+        (None, None)
+    };
+    match crate::build_folders::health(
+        home,
+        checkout.as_deref(),
+        gate_home.as_deref(),
+        crate::build_folders::floor_bytes(home),
+        crate::build_folders::SIZE_LIMIT,
+        &crate::build_folders::volume,
+    ) {
         Some(Ok(l)) => ok(&mut lines, l),
         Some(Err(l)) => bad(&mut lines, &mut problems, l),
         None => {}

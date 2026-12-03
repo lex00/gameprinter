@@ -845,6 +845,12 @@ pub const TABLE: &[Row] = &[
     r("loop health", S, Read),
     r("loop hook", S, Read),
     r("loop clean", S, Write),
+    // Without --write it lists, with sizes, the cargo target folders of
+    // worktrees nothing uses (the gameprinter checkout's
+    // .claude/worktrees and the loop's trees) and removes nothing; with
+    // it, it removes those folders and never a tree. Nothing of the games
+    // checkout is touched, and a removed build is made again by the next.
+    r("loop trees clean", S, Write),
     // A train row's worker hands its patch in: it writes the home's train
     // folder and the row.
     r("loop hand-in", S, Write),

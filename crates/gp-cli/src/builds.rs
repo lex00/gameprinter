@@ -14,8 +14,10 @@
 //! from their checkouts (crate::worker, 2026-11-03). They share compiled
 //! dependencies through the locked cargo's compile cache instead.
 //!
-//! `gp loop health` says PROBLEM when the home's disk has under
-//! [`LOW_DISK`] free, with the biggest folders `gp loop clean` can clear.
+//! `gp loop health` says PROBLEM when the home's or the checkout's disk
+//! has less free than a floor, with the largest build folders gp knows
+//! (crate::build_folders, which also counts the targets of worktrees the
+//! loop did not make).
 //!
 //! A score cache in work/regenerate (crate::scenario, one JSON per clip
 //! score, in the home's and in the gate's home) that a run still touches
@@ -44,8 +46,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Under this much free disk, gp loop health says PROBLEM.
-pub(crate) const LOW_DISK: u64 = 20 * 1024 * 1024 * 1024;
 /// A folder of work/regenerate untouched this long belongs to no run.
 const REGENERATE_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 /// A cache file of a work/regenerate folder older than this is cleared.
@@ -68,20 +68,6 @@ impl Clear {
             bytes,
             old_files: false,
         }
-    }
-
-    /// `PATH SIZE`, with what of it goes for a cache folder.
-    pub(crate) fn line(&self) -> String {
-        format!(
-            "{} {}{}",
-            self.path.display(),
-            gb(self.bytes),
-            if self.old_files {
-                " (its files older than a day)"
-            } else {
-                ""
-            }
-        )
     }
 }
 
@@ -296,7 +282,7 @@ pub(crate) fn ended_worktrees_after(
 }
 
 /// The git folder a worktree's `.git` file names, as `gitdir: DIR`.
-fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_gitdir(tree: &Path) -> Option<PathBuf> {
     let t = fs::read_to_string(tree.join(".git")).ok()?;
     let d = t.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
     Some(tree.join(d))
@@ -599,6 +585,14 @@ pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
 fn gate_builds(gate_home: &Path) -> Vec<PathBuf> {
     let tool = gate_home.join("tool");
     vec![tool.join("target"), tool.join("target-tests")]
+}
+
+/// Every build folder of the gate's under its home: its two targets and
+/// the build inside each of its trees.
+pub(crate) fn gate_folders(gate_home: &Path) -> Vec<PathBuf> {
+    let mut out = gate_builds(gate_home);
+    out.extend([old_tree_build(gate_home), tree_build(gate_home)]);
+    out
 }
 
 /// The build folder inside the tree a tool gate of a gp from before the two
@@ -1019,31 +1013,6 @@ fn parse_df(text: &str) -> Option<u64> {
 /// Bytes in GB, one decimal.
 pub(crate) fn gb(n: u64) -> String {
     format!("{:.1} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
-}
-
-/// gp loop health's line on the disk: Ok(line) or Err(problem).
-pub(crate) fn disk_line(home: &Path) -> Option<Result<String, String>> {
-    let free = free_bytes(home)?;
-    if free >= LOW_DISK {
-        return Some(Ok(format!("{} free on the home's disk", gb(free))));
-    }
-    let gate = crate::gate::gate_home(None).ok();
-    let top: Vec<String> = clearable(home, &BTreeSet::new(), gate.as_deref(), gate.as_deref())
-        .into_iter()
-        .filter(|c| c.bytes > 0)
-        .take(5)
-        .map(|c| c.line())
-        .collect();
-    Some(Err(format!(
-        "The home's disk has {} free, under {}. gp loop clean clears ended workers' builds, old regenerate folders, and module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds){}",
-        gb(free),
-        gb(LOW_DISK),
-        if top.is_empty() {
-            ": none to clear, so free space elsewhere.".to_owned()
-        } else {
-            format!(": {}.", top.join(", "))
-        }
-    )))
 }
 
 #[cfg(test)]
@@ -1668,7 +1637,6 @@ mod tests {
                 },
             ]
         );
-        assert!(list[0].line().ends_with("(its files older than a day)"));
         // Without the gate's home only the home's cache.
         assert_eq!(clearable(&home, &none, None, None).len(), 1);
         let (done, skipped) = clean(&home, &none, None, Some(&g));

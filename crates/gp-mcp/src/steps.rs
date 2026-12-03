@@ -42,6 +42,16 @@ pub struct Settings {
     /// gp loop train fast-forwards main to it once nothing is in flight
     /// (crates/gp-cli/src/in_progress.rs).
     pub in_progress: String,
+    /// The least free disk, in GB, on the home's and the checkout's
+    /// volume: under it gp loop health says PROBLEM and lists the largest
+    /// build folders (`gp loop set --disk-floor`). 0, or left out, is 50
+    /// (crates/gp-cli/src/build_folders.rs).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub disk_floor_gb: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Settings {
@@ -723,6 +733,7 @@ mod tests {
             games: vec!["rooftop".into()],
             hold: vec!["hilltop".into()],
             in_progress: "batch".into(),
+            disk_floor_gb: 80,
         };
         save(&home, &s).unwrap();
         assert_eq!(settings(&home), s);

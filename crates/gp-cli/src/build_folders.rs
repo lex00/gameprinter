@@ -1,0 +1,1059 @@
+//! The build folders gp knows and the disk they fill (docs/loop.md,
+//! "Build folders and the disk"; GitHub issue 120).
+//!
+//! On 2026-12-02 the owner's disk filled: fourteen agent worktrees under
+//! the checkout's `.claude/worktrees` each held a cargo target folder of 7
+//! to 49 GB, beside the checkout's own and the gate's. Nothing counted
+//! them, since `gp loop clean` knows only what the loop's runner made.
+//!
+//! Three things are here:
+//!
+//! - `gp loop health`'s line on the disk ([`health`]): free space on the
+//!   home's and the checkout's volume against a floor ([`floor_bytes`],
+//!   50 GB unless loop.toml says), and under it the five largest build
+//!   folders of [`known`], each measured for at most [`SIZE_LIMIT`].
+//! - `gp loop trees clean` ([`clean`]): the target folders of worktrees
+//!   under `.claude/worktrees` and of the loop's trees that nothing uses
+//!   ([`in_use`]), listed with sizes and removed with `--write`. Only a
+//!   target folder is ever removed, never a tree.
+//! - [`remove_tree_target`], which the runner calls as a worker ends.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+
+use crate::Outcome;
+use crate::builds::gb;
+
+/// The floor of free disk when loop.toml names none, in GB.
+pub(crate) const FLOOR_GB: u64 = 50;
+/// The longest one folder's size is read for.
+pub(crate) const SIZE_LIMIT: Duration = Duration::from_secs(5);
+/// The longest all the folders of one listing are read for: the ones
+/// left when it runs out are not measured.
+const SIZES_LIMIT: Duration = Duration::from_secs(30);
+/// A target folder something was built in this lately is in use.
+pub(crate) const BUILT_LATELY: Duration = Duration::from_secs(10 * 60);
+/// How many build folders the health's problem lists.
+const LISTED: usize = 5;
+
+/// The floor of free disk for `home`, in bytes: loop.toml's
+/// `disk_floor_gb`, else [`FLOOR_GB`].
+pub(crate) fn floor_bytes(home: &Path) -> u64 {
+    let gb = match gp_mcp::steps::settings(home).disk_floor_gb {
+        0 => FLOOR_GB,
+        n => n,
+    };
+    gb.saturating_mul(1 << 30)
+}
+
+/// A folder's size, as far as it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Size {
+    Bytes(u64),
+    /// Reading it took longer than this, and was stopped.
+    Over(Duration),
+    /// It was not read: the time for the whole listing had run out.
+    Skipped,
+}
+
+impl Size {
+    pub(crate) fn words(self) -> String {
+        match self {
+            Size::Bytes(n) => gb(n),
+            Size::Over(d) => format!("over {} s, not measured", d.as_secs()),
+            Size::Skipped => "not measured".to_owned(),
+        }
+    }
+
+    fn bytes(self) -> Option<u64> {
+        match self {
+            Size::Bytes(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Its place in a list, largest first: a folder too large to read in
+    /// time before any that was read, one never read last.
+    fn rank(self) -> (u8, std::cmp::Reverse<u64>) {
+        match self {
+            Size::Over(_) => (0, std::cmp::Reverse(0)),
+            Size::Bytes(n) => (1, std::cmp::Reverse(n)),
+            Size::Skipped => (2, std::cmp::Reverse(0)),
+        }
+    }
+}
+
+/// The bytes under `p`, links not followed, read for at most `limit`.
+pub(crate) fn measure(p: &Path, limit: Duration) -> Size {
+    let start = Instant::now();
+    let mut total = 0u64;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if start.elapsed() >= limit {
+            return Size::Over(limit);
+        }
+        let Ok(m) = fs::symlink_metadata(&d) else {
+            continue;
+        };
+        if !m.is_dir() {
+            total += m.len();
+            continue;
+        }
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                _ => {
+                    total += e.metadata().map_or(0, |m| m.len());
+                    if start.elapsed() >= limit {
+                        return Size::Over(limit);
+                    }
+                }
+            }
+        }
+    }
+    Size::Bytes(total)
+}
+
+/// Each of `paths` measured, one after another, each for at most `limit`
+/// and all for at most [`SIZES_LIMIT`].
+fn measure_all(paths: &[PathBuf], limit: Duration) -> Vec<Size> {
+    let start = Instant::now();
+    paths
+        .iter()
+        .map(|p| {
+            if start.elapsed() >= SIZES_LIMIT {
+                Size::Skipped
+            } else {
+                measure(p, limit)
+            }
+        })
+        .collect()
+}
+
+/// A build folder gp knows, and what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub(crate) path: PathBuf,
+    pub(crate) what: &'static str,
+}
+
+/// The folders of `dir`, by name.
+fn folders_of(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Where agents' worktrees are, under the checkout.
+fn agent_trees(checkout: &Path) -> PathBuf {
+    checkout.join(".claude").join("worktrees")
+}
+
+/// The build folders gp knows that are there: the checkout's target, each
+/// agent worktree's (`.claude/worktrees/NAME/target`), each of the loop's
+/// trees' own, each worker's build under the target root, and the gate's
+/// under its home.
+pub(crate) fn known(home: &Path, checkout: Option<&Path>, gate_home: Option<&Path>) -> Vec<Known> {
+    let mut out: Vec<Known> = Vec::new();
+    let mut add = |path: PathBuf, what: &'static str| {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+            && !out.iter().any(|k| k.path == path)
+        {
+            out.push(Known { path, what });
+        }
+    };
+    if let Some(c) = checkout {
+        add(c.join("target"), "the checkout's target");
+        for t in folders_of(&agent_trees(c)) {
+            add(t.join("target"), "an agent worktree's target");
+        }
+    }
+    for t in folders_of(&crate::trees::trees_dir(home)) {
+        add(t.join("target"), "a loop worktree's target");
+    }
+    for b in folders_of(&crate::builds::target_root(home)) {
+        if b.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("loop-"))
+        {
+            add(b, "a loop worker's build");
+        }
+    }
+    if let Some(g) = gate_home {
+        for b in crate::builds::gate_folders(g) {
+            add(b, "the gate's build");
+        }
+    }
+    out
+}
+
+/// A volume's free space and where it is mounted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Volume {
+    pub(crate) free: u64,
+    pub(crate) mount: String,
+}
+
+/// The volume holding `p`, from `df -Pk`: of its nearest folder that is
+/// there, since a home not made yet is on its parent's volume.
+pub(crate) fn volume(p: &Path) -> Option<Volume> {
+    let there = p.ancestors().find(|a| a.exists())?;
+    let o = std::process::Command::new("df")
+        .arg("-Pk")
+        .arg(there)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    parse_volume(&String::from_utf8_lossy(&o.stdout))
+}
+
+/// `df -Pk`'s one line: the free kilobytes in bytes, and the mount point.
+fn parse_volume(text: &str) -> Option<Volume> {
+    let words: Vec<&str> = text.lines().nth(1)?.split_whitespace().collect();
+    let kb: u64 = words.get(3)?.parse().ok()?;
+    let mount = words.get(5..)?.join(" ");
+    (!mount.is_empty()).then_some(Volume {
+        free: kb * 1024,
+        mount,
+    })
+}
+
+/// `gp loop health`'s line on the disk: Ok(line), or Err(problem) when
+/// the home's or the checkout's volume has less than `floor` free, with
+/// the [`LISTED`] largest build folders of [`known`], each measured for at
+/// most `limit`. The sizes are read only under the floor. None when no
+/// volume could be read. `volume_of` is [`volume`].
+pub(crate) fn health(
+    home: &Path,
+    checkout: Option<&Path>,
+    gate_home: Option<&Path>,
+    floor: u64,
+    limit: Duration,
+    volume_of: &dyn Fn(&Path) -> Option<Volume>,
+) -> Option<Result<String, String>> {
+    // Each volume once, with whose it is.
+    let mut volumes: Vec<(Vec<&str>, Volume)> = Vec::new();
+    for (whose, p) in [("the home's", Some(home)), ("the checkout's", checkout)] {
+        let Some(v) = p.and_then(volume_of) else {
+            continue;
+        };
+        match volumes.iter_mut().find(|(_, x)| x.mount == v.mount) {
+            Some((names, _)) => names.push(whose),
+            None => volumes.push((vec![whose], v)),
+        }
+    }
+    if volumes.is_empty() {
+        return None;
+    }
+    let named = |names: &[&str], v: &Volume| format!("{} disk ({})", names.join(" and "), v.mount);
+    let low: Vec<&(Vec<&str>, Volume)> = volumes.iter().filter(|(_, v)| v.free < floor).collect();
+    if low.is_empty() {
+        return Some(Ok(format!(
+            "{}, over the floor of {}",
+            volumes
+                .iter()
+                .map(|(n, v)| format!("{} free on {}", gb(v.free), named(n, v)))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            gb(floor)
+        )));
+    }
+    let folders = known(home, checkout, gate_home);
+    let paths: Vec<PathBuf> = folders.iter().map(|k| k.path.clone()).collect();
+    let mut sized: Vec<(Known, Size)> = folders
+        .into_iter()
+        .zip(measure_all(&paths, limit))
+        .collect();
+    sized.sort_by(|a, b| a.1.rank().cmp(&b.1.rank()).then(a.0.path.cmp(&b.0.path)));
+    let list = if sized.is_empty() {
+        "gp knows no build folder there, so free space elsewhere".to_owned()
+    } else {
+        format!(
+            "The largest build folders gp knows: {}{}",
+            sized
+                .iter()
+                .take(LISTED)
+                .map(|(k, s)| format!("{} {} ({})", k.path.display(), s.words(), k.what))
+                .collect::<Vec<_>>()
+                .join(", "),
+            match sized.len().saturating_sub(LISTED) {
+                0 => String::new(),
+                n => format!("; and {n} more"),
+            }
+        )
+    };
+    Some(Err(format!(
+        "{}, under the floor of {} (disk_floor_gb in loop.toml, gp loop set --disk-floor). {list}. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds).",
+        capital(
+            &low.iter()
+                .map(|(n, v)| format!("{} has {} free", named(n, v), gb(v.free)))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+        gb(floor)
+    )))
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The pid a worktree's lock names (`... (pid 123 start ...)`).
+fn lock_pid(text: &str) -> Option<u64> {
+    let rest = &text[text.find("pid ")? + 4..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The newest change time of a target folder's own top folders: the
+/// folder, each profile's, and each profile's `deps`, `build`,
+/// `incremental` and `.fingerprint`. A few reads, whatever its size.
+fn last_built(target: &Path) -> Option<SystemTime> {
+    let mut dirs = vec![target.to_path_buf()];
+    for profile in folders_of(target) {
+        for sub in ["deps", "build", "incremental", ".fingerprint"] {
+            dirs.push(profile.join(sub));
+        }
+        dirs.push(profile);
+    }
+    dirs.iter()
+        .filter_map(|d| fs::metadata(d).ok()?.modified().ok())
+        .max()
+}
+
+/// A cargo lock file of `target` that a process holds now: cargo locks
+/// `.cargo-lock` in a profile's folder while it builds there.
+fn held_cargo_lock(target: &Path) -> Option<PathBuf> {
+    let mut locks = vec![target.join(".cargo-lock")];
+    for profile in folders_of(target) {
+        locks.push(profile.join(".cargo-lock"));
+        // A target triple's folder holds profiles of its own.
+        locks.extend(
+            folders_of(&profile)
+                .into_iter()
+                .map(|p| p.join(".cargo-lock")),
+        );
+    }
+    locks.into_iter().find(|l| {
+        fs::File::open(l)
+            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    })
+}
+
+/// Why worktree `tree`'s target folder is in use or its work not
+/// finished, decided so that a doubt leaves it: None only when every
+/// check passed.
+///
+/// - A loop tree whose worker's record is live with its process running.
+/// - No git record of the worktree (its `.git` file names none).
+/// - A lock on the worktree (`git worktree lock`, which an agent's tool
+///   writes with its pid) that names a live process, or names no pid.
+/// - A change not committed, or a status git can't give.
+/// - A cargo lock in the target folder that a process holds.
+/// - Something built there within `built_lately`.
+pub(crate) fn in_use(home: &Path, tree: &Path, built_lately: Duration) -> Option<String> {
+    let target = tree.join("target");
+    if tree.parent() == Some(crate::trees::trees_dir(home).as_path()) {
+        let id = tree.file_name()?.to_string_lossy().into_owned();
+        let at_work = gp_mcp::steps::workers(home)
+            .into_iter()
+            .find(|w| w["step"]["id"] == json!(id) && gp_mcp::steps::holds(w));
+        if let Some(w) = at_work {
+            return Some(format!(
+                "its worker is at work (pid {})",
+                w["pid"].as_u64().unwrap_or(0)
+            ));
+        }
+    }
+    let Some(gitdir) = crate::builds::worktree_gitdir(tree).filter(|d| d.is_dir()) else {
+        return Some("it is no git worktree gp can read (its .git file names no record), so nothing says its work is finished".to_owned());
+    };
+    if let Ok(lock) = fs::read_to_string(gitdir.join("locked")) {
+        let lock = lock.trim();
+        match lock_pid(lock) {
+            Some(pid) if gp_mcp::proc::alive(pid) => {
+                return Some(format!(
+                    "its lock names a process that runs (pid {pid}): {lock}"
+                ));
+            }
+            Some(_) => {}
+            None => {
+                return Some(format!(
+                    "it is locked, and the lock names no pid to check: {lock:?}"
+                ));
+            }
+        }
+    }
+    match crate::serve::work::git_ok(tree, &["status", "--porcelain"]) {
+        Err(e) => return Some(format!("git can't give its status ({e:#})")),
+        Ok(s) if !s.trim().is_empty() => {
+            return Some(format!(
+                "{} not committed",
+                match s.lines().filter(|l| !l.trim().is_empty()).count() {
+                    1 => "1 change is".to_owned(),
+                    n => format!("{n} changes are"),
+                }
+            ));
+        }
+        Ok(_) => {}
+    }
+    if let Some(l) = held_cargo_lock(&target) {
+        return Some(format!("a build holds its cargo lock ({})", l.display()));
+    }
+    if !built_lately.is_zero()
+        && let Some(age) = last_built(&target).and_then(|t| t.elapsed().ok())
+        && age < built_lately
+    {
+        return Some(format!(
+            "something was built there {} min ago (under {} min)",
+            age.as_secs() / 60,
+            built_lately.as_secs() / 60
+        ));
+    }
+    None
+}
+
+/// One worktree's target folder, for `gp loop trees clean`.
+#[derive(Debug, Clone)]
+pub(crate) struct TreeTarget {
+    pub(crate) tree: PathBuf,
+    pub(crate) target: PathBuf,
+    /// `an agent worktree` or `a loop worktree`.
+    pub(crate) kind: &'static str,
+    /// Why it is left; None when it can go.
+    pub(crate) in_use: Option<String>,
+    pub(crate) size: Size,
+}
+
+impl TreeTarget {
+    fn json(&self) -> Value {
+        json!({
+            "tree": self.tree,
+            "target": self.target,
+            "kind": self.kind,
+            "bytes": self.size.bytes(),
+            "size": self.size.words(),
+            "why": self.in_use,
+        })
+    }
+}
+
+/// The target folder of each worktree under the checkout's
+/// `.claude/worktrees` and of each of the loop's trees, with why it is in
+/// use ([`in_use`]) and its size, read for at most `limit`. A tree with
+/// no target folder is not listed; a target that is a link is left.
+pub(crate) fn tree_targets(
+    home: &Path,
+    checkout: Option<&Path>,
+    built_lately: Duration,
+    limit: Duration,
+) -> Vec<TreeTarget> {
+    let mut trees: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(c) = checkout {
+        trees.extend(
+            folders_of(&agent_trees(c))
+                .into_iter()
+                .map(|t| (t, "an agent worktree")),
+        );
+    }
+    trees.extend(
+        folders_of(&crate::trees::trees_dir(home))
+            .into_iter()
+            .map(|t| (t, "a loop worktree")),
+    );
+    trees.retain(|(t, _)| fs::symlink_metadata(t.join("target")).is_ok());
+    let targets: Vec<PathBuf> = trees.iter().map(|(t, _)| t.join("target")).collect();
+    trees
+        .into_iter()
+        .zip(measure_all(&targets, limit))
+        .map(|((tree, kind), size)| {
+            let target = tree.join("target");
+            let in_use = if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+                in_use(home, &tree, built_lately)
+            } else {
+                Some("its target is a link or a file, not a folder".to_owned())
+            };
+            TreeTarget {
+                tree,
+                target,
+                kind,
+                in_use,
+                size,
+            }
+        })
+        .collect()
+}
+
+/// `gp loop trees clean [--write]`: lists the target folders of
+/// [`tree_targets`] that nothing uses, with sizes, and those left with
+/// why; with `write` removes the first, each checked once more just
+/// before it goes. A tree itself is never removed.
+pub(crate) fn clean(
+    home: &Path,
+    checkout: Option<&Path>,
+    write: bool,
+    built_lately: Duration,
+    limit: Duration,
+) -> Outcome {
+    let all = tree_targets(home, checkout, built_lately, limit);
+    let (mut gone, mut left): (Vec<TreeTarget>, Vec<TreeTarget>) =
+        all.into_iter().partition(|t| t.in_use.is_none());
+    if write {
+        let mut kept = Vec::new();
+        gone.retain_mut(|t| {
+            // Something may have begun to use it since the list was made.
+            if let Some(why) = in_use(home, &t.tree, built_lately) {
+                t.in_use = Some(format!("in use again: {why}"));
+            } else if let Err(e) = fs::remove_dir_all(&t.target) {
+                t.in_use = Some(format!("it couldn't be removed: {e}"));
+            }
+            if t.in_use.is_some() {
+                kept.push(t.clone());
+            }
+            t.in_use.is_none()
+        });
+        left.extend(kept);
+    }
+    let total: u64 = gone.iter().filter_map(|t| t.size.bytes()).sum();
+    let unmeasured = gone.iter().filter(|t| t.size.bytes().is_none()).count();
+    let folders = |n: usize| format!("{n} target {}", if n == 1 { "folder" } else { "folders" });
+    let mut lines = vec![if gone.is_empty() {
+        "No worktree's target folder to remove.".to_owned()
+    } else {
+        format!(
+            "{} {}, {}{}{}:",
+            if write { "Removed" } else { "Would remove" },
+            folders(gone.len()),
+            gb(total),
+            match unmeasured {
+                0 => String::new(),
+                n => format!(" and {n} not measured"),
+            },
+            if write {
+                ""
+            } else {
+                " (gp loop trees clean --write removes them; each tree stays)"
+            }
+        )
+    }];
+    for t in &gone {
+        lines.push(format!(
+            "  {}  {} ({})",
+            t.size.words(),
+            t.target.display(),
+            t.kind
+        ));
+    }
+    if !left.is_empty() {
+        lines.push(format!("Left, {}:", folders(left.len())));
+        for t in &left {
+            lines.push(format!(
+                "  {}  {} ({}): {}",
+                t.size.words(),
+                t.target.display(),
+                t.kind,
+                t.in_use.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    Outcome::ok(
+        json!({
+            "write": write,
+            "removed": gone.iter().map(TreeTarget::json).collect::<Vec<_>>(),
+            "left": left.iter().map(TreeTarget::json).collect::<Vec<_>>(),
+            "bytes": total,
+            "not_measured": unmeasured,
+        }),
+        lines.join("\n"),
+    )
+}
+
+/// Removes the target folder inside worktree `tree`, once its worker
+/// ended: the runner calls it for a loop tree as it removes the worker's
+/// build under the target root. Gives the bytes it held, as far as they
+/// were read in [`SIZE_LIMIT`]; None when there was no such folder or it
+/// couldn't be removed. The tree and everything else in it stay.
+pub(crate) fn remove_tree_target(tree: &Path) -> Option<Size> {
+    let target = tree.join("target");
+    if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let size = measure(&target, SIZE_LIMIT);
+    fs::remove_dir_all(&target).ok().map(|()| size)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn git_t(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A folder with one file of `bytes` bytes under a profile's folder.
+    fn build(target: &Path, bytes: usize) {
+        fs::create_dir_all(target.join("debug")).unwrap();
+        fs::write(target.join("debug/gp"), vec![0u8; bytes]).unwrap();
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// GitHub issue 120: the floor is 50 GB unless the home's loop.toml
+    /// names another, and `df`'s line gives the free bytes and the mount.
+    #[test]
+    fn the_floor_is_50_gb_unless_loop_toml_names_one() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(floor_bytes(t.path()), 50 << 30);
+        fs::write(t.path().join("loop.toml"), "disk_floor_gb = 80\n").unwrap();
+        assert_eq!(floor_bytes(t.path()), 80 << 30);
+        fs::write(t.path().join("loop.toml"), "disk_floor_gb = 0\n").unwrap();
+        assert_eq!(floor_bytes(t.path()), 50 << 30);
+        // The setting is written back only when it is set.
+        let mut s = gp_mcp::steps::Settings::default();
+        assert!(!toml::to_string(&s).unwrap().contains("disk_floor_gb"));
+        s.disk_floor_gb = 80;
+        assert!(toml::to_string(&s).unwrap().contains("disk_floor_gb = 80"));
+        assert_eq!(
+            parse_volume(
+                "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 971350180 900000000 9437184 99% /System/Volumes/Data\n"
+            ),
+            Some(Volume {
+                free: 9_437_184 * 1024,
+                mount: "/System/Volumes/Data".into()
+            })
+        );
+        assert_eq!(parse_volume(""), None);
+        // The volume of a folder not made yet is its parent's.
+        let v = volume(&t.path().join("not/made/yet")).unwrap();
+        assert_eq!(v.mount, volume(t.path()).unwrap().mount);
+    }
+
+    /// GitHub issue 120: a folder's size is read for a limited time, and
+    /// past it the folder is said to be not measured.
+    #[test]
+    fn a_size_is_read_for_a_limited_time() {
+        let t = tempfile::tempdir().unwrap();
+        build(&t.path().join("target"), 3000);
+        fs::write(t.path().join("target/top"), vec![0u8; 500]).unwrap();
+        assert_eq!(measure(&t.path().join("target"), LONG), Size::Bytes(3500));
+        assert_eq!(
+            measure(&t.path().join("target"), Duration::ZERO),
+            Size::Over(Duration::ZERO)
+        );
+        assert_eq!(
+            Size::Over(Duration::from_secs(5)).words(),
+            "over 5 s, not measured"
+        );
+        assert_eq!(Size::Bytes(3 << 29).words(), "1.5 GB");
+        assert_eq!(measure(&t.path().join("none"), LONG), Size::Bytes(0));
+    }
+
+    /// GitHub issue 120: gp loop health names a volume under the floor as
+    /// a problem with the five largest build folders gp knows, largest
+    /// first, and says nothing of sizes while every volume is over it. A
+    /// folder whose size could not be read in time is listed before the
+    /// ones that could.
+    #[test]
+    fn health_names_a_volume_under_the_floor_and_the_five_largest_build_folders() {
+        if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let (home, co, gate) = (
+            t.path().join("home"),
+            t.path().join("checkout"),
+            t.path().join("home/gate"),
+        );
+        build(&co.join("target"), 5000);
+        for (name, bytes) in [("a", 7000), ("b", 1000), ("c", 100)] {
+            build(&agent_trees(&co).join(name).join("target"), bytes);
+        }
+        // A worktree that never built has no target and is not known.
+        fs::create_dir_all(agent_trees(&co).join("d")).unwrap();
+        let tree = crate::trees::trees_dir(&home).join("s00000000ee01");
+        build(&tree.join("target"), 2000);
+        build(
+            &crate::builds::target_root(&home).join("loop-s00000000ee02"),
+            6000,
+        );
+        build(&gate.join("tool/target"), 4000);
+        build(&gate.join("tool/target-tests"), 3000);
+        let all = known(&home, Some(&co), Some(&gate));
+        assert_eq!(all.len(), 8);
+        assert_eq!(all[0].what, "the checkout's target");
+
+        let floor = 50 << 30;
+        let one = |free: u64| {
+            move |_: &Path| {
+                Some(Volume {
+                    free,
+                    mount: "/".into(),
+                })
+            }
+        };
+        // Over the floor: one line, and the two places are one volume.
+        assert_eq!(
+            health(&home, Some(&co), Some(&gate), floor, LONG, &one(60 << 30)),
+            Some(Ok(
+                "60.0 GB free on the home's and the checkout's disk (/), over the floor of 50.0 GB"
+                    .to_owned()
+            ))
+        );
+        // Under it: the problem, with the five largest.
+        let p = health(&home, Some(&co), Some(&gate), floor, LONG, &one(9 << 30))
+            .unwrap()
+            .unwrap_err();
+        let d = |p: PathBuf| p.display().to_string();
+        assert_eq!(
+            p,
+            format!(
+                "The home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (disk_floor_gb in loop.toml, gp loop set --disk-floor). The largest build folders gp knows: {} 0.0 GB (an agent worktree's target), {} 0.0 GB (a loop worker's build), {} 0.0 GB (the checkout's target), {} 0.0 GB (the gate's build), {} 0.0 GB (the gate's build); and 3 more. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds).",
+                d(agent_trees(&co).join("a/target")),
+                d(crate::builds::target_root(&home).join("loop-s00000000ee02")),
+                d(co.join("target")),
+                d(gate.join("tool/target")),
+                d(gate.join("tool/target-tests")),
+            )
+        );
+        // Two volumes, the checkout's under the floor: it alone is named.
+        let two = |p: &Path| {
+            Some(if p.ends_with("home") {
+                Volume {
+                    free: 70 << 30,
+                    mount: "/h".into(),
+                }
+            } else {
+                Volume {
+                    free: 10 << 30,
+                    mount: "/c".into(),
+                }
+            })
+        };
+        let p = health(&home, Some(&co), None, 80 << 30, LONG, &two)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            p.starts_with("The home's disk (/h) has 70.0 GB free and the checkout's disk (/c) has 10.0 GB free, under the floor of 80.0 GB "),
+            "{p}"
+        );
+        let p = health(&home, Some(&co), None, floor, LONG, &two)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            p.starts_with("The checkout's disk (/c) has 10.0 GB free, under the floor of 50.0 GB "),
+            "{p}"
+        );
+        assert_eq!(
+            health(&home, Some(&co), None, 5 << 30, LONG, &two),
+            Some(Ok(
+                "70.0 GB free on the home's disk (/h) and 10.0 GB free on the checkout's disk (/c), over the floor of 5.0 GB"
+                    .to_owned()
+            ))
+        );
+        // No time to read a size: each is said to be not measured.
+        let p = health(&home, Some(&co), None, floor, Duration::ZERO, &one(9 << 30))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            p.contains(&format!(
+                "The largest build folders gp knows: {} over 0 s, not measured (an agent worktree's target), ",
+                d(agent_trees(&co).join("a/target"))
+            )),
+            "{p}"
+        );
+        // No build folder known, and no volume read.
+        let bare = t.path().join("bare");
+        let p = health(&bare, None, None, floor, LONG, &one(1 << 30))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            p.contains("gp knows no build folder there, so free space elsewhere. "),
+            "{p}"
+        );
+        assert_eq!(health(&bare, None, None, floor, LONG, &|_| None), None);
+    }
+
+    /// GitHub issue 120: gp loop trees clean lists the target folders of
+    /// worktrees nothing uses and removes them only with --write, and
+    /// never a tree. A tree is left when it has a change not committed,
+    /// when its lock names a process that runs or no pid, when a build
+    /// holds its cargo lock, when its loop worker is at work, when it is
+    /// no git worktree, and when something built there lately.
+    #[test]
+    fn trees_clean_lists_then_removes_targets_and_leaves_a_tree_in_use() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, co) = (t.path().join("home"), t.path().join("checkout"));
+        fs::create_dir_all(&co).unwrap();
+        git_t(&co, &["init", "-q", "-b", "main"]);
+        fs::write(co.join(".gitignore"), "target\n.claude\n").unwrap();
+        fs::write(co.join("a.txt"), "a\n").unwrap();
+        git_t(&co, &["add", "."]);
+        git_t(&co, &["commit", "-qm", "first"]);
+        let agents = agent_trees(&co);
+        fs::create_dir_all(&agents).unwrap();
+        let loops = crate::trees::trees_dir(&home);
+        fs::create_dir_all(&loops).unwrap();
+        let add = |dir: &Path, name: &str| {
+            let tree = dir.join(name);
+            git_t(
+                &co,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("b-{name}"),
+                    tree.to_str().unwrap(),
+                ],
+            );
+            build(&tree.join("target"), 1000);
+            tree
+        };
+        // A process that ended: its pid names nothing that runs.
+        let mut gone = Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let done = add(&agents, "done");
+        let ended = add(&agents, "ended");
+        git_t(
+            &co,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                &format!("agent ended (pid {dead} start then)"),
+                ended.to_str().unwrap(),
+            ],
+        );
+        let dirty = add(&agents, "dirty");
+        fs::write(dirty.join("a.txt"), "changed\n").unwrap();
+        fs::write(dirty.join("new.txt"), "new\n").unwrap();
+        let live = add(&agents, "live");
+        git_t(
+            &co,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                &format!("agent live (pid {} start now)", std::process::id()),
+                live.to_str().unwrap(),
+            ],
+        );
+        let locked = add(&agents, "locked");
+        git_t(&co, &["worktree", "lock", locked.to_str().unwrap()]);
+        let building = add(&agents, "building");
+        let lock_file = building.join("target/debug/.cargo-lock");
+        fs::write(&lock_file, "").unwrap();
+        let held = fs::File::open(&lock_file).unwrap();
+        held.lock().unwrap();
+        // A folder that is no worktree, and a worktree that never built.
+        let plain = agents.join("plain");
+        build(&plain.join("target"), 1000);
+        git_t(
+            &co,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "b-unbuilt",
+                agents.join("unbuilt").to_str().unwrap(),
+            ],
+        );
+        // The loop's trees: one whose worker ended, one at work.
+        let (over, at_work) = ("s00000000ee01", "s00000000ee02");
+        let loop_done = add(&loops, over);
+        let loop_live = add(&loops, at_work);
+        fs::create_dir_all(gp_mcp::steps::workers_dir(&home)).unwrap();
+        for (id, state, pid) in [
+            (over, "done", json!(null)),
+            (at_work, "working", json!(std::process::id())),
+        ] {
+            fs::write(
+                gp_mcp::steps::workers_dir(&home).join(format!("{id}.json")),
+                json!({"step": {"id": id}, "state": state, "pid": pid}).to_string(),
+            )
+            .unwrap();
+        }
+        let why = |o: &Outcome, tree: &Path| -> String {
+            o.json["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["tree"] == json!(tree))
+                .unwrap_or_else(|| panic!("{} is not left: {}", tree.display(), o.text))["why"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let removed = |o: &Outcome| -> Vec<PathBuf> {
+            o.json["removed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| PathBuf::from(r["target"].as_str().unwrap()))
+                .collect()
+        };
+        let can_go = [
+            done.join("target"),
+            ended.join("target"),
+            loop_done.join("target"),
+        ];
+
+        // Without --write: listed with sizes, and nothing removed.
+        let o = clean(&home, Some(&co), false, Duration::ZERO, LONG);
+        assert_eq!(removed(&o), can_go);
+        assert_eq!(o.json["bytes"], 3000);
+        assert_eq!(o.json["write"], false);
+        assert_eq!(
+            o.text.lines().next().unwrap(),
+            "Would remove 3 target folders, 0.0 GB (gp loop trees clean --write removes them; each tree stays):"
+        );
+        assert_eq!(
+            o.text.lines().nth(1).unwrap(),
+            format!(
+                "  0.0 GB  {} (an agent worktree)",
+                done.join("target").display()
+            )
+        );
+        assert!(o.text.contains("\nLeft, 6 target folders:\n"), "{}", o.text);
+        for tree in [
+            &done, &ended, &dirty, &live, &locked, &building, &plain, &loop_done, &loop_live,
+        ] {
+            assert!(tree.join("target/debug/gp").is_file(), "{}", tree.display());
+        }
+        assert_eq!(why(&o, &dirty), "2 changes are not committed");
+        assert_eq!(
+            why(&o, &live),
+            format!(
+                "its lock names a process that runs (pid {0}): agent live (pid {0} start now)",
+                std::process::id()
+            )
+        );
+        assert!(
+            why(&o, &locked).starts_with("it is locked, and the lock names no pid to check: "),
+            "{}",
+            why(&o, &locked)
+        );
+        assert_eq!(
+            why(&o, &building),
+            format!("a build holds its cargo lock ({})", lock_file.display())
+        );
+        assert!(
+            why(&o, &plain).starts_with("it is no git worktree gp can read"),
+            "{}",
+            why(&o, &plain)
+        );
+        assert_eq!(
+            why(&o, &loop_live),
+            format!("its worker is at work (pid {})", std::process::id())
+        );
+        // Built lately: every one is left.
+        let o = clean(&home, Some(&co), true, Duration::from_secs(3600), LONG);
+        assert_eq!(removed(&o), Vec::<PathBuf>::new());
+        assert_eq!(
+            why(&o, &done),
+            "something was built there 0 min ago (under 60 min)"
+        );
+        assert_eq!(
+            o.text.lines().next().unwrap(),
+            "No worktree's target folder to remove."
+        );
+        assert!(done.join("target/debug/gp").is_file());
+        // A time limit of nothing: not measured, and still listed.
+        let o = clean(&home, Some(&co), false, Duration::ZERO, Duration::ZERO);
+        assert_eq!(o.json["not_measured"], 3);
+        assert!(
+            o.text
+                .contains("Would remove 3 target folders, 0.0 GB and 3 not measured ("),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(&format!(
+                "  over 0 s, not measured  {} (a loop worktree)",
+                loop_done.join("target").display()
+            )),
+            "{}",
+            o.text
+        );
+
+        // With --write: the three go, their trees and the rest stay.
+        let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
+        assert_eq!(removed(&o), can_go);
+        assert_eq!(
+            o.text.lines().next().unwrap(),
+            "Removed 3 target folders, 0.0 GB:"
+        );
+        for tree in [&done, &ended, &loop_done] {
+            assert!(!tree.join("target").exists(), "{}", tree.display());
+            assert!(tree.join("a.txt").is_file(), "{}", tree.display());
+            assert!(tree.join(".git").is_file(), "{}", tree.display());
+        }
+        for tree in [&dirty, &live, &locked, &building, &plain, &loop_live] {
+            assert!(tree.join("target/debug/gp").is_file(), "{}", tree.display());
+        }
+        assert!(agents.join("unbuilt/a.txt").is_file());
+        assert!(dirty.join("new.txt").is_file());
+        // Again: nothing more to remove. The lock let go, the build's
+        // tree goes too.
+        let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
+        assert_eq!(removed(&o), Vec::<PathBuf>::new());
+        drop(held);
+        let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
+        assert_eq!(removed(&o), [building.join("target")]);
+        assert!(building.join("a.txt").is_file());
+    }
+
+    /// GitHub issue 120: as a loop worker ends, the target folder inside
+    /// its tree goes and the tree stays.
+    #[test]
+    fn a_finished_trees_target_goes_and_the_tree_stays() {
+        let t = tempfile::tempdir().unwrap();
+        let tree = t.path().join("s00000000ee03");
+        build(&tree.join("target"), 1234);
+        fs::write(tree.join("change.patch"), "p\n").unwrap();
+        assert_eq!(remove_tree_target(&tree), Some(Size::Bytes(1234)));
+        assert!(!tree.join("target").exists());
+        assert!(tree.join("change.patch").is_file());
+        assert_eq!(remove_tree_target(&tree), None);
+        // A target that is a link is not followed or removed.
+        let elsewhere = t.path().join("elsewhere");
+        build(&elsewhere, 10);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, tree.join("target")).unwrap();
+            assert_eq!(remove_tree_target(&tree), None);
+            assert!(elsewhere.join("debug/gp").is_file());
+        }
+    }
+}
