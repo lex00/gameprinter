@@ -142,6 +142,23 @@ button.tile.small { gap: 0; margin: 3px; padding: 3px; min-width: 0; }
 .band.plain { display: block; }
 .band > .label { font-size: var(--f-s); text-transform: uppercase; opacity: 0.8; border-left: 4px solid var(--grey-4); padding-left: 6px; }
 .band.own > .label { opacity: 1; font-weight: bold; border-left-color: var(--pick); }
+/* A band that folds (.band.folds, around a <details class="band-fold">):
+   shut, it is one line (.band-line), its name, its marks as tags and its
+   first words cut with an ellipsis; a click on the line opens its words
+   and buttons under it, and another shuts it. The line is used alone too,
+   for anything that folds to one line (.band-fold without a band). */
+.band.folds { display: block; padding: 0; border-left: 4px solid var(--grey-4); padding-left: 6px; }
+.band.folds.own { border-left-color: var(--pick); }
+.band-fold > .band-line { display: flex; align-items: center; gap: var(--s2); min-height: var(--h-m); cursor: pointer; font-size: var(--f-s); white-space: nowrap; overflow: hidden; list-style: none; }
+.band-fold > .band-line::-webkit-details-marker { display: none; }
+.band-fold > .band-line::before { content: "+"; flex: none; width: 1ch; font-weight: bold; color: var(--muted); }
+.band-fold[open] > .band-line::before { content: "-"; }
+.band-line > .name { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; font-weight: bold; }
+.band-line > .tag { flex: none; }
+.band-line > .first { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--prose); font-size: var(--f-m); color: var(--muted); }
+.band-fold[open] > .band-line > .first { visibility: hidden; }
+.band-fold > .band-body { padding: 0 0 6px; }
+.band.folds .band-body > .label { display: none; }
 
 /* The tag: one or two words in a thin outline, in a tone. */
 .tag { font: bold var(--f-xs) var(--mono); padding: 0 var(--s1); border: 1px solid var(--muted); color: var(--muted); }

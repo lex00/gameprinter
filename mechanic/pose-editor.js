@@ -30,9 +30,16 @@
 // and the bar that stays (the models, GENERATE, APPROVE, UNLOCK, the
 // status line); the right with the prompt and the references. The screen
 // page has a link here, POSES and PROMPTS, and SEE IN GAME goes back.
+// Landing 4: the rail lists the poses with a record by character and every
+// other sprite behind OTHER SPRITES (drawRail); the model ticked is the
+// pose's own (tickDefault); a pose's head lines are one shut line each;
+// the stage draws at a whole scale that fits the centre (stageK); pruned
+// candidates stand behind one tile; an approved pose's bar leads with
+// UNLOCK; and the whole prompt's box is behind one line (boxFold), as the
+// bands are (pose-layers.js, fold).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageScale, POSE_FILTERS } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -90,16 +97,20 @@ function card(pic, text, onClick, data = {}, title = "") {
 }
 
 let allPoses = [];
-// The rail: the sprites in their order, each with its poses; the cells of
-// the approved poses made with older words; the sprite unfolded.
-let sprites = [], olderCells = new Set(), unfolded = null;
+// The rail: the theme's characters (the sprites with a pose that has a
+// record in the run) and every other sprite, each with its poses
+// (pose-refs.js, railParts); the cells of the approved poses made with
+// older words; the group unfolded, by its key; whether OTHER SPRITES is
+// open.
+let rail = railParts([]), olderCells = new Set(), unfolded = null, otherOpen = false;
+const groupKey = (label, other) => `${other ? "o" : "c"}:${label}`;
 
 /** The theme's poses read again and the rail drawn from them: its sprites
  *  (its figures and objects by their label, the one most worked on first),
  *  each with its poses. False when there is none to show. */
 async function list() {
   const ul = $("pose-list");
-  const none = (text) => { allPoses = []; sprites = []; ul.replaceChildren(); say(text); return false; };
+  const none = (text) => { allPoses = []; rail = railParts([]); ul.replaceChildren(); say(text); return false; };
   if (!theme()) return none("Pick a theme (THEMES, or ?look=THEME) to see its sprites.");
   const r = await fetch(api());
   const v = await r.json().catch(() => ({}));
@@ -116,14 +127,7 @@ async function list() {
   for (const p of allPoses) { const n = nameOf(p); if (n) named.set(n, (named.get(n) ?? 0) + 1); }
   const keyOf = (p) => { const n = nameOf(p); return n && named.get(n) > 1 ? n : (p.label || p.slot || "other"); };
   for (const p of allPoses) p.group = keyOf(p);
-  const groups = new Map();
-  for (const p of allPoses) {
-    const k = p.group;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(p);
-  }
-  const worked = (ps) => ps.reduce((n, p) => n + (p.candidates ?? 0), 0);
-  sprites = [...groups].sort((a, b) => worked(b[1]) - worked(a[1]) || a[1].length - b[1].length);
+  rail = railParts(allPoses);
   // The approved poses made with older words than their layers hold now
   // (the PROMPTS list's own answer; a theme with no layers has none).
   olderCells = new Set(await layers.olderCells().catch(() => []));
@@ -131,31 +135,36 @@ async function list() {
   return true;
 }
 
-/** The rail: ALL SPRITES, then each sprite's head with its poses under it,
- *  each pose a picture with its cell and its status (pose-refs.js,
- *  poseStatus). Which of them show is markRail's. */
+/** The rail: ALL SPRITES; each character's head with its poses that have
+ *  a record under it; then one shut head, OTHER SPRITES, and behind it
+ *  every other sprite's head with its poses. Each pose is a picture with
+ *  its cell and its status (pose-refs.js, poseStatus). Which of them show
+ *  is markRail's. */
 function drawRail() {
   const ul = $("pose-list");
   ul.replaceChildren();
   const all = card(document.createTextNode("<"), "ALL SPRITES", () => void visit(null), {}, "Back to the list of the theme's sprites, with no pose open: nothing changes");
   all.className = "rail-all";
   ul.append(all);
-  for (const [label, ps] of sprites) {
+  const group = (label, ps, other) => {
+    const key = groupKey(label, other);
     const done = ps.filter((p) => p.approved).length;
     const head = document.createElement("li");
     head.className = "rail-group";
     head.dataset.group = label;
+    head.dataset.key = key;
+    head.dataset.other = other ? "1" : "";
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn s quiet rail-head";
     b.textContent = `${label} · ${ps.length}${done ? ` · ${done} approved` : ""}`;
-    b.title = `${label}: ${ps.length === 1 ? "1 pose" : `${ps.length} poses`}${done ? `, ${done} approved` : ""}. Shows them here; nothing changes`;
-    b.addEventListener("click", () => { unfolded = label; markRail(); });
+    b.title = `${label}: ${ps.length === 1 ? "1 pose" : `${ps.length} poses`} with ${other ? "no" : "a"} record in the run${done ? `, ${done} approved` : ""}. Shows them here; nothing changes`;
+    b.addEventListener("click", () => { unfolded = key; markRail(); });
     head.append(b);
     ul.append(head);
     for (const p of ps) {
       const s = poseStatus(p, olderCells);
-      const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, status: s.key },
+      const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, key, other: other ? "1" : "", status: s.key },
         `Open ${p.cell} (${s.word.toLowerCase()}${p.candidates ? `, ${p.candidates} tried` : ""}): its original, its prompt, its candidates and its result. Opening changes nothing`);
       li.className = "rail-pose";
       const tag = document.createElement("span");
@@ -164,36 +173,57 @@ function drawRail() {
       li.querySelector("button").append(tag);
       ul.append(li);
     }
+  };
+  for (const [label, ps] of rail.characters) group(label, ps, false);
+  if (rail.others.length) {
+    const li = document.createElement("li");
+    li.className = "rail-other";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "pose-other";
+    b.className = "btn s quiet rail-head";
+    b.addEventListener("click", () => { otherOpen = !otherOpen; markRail(); });
+    li.append(b);
+    ul.append(li);
+    for (const [label, ps] of rail.others) group(label, ps, true);
   }
   markRail();
 }
 
 /** Which of the rail shows: the poses the filter lets through, of every
  *  sprite while no pose is open or a filter is set, else of the sprite
- *  unfolded (the open pose's, or the one whose head was pressed); the open
- *  pose marked. */
+ *  unfolded (the open pose's, or the one whose head was pressed); the
+ *  other sprites only while OTHER SPRITES is open; the open pose marked. */
 function markRail() {
   const ul = $("pose-list"), filter = $("pose-filter").value;
   const everySprite = !open || filter !== "all";
   const counts = new Map();
-  let n = 0;
+  let n = 0, rest = 0;
   for (const li of ul.querySelectorAll("li.rail-pose")) {
-    const passes = inFilter({ key: li.dataset.status }, filter);
-    if (passes) { n += 1; counts.set(li.dataset.of, (counts.get(li.dataset.of) ?? 0) + 1); }
-    li.hidden = !passes || !(everySprite || li.dataset.of === unfolded);
+    const other = li.dataset.other === "1";
+    const passes = inFilter({ key: li.dataset.status, record: !other }, filter);
+    if (passes) { n += 1; if (other) rest += 1; counts.set(li.dataset.key, (counts.get(li.dataset.key) ?? 0) + 1); }
+    li.hidden = !passes || (other && !otherOpen) || !(everySprite || li.dataset.key === unfolded);
     li.querySelector("button").classList.toggle("on", li.dataset.cell === open);
   }
   for (const li of ul.querySelectorAll("li.rail-group")) {
-    li.hidden = !counts.get(li.dataset.group);
-    li.querySelector("button").setAttribute("aria-expanded", String(everySprite || li.dataset.group === unfolded));
+    li.hidden = !counts.get(li.dataset.key) || (li.dataset.other === "1" && !otherOpen);
+    li.querySelector("button").setAttribute("aria-expanded", String(everySprite || li.dataset.key === unfolded));
+  }
+  const o = $("pose-other");
+  if (o) {
+    o.parentElement.hidden = !rest;
+    o.textContent = otherHead(rest);
+    o.setAttribute("aria-expanded", String(otherOpen));
+    o.title = `${rest} ${rest === 1 ? "pose" : "poses"} of the game's sprites with no record in this theme's run${filter === "all" ? "" : ", of those the filter shows"}. ${otherOpen ? "Shuts" : "Opens"} them here; nothing changes`;
   }
   const word = POSE_FILTERS.find(([k]) => k === filter)?.[1] ?? "";
-  if (sprites.length) say(`${theme()}: ${sprites.length} sprite${sprites.length === 1 ? "" : "s"}, ${allPoses.length} pose${allPoses.length === 1 ? "" : "s"}${filter === "all" ? "" : `; ${n} ${word}`}`);
+  if (allPoses.length) say(`${railWords(theme(), rail.counts)}${filter === "all" ? "" : `; ${n} ${word}`}`);
 }
 
 /** The models GENERATE can send a pose to; each ticked makes its own
- *  candidate, side by side. */
-const MODELS = ["gpt_image_2", "nano_banana_2.1", "seedream5.5", "gemini_image3.1_flash", "gen4_image", "gen4_image_turbo"];
+ *  candidate, side by side. The one ticked when a pose opens is the pose's
+ *  own (tickDefault). */
 function modelBoxes() {
   let box = $("pose-models");
   if (box) return box;
@@ -204,7 +234,6 @@ function modelBoxes() {
     const c = document.createElement("input");
     c.type = "checkbox";
     c.value = m;
-    c.checked = m === "gpt_image_2";
     l.dataset.model = m;
     const why = document.createElement("span");
     why.className = "why";
@@ -217,17 +246,42 @@ function modelBoxes() {
 }
 const ticked = () => [...modelBoxes().querySelectorAll("input:checked")].map((c) => c.value);
 
-/** Every button that spends money says how many paid calls it makes now:
- *  one for each model ticked (`data-paid` holds what the button does). */
-function paidCounts() {
-  const n = ticked().length;
-  for (const b of document.querySelectorAll("button[data-paid]")) labelInto(b, paidLabel(b.dataset.paid, n));
+// The pose whose own model the bar last ticked: the ticks are set when a
+// pose opens and are the person's from then on.
+let tickedFor = null;
+
+/** Ticks the pose's own model, alone, when the pose opens (pose-refs.js,
+ *  defaultModel): its approved recipe's, else its picked or last
+ *  candidate's, else the run's. One over its prompt limit is unticked and
+ *  disabled by boxSays, as ever. */
+function tickDefault(v) {
+  if (tickedFor === v.cell) return;
+  tickedFor = v.cell;
+  const m = defaultModel(v);
+  for (const c of modelBoxes().querySelectorAll("input")) c.checked = c.value === m;
 }
 
-/** How many page pixels a game pixel of a pose `h` tall takes in the
- *  stage, whose height is the stylesheet's (--stage-h). */
-function stageK(h) {
-  return stageScale(h, parseFloat(getComputedStyle($("pose-stage")).getPropertyValue("--stage-h")));
+/** Every button that spends money says how many paid calls it makes now:
+ *  one for each model ticked (`data-paid` holds what the button does). The
+ *  line that stands for the models on a locked pose names them. */
+function paidCounts() {
+  const models = ticked();
+  for (const b of document.querySelectorAll("button[data-paid]")) labelInto(b, paidLabel(b.dataset.paid, models.length));
+  const fold = $("pose-models-fold");
+  if (fold) fold.textContent = `MODELS: ${models.join(", ") || "none ticked"}`;
+}
+
+/** How many page pixels a game pixel of the pose takes in the stage: a
+ *  whole number, the largest at which its pictures (the original, the
+ *  picked one, and the one as the game draws it for a pose of several
+ *  parts) stand side by side inside the stage's width and height
+ *  (pose-refs.js, stageFit). */
+function stageK(v) {
+  const stage = $("pose-stage");
+  const [w, h] = Array.isArray(v.size) ? v.size : [32, 32];
+  const n = 1 + (v.original ? 1 : 0) + ((v.parts ?? []).length > 1 ? 1 : 0);
+  const css = getComputedStyle(stage);
+  return stageFit(w, h, n, stage.clientWidth, parseFloat(css.getPropertyValue("--stage-h")), parseFloat(css.columnGap) || 12);
 }
 
 /** The picked candidate drawn at the game's size, standing on the bottom. */
@@ -238,12 +292,17 @@ function drawResult(v) {
   c.width = w;
   c.height = h;
   c.dataset.size = `${w}x${h}`;
-  // Its size on the page is the pose's own, 4 to a game pixel or as many
-  // as the stage's height takes: a number, not a look, so it is set here.
-  const S = stageK(h);
+  // Its size on the page is the pose's own, 4 to a game pixel or the
+  // largest whole number the stage takes: a number, not a look, so it is
+  // set here, and the original's beside it to the same.
+  const S = stageK(v);
   c.className = "px";
   c.style.width = `${w * S}px`;
   c.style.height = `${h * S}px`;
+  $("pose-stage").dataset.scale = S;
+  const o = $("pose-original").querySelector("img");
+  o.style.width = `${w * S}px`;
+  o.style.height = `${h * S}px`;
   for (const old of box.querySelectorAll("canvas, #pose-parts-says")) old.remove();
   box.append(c);
   // A pose nobody has picked for yet has "" as its picked: its newest
@@ -277,7 +336,7 @@ function drawParts(v, img, box) {
   c.id = "pose-as-drawn";
   c.width = w * K;
   c.height = h * K;
-  const S = stageK(h);
+  const S = stageK(v);
   c.className = "px";
   c.style.width = `${w * S}px`;
   c.style.height = `${h * S}px`;
@@ -285,15 +344,19 @@ function drawParts(v, img, box) {
   const k = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
   const dw = img.naturalWidth * k, dh = img.naturalHeight * k;
   g.drawImage(img, (c.width - dw) / 2, c.height - dh, dw, dh);
+  // Its words are one line, opened by a click, unless they say a part
+  // doesn't match.
   const says = document.createElement("div");
   says.id = "pose-parts-says";
-  says.className = "pose-line";
+  says.className = "pose-line one-line";
+  says.addEventListener("click", () => says.classList.toggle("one-line"));
   try {
     const data = g.getImageData(0, 0, c.width, c.height);
     const r = compose(data.data, c.width, c.height, parts, (v.part_size ?? [32])[0], K);
     data.data.set(r.pixels);
     g.putImageData(data, 0, 0);
     says.textContent = partsWords(parts, r.derived);
+    says.title = `${says.textContent} (click to show or shut the whole line)`;
     says.dataset.mismatch = r.derived.some((d) => d.mismatch) ? "1" : "";
     if (says.dataset.mismatch) says.className = "ask line strong";
   } catch (e) {
@@ -374,31 +437,35 @@ function render(v) {
   // A game picture several poses share is one pose's: the first in the
   // sheet, the only pose whose APPROVE draws it; APPROVE of another leaves
   // it (row shared-picture-has-one-pose).
-  $("pose-shared-pictures")?.remove();
-  if ((v.shared_pictures ?? []).length) {
-    const s = document.createElement("div");
-    s.id = "pose-shared-pictures";
-    s.className = "pose-line";
-    s.textContent = "SHARED PICTURES: " + v.shared_pictures.map((x) => {
-      const others = x.poses.filter((c) => c !== x.owner).join(", ");
-      return x.owner === v.cell
-        ? `${x.picture} is this pose's (also in ${others})`
-        : `${x.picture} is ${x.owner}'s (this pose's APPROVE leaves it${x.owner_approved ? "" : `; ${x.owner} isn't approved yet`})`;
-    }).join("; ");
-    $("pose-cell").after(s);
-  }
+  // Each head line of a pose is one line, shut, that a click opens
+  // (landing 4): on a look anchor the lines pushed the candidates under
+  // the bar. A line the person opened stays open while the pose is shown.
+  const headLine = (id, line, body) => {
+    const was = $(id);
+    const wasOpen = !!was?.open && was.dataset.cell === v.cell;
+    was?.remove();
+    if (!line) return;
+    const d = document.createElement("details");
+    d.id = id;
+    d.dataset.cell = v.cell;
+    d.className = "pose-line pose-head-line";
+    d.open = wasOpen;
+    const sum = document.createElement("summary");
+    sum.textContent = line;
+    sum.title = "Click to show the rest of this line, and again to shut it. Nothing changes";
+    const rest = document.createElement("div");
+    rest.className = "rest";
+    rest.textContent = body;
+    d.append(sum, rest);
+    $("pose-cell").after(d);
+  };
+  const sharedLine = sharedPictures(v);
+  headLine("pose-shared-pictures", sharedLine?.line, sharedLine?.lines.join("\n"));
   // A look anchor says so, with the poses that take their look from it
   // (GitHub issue 106).
-  $("pose-anchor")?.remove();
   if ($("pose-anchor-ask")?.dataset.cell !== v.cell) $("pose-anchor-ask")?.remove();
-  const anchor = anchorWords(v);
-  if (anchor) {
-    const s = document.createElement("div");
-    s.id = "pose-anchor";
-    s.className = "pose-line";
-    s.textContent = anchor;
-    $("pose-cell").after(s);
-  }
+  const anchor = anchorParts(v);
+  headLine("pose-anchor", anchor?.line, anchor?.rest);
   // An approved pose's recipe: one line that opens all that made its
   // picture, read-only (GitHub issue 114).
   const recipe = recipeOf(v);
@@ -407,7 +474,7 @@ function render(v) {
     const d = document.createElement("details");
     d.id = "pose-recipe";
     d.dataset.of = `${v.cell} ${recipe.text}`;
-    d.className = "pose-line";
+    d.className = "pose-line pose-head-line";
     const sum = document.createElement("summary");
     sum.textContent = recipe.line;
     const pre = document.createElement("pre");
@@ -627,10 +694,32 @@ function render(v) {
     opts.after(row);
   }
   modelBoxes();
+  tickDefault(v);
+  boxFold(v);
   fitBox();
   boxSays();
   const ol = $("pose-candidates");
   ol.replaceChildren();
+  // The candidates `gp theme pose prune` took have no picture: they stand
+  // behind one tile, N PRUNED, which opens their lines under the strip
+  // (landing 4; GitHub issue 113 listed each as an empty tile).
+  const prunedOnes = (v.candidates ?? []).filter((c) => c.pruned);
+  const wasShown = $("pose-pruned")?.dataset.cell === v.cell && !$("pose-pruned").hidden;
+  $("pose-pruned")?.remove();
+  const prunedList = document.createElement("ol");
+  prunedList.id = "pose-pruned";
+  prunedList.dataset.cell = v.cell;
+  prunedList.hidden = !wasShown || !prunedOnes.length;
+  for (const c of prunedOnes) {
+    const li = document.createElement("li");
+    li.dataset.sha = c.sha256;
+    li.dataset.round = c.round;
+    li.dataset.pruned = "1";
+    li.textContent = candidateWords(c);
+    li.title = "Its picture was pruned as older than the approved one. Its prompt is still in the pose's candidates.";
+    prunedList.append(li);
+  }
+  ol.after(prunedList);
   // The original first, at the same height as every candidate and in the
   // same frame: gp pads the piece it sends, centred, to the output's shape,
   // so a result's figure stands where the original stands in that frame
@@ -655,7 +744,21 @@ function render(v) {
       probe.src = api(`/${encodeURIComponent(v.cell)}/${last.sha256}.png`);
     }
   }
-  for (const c of v.candidates ?? []) {
+  if (prunedOnes.length) {
+    const li = document.createElement("li");
+    li.className = "cand-pruned";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "pose-pruned-open";
+    b.className = "tile";
+    b.textContent = prunedHead(prunedOnes.length);
+    b.setAttribute("aria-expanded", String(!prunedList.hidden));
+    b.title = `${prunedOnes.length === 1 ? "1 older candidate's picture was" : `${prunedOnes.length} older candidates' pictures were`} pruned; the words are kept. Shows ${prunedOnes.length === 1 ? "its line" : "their lines"} (round, model, credits) under the strip, and shuts them again. Nothing changes`;
+    b.addEventListener("click", () => { prunedList.hidden = !prunedList.hidden; b.setAttribute("aria-expanded", String(!prunedList.hidden)); });
+    li.append(b);
+    ol.append(li);
+  }
+  for (const c of withPicture(v)) {
     const li = document.createElement("li");
     li.dataset.sha = c.sha256;
     li.dataset.round = c.round;
@@ -664,19 +767,6 @@ function render(v) {
     li.dataset.outline = c.outline ?? "";
     const t = document.createElement("span");
     t.textContent = candidateWords(c);
-    // A candidate `gp theme pose prune` took: its line with no picture,
-    // and nothing to pick (GitHub issue 113).
-    if (c.pruned) {
-      li.dataset.pruned = "1";
-      li.title = "Its picture was pruned as older than the approved one. Its prompt is still in the pose's candidates.";
-      li.className = "cand tile gone";
-      const gone = document.createElement("div");
-      gone.className = "no-picture";
-      gone.textContent = "NO PICTURE";
-      li.append(gone, t);
-      ol.append(li);
-      continue;
-    }
     // The picked one has ui.css's pick outline (.tile.on). An approved
     // pose is locked: its candidates take no click and no key, so the
     // outline stays on the approved one until UNLOCK.
@@ -722,6 +812,28 @@ function render(v) {
     $("pose-approve").after(u);
   }
   u.hidden = !v.approved;
+  // An approved pose's bar is one row with UNLOCK first, its only live
+  // action (landing 4): GENERATE and APPROVE, which take no press until
+  // UNLOCK, are not shown, and the models are behind one line that names
+  // those ticked (they count for UNLOCK AND GENERATE) and opens them.
+  let fold = $("pose-models-fold");
+  if (!fold) {
+    fold = document.createElement("button");
+    fold.type = "button";
+    fold.id = "pose-models-fold";
+    fold.className = "btn quiet";
+    fold.title = "Shows the models, and shuts them again: those ticked are the ones UNLOCK AND GENERATE sends this pose to. Nothing changes";
+    fold.addEventListener("click", () => {
+      const on = $("pose-bar").classList.toggle("models-open");
+      fold.setAttribute("aria-expanded", String(on));
+    });
+    u.after(fold);
+  }
+  fold.hidden = !v.approved;
+  $("pose-bar").classList.toggle("locked", !!v.approved);
+  if (!v.approved) $("pose-bar").classList.remove("models-open");
+  fold.setAttribute("aria-expanded", String($("pose-bar").classList.contains("models-open")));
+  paidCounts();
   // A disabled APPROVE says why beside it (GitHub issue 107: pressed on an
   // approved pose it did nothing and read as broken).
   $("pose-approve-why")?.remove();
@@ -786,6 +898,40 @@ function fitBox() {
   fitted = p.offsetHeight;
 }
 
+/** The whole-prompt box of a pose that is not layered is shut to one line
+ *  by default, as a layered pose's bands are (landing 4): what it is, its
+ *  length, its first words, and a mark when the approved picture was made
+ *  with other words. A click opens the box as it was and another shuts it;
+ *  which it is stays for the session (pose-layers.js, foldMemory). */
+function boxFold(v) {
+  const box = $("pose-box"), p = $("pose-prompt");
+  let d = $("pose-box-fold");
+  if (!d) {
+    d = layers.fold({ name: "", first: "", marks: [] }, false, (open) => {
+      layers.keepFolds("whole", layers.remembered(layers.foldMemory("whole"), "box", open));
+      box.classList.toggle("shut", !open);
+      if (open) { fitted = null; fitBox(); }
+    });
+    d.id = "pose-box-fold";
+    box.prepend(d);
+  }
+  d.hidden = !!v.layered;
+  // A layered pose's length stands on the line above its bands.
+  $("pose-length").hidden = !!v.layered;
+  if (v.layered) { box.classList.remove("shut"); return; }
+  const open = layers.bandOpen("box", layers.foldMemory("whole")) || box.classList.contains("full");
+  d.open = open;
+  box.classList.toggle("shut", !open);
+  for (const t of d.querySelectorAll("summary .tag")) t.remove();
+  if (v.approved && v.approved_differs) {
+    const t = document.createElement("span");
+    t.className = "tag warn";
+    t.textContent = "OTHER WORDS THAN THE PICTURE'S";
+    d.querySelector(".name").after(t);
+  }
+  d.querySelector(".first").textContent = layers.plain(p.value).slice(0, layers.FIRST_WORDS);
+}
+
 /** FULL HEIGHT: the box over the pose panel's part of the window, and
  *  back. The text, an unsent edit and the caret's box stay. */
 function fullBox(on) {
@@ -843,6 +989,11 @@ function boxSays() {
   const len = $("pose-length");
   len.dataset.n = n;
   len.textContent = [`${num(n)} characters`, ...takes].join(" · ");
+  // The same count on the line above a layered pose's bands, and on the
+  // shut line of a whole prompt's box.
+  if ($("pose-bands-length")) $("pose-bands-length").textContent = len.textContent;
+  const name = $("pose-box-fold")?.querySelector(".name");
+  if (name) name.textContent = `${shown?.character_record ? "THIS POSE'S OWN LINE" : "THE WHOLE PROMPT"} · ${num(n)} characters`;
   paidCounts();
 }
 
@@ -1008,7 +1159,10 @@ async function openPose(cell) {
   picked = null;
   $("pose-ref-ask")?.remove();
   $("pose-anchor-ask")?.remove();
-  unfolded = allPoses.find((p) => p.cell === cell)?.group ?? unfolded;
+  // Its sprite unfolds in the rail; a pose with no record is behind OTHER
+  // SPRITES, which opens for it.
+  const mine = allPoses.find((p) => p.cell === cell);
+  if (mine) { unfolded = groupKey(mine.group, !mine.record); if (!mine.record) otherOpen = true; }
   markRail();
   document.title = `${cell} · ${theme()} poses`;
   render(await fetchPose(cell));
@@ -1143,7 +1297,8 @@ $("pose-generate").addEventListener("click", async () => {
   });
 });
 $("pose-original").querySelector("img").addEventListener("load", placeFigureRect);
-window.addEventListener("resize", placeFigureRect);
+// A window of another size takes the stage's pictures at another scale.
+window.addEventListener("resize", () => { if (shown && !$("pose-panel").hidden) drawResult(shown); placeFigureRect(); });
 // Keys typed in the box's fields are theirs, as in the prompt.
 for (const f of boxFields()) {
   for (const k of ["keydown", "keyup", "keypress"]) f.addEventListener(k, (ev) => ev.stopPropagation());

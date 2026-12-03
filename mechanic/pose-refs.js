@@ -36,7 +36,62 @@ export function poseRoute(search) {
 }
 
 /** The rail's filter: each choice by its key and its words. */
-export const POSE_FILTERS = [["all", "ALL POSES"], ["open", "OPEN"], ["approved", "APPROVED"], ["older", "OLDER WORDS"], ["making", "MAKING"]];
+export const POSE_FILTERS = [["all", "ALL POSES"], ["record", "HAS A RECORD"], ["open", "OPEN"], ["approved", "APPROVED"], ["older", "OLDER WORDS"], ["making", "MAKING"]];
+
+/** The models GENERATE can send a pose to, in the order the bar lists
+ *  them (the page server's POSE_MODELS). */
+export const MODELS = ["gpt_image_2", "nano_banana_2.1", "seedream5.5", "gemini_image3.1_flash", "gen4_image", "gen4_image_turbo"];
+
+/**
+ * The model ticked for a pose when it opens (GitHub issue 115, landing 4):
+ * the model of its approved recipe, else of its picked candidate, else of
+ * its last candidate, else the run's own (`v.run_model`); "" when none of
+ * those is a model the bar offers. Never a fixed first of the list: on a
+ * theme whose every approved pose was made with one model the bar ticked
+ * another.
+ */
+export function defaultModel(v, models = MODELS) {
+  const cands = Array.isArray(v?.candidates) ? v.candidates : [];
+  const tries = [
+    v?.approved ? v.approved_recipe?.model : null,
+    cands.find((c) => c.sha256 && c.sha256 === v?.picked)?.model,
+    cands.at(-1)?.model,
+    v?.run_model,
+  ];
+  return tries.find((m) => m && models.includes(m)) ?? "";
+}
+
+/**
+ * The rail's two parts (landing 4), from the poses of api/poses, each with
+ * its sprite as `group`: `characters`, the sprites that have a pose with a
+ * record in the run, each [label, its poses with a record], the one most
+ * worked on first; and `others`, every pose with no record, by sprite in
+ * the same order. `counts` is {recorded, characters, rest, sprites}.
+ */
+export function railParts(poses) {
+  const by = (list) => {
+    const m = new Map();
+    for (const p of list) { if (!m.has(p.group)) m.set(p.group, []); m.get(p.group).push(p); }
+    const worked = (ps) => ps.reduce((n, p) => n + (p.candidates ?? 0), 0);
+    return [...m].sort((a, b) => worked(b[1]) - worked(a[1]) || a[1].length - b[1].length);
+  };
+  const all = poses ?? [];
+  const characters = by(all.filter((p) => p.record)), others = by(all.filter((p) => !p.record));
+  const n = (groups) => groups.reduce((sum, [, ps]) => sum + ps.length, 0);
+  return { characters, others, counts: { recorded: n(characters), characters: characters.length, rest: n(others), sprites: others.length } };
+}
+
+/** The rail's count line: the poses with a record and the rest, apart. */
+export function railWords(theme, counts) {
+  const of = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const mine = `${of(counts.recorded, "pose")} with a record, of ${of(counts.characters, "character")}`;
+  return counts.rest ? `${theme}: ${mine}; ${of(counts.rest, "other pose")} of ${of(counts.sprites, "sprite")}` : `${theme}: ${mine}`;
+}
+
+/** The head of the rail's shut group of every sprite with no record. */
+export function otherHead(n) {
+  return `OTHER SPRITES · ${n}`;
+}
 
 /** A pose's status on the rail, from its line of api/poses (`p`) and the
  *  cells of approved poses made with older words than their layers hold
@@ -52,14 +107,57 @@ export function poseStatus(p, older = new Set()) {
 /** Whether a pose of `status` shows under the rail's `filter`. A pose made
  *  with older words is approved too. */
 export function inFilter(status, filter) {
+  if (filter === "record") return !!status.record;
   return filter === "all" || !filter || status.key === filter || (filter === "approved" && status.key === "older");
 }
 
-/** How many times larger than the game a pose `h` pixels tall is drawn in
- *  a stage `stage` pixels tall: 4, the editor's own scale, or less where 4
- *  would not fit. */
-export function stageScale(h, stage) {
-  return h > 0 && stage > 0 ? Math.min(4, stage / h) : 4;
+/**
+ * The whole number of page pixels a game pixel takes in the stage, for
+ * `n` pictures of a pose `w` by `h` side by side with `gap` between them
+ * in a stage `wide` by `tall`: 4, the editor's scale, or the largest whole
+ * step under it at which no picture passes the stage's height or its right
+ * edge; never under 1 (landing 4: the third picture was cut at the
+ * centre's edge).
+ */
+export function stageFit(w, h, n, wide, tall, gap = 12) {
+  for (let k = 4; k > 1; k--) {
+    const fitsTall = !(h > 0 && tall > 0) || h * k <= tall;
+    const fitsWide = !(w > 0 && wide > 0) || n * w * k + (n - 1) * gap <= wide;
+    if (fitsTall && fitsWide) return k;
+  }
+  return 1;
+}
+
+/** A pose's shared pictures in one line, and each in a line of its own
+ *  for when the line is opened; null with none. */
+export function sharedPictures(v) {
+  const all = v?.shared_pictures ?? [];
+  if (!all.length) return null;
+  const lines = all.map((x) => {
+    const others = x.poses.filter((c) => c !== x.owner).join(", ");
+    return x.owner === v.cell
+      ? `${x.picture} is this pose's (also in ${others})`
+      : `${x.picture} is ${x.owner}'s (this pose's APPROVE leaves it${x.owner_approved ? "" : `; ${x.owner} isn't approved yet`})`;
+  });
+  const mine = all.filter((x) => x.owner === v.cell).length;
+  const whose = mine === all.length ? "this pose's" : mine ? `${mine} this pose's` : "another pose's";
+  return { line: `SHARED PICTURES: ${all.length}, ${whose}`, lines };
+}
+
+/** A look anchor's line in its two parts: the one line that says it, and
+ *  the rest, shown when the line is opened. Null for a pose no other
+ *  follows. */
+export function anchorParts(v) {
+  const words = anchorWords(v);
+  if (!words) return null;
+  const at = words.indexOf(". ") + 1;
+  return { line: words.slice(0, at), rest: words.slice(at + 1) };
+}
+
+/** The tile that stands for a pose's pruned candidates in the strip:
+ *  "2 PRUNED". */
+export function prunedHead(n) {
+  return `${n} PRUNED`;
 }
 
 /** Why a control that adds the reference `tag` takes no press while the

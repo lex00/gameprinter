@@ -842,11 +842,18 @@ The page is exactly one window tall and never scrolls
 (`body.pose-page`); three panels each scroll on their own:
 
 - The rail (`#pose-rail`, 184px): SHOW, a filter (`#pose-filter`: ALL
-  POSES, OPEN, APPROVED, OLDER WORDS, MAKING) that changes only the list;
-  one line with the counts (`#pose-says`); and the list (`#pose-list`),
-  each sprite's head (`li[data-group]`) with its poses under it
-  (`li[data-cell]`), each pose a small picture, its cell and a status tag
-  (`pose-refs.js`, `poseStatus`). A pose is MAKING while this server
+  POSES, HAS A RECORD, OPEN, APPROVED, OLDER WORDS, MAKING) that changes
+  only the list; one line with the counts (`#pose-says`); and the list
+  (`#pose-list`), each sprite's head (`li[data-group]`) with its poses
+  under it (`li[data-cell]`), each pose a small picture, its cell and a
+  status tag (`pose-refs.js`, `poseStatus`). The poses with a record in
+  the run (`record` on a pose's line of `GET api/poses`) come first, a
+  group for each character; every other sprite stands behind one shut
+  head, OTHER SPRITES · N (`#pose-other`), which a press opens and
+  another shuts (`railParts`). The count line says the two apart: "26
+  poses with a record, of 2 characters; 4 other poses of 1 sprite"
+  (`railWords`). A pose with no record that is opened by its address
+  opens that head. A pose is MAKING while this server
   makes it (`making` on its line of `GET api/poses`), OLDER WORDS when
   it is approved and a layer it uses has changed since (the PROMPTS
   list's `older`), else APPROVED or OPEN. With a pose open the rail
@@ -854,7 +861,7 @@ The page is exactly one window tall and never scrolls
   unfolds its sprite; with a filter set, or no pose open, every sprite's
   poses show. ALL SPRITES goes to the address with no pose.
 - The centre (`#pose-centre`): the part that scrolls (`#pose-work`) has
-  the pose's name and lines, the stage (`#pose-stage`: the original
+  the pose's name and head lines, the stage (`#pose-stage`: the original
   beside the picked candidate at the game's size and as the game draws
   it, each at most `--stage-h` tall, 256px, or 176px in a window under
   800px), the figure's box, and the candidates in one strip that scrolls
@@ -862,8 +869,38 @@ The page is exactly one window tall and never scrolls
   Under it the bar (`#pose-bar`) stays: the models, COPY PROMPT,
   GENERATE, APPROVE, UNLOCK with why APPROVE is off, and the status line
   (`#pose-making`), where the anchor's question also stands.
-- The right (`#pose-right`): the prompt (the box or the bands, the layer
-  editor under them) and the references, as before.
+- The right (`#pose-right`): the prompt (the box or the bands, each shut
+  to one line, the layer editor under them) and the references.
+
+Landing 4 of issue 115 (2026-12-02) changed these parts of the centre:
+
+- The head lines. What the pose was made with (`#pose-recipe`), LOOK
+  ANCHOR (`#pose-anchor`) and SHARED PICTURES (`#pose-shared-pictures`)
+  are one shut line each (`details.pose-head-line`), opened by a press
+  and shut by another; `pose-refs.js` gives each its line and its rest
+  (`anchorParts`, `sharedPictures`). The line about the parts a pose is
+  drawn from (`#pose-parts-says`) is cut to one line and a press shows it
+  whole. So for a look anchor at 1280x720 the original, the picked
+  picture, the strip and the bar are in the window together.
+- The stage's scale. The pictures are drawn at a whole number of screen
+  pixels to a game pixel, 4 or the most that lets all of them stand side
+  by side in the centre and under `--stage-h` (`stageFit`); at 1 they
+  wrap under each other. No picture is cut at the centre's right edge,
+  and the scale is taken again when the window changes size.
+- The strip. It holds the candidates that have a picture. Those whose
+  picture was pruned stand behind one tile, N PRUNED
+  (`#pose-pruned-open`), which opens their lines under the strip
+  (`#pose-pruned`: round, model, credits, and that the words are kept).
+- An approved pose's bar. UNLOCK is first; GENERATE, APPROVE and why
+  APPROVE is off are not shown, since none takes a press until UNLOCK;
+  the models are behind MODELS: NAME (`#pose-models-fold`), which opens
+  them under the row. The bar is one row at 1280 wide.
+- The model ticked. When a pose opens, one model is ticked: its approved
+  recipe's, else its picked candidate's, else its last candidate's, else
+  the run's own (`run_model` in the reply, the run's `enhance_model`),
+  else the first of the list (`defaultModel`). It is ticked once for a
+  pose, so a person's ticks stay through a reread. A model over its
+  prompt limit is disabled as before, and is then not ticked.
 
 With no pose open the rail is the whole page. Every control kept its id,
 its handler and its request; `mechanic/pose-refs.test.mjs` holds the ids
@@ -907,7 +944,8 @@ time, opened from the rail of [the pose workspace](#the-pose-workspace):
 - The candidates: every result with its round, model, credits and outline
   score; the person picks one. A candidate `gp theme pose prune` took
   (`"pruned": true` on its line; [docs/theme-kit.md](theme-kit.md),
-  "Pruning old candidates") is listed with its round and the words
+  "Pruning old candidates") is listed behind the tile N PRUNED, under
+  the strip, with its round and the words
   PICTURE PRUNED and no picture: it can't be picked, the server's APPROVE
   refuses it, and the newest candidate that still has a picture is the
   one drawn and approved by default (`pose-refs.js`, `withPicture`,
@@ -1219,6 +1257,34 @@ the bands the page lists the shared parts this pose doesn't send
 whose picture isn't sent says so. An approved pose's bands, boxes and
 selects are read-only.
 
+Each band is shut to one line until someone wants to read it (issue 115,
+landing 4; the owner 2026-12-02: the prompts take a lot of room and can
+be collapsed until then). The line (`details.band-fold > summary`,
+drawn by `fold`, its words from `bandLine`) has the band's name with its
+count of poses, a mark where one applies, and the band's first words cut
+with an ellipsis. The marks: OLDER WORDS on an approved pose's band whose
+layer changed since, DRAFT where the layer has a kept draft, REPLACED FOR
+THIS POSE where the pose has its own wording. A press on the line opens
+the band as it was before, with its buttons, and another shuts it; no
+request is made. THIS POSE's two boxes are open when they hold words and
+shut when empty. The parts the pose doesn't send are one line too
+(`#pose-left-out-fold`), with a mark for each: "@LOOK NOT SENT", "BAKER
+LEFT OUT" (`leftOutLine`).
+
+Above the bands (`#pose-bands-head`): the whole prompt's length against
+the ticked model's limit (`#pose-bands-length`), SHOW WHOLE PROMPT
+(`#pose-whole-open`, which shows the composed prompt read-only in
+`#pose-whole`), OPEN ALL (`#pose-bands-all`) and SHUT ALL
+(`#pose-bands-none`). Which bands were opened is kept for the tab's
+session, for layered poses as a kind and not for each pose
+(`sessionStorage`, `gp-pose-folds:layered`; `bandOpen`, `remembered`),
+and nothing of it is written on the server. A pose that keeps a whole
+prompt has its box behind one such line too (`#pose-box-fold`: THE WHOLE
+PROMPT · N characters, and its first words; kind `whole`). With the
+bands shut, REFERENCES SENT and the controls that add a reference are in
+the window at 1440x900 with nothing scrolled; the references' pictures
+are 96px tall for that.
+
 What the game draws itself is one of the shared bands (GitHub issue
 110). A theme that keeps words for it (`game_draws`, with `{thing}` where
 a name goes) lists the part under the bands for a pose that names no
@@ -1489,7 +1555,7 @@ page's do not yet.
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
 | `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace). The query is the page's own: the server reads none of it |
-| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many) and `making` (this server is making it now) |
+| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now) and `record` (the run keeps a record of it, so the rail lists it with its character); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |

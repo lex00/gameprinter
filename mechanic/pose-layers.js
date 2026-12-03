@@ -135,6 +135,63 @@ export function bandLabel(part, layered) {
   return part.slot.toUpperCase();
 }
 
+// The bands are shut by default (GitHub issue 115, landing 4; the owner
+// 2026-12-02: "the prompts are taking up a lot of real estate and could be
+// collapsed until someone wants to read them"). A shut band is one line:
+// its name and count, its first words, and a mark for what a reader would
+// otherwise have to open it to learn.
+
+/** How many characters of a band's words its shut line shows at most; the
+ *  line's own width cuts them shorter with an ellipsis. */
+export const FIRST_WORDS = 140;
+
+/** A shut band's line: {name, first, marks}, each mark a tag's {word,
+ *  tone} of ui.css. A shared part is marked when this pose words it for
+ *  itself (REPLACED FOR THIS POSE), when its layer has a draft tried on
+ *  this pose (DRAFT) and when the pose is approved and the layer's words
+ *  have changed since (OLDER WORDS). `v` is the pose's reply. */
+export function bandLine(part, v) {
+  const L = v?.layered ?? {};
+  const marks = [];
+  if (!POSE_SLOTS.includes(part.slot)) {
+    const keys = keysOfSlot(part.slot, L);
+    if (part.own) marks.push({ word: "REPLACED FOR THIS POSE", tone: "ask" });
+    if (keys.some((k) => { const d = draftOf(L.drafts?.[k]); return d && (d.cell == null || d.cell === v.cell); })) marks.push({ word: "DRAFT", tone: "warn" });
+    if (v?.approved && keys.some((k) => (L.older ?? []).includes(k))) marks.push({ word: "OLDER WORDS", tone: "warn" });
+  }
+  return { name: bandLabel(part, L), first: plain(part.text).slice(0, FIRST_WORDS), marks };
+}
+
+/** The line of the shared parts a pose doesn't send: one mark for each,
+ *  LEFT OUT for one switched off for this pose and NOT SENT for one whose
+ *  reference or thing the pose has not. */
+export function leftOutLine(out) {
+  return {
+    name: `SHARED PARTS THIS POSE DOESN'T SEND · ${out.length}`,
+    first: "",
+    marks: out.map((x) => ({ word: `${layerName(x.key ?? x.slot)} ${x.why === "off" ? "LEFT OUT" : "NOT SENT"}`, tone: x.why === "off" ? "ask" : "" })),
+  };
+}
+
+/**
+ * Whether a band is open when it is drawn. `mem` is what the person did
+ * this session for poses of this kind: a slot they opened or shut by its
+ * line, and "*" after OPEN ALL. A shared part is shut unless they opened
+ * it. The pose's own two parts (`own`) are open when they hold words, and
+ * shut when empty, since those are what a person edits most; `mine` is the
+ * person's own press on that band of this pose, which wins.
+ */
+export function bandOpen(slot, mem = {}, { own = false, text = "", mine = null } = {}) {
+  if (own) return mine ?? (!!String(text ?? "").trim() || mem["*"] === true);
+  return slot in mem ? !!mem[slot] : mem["*"] === true;
+}
+
+/** The memory after a press on a band's line, OPEN ALL ({"*": true}) or
+ *  SHUT ALL ({}). */
+export function remembered(mem, slot, open) {
+  return { ...mem, [slot]: !!open };
+}
+
 /** The prompt the pose's next call sends with the words typed in its own
  *  boxes (`pose`, `extra`; null leaves the kept ones): each part in the
  *  order sent, one a line, empty ones left out. */
@@ -254,6 +311,40 @@ function prose(id, value, onInput) {
   return t;
 }
 
+/** What the person opened and shut this session for poses of `kind`
+ *  ("layered", or "whole" for a pose that keeps a whole prompt): kept in
+ *  the tab's sessionStorage, and nowhere on the server. */
+export function foldMemory(kind) {
+  try { return JSON.parse(sessionStorage.getItem(`gp-pose-folds:${kind}`) ?? "{}") ?? {}; } catch { return {}; }
+}
+export function keepFolds(kind, mem) {
+  try { sessionStorage.setItem(`gp-pose-folds:${kind}`, JSON.stringify(mem)); } catch { /* a tab with no storage forgets */ }
+}
+// The person's own press on one of this pose's own two bands, by cell and
+// slot: it holds while the page is open.
+const ownPressed = new Map();
+
+/** A band's shut line and what it opens: <details class="band-fold"> with
+ *  the line as its summary (name, first words, marks) and `body` under it.
+ *  `pressed(open)` is told each press on the line. */
+export function fold(line, open, pressed, ...body) {
+  const d = el("details", { className: "band-fold", open });
+  const sum = el("summary", { className: "band-line", title: "Click to open this part, and again to shut it. Nothing changes" },
+    el("span", { className: "name", textContent: line.name }),
+    ...line.marks.map((m) => el("span", { className: `tag ${m.tone}`.trim(), textContent: m.word })),
+    el("span", { className: "first", textContent: line.first }));
+  // The press opens or shuts it here, at once, so a box inside can be
+  // sized to its text before the press returns.
+  sum.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    d.open = !d.open;
+    pressed?.(d.open, d);
+    if (d.open) for (const t of d.querySelectorAll("textarea")) fit(t);
+  });
+  d.append(sum, el("div", { className: "band-body" }, ...body));
+  return d;
+}
+
 async function send(path, body) {
   const r = await fetch(ctx.api(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const v = await r.json().catch(() => ({}));
@@ -351,22 +442,52 @@ export function renderPose(v) {
     pick("pose-own-scene", "SCENE", L.scenes, L.scene, "scene")));
   olderWords(v, root);
 
+  // One line above the bands: the whole prompt's length against the ticked
+  // models' limits (pose-editor.js writes it), SHOW WHOLE PROMPT, which
+  // opens the composed prompt read-only, and OPEN ALL and SHUT ALL.
+  const mem = foldMemory("layered");
+  const whole = quiet(el("textarea", { id: "pose-whole", className: "field prose pose-prose", readOnly: true, hidden: true, wrap: "soft", spellcheck: false, title: "The whole prompt this pose's next call sends, composed from the parts below: read and copy it here, change it in its parts" }));
+  const wholeNow = () => { if (!whole.hidden) { whole.value = composedNow(v); fit(whole); } };
+  const showWhole = button("SHOW WHOLE PROMPT", () => {
+    whole.hidden = !whole.hidden;
+    showWhole.setAttribute("aria-pressed", String(!whole.hidden));
+    wholeNow();
+  }, { id: "pose-whole-open", ariaPressed: "false", title: "Shows the whole composed prompt under this line, read-only, and hides it again. Nothing changes" }, "", "s");
+  const setAll = (open) => {
+    keepFolds("layered", open ? { "*": true } : {});
+    for (const k of [...ownPressed.keys()]) if (k.startsWith(`${v.cell} `)) ownPressed.delete(k);
+    for (const d of root.querySelectorAll("details.band-fold")) d.open = open;
+    if (open) for (const t of root.querySelectorAll("textarea")) fit(t);
+  };
+  root.append(el("div", { id: "pose-bands-head" },
+    el("span", { id: "pose-bands-length", ariaLive: "polite" }),
+    showWhole,
+    button("OPEN ALL", () => setAll(true), { id: "pose-bands-all", title: "Opens every part of this pose's prompt, here and on the next poses you open this session. Nothing changes" }, "quiet", "s"),
+    button("SHUT ALL", () => setAll(false), { id: "pose-bands-none", title: "Shuts every part of this pose's prompt to one line each. Nothing changes" }, "quiet", "s")),
+  whole);
+
   const bands = el("ol", { id: "pose-bands" });
   const order = L.order?.length ? L.order : SLOTS;
   const part = new Map((L.parts ?? []).map((p) => [p.slot, p]));
+  const keep = (slot) => (open) => keepFolds("layered", remembered(foldMemory("layered"), slot, open));
   for (const slot of order) {
     if (POSE_SLOTS.includes(slot)) {
       const id = slot === "pose" ? "pose-own-pose" : "pose-own-extra";
-      const box = prose(id, now[slot], () => ctx.changed());
+      const box = prose(id, now[slot], () => { wholeNow(); ctx.changed(); });
       box.readOnly = locked;
-      bands.append(el("li", { className: "band own", data: { slot, layer: "pose", own: "1" } },
+      const pressedKey = `${v.cell} ${slot}`;
+      const line = bandLine({ slot, text: now[slot] }, v);
+      const d = fold(line, bandOpen(slot, mem, { own: true, text: now[slot], mine: ownPressed.get(pressedKey) ?? null }),
+        (open, det) => { ownPressed.set(pressedKey, open); det.querySelector(".first").textContent = plain(box.value).slice(0, FIRST_WORDS); },
         el("span", { className: "label", textContent: bandLabel({ slot }, L) }),
-        el("div", { className: "words" }, box)));
+        el("div", { className: "words" }, box));
+      bands.append(el("li", { className: "band own folds", data: { slot, layer: "pose", own: "1" } }, d));
       continue;
     }
     const p = part.get(slot);
     if (!p) continue;
-    bands.append(band(v, p, locked));
+    const wordingIt = wording?.cell === v.cell && wording.slot === p.slot && !locked;
+    bands.append(band(v, p, locked, wordingIt || bandOpen(slot, mem), keep(slot)));
   }
   root.append(bands);
 
@@ -388,7 +509,11 @@ export function renderPose(v) {
       if (x.text) li.append(el("div", { className: "left-text", textContent: x.text }));
       ul.append(li);
     }
-    root.append(el("div", { id: "pose-left-out-head", textContent: "SHARED PARTS THIS POSE DOESN'T SEND" }), ul);
+    // One line for them all, each named with its mark, shut by default.
+    const d = fold(leftOutLine(out), bandOpen("left_out", mem), keep("left_out"), ul);
+    d.id = "pose-left-out-fold";
+    d.querySelector(".name").id = "pose-left-out-head";
+    root.append(d);
   }
   if (editorNode && editing?.cell === v.cell) root.append(editorNode);
   for (const t of root.querySelectorAll("textarea")) fit(t);
@@ -405,12 +530,11 @@ function thingField(L, locked) {
 
 /** One shared part of the pose's prompt: its words read-only, with the
  *  three things the person can do with it. */
-function band(v, p, locked) {
+function band(v, p, locked, open, pressed) {
   const L = v.layered;
-  const li = el("li", { className: `band${p.own ? " own" : ""}`, data: { slot: p.slot, layer: p.layer, own: p.own ? "1" : "", key: p.key ?? "" } });
-  li.append(el("span", { className: "label", textContent: bandLabel(p, L) }));
+  const li = el("li", { className: `band folds${p.own ? " own" : ""}`, data: { slot: p.slot, layer: p.layer, own: p.own ? "1" : "", key: p.key ?? "" } });
   const words = el("div", { className: "words" });
-  li.append(words);
+  li.append(fold(bandLine(p, v), open, pressed, el("span", { className: "label", textContent: bandLabel(p, L) }), words));
   if (wording?.cell === v.cell && wording.slot === p.slot && !locked) {
     // CHANGE FOR THIS POSE ONLY, open: the shared words to change.
     const box = prose("pose-own-words", wording.text, (t) => { wording.text = t.value; });

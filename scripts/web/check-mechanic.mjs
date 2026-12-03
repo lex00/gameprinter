@@ -132,6 +132,19 @@ async function until(what, f, ms = 15000) {
   }
 }
 
+/** Brings `cell`'s tile into the pose workspace's rail: its sprite's head
+ * pressed, which shows that sprite's poses. A pose with no record in the
+ * run is behind OTHER SPRITES, which is opened for it first. */
+async function railShow(page, group, cell) {
+  await until(`${cell} in the rail's list`, () => page.evaluate((c) => !!document.querySelector(`#pose-list li.rail-pose[data-cell="${c}"]`), cell));
+  const other = await page.evaluate((c) => document.querySelector(`#pose-list li.rail-pose[data-cell="${c}"]`).dataset.other === "1", cell);
+  if (other && (await page.getAttribute("#pose-other", "aria-expanded")) !== "true") await page.click("#pose-other");
+  const head = `#pose-list li.rail-group[data-group="${group}"][data-other="${other ? "1" : ""}"] button`;
+  await until(`the made-up figure ${group} among the sprites`, () => page.isVisible(head));
+  await page.click(head);
+  await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+}
+
 /** Whether `page` shows the game's screen page (mechanic/screen.html),
  * which gp serve's /mechanic/GAME/ and its root open: the view buttons, its
  * #title naming the game, and not gp serve's waiting page. */
@@ -1341,7 +1354,10 @@ async function poseEditor(game) {
   await until("POSES on the screen page", () => page.isVisible("#poses-open"), 240000);
   await page.click("#poses-open");
   await page.waitForURL(/[?&]page=poses/);
-  await until(`${cell} in the pose list`, () => page.isVisible(`#pose-list [data-cell="${cell}"]`));
+  // A pose of a first round has no record yet: it is behind OTHER SPRITES.
+  await until(`${cell} in the pose list`, () => page.evaluate((c) => !!document.querySelector(`#pose-list [data-cell="${c}"]`), cell));
+  if (!(await page.isVisible(`#pose-list [data-cell="${cell}"]`))) await page.click("#pose-other");
+  await until(`${cell} in sight in the pose list`, () => page.isVisible(`#pose-list [data-cell="${cell}"]`));
   await page.click(`#pose-list [data-cell="${cell}"]`);
   const shown = await until(`${cell}'s panel`, () => page.evaluate(() => {
     const o = document.querySelector("#pose-panel #pose-original img");
@@ -1504,11 +1520,12 @@ async function poseReferences() {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const openPose = async (cell) => {
     if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
-    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="baker"] button'));
-    await page.click('#pose-list [data-group="baker"] button');
-    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await railShow(page, "baker", cell);
     await page.click(`#pose-list [data-cell="${cell}"] button`);
     await until(`${cell}'s panel`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-refs figure[data-ref]").length > 0, cell));
+    // The whole prompt's box is shut to one line until its line is
+    // pressed, which the tab then remembers.
+    if (await page.evaluate(() => document.querySelector("#pose-box").classList.contains("shut"))) await page.click("#pose-box-fold summary");
   };
   const refs = () => page.evaluate(() => [...document.querySelectorAll("#pose-refs figure[data-ref]")].map((f) => ({ tag: f.dataset.ref, remove: !!f.querySelector("button.pose-ref-remove"), off: !!f.querySelector("button.pose-ref-remove")?.disabled })));
   const tags = async () => (await refs()).map((r) => r.tag);
@@ -1736,9 +1753,15 @@ async function poseReferences() {
   const candsShown = await page.evaluate(() => [...document.querySelectorAll("#pose-panel #pose-candidates [data-sha]")].map((li) => ({
     sha: li.dataset.sha, pruned: li.dataset.pruned === "1", img: !!li.querySelector("img"), words: li.querySelector("span").textContent, tab: li.tabIndex, on: li.classList.contains("on"),
   })));
-  const [prunedOne, keptOne] = candsShown;
-  if (candsShown.length !== 2 || prunedOne.sha !== prunedSha || !prunedOne.pruned || prunedOne.img || prunedOne.tab === 0 || prunedOne.on || !/round 1 .*PICTURE PRUNED/.test(prunedOne.words) || keptOne.pruned || !keptOne.img || !keptOne.on) fail(`a pose with a pruned candidate lists ${JSON.stringify(candsShown)}`);
-  ok(`a pruned candidate is listed with its round and no picture ("${prunedOne.words.slice(-37)}"), can't be picked, and the approved one is drawn`);
+  // The strip holds the one with a picture; the pruned one is behind the
+  // tile 1 PRUNED, which opens its line (GitHub issue 115, landing 4).
+  const [keptOne] = candsShown;
+  const prunedTile = await page.evaluate(() => ({ text: document.querySelector("#pose-pruned-open")?.textContent, lines: document.querySelector("#pose-pruned").hidden }));
+  await page.click("#pose-pruned-open");
+  const [prunedOne] = await page.evaluate(() => [...document.querySelectorAll("#pose-pruned:not([hidden]) li")].map((li) => ({ sha: li.dataset.sha, pruned: li.dataset.pruned === "1", img: !!li.querySelector("img"), words: li.textContent, tab: li.tabIndex })));
+  if (candsShown.length !== 1 || prunedTile.text !== "1 PRUNED" || !prunedTile.lines || !prunedOne || prunedOne.sha !== prunedSha || !prunedOne.pruned || prunedOne.img || prunedOne.tab === 0 || !/round 1 .*PICTURE PRUNED/.test(prunedOne.words) || keptOne.pruned || !keptOne.img || !keptOne.on) fail(`a pose with a pruned candidate lists ${JSON.stringify({ candsShown, prunedTile, prunedOne })}`);
+  await page.click("#pose-pruned-open");
+  ok(`a pruned candidate is behind the tile ${prunedTile.text}, which opens its line with its round and no picture ("${prunedOne.words.slice(-37)}"); it can't be picked, and the approved one is drawn`);
   // A disabled APPROVE looks disabled and says why (GitHub issue 107), and
   // so does every other disabled control of the pose.
   const dim = await page.evaluate(() => {
@@ -1757,8 +1780,12 @@ async function poseReferences() {
   if (!dimmed(dim.approve) || dim.why !== "already approved: UNLOCK first") fail(`an approved pose's APPROVE: ${JSON.stringify(dim.approve)}, beside it ${JSON.stringify(dim.why)}`);
   for (const k of ["generate", "set", "field", "look"]) if (!dimmed(dim[k])) fail(`an approved pose's disabled ${k} isn't dimmed: ${JSON.stringify(dim[k])}`);
   if (dim.unlock.off || dim.unlock.opacity !== "1" || dim.unlock.cursor !== "pointer") fail(`UNLOCK, which is enabled, looks ${JSON.stringify(dim.unlock)}`);
-  ok(`an approved pose's APPROVE is disabled, dimmed (opacity ${dim.approve.opacity}, cursor ${dim.approve.cursor}) and says "${dim.why}"; its GENERATE, its look and its figure box controls are dimmed too, and UNLOCK is not`);
-  ok(await sharedLooks(page, "an approved pose open", ["#poses", "#prompts"], ["disabled", "primary", "quiet"]));
+  // GENERATE and APPROVE, which take no press until UNLOCK, are not shown
+  // on an approved pose, and UNLOCK is the bar's first (landing 4).
+  const bar = await page.evaluate(() => { const seen = (e) => e.getBoundingClientRect().height > 0; return { shown: [...document.querySelectorAll("#pose-bar button")].filter(seen).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left).map((b) => b.id), models: seen(document.querySelector("#pose-models")) }; });
+  if (bar.shown[0] !== "pose-unlock" || bar.shown.includes("pose-generate") || bar.shown.includes("pose-approve") || bar.models) fail(`an approved pose's bar shows ${JSON.stringify(bar)}`);
+  ok(`an approved pose's APPROVE is disabled, dimmed (opacity ${dim.approve.opacity}, cursor ${dim.approve.cursor}) and says "${dim.why}"; its GENERATE, its look and its figure box controls are dimmed too, and UNLOCK is not; the bar shows ${bar.shown.join(", ")}, UNLOCK first, and neither GENERATE, APPROVE nor the models`);
+  ok(await sharedLooks(page, "an approved pose open", ["#poses", "#prompts"], ["disabled", "quiet"]));
 
   // An approved pose has one line that opens its recipe, read-only
   // (GitHub issue 114).
@@ -1878,11 +1905,12 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
   });
   const openPose = async (cell) => {
     if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
-    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="mason"] button'));
-    await page.click('#pose-list [data-group="mason"] button');
-    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await railShow(page, "mason", cell);
     await page.click(`#pose-list [data-cell="${cell}"] button`);
     await until(`${cell}'s panel`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-refs figure[data-ref]").length > 0, cell));
+    // The whole prompt's box is shut to one line until its line is
+    // pressed, which the tab then remembers.
+    if (await page.evaluate(() => document.querySelector("#pose-box").classList.contains("shut"))) await page.click("#pose-box-fold summary");
   };
   const box = () => page.inputValue("#pose-prompt");
   const models = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#pose-models label")].map((l) => {
@@ -1911,7 +1939,7 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
 
   // The length, and the models it is too long for.
   const c1 = await count();
-  if (c1.n !== long.length || !c1.says.includes(`${long.length.toLocaleString("en-US")} characters`) || !c1.says.includes("gpt_image_2 takes 32,000")) fail(`the count says ${JSON.stringify(c1)} for ${long.length} characters`);
+  if (c1.n !== long.length || !c1.says.includes(`${long.length.toLocaleString("en-US")} characters`) || !c1.says.includes("seedream5.5 takes 4,000")) fail(`the count says ${JSON.stringify(c1)} for ${long.length} characters`);
   const m1 = await models();
   for (const m of ["gen4_image", "gen4_image_turbo"]) if (!m1[m]?.off || m1[m].on || !m1[m].why.includes("over its 1,000 characters") || !m1[m].title.includes("1,000")) fail(`${m} over its limit: ${JSON.stringify(m1[m])}`);
   for (const m of ["gpt_image_2", "nano_banana_2.1", "seedream5.5", "gemini_image3.1_flash"]) if (!m1[m] || m1[m].off || m1[m].why) fail(`${m} under its limit: ${JSON.stringify(m1[m])}`);
@@ -2003,7 +2031,7 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
   const m3 = await until("gen4_image off again", async () => { const m = await models(); return m.gen4_image.off && m; });
   const g5 = await generate();
   if (g5.label !== g1.label) fail(`GENERATE after the long prompt unticked gen4_image: ${JSON.stringify(g5)}`);
-  if (m3.gen4_image.on || !m3.gpt_image_2.on) fail(`a prompt grown past 1,000 left gen4_image ticked, or unticked another: ${JSON.stringify(m3)}`);
+  if (m3.gen4_image.on || !m3["seedream5.5"].on) fail(`a prompt grown past 1,000 left gen4_image ticked, or unticked another: ${JSON.stringify(m3)}`);
   const shrunk = await page.evaluate(() => { const p = document.querySelector("#pose-prompt"); return { client: p.clientHeight, scroll: p.scrollHeight }; });
   ok(`a prompt of ${short.length} characters enables gen4_image and gen4_image_turbo without ticking them ("${c2.says}"), and one grown past 1,000 unticks and disables the one ticked (the box ${shrunk.client}px for ${shrunk.scroll}px of text)`);
 
@@ -2078,32 +2106,48 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   // A disc of its own colour and size for every picture, so each
   // candidate is another file.
   let made = 0;
-  const disc = (size) => { made += 1; const r = 60 + (made * 7) % 150, g = 80 + (made * 13) % 150, b = 60 + (made * 29) % 150, rad = (size / 4 + (made % 5)) ** 2; return pngOf(size, size, (x, y) => (x - size / 2) ** 2 + (y - size / 2) ** 2 < rad ? [r, g, b, 255] : [255, 0, 255, 255]); };
+  const disc = (size, tall = size) => { made += 1; const r = 60 + (made * 7) % 150, g = 80 + (made * 13) % 150, b = 60 + (made * 29) % 150, rad = (size / 4 + (made % 5)) ** 2; return pngOf(size, tall, (x, y) => (x - size / 2) ** 2 + (y - tall / 2) ** 2 < rad ? [r, g, b, 255] : [255, 0, 255, 255]); };
   const short = "Redraw @orig as a chalk drawing on slate. Pose and expression, as in @orig: he lifts a stone.";
   const long = `Redraw @orig as a chalk drawing on slate, with soft edges and no outline. ${Array.from({ length: 20 }, (_, i) => `He sets stone ${i + 1} on the wall with both hands and looks along the course to see that it lies true.`).join(" ")}`;
   if (long.length <= 1000) fail(`the made-up long prompt is ${long.length} characters`);
   const sprites = [["mason", "R", 20], ["carter", "S", 6], ["lamp", "T", 4]];
-  const cells = sprites.flatMap(([label, letter, n]) => Array.from({ length: n }, (_, i) => ({ cell: `${letter}${String(i + 1).padStart(2, "0")}`, slot: `entity.${label}`, label, pose: `pose ${i + 1}`, size: letter === "R" && i === 1 ? [64, 64] : [32, 32] })));
+  // R02, the long pose, is drawn from four parts, so its stage has three
+  // pictures; R04 and R05 share a part's picture, which is R04's.
+  const four = (a, b) => [{ picture: a, at: [0, 0] }, { picture: a, at: [32, 0], flip: true }, { picture: b, at: [0, 32] }, { picture: `${b}-r`, at: [32, 32] }];
+  const partsOf = { R02: four("sprite-mason-21", "sprite-mason-22"), R04: [{ picture: "sprite-mason-41", at: [0, 0] }, { picture: "sprite-mason-42", at: [0, 32] }], R05: [{ picture: "sprite-mason-41", at: [0, 0] }, { picture: "sprite-mason-52", at: [0, 32] }] };
+  const sizeOf = { R02: [64, 64], R04: [32, 64], R05: [32, 64] };
+  const cells = sprites.flatMap(([label, letter, n]) => Array.from({ length: n }, (_, i) => { const cell = `${letter}${String(i + 1).padStart(2, "0")}`; return { cell, slot: `entity.${label}`, label, pose: `pose ${i + 1}`, size: sizeOf[cell] ?? [32, 32], ...(partsOf[cell] ? { parts: partsOf[cell] } : {}) }; }));
   put("sheets/sheets.json", { sheets: [{ id: "sheet-01", cells }] });
   put("poses/enhance.json", { game: GAME, style: theme, only: [], picture: null, prompt: null, ratio: null, model: null, pieces: null, with: [], shape: [], character: [], face: [], swap: [], enhance: true, enhance_model: "seedream5.5", sheet: null, theme: null, leave_out: [], outline: 0.85, slices: 1, rotate: 0, gray: false, enhance_words: null, enhance_add: null, silhouette: true, replay: false, part_box: null, budget: null, dry_run: false, yes: false, sheets: null, logo: null, run: null, concurrency: 2, retries: 2, quality: "high", again: false, no_fit: false, rom: null, rom_guides: false, api: "http://127.0.0.1:9/", poll_ms: 2000 });
-  const tried = { R01: 11, R02: 22 };
-  let approvedSha = "";
+  // What the run holds, for the model ticked when a pose opens: R01's
+  // last candidate was made with another model than the run's; R04 is
+  // approved with a recipe of a third model, though its candidates' lines
+  // say the run's; T04 has no candidate at all. R04's two oldest
+  // candidates were pruned. R05 takes its look from R04, so R04 is a look
+  // anchor. The mason's and the carter's poses have records in the run;
+  // the lamp's four have none.
+  const tried = { R01: 11, R02: 22, R04: 4, T04: 0 };
+  const picked = {};
   for (const c of cells) {
-    const size = c.size[0] * 4, words = c.cell === "R02" ? long : short;
-    const original = disc(size);
+    const size = c.size[0] * 4, tall = c.size[1] * 4, words = c.cell === "R02" ? long : short;
+    const original = disc(size, tall);
     put(`poses/${c.cell}/original.png`, original);
     put(`poses/${c.cell}/frame.json`, { size: c.size, paste: null });
     put(`pieces/${c.cell}.outline.png`, original);
-    const lines = [];
-    for (let round = 1; round <= (tried[c.cell] ?? 1); round++) {
-      const pic = disc(size);
-      put(`poses/${c.cell}/${sha(pic)}.png`, pic);
-      lines.push(JSON.stringify({ sha256: sha(pic), round, model: "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig", "outline"], made_ms: round }));
-      if (c.cell === "R03") approvedSha = sha(pic);
+    const lines = [], n = tried[c.cell] ?? 1;
+    for (let round = 1; round <= n; round++) {
+      const pic = disc(size, tall), gone = c.cell === "R04" && round <= 2;
+      if (!gone) put(`poses/${c.cell}/${sha(pic)}.png`, pic);
+      lines.push(JSON.stringify({ sha256: sha(pic), round, model: c.cell === "R01" && round === n ? "gemini_image3.1_flash" : "seedream5.5", credits: 2, outline: 0.9, prompt: words, refs: ["orig", "outline"], made_ms: round, ...(gone ? { pruned: true } : {}) }));
+      picked[c.cell] = sha(pic);
     }
-    put(`poses/${c.cell}.candidates.jsonl`, `${lines.join("\n")}\n`);
+    put(`poses/${c.cell}.candidates.jsonl`, lines.length ? `${lines.join("\n")}\n` : "");
+    if (c.label === "lamp") continue;
+    const approved = c.cell === "R03" || c.cell === "R04";
+    const recipe = c.cell === "R04" ? `\n[approved_recipe]\ncandidate = "${picked.R04}"\nmodel = "nano_banana_2.1"\nprompt = ${JSON.stringify(short)}\ncall = "enhance:R04@check"\ntask = "unknown"\ngp = "0.0.0"\nmade_ms = 4\napproved_ms = 5\noutline = 0.9\nfigure_box = "none"\npaste = "unknown"\nlayers = "none"\nown = "none"\n\n[approved_recipe.settings]\nratio = "auto_1k"\n\n[[approved_recipe.references]]\ntag = "orig"\nsha256 = "${sha(original)}"\nfrom = "orig"\n` : "";
+    put(`poses/${c.cell}.toml`, `cell = "${c.cell}"\nprompt = ${JSON.stringify(words)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${approved ? picked[c.cell] : ""}"\napproved = ${approved}\n\n[recipe]\nplacement = "height"\nedge = "model"\n${recipe}`);
   }
-  put("poses/R03.toml", `cell = "R03"\nprompt = ${JSON.stringify(short)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${approvedSha}"\napproved = true\n\n[recipe]\nplacement = "height"\nedge = "model"\n`);
+  put("poses/R05.refs.json", { look: "R04" });
 
   const base = await gpServe(games);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -2132,9 +2176,22 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
     says: document.querySelector("#pose-says").textContent, doc: document.documentElement.scrollHeight, win: window.innerHeight,
     filter: [...document.querySelector("#pose-filter").options].map((o) => o.textContent),
   }));
-  if (!listOnly.panel || listOnly.screens || listOnly.turn || !same(listOnly.groups, ["mason", "carter", "lamp"]) || listOnly.poses !== 30 || listOnly.tags.R03 !== "APPROVED" || listOnly.tags.R01 !== "OPEN" || !listOnly.says.includes("3 sprites, 30 poses") || listOnly.doc !== listOnly.win) fail(`the workspace with no pose open: ${JSON.stringify(listOnly)}`);
-  if (!same(listOnly.filter, ["ALL POSES", "OPEN", "APPROVED", "OLDER WORDS", "MAKING"])) fail(`the rail's filter offers ${JSON.stringify(listOnly.filter)}`);
-  ok(`POSES on the screen page is a link, and the editor is not on that page; it opens ${new URL(page.url()).search}, which shows the theme's ${listOnly.poses} poses by sprite (${listOnly.groups.join(", ")}) with a status each, no screens and no pose open, in a document ${listOnly.doc}px tall in a ${listOnly.win}px window`);
+  // The characters' poses, those with a record, are listed; the lamp's
+  // four, which have none, are behind OTHER SPRITES, which is shut.
+  const seenGroups = () => page.evaluate(() => ({ heads: [...document.querySelectorAll("#pose-list li.rail-group")].filter((li) => li.offsetParent).map((li) => li.dataset.group), cells: [...document.querySelectorAll("#pose-list li.rail-pose")].filter((li) => li.offsetParent).map((li) => li.dataset.cell), other: document.querySelector("#pose-other")?.offsetParent ? [document.querySelector("#pose-other").textContent, document.querySelector("#pose-other").getAttribute("aria-expanded")] : null, says: document.querySelector("#pose-says").textContent }));
+  const shut = await seenGroups();
+  if (!listOnly.panel || listOnly.screens || listOnly.turn || !same(listOnly.groups, ["mason", "carter", "lamp"]) || !same(shut.heads, ["mason", "carter"]) || listOnly.poses !== 26 || shut.cells.some((c) => c.startsWith("T")) || !same(shut.other, ["OTHER SPRITES · 4", "false"]) || listOnly.tags.R03 !== "APPROVED" || listOnly.tags.R01 !== "OPEN" || !listOnly.says.includes("26 poses with a record, of 2 characters; 4 other poses of 1 sprite") || listOnly.doc !== listOnly.win) fail(`the workspace with no pose open: ${JSON.stringify({ listOnly, shut })}`);
+  if (!same(listOnly.filter, ["ALL POSES", "HAS A RECORD", "OPEN", "APPROVED", "OLDER WORDS", "MAKING"])) fail(`the rail's filter offers ${JSON.stringify(listOnly.filter)}`);
+  await page.click("#pose-other");
+  const openOther = await seenGroups();
+  if (!same(openOther.heads, ["mason", "carter", "lamp"]) || openOther.cells.length !== 30 || !same(openOther.other, ["OTHER SPRITES · 4", "true"])) fail(`OTHER SPRITES pressed shows ${JSON.stringify(openOther)}`);
+  await page.selectOption("#pose-filter", "record");
+  const recorded = await seenGroups();
+  if (recorded.cells.length !== 26 || recorded.other !== null || !recorded.says.endsWith("; 26 HAS A RECORD")) fail(`the filter on HAS A RECORD shows ${JSON.stringify(recorded)}`);
+  await page.selectOption("#pose-filter", "all");
+  await page.click("#pose-other");
+  if ((await seenGroups()).cells.length !== 26) fail("OTHER SPRITES pressed again left the other sprites' poses in the list");
+  ok(`POSES on the screen page is a link, and the editor is not on that page; it opens ${new URL(page.url()).search}, which shows the theme's ${listOnly.poses} poses with a record by character (${shut.heads.join(", ")}) with a status each and every other sprite behind one shut head, ${shut.other[0]}, which a press opens (${openOther.cells.length} poses, ${openOther.heads.join(", ")}) and another shuts; the count line says "${listOnly.says}", the filter HAS A RECORD shows the ${recorded.cells.length}; no screens and no pose open, in a document ${listOnly.doc}px tall in a ${listOnly.win}px window`);
 
   // What the frame has to hold, read with nothing scrolled.
   const frame = () => page.evaluate(async () => {
@@ -2143,6 +2200,7 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
     return {
       win: [window.innerWidth, window.innerHeight],
       doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], body: document.body.scrollHeight, scrolled: [window.scrollX, window.scrollY, document.documentElement.scrollTop, document.body.scrollTop],
+      drawn: rect("#pose-as-drawn"), scale: document.querySelector("#pose-stage").dataset.scale,
       original: rect("#pose-original img"), picked: rect("#pose-result canvas"), generate: rect("#pose-generate"), approve: rect("#pose-approve"), bar: rect("#pose-bar"), header: rect("header"),
       rail: scroll("#pose-list"), work: scroll("#pose-work"), right: scroll("#pose-right"), strip: scroll("#pose-candidates"),
       panels: ["#pose-rail", "#pose-centre", "#pose-right"].map(rect),
@@ -2157,6 +2215,11 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
     if (f.original.bottom > f.bar.top || f.picked.bottom > f.bar.top) fail(`${what}: the bar covers a picture: ${JSON.stringify([f.original, f.picked, f.bar])}`);
     if (Math.abs(f.original.top - f.picked.top) > 24 || f.picked.left < f.original.right) fail(`${what}: the original and the picked candidate aren't side by side: ${JSON.stringify([f.original, f.picked])}`);
     const [rail, centre, right] = f.panels;
+    // No picture of the stage is cut at the centre's right edge: each is
+    // inside the centre, at a whole number of pixels to a game pixel, and
+    // the centre has nothing to scroll sideways.
+    for (const k of ["original", "picked", "drawn"]) if (f[k] && (f[k].right > centre.right || f[k].left < centre.left)) fail(`${what}: ${k} passes the centre's edge: ${JSON.stringify(f[k])} in ${centre.left} to ${centre.right}`);
+    if (!/^[1-4]$/.test(f.scale) || f.work.wide > f.work.across || f.picked.w !== f.original.w || f.picked.h !== f.original.h) fail(`${what}: the stage draws at ${f.scale} to a game pixel, the original ${f.original.w}x${f.original.h} and the picked ${f.picked.w}x${f.picked.h}, the centre ${f.work.wide} wide in ${f.work.across}`);
     if (!(rail.right <= centre.left + 1 && centre.right <= right.left + 1) || [rail, centre, right].some((r) => r.top < f.header.bottom - 1 || r.bottom > f.win[1])) fail(`${what}: the three panels: ${JSON.stringify(f.panels)}`);
     return f;
   };
@@ -2200,6 +2263,12 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
       await page.click(`#pose-list li[data-cell="${cell}"] button`);
       await opened(cell);
       await pictures();
+      // The whole prompt's box is opened by its line, once (the tab
+      // remembers), so the right panel has what it had to scroll.
+      if (await page.evaluate(() => document.querySelector("#pose-box").classList.contains("shut"))) await page.click("#pose-box-fold summary");
+      // The long pose is drawn from four parts: its stage has a third
+      // picture, the pose as the game draws it.
+      if (cell === "R02") await until("R02 as the game draws it", () => page.evaluate(() => !!document.querySelector("#pose-as-drawn")));
       if (here().get("pose") !== cell || here().get("page") !== "poses" || here().get("look") !== theme) fail(`${cell} opened at ${page.url()}`);
       const what = `${w}x${h}, the ${kind} pose ${cell}`;
       const f = await held(what);
@@ -2224,6 +2293,93 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
     ok(`at ${w}x${h}: back from R02 opens R01 again, forward R02, and a reload stays on R02 (${new URL(page.url()).search}) in the same frame`);
   }
 
+  // Landing 4, six things seen on a real theme. The model ticked when a
+  // pose opens is the pose's own, never the list's first.
+  const tickedAt = {};
+  for (const cell of ["R01", "R03", "R04", "T04"]) {
+    await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&pose=${cell}`);
+    await opened(cell);
+    tickedAt[cell] = await page.evaluate(() => [...document.querySelectorAll("#pose-models input:checked")].map((c) => c.value));
+  }
+  if (!same(tickedAt, { R01: ["gemini_image3.1_flash"], R03: ["seedream5.5"], R04: ["nano_banana_2.1"], T04: ["seedream5.5"] })) fail(`the model ticked when a pose opens: ${JSON.stringify(tickedAt)}`);
+  // T04 has no record: opened from its address, OTHER SPRITES is open and
+  // its sprite unfolded.
+  const otherPose = await page.evaluate(() => ({ other: document.querySelector("#pose-other").getAttribute("aria-expanded"), head: document.querySelector("#pose-other").textContent, shown: [...document.querySelectorAll("#pose-list li.rail-pose")].filter((li) => li.offsetParent).map((li) => li.dataset.cell) }));
+  if (otherPose.other !== "true" || otherPose.head !== "OTHER SPRITES · 4" || !same(otherPose.shown, ["T01", "T02", "T03", "T04"])) fail(`a pose with no record opened from its address: ${JSON.stringify(otherPose)}`);
+  ok(`the model ticked when a pose opens is its own: R01's last candidate's (${tickedAt.R01}), R03's picked candidate's (${tickedAt.R03}), R04's approved recipe's (${tickedAt.R04}, where its candidates' lines say seedream5.5) and, for T04 with no candidate, the run's (${tickedAt.T04}); T04, which has no record, opens with ${otherPose.head} open and its sprite's ${otherPose.shown.length} poses in the rail`);
+
+  // R04: approved, a look anchor, with shared pictures, a recipe line and
+  // two pruned candidates. At both sizes its head lines are one line each
+  // and shut, and the original, the picked picture, the candidates' strip
+  // and the bar are in the window together with nothing scrolled.
+  const anchorFrame = () => page.evaluate(() => {
+    const rect = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width), h: Math.round(r.height) }; };
+    const q = (s) => document.querySelector(s);
+    const seen = (e) => !!e && e.getBoundingClientRect().height > 0 && getComputedStyle(e).display !== "none";
+    return {
+      win: [window.innerWidth, window.innerHeight], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], work: [q("#pose-work").scrollTop, q("#pose-work").scrollWidth, q("#pose-work").clientWidth],
+      lines: ["#pose-recipe", "#pose-anchor", "#pose-shared-pictures"].map((s) => ({ id: s, tag: q(s)?.tagName, open: q(s)?.open, h: rect(q(s))?.h, summary: q(`${s} summary`)?.textContent })),
+      original: rect(q("#pose-original img")), picked: rect(q("#pose-result canvas")), drawn: rect(q("#pose-as-drawn")), scale: q("#pose-stage").dataset.scale,
+      cand: rect(q("#pose-candidates li.cand img")), pruned: rect(q("#pose-pruned-open")), bar: rect(q("#pose-bar")), centre: rect(q("#pose-centre")),
+      strip: [...document.querySelectorAll("#pose-candidates [data-sha]")].map((li) => ({ round: li.dataset.round, img: !!li.querySelector("img"), on: li.classList.contains("on") })),
+      prunedHead: q("#pose-pruned-open")?.textContent, prunedLines: q("#pose-pruned").hidden ? null : [...document.querySelectorAll("#pose-pruned li")].map((li) => li.textContent),
+      buttons: [...document.querySelectorAll("#pose-bar button")].filter(seen).map((b) => ({ id: b.id, text: b.textContent, ...rect(b) })).sort((x, y) => x.top - y.top || x.left - y.left),
+      generate: seen(q("#pose-generate")), approve: seen(q("#pose-approve")), models: seen(q("#pose-models")), barLocked: q("#pose-bar").classList.contains("locked"),
+    };
+  });
+  // The made-up sheets are not a whole manifest, which the server reads
+  // the shared pictures from, so R04's reply is given that one field here.
+  const withShared = async (route) => { const r = await route.fetch(); const v = await r.json(); v.shared_pictures = [{ picture: "sprite-mason-41", owner: "R04", owner_approved: true, poses: ["R04", "R05"] }]; await route.fulfill({ response: r, json: v }); };
+  await page.route(/\/api\/poses\/R04\?/, withShared);
+  const anchorSeen = [];
+  for (const [w, h] of sizes) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&pose=R04`);
+    await opened("R04");
+    await pictures();
+    await until("R04 as the game draws it", () => page.evaluate(() => !!document.querySelector("#pose-as-drawn")));
+    const a = await anchorFrame();
+    const what = `${w}x${h}, the approved look anchor R04`;
+    if (a.doc[1] !== a.win[1] || a.doc[0] !== a.win[0] || a.work[0] !== 0) fail(`${what}: the document is ${a.doc.join("x")} in ${a.win.join("x")}, the centre scrolled ${a.work[0]}`);
+    for (const l of a.lines) if (l.tag !== "DETAILS" || l.open || !(l.h > 0 && l.h <= 24)) fail(`${what}: the head line ${l.id} is not one shut line: ${JSON.stringify(l)}`);
+    if (a.lines[0].summary !== "made with nano_banana_2.1, 1 reference" || a.lines[1].summary !== "LOOK ANCHOR: 1 pose takes its look from this (R05)." || a.lines[2].summary !== "SHARED PICTURES: 1, this pose's") fail(`${what}: the head lines read ${JSON.stringify(a.lines.map((l) => l.summary))}`);
+    for (const k of ["original", "picked", "drawn", "cand", "pruned"]) {
+      const r = a[k];
+      if (!r || !(r.w > 0 && r.h > 0) || r.top < 0 || r.bottom > a.bar.top || r.left < a.centre.left || (k !== "cand" && r.right > a.centre.right)) fail(`${what}: ${k} is not in the centre above the bar with nothing scrolled: ${JSON.stringify(r)} (the bar from ${a.bar.top}, the centre ${a.centre.left} to ${a.centre.right})`);
+    }
+    if (a.bar.bottom > a.win[1]) fail(`${what}: the bar ends at ${a.bar.bottom}`);
+    // The strip holds the candidates that have a picture; the two pruned
+    // are behind one tile.
+    if (!same(a.strip, [{ round: "3", img: true, on: false }, { round: "4", img: true, on: true }]) || a.prunedHead !== "2 PRUNED" || a.prunedLines !== null) fail(`${what}: the strip holds ${JSON.stringify(a.strip)} and "${a.prunedHead}", its lines ${JSON.stringify(a.prunedLines)}`);
+    // The bar: one row, UNLOCK first, GENERATE, APPROVE and the models not shown.
+    if (!a.barLocked || a.generate || a.approve || a.models || a.buttons[0]?.id !== "pose-unlock" || a.buttons.some((b) => b.top !== a.buttons[0].top) || a.buttons.some((b, i) => i && b.left < a.buttons[i - 1].right) || !a.buttons.some((b) => b.id === "pose-models-fold" && b.text === "MODELS: nano_banana_2.1")) fail(`${what}: the bar shows ${JSON.stringify({ buttons: a.buttons, generate: a.generate, approve: a.approve, models: a.models })}`);
+    await shot(page, `pose-workspace-${w}x${h}-anchor`, false);
+    anchorSeen.push(`${w}x${h}: the three head lines ${a.lines.map((l) => l.h).join(", ")}px, the pictures ${a.original.w}x${a.original.h} at ${a.scale} to a game pixel from ${a.original.top}, the strip's pictures to ${a.cand.bottom}, the bar ${a.bar.top} to ${a.bar.bottom} with ${a.buttons.map((b) => b.text).join(", ")}`);
+  }
+  // A head line opens on a click and shuts on another; so do the pruned
+  // candidates' lines and the models.
+  await page.click("#pose-anchor summary");
+  const anchorOpen = await page.evaluate(() => ({ open: document.querySelector("#pose-anchor").open, rest: document.querySelector("#pose-anchor .rest").textContent, h: document.querySelector("#pose-anchor .rest").offsetHeight }));
+  if (!anchorOpen.open || !anchorOpen.rest.startsWith("It sends no @look itself") || !(anchorOpen.h > 0)) fail(`the anchor's line opened: ${JSON.stringify(anchorOpen)}`);
+  await page.click("#pose-anchor summary");
+  await page.click("#pose-shared-pictures summary");
+  const sharedOpen = await page.evaluate(() => document.querySelector("#pose-shared-pictures .rest").textContent);
+  if (sharedOpen !== "sprite-mason-41 is this pose's (also in R05)") fail(`the shared pictures' line opened: ${JSON.stringify(sharedOpen)}`);
+  await page.click("#pose-shared-pictures summary");
+  await page.click("#pose-pruned-open");
+  const prunedShown = (await anchorFrame()).prunedLines;
+  if (prunedShown?.length !== 2 || !/round 1 · 2 cr .*PICTURE PRUNED: its words are kept$/.test(prunedShown[0]) || !/round 2 /.test(prunedShown[1])) fail(`2 PRUNED opened ${JSON.stringify(prunedShown)}`);
+  await page.click("#pose-pruned-open");
+  if ((await anchorFrame()).prunedLines !== null) fail("2 PRUNED pressed again left its lines");
+  await page.click("#pose-models-fold");
+  const modelsOpen = await anchorFrame();
+  if (!modelsOpen.models || modelsOpen.buttons[0].id !== "pose-unlock" || modelsOpen.generate) fail(`MODELS pressed shows ${JSON.stringify({ models: modelsOpen.models, first: modelsOpen.buttons[0], generate: modelsOpen.generate })}`);
+  await page.click("#pose-models-fold");
+  if ((await anchorFrame()).models) fail("MODELS pressed again left the models shown");
+  ok(await sharedLooks(page, "an approved look anchor open in the workspace", ["#poses"], ["tile", "quiet", "disabled"]));
+  await page.unroute(/\/api\/poses\/R04\?/, withShared);
+  ok(`an approved look anchor with shared pictures and pruned candidates: ${anchorSeen.join("; ")}. Each head line opens on a click and shuts on another; the strip holds the 2 candidates that have a picture and one tile, 2 PRUNED, which opens their 2 lines; MODELS opens the models under the row and shuts them`);
+
   // A pose's own address opens it; one the theme has not says so.
   await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&pose=R03`);
   await opened("R03");
@@ -2232,12 +2388,16 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   // The filter shows one status's poses, of every sprite.
   await page.selectOption("#pose-filter", "approved");
   const onlyApproved = await page.evaluate(() => ({ cells: [...document.querySelectorAll("#pose-list li.rail-pose")].filter((li) => li.offsetParent).map((li) => li.dataset.cell), groups: [...document.querySelectorAll("#pose-list li.rail-group")].filter((li) => li.offsetParent).map((li) => li.dataset.group), says: document.querySelector("#pose-says").textContent }));
-  if (!same(onlyApproved.cells, ["R03"]) || !same(onlyApproved.groups, ["mason"]) || !onlyApproved.says.includes("1 APPROVED")) fail(`the filter on APPROVED shows ${JSON.stringify(onlyApproved)}`);
+  if (!same(onlyApproved.cells, ["R03", "R04"]) || !same(onlyApproved.groups, ["mason"]) || !onlyApproved.says.includes("2 APPROVED")) fail(`the filter on APPROVED shows ${JSON.stringify(onlyApproved)}`);
   await page.selectOption("#pose-filter", "open");
   const onlyOpen = await page.evaluate(() => [...document.querySelectorAll("#pose-list li.rail-pose")].filter((li) => li.offsetParent).length);
-  if (onlyOpen !== 29) fail(`the filter on OPEN shows ${onlyOpen} poses`);
+  const openOthers = await page.evaluate(() => document.querySelector("#pose-other").textContent);
+  if (onlyOpen !== 24 || openOthers !== "OTHER SPRITES · 4") fail(`the filter on OPEN shows ${onlyOpen} poses and "${openOthers}"`);
   await page.selectOption("#pose-filter", "all");
-  // A sprite's head unfolds its poses in the rail.
+  // A sprite's head unfolds its poses in the rail; the lamp's is behind
+  // OTHER SPRITES.
+  if (await page.isVisible('#pose-list li[data-group="lamp"] button')) fail("the lamp's head shows with OTHER SPRITES shut");
+  await page.click("#pose-other");
   await page.click('#pose-list li[data-group="lamp"] button');
   const lamp = await page.evaluate(() => [...document.querySelectorAll("#pose-list li.rail-pose")].filter((li) => li.offsetParent).map((li) => li.dataset.of));
   if (lamp.length !== 4 || lamp.some((g) => g !== "lamp")) fail(`the lamp's head unfolded ${JSON.stringify(lamp)}`);
@@ -2245,7 +2405,7 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&pose=Z99`);
   await until("the workspace for a pose the theme has not", async () => (await text(page, "#pose-says").catch(() => "")).includes("has no pose Z99"));
   if (!(await page.evaluate(() => document.querySelector("#pose-panel").hidden))) fail("a pose the theme has not opened a panel");
-  ok(`a pose's address opens it (R03, approved, its sprite's 20 poses unfolded in the rail, the tab named "${r3.tab}"); the filter shows the 1 approved pose and the 29 open ones; a sprite's head unfolds its poses and leaves the open pose; an address for a pose the theme has not says so`);
+  ok(`a pose's address opens it (R03, approved, its sprite's 20 poses unfolded in the rail, the tab named "${r3.tab}"); the filter shows the 2 approved poses and the 24 open ones with a record, the 4 others behind their head; a sprite's head unfolds its poses and leaves the open pose; an address for a pose the theme has not says so`);
 
   // SEE IN GAME goes back to the screen page, in the theme.
   const see = await page.getAttribute("#pose-see", "href");
@@ -2342,9 +2502,7 @@ async function posePromptLayers() {
   const openPose = async (cell) => {
     if (await page.evaluate(() => document.querySelector("#poses").hidden)) await page.click("#poses-open");
     else if (await page.isVisible('#pose-list li button:has-text("ALL SPRITES")')) await page.click('#pose-list li button:has-text("ALL SPRITES")');
-    await until("the made-up figure among the sprites", () => page.isVisible('#pose-list [data-group="baker"] button'));
-    await page.click('#pose-list [data-group="baker"] button');
-    await until(`${cell} among its poses`, () => page.isVisible(`#pose-list [data-cell="${cell}"] button`));
+    await railShow(page, "baker", cell);
     await page.click(`#pose-list [data-cell="${cell}"] button`);
     await until(`${cell}'s bands`, () => page.evaluate((c) => document.querySelector("#pose-cell")?.textContent.startsWith(c) && document.querySelectorAll("#pose-bands .band").length > 0, cell));
   };
@@ -2363,6 +2521,100 @@ async function posePromptLayers() {
   await page.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}`);
   await until("the pose workspace", () => page.isVisible("#poses #pose-list li.rail-pose"), 240000);
   await openPose("R01");
+
+  // The bands are shut to one line each until someone wants to read them
+  // (GitHub issue 115, landing 4; the owner 2026-12-02), at 1440x900.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const folds = () => page.evaluate(() => {
+    // What is inside a shut <details> keeps a box and is not shown.
+    const seen = (e) => !!e && e.checkVisibility() && e.getBoundingClientRect().height > 0;
+    const right = document.querySelector("#pose-right");
+    const rect = (s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
+    return {
+      bands: [...document.querySelectorAll("#pose-bands .band")].map((b) => { const d = b.querySelector("details.band-fold"), line = d.querySelector("summary"); return { slot: b.dataset.slot, open: d.open, h: Math.round(b.getBoundingClientRect().height), name: line.querySelector(".name").textContent, first: line.querySelector(".first").textContent, marks: [...line.querySelectorAll(".tag")].map((t) => t.textContent), buttons: [...b.querySelectorAll("button")].filter(seen).map((x) => x.textContent) }; }),
+      leftOut: (() => { const d = document.querySelector("#pose-left-out-fold"); return d ? { open: d.open, name: d.querySelector(".name").textContent, marks: [...d.querySelectorAll("summary .tag")].map((t) => t.textContent) } : null; })(),
+      length: document.querySelector("#pose-bands-length").textContent,
+      whole: (() => { const w = document.querySelector("#pose-whole"); return { shown: seen(w), readOnly: w.readOnly, text: w.value, pressed: document.querySelector("#pose-whole-open").getAttribute("aria-pressed") }; })(),
+      right: { tall: right.scrollHeight, high: right.clientHeight, top: right.scrollTop },
+      refs: rect("#pose-refs"), opts: rect("#pose-ref-opts"), more: rect("#pose-more-refs"), win: window.innerHeight,
+      memory: sessionStorage.getItem("gp-pose-folds:layered"),
+    };
+  });
+  const bandNames = ["GLOBAL · 3 poses", "BAKER · 3 poses", "@OUTLINE · sent · 3 poses", "SCENE yard · proportions · 3 poses", "THIS POSE · its pose sentence", "SCENE yard · only · 3 poses", "THIS POSE · its additions"];
+  const f0 = await folds();
+  // Every shared part is one shut line with its name, its count and its
+  // first words; the pose's own sentence, which holds words, is open, and
+  // its additions, which hold none, are shut.
+  if (!same(f0.bands.map((b) => b.name), bandNames) || !same(f0.bands.map((b) => b.open), [false, false, false, false, true, false, false]) || f0.bands.some((b) => !b.open && (b.h > 32 || b.buttons.length)) || f0.bands[0].first !== words.global || f0.bands[1].first !== words.baker || f0.bands[6].first !== "" || f0.bands.some((b) => b.marks.length)) fail(`R01's bands as the pose opens: ${JSON.stringify(f0.bands)}`);
+  if (!f0.leftOut || f0.leftOut.open || f0.leftOut.name !== "SHARED PARTS THIS POSE DOESN'T SEND · 1" || !same(f0.leftOut.marks, ["@LOOK NOT SENT"])) fail(`the parts R01 doesn't send, shut: ${JSON.stringify(f0.leftOut)}`);
+  if (f0.length !== `${composed(poseOf.R01).length} characters · seedream5.5 takes 4,000` || f0.whole.shown || f0.memory !== null) fail(`the line above the bands says "${f0.length}", the whole prompt ${JSON.stringify(f0.whole)}, the memory ${f0.memory}`);
+  // With the bands shut, the references and the controls that add one are
+  // in the window with nothing scrolled.
+  await shot(page, "pose-layers-shut-1440x900", false);
+  for (const k of ["refs", "opts", "more"]) if (!f0[k] || f0.right.top !== 0 || f0[k].top < 0 || f0[k].bottom > f0.win) fail(`with the bands shut, ${k} is not in the window unscrolled: ${JSON.stringify(f0[k])} in ${f0.win}, the right panel at ${f0.right.top}`);
+  // A press on a band's line opens it with its three buttons, and another
+  // shuts it; neither sends anything, and the tab remembers.
+  let sentAtFold = posts.length;
+  await page.click(`${band("character")} summary`);
+  const f1 = await folds();
+  if (!f1.bands[1].open || !same(f1.bands[1].buttons, ["EDIT FOR ALL 3", "CHANGE FOR THIS POSE ONLY", "LEAVE OUT FOR THIS POSE"]) || f1.memory !== '{"character":true}' || f1.bands.filter((b) => b.open).length !== 2) fail(`BAKER's line pressed: ${JSON.stringify({ band: f1.bands[1], memory: f1.memory })}`);
+  await page.click(`${band("character")} summary`);
+  const f2 = await folds();
+  if (f2.bands[1].open || f2.bands[1].buttons.length || f2.memory !== '{"character":false}' || f2.right.tall !== f0.right.tall) fail(`BAKER's line pressed again: ${JSON.stringify({ band: f2.bands[1], memory: f2.memory })}`);
+  // SHOW WHOLE PROMPT: the composed prompt, read-only, and away again.
+  await page.click("#pose-whole-open");
+  const f3 = await folds();
+  if (!f3.whole.shown || !f3.whole.readOnly || f3.whole.text !== composed(poseOf.R01) || f3.whole.pressed !== "true") fail(`SHOW WHOLE PROMPT: ${JSON.stringify(f3.whole)}`);
+  await page.click("#pose-whole-open");
+  if ((await folds()).whole.shown) fail("SHOW WHOLE PROMPT pressed again left the whole prompt shown");
+  // The approved pose made before the baker's words changed: its shut
+  // band says so, and no other does.
+  await openPose("R03");
+  const f4 = await folds();
+  if (!same(f4.bands.map((b) => b.marks), [[], ["OLDER WORDS"], [], [], [], [], []]) || f4.bands[1].open) fail(`R03's shut bands are marked ${JSON.stringify(f4.bands.map((b) => [b.name, b.marks, b.open]))}`);
+  await openPose("R01");
+  if (posts.length !== sentAtFold) fail(`opening and shutting bands sent ${JSON.stringify(posts.slice(sentAtFold))}`);
+  // From an opened band: the same buttons by the same classes and ids,
+  // the layer editor, and TRY ON THIS POSE, whose one call a stand-in
+  // answers here (no paid call goes out): the draft is kept by its own
+  // route and the generate route gets the pose's words, the model ticked
+  // and the layer tried.
+  await page.click(`${band("global")} summary`);
+  await page.click(`${band("global")} .band-edit`);
+  await until("the layer editor from an opened band", () => page.isVisible("#layer-editor #layer-text"));
+  const tryWords = `${words.global} On grey slate.`;
+  await page.fill("#layer-text", tryWords);
+  const stood = [];
+  const standIn = async (route) => { stood.push({ url: route.request().url(), body: JSON.parse(route.request().postData() ?? "{}") }); await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(await read("R01")) }); };
+  await page.route(/\/api\/poses\/R01\/generate(\?|$)/, standIn);
+  sentAtFold = posts.length;
+  const tryLabel = await text(page, "#layer-try");
+  await page.click("#layer-try");
+  await until("TRY ON THIS POSE answered by the stand-in", () => stood.length === 1);
+  await until("the layer editor's line after the try", async () => (await text(page, "#layer-says")).startsWith("making R01 with the draft"));
+  await page.unroute(/\/api\/poses\/R01\/generate(\?|$)/, standIn);
+  const tried = posts.slice(sentAtFold).map((p) => [new URL(p.url).pathname.split("/api/poses")[1], JSON.parse(p.body)]);
+  if (tryLabel !== "TRY ON THIS POSE · 1 CALL · PAID" || !same(tried, [["/prompts/draft", { key: "global", text: tryWords, cell: "R01" }], ["/R01/generate", { pose: words.pose(poseOf.R01), extra: "", models: ["seedream5.5"], try: "global" }]]) || !same(stood[0].body, tried[1][1])) fail(`TRY ON THIS POSE (${tryLabel}) from an opened band sent ${JSON.stringify(tried)}, the stand-in got ${JSON.stringify(stood)}`);
+  const f5 = await folds();
+  if (!same(f5.bands[0].marks, ["DRAFT"]) || !f5.bands[0].open) fail(`GLOBAL's band after a draft was tried on R01: ${JSON.stringify(f5.bands[0])}`);
+  // The draft dropped again, so the run is as it was.
+  await page.click("#layer-discard");
+  await until("the draft dropped", async () => (await read("R01")).layered.drafts?.global == null);
+  await page.click("#layer-close");
+  await until("the layer editor closed", async () => !(await page.isVisible("#layer-editor")));
+  const stoodGenerate = stood.length;
+  // OPEN ALL and SHUT ALL; the rest of this step reads the bands open.
+  await page.click("#pose-bands-all");
+  const f6 = await folds();
+  if (f6.bands.some((b) => !b.open) || !f6.leftOut.open || f6.memory !== '{"*":true}') fail(`OPEN ALL: ${JSON.stringify({ open: f6.bands.map((b) => b.open), leftOut: f6.leftOut, memory: f6.memory })}`);
+  await page.click("#pose-bands-none");
+  const f7 = await folds();
+  if (f7.bands.some((b) => b.open) || f7.leftOut.open || f7.memory !== "{}") fail(`SHUT ALL: ${JSON.stringify({ open: f7.bands.map((b) => b.open), memory: f7.memory })}`);
+  await page.click("#pose-bands-all");
+  const f8 = await folds();
+  ok(`a layered pose's ${f0.bands.length} bands are shut to one line each (${f0.bands.filter((b) => !b.open).map((b) => b.h).join(", ")}px) but its own sentence, which holds words; the parts it doesn't send are one line marked ${f0.leftOut.marks.join(", ")}; an approved pose's band made with older words is marked OLDER WORDS and one with a draft DRAFT; a press on a line opens the band with ${f1.bands[1].buttons.join(", ")} and another shuts it, sending nothing, and the tab remembers (${f1.memory}); SHOW WHOLE PROMPT shows the ${f3.whole.text.length} composed characters read-only; EDIT FOR ALL from an opened band opens the layer editor and ${tryLabel} keeps the draft and sends ${JSON.stringify(tried[1][1])} (answered by a stand-in here); OPEN ALL and SHUT ALL do that`);
+  ok(`the right column's content at 1440x900 for the layered pose R01: ${f0.right.tall}px with the bands shut (the window gives it ${f0.right.high}px, so the references, ${f0.refs.top} to ${f0.refs.bottom}, and the controls that add one, to ${(f0.more ?? f0.opts).bottom}, are in the window unscrolled) and ${f8.right.tall}px with every band open`);
+  await page.setViewportSize({ width: 1400, height: 900 });
 
   // a_pose_composes_from_its_layers_in_the_themes_order, as the page shows it.
   const b1 = await bands();
@@ -2523,6 +2775,11 @@ async function posePromptLayers() {
   await page.click('#prompts-whole .whole-pose[data-cell="S01"]');
   await page.waitForURL(/[?&]pose=S01/);
   await until("S01's panel", () => page.evaluate(() => document.querySelector("#pose-cell")?.textContent.startsWith("S01") && !document.querySelector("#pose-panel").hidden));
+  // Its box is shut to one line, as the bands are: what it is, its length
+  // and its first words; a press on the line opens the box.
+  const catLine = await page.evaluate(() => { const d = document.querySelector("#pose-box-fold"); return { open: d.open, name: d.querySelector(".name").textContent, first: d.querySelector(".first").textContent, box: !!document.querySelector("#pose-prompt").offsetParent, h: Math.round(document.querySelector("#pose-box").getBoundingClientRect().height) }; });
+  if (catLine.open || catLine.box || catLine.name !== `THE WHOLE PROMPT · ${words.cat.length} characters` || catLine.first !== words.cat || catLine.h > 32) fail(`the whole-prompt pose's box, shut: ${JSON.stringify(catLine)}`);
+  await page.click("#pose-box-fold summary");
   const cat = await page.evaluate(() => ({ box: document.querySelector("#pose-prompt").value, shown: !!document.querySelector("#pose-prompt").offsetParent, layers: document.querySelector("#pose-layers")?.hidden ?? true, full: document.querySelector("#pose-full").hidden }));
   if (cat.box !== words.cat || !cat.shown || !cat.layers || cat.full) fail(`the whole-prompt pose shows ${JSON.stringify(cat)}`);
   ok("a pose that keeps a whole prompt, opened from PROMPTS, still shows the plain prompt box with its words and no bands");
@@ -2629,9 +2886,11 @@ async function posePromptLayers() {
   ok(`the words for what the game draws are sent by the pose that names its thing: SET sent {"game_draws":"tray"} to own alone, the band "${withThing[at].label}" stands after the pose sentence, no other pose's prompt changed, and an empty name takes it out again`);
 
   const generated = posts.filter((p) => /\/generate(\?|$)/.test(p.url));
-  if (generated.length) fail(`a request went to a generate route: ${JSON.stringify(generated)}`);
+  // The one request to a generate route is the try the stand-in answered:
+  // none reached gp serve.
+  if (generated.length !== stoodGenerate || stood.length !== stoodGenerate) fail(`requests went to a generate route beyond the ${stoodGenerate} the stand-in answered: ${JSON.stringify(generated)}`);
   if (errors.length) fail(`the layered prompt view threw: ${errors.join("; ")}`);
-  ok(`prompts in layers made ${posts.length} requests from the page, none to a generate route, and the page threw nothing`);
+  ok(`prompts in layers made ${posts.length} requests from the page, ${stoodGenerate} to a generate route, which a stand-in in this check answered, none to gp serve's, and the page threw nothing`);
   await page.close();
 }
 

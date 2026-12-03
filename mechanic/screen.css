@@ -377,7 +377,7 @@ a.pose-nav { display: inline-flex; align-items: center; }
 /* No pose open: the rail is the whole page, the sprites' poses in rows. */
 body:not(.pose-open) #pose-rail { grid-column: 1 / -1; border-right: 0; }
 body:not(.pose-open) #pose-list { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 8px; }
-body:not(.pose-open) #pose-list .rail-group { flex-basis: 100%; }
+body:not(.pose-open) #pose-list .rail-group, body:not(.pose-open) #pose-list .rail-other { flex-basis: 100%; }
 body:not(.pose-open) #pose-list .rail-pose { width: 172px; }
 body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-panel { display: contents; }
@@ -388,13 +388,24 @@ body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-right { padding: 6px 12px; }
 /* The original beside the picked candidate, each as tall as the stage at
    most (pose-editor.js draws the canvases to --stage-h). */
-#pose-stage { --stage-h: 256px; display: flex; gap: 12px; align-items: flex-start; }
+#pose-stage { --stage-h: 256px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 #pose-stage figure { margin: 0; min-width: 0; flex: none; }
-#pose-stage figcaption { font-size: 12px; color: var(--muted); }
-#pose-original img { display: block; max-height: var(--stage-h); }
+/* A caption and the words under the pictures take their pictures' width
+   and add none of their own, so the stage is as wide as its pictures and
+   pose-editor.js can fit them to the centre (stageK). */
+#pose-stage figcaption, #pose-parts-says { width: 0; min-width: 100%; font-size: 12px; color: var(--muted); }
+#pose-original img { display: block; }
 #pose-result { display: grid; grid-template-columns: auto auto; column-gap: 12px; justify-content: start; }
 #pose-result figcaption, #pose-parts-says { grid-column: 1 / -1; }
-#pose-parts-says { max-width: 60ch; }
+#pose-parts-says { margin: 2px 0 0; cursor: pointer; }
+#pose-parts-says.ask { color: var(--fg); }
+.one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A pose's head lines (made with, look anchor, shared pictures): one line
+   each, shut; a click opens the rest. */
+.pose-head-line { margin: 2px 0; }
+.pose-head-line > summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pose-head-line[open] > summary { white-space: normal; }
+.pose-head-line > .rest { white-space: pre-wrap; padding-left: 16px; }
 /* The bar that stays: it is the centre's last row and never scrolls away. */
 #pose-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-top: 2px solid var(--line); background: var(--bg); font-size: 12px; }
 #pose-bar > * { order: 3; }
@@ -402,6 +413,15 @@ body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-bar #pose-copy { order: 2; }
 #pose-bar #pose-making { order: 4; flex-basis: 100%; min-height: 1.45em; }
 #pose-bar .ask { order: 5; flex-basis: 100%; }
+/* An approved pose's bar: UNLOCK first, in one row; GENERATE and APPROVE
+   are not shown, and the models are behind the line that names them. */
+#pose-bar.locked #pose-unlock { order: 0; }
+#pose-bar.locked #pose-generate, #pose-bar.locked #pose-approve, #pose-bar.locked #pose-approve-why { display: none; }
+#pose-bar.locked #pose-models { order: 4; }
+#pose-bar.locked:not(.models-open) #pose-models { display: none; }
+#pose-bar.locked #pose-making { order: 5; }
+#pose-bar.locked .ask { order: 6; }
+#pose-models-fold { max-width: 40ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-height: 800px) {
   #pose-stage { --stage-h: 176px; }
 }
@@ -414,14 +434,19 @@ body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-recipe pre { white-space: pre-wrap; }
 #pose-models label { display: inline-block; margin-right: 10px; white-space: nowrap; }
 .pose-ref { display: inline-block; margin: 0 10px 0 0; text-align: center; vertical-align: top; }
-.pose-ref img { height: 160px; display: block; margin: 0 auto; }
-#pose-ref-opts { display: block; margin: 8px 0; }
+/* The references stand in one row where the column takes them, so that
+   with the bands shut they and the controls that add one are in the
+   window (landing 4): a picture 96px tall, its words under it at 12px. */
+.pose-ref img { height: 96px; display: block; margin: 0 auto; }
+.pose-ref figcaption { font-size: 12px; max-width: 24ch; }
+#pose-refs { margin: 6px 0; }
+#pose-ref-opts { display: block; margin: 6px 0; font-size: 12px; }
 #pose-ref-opts .opt { margin-right: 16px; }
 #pose-ref-opts .opt-pick { margin-left: 16px; }
 .sends-says { white-space: nowrap; }
-#pose-more-refs { display: block; margin: 10px 0; padding: 8px; border: 1px solid var(--grey-4); }
-#pose-more-refs .head { margin-bottom: 6px; }
-#pose-more-refs img { height: 96px; display: block; }
+#pose-more-refs { display: block; margin: 6px 0; padding: 6px; border: 1px solid var(--grey-4); font-size: 12px; }
+#pose-more-refs .head { margin-bottom: 4px; }
+#pose-more-refs img { height: 64px; display: block; }
 /* The candidates: one strip that scrolls sideways. */
 #pose-candidates { --cand-h: 168px; }
 @media (max-height: 800px) {
@@ -433,7 +458,10 @@ body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-candidates .cand img { height: var(--cand-h); display: block; }
 .cand-frame { height: var(--cand-h); aspect-ratio: 9/16; display: flex; justify-content: center; align-items: center; }
 .cand-frame img { max-height: 100%; max-width: 100%; display: block; }
-.no-picture { height: 64px; width: 96px; border: 1px dashed currentColor; display: flex; align-items: center; justify-content: center; }
+/* The pruned candidates: one tile in the strip, as tall as a picture, and
+   their lines under the strip when it is pressed. */
+#pose-candidates .cand-pruned .tile { height: var(--cand-h); min-width: 72px; margin: 0; justify-content: center; }
+#pose-pruned { list-style: none; margin: 4px 0; padding: 0 4px; font-size: 12px; color: var(--muted); }
 #pose-shared-words { white-space: pre-wrap; opacity: .8; border-left: 3px solid var(--grey-4); padding-left: 6px; }
 /* An approved pose's own words: the prompt that made its picture, against
    the prompt in the box. */
@@ -463,6 +491,13 @@ body:not(.pose-open) #pose-list .rail-all { display: none; }
 #pose-box { display: block; margin: 6px 0; }
 #pose-box label { display: block; }
 #pose-box label[hidden] { display: none; }
+/* Shut to its one line (pose-editor.js, boxFold). */
+#pose-box.shut > label, #pose-box.shut > #pose-box-tools { display: none; }
+#pose-box.full > #pose-box-fold { display: none; }
+/* The line above a layered pose's bands, and the whole prompt it opens. */
+#pose-bands-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; font-size: 12px; }
+#pose-whole[hidden] { display: none; }
+#pose-left-out-fold { border-left: 4px solid var(--grey-4); padding-left: 6px; }
 #pose-prompt, #pose-description, .pose-prose {
   display: block; box-sizing: border-box; width: 100%; max-width: 80ch;
   white-space: pre-wrap; overflow-wrap: break-word;

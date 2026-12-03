@@ -1919,6 +1919,9 @@ fn poses_route(
             .map(|m| ((*m).to_owned(), json!(crate::theme_runway::prompt_limit(m))))
             .collect::<serde_json::Map<String, Value>>()
             .into();
+        // The model the run's own calls go to: what the editor ticks for
+        // a pose no call has made yet (GitHub issue 115, landing 4).
+        v["run_model"] = json!(run_model(&run));
         v["pose_refs"] = json!(pose_refs(&run, cell));
         v["shared_pictures"] = json!(pose_shared(&run, cell));
         v["making"] = fs::read_to_string(making_path(&run, cell))
@@ -1935,13 +1938,18 @@ fn poses_route(
     };
     match (method, parts.as_slice()) {
         // The theme's poses. Each says whether this server is making it
-        // now, for the pose workspace's rail (GitHub issue 115, landing 3).
+        // now, for the pose workspace's rail (GitHub issue 115, landing 3),
+        // and whether the run keeps a record of it, which tells the theme's
+        // characters' poses from every other sprite of the game (landing
+        // 4). `run_model` is the model the run's own calls go to.
         ("GET" | "HEAD", [""]) => {
             let mut v = pose::list(&run);
             for p in v["poses"].as_array_mut().into_iter().flatten() {
-                let now = p["cell"].as_str().is_some_and(|c| making_now(&run, c));
-                p["making"] = json!(now);
+                let cell = p["cell"].as_str().unwrap_or_default().to_owned();
+                p["making"] = json!(making_now(&run, &cell));
+                p["record"] = json!(pose::read(&run, &cell).is_some());
             }
+            v["run_model"] = json!(run_model(&run));
             Response::json(&v)
         }
         // A character's shared words (character-description-in-every-pose):
@@ -3099,6 +3107,14 @@ fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, Strin
         )
     })?;
     serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// The model the run's own enhance calls go to (`poses/enhance.json`), or
+/// "" for a run with no enhance options yet.
+fn run_model(run: &Path) -> String {
+    enhance_args(run)
+        .map(|a| a.enhance_model)
+        .unwrap_or_default()
 }
 
 /// What GENERATE keeps for the pose: a whole prompt, or a character's pose
@@ -6999,6 +7015,47 @@ mod tests {
         fs::create_dir_all(making_path(&run, "R01").parent().unwrap()).unwrap();
         fs::write(making_path(&run, "R01"), r#"{"state":"making"}"#).unwrap();
         assert_eq!(making(), at(false, false));
+    }
+
+    /// GitHub issue 115, landing 4: the list says which poses the run
+    /// keeps a record of (the rail lists those first), and the list and a
+    /// pose's reply name the model the run's own calls go to (the model
+    /// ticked for a pose no call has made yet). A run with no enhance
+    /// options names none.
+    #[test]
+    fn the_pose_list_says_which_poses_have_a_record_and_the_runs_model() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let list = || -> Value {
+            let (st, b) = get(&srv, "/api/poses?look=chalk");
+            assert_eq!(st, 200);
+            serde_json::from_str(&b).unwrap()
+        };
+        let records = |v: &Value| -> Vec<bool> {
+            v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["record"].as_bool().expect("each pose says record"))
+                .collect()
+        };
+        // R01 has a candidate and no record yet; R02 has neither.
+        let v = list();
+        assert_eq!(records(&v), vec![false, false]);
+        let model = v["run_model"].as_str().expect("the run's model");
+        assert_eq!(model, enhance_args(&run).unwrap().enhance_model);
+        assert!(POSE_MODELS.contains(&model), "{model}");
+        pose::set_prompt(&run, "R02", "Redraw @orig in chalk.").unwrap();
+        assert_eq!(records(&list()), vec![false, true]);
+        let (st, b) = get(&srv, "/api/poses/R01?look=chalk");
+        assert_eq!(st, 200);
+        let one: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(one["run_model"], json!(model));
+        // No enhance options: no model to name, and the list still answers.
+        fs::remove_file(crate::theme_generate::enhance_args_path(&run)).unwrap();
+        assert_eq!(list()["run_model"], json!(""));
     }
 
     #[test]

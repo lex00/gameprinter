@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import {
   bandLabel, composeWith, draftOf, keysOfSlot, layerName, offChange, replaceChange,
   saveStatement, sentenceDiff, sentences, signature, thingChange, usedBy, wordDiff, SLOTS,
+  bandLine, bandOpen, leftOutLine, remembered, FIRST_WORDS,
 } from "./pose-layers.js";
+import { readFileSync } from "node:fs";
 
 const layered = {
   scene: "yard", character: "baker", pose: "Pose and expression, as in @orig: he kneads.", extra: "",
@@ -131,4 +133,66 @@ test("the words for what the game draws are a shared band with the pose's thing,
   assert.deepEqual(thingChange(""), { game_draws: "" });
   assert.deepEqual(thingChange(null), { game_draws: "" });
   assert.notEqual(signature({ cell: "R01", layered }), signature({ cell: "R01", layered: l }));
+});
+
+// GitHub issue 115, landing 4: the bands are shut by default.
+test("a shut band's line has its name, its first words and a mark for a draft, older words or this pose's own wording", () => {
+  const [global, character, look, pose] = layered.parts;
+  const v = { cell: "R01", approved: false, layered };
+  assert.deepEqual(bandLine(global, v), { name: "GLOBAL · 3 poses", first: "Redraw @orig in chalk.", marks: [] });
+  assert.deepEqual(bandLine(pose, v), { name: "THIS POSE · its pose sentence", first: "Pose and expression, as in @orig: he kneads.", marks: [] });
+  // Long words are cut, and runs of space are one.
+  const long = bandLine({ ...global, text: `one\n\ntwo   ${"word ".repeat(80)}` }, v);
+  assert.equal(long.first.length, FIRST_WORDS);
+  assert.ok(long.first.startsWith("one two word word"));
+  // Worded for this pose alone.
+  assert.deepEqual(bandLine({ ...character, own: true }, v).marks, [{ word: "REPLACED FOR THIS POSE", tone: "ask" }]);
+  // A draft of the layer tried on this pose, or on no pose named; one
+  // tried on another pose is not this band's.
+  const drafted = (d) => bandLine(character, { ...v, layered: { ...layered, drafts: { "character:baker": d } } }).marks.map((m) => m.word);
+  assert.deepEqual(drafted({ text: "He is a baker.", cell: "R01" }), ["DRAFT"]);
+  assert.deepEqual(drafted("He is a baker."), ["DRAFT"]);
+  assert.deepEqual(drafted({ text: "He is a baker.", cell: "R02" }), []);
+  // The look's band also holds the character's look features.
+  assert.deepEqual(bandLine(look, { ...v, layered: { ...layered, drafts: { "character:baker:look_features": "hat" } } }).marks.map((m) => m.word), ["DRAFT"]);
+  // Older words are an approved pose's, for the layers that changed.
+  const older = { ...layered, older: ["character:baker"] };
+  assert.deepEqual(bandLine(character, { cell: "R03", approved: true, layered: older }).marks, [{ word: "OLDER WORDS", tone: "warn" }]);
+  assert.deepEqual(bandLine(global, { cell: "R03", approved: true, layered: older }).marks, []);
+  assert.deepEqual(bandLine(character, { cell: "R03", approved: false, layered: older }).marks, []);
+  // The parts a pose doesn't send: one line, each named with its mark.
+  assert.deepEqual(leftOutLine([{ slot: "scene.only", key: "scene:yard:only", why: "off" }, { slot: "ref.face", key: "ref:face", why: "not sent" }]), {
+    name: "SHARED PARTS THIS POSE DOESN'T SEND · 2", first: "",
+    marks: [{ word: "SCENE yard, ONLY LEFT OUT", tone: "ask" }, { word: "@FACE NOT SENT", tone: "" }],
+  });
+});
+
+test("a shared band is shut until the person opens it, and the pose's own two are open when they hold words", () => {
+  // Nothing remembered: every shared part is shut.
+  for (const slot of ["global", "character", "ref.look", "scene.only", "game_draws", "left_out", "box"]) assert.equal(bandOpen(slot, {}), false, slot);
+  // The pose's own sentence and additions: open with words, shut empty.
+  assert.equal(bandOpen("pose", {}, { own: true, text: "Pose: he kneads." }), true);
+  assert.equal(bandOpen("extra", {}, { own: true, text: "" }), false);
+  assert.equal(bandOpen("extra", {}, { own: true, text: "  \n" }), false);
+  // A press on a band's line is remembered for that part, on every pose
+  // of the kind; OPEN ALL is "*", and SHUT ALL forgets.
+  let mem = remembered({}, "character", true);
+  assert.deepEqual(mem, { character: true });
+  assert.equal(bandOpen("character", mem), true);
+  assert.equal(bandOpen("global", mem), false);
+  mem = remembered(mem, "character", false);
+  assert.equal(bandOpen("character", mem), false);
+  const all = { "*": true };
+  assert.equal(bandOpen("global", all), true);
+  assert.equal(bandOpen("extra", all, { own: true, text: "" }), true);
+  assert.equal(bandOpen("global", remembered(all, "global", false)), false, "one shut after OPEN ALL stays shut");
+  // The person's press on an own band of this pose wins over its words.
+  assert.equal(bandOpen("pose", {}, { own: true, text: "Pose: he kneads.", mine: false }), false);
+  assert.equal(bandOpen("extra", {}, { own: true, text: "", mine: true }), true);
+  // What is remembered is the tab's, never sent: the page's half names
+  // sessionStorage and no route for it.
+  const js = readFileSync(new URL("./pose-layers.js", import.meta.url), "utf8");
+  assert.ok(js.includes("sessionStorage.setItem(`gp-pose-folds:${kind}`"));
+  const fold = js.slice(js.indexOf("export function foldMemory"), js.indexOf("async function send"));
+  assert.ok(!fold.includes("fetch("), "opening a band sends nothing");
 });
