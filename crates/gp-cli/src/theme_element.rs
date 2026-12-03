@@ -102,7 +102,13 @@ pub enum ElementCmd {
     /// since a build, and what is wrong with any record. Exits 0; with
     /// --strict, 1 when a picture is none, differs, changed, or adopted
     /// and changed, or a record can't be read, has a fault or can't be
-    /// built. Writes nothing.
+    /// built. Writes nothing, but for a run with --run-scripts: for each
+    /// record whose scripts it ran and whose every output equals its
+    /// file, it adds a line of proof to elements/proved/ID.jsonl in the
+    /// source folder (the sha256 of the record, each script, each input
+    /// and each output, gp's version and when), which gp theme catalogue
+    /// and gp progress read to count the record without running it; a
+    /// run that differs while a proof holds adds a line that ends it.
     Check {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -599,6 +605,14 @@ struct Entry {
     /// `--run-scripts` was given: the class is by the record's hash.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     script_not_run: bool,
+    /// For a record with a script step that was not run: when a run of
+    /// `--run-scripts` proved it equal, while that proof holds
+    /// ([`crate::theme_proof`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proved: Option<String>,
+    /// Why the proof it has does not hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    proof_stale: Vec<String>,
 }
 
 /// A theme's pictures by class, and what else `check` says.
@@ -616,6 +630,9 @@ struct Inventory {
     since: Vec<String>,
     /// The scripts of the records not run for want of `--run-scripts`.
     scripts: Vec<ScriptToRun>,
+    /// Each record with a script step that was run, and whether every
+    /// output it made equals its file.
+    script_runs: Vec<(String, bool)>,
     records: Vec<Record>,
     /// art.txt's lines, each as its words.
     lines: Vec<Vec<String>>,
@@ -1139,20 +1156,41 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
     let mut built: BTreeMap<&str, Built> = BTreeMap::new();
     let mut since = Vec::new();
     let mut scripts: Vec<ScriptToRun> = Vec::new();
+    // The proof of each record whose scripts were not run, and how each
+    // run of a record's scripts came out.
+    let mut proofs: BTreeMap<&str, crate::theme_proof::Proof> = BTreeMap::new();
+    let mut script_runs: Vec<(String, bool)> = Vec::new();
     if run.build {
         for r in records
             .iter()
             .filter(|r| run.only.is_none_or(|id| r.id == id))
         {
+            let scripted = r.steps.iter().any(|s| matches!(s, Step::Script { .. }));
             match build_record(f, r, run.run_scripts) {
                 Build::Skipped(_) => {}
                 Build::NotRun(n) => {
                     since.extend(n.since.iter().map(|l| format!("{}: {l}", r.id)));
                     scripts.extend(n.scripts);
+                    proofs.insert(&r.id, crate::theme_proof::read(f, r));
                 }
-                Build::Failed(e) => problems.push(format!("{}: can't be built: {e}", r.id)),
+                Build::Failed(e) => {
+                    problems.push(format!("{}: can't be built: {e}", r.id));
+                    if scripted && run.run_scripts {
+                        script_runs.push((r.id.clone(), false));
+                    }
+                }
                 Build::Built(b) => {
                     since.extend(b.since.iter().map(|l| format!("{}: {l}", r.id)));
+                    if scripted {
+                        let equal = r.outputs.iter().all(|o| {
+                            let made = b.pictures.get(&o.from);
+                            let file = Rgba::load(&f.theme.join(&o.file)).ok();
+                            matches!((made, file), (Some(m), Some(s))
+                                if [m.width, m.height] == [s.width, s.height]
+                                    && theme_ops::diff(m, &s).pixels == 0)
+                        });
+                        script_runs.push((r.id.clone(), equal));
+                    }
                     built.insert(&r.id, *b);
                 }
             }
@@ -1216,6 +1254,14 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
                 sizes,
                 since: stale_now,
                 script_not_run: of.is_some_and(|(r, _)| scripts.iter().any(|s| s.element == r.id)),
+                proved: match of.and_then(|(r, _)| proofs.get(r.id.as_str())) {
+                    Some(crate::theme_proof::Proof::Holds(w)) => Some(w.clone()),
+                    _ => None,
+                },
+                proof_stale: match of.and_then(|(r, _)| proofs.get(r.id.as_str())) {
+                    Some(crate::theme_proof::Proof::Stale(why)) => why.clone(),
+                    _ => Vec::new(),
+                },
             }
         })
         .collect();
@@ -1248,6 +1294,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
         problems,
         since,
         scripts,
+        script_runs,
         records,
         lines,
     })
@@ -1328,8 +1375,9 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bo
                 (NONE, Some(_)) => format!("  {}\n", e.file),
                 (NONE, None) => format!("  {} (the file is not there)\n", e.file),
                 (RECORDED, _) if e.script_not_run => format!(
-                    "  {}  element {id}: its script was not run ({RUN_SCRIPTS} runs it)\n",
-                    e.file
+                    "  {}  element {id}: its script was not run ({RUN_SCRIPTS} runs it){}\n",
+                    e.file,
+                    proof_words(e)
                 ),
                 (ADOPTED, _) if kept_of(id).is_some() => format!(
                     "  {}  element {id}: kept as shipped by decision, {}\n",
@@ -1361,7 +1409,10 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bo
                     e.file,
                     short(now),
                     if e.script_not_run {
-                        format!("; its script was not run ({RUN_SCRIPTS} runs it)")
+                        format!(
+                            "; its script was not run ({RUN_SCRIPTS} runs it){}",
+                            proof_words(e)
+                        )
                     } else {
                         String::new()
                     }
@@ -1402,6 +1453,16 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bo
     let problems: Vec<String> = inv.problems.iter().filter(mine).cloned().collect();
     list("records with something wrong", &problems);
     t
+}
+
+/// What a picture's line says of its script record's proof: nothing when
+/// it has none.
+fn proof_words(e: &Entry) -> String {
+    match (&e.proved, e.proof_stale.is_empty()) {
+        (Some(w), _) => format!("; a run proved it equal {w}, and the proof holds"),
+        (None, false) => format!("; its proof is stale: {}", e.proof_stale.join("; ")),
+        (None, true) => String::new(),
+    }
 }
 
 /// The classes a check counts: all of them when records are run.
@@ -2718,6 +2779,11 @@ pub(crate) struct Classified {
     pub differs: Option<String>,
     /// Its record has a script step and was not run.
     pub script_not_run: bool,
+    /// For such a record: when a run of `--run-scripts` proved it equal,
+    /// while that proof holds ([`crate::theme_proof`]).
+    pub proved: Option<String>,
+    /// Why the proof it has does not hold.
+    pub proof_stale: Vec<String>,
     /// The art.txt lines that name the file, each by its words before it.
     pub feeds: Vec<String>,
     /// For a pose's picture: the cell made-from.txt names for the game
@@ -2802,6 +2868,8 @@ pub(crate) fn classified(
                 None => diff_words(&d),
             }),
             script_not_run: e.script_not_run,
+            proved: e.proved.clone(),
+            proof_stale: e.proof_stale.clone(),
             feeds: feeds_of(&inv.lines, &e.file),
             cell: (e.class == POSE)
                 .then(|| cells.get(&e.file).cloned())
@@ -2855,7 +2923,23 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                         .collect()
                 }
             };
-            let text = check_text(&inv, &entries, only.as_deref(), build);
+            let mut text = check_text(&inv, &entries, only.as_deref(), build);
+            // What each run of a record's scripts leaves for the readers
+            // that run none: a proof line, or the end of one.
+            let mut proofs = Vec::new();
+            for (id, equal) in &inv.script_runs {
+                if let Some(r) = inv.records.iter().find(|r| &r.id == id) {
+                    proofs.extend(crate::theme_proof::settle(&f, r, *equal)?);
+                }
+            }
+            if !proofs.is_empty() {
+                text.push_str(
+                    "proofs written (gp theme catalogue and gp progress read them, and run no script):\n",
+                );
+                proofs
+                    .iter()
+                    .for_each(|l| text.push_str(&format!("  {l}\n")));
+            }
             let counts: BTreeMap<&str, usize> = classes(build)
                 .iter()
                 .map(|c| (*c, entries.iter().filter(|e| e.class == *c).count()))
@@ -2881,6 +2965,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     "rebuild_checked": build,
                     "scripts_run": build && *run_scripts,
                     "scripts": inv.scripts.iter().filter(|s| only.as_deref().is_none_or(|id| s.element == id)).collect::<Vec<_>>(),
+                    "proofs": proofs,
                     "strict": strict,
                 }),
                 text,
@@ -5242,8 +5327,17 @@ mod tests {
              \x20 art/stamp.png  element stamp\n\
              \x20 art/swatch.png  element swatch\n\
              adopted (kept as it ships: gp can't make it again):\n\
-             \x20 art/plank.png  element plank\n"
+             \x20 art/plank.png  element plank\n\
+             proofs written (gp theme catalogue and gp progress read them, and run no script):\n\
+             \x20 stamp: its scripts gave its 1 file, and elements/proved/stamp.jsonl keeps the proof\n"
         );
+        // The run of the stamp's script left its proof, and the records
+        // with no script step have none.
+        let proofs: Vec<String> = fs::read_dir(crate::theme_proof::dir(&src))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(proofs, ["stamp.jsonl"]);
         for file in [
             "art/floor.png",
             "art/plank-left.png",

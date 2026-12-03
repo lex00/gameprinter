@@ -931,3 +931,324 @@ fn a_subject_is_a_theme_when_it_is_two_names() {
     fs::write(game.join("model.toml"), "").unwrap();
     assert_eq!(subject(game.to_str().unwrap()), None);
 }
+
+/// GitHub issue 101: a record with a script step counts while the proof
+/// a run left holds. The made-up theme's sign is made by a tiny stand-in
+/// script that copies one of two declared inputs, the right one unless a
+/// marker file outside the source folder is there. A run that differs
+/// writes no proof; an equal one writes one line, and then the catalogue
+/// (state complete, one more picture that can be made again) and the
+/// ladder (Building blocks, Rebuilds) count the sign with no script run,
+/// while check without the flag still classes it recorded and says the
+/// proof holds. A changed script, input, record or output each makes the
+/// proof stale, named as such, and put back it holds again. A run that
+/// differs while the proof holds adds a line that ends it. As an item
+/// with a new proof the sign is done in Items. No other record's row
+/// changes and no other record gets a proof.
+#[test]
+fn a_script_record_counts_while_its_proof_holds_and_each_change_makes_it_stale() {
+    let m = made();
+    fs::copy(m.theme.join("art/tile.png"), m.src.join("swatch.png")).unwrap();
+    let mark = m.games.join("other-pixels");
+    let script = m.src.join("scripts/sign/make.sh");
+    fs::write(
+        &script,
+        format!(
+            "if [ -f \"{}\" ]; then cp \"$GP_ELEMENT_IN/other.png\" sign.png; else cp \"$GP_ELEMENT_IN/sign.png\" sign.png; fi\n",
+            mark.display()
+        ),
+    )
+    .unwrap();
+    let kept = m.src.join("sign-kept.png");
+    fs::copy(m.theme.join("art/sign.png"), &kept).unwrap();
+    let mut sign = element::read(&m.src, "sign").unwrap();
+    let element::Step::Script {
+        run,
+        script_sha256,
+        inputs,
+        ..
+    } = &mut sign.steps[0]
+    else {
+        panic!("the sign's first step is its script");
+    };
+    *run = vec!["/bin/sh".into(), "scripts/sign/make.sh".into()];
+    *script_sha256 = element::sha_of(&fs::read(&script).unwrap());
+    let input = |name: &str, from: &str, file: &std::path::Path| element::ScriptInput {
+        name: name.to_owned(),
+        from: from.to_owned(),
+        sha256: element::sha_of(&fs::read(file).unwrap()),
+    };
+    *inputs = vec![
+        input("sign.png", "file:sign-kept.png", &kept),
+        input("other.png", "file:swatch.png", &m.src.join("swatch.png")),
+    ];
+    assert_eq!(element::problems(&sign), Vec::<String>::new());
+    element::write(&m.src, &sign).unwrap();
+
+    let check = |run_scripts: bool| {
+        let cmd = ElementCmd::Check {
+            game: G.into(),
+            theme: T.into(),
+            only: None,
+            strict: false,
+            no_build: false,
+            run_scripts,
+            src: Some(m.src.clone()),
+            theme_dir: Some(m.theme.clone()),
+        };
+        crate::theme_element::run(&cmd, &m.paths).unwrap()
+    };
+    let class_of = |o: &crate::Outcome, file: &str| {
+        o.json["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["file"] == file)
+            .map(|p| p["class"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    let cat = || crate::theme_catalogue::read(&m.paths, G, T, &m.theme, &m.src, None).unwrap();
+    let row = |v: &serde_json::Value, file: &str| {
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["file"] == file)
+            .cloned()
+            .unwrap()
+    };
+    let others = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["file"] != "art/sign.png")
+            .cloned()
+            .collect()
+    };
+    let proof = crate::theme_proof::path(&m.src, "sign");
+    let lines = || -> Vec<serde_json::Value> {
+        fs::read_to_string(&proof)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let sign_left = |l: &Ladder, key: &str| {
+        stage(l, key)
+            .not_done
+            .iter()
+            .find(|n| n.starts_with("art/sign.png"))
+            .cloned()
+    };
+
+    // No proof: recorded, and not counted.
+    let before = cat();
+    assert_eq!(row(&before, "art/sign.png")["state"], "recorded");
+    assert_eq!(before["remake"], 3);
+    let l = m.ladder();
+    assert_eq!(at(&l, "blocks"), (1, 2, false));
+    assert_eq!(at(&l, "rebuilds"), (3, 8, false));
+
+    // A run that gives other pixels writes none.
+    fs::write(&mark, "").unwrap();
+    let o = check(true);
+    assert_eq!(class_of(&o, "art/sign.png"), "differs");
+    assert_eq!(o.json["proofs"], json!([]));
+    assert!(!o.text.contains("proofs written"), "{}", o.text);
+    assert!(!crate::theme_proof::dir(&m.src).exists());
+
+    // An equal run writes one line, with every hash.
+    fs::remove_file(&mark).unwrap();
+    let o = check(true);
+    assert_eq!(class_of(&o, "art/sign.png"), "recipe");
+    assert!(
+        o.text.ends_with(
+            "proofs written (gp theme catalogue and gp progress read them, and run no script):\n  sign: its scripts gave its 1 file, and elements/proved/sign.jsonl keeps the proof\n"
+        ),
+        "{}",
+        o.text
+    );
+    let sha = |p: &std::path::Path| element::sha_of(&fs::read(p).unwrap());
+    let got = lines();
+    assert_eq!(got.len(), 1);
+    let at_ms = got[0]["at_ms"].as_u64().unwrap();
+    assert!(at_ms > 0);
+    assert_eq!(
+        got[0],
+        json!({
+            "format": "gp-element-proof 1",
+            "element": "sign",
+            "equal": true,
+            "record_sha256": sha(&element::record_path(&m.src, "sign")),
+            "scripts": [{"what": "the script scripts/sign/make.sh (step 1)", "sha256": sha(&script)}],
+            "inputs": [
+                {"what": "step 1's input sign.png (file:sign-kept.png)", "sha256": sha(&kept)},
+                {"what": "step 1's input other.png (file:swatch.png)", "sha256": sha(&m.src.join("swatch.png"))},
+            ],
+            "outputs": [{"what": "art/sign.png", "sha256": sha(&m.theme.join("art/sign.png"))}],
+            "gp": env!("CARGO_PKG_VERSION"),
+            "at_ms": at_ms,
+        })
+    );
+    let only: Vec<String> = fs::read_dir(crate::theme_proof::dir(&m.src))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(only, ["sign.jsonl"]);
+
+    // With no script run, the catalogue and the ladder count it, and no
+    // other record's row is another.
+    let words = format!(
+        "on {} with gp {}",
+        crate::theme_catalogue::when(at_ms),
+        env!("CARGO_PKG_VERSION")
+    );
+    let after = cat();
+    let r = row(&after, "art/sign.png");
+    assert_eq!(r["state"], "complete");
+    assert_eq!(r["check"], "recorded");
+    assert_eq!(
+        r["detail"],
+        json!([format!(
+            "its script was not run here: a run of gp theme element check --run-scripts proved it equal {words}, and its record, scripts, inputs and files are as they were then"
+        )])
+    );
+    assert_eq!(after["remake"], 4);
+    assert_eq!(others(&after), others(&before));
+    let l = m.ladder();
+    assert_eq!(at(&l, "blocks"), (2, 2, true));
+    assert_eq!(at(&l, "rebuilds"), (4, 8, false));
+    let o = check(false);
+    assert_eq!(class_of(&o, "art/sign.png"), "recorded");
+    assert!(
+        o.text.contains(&format!(
+            "  art/sign.png  element sign: its script was not run (--run-scripts runs it); a run proved it equal {words}, and the proof holds\n"
+        )),
+        "{}",
+        o.text
+    );
+    // A second equal run adds nothing.
+    let was = fs::read(&proof).unwrap();
+    assert_eq!(check(true).json["proofs"], json!([]));
+    assert_eq!(fs::read(&proof).unwrap(), was);
+
+    // Each of the four changes makes the proof stale, named as such, and
+    // put back, the proof holds again.
+    let record = element::record_path(&m.src, "sign");
+    let art = m.theme.join("art/sign.png");
+    let mut noted = sign.clone();
+    noted.note = "A note written after the run.".into();
+    let changes: [(&std::path::Path, Vec<u8>, &str); 4] = [
+        (
+            &script,
+            [fs::read(&script).unwrap(), b"# a later edit\n".to_vec()].concat(),
+            "its proof is stale: the script scripts/sign/make.sh (step 1) changed since it was proved: proved ",
+        ),
+        (
+            &kept,
+            fs::read(m.theme.join("art/wall.png")).unwrap(),
+            "its proof is stale: step 1's input sign.png (file:sign-kept.png) changed since it was proved: proved ",
+        ),
+        (
+            &record,
+            element::to_text(&noted).unwrap().into_bytes(),
+            "its proof is stale: the record elements/sign.toml changed since it was proved: proved ",
+        ),
+        (
+            &art,
+            fs::read(m.theme.join("art/wall.png")).unwrap(),
+            "its proof is stale: the output art/sign.png changed since it was proved: proved ",
+        ),
+    ];
+    for (file, bytes, want) in changes {
+        let good = fs::read(file).unwrap();
+        fs::write(file, bytes).unwrap();
+        let v = cat();
+        let r = row(&v, "art/sign.png");
+        assert_ne!(r["state"], "complete", "{want}");
+        let detail = r["detail"].to_string();
+        assert!(detail.contains(want), "{want}: {detail}");
+        assert_eq!(v["remake"], 3, "{want}");
+        let l = m.ladder();
+        assert_eq!(at(&l, "blocks"), (1, 2, false), "{want}");
+        let left = sign_left(&l, "blocks").unwrap();
+        assert!(left.contains(want), "{want}: {left}");
+        let o = check(false);
+        assert!(o.text.contains(want), "{want}: {}", o.text);
+        fs::write(file, good).unwrap();
+        assert_eq!(at(&m.ladder(), "blocks"), (2, 2, true), "{want}");
+        assert_eq!(fs::read(&proof).unwrap(), was, "{want}");
+    }
+
+    // A run that differs while the proof holds adds a line that ends it.
+    fs::write(&mark, "").unwrap();
+    let o = check(true);
+    assert_eq!(
+        o.json["proofs"],
+        json!([
+            "sign: its scripts gave other pixels, and elements/proved/sign.jsonl says its proof no longer holds"
+        ])
+    );
+    fs::remove_file(&mark).unwrap();
+    let got = lines();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1]["equal"], false);
+    assert!(fs::read(&proof).unwrap().starts_with(&was));
+    let r = row(&cat(), "art/sign.png");
+    assert_eq!(r["state"], "recorded");
+    let ended = r["detail"][1].as_str().unwrap().to_owned();
+    assert!(
+        ended.starts_with("its proof is stale: the last run of its scripts, on ")
+            && ended.ends_with(", gave other pixels than its files"),
+        "{ended}"
+    );
+    assert_eq!(at(&m.ladder(), "blocks"), (1, 2, false));
+    // Another differing run adds nothing more.
+    fs::write(&mark, "").unwrap();
+    assert_eq!(check(true).json["proofs"], json!([]));
+    fs::remove_file(&mark).unwrap();
+    assert_eq!(lines().len(), 2);
+
+    // The sign as an item: it is not done in Items until a run proves it
+    // again, and the step is that run.
+    sign.class = Some(element::Class::Item);
+    element::write(&m.src, &sign).unwrap();
+    let mut shelf = element::read(&m.src, "shelf").unwrap();
+    shelf.class = None;
+    element::write(&m.src, &shelf).unwrap();
+    m.adopt_the_rest();
+    m.guest_lacks_only_gp();
+    let l = m.ladder();
+    assert_eq!(at(&l, "items"), (1, 2, false));
+    let left = sign_left(&l, "items").unwrap();
+    assert!(
+        left.starts_with(
+            "art/sign.png (element sign): its record is recorded: its script was not run: gp theme element check --run-scripts runs it; its proof is stale: the last run of its scripts, on "
+        ),
+        "{left}"
+    );
+    assert_eq!(first(&l), "items");
+    let n = next(&l);
+    assert_eq!(
+        n.cli.as_deref(),
+        Some("gp theme element check mosshop hilltop --only sign --run-scripts")
+    );
+    assert!(n.says.contains("asks for the person's yes"), "{}", n.says);
+    assert!(
+        n.why.starts_with(
+            "1 of 2 item pictures can be made again or are kept by decision; the first that is neither is art/sign.png: its record is recorded: "
+        ),
+        "{}",
+        n.why
+    );
+    assert_eq!(check(true).json["proofs"].as_array().unwrap().len(), 1);
+    assert_eq!(lines().len(), 3);
+    let l = m.ladder();
+    assert_eq!(at(&l, "items"), (2, 2, true));
+    assert_eq!(
+        stage(&l, "items").notes,
+        ["1 is made by a record with no prompt that, run again, gives the file, and counted done"]
+    );
+    assert_eq!(at(&l, "blocks"), (1, 1, true));
+}

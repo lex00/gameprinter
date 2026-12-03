@@ -433,7 +433,8 @@ pub const TABLE: &[Row] = &[
     // (the theme's art.txt, made-from.txt, pictures and element records,
     // and the poses' records in the run folder) and runs the records'
     // closed steps as check does. It has no --run-scripts, so it starts
-    // no process, and writes nothing.
+    // no process, and writes nothing. A script record's proof
+    // (elements/proved) is read and its files hashed, which runs nothing.
     r("theme catalogue", J, Read),
     r("theme character", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme check", J, Read),
@@ -477,7 +478,10 @@ pub const TABLE: &[Row] = &[
     // records, and runs each record's closed steps again to hold its
     // result against the file; writes nothing to the theme or its source
     // folder and starts no process. With --run-scripts it runs the
-    // records' scripts too, and needs the person's yes as build does.
+    // records' scripts too, and needs the person's yes as build does;
+    // that run adds lines to a script record's proof in the source
+    // folder (elements/proved/ID.jsonl, a new file or added lines only,
+    // which the net lets stand).
     r(
         "theme element check",
         J,

@@ -741,18 +741,43 @@ fn element_row(row: &mut Row, p: &Classified, r: &Record, c: &Classes) {
             row.detail.extend(p.differs.clone());
             State::Differs
         }
-        class::RECORDED => {
-            row.detail.push(if p.script_not_run {
-                "its script was not run: gp theme element check --run-scripts runs it".to_owned()
-            } else {
-                "its record could not be built".to_owned()
-            });
-            State::Recorded
+        // A script is not run here. Its record counts as one that gives
+        // the file exactly while a run's proof holds (crate::theme_proof),
+        // whatever hash the record keeps: the proof names the file's own.
+        class::RECORDED | class::CHANGED if p.script_not_run && p.proved.is_some() => {
+            row.detail.push(format!(
+                "its script was not run here: a run of gp theme element check --run-scripts proved it equal {}, and its record, scripts, inputs and files are as they were then",
+                p.proved.as_deref().unwrap_or_default()
+            ));
+            State::Complete
         }
+        class::RECORDED => match p.script_not_run {
+            true => {
+                row.detail.push(
+                    "its script was not run: gp theme element check --run-scripts runs it"
+                        .to_owned(),
+                );
+                row.detail.extend(
+                    p.proof_stale
+                        .iter()
+                        .map(|s| format!("its proof is stale: {s}")),
+                );
+                State::Recorded
+            }
+            false => {
+                row.detail.push("its record could not be built".to_owned());
+                State::Recorded
+            }
+        },
         class::CHANGED => {
             row.detail.push(format!(
                 "the file's bytes are not the record's (recorded {recorded}, the file is {now}), and its record was not run"
             ));
+            row.detail.extend(
+                p.proof_stale
+                    .iter()
+                    .map(|s| format!("its proof is stale: {s}")),
+            );
             State::Differs
         }
         class::ADOPTED_CHANGED => {

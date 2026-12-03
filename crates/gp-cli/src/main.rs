@@ -232,6 +232,7 @@ mod theme_pieces;
 mod theme_play;
 mod theme_pose;
 mod theme_prompts;
+mod theme_proof;
 mod theme_publish;
 mod theme_run;
 mod theme_runway;

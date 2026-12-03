@@ -432,19 +432,40 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
     })
 }
 
-/// Items: every item's picture has a prompt record that is approved, or
-/// is kept as shipped by decision.
+/// Items: every item's picture can be made again from its record by any
+/// road, or is kept as shipped by decision. The roads: a prompt record
+/// that is approved, and a record with no prompt that, run again, gives
+/// the file (the catalogue's state complete: a drawn or derived record,
+/// or a script record whose proof holds, [`crate::theme_proof`]). A
+/// prompt record counts by its approval alone, as it did.
 fn items(g: &str, t: &str, cat: &Cat) -> Stage {
-    let q = "does every item have a prompt record that is approved?";
+    let q = "can every item's picture be made again from its record, or is it kept by decision?";
     let all: Vec<&Pic> = cat.rows.iter().filter(|r| r.class == "item").collect();
     let kept = all.iter().filter(|r| r.state == KEPT).count();
-    let lacks = |r: &Pic| match (r.source.kind == "prompt", r.approved) {
-        _ if r.state == KEPT => String::new(),
-        (false, _) => format!("its record's source is {}, not a prompt", r.source.kind),
-        (true, false) => "its prompt record is not approved".to_owned(),
-        (true, true) => String::new(),
+    let lacks = |r: &Pic| {
+        let detail = || {
+            if r.detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", r.detail.join("; "))
+            }
+        };
+        match (r.source.kind.as_str(), r.approved) {
+            _ if r.state == KEPT => String::new(),
+            ("prompt", true) => String::new(),
+            ("prompt", false) => "its prompt record is not approved".to_owned(),
+            _ if r.state == "complete" => String::new(),
+            ("adopted" | "none", _) => {
+                format!("its record's source is {}, not a prompt", r.source.kind)
+            }
+            _ => format!("its record is {}{}", r.state, detail()),
+        }
     };
     let left: Vec<&&Pic> = all.iter().filter(|r| !lacks(r).is_empty()).collect();
+    let proved = all
+        .iter()
+        .filter(|r| r.state == "complete" && r.source.kind != "prompt")
+        .count();
     let mut s = Stage::counted(
         "items",
         name_of("items"),
@@ -458,6 +479,12 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
     if all.is_empty() {
         s = s.note("no picture is classed item");
     }
+    if proved > 0 {
+        s = s.note(format!(
+            "{} made by a record with no prompt that, run again, gives the file, and counted done",
+            plural(proved, "is", "are")
+        ));
+    }
     if kept > 0 {
         s = s.note(kept_note(kept));
     }
@@ -465,7 +492,7 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
         let first = left[0];
         let id = first.element.as_deref().unwrap_or("ID");
         let why = format!(
-            "{} of {} have an approved prompt record; the first that does not is {}: {}.",
+            "{} of {} can be made again or are kept by decision; the first that is neither is {}: {}.",
             all.len() - left.len(),
             plural(all.len(), "item picture", "item pictures"),
             first.file,
@@ -477,8 +504,8 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
         let make = format!(
             "gp theme element generate {g} {t} {id}, then gp theme element candidates {g} {t} {id}, then gp theme element approve {g} {t} {id} --write"
         );
-        if first.source.kind == "prompt" {
-            Next {
+        match (first.source.kind.as_str(), first.state.as_str()) {
+            ("prompt", _) => Next {
                 who: Who::Agent,
                 says: format!(
                     "Make item {id} from its prompt record and approve a candidate. The paid call asks for the person's yes."
@@ -486,9 +513,28 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
                 why,
                 cli: Some(make),
                 page: None,
-            }
-        } else {
-            Next {
+            },
+            ("script", "recorded") => Next {
+                who: Who::Agent,
+                says: format!(
+                    "Run item {id}'s record with its script, so the check can say whether it still gives the file and keep the proof. The call asks for the person's yes, since it runs a program."
+                ),
+                why,
+                cli: Some(format!(
+                    "gp theme element check {g} {t} --only {id} --run-scripts"
+                )),
+                page: None,
+            },
+            ("script" | "steps", _) => Next {
+                who: Who::Agent,
+                says: format!(
+                    "See how item {id}'s record differs from its file, then fix the record, or write the record's result with --write."
+                ),
+                why,
+                cli: Some(format!("gp theme element build {g} {t} {id}")),
+                page: None,
+            },
+            _ => Next {
                 who: Who::Agent,
                 says: format!(
                     "Give item {id} a prompt record in place of the one it has (gp refuses an id that has a record, so take that one away first), then make it and approve a candidate. The paid call asks for the person's yes."
@@ -499,7 +545,7 @@ fn items(g: &str, t: &str, cat: &Cat) -> Stage {
                     first.file
                 )),
                 page: None,
-            }
+            },
         }
     })
 }
@@ -551,7 +597,7 @@ fn blocks(g: &str, t: &str, cat: &Cat) -> Stage {
             Next {
                 who: Who::Agent,
                 says: format!(
-                    "Run element {id}'s record with its script, so the check can say whether it still gives the file. The call asks for the person's yes, since it runs a program."
+                    "Run element {id}'s record with its script, so the check can say whether it still gives the file and keep the proof. The call asks for the person's yes, since it runs a program."
                 ),
                 why,
                 cli: Some(format!("gp theme element check {g} {t} --only {id} --run-scripts")),
