@@ -1054,6 +1054,25 @@ fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
     ))
 }
 
+/// Whether the call of card `a` was asked again in a newer card of
+/// `cards` (the same key: the same command with the same arguments, such
+/// as a gate on a patch file made again on the new tip). Then its failure
+/// is taken up, as a row's is when the row takes its card back, and the
+/// newer card's own end is what to watch (row
+/// trouble-card-failed-in-the-last-hour-fail-patch-4257db: a card with no
+/// row failed on a merge conflict, its maker asked again with the patch
+/// rebased, and health still named the first for an hour).
+fn asked_again(a: &Value, cards: &[Value]) -> bool {
+    let made = a["made_ms"].as_u64().unwrap_or(0);
+    a["key"].as_str().is_some_and(|k| {
+        cards.iter().any(|b| {
+            b["key"].as_str() == Some(k)
+                && b["id"] != a["id"]
+                && b["made_ms"].as_u64().unwrap_or(0) > made
+        })
+    })
+}
+
 /// The loop's health (`gp loop health`): each check's line, OK or PROBLEM
 /// with how to fix it, and the count of problems. A problem the check
 /// before printed too, a minute or more ago, is filed as a tools row of the
@@ -1531,16 +1550,17 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     }
     // The yes cards: taken within a minute, and none failing.
     let mut waiting = 0;
-    for a in gp_mcp::asks::all(home) {
-        match yes_card_line(&a, now) {
+    let cards = gp_mcp::asks::all(home);
+    for a in &cards {
+        match yes_card_line(a, now) {
             Some(Ok(l)) => ok(&mut lines, l),
             Some(Err(p)) => bad(&mut lines, &mut problems, p),
             None => {}
         }
-        if let Some(p) = failed_card_problem(&a, now) {
+        if let Some(p) = failed_card_problem(a, now).filter(|_| !asked_again(a, &cards)) {
             bad(&mut lines, &mut problems, p);
         }
-        if gp_mcp::asks::is_open(&a, now) {
+        if gp_mcp::asks::is_open(a, now) {
             waiting += 1;
         }
     }
@@ -2692,6 +2712,51 @@ mod tests {
             failed_card_problem(&json_tail, now).as_deref(),
             Some("Card c3 failed in the last hour: the train was stopped")
         );
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-fail-patch-4257db: a gate
+    /// card with no row failed on a three-way merge conflict, and its maker
+    /// asked the same call again with the patch made on the new tip. The
+    /// first card is no problem once the newer one is there; a card of
+    /// another call, or the newer card's own failure, still is.
+    #[test]
+    fn a_failed_card_asked_again_is_no_problem() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let now = gp_mcp::asks::now_ms();
+        let dir = gp_mcp::asks::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let card = |id: &str, key: &str, made: u64, ran: Value| {
+            let a = json!({"id": id, "command": "tool gate", "game": null, "key": key,
+                "argv": ["--patch", "/w/fix.patch", "--onto", "main"],
+                "made_ms": made, "state": "used", "row_settled": true, "ran": ran});
+            std::fs::write(dir.join(format!("{id}.json")), a.to_string()).unwrap();
+        };
+        let conflict = json!({"state": "failed", "done_ms": now - 5000, "lines": [
+            "FAIL (patch): a three-way merge conflicts in docs/page.md", "(ran in /g)"]});
+        card("1-first", "k1", now - 9000, conflict.clone());
+        card("1-other", "k2", now - 9500, conflict.clone());
+        let failed = |id: &str| {
+            let cards = gp_mcp::asks::all(home);
+            let a = cards.iter().find(|a| a["id"] == json!(id)).unwrap().clone();
+            failed_card_problem(&a, now).filter(|_| !asked_again(&a, &cards))
+        };
+        // Alone, it is the loop's problem (no row took it).
+        assert!(failed("1-first").is_some());
+        // The same call asked again, running: the first is taken up.
+        card(
+            "2-again",
+            "k1",
+            now - 2000,
+            json!({"state": "running", "at_ms": now - 1000}),
+        );
+        assert_eq!(failed("1-first"), None);
+        // Another call's failure is still named.
+        assert!(failed("1-other").is_some());
+        // The newer card failing is a problem of its own.
+        card("2-again", "k1", now - 2000, conflict.clone());
+        assert!(failed("2-again").is_some());
+        assert_eq!(failed("1-first"), None);
     }
 
     /// Row trouble-card-failed-in-the-last-hour-it-stands-534e39: a card
