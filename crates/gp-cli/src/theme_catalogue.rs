@@ -389,6 +389,14 @@ struct Report {
     /// Why no run folder was read, when none was.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     run_note: String,
+    /// Where that run folder is: `source` (the theme's source folder's
+    /// pose-run), `home` (the theme has none there) or `named` (--run).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    run_place: String,
+    /// One line when the source's pose run was read and the home's run
+    /// folder has more approved poses than it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    source_behind: String,
     /// How many pictures art.txt draws, before any filter.
     pictures: usize,
     by_class: BTreeMap<String, usize>,
@@ -403,6 +411,15 @@ struct Report {
     /// record keeps ([`State::Kept`]): counted, and not made again.
     #[serde(default)]
     kept: usize,
+    /// How many poses of the run have a record that keeps a decision that
+    /// the approved picture stays (`[kept]`, `gp theme pose keep`),
+    /// standing or not, whether or not art.txt draws a picture of theirs:
+    /// 0 when no run folder was read.
+    #[serde(default)]
+    pose_decisions: usize,
+    /// How many of those decisions no longer stand ([`pose::standing`]).
+    #[serde(default)]
+    pose_decisions_fallen: usize,
     /// The filters given, in words; empty with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filters: Vec<String>,
@@ -418,7 +435,7 @@ struct Report {
 }
 
 fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(12)]
+    gp_mcp::pose::sha12(sha)
 }
 
 /// A time in ms since the epoch as `2026-12-02 14:05 UTC`.
@@ -441,35 +458,54 @@ pub(crate) fn when(ms: u64) -> String {
     )
 }
 
-/// The run folder the poses are read from: the copy named, else the
-/// home's (as `gp theme pose recipe-check` finds it), else the copy an
-/// approval keeps in the theme's source folder. None, with why, when
-/// there is none.
-fn run_of(
+/// The place a run folder read without `--run` is: the theme's source.
+pub(crate) const PLACE_SOURCE: &str = "source";
+/// The place a run folder read without `--run` is: the home.
+pub(crate) const PLACE_HOME: &str = "home";
+/// The place of a run folder `--run` names.
+pub(crate) const PLACE_NAMED: &str = "named";
+
+/// What a reader says when it read the poses in the home: the theme's
+/// source keeps no pose run, so nothing read is in the games repo.
+pub(crate) fn home_words(run: &Path, src_run: &Path) -> String {
+    format!(
+        "the poses were read in the home's run folder, {}: the theme's source keeps no pose run ({} is not there), so no pose of the theme has landed and none of this is in the games repo",
+        run.display(),
+        src_run.display()
+    )
+}
+
+/// The run folder the poses are read from, with its place: the copy
+/// named, else the one the theme's source folder keeps (`pose-run`),
+/// which is the truth for approved poses and their decisions (GitHub
+/// issue 129), else the home's, for a theme no pose of which has landed.
+/// None, with why, when there is none.
+pub(crate) fn run_of(
     paths: &Paths,
     game: &str,
     theme: &str,
     named: Option<&PathBuf>,
     src: &Path,
-) -> (Option<PathBuf>, String) {
+) -> (Option<PathBuf>, String, &'static str) {
     let there = |p: &Path| fs::exists(p).unwrap_or(false);
     if let Some(d) = named {
         return if there(d) {
-            (Some(d.clone()), String::new())
+            (Some(d.clone()), String::new(), PLACE_NAMED)
         } else {
-            (None, format!("{} is not there", d.display()))
+            (None, format!("{} is not there", d.display()), "")
         };
     }
     let home = pose::run_dir(&paths.home, game, theme);
-    let copy = src.join("pose-run");
-    if there(&home) {
-        (Some(home), String::new())
-    } else if there(&copy) {
-        (Some(copy), String::new())
+    let copy = pose::source_run(src);
+    if pose::has_source_run(src) {
+        (Some(copy), String::new(), PLACE_SOURCE)
+    } else if there(&home) {
+        (Some(home), String::new(), PLACE_HOME)
     } else {
         (
             None,
-            format!("neither {} nor {} is there", home.display(), copy.display()),
+            format!("neither {} nor {} is there", copy.display(), home.display()),
+            "",
         )
     }
 }
@@ -491,17 +527,25 @@ fn pose_cell(from: &str) -> Option<&str> {
 /// Every `from` a record takes a picture by: its derived inputs, its
 /// prompt's references and its script steps' declared inputs.
 pub(crate) fn froms(r: &Record) -> Vec<(String, &str)> {
-    let mut out: Vec<(String, &str)> = Vec::new();
+    takes(r).into_iter().map(|(w, f, _)| (w, f)).collect()
+}
+
+/// [`froms`], each with the sha256 the record keeps for the picture it
+/// took (`unknown` where it kept none).
+pub(crate) fn takes(r: &Record) -> Vec<(String, &str, &str)> {
+    let mut out: Vec<(String, &str, &str)> = Vec::new();
     match &r.source {
-        element::Source::Derived(d) => out.extend(
-            d.inputs
-                .iter()
-                .map(|i| (format!("input {}", i.name), i.from.as_str())),
-        ),
+        element::Source::Derived(d) => out.extend(d.inputs.iter().map(|i| {
+            (
+                format!("input {}", i.name),
+                i.from.as_str(),
+                i.sha256.as_str(),
+            )
+        })),
         element::Source::Prompt(p) => out.extend(
             p.references
                 .iter()
-                .map(|x| (format!("@{}", x.tag), x.from.as_str())),
+                .map(|x| (format!("@{}", x.tag), x.from.as_str(), x.sha256.as_str())),
         ),
         _ => {}
     }
@@ -511,7 +555,13 @@ pub(crate) fn froms(r: &Record) -> Vec<(String, &str)> {
                 inputs
                     .iter()
                     .filter(|i| !i.from.starts_with("picture:"))
-                    .map(|i| (format!("script input {}", i.name), i.from.as_str())),
+                    .map(|i| {
+                        (
+                            format!("script input {}", i.name),
+                            i.from.as_str(),
+                            i.sha256.as_str(),
+                        )
+                    }),
             );
         }
     }
@@ -1092,6 +1142,17 @@ fn row_text(r: &Row) -> String {
     t
 }
 
+/// The head line that counts the poses kept as approved by decision:
+/// `all` poses whose record keeps one, and how many of those decisions
+/// stand no longer (`fallen`).
+fn pose_decisions_line(all: usize, fallen: usize) -> String {
+    format!(
+        "{all} {} kept as approved by decision; {fallen} of those decisions no longer {}\n",
+        if all == 1 { "pose" } else { "poses" },
+        if fallen == 1 { "stands" } else { "stand" }
+    )
+}
+
 /// What `gp theme catalogue` prints.
 fn text(rep: &Report) -> String {
     let n = |m: &BTreeMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
@@ -1134,7 +1195,20 @@ fn text(rep: &Report) -> String {
         }
     ));
     t.push_str(&format!("{} kept as shipped by decision\n", rep.kept));
+    t.push_str(&pose_decisions_line(
+        rep.pose_decisions,
+        rep.pose_decisions_fallen,
+    ));
     t.push_str(&match &rep.run {
+        Some(run) if rep.run_place == PLACE_HOME => format!(
+            "poses read from {}\n{}\n",
+            run.display(),
+            home_words(run, &pose::source_run(&rep.src))
+        ),
+        // The source is read though the home has approved more.
+        Some(run) if !rep.source_behind.is_empty() => {
+            format!("poses read from {}\n{}\n", run.display(), rep.source_behind)
+        }
         Some(run) => format!("poses read from {}\n", run.display()),
         None => format!(
             "no run folder was read, so nothing is known of the poses: {}\n",
@@ -1178,8 +1252,16 @@ fn text(rep: &Report) -> String {
 pub fn run(a: &CatalogueArgs, paths: &Paths) -> Result<Outcome> {
     let c =
         crate::theme_element::classified(&a.game, &a.theme, a.theme_dir.as_ref(), a.src.as_ref())?;
-    let (run, run_note) = run_of(paths, &a.game, &a.theme, a.run.as_ref(), &c.src);
+    let (run, run_note, run_place) = run_of(paths, &a.game, &a.theme, a.run.as_ref(), &c.src);
     let all = rows(&c, run.as_deref(), &run_note);
+    let source_behind = match &run {
+        Some(r) if run_place == PLACE_SOURCE => {
+            pose::source_behind_words(r, &pose::run_dir(&paths.home, &a.game, &a.theme))
+                .unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    let decisions = run.as_deref().map(pose::decisions).unwrap_or_default();
     let by_class = ClassOf::ALL
         .iter()
         .map(|k| {
@@ -1214,12 +1296,16 @@ pub fn run(a: &CatalogueArgs, paths: &Paths) -> Result<Outcome> {
         src: c.src.clone(),
         run,
         run_note,
+        run_place: run_place.to_owned(),
+        source_behind,
         pictures: all.len(),
         by_class,
         by_state,
         remake: all.iter().filter(|r| r.state == State::Complete).count(),
         remake_noted: all.iter().filter(|r| r.lacks_only_gp).count(),
         kept: all.iter().filter(|r| r.state == State::Kept).count(),
+        pose_decisions: decisions.len(),
+        pose_decisions_fallen: decisions.iter().filter(|(_, s)| !s.stands()).count(),
         filters,
         group_by: a.group_by,
         groups: a.group_by.map(|by| groups(by, &shown)).unwrap_or_default(),
@@ -1764,8 +1850,13 @@ pub(crate) mod tests {
         );
         assert_eq!(head[5], "0 kept as shipped by decision");
         assert_eq!(rep.kept, 0);
-        let head: Vec<&str> = o.text.lines().skip(1).take(6).collect();
-        assert_eq!(head[5], format!("poses read from {}", run.display()));
+        let head: Vec<&str> = o.text.lines().skip(1).take(7).collect();
+        assert_eq!(
+            head[5],
+            "0 poses kept as approved by decision; 0 of those decisions no longer stand"
+        );
+        assert_eq!((rep.pose_decisions, rep.pose_decisions_fallen), (0, 0));
+        assert_eq!(head[6], format!("poses read from {}", run.display()));
         assert_eq!((rep.remake, rep.remake_noted), (2, 0));
         assert_eq!(rep.by_class["block"], 2);
         assert_eq!(rep.by_state["recorded"], 1);
@@ -2200,7 +2291,11 @@ pub(crate) mod tests {
         assert_eq!(guest.stale.len(), 1, "{:?}", guest.stale);
         assert!(!guest.kept_approved && !guest.recipe_kept);
         assert!(guest.kept_stale.is_empty());
-        assert!(!before.text.contains("kept as approved"), "{}", before.text);
+        assert!(
+            !before.text.contains("kept as approved by decision, by"),
+            "{}",
+            before.text
+        );
 
         // Kept as approved, against that: its row says the decision, the
         // stale reason is what it was decided against, and its state and
@@ -2303,6 +2398,111 @@ pub(crate) mod tests {
             ))
         );
         assert_eq!(other.stale, Vec::<String>::new());
+    }
+
+    /// GitHub issue 128: a head line counts the poses whose record keeps
+    /// the decision that the approved picture stays, and how many of
+    /// those decisions no longer stand, over the whole run whatever the
+    /// filters; the JSON has the two numbers, and both are 0 when no run
+    /// folder is read.
+    #[test]
+    fn the_head_counts_the_poses_kept_as_approved_and_the_decisions_that_fell() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let p = paths(d.path());
+        let counted = |a: &CatalogueArgs, line: &str, all: u64, fallen: u64| {
+            let o = super::run(a, &p).unwrap();
+            assert!(o.text.contains(&format!("\n{line}\n")), "{}", o.text);
+            assert_eq!(o.json["pose_decisions"], all, "{}", o.text);
+            assert_eq!(o.json["pose_decisions_fallen"], fallen, "{}", o.text);
+            assert_eq!(text(&report(&o)), o.text);
+        };
+        let a = args(&theme, &src, &run);
+        let keep = |cell: &str| {
+            pose::keep(
+                &run,
+                &[cell.to_owned()],
+                "owner",
+                "2026-12-02",
+                "The approved one reads better.",
+                true,
+            )
+            .unwrap();
+        };
+        counted(
+            &a,
+            "0 poses kept as approved by decision; 0 of those decisions no longer stand",
+            0,
+            0,
+        );
+        keep("R02");
+        counted(
+            &a,
+            "1 pose kept as approved by decision; 0 of those decisions no longer stand",
+            1,
+            0,
+        );
+        keep("R01");
+        counted(
+            &a,
+            "2 poses kept as approved by decision; 0 of those decisions no longer stand",
+            2,
+            0,
+        );
+        // The line is of the whole run, whatever the filters leave.
+        let mut stale = args(&theme, &src, &run);
+        stale.stale = true;
+        counted(
+            &stale,
+            "2 poses kept as approved by decision; 0 of those decisions no longer stand",
+            2,
+            0,
+        );
+        // R01 picks another picture: its own decision is about the
+        // earlier one, and R02's was made against R01's earlier pick.
+        let mut look = pose::read(&run, "R01").unwrap();
+        look.picked = "b".repeat(64);
+        pose::write(&run, &look).unwrap();
+        counted(
+            &a,
+            "2 poses kept as approved by decision; 2 of those decisions no longer stand",
+            2,
+            2,
+        );
+        pose::unkeep(&run, &["R01".to_owned()], true).unwrap();
+        counted(
+            &a,
+            "1 pose kept as approved by decision; 1 of those decisions no longer stands",
+            1,
+            1,
+        );
+        // R02 opened again: its record still holds the table, and it is
+        // no pose kept as approved, so it is counted nowhere, as
+        // recipe-check lists no pose that is not approved.
+        let mut open = pose::read(&run, "R02").unwrap();
+        assert!(open.kept.is_some());
+        open.approved = false;
+        pose::write(&run, &open).unwrap();
+        counted(
+            &a,
+            "0 poses kept as approved by decision; 0 of those decisions no longer stand",
+            0,
+            0,
+        );
+        assert!(
+            pose::recipe_check(&run)
+                .iter()
+                .all(|c| c.cell != "R02" && c.kept.is_none() && c.kept_fallen.is_none())
+        );
+        // No run folder: nothing is known of the poses, and none is
+        // counted.
+        let none = args(&theme, &src, &d.path().join("no-such-run"));
+        counted(
+            &none,
+            "0 poses kept as approved by decision; 0 of those decisions no longer stand",
+            0,
+            0,
+        );
     }
 
     /// An approved pose is stale when a shared layer its recipe names
@@ -2412,20 +2612,42 @@ pub(crate) mod tests {
             o.text.lines().nth(3),
             Some("1 of 8 pictures can be made again from what is kept")
         );
-        // With no --run, the home's run folder is read, as recipe-check
-        // finds it, else the copy in the source folder.
+        // With no --run, the home's run folder is read for a theme whose
+        // source keeps no pose run, and the text says so; the source's
+        // pose run is read when it is there, whatever the home has
+        // (GitHub issue 129).
         let mut a = args(&theme, &src, &run);
         a.run = None;
         let rep = report(&super::run(&a, &p).unwrap());
         assert_eq!(rep.run, None);
-        let copy = src.join("pose-run");
-        fs::create_dir_all(&copy).unwrap();
-        let rep = report(&super::run(&a, &p).unwrap());
-        assert_eq!(rep.run, Some(copy));
         let home = pose::run_dir(&p.home, "mosshop", "hilltop");
         fs::create_dir_all(&home).unwrap();
-        let rep = report(&super::run(&a, &p).unwrap());
-        assert_eq!(rep.run, Some(home));
+        let o = super::run(&a, &p).unwrap();
+        let rep = report(&o);
+        assert_eq!((rep.run, rep.run_place.as_str()), (Some(home), PLACE_HOME));
+        assert!(
+            o.text.contains(
+                "\nthe poses were read in the home's run folder, "
+            ) && o.text.contains(
+                "is not there), so no pose of the theme has landed and none of this is in the games repo\n"
+            ),
+            "{}",
+            o.text
+        );
+        // A folder with no pose's record is no pose run: the home is
+        // still read.
+        let copy = pose::source_run(&src);
+        fs::create_dir_all(copy.join("poses")).unwrap();
+        fs::write(copy.join(".keep"), "").unwrap();
+        assert_eq!(report(&super::run(&a, &p).unwrap()).run_place, PLACE_HOME);
+        fs::write(copy.join("poses/Z99.toml"), "cell = \"Z99\"\n").unwrap();
+        let o = super::run(&a, &p).unwrap();
+        let rep = report(&o);
+        assert_eq!(
+            (rep.run, rep.run_place.as_str()),
+            (Some(copy), PLACE_SOURCE)
+        );
+        assert!(!o.text.contains("home's run folder"), "{}", o.text);
     }
 
     /// `gp theme element check` on the same theme prints what it printed

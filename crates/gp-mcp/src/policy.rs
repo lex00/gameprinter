@@ -286,12 +286,29 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("theme look item", DRY_RUN),
 ];
 
-/// Whether a call of `path` gives a flag that makes it write nothing
-/// ([`READS_WITH`]).
+/// The writes that write only with a flag: without any of its flags the
+/// command writes nothing, as its help says, and the call is decided as a
+/// read, by gp_run and in an agent's or a worker's shell alike. With one,
+/// the command's row holds. Each command here has the plain `write` rule.
+pub const WRITES_WITH: &[(&str, &[&str])] = &[
+    // Without --write it draws each picture in a folder of the system's
+    // own for the length of the call and compares hashes.
+    ("theme pose refs", &["write"]),
+    // Without --write it reads both run folders and lists what it would
+    // carry.
+    ("theme pose land", &["write"]),
+];
+
+/// Whether a call of `path` writes nothing by its flags: it gives a flag
+/// that makes it write nothing ([`READS_WITH`]), or none of the flags it
+/// writes with ([`WRITES_WITH`]).
 pub fn reads_with(path: &str, given: &dyn Fn(&str) -> bool) -> bool {
     READS_WITH
         .iter()
         .any(|(p, flags)| *p == path && flags.iter().any(|f| given(f)))
+        || WRITES_WITH
+            .iter()
+            .any(|(p, flags)| *p == path && !flags.iter().any(|f| given(f)))
 }
 
 /// Whether a call of `row`'s command writes nothing: its rule is `read`, or
@@ -508,6 +525,21 @@ pub const TABLE: &[Row] = &[
     // With --write adds one new record to the theme's source folder,
     // never over one that is there; without it, prints it.
     r("theme element new", J, Write),
+    // With --write puts the hash of a pose's picked picture in place of
+    // an earlier one in the `from` of records' pose inputs
+    // (GAME/themes/NAME-src/elements, in the games checkout) and changes
+    // no other byte. That is a change to a file that is there, so --write
+    // needs the person's yes; the card shows the plan, the same call
+    // without --write, whose JSON lists each input's old and new hash
+    // under `replaces`, and the yes holds only while that list is the
+    // same. Without --write it writes nothing and lists, a read, so an
+    // agent sees which records wait with no card. It builds no picture,
+    // makes no call and runs no script.
+    r(
+        "theme element repoint",
+        J,
+        Rule::AskWith(Ask::Replace, &["write"], Base::Read),
+    ),
     // Reads one element's record.
     r("theme element show", J, Read),
     r("theme fetch", O, DOWNLOAD),
@@ -545,11 +577,17 @@ pub const TABLE: &[Row] = &[
     r("theme picture propose", J, Read),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // Reads the poses' records, the names of the kept pictures, the
+    // ledger and the plan in the home's theme run and in the copy in the
+    // theme's source folder, and lists what differs; writes nothing.
+    r("theme pose drift", J, Read),
     // Writes one pose's record (its figure box) in the home's theme run,
     // outside any repo; makes no call.
     r("theme pose figure-box", J, Write),
     // With --write adds a [kept] table to approved poses' records in the
-    // home's theme run (or with --remove takes it out): the decision that
+    // theme's source folder in the games checkout (pose-run) and in the
+    // home's theme run alike, or in the home's alone for a theme with no
+    // pose run in its source (or with --remove takes it out): the decision that
     // each pose's approved picture stays as it is, with who decided and
     // why. The decision is the owner's and the table says so, so --write
     // needs the person's yes, the rule theme element keep has; taking a
@@ -560,6 +598,13 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::AskWith(Ask::Decide, &["write"], Base::Read),
     ),
+    // With --write makes one patch, below the home, of what the home's
+    // theme run has that the theme's source lacks and a landing may
+    // bring, in a worktree of the games checkout's HEAD that it takes
+    // away again; the checkout's files are not changed and nothing lands:
+    // it prints the gate command. Without it, a list only (WRITES_WITH).
+    // No call.
+    r("theme pose land", J, Write),
     // With --write removes old candidates' pictures and marks their lines
     // in the home's theme run, outside any repo; without it, a list only.
     // Never the ledger.
@@ -568,8 +613,16 @@ pub const TABLE: &[Row] = &[
     // recipes name; writes nothing.
     r("theme pose recipe-check", J, Read),
     // With --write fills approved poses' recipes in their records, in the
-    // home's theme run, outside any repo; without it, a list only. No call.
+    // theme's source folder in the games checkout (pose-run) and in the
+    // home's theme run alike, or in the home's alone for a theme with no
+    // pose run in its source; without it, a list only. It lands nothing:
+    // it writes a patch below the home and prints the commands. No call.
     r("theme pose recipe-fill", J, Write),
+    // With --write puts the pictures of the original the records name,
+    // made again from the person's ROM and equal by sha256, in the kept
+    // folder of the home's theme run, outside any repo; without it, a list
+    // only (WRITES_WITH). No call.
+    r("theme pose refs", J, Write),
     // Reads one pose's record and its recipe.
     r("theme pose show", J, Read),
     // Writes the run's prompts/ folder and each layered pose's own parts
@@ -1262,6 +1315,34 @@ mod tests {
         move |n| names.contains(&n)
     }
 
+    /// A write that writes only with a flag is a read without it, and its
+    /// row's write with it (WRITES_WITH; GitHub issue 129).
+    #[test]
+    fn a_write_that_writes_only_with_a_flag_is_a_read_without_it() {
+        for (path, flags) in WRITES_WITH {
+            let row = row(path).unwrap_or_else(|| panic!("{path} has no row"));
+            assert!(
+                matches!(row.rule, Rule::Write),
+                "{path} is not a plain write"
+            );
+            assert_eq!(
+                decide(row, &given(&[]), &[]),
+                Decision::Run { writes: false },
+                "{path}"
+            );
+            assert!(reads(row, &given(&[])), "{path}");
+            for f in *flags {
+                assert_eq!(
+                    decide(row, &given(&[f]), &[]),
+                    Decision::RunHeld,
+                    "{path} --{f}"
+                );
+                assert!(!reads(row, &given(&[f])), "{path} --{f}");
+            }
+        }
+        assert!(WRITES_WITH.iter().any(|(p, _)| *p == "theme pose refs"));
+    }
+
     #[test]
     fn the_table_is_sorted_with_no_repeats() {
         // Sorted within each set, so a row is easy to find; no path twice.
@@ -1622,6 +1703,42 @@ mod tests {
                 "{flags:?}"
             );
         }
+        // Naming a pose's new pick in records changes a line of a file
+        // that is there: with --write it needs the person's yes, and
+        // without it the call lists and runs at once as a read.
+        let repoint = row("theme element repoint").unwrap();
+        for flags in [&["write"][..], &["src", "write"]] {
+            assert_eq!(
+                decide(repoint, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Replace),
+                "{flags:?}"
+            );
+        }
+        for flags in [&[][..], &["src", "theme-dir"]] {
+            assert_eq!(
+                decide(repoint, &given(flags), &[]),
+                Decision::Run { writes: false },
+                "{flags:?}"
+            );
+        }
+        // Landing what the home has: a list without --write, which runs
+        // at once as a read, and with it a write, which makes a patch in
+        // the home and changes no file of the games checkout.
+        let land = row("theme pose land").unwrap();
+        assert_eq!(land.rule, Rule::Write);
+        assert!(WRITES_WITH.contains(&("theme pose land", &["write"][..])));
+        assert_eq!(
+            decide(land, &given(&[]), &[]),
+            Decision::Run { writes: false }
+        );
+        assert_eq!(
+            decide(land, &given(&["src"]), &[]),
+            Decision::Run { writes: false }
+        );
+        assert!(matches!(
+            decide(land, &given(&["write"]), &[]),
+            Decision::RunHeld | Decision::Run { writes: true }
+        ));
         // The same for the decision that a pose's approved picture
         // stays, written or taken back.
         let pose_keep = row("theme pose keep").unwrap();

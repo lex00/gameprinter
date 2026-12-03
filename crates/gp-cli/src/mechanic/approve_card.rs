@@ -259,6 +259,38 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     crate::gate::git(dir, args)
 }
 
+/// What `git diff` is asked for a patch, so a person's own diff settings
+/// (an external diff, a text conversion, other prefixes) cannot change
+/// the patch.
+pub(crate) const DIFF: [&str; 6] = [
+    "diff",
+    "--binary",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// git's output as the bytes it wrote. A patch is kept so: trimming it
+/// takes the last hunk's blank context line, and `git apply` then calls
+/// the patch corrupt.
+pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("git {} in {} didn't run", args.join(" "), dir.display()))?;
+    if !o.status.success() {
+        bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(o.stdout)
+}
+
 /// How long the runner holds an approval's card before it runs it, so
 /// approvals made close together go in one card.
 pub(crate) const SETTLE_MS: u64 = 2 * 60 * 1000;
@@ -429,7 +461,7 @@ fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<(String, String)> {
 /// and a character and keeps only its own words, so without these the
 /// repo's copy of the record composes no prompt (GitHub issue 112). The
 /// drafts (`prompts/drafts.json`) are words being tried and stay home.
-fn layer_files(run: &Path) -> Vec<String> {
+pub(crate) fn layer_files(run: &Path) -> Vec<String> {
     let mut out = vec![
         "prompts/theme.toml".to_owned(),
         "prompts/history.jsonl".to_owned(),
@@ -446,6 +478,47 @@ fn layer_files(run: &Path) -> Vec<String> {
         out.extend(names.into_iter().map(|n| format!("prompts/{sub}/{n}")));
     }
     out
+}
+
+/// The tag of a reference that is the original game's own sprite.
+const ORIG: &str = "orig";
+
+/// Every record of the run folder `run`, by its file's name.
+pub(crate) fn records(run: &Path) -> Vec<gp_mcp::pose::Record> {
+    let mut names: Vec<String> = fs::read_dir(run.join("poses"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".toml").map(str::to_owned))
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|n| gp_mcp::pose::read(run, n))
+        .collect()
+}
+
+/// The sha256 of each picture a record of the run names as the original
+/// game's own art: a reference of an approved recipe tagged `orig`, or
+/// one made from the original ([`gp_mcp::pose::SentRef::of_the_original`]).
+/// By the owner's decision no such picture is kept in the games repo, so
+/// the approval brings no file with one of these hashes, whatever names it.
+pub(crate) fn originals(run: &Path) -> BTreeSet<String> {
+    records(run)
+        .into_iter()
+        .filter_map(|r| r.approved_recipe?.references.get().cloned())
+        .flatten()
+        .filter(|x| x.tag == ORIG || x.of_the_original())
+        .map(|x| x.sha256)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Whether `file` is a picture whose bytes one of `originals` names.
+pub(crate) fn is_original(file: &Path, originals: &BTreeSet<String>) -> bool {
+    file.extension().is_some_and(|e| e == "png")
+        && fs::read(file).is_ok_and(|b| originals.contains(&sha_hex(&b)))
 }
 
 /// The pictures of the run's own `refs/` folder the pose's calls send, as
@@ -467,7 +540,10 @@ fn sent_refs(run: &Path, cell: &str) -> Vec<String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|e| e.as_str()?.split_once('=').map(|x| x.1)),
+            .filter_map(|e| e.as_str()?.split_once('='))
+            // A picture sent as the original's is never brought.
+            .filter(|(tag, _)| *tag != ORIG && *tag != "outline")
+            .map(|x| x.1),
     );
     let mut out: Vec<String> = Vec::new();
     for n in names.into_iter().filter(|n| plain(n)) {
@@ -488,7 +564,7 @@ fn sent_refs(run: &Path, cell: &str) -> Vec<String> {
 /// kept outside the run is left out: the recipe names it by hash only. One
 /// whose bytes the run no longer has is left out too (`gp theme pose
 /// recipe-check` says which).
-fn recipe_pictures(run: &Path, cell: &str) -> Vec<(String, String)> {
+pub(crate) fn recipe_pictures(run: &Path, cell: &str) -> Vec<(String, String)> {
     let refs = gp_mcp::pose::read(run, cell)
         .and_then(|r| r.approved_recipe)
         .and_then(|a| a.references.get().cloned())
@@ -542,7 +618,9 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         bail!("the approval was fitted into a games checkout itself, not a copy");
     }
     let theme_rel = format!("{rel}/themes/{}", a.theme);
-    let src_rel = format!("{rel}/themes/{}-src/pose-run", a.theme);
+    let src_rel = gp_mcp::pose::source_run(Path::new(&format!("{rel}/themes/{}-src", a.theme)))
+        .to_string_lossy()
+        .replace('\\', "/");
     if !root.join(&theme_rel).join("theme").is_dir() {
         bail!("{theme_rel} isn't in the games repo, so the approval stays in your copy only");
     }
@@ -587,26 +665,34 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
             }
         }
         drop_old_picks(&wt, &src_rel, &base, a.cell, a.sha)?;
-        let changed = bring(a, &wt.join(&theme_rel), &wt.join(&src_rel))?;
+        let (changed, carried) = bring(a, &wt.join(&theme_rel), &wt.join(&src_rel))?;
+        let records = carried.records.clone();
         git(&wt, &["add", "-A", "--", &theme_rel, &src_rel])?;
         let top = git(&wt, &["write-tree"])?;
-        let diff = git(
-            &wt,
-            &["diff", "--binary", &base, &top, "--", &theme_rel, &src_rel],
-        )?;
-        if diff.trim().is_empty() {
+        let mut args: Vec<&str> = DIFF.to_vec();
+        args.extend([
+            base.as_str(),
+            top.as_str(),
+            "--",
+            theme_rel.as_str(),
+            src_rel.as_str(),
+        ]);
+        let diff = git_bytes(&wt, &args)?;
+        if diff.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
         let patch = dir.join(format!("{name}.patch"));
-        fs::write(&patch, format!("{diff}\n"))?;
+        fs::write(&patch, &diff)?;
         poses.retain(|p| p != a.cell);
         poses.push(a.cell.to_owned());
         let lands = landing(&wt, &theme_rel, &src_rel, &base, &top, &poses)?;
-        let ask = card(a, &patch, &after, changed.len(), &poses, &lands)?;
+        let ask = card(a, &patch, &after, changed.len(), &poses, &lands, &carried)?;
         Ok(json!({
             "ask": ask,
             "patch": patch,
             "files": changed,
+            "records": records,
+            "carried": carried,
             "after": after,
             "holds": holds,
             "drawn": lands.drawn,
@@ -687,7 +773,6 @@ fn landing(
         .filter_map(|c| Some((c.as_str(), gp_mcp::pose::read(&run, c)?.picked)))
         .filter(|(_, p)| !p.is_empty())
         .collect();
-    let short = |s: &str| s[..s.len().min(12)].to_owned();
     let mut waiting = Vec::new();
     let src = run.parent().unwrap_or(&run);
     for r in gp_mcp::element::read_all(src).0 {
@@ -695,11 +780,7 @@ fn landing(
         for (what, from) in crate::theme_catalogue::froms(&r) {
             if let Some((cell, sha)) = from.strip_prefix("pose:").and_then(|x| x.split_once('@')) {
                 if let Some(now) = picks.get(cell).filter(|now| now.as_str() != sha) {
-                    why.push(format!(
-                        "its {what} names pose {cell}'s earlier picture {}, not {}",
-                        short(sha),
-                        short(now)
-                    ));
+                    why.push(names_earlier(&what, cell, sha, now));
                 }
                 continue;
             }
@@ -721,9 +802,235 @@ fn landing(
     })
 }
 
+/// Why a record waits to be built again when its `what` names pose
+/// `cell` by the picture `sha` and the pose's picked picture is `now`.
+fn names_earlier(what: &str, cell: &str, sha: &str, now: &str) -> String {
+    let short = |s: &str| gp_mcp::pose::sha12(s).to_owned();
+    format!(
+        "its {what} names pose {cell}'s earlier picture {}, not {}",
+        short(sha),
+        short(now)
+    )
+}
+
+/// What is built from pose `cell` as the folders stand now, for the pose
+/// editor's page (GitHub issue 129): what an approval's card says of one
+/// landing ([`landing`]), said of the pose at any time. Reads only.
+///
+/// `names` are the pose's game pictures. `drawn` are the files of
+/// `theme_dir` that art.txt's `pic` lines draw for them, the pose's own
+/// fitted file or another the theme draws in its place (`lines` names
+/// the element record that builds one), and `undrawn` the fitted files
+/// of those pictures there that no line of art.txt draws. `records` are the element records of the source folder `src`
+/// that name the pose (`pose:CELL@SHA`) or read one of those files, each
+/// with the files it builds; one `waits` when it names another picture
+/// than the pose's record in `run` picks now, or when a file it reads has
+/// other bytes than the record keeps for it, and `waiting` lists those as
+/// a card does, `ID (why)`. A record built from such a record is not
+/// followed. `line` and `lines` say it all for the page, and `notes` what
+/// could not be read.
+pub(crate) fn built_from(
+    run: &Path,
+    cell: &str,
+    names: &[String],
+    theme_dir: Option<&Path>,
+    src: Option<&Path>,
+) -> Value {
+    let short = |s: &str| gp_mcp::pose::sha12(s).to_owned();
+    let body = |n: &str| n.split_once('@').map_or(n, |(b, _)| b).to_owned();
+    let mut notes: Vec<String> = Vec::new();
+    let mut drawn: Vec<String> = Vec::new();
+    let mut undrawn: Vec<String> = Vec::new();
+    // art.txt read as the rules it is (`ArtRules`), as an approval's
+    // landing reads it: a line's words are not split by hand.
+    let art = theme_dir.and_then(|d| Some((d, fs::read_to_string(d.join("art.txt")).ok()?)));
+    match art.map(|(d, t)| (d, gp_present::art::ArtRules::read(&t))) {
+        Some((dir, Ok(rules))) => {
+            let all = rules.files();
+            let by_build = rules
+                .pics
+                .iter()
+                .map(|p| (&p.build, &p.art.art))
+                .chain(rules.also.iter().map(|p| (&p.build, &p.art.art)))
+                .chain(rules.timed.iter().map(|p| (&p.build, &p.art.art)))
+                .chain(rules.region_pics.iter().map(|(_, p)| (&p.build, &p.art.art)))
+                .chain(rules.region_timed.iter().map(|(_, p)| (&p.build, &p.art.art)));
+            for (build, file) in by_build {
+                if names.contains(&body(build)) && !drawn.contains(file) {
+                    drawn.push(file.clone());
+                }
+            }
+            for n in names {
+                let f = crate::theme_fit_large::art_file(n);
+                if dir.join(&f).is_file() && !all.contains(&f) && !undrawn.contains(&f) {
+                    undrawn.push(f);
+                }
+            }
+        }
+        Some((_, Err(e))) => notes.push(format!(
+            "the theme's art.txt does not read ({e}), so the pictures the theme draws for this pose are not listed"
+        )),
+        None => notes.push(
+            "the theme's art.txt was not found, so the pictures the theme draws for this pose are not listed"
+                .to_owned(),
+        ),
+    }
+    let picked = gp_mcp::pose::read(run, cell)
+        .map(|r| r.picked)
+        .unwrap_or_default();
+    let mut records: Vec<Value> = Vec::new();
+    let mut waiting: Vec<String> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    // The record that builds each file, for the drawn files' line.
+    let mut builds: BTreeMap<String, String> = BTreeMap::new();
+    match src.filter(|s| s.is_dir()) {
+        Some(src) => {
+            for r in gp_mcp::element::read_all(src).0 {
+                for o in &r.outputs {
+                    builds.entry(o.file.clone()).or_insert_with(|| r.id.clone());
+                }
+                let mut uses = false;
+                let mut why: Vec<String> = Vec::new();
+                for (what, from, sha) in crate::theme_catalogue::takes(&r) {
+                    if let Some((c, named)) =
+                        from.strip_prefix("pose:").and_then(|x| x.split_once('@'))
+                    {
+                        if c == cell {
+                            uses = true;
+                            if !picked.is_empty() && picked != named {
+                                why.push(names_earlier(&what, cell, named, &picked));
+                            }
+                        }
+                        continue;
+                    }
+                    let file = from
+                        .strip_prefix("theme:")
+                        .or_else(|| from.strip_prefix("element:")?.split_once('#').map(|x| x.1));
+                    let Some(f) = file.filter(|f| drawn.iter().chain(&undrawn).any(|p| p == f))
+                    else {
+                        continue;
+                    };
+                    uses = true;
+                    let now = theme_dir
+                        .and_then(|d| fs::read(d.join(f)).ok())
+                        .map(|b| sha_hex(&b));
+                    if let Some(now) = now.filter(|n| sha != gp_mcp::element::UNKNOWN && n != sha) {
+                        why.push(format!(
+                            "its {what} reads theme/{f}, which changed since the record was built: recorded {}, now {}",
+                            short(sha),
+                            short(&now)
+                        ));
+                    }
+                }
+                if !uses {
+                    continue;
+                }
+                let files: Vec<&str> = r.outputs.iter().map(|o| o.file.as_str()).collect();
+                if why.is_empty() {
+                    current.push(r.id.clone());
+                } else {
+                    waiting.push(format!("{} ({})", r.id, why.join("; ")));
+                }
+                records.push(json!({
+                    "id": r.id,
+                    "files": files,
+                    "waits": !why.is_empty(),
+                    "why": why,
+                }));
+            }
+        }
+        None => notes.push(
+            "the theme's source folder was not found, so no element record was read".to_owned(),
+        ),
+    }
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let line = if drawn.is_empty() && undrawn.is_empty() && records.is_empty() {
+        String::new()
+    } else {
+        let mut parts = vec![format!(
+            "{}{}",
+            count(records.len(), "element record", "element records"),
+            match waiting.len() {
+                0 => String::new(),
+                1 => ", 1 waits for a rebuild".to_owned(),
+                n => format!(", {n} wait for a rebuild"),
+            }
+        )];
+        parts.push(format!(
+            "art.txt draws {} for it",
+            count(drawn.len(), "file", "files")
+        ));
+        if !undrawn.is_empty() {
+            parts.push(format!(
+                "{} no line draws",
+                count(undrawn.len(), "fitted file", "fitted files")
+            ));
+        }
+        format!("BUILT FROM THIS POSE: {}", parts.join("; "))
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if !drawn.is_empty() {
+        lines.push(format!(
+            "art.txt draws for its game pictures: {}",
+            drawn
+                .iter()
+                .map(|f| match builds.get(f) {
+                    Some(id) => format!("{f} (element {id} builds it)"),
+                    None => f.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !undrawn.is_empty() {
+        lines.push(format!(
+            "fitted, and drawn by no line of art.txt: {}",
+            undrawn.join(", ")
+        ));
+    }
+    for r in &records {
+        let list = |k: &str| -> Vec<&str> {
+            r[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
+        let (files, why) = (list("files"), list("why"));
+        let id = r["id"].as_str().unwrap_or_default();
+        lines.push(if why.is_empty() {
+            format!("up to date: element {id} ({})", files.join(", "))
+        } else {
+            format!(
+                "waits for a rebuild: element {id} ({}): {}",
+                files.join(", "),
+                why.join("; ")
+            )
+        });
+    }
+    lines.extend(notes.iter().cloned());
+    json!({
+        "drawn": drawn,
+        "undrawn": undrawn,
+        "records": records,
+        "current": current,
+        "waiting": waiting,
+        "notes": notes,
+        "line": line,
+        "lines": lines,
+    })
+}
+
 /// Writes the approval into the worktree's theme folder `theme` and pose
-/// run `src`; the paths it wrote or took away, below the theme folder.
-fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
+/// run `src`; the paths it wrote or took away, below the theme folder,
+/// and what it carried beside the approved pose's own files
+/// ([`crate::theme_pose_carry::carry`]).
+fn bring(
+    a: &Approval,
+    theme: &Path,
+    src: &Path,
+) -> Result<(Vec<String>, crate::theme_pose_carry::Carried)> {
     let from = a.copy.join("theme");
     let mut changed = Vec::new();
     let now: BTreeMap<String, Vec<u8>> = files(&from)
@@ -757,7 +1064,12 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
             changed.push(format!("theme/{f}"));
         }
     }
+    // No picture a record names as the original's own art comes in.
+    let originals = originals(a.run);
     for (from, to) in record_files(a.run, a.cell, a.sha) {
+        if is_original(&a.run.join(&from), &originals) {
+            continue;
+        }
         let to = src.join(&to);
         if let Some(d) = to.parent() {
             fs::create_dir_all(d)?;
@@ -767,7 +1079,7 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
     // The pictures the recipe names, where the repo doesn't have them.
     for (from, to) in recipe_pictures(a.run, a.cell) {
         let to = src.join(&to);
-        if to.is_file() {
+        if to.is_file() || is_original(&a.run.join(&from), &originals) {
             continue;
         }
         if let Some(d) = to.parent() {
@@ -775,7 +1087,11 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
         }
         fs::copy(a.run.join(&from), &to)?;
     }
-    Ok(changed)
+    // The rest of what the two places keep apart (GitHub issue 129): the
+    // other poses' records of the same approvals, the pictures they name
+    // and the run's whole files.
+    let carried = crate::theme_pose_carry::carry(a.run, src, Some(a.cell), true)?;
+    Ok((changed, carried))
 }
 
 /// The model gate card for `patch`, holding the approvals of `poses` (this
@@ -787,7 +1103,9 @@ fn card(
     n: usize,
     poses: &[String],
     lands: &Landing,
+    carried: &crate::theme_pose_carry::Carried,
 ) -> Result<String> {
+    let records = &carried.records;
     let earlier: Vec<&str> = poses
         .iter()
         .map(String::as_str)
@@ -825,7 +1143,7 @@ fn card(
     let wait = match lands.waiting.len() {
         0 => String::new(),
         k => format!(
-            " {k} element record{} built from {} {} to be built again, and until then the game draws the picture {} made before: {}. `gp theme element check {} {}` names each as changed.",
+            " {k} element record{} built from {} {} to be built again, and until then the game draws the picture {} made before: {}. `gp theme element check {} {}` names each as changed. Next for a record that names an earlier picture of a pose: `gp theme element repoint {} {}` lists them, and with `--write` names the pose's pick in each before the build.",
             if k == 1 { "" } else { "s" },
             if poses.len() == 1 {
                 "the pose"
@@ -836,8 +1154,42 @@ fn card(
             if k == 1 { "it" } else { "they" },
             lands.waiting.join("; "),
             a.game,
+            a.theme,
+            a.game,
             a.theme
         ),
+    };
+    // The other poses' records brought with it (GitHub issue 129).
+    let drifted = match records.len() {
+        0 => String::new(),
+        k => format!(
+            " With it {} the record{} of {}, approved with the same picture in the home and in the repo and differing between them (a recipe filled or a decision written in the home alone): the home's record is taken, and a decision the repo's record keeps stays as the repo has it.",
+            if k == 1 { "comes" } else { "come" },
+            if k == 1 { "" } else { "s" },
+            records.join(", ")
+        ),
+    };
+    // The run's whole files and the pictures the same approvals name.
+    let mut whole = String::new();
+    if !carried.files.is_empty() {
+        whole.push_str(&format!(
+            " The run's whole files that differ from the repo's come with it: {}.",
+            carried.files.join(", ")
+        ));
+    }
+    match carried.pictures.len() {
+        0 => {}
+        1 => whole.push_str(
+            " 1 picture that the records of poses approved in both places name and the repo lacks comes with it.",
+        ),
+        p => whole.push_str(&format!(
+            " {p} pictures that the records of poses approved in both places name and the repo lacks come with it."
+        )),
+    }
+    let left = if carried.left.is_empty() {
+        String::new()
+    } else {
+        format!(" Left for a person: {}.", carried.left.join("; "))
     };
     let expect = match (none_drawn, lands.waiting.is_empty()) {
         (false, true) => format!(
@@ -860,8 +1212,8 @@ fn card(
         ),
     };
     let message = format!(
-        "{lead}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand, the pictures of the run's refs folder the pose sends and each picture its recipe names by hash that isn't the original's own art) goes into themes/{}-src/pose-run.{parts}{wait} Expect: {expect}. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
-        &a.sha[..a.sha.len().min(12)],
+        "{lead}. The pose editor fitted candidate {} into the page's copy ({} file{} of theme/ written or taken away there: the pictures whole, art.txt and made-from.txt by the lines the fit changed), and the pose's record (its words, candidates, refs, frame and the picked picture, with the theme's prompt layers as they stand, the pictures of the run's refs folder the pose sends and each picture its recipe names by hash that isn't the original's own art) goes into themes/{}-src/pose-run.{drifted}{whole}{left}{parts}{wait} Expect: {expect}. Checked: made by the pose editor's APPROVE on the games tip, with the approval cards before it applied first",
+        gp_mcp::pose::sha12(a.sha),
         n,
         if n == 1 { "" } else { "s" },
         a.theme,
@@ -1362,7 +1714,7 @@ mod tests {
         );
         assert!(
             said.contains(&format!(
-                " 1 element record built from the pose waits to be built again, and until then the game draws the picture it made before: {waits}. `gp theme element check rooftop neon` names each as changed. "
+                " 1 element record built from the pose waits to be built again, and until then the game draws the picture it made before: {waits}. `gp theme element check rooftop neon` names each as changed. Next for a record that names an earlier picture of a pose: `gp theme element repoint rooftop neon` lists them, and with `--write` names the pose's pick in each before the build. "
             )),
             "{said}"
         );
@@ -1981,5 +2333,249 @@ mod tests {
         let checked = pose::recipe_check(&src);
         assert_eq!(checked.len(), 1);
         assert_eq!(checked[0].missing, Vec::<String>::new());
+    }
+
+    /// GitHub issue 129: an approval's patch carries, with the approved
+    /// pose, the record of each other pose approved with the same picture
+    /// in the home and in the repo whose record differs between them (a
+    /// decision or a recipe written in the home alone), so the two don't
+    /// come apart by an approval. A decision the repo's record keeps
+    /// stays. A pose approved in the home only, and one the home has
+    /// unlocked, stay home. And no picture a record names as the
+    /// original's own art comes in: an extra picture sent as `orig`, and a
+    /// file whose bytes another pose's recipe tags `orig`.
+    #[test]
+    fn an_approval_brings_a_drifted_record_of_another_pose_and_no_picture_tagged_orig() {
+        use gp_mcp::pose::{self, ApprovedRecipe, Decision, Kept, Record, SentRef};
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("agame");
+        let repo_theme = gdir.join("themes/alook/theme");
+        fs::create_dir_all(repo_theme.join("art")).unwrap();
+        fs::write(gdir.join("model.toml"), "").unwrap();
+        let art = "gp-art 1\npic sprite-cook-0f art/sprite-cook-0f.png 16 16 0 0\n";
+        fs::write(repo_theme.join("art.txt"), art).unwrap();
+        fs::write(repo_theme.join("made-from.txt"), "made-with seedream5.5\n").unwrap();
+
+        // Four other poses, approved, the same in the repo and the home;
+        // the repo's R05 keeps a decision.
+        let repo_run = gdir.join("themes/alook-src/pose-run");
+        let run = pose::run_dir(&home, "agame", "alook");
+        let rec = |cell: &str, shade: &str| Record {
+            cell: cell.into(),
+            approved: true,
+            picked: shade.repeat(64),
+            ..Record::default()
+        };
+        let decided = |why: &str, shade: &str| Decision {
+            by: "owner".into(),
+            at: "2026-12-02".into(),
+            why: why.into(),
+            picture: shade.repeat(64),
+            ..Decision::default()
+        };
+        for (cell, shade) in [("R02", "2"), ("R04", "4"), ("R05", "5")] {
+            pose::write(&repo_run, &rec(cell, shade)).unwrap();
+            pose::write(&run, &rec(cell, shade)).unwrap();
+        }
+        let mut r5 = rec("R05", "5");
+        r5.kept = Some(decided("The repo's.", "5"));
+        pose::write(&repo_run, &r5).unwrap();
+        // The run's whole files as the repo has them: a ledger the home's
+        // has grown from.
+        fs::write(repo_run.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+
+        // The home since. R02: a decision written in the home alone, and
+        // a recipe that names a picture as the original's frame.
+        let frame = b"the original's frame";
+        let mut r2 = rec("R02", "2");
+        r2.kept = Some(decided("The home's.", "2"));
+        r2.approved_recipe = Some(ApprovedRecipe {
+            candidate: "2".repeat(64),
+            references: Kept::Is(vec![SentRef {
+                tag: "orig".into(),
+                sha256: sha_hex(frame),
+                from: "file".into(),
+                file: "refs/frame-copy.png".into(),
+                ..SentRef::default()
+            }]),
+            ..ApprovedRecipe::default()
+        });
+        pose::write(&run, &r2).unwrap();
+        // R03: approved in the home only. R04: unlocked in the home, with
+        // words being tried. R05: other words, and no decision.
+        pose::write(&run, &rec("R03", "3")).unwrap();
+        let mut r4 = rec("R04", "4");
+        r4.approved = false;
+        r4.prompt = "Words being tried.".into();
+        pose::write(&run, &r4).unwrap();
+        let mut r5 = rec("R05", "5");
+        r5.prompt = "The words the home has.".into();
+        pose::write(&run, &r5).unwrap();
+
+        fs::write(run.join("ledger.jsonl"), "{\"call\":1}\n{\"call\":2}\n").unwrap();
+        fs::write(run.join("plan.json"), "{\"n\": 2}\n").unwrap();
+
+        // R01 is approved now. Its calls send three pictures of refs/:
+        // one as `orig`, one whose bytes R02's recipe tags `orig`, and one
+        // of the theme's own.
+        let copy = home.join("work/themes/alook");
+        fs::create_dir_all(copy.join("theme/art")).unwrap();
+        fs::write(copy.join("theme/art.txt"), art).unwrap();
+        fs::write(copy.join("theme/made-from.txt"), "made-with seedream5.5\n").unwrap();
+        let before = Before::of(&copy);
+        let pick = d.path().join("pick.png");
+        fs::write(&pick, b"the cook, redrawn").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "draw the cook",
+            refs: vec!["orig".into()],
+        };
+        let c = pose::add_candidate(&run, "R01", &pick, &made).unwrap();
+        fs::create_dir_all(run.join("refs")).unwrap();
+        fs::write(run.join("refs/frame.png"), b"another frame of the original").unwrap();
+        fs::write(run.join("refs/frame-copy.png"), frame).unwrap();
+        fs::write(run.join("refs/hand.png"), b"a hand, drawn new").unwrap();
+        fs::write(
+            pose::refs_path(&run, "R01"),
+            r#"{"extra": ["orig=frame.png", "near=frame-copy.png", "grip=hand.png"]}"#,
+        )
+        .unwrap();
+        pose::approve(&run, "R01", Some(&c.sha256)).unwrap();
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"fitted").unwrap();
+
+        let v = raise(&Approval {
+            home: &home,
+            game: "agame",
+            game_dir: &gdir,
+            theme: "alook",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "R01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        // The file list: the drifted records by their poses.
+        assert_eq!(v["records"], json!(["R02", "R05"]));
+        let card = gp_mcp::asks::read(&home, v["ask"].as_str().unwrap()).unwrap();
+        let said = message_of(&card);
+        assert!(
+            said.contains(
+                " With it come the records of R02, R05, approved with the same picture in the home and in the repo and differing between them (a recipe filled or a decision written in the home alone): the home's record is taken, and a decision the repo's record keeps stays as the repo has it."
+            ),
+            "{said}"
+        );
+        let patch = crate::serve::runner::card_patch(&home, "agame", &card).unwrap();
+        let text = String::from_utf8_lossy(&patch).into_owned();
+        let under = "agame/themes/alook-src/pose-run";
+        let writes = |f: &str| text.contains(&format!("diff --git a/{under}/{f} b/{under}/{f}\n"));
+        for f in [
+            "poses/R01.toml",
+            "poses/R02.toml",
+            "poses/R05.toml",
+            "refs/hand.png",
+        ] {
+            assert!(writes(f), "{f}: {text}");
+        }
+        for f in [
+            "poses/R03.toml",
+            "poses/R04.toml",
+            "refs/frame.png",
+            "refs/frame-copy.png",
+        ] {
+            assert!(!writes(f), "{f}: {text}");
+        }
+
+        // Applied to the tip.
+        let wt = d.path().join("check");
+        sh(
+            &games,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        let pf = d.path().join("card.patch");
+        fs::write(&pf, &patch).unwrap();
+        sh(&wt, &["apply", "--binary", &pf.to_string_lossy()]);
+        let src = wt.join(under);
+        // R02 is the home's record less its decision: a decision the
+        // repo's record lacks reaches the repo only through the patch gp
+        // theme pose keep makes, so one taken back there never returns.
+        let mut want = pose::read(&run, "R02").unwrap();
+        assert_eq!(want.kept.as_ref().unwrap().why, "The home's.");
+        want.kept = None;
+        assert_eq!(pose::read(&src, "R02"), Some(want));
+        // The run's whole files that differ come with it (GitHub issue
+        // 129): the ledger the home's grew from, and a plan the repo
+        // lacked.
+        assert_eq!(v["carried"]["files"], json!(["ledger.jsonl", "plan.json"]));
+        for f in ["ledger.jsonl", "plan.json"] {
+            assert_eq!(
+                fs::read(src.join(f)).unwrap(),
+                fs::read(run.join(f)).unwrap()
+            );
+        }
+        assert_eq!(v["carried"]["left"], json!([]));
+        // R05 has the home's words and the repo's decision.
+        let r5 = pose::read(&src, "R05").unwrap();
+        assert_eq!(r5.prompt, "The words the home has.");
+        assert_eq!(r5.kept.unwrap().why, "The repo's.");
+        // What is not approved work of both places stays home.
+        assert_eq!(pose::read(&src, "R03"), None);
+        assert_eq!(pose::read(&src, "R04"), Some(rec("R04", "4")));
+        // No file there has the bytes of a picture tagged `orig`.
+        for f in files(&src) {
+            let bytes = fs::read(src.join(&f)).unwrap();
+            assert!(
+                bytes != frame && bytes != b"another frame of the original",
+                "{f}"
+            );
+        }
+        assert!(src.join("refs/hand.png").is_file());
+        assert!(src.join(format!("kept/{}.png", c.sha256)).is_file());
+
+        // Nothing differs after it lands: a second approval of the same
+        // pose brings no other pose's record.
+        sh(&games, &["apply", "--binary", &pf.to_string_lossy()]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "landed"]);
+        gp_mcp::asks::update(&home, v["ask"].as_str().unwrap(), |a| {
+            a["state"] = json!("done");
+            a["ran"] = json!({"exit": 0});
+            Ok(())
+        })
+        .unwrap();
+        // The home takes the repo's decision by hand here, as `gp theme
+        // pose keep` would have written both.
+        let mut r5 = pose::read(&run, "R05").unwrap();
+        r5.kept = Some(decided("The repo's.", "5"));
+        pose::write(&run, &r5).unwrap();
+        let before = Before::of(&copy);
+        fs::write(copy.join("theme/art/sprite-cook-0f.png"), b"fitted again").unwrap();
+        let v = raise(&Approval {
+            home: &home,
+            game: "agame",
+            game_dir: &gdir,
+            theme: "alook",
+            copy: &copy,
+            before: &before,
+            run: &run,
+            cell: "R01",
+            sha: &c.sha256,
+        })
+        .unwrap();
+        assert_eq!(v["records"], json!([]));
     }
 }

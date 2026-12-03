@@ -39,7 +39,7 @@
 // bands are (pose-layers.js, fold).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead } from "./pose-refs.js";
+import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead, keptParts, keptTitle, builtParts } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 import * as remake from "./pose-remake.js";
@@ -137,6 +137,9 @@ async function list() {
   // (the PROMPTS list's own answer; a theme with no layers has none).
   olderCells = new Set(await layers.olderCells().catch(() => []));
   drawRail();
+  // The home's run folder was made from the theme's source by this call:
+  // the server's words, once.
+  if (v.seeded) say(v.seeded);
   return true;
 }
 
@@ -184,7 +187,7 @@ function drawRail() {
     for (const p of ps) {
       const s = poseStatus(p, olderCells);
       const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, key, other: other ? "1" : "", status: s.key },
-        `Open ${p.cell} (${s.word.toLowerCase()}${p.candidates ? `, ${p.candidates} tried` : ""}): its original, its prompt, its candidates and its result. Opening changes nothing`);
+        `Open ${p.cell} (${s.word.toLowerCase()}${p.candidates ? `, ${p.candidates} tried` : ""}): its original, its prompt, its candidates and its result. Opening changes nothing.${keptTitle(p)}`);
       li.className = "rail-pose";
       const tag = document.createElement("span");
       tag.className = `tag ${s.tone}`.trim();
@@ -481,6 +484,16 @@ function render(v) {
     d.append(sum, rest);
     $("pose-cell").after(d);
   };
+  // What is built from the pose: the theme's pictures of it and the
+  // element records that take it, with the ones that wait for a rebuild
+  // (GitHub issue 129). The words are the server's.
+  // While the pose is being made the reply has no `built` (the server
+  // leaves the read out of a reply asked for once a second): the lines
+  // the pose's last whole reply gave stay.
+  if (v.built !== undefined) lastBuilt = { cell: v.cell, built: v.built };
+  const built = builtParts(lastBuilt.cell === v.cell ? lastBuilt : v);
+  headLine("pose-built", built?.line, built?.rest);
+  if ($("pose-built")) $("pose-built").dataset.waiting = String(built?.waiting ?? 0);
   const sharedLine = sharedPictures(v);
   headLine("pose-shared-pictures", sharedLine?.line, sharedLine?.lines.join("\n"));
   // A look anchor says so, with the poses that take their look from it
@@ -488,6 +501,13 @@ function render(v) {
   if ($("pose-anchor-ask")?.dataset.cell !== v.cell) $("pose-anchor-ask")?.remove();
   const anchor = anchorParts(v);
   headLine("pose-anchor", anchor?.line, anchor?.rest);
+  // The decision that the approved picture stays (gp theme pose keep):
+  // who, the day, and whether it still stands; opened, the why, what it
+  // was decided against and what moved (GitHub issue 129). Drawn last of
+  // the head lines, so it stands first under the pose's name.
+  const kept = keptParts(v);
+  headLine("pose-kept", kept?.line, kept?.rest.join("\n"));
+  if ($("pose-kept")) $("pose-kept").dataset.stands = kept.stands ? "1" : "";
   // An approved pose's recipe: one line that opens all that made its
   // picture, read-only (GitHub issue 114).
   const recipe = recipeOf(v);
@@ -831,7 +851,8 @@ function render(v) {
     u.addEventListener("click", async () => {
       if (!open) return;
       const r = await post("unlock", {});
-      if (r) { render(r); void list(); }
+      // The server's sentence that the change is in the home alone.
+      if (r) { render(r); await list(); if (r.home_only) say(r.home_only); }
     });
     $("pose-approve").after(u);
   }
@@ -1171,6 +1192,9 @@ function whenSure(go, at = $("pose-making")) {
   button(q.no, `${shown.cell} is not made again: nothing is sent and nothing is paid`, () => ask.remove(), "quiet");
   at.after(ask);
 }
+
+/** What the last reply that said it gave as built from a pose. */
+let lastBuilt = { cell: null, built: undefined };
 
 async function fetchPose(cell) {
   const r = await fetch(api(`/${encodeURIComponent(cell)}`));

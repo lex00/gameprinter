@@ -856,7 +856,12 @@ The page is exactly one window tall and never scrolls
   opens that head. A pose is MAKING while this server
   makes it (`making` on its line of `GET api/poses`), OLDER WORDS when
   it is approved and a layer it uses has changed since (the PROMPTS
-  list's `older`), else APPROVED or OPEN. With a pose open the rail
+  list's `older`), else APPROVED or OPEN. An approved pose kept as
+  approved by decision (`kept` on its line of `GET api/poses`) says KEPT
+  in place of APPROVED while the decision stands, and KEEP ENDED once it
+  no longer counts; the APPROVED filter shows both ([a kept pose and
+  what is built from it](#a-kept-pose-and-what-is-built-from-it)). With
+  a pose open the rail
   shows its sprite's poses and the other sprites' heads, and a head
   unfolds its sprite; with a filter set, or no pose open, every sprite's
   poses show. ALL SPRITES goes to the address with no pose.
@@ -871,6 +876,83 @@ The page is exactly one window tall and never scrolls
   (`#pose-making`), where the anchor's question also stands.
 - The right (`#pose-right`): the prompt (the box or the bands, each shut
   to one line, the layer editor under them) and the references.
+
+#### A kept pose and what is built from it
+
+Two more head lines stand under a pose's name (GitHub issue 129). Both
+read only: the page has no control that writes a keep decision or builds
+a record. While a pose is being made the page asks for it once a second,
+and the reply then has no `built`: the read of art.txt and of every
+element record is left out, and the page keeps the lines the pose's last
+whole reply gave. When nothing could be read (no art.txt, no source
+folder) the line is `BUILT FROM THIS POSE: NOT READ` over the server's
+notes.
+
+The keep decision (`#pose-kept`). A pose whose record has a `[kept]`
+table (`gp theme pose keep`, theme-kit.md, "A pose kept as approved")
+says who decided and the day, and whether the decision still counts:
+
+```
+KEPT AS APPROVED BY OWNER ON 2026-12-02: THE DECISION STANDS
+KEPT AS APPROVED BY OWNER ON 2026-12-02: THE DECISION NO LONGER COUNTS
+```
+
+Opened, it shows the line `gp theme pose recipe-check` prints for the
+pose, then what the decision was made against (`decided against:`, its
+look's pose with the picture it had picked and each layer's words by
+their hash). For a decision that no longer counts it also shows the why
+and each thing that moved on a line of its own under `what moved:`. The
+server decides whether it stands (`pose::standing`) and writes every
+word: the reply of `GET api/poses/CELL` carries `kept` (the record's
+table: `by`, `at`, `why`, `picture`, `look`, `looks`, `layers`),
+`kept_stands`, `kept_fallen` (a line for each thing that moved, empty
+while it stands), `kept_against` and `kept_line`. `pose-refs.js`
+(`keptParts`) only lays them out, and takes a reply with no
+`kept_stands` as a decision that does not stand. On the rail the pose's
+tag is KEPT or KEEP ENDED (`poseStatus`, from `kept` on the list's line:
+`stands` or `fallen`), and its tile's title says which (`keptTitle`).
+
+What is built from the pose (`#pose-built`). The reply's `built` says
+which of the theme's files come from this pose and which element records
+take it:
+
+```
+BUILT FROM THIS POSE: 3 element records, 1 waits for a rebuild; art.txt draws 2 files for it; 1 fitted file no line draws
+```
+
+Opened, it lists the files art.txt draws for the pose's game pictures
+(`art.txt draws for its game pictures:`, each file an element record
+builds with `(element ID builds it)` after it), the fitted files of those pictures that no line of
+art.txt draws (`fitted, and drawn by no line of art.txt:`), and each
+element record with the files it builds, `up to date:` or `waits for a
+rebuild:` with why. These are the approval card's `drawn`, `undrawn` and
+`waiting` (`repo_card` in the reply of `POST api/poses/CELL/approve`),
+said of the pose at any time, where a card says them of one landing.
+`built` has:
+
+| Field | What it is |
+|---|---|
+| `drawn` | The files of the theme the page shows that a `pic` line of its art.txt draws for one of the pose's game pictures (the names of its cell in the run's sheets, a colour bank's `NAME@K` with them): the pose's own fitted file, or the file the theme draws in its place, such as an element's output |
+| `undrawn` | The fitted file of one of those pictures (`art/NAME.png`) that is in the theme and that no line of art.txt names |
+| `records` | Each element record of the theme's source folder that names the pose (`pose:CELL@SHA`) or reads one of the files above (`theme:FILE`, `element:ID#FILE`): its `id`, the `files` it builds, `waits` and each `why` |
+| `current` | The ids of the records that are up to date |
+| `waiting` | The records that wait for a rebuild, each as `ID (why)`, the form a card's `waiting` has |
+| `notes` | What could not be read: no art.txt of the theme, no source folder |
+| `line`, `lines` | The head line and the lines under it, as the page shows them; `line` is empty when nothing is built from the pose |
+
+A record waits when it names the pose by another picture than the pose's
+record in the run picks now (`its input figure names pose R02's earlier
+picture aaaaaaaaaaaa, not 5f0c1d2e3a4b`), or when a file it reads has
+other bytes than the hash the record keeps for it (`its input figure
+reads theme/art/part.png, which changed since the record was built:
+recorded 0a1b2c3d4e5f, now 9a8b7c6d5e4f`). The source folder is
+`GAME/themes/THEME-src` in the games checkout, else `THEME-src` beside
+the folder of the theme the page shows. Not followed: a record built
+from one of these records, a record whose input hash says `unknown`, and
+the banked file of a picture that no line draws. `gp theme element
+check` is still the full word on a record. The tests are
+`mechanic::server::tests::a_pose_says_its_keep_decision_and_what_is_built_from_it`
+and, for the page's part, `mechanic/pose-refs.test.mjs`.
 
 Landing 4 of issue 115 (2026-12-02) changed these parts of the centre:
 
@@ -1054,7 +1136,13 @@ time, opened from the rail of [the pose workspace](#the-pose-workspace):
   lines, which the fit drops; row pose-approve-reverts-landed-theme-lines),
   and the pose's record (`poses/CELL.toml`, its candidates, refs,
   frame.json and the picked picture as `kept/SHA.png`, no picture of the
-  original's) into `GAME/themes/NAME-src/pose-run/`, with the run's
+  original's and none a record tags `orig`) into
+  `GAME/themes/NAME-src/pose-run/`, with the record of each other pose
+  approved with the same picture in both places whose record differs
+  between them, less its `[kept]` table, which reaches the source only
+  through `gp theme pose keep` (GitHub issue 129;
+  [the theme kit](theme-kit.md#where-a-poses-record-lives)), with the
+  run's ledger, plan and sheets when they differ, with the run's
   prompt layers as they stand (`prompts/theme.toml`, each scene's and
   character's file and `prompts/history.jsonl`; not the drafts) and each
   picture of the run's `refs/` the pose's references file names (its
@@ -1233,6 +1321,25 @@ time, opened from the rail of [the pose workspace](#the-pose-workspace):
   shifted at the shoulder in the game: a quarter of each mirrored part
   differed.
   A pose can also send a face: `POST api/poses/CELL/refs` with `{"face": "NAME.png"}` names a picture in the run's `refs` folder (a head cut from one of the character's approved poses), sent as `@face` with that pose's calls, for a close-up that a small whole-figure `@look` can't hold; `{"face": null}` takes it off. A pose can send other pictures of the run's own the same way, `{"extra": ["grip=hand-on-can.png"]}`: each `TAG=NAME.png` in `refs` goes with its calls as `@TAG`, for the pose's prompt to speak of (a close look at a hand on the thing it holds, which the pose's own sprites don't show).
+
+The editor works in the run folder in the home, which is working space.
+The truth for an approved pose and the decisions about it is the pose run
+the theme's source keeps in the games repo,
+`GAME/themes/NAME-src/pose-run/`. The catalogue, the ladder,
+recipe-check and the page's own recipe check read that one
+([the theme kit](theme-kit.md#where-a-poses-record-lives) has the whole
+rule). A home with no run folder of the theme is made from the source
+when the editor opens it, and the reply of `GET api/poses` and of
+`GET api/poses/CELL` that made it has `seeded`, with what was copied. The
+source keeps no picture of the original's shape, so such a home has no
+`orig` and no `outline` until GENERATE draws them from your ROM or
+`gp theme pose refs --write` makes them. UNLOCK on an approved pose
+changes its record in the home only: the reply has `home_only`, one
+sentence that says the drift check lists it and the pose's next approval
+carries it. The page says `seeded` and UNLOCK's `home_only` in its line
+of words. A prune that marks lines of candidates has `home_only` too. A
+theme's name in `?look=` is checked as a game's name is before it goes
+into a path.
 
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
@@ -1614,7 +1721,7 @@ page's do not yet.
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
 | `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace), and with `&remake=new` or `&remake=ID` [its remake panel](#the-remake-panel); `/pose-remake.js` is that panel's module. The query is the page's own: the server reads none of it |
-| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now) and `record` (the run keeps a record of it, so the rail lists it with its character); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too. For [the remake panel](#the-remake-panel) each pose has `made_with` (the model of its approved recipe, else of its picked candidate, else of its last) and `anchor_of` (the poses that take their look from it), and the list has `credits`, what the run's newest picture of each model cost |
+| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now), `record` (the run keeps a record of it, so the rail lists it with its character) and, for a pose whose record keeps a keep decision, `kept` (`stands` or `fallen`: [a kept pose](#a-kept-pose-and-what-is-built-from-it)); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too. For [the remake panel](#the-remake-panel) each pose has `made_with` (the model of its approved recipe, else of its picked candidate, else of its last) and `anchor_of` (the poses that take their look from it), and the list has `credits`, what the run's newest picture of each model cost |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |

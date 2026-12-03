@@ -211,9 +211,60 @@ export function otherHead(n) {
  *  wins, since that is what changes next. */
 export function poseStatus(p, older = new Set()) {
   if (p?.making) return { key: "making", word: "MAKING", tone: "work" };
+  // A pose kept as approved by decision (`kept` of its line: gp theme pose
+  // keep) says so in place of APPROVED while the decision stands, and
+  // KEEP ENDED once what it was decided against moved. Its key stays an
+  // approved pose's, so the filter shows it with them.
+  if (p?.approved && p.kept === "stands") return { key: "approved", word: "KEPT", tone: "ok" };
+  if (p?.approved && p.kept === "fallen") return { key: older.has(p.cell) ? "older" : "approved", word: "KEEP ENDED", tone: "warn" };
   if (p?.approved && older.has(p.cell)) return { key: "older", word: "OLDER WORDS", tone: "warn" };
   if (p?.approved) return { key: "approved", word: "APPROVED", tone: "ok" };
   return { key: "open", word: "OPEN", tone: "" };
+}
+
+/** What a rail tile's title says of a pose's keep decision, from its line
+ *  of api/poses; empty for a pose with none. */
+export function keptTitle(p) {
+  if (p?.kept === "stands") return " It is kept as approved by decision.";
+  if (p?.kept === "fallen") return " A decision to keep its approved picture no longer counts: open the pose to see what moved.";
+  return "";
+}
+
+/** A pose's keep decision as a head line and the rest shown when it is
+ *  opened, from api/poses/CELL (`kept`, the record's table; `kept_stands`,
+ *  `kept_line`, `kept_against` and `kept_fallen`, the server's words, the
+ *  ones gp theme pose recipe-check prints). Null for a pose with none.
+ *  Nothing is worked out here: whether it stands is the server's word. */
+export function keptParts(v) {
+  const d = v?.kept;
+  if (!d || typeof d !== "object") return null;
+  const stands = v.kept_stands === true;
+  const who = `${String(d.by ?? "").toUpperCase()} ON ${d.at ?? ""}`;
+  const rest = [];
+  if (v.kept_line) rest.push(v.kept_line);
+  if (!stands && d.why) rest.push(`why it was kept: ${d.why}`);
+  if (v.kept_against) rest.push(`decided against: ${v.kept_against}`);
+  if (!stands && (v.kept_fallen ?? []).length) rest.push("what moved:", ...v.kept_fallen.map((f) => `  ${f}`));
+  rest.push(stands
+    ? "It counts until the pose is approved with another picture, its look's pose picks another picture, or a layer its picture was made from gets other words. gp theme pose keep --remove takes it back."
+    : "gp theme pose keep writes a new decision against what is there now.");
+  return { stands, line: `KEPT AS APPROVED BY ${who}: THE DECISION ${stands ? "STANDS" : "NO LONGER COUNTS"}`, rest };
+}
+
+/** What is built from a pose, as api/poses/CELL says it (`built`): the
+ *  server's one line and the lines under it, and how many element records
+ *  wait for a rebuild. With no line and a note of what could not be read
+ *  (no art.txt, no source folder), a line that says so over the server's
+ *  notes, so "nothing is built" is never shown for "it was not read".
+ *  Null when nothing is built from it and nothing is noted. */
+export function builtParts(v) {
+  const b = v?.built;
+  if (!b) return null;
+  if (!b.line) {
+    const notes = b.notes ?? [];
+    return notes.length ? { line: "BUILT FROM THIS POSE: NOT READ", rest: notes.join("\n"), waiting: 0 } : null;
+  }
+  return { line: b.line, rest: (b.lines ?? []).join("\n"), waiting: (b.waiting ?? []).length };
 }
 
 /** Whether a pose of `status` shows under the rail's `filter`. A pose made

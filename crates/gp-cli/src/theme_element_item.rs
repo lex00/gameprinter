@@ -650,7 +650,7 @@ pub(crate) fn generate(
         || gp_mcp::pose::run_dir(&paths.home, g.game, g.theme),
         Path::to_owned,
     );
-    let repo_run = f.src.join("pose-run");
+    let repo_run = gp_mcp::pose::source_run(&f.src);
     // The layers as the run keeps them, else the source folder's copy.
     let (l, layers_from) = match (layers::read(&run), layers::read(&repo_run)) {
         (Some(l), _) => (l, Some(run.clone())),

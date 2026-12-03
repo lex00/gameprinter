@@ -117,6 +117,9 @@ pub(crate) struct Cat {
     run: Option<PathBuf>,
     #[serde(default)]
     run_note: String,
+    /// Where the run folder is: the theme's source, the home, or named.
+    #[serde(default)]
+    run_place: String,
     theme: PathBuf,
     rows: Vec<Pic>,
 }
@@ -268,6 +271,29 @@ fn look(g: &str, t: &str, cat: &Cat) -> Stage {
         .iter()
         .filter(|r| r.class == "pose" && r.character.is_empty())
         .count();
+    // A pose the run folder keeps no record of names no character, so
+    // nothing is known of its look. With no character known at all the
+    // stage is not measured: an empty count would read as done.
+    let no_record: BTreeSet<&str> = cat
+        .rows
+        .iter()
+        .filter(|r| r.class == "pose")
+        .filter_map(|r| r.pose.as_deref())
+        .filter(|c| pose::read(run, c).is_none())
+        .collect();
+    if chars.is_empty() && !no_record.is_empty() {
+        return Stage::not_measured(
+            "look",
+            name_of("look"),
+            q,
+            &format!(
+                "{} drawn by art.txt {} no record in {}, so no character is known and nothing can be said of a look. The pose's record in that folder would measure it.",
+                plural(no_record.len(), "pose", "poses"),
+                if no_record.len() == 1 { "has" } else { "have" },
+                run.display()
+            ),
+        );
+    }
     let mut s = Stage::counted(
         "look",
         name_of("look"),
@@ -281,6 +307,18 @@ fn look(g: &str, t: &str, cat: &Cat) -> Stage {
             "{} no character and {} not counted",
             plural(unnamed, "pose picture names", "pose pictures name"),
             if unnamed == 1 { "is" } else { "are" }
+        ));
+    }
+    if !no_record.is_empty() {
+        s = s.note(format!(
+            "{} no record in the run folder read, so {} not measured here: {}",
+            plural(no_record.len(), "pose has", "poses have"),
+            if no_record.len() == 1 {
+                "its look is"
+            } else {
+                "their looks are"
+            },
+            no_record.iter().copied().collect::<Vec<_>>().join(", ")
         ));
     }
     if chars.is_empty() {
@@ -873,6 +911,11 @@ pub(crate) fn ladder(g: &str, t: &str, cat: &Cat) -> Ladder {
     ];
     let mut read = vec![format!("the catalogue of {}", cat.theme.display())];
     read.push(match &cat.run {
+        // The home is read only for a theme no pose of which has landed.
+        Some(r) if cat.run_place == crate::theme_catalogue::PLACE_HOME => format!(
+            "the poses of {}, the home's run folder: the theme's source keeps no pose run, so none of them is in the games repo",
+            r.display()
+        ),
         Some(r) => format!("the poses of {}", r.display()),
         None => format!("no run folder ({})", cat.run_note),
     });
@@ -907,7 +950,24 @@ pub(crate) fn derive(
     }
     let v = crate::theme_catalogue::read(paths, g, t, &theme_dir, &src, run)?;
     let cat: Cat = serde_json::from_value(v).context("reading the catalogue's JSON")?;
-    Ok(ladder(g, t, &cat))
+    let mut l = ladder(g, t, &cat);
+    // How far the home's run and the copy in the theme's source are apart
+    // (GitHub issue 129). A note only: no stage's count reads it.
+    let home = pose::run_dir(&paths.home, g, t);
+    // The source is read though the home has approved more: one line.
+    if run.is_none()
+        && pose::has_source_run(&src)
+        && let Some(words) = pose::source_behind_words(&pose::source_run(&src), &home)
+    {
+        l.read.push(words);
+    }
+    if run.is_none()
+        && let Some(note) = crate::theme_pose_drift::ladder_note(&home, &pose::source_run(&src))
+        && let Some(s) = l.stages.iter_mut().find(|s| s.key == "recipes")
+    {
+        s.notes.push(note);
+    }
+    Ok(l)
 }
 
 /// The themes of game `g` that have a ladder: each folder of GAME/themes

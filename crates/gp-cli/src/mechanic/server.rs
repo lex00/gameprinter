@@ -1870,6 +1870,19 @@ fn poses_route(
     let Some(theme) = look.filter(|t| !t.is_empty()) else {
         return Response::error(400, "say which theme's poses (?look=THEME)");
     };
+    // A theme is a folder's name, as a game is: it goes into paths.
+    if !super::name_ok(theme) {
+        return Response::error(400, "that is no theme's name");
+    }
+    // A home with no run folder of the theme is made from the pose run
+    // the theme's source keeps (GitHub issue 129): the home is working
+    // space, and the source has all but the pictures of the original's
+    // shape. The reply that made it says so once, as `seeded`.
+    let seeded = if super::name_ok(game) {
+        crate::theme_pose::seeded(paths, game, theme, None)
+    } else {
+        None
+    };
     let run = pose::run_dir(&paths.home, game, theme);
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     let show = |cell: &str| {
@@ -1932,11 +1945,53 @@ fn poses_route(
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
+        // The decision that the pose's approved picture stays (`[kept]`,
+        // `gp theme pose keep`; GitHub issue 129): the record's own table
+        // is `kept` already; here whether it still stands, what moved when
+        // it doesn't, what it was decided against, and one line in the
+        // words `gp theme pose recipe-check` says it with.
+        if let Some(r) = pose::read(&run, cell)
+            && let Some(s) = pose::standing(&run, &r)
+        {
+            v["kept_stands"] = json!(s.stands());
+            v["kept_fallen"] = json!(s.fallen);
+            v["kept_against"] = json!(s.decision.against());
+            v["kept_line"] = json!(match pose::checked_decision(&run, &r) {
+                (Some(words), _) => {
+                    format!("{}, {words}", crate::theme_catalogue::KEPT_AS_APPROVED)
+                }
+                (None, fallen) => fallen.unwrap_or_default(),
+            });
+        }
+        // What is built from the pose now: the theme's pictures of it, and
+        // the element records that take it, with the ones that wait to be
+        // built again (the approval card's `drawn`, `undrawn` and
+        // `waiting`, at any time).
+        // While the pose is being made the page asks once a second, and
+        // this reads art.txt and every element record of the source: the
+        // reply then has no `built`, and the page keeps the lines it has.
+        // The reply that ends the GENERATE has it again.
+        if !(v["making"]["state"] == "making" && making_now(&run, cell)) {
+            let theme_dir = super::live::own_themes(paths, game)
+                .into_iter()
+                .find(|(id, _)| id == theme)
+                .map(|(_, d)| d);
+            v["built"] = super::approve_card::built_from(
+                &run,
+                cell,
+                &pose_pictures(&run, cell),
+                theme_dir.as_deref(),
+                theme_src(game, theme, theme_dir.as_deref()).as_deref(),
+            );
+        }
         // A GENERATE this server isn't running any more (gp serve restarted
         // under it) is no longer being made (owner 2026-11-29: R16 and S01
         // looked stuck after a publish restarted gp serve).
         if v["making"]["state"] == "making" && !making_now(&run, cell) {
             v["making"] = json!({"state": "failed", "why": "gp serve restarted while it was being made: its call may have finished at Runway; GENERATE again, or ask the agent to pick it up from the ledger without paying again"});
+        }
+        if let Some(s) = &seeded {
+            v["seeded"] = json!(s.words());
         }
         v
     };
@@ -1953,6 +2008,9 @@ fn poses_route(
             // it (a look anchor has some); and `credits`, what the run's
             // newest picture of each model cost.
             let mut v = pose::list(&run);
+            if let Some(s) = &seeded {
+                v["seeded"] = json!(s.words());
+            }
             let cells: Vec<String> = v["poses"]
                 .as_array()
                 .into_iter()
@@ -1998,6 +2056,12 @@ fn poses_route(
                     .filter(|(c, l)| *c != cell && l.as_deref() == Some(cell.as_str()))
                     .map(|(c, _)| c)
                     .collect();
+                // A pose kept as approved by decision, for the rail's
+                // mark: `stands`, or `fallen` once what it was decided
+                // against moved (GitHub issue 129).
+                if let Some(s) = record.as_ref().and_then(|r| pose::standing(&run, r)) {
+                    p["kept"] = json!(if s.stands() { "stands" } else { "fallen" });
+                }
                 p["making"] = json!(making_now(&run, &cell));
                 p["record"] = json!(record.is_some());
                 p["made_with"] = json!(made_with);
@@ -2125,7 +2189,25 @@ fn poses_route(
         {
             Response::error(404, &format!("{theme}: no run of that theme"))
         }
-        ("GET" | "HEAD", ["recipe-check"]) => Response::json(&recipe_check_reply(&run)),
+        ("GET" | "HEAD", ["recipe-check"]) => {
+            // Read by the rule `gp theme pose recipe-check` reads by: the
+            // pose run the theme's source keeps, else the home's (GitHub
+            // issue 129). `place` says which.
+            let theme_dir = super::live::own_themes(paths, game)
+                .into_iter()
+                .find(|(id, _)| id == theme)
+                .map(|(_, d)| d);
+            let (at, place) = match theme_src(game, theme, theme_dir.as_deref())
+                .filter(|s| pose::has_source_run(s))
+            {
+                Some(s) => (pose::source_run(&s), crate::theme_catalogue::PLACE_SOURCE),
+                None => (run.clone(), crate::theme_catalogue::PLACE_HOME),
+            };
+            let mut v = recipe_check_reply(&at);
+            v["run"] = json!(at);
+            v["place"] = json!(place);
+            Response::json(&v)
+        }
         ("GET" | "HEAD", ["prune"]) => {
             let Ok(keep) = keep.map_or(Ok(0), str::parse::<usize>) else {
                 return Response::error(
@@ -2138,9 +2220,11 @@ fn poses_route(
                 Err(e) => Response::error(500, &e),
             }
         }
-        ("POST", ["prune"]) => {
-            prune_write(&run, &serde_json::from_slice(body).unwrap_or(Value::Null))
-        }
+        ("POST", ["prune"]) => prune_write(
+            &run,
+            &serde_json::from_slice(body).unwrap_or(Value::Null),
+            &crate::theme_pose::prune_home_only_words(game, theme),
+        ),
         ("POST", ["remake"]) => {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             match remake_start(paths, &run, &v) {
@@ -2278,7 +2362,13 @@ fn poses_route(
                 Some(mut r) if r.approved => {
                     r.approved = false;
                     match pose::write(&run, &r) {
-                        Ok(()) => Response::json(&show(cell)),
+                        Ok(()) => {
+                            // An approved pose's record changed in the
+                            // home alone: the reply says where it is.
+                            let mut v = show(cell);
+                            v["home_only"] = json!(pose::home_only_approval_words(game, theme));
+                            Response::json(&v)
+                        }
                         Err(e) => Response::error(500, &e),
                     }
                 }
@@ -2678,6 +2768,25 @@ fn drop_stale_banks(
         fs::write(&rec, out).map_err(|e| format!("{}: {e}", rec.display()))?;
     }
     Ok(dropped)
+}
+
+/// A theme's source folder, where its element records are: `THEME-src` in
+/// the game's `themes` folder of the games checkout, else `THEME-src`
+/// beside the folder of the theme the page shows (`theme_dir`, the folder
+/// of its art.txt). None when neither is there.
+fn theme_src(game: &str, theme: &str, theme_dir: Option<&Path>) -> Option<PathBuf> {
+    let name = format!("{theme}-src");
+    if !super::name_ok(theme) {
+        return None;
+    }
+    let repo = crate::theme_template::games_root()
+        .filter(|_| super::name_ok(game))
+        .map(|r| r.join(game).join("themes").join(&name));
+    let beside = theme_dir.and_then(|d| {
+        let folder = if d.ends_with("theme") { d.parent()? } else { d };
+        Some(folder.parent()?.join(&name))
+    });
+    [repo, beside].into_iter().flatten().find(|p| p.is_dir())
 }
 
 /// The game pictures this pose shares with other poses, each with the pose
@@ -3489,7 +3598,7 @@ fn prune_reply(run: &Path, keep: usize, write: bool) -> Result<Value, String> {
 /// older candidates' pictures away, as `gp theme pose prune --write`, when
 /// the list as it stands now still sums to the bytes the person was shown;
 /// else 409 with the list as it is now, and nothing is removed.
-fn prune_write(run: &Path, v: &Value) -> Response {
+fn prune_write(run: &Path, v: &Value, home_only: &str) -> Response {
     let keep = match &v["keep"] {
         Value::Null => Some(0),
         k => k.as_u64().and_then(|k| usize::try_from(k).ok()),
@@ -3521,7 +3630,13 @@ fn prune_write(run: &Path, v: &Value) -> Response {
         return r;
     }
     match prune_reply(run, keep, true) {
-        Ok(v) => Response::json(&v),
+        Ok(mut v) => {
+            // The lines it marked are approved poses' and in the home alone.
+            if now.bytes > 0 {
+                v["home_only"] = json!(home_only);
+            }
+            Response::json(&v)
+        }
         Err(e) => Response::error(500, &e),
     }
 }
@@ -7205,6 +7320,270 @@ mod tests {
         assert_eq!(of(&v, "R02", "anchor_of"), json!([]));
     }
 
+    /// GitHub issue 129: a pose's reply carries the decision that its
+    /// approved picture stays (`kept`, the record's table, with whether
+    /// it stands, the line recipe-check says it with, what it was decided
+    /// against and what moved), and what is built from the pose: the
+    /// theme's pictures of it that art.txt draws and the fitted one it
+    /// draws through no line, and the element records that take it, the
+    /// one that names an earlier picture waiting for a rebuild. The list
+    /// marks the kept pose. Nothing is written by a GET.
+    #[test]
+    fn a_pose_says_its_keep_decision_and_what_is_built_from_it() {
+        use gp_mcp::element::{self, Derived, Input, Output, Record, Source};
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), false);
+        let show = |cell: &str| -> Value {
+            let (st, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
+            assert_eq!(st, 200, "{b}");
+            serde_json::from_str(&b).unwrap()
+        };
+        let kept_in_list = |cell: &str| -> Value {
+            let (st, b) = get(&srv, "/api/poses?look=chalk");
+            assert_eq!(st, 200, "{b}");
+            let v: Value = serde_json::from_str(&b).unwrap();
+            v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["cell"] == cell)
+                .unwrap()["kept"]
+                .clone()
+        };
+        // R02 approved, taking its look from R01, which has picked one.
+        let pic = d.path().join("knead.png");
+        fs::write(&pic, b"kneading").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Redraw @orig in chalk.",
+            refs: vec!["orig".into()],
+        };
+        let c = pose::add_candidate(&run, "R02", &pic, &made).unwrap();
+        pose::approve(&run, "R02", Some(&c.sha256)).unwrap();
+        let look = pose::candidates(&run, "R01")[0].sha256.clone();
+        pose::approve(&run, "R01", Some(&look)).unwrap();
+        fs::write(pose::refs_path(&run, "R02"), r#"{"look":"R01"}"#).unwrap();
+
+        // No decision, no theme folder: nothing of either, and why.
+        let v = show("R02");
+        assert_eq!(v.get("kept"), None, "{v}");
+        assert_eq!(v.get("kept_stands"), None);
+        assert_eq!(v.get("kept_line"), None);
+        assert_eq!(v["built"]["line"], "");
+        assert_eq!(v["built"]["waiting"], json!([]));
+        assert_eq!(
+            v["built"]["notes"],
+            json!([
+                "the theme's art.txt was not found, so the pictures the theme draws for this pose are not listed",
+                "the theme's source folder was not found, so no element record was read"
+            ])
+        );
+        assert_eq!(kept_in_list("R02"), Value::Null);
+
+        // The theme the page shows, named by a row of the quest log: its
+        // art.txt draws one of the pose's three pictures through a file
+        // of its own and one more through a composed file; the third's
+        // fitted file is drawn by no line.
+        let theme = d.path().join("shop/themes/chalk/theme");
+        fs::create_dir_all(theme.join("art")).unwrap();
+        fs::write(theme.join(gp_present::looks::LOOK_FILE), "").unwrap();
+        fs::write(
+            theme.join("art.txt"),
+            "gp-art 1\npic sprite-baker-01 art/sprite-baker-01.png 32 32 0 0\npic sprite-baker-02@3 art/close.png 32 32 0 0\npic sprite-oven-07 art/oven.png 32 32 0 0\n",
+        )
+        .unwrap();
+        for f in ["sprite-baker-01", "sprite-baker-03", "close", "oven"] {
+            fs::write(theme.join(format!("art/{f}.png")), f).unwrap();
+        }
+        write_queue(
+            &d.path().join("mechanics/mosshop/queue.json"),
+            &[
+                json!({"mechanic": "walk", "note": "walking", "status": "agent working",
+                "clip": {"look": "chalk", "look_dir": d.path().join("shop/themes/chalk")}}),
+            ],
+        )
+        .unwrap();
+        // The source folder beside it: one record built from the pose's
+        // picked picture, one from an earlier one, one that reads the
+        // pose's fitted file as it was built, and one of another pose.
+        let src = d.path().join("shop/themes/chalk-src");
+        let earlier = "a".repeat(64);
+        let record = |id: &str, from: String, sha: &str| Record {
+            id: id.to_owned(),
+            scene: String::new(),
+            note: String::new(),
+            class: None,
+            source: Source::Derived(Derived {
+                inputs: vec![Input {
+                    name: "figure".into(),
+                    sha256: sha.to_owned(),
+                    from,
+                }],
+            }),
+            steps: Vec::new(),
+            outputs: vec![Output {
+                file: format!("art/{id}.png"),
+                from: "figure".into(),
+                size: [32, 32],
+                sha256: "0".repeat(64),
+                feeds: Vec::new(),
+            }],
+            fit: None,
+            approved: None,
+            kept: None,
+        };
+        let part = element::sha_of(b"sprite-baker-03");
+        for r in [
+            record("poster", format!("pose:R02@{}", c.sha256), &c.sha256),
+            record("close", format!("pose:R02@{earlier}"), &earlier),
+            record("badge", "theme:art/sprite-baker-03.png".to_owned(), &part),
+            record("sign", format!("pose:R01@{look}"), &look),
+        ] {
+            element::write(&src, &r).unwrap();
+        }
+        let before = fs::read_to_string(pose::record_path(&run, "R02")).unwrap();
+        let v = show("R02");
+        let b = &v["built"];
+        assert_eq!(
+            b["drawn"],
+            json!(["art/sprite-baker-01.png", "art/close.png"])
+        );
+        assert_eq!(b["undrawn"], json!(["art/sprite-baker-03.png"]));
+        assert_eq!(b["current"], json!(["badge", "poster"]));
+        let waits = format!(
+            "close (its input figure names pose R02's earlier picture aaaaaaaaaaaa, not {})",
+            &c.sha256[..12]
+        );
+        assert_eq!(b["waiting"], json!([waits]));
+        assert_eq!(b["notes"], json!([]));
+        assert_eq!(
+            b["line"],
+            "BUILT FROM THIS POSE: 3 element records, 1 waits for a rebuild; art.txt draws 2 files for it; 1 fitted file no line draws"
+        );
+        assert_eq!(
+            b["lines"],
+            json!([
+                "art.txt draws for its game pictures: art/sprite-baker-01.png, art/close.png (element close builds it)",
+                "fitted, and drawn by no line of art.txt: art/sprite-baker-03.png",
+                "up to date: element badge (art/badge.png)",
+                format!(
+                    "waits for a rebuild: element close (art/close.png): its input figure names pose R02's earlier picture aaaaaaaaaaaa, not {}",
+                    &c.sha256[..12]
+                ),
+                "up to date: element poster (art/poster.png)",
+            ])
+        );
+        assert_eq!(b["records"][1]["waits"], true);
+        assert_eq!(b["records"][1]["files"], json!(["art/close.png"]));
+        // The fitted file written again: the record that read it waits.
+        fs::write(theme.join("art/sprite-baker-03.png"), b"fitted again").unwrap();
+        let b = show("R02")["built"].clone();
+        assert_eq!(b["current"], json!(["poster"]));
+        assert_eq!(
+            b["waiting"][0],
+            json!(format!(
+                "badge (its input figure reads theme/art/sprite-baker-03.png, which changed since the record was built: recorded {}, now {})",
+                &part[..12],
+                &element::sha_of(b"fitted again")[..12]
+            ))
+        );
+        assert_eq!(
+            b["line"],
+            "BUILT FROM THIS POSE: 3 element records, 2 wait for a rebuild; art.txt draws 2 files for it; 1 fitted file no line draws"
+        );
+        // R01 is taken by its own record alone, and the theme draws none
+        // of its pictures.
+        let b = show("R01")["built"].clone();
+        assert_eq!(b["current"], json!(["sign"]));
+        assert_eq!(
+            b["line"],
+            "BUILT FROM THIS POSE: 1 element record; art.txt draws 0 files for it"
+        );
+
+        // Kept as approved: the decision, that it stands, and the line.
+        pose::keep(
+            &run,
+            &["R02".to_owned()],
+            "owner",
+            "2026-12-02",
+            "The approved one reads better.",
+            true,
+        )
+        .unwrap();
+        let v = show("R02");
+        assert_eq!(v["kept"]["by"], "owner");
+        assert_eq!(v["kept"]["at"], "2026-12-02");
+        assert_eq!(v["kept"]["why"], "The approved one reads better.");
+        assert_eq!(v["kept"]["picture"], json!(c.sha256));
+        assert_eq!(v["kept_stands"], true);
+        assert_eq!(v["kept_fallen"], json!([]));
+        assert_eq!(
+            v["kept_line"],
+            "kept as approved by decision, by owner on 2026-12-02: The approved one reads better."
+        );
+        assert_eq!(
+            v["kept_against"],
+            json!(format!("its look, pose R01 @ {}", &look[..12]))
+        );
+        assert_eq!(kept_in_list("R02"), "stands");
+        assert_eq!(kept_in_list("R01"), Value::Null);
+        // The words are recipe-check's.
+        let (st, rc) = get(&srv, "/api/poses/recipe-check?look=chalk");
+        assert_eq!(st, 200, "{rc}");
+        let rc: Value = serde_json::from_str(&rc).unwrap();
+        let checked = |rc: &Value, k: &str| -> Value {
+            rc["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["cell"] == "R02")
+                .unwrap()[k]
+                .clone()
+        };
+        assert_eq!(
+            v["kept_line"],
+            json!(format!(
+                "kept as approved by decision, {}",
+                checked(&rc, "kept").as_str().unwrap()
+            ))
+        );
+
+        // The look's pose picks another picture: the decision no longer
+        // counts, and the reply says what moved in recipe-check's words.
+        let mut r = pose::read(&run, "R01").unwrap();
+        r.picked = "b".repeat(64);
+        pose::write(&run, &r).unwrap();
+        let v = show("R02");
+        assert_eq!(v["kept"]["by"], "owner");
+        assert_eq!(v["kept_stands"], false);
+        let moved = format!(
+            "its look, pose R01, has another picked picture than when the decision was made: the decision names {}, now bbbbbbbbbbbb",
+            &look[..12]
+        );
+        assert_eq!(v["kept_fallen"], json!([moved]));
+        assert_eq!(
+            v["kept_line"],
+            json!(format!(
+                "a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: {moved}"
+            ))
+        );
+        let (_, rc) = get(&srv, "/api/poses/recipe-check?look=chalk");
+        let rc: Value = serde_json::from_str(&rc).unwrap();
+        assert_eq!(v["kept_line"], checked(&rc, "kept_fallen"));
+        assert_eq!(kept_in_list("R02"), "fallen");
+        // The GETs wrote nothing: with the decision taken back the
+        // pose's record is byte for byte what it was.
+        pose::unkeep(&run, &["R02".to_owned()], true).unwrap();
+        assert_eq!(
+            fs::read_to_string(pose::record_path(&run, "R02")).unwrap(),
+            before
+        );
+    }
+
     #[test]
     fn a_pose_sends_its_own_picked_picture_as_own_and_approve_keeps_the_recipe() {
         use gp_mcp::pose;
@@ -7444,12 +7823,14 @@ mod tests {
         );
         assert_eq!(v["all_complete"], false);
         assert_eq!((&v["kept"], &v["all_settled"]), (&json!(0), &json!(false)));
-        // The command's own words and poses.
+        // The command's own words and poses, of the run folder in the
+        // home, which the editor works in.
         let o = crate::theme_pose::run(
             &crate::theme_pose::PoseCmd::RecipeCheck {
                 game: "mosshop".into(),
                 theme: "chalk".into(),
-                run: None,
+                run: Some(gp_mcp::pose::run_dir(&srv.paths.home, "mosshop", "chalk")),
+                src: None,
             },
             &srv.paths,
         )
@@ -8194,5 +8575,96 @@ mod tests {
         }
         assert_eq!(posts(), 6);
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 129: a home's run folder made from the pose run the
+    /// theme's source keeps opens in the pose editor: the list and the
+    /// pose read, with no picture of the original's shape in the folder,
+    /// the picked picture is served, and UNLOCK says the change is in the
+    /// home alone.
+    #[test]
+    fn a_home_made_from_the_source_opens_in_the_pose_editor() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), false);
+        let first = pose::candidates(&run, "R01")[0].sha256.clone();
+        pose::approve(&run, "R01", Some(&first)).unwrap();
+        // The source's copy as an approval lands it: the records, the
+        // sheets, and the picked picture under kept/. No original.
+        let source = d.path().join("src/pose-run");
+        fs::create_dir_all(source.join("kept")).unwrap();
+        fs::create_dir_all(source.join("poses/R01")).unwrap();
+        fs::create_dir_all(source.join("sheets")).unwrap();
+        for f in [
+            "poses/R01.toml",
+            "poses/R01.candidates.jsonl",
+            "sheets/sheets.json",
+        ] {
+            fs::copy(run.join(f), source.join(f)).unwrap();
+        }
+        fs::copy(
+            pose::picture(&run, "R01", &first),
+            source.join("kept").join(format!("{first}.png")),
+        )
+        .unwrap();
+        fs::remove_dir_all(&run).unwrap();
+        let made = pose::seed_home(&run, &source).unwrap();
+        assert!(made.made());
+        assert_eq!(made.picked, ["R01"]);
+        assert!(!pose::original_path(&run, "R01").exists());
+
+        let (st, b) = get(&srv, "/api/poses?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        let r01 = v["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["cell"] == "R01")
+            .unwrap();
+        assert_eq!(r01["approved"], true);
+        let (st, b) = get(&srv, "/api/poses/R01?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["approved"], true);
+        assert_eq!(v["picked"], json!(first));
+        let (st, _) = get(&srv, &format!("/api/poses/R01/{first}.png?look=chalk"));
+        assert_eq!(st, 200);
+        // The original is not kept in a source, and the route says so.
+        let (st, _) = get(&srv, "/api/poses/R01/original.png?look=chalk");
+        assert_eq!(st, 404);
+        // A second call copies nothing.
+        assert!(!pose::seed_home(&run, &source).unwrap().made());
+
+        // While the pose is being made the reply has no `built`, which
+        // the page asks for once a second; the reply after it has.
+        assert!(v.get("built").is_some());
+        fs::write(making_path(&run, "R01"), r#"{"state": "making"}"#).unwrap();
+        MAKING.lock().unwrap().push((run.clone(), "R01".to_owned()));
+        let (_, b) = get(&srv, "/api/poses/R01?look=chalk");
+        MAKING.lock().unwrap().retain(|(r, _)| r != &run);
+        let during: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(during["making"]["state"], "making");
+        assert_eq!(during.get("built"), None);
+        fs::remove_file(making_path(&run, "R01")).unwrap();
+        let (_, b) = get(&srv, "/api/poses/R01?look=chalk");
+        let after: Value = serde_json::from_str(&b).unwrap();
+        assert!(after.get("built").is_some());
+
+        // UNLOCK changes an approved pose's record in the home alone.
+        let (st, v) = post(&srv, "/api/poses/R01/unlock?look=chalk", json!({}));
+        assert_eq!(st, 200);
+        assert_eq!(v["approved"], false);
+        assert_eq!(
+            v["home_only"],
+            "This change is in the home's run folder only: gp theme pose drift mosshop chalk lists it, and the pose's next approval in the pose editor carries it into the theme's source (gp theme pose land carries a record only when both places have the pose approved with the same picture)."
+        );
+        // Unlocked already: nothing changes and nothing is said.
+        let (_, v) = post(&srv, "/api/poses/R01/unlock?look=chalk", json!({}));
+        assert_eq!(v.get("home_only"), None);
+        // A theme's name goes into a path and is checked as a game's is.
+        let (st, _) = get(&srv, "/api/poses?look=..%2Fchalk");
+        assert_ne!(st, 200);
     }
 }

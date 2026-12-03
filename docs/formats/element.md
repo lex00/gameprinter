@@ -54,9 +54,62 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 |---|---|
 | `theme:FILE` | `theme/FILE` as it is now |
 | `element:ID#FILE` | `theme/FILE` as it is now: the file element ID writes. `build` with no ID builds ID first |
-| `pose:CELL@SHA` | The source folder's copy of that picture of the pose: `pose-run/poses/CELL/SHA.png`, else `pose-run/kept/SHA.png`, else `elements/kept/SHA.png`. The hash pins one picture: when the pose's record there (`pose-run/poses/CELL.toml`) has another picked picture, `gp theme element check` names the input as changed, and the record is edited to name the new one |
+| `pose:CELL@SHA` | The source folder's copy of that picture of the pose: `pose-run/poses/CELL/SHA.png`, else `pose-run/kept/SHA.png`, else `elements/kept/SHA.png`. The hash pins one picture: when the pose's record there (`pose-run/poses/CELL.toml`) has another picked picture, `gp theme element check` names the input as changed, and `gp theme element repoint` puts the new hash in the record ("A pose approved again", below) |
 | `file:PATH` | `PATH` in the theme's source folder |
 | `picture:NAME` | A script step's input only: a picture of this record made before the step (`source`, an input, a step's `as`), given to the script as a PNG |
+
+#### A pose approved again
+
+An input `pose:CELL@SHA` pins one picture. When the owner approves another picture for the pose, the record still names the earlier one, whose kept file reads as it did, so the record builds what it built. `gp theme element check` names it (`pose CELL has another picked picture now`), and the approval's card lists the records that wait. Until GitHub issue 128 a person then edited the hash in each record by hand. `gp theme element repoint` does that edit:
+
+```
+gp theme element repoint GAME THEME [ID...] [--write]
+```
+
+For each record named, or every record when none is, it reads each input that is a `pose:CELL@SHA`, a derived source's and a script step's, and the pose's record in the source folder (`pose-run/poses/CELL.toml`). An input whose hash is the pose's `picked` is counted and left. One that names another hash is listed with both:
+
+```
+close-up: step 1's input picked.png names an earlier picture of pose A05
+    the record names  a28499eb...
+    the pose's pick is 99fb78e6...
+1 input of 1 record name an earlier pick; 4 at their pose's pick; nothing was written: give --write
+```
+
+(The hashes are printed whole.) Without `--write` it writes nothing. With it, it puts the pick's hash in place of the old one in that input's `from` in `elements/ID.toml` and changes no other byte of the file: comments, the order of the fields and the spacing stay as they were. The input's own `sha256` stays too. It is the hash of the bytes the record was last built from, and `build --write` sets it. The same words elsewhere in the file are left: a comment, the `note`, and a prompt source's `[[source.reference]]`, which says what a call sent.
+
+It builds no picture and runs no script. After a write it prints the two commands to run next, with `--run-scripts` when one of the records has a script step, and with `--src` and `--theme-dir` when it was given them:
+
+```
+close-up: record written, .../elements/close-up.toml
+1 input of 1 record name an earlier pick; 4 at their pose's pick; written
+No picture was built: the theme's files and the records' other hashes are as they were. Next:
+  gp theme element build GAME THEME --run-scripts --write close-up poster
+  gp theme element check GAME THEME --run-scripts
+The build names poster too: it takes a picture from a record changed here.
+```
+
+The build names the records changed and every record that takes a picture from one of them by `element:ID#FILE`, through however many records. A record that reads a changed record's file as `theme:FILE` is not followed; the check names it when its input's bytes change. Between the write and the build the check says of a changed record that its input changed since the build (`recorded` the old hash, `now` the new), and a script record's proof is stale because the record's file changed.
+
+Refused, each named on a line that starts `refused:`, with exit 1 and nothing written for any record, with or without `--write`:
+
+| What | The words |
+|---|---|
+| The source folder has no record of the pose | `pose CELL has no record in .../pose-run/poses, so it has no approved pick` |
+| The pose's record has no picked picture | `pose CELL has no approved pick: it has picked no picture` |
+| The pose is not approved now (it was opened again) | `pose CELL has no approved pick: it is not approved now, and its last pick was SHA` |
+| The source folder keeps no file of the pick, so a build could not read it | `pose CELL's pick is not a picture a build can read: ...` |
+| A record's file can't be read, when no ID is given | `can't be read: ...` |
+| The input's words are not in the file as plain text (written with an escape) | `its text does not name every such input as plain words that can be changed in place: edit the record by hand` |
+
+The first three hold for an input at whatever hash, so a record of a pose that is open again is refused until the pose is approved. Name the other records by ID to change them meanwhile. An ID with no record is an error, as it is for `build`.
+
+From a tool (gp_run) or an agent's shell the call without `--write` is a read and runs at once. With `--write` it needs the person's yes, since it changes a line of a file that is in the games checkout ([mcp.md](../mcp.md), "Every command"). The card shows the call's plan: the JSON's `replaces`, one entry for each input with the record's file and, in `says`, the old hash and the new. The list is empty when something is refused, since nothing would be written. The JSON also has `records` (each with its `inputs`: `input`, `cell`, `names`, `pick`), `at_pick`, `refused`, `written`, and after a write `build` (the ids the build command names) and `next` (the two commands).
+
+How the text is changed (`theme_element_repoint::repoint_text`): each place in the file that has the words `pose:CELL@OLD`, not followed by a letter or digit, is tried with the new hash, and the change is kept only when the file then reads as the same record but for one such input's `from`. At the end the file must read as the record with every such input changed, or the record is refused.
+
+There is no `from` that follows a pose's pick without a hash. `pose:CELL` alone is refused as before.
+
+Tests, in `theme_element_repoint::tests`: `a_record_at_an_earlier_pick_is_listed_and_nothing_is_written_without_write`, `write_changes_only_the_hash_and_prints_the_commands_to_run_next`, `two_inputs_of_one_record_are_both_changed_and_the_build_names_its_takers`, `a_pose_with_no_approved_pick_is_refused_and_nothing_is_written` and `the_text_changes_only_where_an_input_names_the_picture`.
 
 #### A drawing's shapes
 

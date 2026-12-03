@@ -403,9 +403,11 @@ pub enum ThemeCmd {
     /// are kept as shipped by decision. Elements are
     /// classed as `gp theme element check` classes them, each record's
     /// closed steps run again; no script is ever run. The poses are read
-    /// from the theme's run folder as `gp theme pose recipe-check` reads
-    /// them, else from the copy in the theme's source folder
-    /// (GAME/themes/THEME-src/pose-run). Writes nothing.
+    /// from the pose run the theme's source folder keeps
+    /// (GAME/themes/THEME-src/pose-run), the truth for approved poses and
+    /// their decisions, as `gp theme pose recipe-check` reads them; for a
+    /// theme with none there, from its run folder in the home, and the
+    /// output says so. Writes nothing.
     Catalogue(crate::theme_catalogue::CatalogueArgs),
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one

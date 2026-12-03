@@ -16,6 +16,9 @@
 //!   [`crate::theme_script`]) and says how each output compares with the
 //!   file; with `--write` it writes the files and the hashes.
 //! - `new` writes a record to fill in.
+//! - `repoint` names in records the picture a pose has picked now, where
+//!   an input `pose:CELL@SHA` names an earlier one
+//!   ([`crate::theme_element_repoint`]).
 //! - `generate`, `candidates` and `approve` make a prompt record's picture
 //!   on an image model, list what was made and take one into the theme
 //!   ([`crate::theme_element_item`]).
@@ -325,6 +328,47 @@ pub enum ElementCmd {
         src: Option<PathBuf>,
         /// The theme's theme/ folder (art.txt and the pictures), in place
         /// of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Name in element records the picture a pose has picked now, where
+    /// an input `pose:CELL@SHA` (a derived source's input or a script
+    /// step's) names an earlier one: what `gp theme element check` says
+    /// of a record whose pose was approved again (GitHub issue 128). For
+    /// each record named (default: all) it lists each such input with the
+    /// hash the record names and the hash of the pose's pick, read from
+    /// the source folder's pose-run/poses/CELL.toml. Without --write it
+    /// writes nothing. With it, it puts the new hash in place of the old
+    /// in each such input's `from` in the record's file
+    /// (GAME/themes/THEME-src/elements/ID.toml) and changes no other
+    /// byte: every comment, the order and the spacing stay, and so does
+    /// the input's `sha256`, which is the hash of what the record was
+    /// last built from. It builds no picture and runs no script: it
+    /// prints the `gp theme element build` and `gp theme element check`
+    /// commands to run next, for the records it changed and the records
+    /// that take a picture from them. Refused, with nothing written and
+    /// exit 1: an input whose pose has no record there, or no approved
+    /// pick; a pick whose picture the source folder does not keep; a
+    /// record that can't be read; and a record whose text names the
+    /// input in a way that can't be changed in place. A reference of a
+    /// prompt source is what a call sent and is never changed. From a
+    /// tool --write needs the person's yes.
+    Repoint {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The elements, by their records' names (default: all).
+        #[arg(value_name = "ID")]
+        ids: Vec<String>,
+        /// Write the records. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder, in place of GAME/themes/THEME/theme.
+        /// Nothing of it is read here; the commands printed name it.
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
@@ -749,7 +793,7 @@ pub(crate) fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
                 .split_once('@')
                 .filter(|(c, s)| inside(c) && inside(s))
                 .ok_or_else(bad)?;
-            let run = f.src.join("pose-run");
+            let run = gp_mcp::pose::source_run(&f.src);
             [
                 run.join("poses").join(cell).join(format!("{sha}.png")),
                 run.join("kept").join(format!("{sha}.png")),
@@ -797,10 +841,10 @@ fn changed_since(what: &str, recorded: &str, now: &str) -> Option<String> {
 /// pose with no record there or no picked picture.
 fn pose_moved(f: &Folders, what: &str, from: &str) -> Option<String> {
     let (cell, sha) = from.strip_prefix("pose:")?.split_once('@')?;
-    let now = gp_mcp::pose::read(&f.src.join("pose-run"), cell)?.picked;
+    let now = gp_mcp::pose::read(&gp_mcp::pose::source_run(&f.src), cell)?.picked;
     (!now.is_empty() && now != sha).then(|| {
         format!(
-            "{what}: pose {cell} has another picked picture now: the record names {}, the pose's is {}. Name pose:{cell}@{now} in the record and build it again",
+            "{what}: pose {cell} has another picked picture now: the record names {}, the pose's is {}. Next: gp theme element repoint with --write names pose:{cell}@{now} in the record, and then the record is built again",
             short(sha),
             short(&now)
         )
@@ -1340,7 +1384,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
 }
 
 pub(crate) fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(12)]
+    gp_mcp::pose::sha12(sha)
 }
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
@@ -2348,7 +2392,7 @@ fn keep(f: &Folders, a: &KeepArgs) -> Result<Outcome> {
 
 /// The elements a record takes a picture from (`element:ID#FILE`), in its
 /// source's inputs and its script steps'.
-fn takes_from(r: &Record) -> Vec<&str> {
+pub(crate) fn takes_from(r: &Record) -> Vec<&str> {
     fn of(from: &str) -> Option<&str> {
         from.strip_prefix("element:")
             .map(|rest| rest.split_once('#').map_or(rest, |(id, _)| id))
@@ -3133,6 +3177,34 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
         } => {
             let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
             build(&f, ids, *write, *run_scripts)
+        }
+        ElementCmd::Repoint {
+            game,
+            theme,
+            ids,
+            write,
+            src,
+            theme_dir,
+        } => {
+            // No picture of the theme is read: with --src alone that
+            // folder stands in for the theme's.
+            let f = folders(
+                game,
+                theme,
+                theme_dir.as_ref().or(src.as_ref()),
+                src.as_ref(),
+            )?;
+            crate::theme_element_repoint::repoint(
+                &f,
+                &crate::theme_element_repoint::Repoint {
+                    game,
+                    theme,
+                    ids,
+                    write: *write,
+                    src: src.as_deref(),
+                    theme_dir: theme_dir.as_deref(),
+                },
+            )
         }
         ElementCmd::New {
             game,
@@ -5495,7 +5567,7 @@ mod tests {
         let p = paths(d.path());
         let (theme, src) = unbuilt_theme(d.path());
         // The pose's earlier pick, kept in the source folder.
-        let pose_run = src.join("pose-run");
+        let pose_run = gp_mcp::pose::source_run(&src);
         let pick = pose_run.join("kept/pick.png");
         png(&pick, 4, 4, [9, 9, 9, 255]);
         let was = sha_of_file(&pick);
@@ -5594,7 +5666,7 @@ mod tests {
         pose(&now);
         let o = check();
         let tail = format!(
-            "pose R01 has another picked picture now: the record names {}, the pose's is bbbbbbbbbbbb. Name pose:R01@{now} in the record and build it again",
+            "pose R01 has another picked picture now: the record names {}, the pose's is bbbbbbbbbbbb. Next: gp theme element repoint with --write names pose:R01@{now} in the record, and then the record is built again",
             short(&was)
         );
         assert_eq!(

@@ -212,7 +212,7 @@ impl Decision {
     /// What it was decided against, in a line; empty when the pose had
     /// no look and no layer.
     pub fn against(&self) -> String {
-        let short = |s: &str| s[..s.len().min(12)].to_owned();
+        let short = |s: &str| sha12(s).to_owned();
         let mut parts: Vec<String> = self
             .looks
             .iter()
@@ -321,7 +321,7 @@ pub fn standing(run: &Path, r: &Record) -> Option<Standing> {
         if s.is_empty() {
             NONE.to_owned()
         } else {
-            s[..s.len().min(12)].to_owned()
+            sha12(s).to_owned()
         }
     };
     let mut fallen = Vec::new();
@@ -635,7 +635,7 @@ impl SentRef {
 
     /// The reference in a line's words.
     pub fn words(&self) -> String {
-        let short = |s: &str| s[..s.len().min(12)].to_owned();
+        let short = |s: &str| sha12(s).to_owned();
         let what = match self.from.as_str() {
             "orig" => "the original's frame".to_owned(),
             "outline" => match self.figure_box {
@@ -825,6 +825,45 @@ impl ApprovedRecipe {
         if self.made_ms.is_unknown() {
             out.push("made_ms");
         }
+        out
+    }
+
+    /// Takes from `other`, a recipe of the same approved picture kept in
+    /// another place, each field this one says `unknown` and that one
+    /// knows: the names of the fields taken. A field this recipe knows is
+    /// never changed, so nothing known is lost to `unknown` (GitHub issue
+    /// 129: the home's record can know more than the source's).
+    pub fn take_known(&mut self, other: &Self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let word = |s: &str| s == UNKNOWN || s.is_empty();
+        for (name, mine, theirs) in [
+            ("model", &mut self.model, &other.model),
+            ("prompt", &mut self.prompt, &other.prompt),
+            ("call", &mut self.call, &other.call),
+            ("task", &mut self.task, &other.task),
+            ("gp", &mut self.gp, &other.gp),
+        ] {
+            if word(mine) && !word(theirs) {
+                mine.clone_from(theirs);
+                out.push(name);
+            }
+        }
+        macro_rules! kept {
+            ($name:literal, $field:ident) => {
+                if self.$field.is_unknown() && !other.$field.is_unknown() {
+                    self.$field.clone_from(&other.$field);
+                    out.push($name);
+                }
+            };
+        }
+        kept!("settings", settings);
+        kept!("references", references);
+        kept!("layers", layers);
+        kept!("own", own);
+        kept!("figure_box", figure_box);
+        kept!("paste", paste);
+        kept!("outline", outline);
+        kept!("made_ms", made_ms);
         out
     }
 
@@ -1550,6 +1589,255 @@ pub fn run_dir(home: &Path, game: &str, theme: &str) -> PathBuf {
         .join(safe(theme))
 }
 
+/// The copy of a theme's run that its source folder keeps
+/// (`GAME/themes/THEME-src/pose-run`). It is the truth for the theme's
+/// approved poses and the decisions about them (GitHub issue 129): an
+/// approval's landing, `gp theme pose keep` and `recipe-fill` write it,
+/// and the readers that count poses read it when it is there. The run
+/// folder in the home ([`run_dir`]) is working space: candidates, sheets
+/// and work that is not approved.
+pub fn source_run(src: &Path) -> PathBuf {
+    src.join("pose-run")
+}
+
+/// Whether the theme's source folder keeps a pose run: a pose of the
+/// theme has landed, so the folder holds at least one pose's record
+/// (`pose-run/poses/CELL.toml`). An empty folder, or one with other files
+/// only, is no pose run: reading it would hide the home's poses.
+pub fn has_source_run(src: &Path) -> bool {
+    fs::read_dir(poses(&source_run(src)))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let p = e.path();
+            p.is_file()
+                && p.extension().is_some_and(|x| x == "toml")
+                && p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| !s.is_empty() && !s.starts_with('.'))
+        })
+}
+
+/// How many poses a run folder has approved.
+pub fn approved_count(run: &Path) -> usize {
+    cells_of(run).iter().filter(|c| approved(run, c)).count()
+}
+
+/// One line for a reader of the source's pose run when the home's run
+/// has more approved poses than the source: the source is still what is
+/// read, and the line says what it lacks. None when it lacks none.
+pub fn source_behind_words(source_run: &Path, home_run: &Path) -> Option<String> {
+    let (s, h) = (approved_count(source_run), approved_count(home_run));
+    (h > s).then(|| {
+        format!(
+            "the theme's source has {s} approved pose{} and the home's run folder has {h}: the source is what is read, and {} approved in the home only {} not counted until {} (gp theme pose drift lists them)",
+            if s == 1 { "" } else { "s" },
+            h - s,
+            if h - s == 1 { "is" } else { "are" },
+            if h - s == 1 { "its approval lands" } else { "their approvals land" },
+        )
+    })
+}
+
+/// What [`seed_home`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Seeded {
+    /// The home's run folder, and the source's pose run it was made from.
+    pub home: PathBuf,
+    pub source: PathBuf,
+    /// The files copied, by their paths below the run folder.
+    pub copied: Vec<String>,
+    /// The poses whose picked picture was put where the home's code reads
+    /// a candidate's picture (`poses/CELL/SHA.png`).
+    pub picked: Vec<String>,
+    /// Kept pictures of the source left out because their bytes do not
+    /// have the sha256 their names say (a Git LFS pointer not written as
+    /// its picture), by their paths.
+    pub skipped: Vec<String>,
+}
+
+impl Seeded {
+    /// Whether anything was copied.
+    pub fn made(&self) -> bool {
+        !self.copied.is_empty() || !self.picked.is_empty()
+    }
+
+    /// What was done, in a sentence a command says once.
+    pub fn words(&self) -> String {
+        let n = self.copied.len();
+        let mut t = format!(
+            "The home's run folder {} was made from the theme's source {}: {n} file{} copied, and the picked picture{} of {} pose{} put where the pose editor reads {}. The source keeps no picture of the original's shape (orig, outline): gp theme pose refs with --write makes them again from your ROM.",
+            self.home.display(),
+            self.source.display(),
+            if n == 1 { "" } else { "s" },
+            if self.picked.len() == 1 { "" } else { "s" },
+            self.picked.len(),
+            if self.picked.len() == 1 { "" } else { "s" },
+            if self.picked.len() == 1 { "it" } else { "them" },
+        );
+        if !self.skipped.is_empty() {
+            t.push_str(&format!(
+                " {} kept picture{} of the source {} left out, since the bytes are not the picture the name says (git lfs pull writes them): {}.",
+                self.skipped.len(),
+                if self.skipped.len() == 1 { "" } else { "s" },
+                if self.skipped.len() == 1 { "was" } else { "were" },
+                self.skipped.join(", ")
+            ));
+        }
+        t
+    }
+}
+
+/// The files of a folder and the folders below it, by their paths below
+/// it with `/`, in order.
+fn files_below(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(rel) = todo.pop() {
+        for e in fs::read_dir(dir.join(&rel)).into_iter().flatten().flatten() {
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            let r = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            match fs::metadata(e.path()) {
+                Ok(m) if m.is_dir() => todo.push(r),
+                Ok(m) if m.is_file() => out.push(r),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Makes a theme's run folder in the home from the pose run its source
+/// keeps (GitHub issue 129): the home is working space, and a machine
+/// that never made the theme's poses has none. Only when the home's run
+/// folder is absent or has no `poses/` folder, and the source has pose
+/// records. Every file of the source's pose run is copied to the same
+/// path in the home: the records, the candidates' lines, each pose's
+/// references and frame, the prompt layers, `refs/`, `style/`, `sheets/`,
+/// the ledger, the plan and the kept pictures. Each pose's picked picture,
+/// which the source keeps as `kept/SHA.png`, is also put at
+/// `poses/CELL/SHA.png`, where the home's code reads a candidate's
+/// picture. A file the home has is never written over, nothing is ever
+/// written in the source, and a second call copies nothing. Left out: a
+/// GENERATE's state (`poses/CELL.making.json`), a lock, and a kept
+/// picture whose bytes do not have the sha256 its name says. The source
+/// keeps no picture of the original's shape, so the home has none after
+/// this: `gp theme pose refs --write` makes them from the ROM.
+pub fn seed_home(home_run: &Path, source_run: &Path) -> Result<Seeded, String> {
+    let mut s = Seeded {
+        home: home_run.to_path_buf(),
+        source: source_run.to_path_buf(),
+        ..Seeded::default()
+    };
+    if poses(home_run).is_dir()
+        || !poses(source_run).is_dir()
+        || home_run.starts_with(source_run)
+        || source_run.starts_with(home_run)
+    {
+        return Ok(s);
+    }
+    let put = |from: &Path, to: &Path| -> Result<bool, String> {
+        if fs::exists(to).unwrap_or(true) {
+            return Ok(false);
+        }
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        fs::copy(from, to)
+            .map(|_| true)
+            .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
+    };
+    for rel in files_below(source_run) {
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        if name.ends_with(".making.json") || name == "run.lock" || name.starts_with('.') {
+            continue;
+        }
+        let from = source_run.join(&rel);
+        // A kept picture is named by its hash, and is its picture only
+        // when its bytes have it.
+        if let Some(sha) = rel
+            .strip_prefix("kept/")
+            .and_then(|n| n.strip_suffix(".png"))
+            .filter(|n| is_sha256(n))
+            && file_sha(&from).as_deref() != Some(sha)
+        {
+            s.skipped.push(rel);
+            continue;
+        }
+        if put(&from, &home_run.join(&rel))? {
+            s.copied.push(rel);
+        }
+    }
+    for cell in cells_of(source_run) {
+        let Some(r) = read(source_run, &cell).filter(|r| !r.picked.is_empty()) else {
+            continue;
+        };
+        let from = source_run
+            .join("kept")
+            .join(format!("{}.png", safe(&r.picked)));
+        if file_sha(&from).as_deref() == Some(r.picked.as_str())
+            && put(&from, &picture(home_run, &r.cell, &r.picked))?
+        {
+            s.picked.push(r.cell);
+        }
+    }
+    Ok(s)
+}
+
+/// [`seed_home`] for a game's theme by its names: the home's run folder
+/// from `GAMES/GAME/themes/THEME-src/pose-run`. None when nothing was
+/// made, which is every call but the first on a machine without the run.
+pub fn seed_home_of(home: &Path, games: Option<&Path>, game: &str, theme: &str) -> Option<Seeded> {
+    let src = games?
+        .join(game)
+        .join("themes")
+        .join(format!("{theme}-src"));
+    seed_home(&run_dir(home, game, theme), &source_run(&src))
+        .ok()
+        .filter(Seeded::made)
+}
+
+/// The first 12 characters of a sha256, for a line a person reads. A
+/// record is a file a person may have edited, so the cut is made on a
+/// character's edge: a hash that is no hex never stops a command.
+pub fn sha12(s: &str) -> &str {
+    match s.char_indices().nth(12) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+/// What a write of an approved pose's record in the home alone says
+/// (GitHub issue 129): the theme's source is the truth, and this change
+/// is not in it yet.
+pub fn home_only_words(game: &str, theme: &str) -> String {
+    format!(
+        "This change is in the home's run folder only: gp theme pose drift {game} {theme} lists it, and the next approval or gp theme pose land {game} {theme} carries it into the theme's source."
+    )
+}
+
+/// [`home_only_words`] for a change of a pose's approval or of its
+/// picked picture, which `gp theme pose land` leaves: it carries a
+/// record only when both places have the pose approved with the same
+/// picture.
+pub fn home_only_approval_words(game: &str, theme: &str) -> String {
+    format!(
+        "This change is in the home's run folder only: gp theme pose drift {game} {theme} lists it, and the pose's next approval in the pose editor carries it into the theme's source (gp theme pose land carries a record only when both places have the pose approved with the same picture)."
+    )
+}
+
 fn poses(run: &Path) -> PathBuf {
     run.join("poses")
 }
@@ -2157,25 +2445,49 @@ fn layers_held(
 /// records stays `unknown`. With `write` the records are written; without,
 /// nothing is and the reply says what would be.
 pub fn recipe_fill(run: &Path, write_it: bool) -> Result<Vec<Filled>, String> {
+    recipe_fill_from(run, &[], write_it)
+}
+
+/// [`recipe_fill`] for the records of `run`, with what `run` does not
+/// record looked for in each folder of `also` in turn: the theme's source
+/// keeps the approved records, and the run folder in the home may still
+/// record what made them (a candidate's line, the ledger, the enhance
+/// run's record, the layers' history). Only `run`'s records are written.
+pub fn recipe_fill_from(run: &Path, also: &[&Path], write_it: bool) -> Result<Vec<Filled>, String> {
+    let places: Vec<&Path> = std::iter::once(run).chain(also.iter().copied()).collect();
     let mut out = Vec::new();
     for cell in cells_of(run) {
         let Some(mut r) = read(run, &cell).filter(|r| r.approved) else {
             continue;
         };
-        let line = candidates(run, &cell)
-            .into_iter()
-            .find(|c| c.sha256 == r.picked);
+        let line = places.iter().find_map(|p| {
+            candidates(p, &cell)
+                .into_iter()
+                .find(|c| c.sha256 == r.picked)
+        });
         let mut filled: Vec<String> = Vec::new();
         let mut a = match r.approved_recipe.clone() {
             Some(a) => a,
             None => {
                 filled.push("recipe".to_owned());
-                recipe_of(run, &r, line.as_ref(), None)
+                let paste = places.iter().find_map(|p| kept_paste(p, &r.cell));
+                recipe_of(run, &r, line.as_ref(), paste)
             }
         };
         let was = a.clone();
+        // What another place's record of the same picture knows comes
+        // first: the home's record can be fuller than the source's.
+        let mut taken: Vec<&'static str> = Vec::new();
+        for p in also {
+            if let Some(theirs) = read(p, &cell)
+                .filter(|o| o.picked == r.picked)
+                .and_then(|o| o.approved_recipe)
+            {
+                taken.extend(a.take_known(&theirs));
+            }
+        }
         if (a.call == UNKNOWN || a.task == UNKNOWN)
-            && let Some((key, task)) = ledger_call(run, &r.picked)
+            && let Some((key, task)) = places.iter().find_map(|p| ledger_call(p, &r.picked))
         {
             a.call = key;
             if !task.is_empty() {
@@ -2183,7 +2495,9 @@ pub fn recipe_fill(run: &Path, write_it: bool) -> Result<Vec<Filled>, String> {
             }
         }
         if (a.settings.is_unknown() || a.references.is_unknown())
-            && let Some(rec) = enhance_record(run, &cell, &r.picked)
+            && let Some((run, rec)) = places
+                .iter()
+                .find_map(|p| Some((*p, enhance_record(p, &cell, &r.picked)?)))
         {
             if a.settings.is_unknown() {
                 let mut s = std::collections::BTreeMap::new();
@@ -2223,7 +2537,11 @@ pub fn recipe_fill(run: &Path, write_it: bool) -> Result<Vec<Filled>, String> {
                         .chain(p.replace.values())
                         .all(|t| plain(&a.prompt).contains(&plain(t))) =>
                 {
-                    let held = layers_held(run, p, &a.prompt);
+                    let held = places
+                        .iter()
+                        .map(|at| layers_held(at, p, &a.prompt))
+                        .find(|h| !h.is_empty())
+                        .unwrap_or_default();
                     if !held.is_empty() {
                         a.layers = Kept::Is(held);
                         a.own = Kept::Is(p.clone());
@@ -2251,6 +2569,12 @@ pub fn recipe_fill(run: &Path, write_it: bool) -> Result<Vec<Filled>, String> {
             ("model", a.model == was.model),
         ] {
             if !same && !filled.iter().any(|f| f == "recipe") {
+                filled.push(k.to_owned());
+            }
+        }
+        // A field only the other place's record knew is filled too.
+        for k in taken {
+            if !filled.iter().any(|f| f == "recipe" || f == k) {
                 filled.push(k.to_owned());
             }
         }
@@ -2302,9 +2626,26 @@ impl Checked {
     }
 }
 
+/// Each approved pose of the run whose record keeps a decision that its
+/// approved picture stays, in the run's order, with how the decision
+/// stands now ([`standing`]). A pose that is not approved now is left
+/// out, as [`recipe_check`] leaves it out: its record may still hold the
+/// table, and it is no pose kept as approved. Reads only.
+pub fn decisions(run: &Path) -> Vec<(String, Standing)> {
+    cells_of(run)
+        .into_iter()
+        .filter_map(|cell| {
+            let r = read(run, &cell).filter(|r| r.approved)?;
+            let s = standing(run, &r)?;
+            Some((cell, s))
+        })
+        .collect()
+}
+
 /// A record's decision as [`Checked`] says it: its words while it stands,
-/// else why it no longer counts.
-fn checked_decision(run: &Path, r: &Record) -> (Option<String>, Option<String>) {
+/// else why it no longer counts. The pose editor's page says a pose's
+/// decision in these words too.
+pub fn checked_decision(run: &Path, r: &Record) -> (Option<String>, Option<String>) {
     match standing(run, r) {
         None => (None, None),
         Some(s) if s.stands() => (Some(s.decision.words()), None),
@@ -2364,10 +2705,7 @@ pub fn recipe_check(run: &Path) -> Vec<Checked> {
                 ..SentRef::default()
             };
             if !has_picture(run, &mine) {
-                missing.push(format!(
-                    "the approved picture ({})",
-                    &a.candidate[..a.candidate.len().min(12)]
-                ));
+                missing.push(format!("the approved picture ({})", sha12(&a.candidate)));
             }
             for x in a.references.get().into_iter().flatten() {
                 if !x.of_the_original() && x.from != "outside" && !has_picture(run, x) {
@@ -3042,16 +3380,34 @@ pub struct PoseArgs {
 }
 
 /// The MCP tool `pose_show`.
+///
+/// A home with no run folder of the theme is made from the theme's source
+/// first ([`seed_home`]), and the reply says so once, as `seeded`.
 pub fn show_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
+    let seeded = seed_home_of(&config.home, config.games.as_deref(), &a.game, &a.theme);
     let run = run_dir(&config.home, &a.game, &a.theme);
-    Ok(Reply::ok(show(&run, &a.cell)))
+    let mut v = show(&run, &a.cell);
+    if let Some(s) = seeded {
+        v["seeded"] = json!(s.words());
+    }
+    Ok(Reply::ok(v))
 }
 
-/// The MCP tool `pose_approve`.
+/// The MCP tool `pose_approve`. It approves in the home's run folder and
+/// raises no card, so the reply says where the change is (`home_only`).
 pub fn approve_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
+    let seeded = seed_home_of(&config.home, config.games.as_deref(), &a.game, &a.theme);
     let run = run_dir(&config.home, &a.game, &a.theme);
+    let before = fs::read(record_path(&run, &a.cell)).ok();
     approve(&run, &a.cell, a.sha256.as_deref())?;
-    Ok(Reply::ok(show(&run, &a.cell)))
+    let mut v = show(&run, &a.cell);
+    if fs::read(record_path(&run, &a.cell)).ok() != before {
+        v["home_only"] = json!(home_only_approval_words(&a.game, &a.theme));
+    }
+    if let Some(s) = seeded {
+        v["seeded"] = json!(s.words());
+    }
+    Ok(Reply::ok(v))
 }
 
 #[cfg(test)]
@@ -4523,5 +4879,83 @@ mod tests {
         never.picked.clear();
         write(&run, &never).unwrap();
         assert_eq!(own_picture(&run, "R02"), None);
+    }
+
+    /// GitHub issue 129: the pose tools make a home that has no run
+    /// folder of a theme from the pose run the theme's source keeps, and
+    /// say so once. The home then shows the pose approved with its picked
+    /// picture, a second call says nothing of it, and an approval that
+    /// changes the record says the change is in the home alone.
+    #[test]
+    fn the_pose_tools_make_a_home_from_the_source_and_say_what_is_home_only() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, _) = baker(&d.path().join("made"));
+        let picked = read(&run, "R01").unwrap().picked;
+        // The source's copy, as an approval lands it.
+        let games = d.path().join("games");
+        let source = source_run(&games.join("hilltop/themes/chalk-src"));
+        fs::create_dir_all(source.join("kept")).unwrap();
+        fs::create_dir_all(source.join("sheets")).unwrap();
+        fs::create_dir_all(source.join("poses")).unwrap();
+        for f in [
+            "poses/R01.toml",
+            "poses/R01.candidates.jsonl",
+            "sheets/sheets.json",
+        ] {
+            fs::copy(run.join(f), source.join(f)).unwrap();
+        }
+        fs::copy(
+            picture(&run, "R01", &picked),
+            source.join("kept").join(format!("{picked}.png")),
+        )
+        .unwrap();
+        let home = d.path().join("home");
+        let config = crate::Config {
+            gp: PathBuf::from("gp"),
+            repo: home.clone(),
+            work: home.join("work"),
+            home: home.clone(),
+            rom: None,
+            assets: None,
+            games: Some(games),
+            worker_games: None,
+        };
+        let args = |sha: Option<&str>| PoseArgs {
+            game: "hilltop".into(),
+            theme: "chalk".into(),
+            cell: "R01".into(),
+            sha256: sha.map(str::to_owned),
+        };
+        let v = show_tool(&config, args(None)).unwrap().json;
+        assert_eq!(v["approved"], true, "{v}");
+        assert!(
+            v["seeded"]
+                .as_str()
+                .unwrap()
+                .contains("was made from the theme's source"),
+            "{v}"
+        );
+        let home_run = run_dir(&home, "hilltop", "chalk");
+        assert!(picture(&home_run, "R01", &picked).is_file());
+        assert_eq!(read(&home_run, "R01"), read(&source, "R01"));
+        let v = show_tool(&config, args(None)).unwrap().json;
+        assert_eq!(v.get("seeded"), None);
+        // Another candidate approved: a change of the home alone.
+        let pic = d.path().join("b.png");
+        fs::write(&pic, b"second").unwrap();
+        let c = add_candidate(&home_run, "R01", &pic, &made(APPROVED)).unwrap();
+        let mut open = read(&home_run, "R01").unwrap();
+        open.approved = false;
+        write(&home_run, &open).unwrap();
+        let v = approve_tool(&config, args(Some(&c.sha256))).unwrap().json;
+        assert_eq!(
+            v["home_only"],
+            json!(home_only_approval_words("hilltop", "chalk"))
+        );
+        assert_eq!(read(&source, "R01").unwrap().picked, picked);
+        // A hash cut for a line, on a character's edge.
+        assert_eq!(sha12(&"a".repeat(64)), "a".repeat(12));
+        assert_eq!(sha12("é".repeat(20).as_str()), "é".repeat(12));
+        assert_eq!(sha12(""), "");
     }
 }

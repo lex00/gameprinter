@@ -2342,19 +2342,7 @@ fn enhance_calls(
             Some([x, y, w, h]) => format!("{id}#b{x}-{y}-{w}-{h}"),
             None => id.clone(),
         };
-        let parts: Vec<String> = if c.parts.is_empty() {
-            c.pictures
-                .first()
-                .and_then(|p| p.first())
-                .map(|p| vec![format!("{p}@0,0")])
-                .unwrap_or_default()
-        } else {
-            c.parts
-                .iter()
-                .filter(|p| !theirs.contains(&p.picture))
-                .map(crate::theme_board_kit::FigurePart::piece_arg)
-                .collect()
-        };
+        let parts = piece_parts(c, &theirs);
 
         if parts.iter().all(|p| !p.starts_with("sprite-")) {
             said.push(format!("{id}: no board sprite to enhance, left out"));
@@ -2392,10 +2380,10 @@ fn enhance_calls(
             continue;
         }
         // The piece's pixels to a game pixel, for the grid ({grid}).
-        let piece_k = png_size(&piece).map_or(1, |(w, _)| {
-            let size = if c.size == [0, 0] { [32, 32] } else { c.size };
-            (w / size[0].max(1)).max(1)
-        });
+        let piece_k = png_size(&piece).map_or(1, |(w, _)| piece_scale(c.size, w));
+        // The scale the piece was drawn at, as the command said it: not
+        // `piece_k` when a part reaches past the cell's size.
+        let drawn = drawn_scale(&String::from_utf8_lossy(&o.stdout));
         // Only the box of the figure, when one is asked for.
         if let Some([x, y, w, h]) = part_box {
             let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
@@ -2450,7 +2438,7 @@ fn enhance_calls(
         // from it. The frame kept above holds the paste without it, so a
         // box cleared later is the old placement again. `fig` is the box
         // in the piece's pixels, followed through the turn and the padding.
-        let mut fig: Option<[u32; 4]> = None;
+        let mut figure_box: Option<[u32; 4]> = None;
         if part_box.is_none()
             && let Some(b) = gp_mcp::pose::read(run, &id).and_then(|r| r.figure_box)
             && let Some((pw, ph)) = png_size(&piece)
@@ -2460,101 +2448,42 @@ fn enhance_calls(
                 p.fit_to = Some(box_in_rect(p.rect, orig, b));
                 p.figure = true;
             }
-            fig = Some(b.map(|v| v * piece_k / 4));
+            figure_box = Some(b);
         }
-        if rotate != 0 || gray {
-            let img = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
-            fig = fig.map(|b| turn_box(b, (img.width, img.height), rotate));
-            let mut t = turn(&img, rotate);
-            if gray {
-                for p in &mut t.pixels {
-                    *p = if p[..3] == [255, 0, 255] {
-                        [255, 255, 255, 255]
-                    } else {
-                        let l =
-                            ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11)
-                                / 100) as u8;
-                        [l, l, l, 255]
-                    };
-                }
-            }
-            fs::write(&piece, t.png())?;
-        }
-        let (w, h) = png_size(&piece).unwrap_or((1, 1));
-        let want = f64::from(w) / f64::from(h.max(1));
-        // A model that sizes its picture to the reference's own shape
-        // (Seedream's auto_1k) gets the piece as it is, unpadded, as
-        // Runway's own page asks for it (owner 2026-11-29: R02 from the
-        // editor came back a cartoon where the same model on Runway's page
-        // gave pixel art; the editor padded the 1:2 crop to 800:1424).
-        let auto = rw::ratios(model).contains(&"auto_1k");
-        let ratio = if auto {
-            "auto_1k"
-        } else {
-            rw::ratios(model)
-                .iter()
-                .min_by(|a, b| {
-                    let r = |s: &str| {
-                        let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
-                        x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
-                    };
-                    (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
-                })
-                .copied()
-                .unwrap_or("1024:1024")
+        // The piece and its outline as they are sent ([`sent_pictures`]):
+        // turned or grayed, padded to the output's shape and enlarged in
+        // whole pixels. `gp theme pose refs` makes them again by the same
+        // steps (GitHub issue 129).
+        let raw = Rgba::load(&piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+        let sending = Sending {
+            piece_k,
+            figure_box,
+            rotate,
+            gray,
+            model,
+            ratio: None,
+            enlarge: slices <= 1,
         };
-        // The piece padded with its backdrop to the output's own shape,
-        // centred, so the picture sent and the picture made line up point
-        // for point and "the same size as @orig" is the same pixels (owner
-        // 2026-11-29: a 1:2 crop made into 2:3 came back a smaller figure).
-        if !ratio.starts_with("auto")
-            && let Ok(img) = Rgba::load(&piece)
-        {
-            let (rw_, rh_) = ratio
-                .split_once(':')
-                .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
-                .unwrap_or((1.0, 1.0));
-            let a = rw_ / rh_.max(1.0);
-            let (w0, h0) = (f64::from(img.width), f64::from(img.height));
-            let (nw, nh) = if w0 / h0 < a {
-                ((h0 * a).round() as u32, img.height)
-            } else {
-                (img.width, (w0 / a).round() as u32)
-            };
-            if (nw, nh) != (img.width, img.height) {
-                let ground = if gray {
-                    [255, 255, 255, 255]
-                } else {
-                    [255, 0, 255, 255]
-                };
-                let mut out = Rgba::new(nw, nh);
-                out.pixels.fill(ground);
-                let (ox, oy) = ((nw - img.width) / 2, (nh - img.height) / 2);
-                for y in 0..img.height {
-                    for x in 0..img.width {
-                        out.set(ox + x, oy + y, img.get(x, y));
-                    }
-                }
-                fig = fig.map(|[x, y, w, h]| [x + ox, y + oy, w, h]);
-                fs::write(&piece, out.png())?;
+        let sent = sent_pictures(&raw, &sending);
+        // What made the pair, beside the pose's record, so it is made
+        // again from a ROM with no search (`poses/CELL.origs.jsonl`).
+        if part_box.is_none() {
+            let rules = theme
+                .and_then(|t| fs::read_to_string(t.join("theme").join("art.txt")).ok())
+                .map(|t| t.lines().map(str::to_owned).collect());
+            let least = (!c.parts.is_empty()).then_some(c.size);
+            let made =
+                crate::theme_pose_refs::made_of(&sent, &sending, &parts, least, rules, drawn);
+            if let Err(e) = crate::theme_pose_refs::note_made(run, &id, &made) {
+                said.push(format!("{id}: what made its original not kept: {e}"));
             }
         }
-        // The silhouette beside the art: a model given only the art
-        // redraws the figure at its own size and place, so it gets the
-        // outline as a flat black shape on white, the same size.
+        if sent.piece != raw {
+            fs::write(&piece, sent.piece.png())?;
+        }
         let outline = pieces.join(format!("{}.outline.png", safe(&tag)));
-        if let Ok(img) = Rgba::load(&piece) {
-            fs::write(&outline, outline_in(&img, gray, fig).png())?;
-        }
-        // The piece and its outline at the output's own size, each pixel a
-        // block of whole pixels, so Runway never enlarges a small sprite
-        // with smoothing (owner 2026-11-29: R01 from the scratch build, which
-        // did this, came back pixel art; R02 from the editor, which sent
-        // the 128 by 256 crop, came back a smooth cartoon). The small-piece
-        // rule held on the crop as gp cut it, above.
-        if slices <= 1 {
-            upscale_to(&piece, &outline, ratio)?;
-        }
+        fs::write(&outline, sent.outline.png())?;
+        let ratio = sent.ratio.as_str();
         call.id = format!("enhance:{tag}");
         call.ratio = ratio.to_owned();
         call.model = model.to_owned();
@@ -2737,7 +2666,7 @@ fn ratio_size(ratio: &str) -> (u32, u32) {
 /// editor's GENERATE, each in its own thread) took turns removing and
 /// filling it, and the one that linked a file the other had just linked
 /// ended with only "File exists (os error 17)" (GitHub issue 104).
-struct PieceTheme(PathBuf);
+pub(crate) struct PieceTheme(pub(crate) PathBuf);
 
 impl Drop for PieceTheme {
     fn drop(&mut self) {
@@ -2745,7 +2674,7 @@ impl Drop for PieceTheme {
     }
 }
 
-fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
+pub(crate) fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let src = theme.join("theme");
     let art = fs::read_to_string(src.join("art.txt"))
@@ -2806,15 +2735,46 @@ fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
     Ok(view)
 }
 
-/// Scales a piece and its outline up, nearest-neighbour, by the largest
-/// whole factor at which the piece fits the output `ratio` names (`W:H`
-/// pixels; `auto_1k`, `auto_1.5k`, `auto_2k`: about that many pixels a
-/// side squared, in the piece's own shape), both to the same size; the
-/// factor, 1 when none fits.
-fn upscale_to(piece: &Path, outline: &Path, ratio: &str) -> Result<u32> {
-    let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
-    let (w, h) = (img.width.max(1), img.height.max(1));
-    let k = if let Some(side) = ratio.strip_prefix("auto_") {
+/// A cell's pictures as `gp theme look piece` takes them: each part of its
+/// figure at its place, less the pictures in `leave_out`, or its first
+/// picture alone for a cell with no parts.
+pub(crate) fn piece_parts(c: &Cell, leave_out: &BTreeSet<String>) -> Vec<String> {
+    if c.parts.is_empty() {
+        c.pictures
+            .first()
+            .and_then(|p| p.first())
+            .map(|p| vec![format!("{p}@0,0")])
+            .unwrap_or_default()
+    } else {
+        c.parts
+            .iter()
+            .filter(|p| !leave_out.contains(&p.picture))
+            .map(crate::theme_board_kit::FigurePart::piece_arg)
+            .collect()
+    }
+}
+
+/// The scale `gp theme look piece` says it drew at ("N times the
+/// game's"), from its output.
+pub(crate) fn drawn_scale(said: &str) -> Option<u32> {
+    let (before, _) = said.split_once(" times the game's")?;
+    before.rsplit([' ', ',']).next()?.parse().ok()
+}
+
+/// A piece's pixels to a game pixel, for a piece `w` pixels wide of a cell
+/// of `size` game pixels.
+pub(crate) fn piece_scale(size: [u32; 2], w: u32) -> u32 {
+    let size = if size == [0, 0] { [32, 32] } else { size };
+    (w / size[0].max(1)).max(1)
+}
+
+/// The largest whole factor at which a piece `w` by `h` fits the output
+/// `ratio` names (`W:H` pixels; `auto_1k`, `auto_1.5k`, `auto_2k`: about
+/// that many pixels a side squared, in the piece's own shape); 1 when none
+/// fits.
+pub(crate) fn upscale_factor(w: u32, h: u32, ratio: &str) -> u32 {
+    let (w, h) = (w.max(1), h.max(1));
+    if let Some(side) = ratio.strip_prefix("auto_") {
         let side = match side {
             "1.5k" => 1536.0,
             "2k" => 2048.0,
@@ -2828,16 +2788,145 @@ fn upscale_to(piece: &Path, outline: &Path, ratio: &str) -> Result<u32> {
             .unwrap_or((w, h));
         (ow / w).min(oh / h)
     }
-    .max(1);
-    if k == 1 {
-        return Ok(1);
+    .max(1)
+}
+
+/// The ratio an enhance call of `model` asks for, for a piece `w` by `h`:
+/// `auto_1k` for a model that sizes its picture to the reference's own
+/// shape, else the model's ratio nearest the piece's shape.
+pub(crate) fn enhance_ratio(model: &str, w: u32, h: u32) -> &'static str {
+    let want = f64::from(w) / f64::from(h.max(1));
+    if rw::ratios(model).contains(&"auto_1k") {
+        return "auto_1k";
     }
-    let big = |img: &Rgba| enlarge(img, k);
-    fs::write(piece, big(&img).png())?;
-    if let Ok(o) = Rgba::load(outline) {
-        fs::write(outline, big(&o).png())?;
+    rw::ratios(model)
+        .iter()
+        .min_by(|a, b| {
+            let r = |s: &str| {
+                let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
+                x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
+            };
+            (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
+        })
+        .copied()
+        .unwrap_or("1024:1024")
+}
+
+/// How a piece of the original becomes the pictures an enhance call sends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sending<'a> {
+    /// The piece's pixels to a game pixel.
+    pub piece_k: u32,
+    /// The pose's figure box, in its original's pixels at 4 a game pixel.
+    pub figure_box: Option<[u32; 4]>,
+    /// Degrees the piece is turned clockwise.
+    pub rotate: u32,
+    /// The piece in gray on white.
+    pub gray: bool,
+    /// The model the call goes to: it names the ratio when `ratio` is None.
+    pub model: &'a str,
+    /// The ratio asked for, when it is known (a record's own).
+    pub ratio: Option<&'a str>,
+    /// Whether the two are enlarged to the output's size (no slices).
+    pub enlarge: bool,
+}
+
+/// What an enhance call sends for a pose: `@orig`, `@outline` and the ratio.
+#[derive(Debug, Clone)]
+pub(crate) struct SentPictures {
+    pub piece: Rgba,
+    pub outline: Rgba,
+    pub ratio: String,
+}
+
+/// The pictures an enhance call sends, from the piece `gp theme look
+/// piece` drew (`raw`). The one place these steps are: `gp theme generate
+/// --enhance` sends what this gives, and `gp theme pose refs` makes a
+/// record's `orig` and `outline` again with it (GitHub issue 129).
+///
+/// The steps, in order. The piece is turned and grayed when asked. A model
+/// that sizes its picture to the reference's own shape (Seedream's
+/// auto_1k) gets the piece as it is, unpadded, as Runway's own page asks
+/// for it (owner 2026-11-29: R02 from the editor came back a cartoon where
+/// the same model on Runway's page gave pixel art; the editor padded the
+/// 1:2 crop to 800:1424). For any other ratio the piece is padded with its
+/// backdrop to the output's own shape, centred, so the picture sent and
+/// the picture made line up point for point (owner 2026-11-29: a 1:2 crop
+/// made into 2:3 came back a smaller figure). The outline is the figure as
+/// a flat black shape on white, the same size, cut from the figure box
+/// alone when the pose has one. Both are then enlarged to the output's
+/// size, each pixel a block of whole pixels, so Runway never enlarges a
+/// small sprite with smoothing (owner 2026-11-29: R01 from the scratch
+/// build, which did this, came back pixel art; R02 from the editor, which
+/// sent the 128 by 256 crop, came back a smooth cartoon).
+pub(crate) fn sent_pictures(raw: &Rgba, how: &Sending) -> SentPictures {
+    let (rotate, gray) = (how.rotate, how.gray);
+    // The figure box in the piece's pixels, followed through the turn and
+    // the padding.
+    let mut fig = how.figure_box.map(|b| b.map(|v| v * how.piece_k / 4));
+    let mut piece = raw.clone();
+    if rotate != 0 || gray {
+        fig = fig.map(|b| turn_box(b, (piece.width, piece.height), rotate));
+        piece = turn(&piece, rotate);
+        if gray {
+            for p in &mut piece.pixels {
+                *p = if p[..3] == [255, 0, 255] {
+                    [255, 255, 255, 255]
+                } else {
+                    let l = ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11)
+                        / 100) as u8;
+                    [l, l, l, 255]
+                };
+            }
+        }
     }
-    Ok(k)
+    let ratio = how.ratio.map_or_else(
+        || enhance_ratio(how.model, piece.width, piece.height.max(1)).to_owned(),
+        str::to_owned,
+    );
+    if !ratio.starts_with("auto") {
+        let (rw_, rh_) = ratio
+            .split_once(':')
+            .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
+            .unwrap_or((1.0, 1.0));
+        let a = rw_ / rh_.max(1.0);
+        let (w0, h0) = (f64::from(piece.width), f64::from(piece.height));
+        let (nw, nh) = if w0 / h0 < a {
+            ((h0 * a).round() as u32, piece.height)
+        } else {
+            (piece.width, (w0 / a).round() as u32)
+        };
+        if (nw, nh) != (piece.width, piece.height) {
+            let ground = if gray {
+                [255, 255, 255, 255]
+            } else {
+                [255, 0, 255, 255]
+            };
+            let mut out = Rgba::new(nw, nh);
+            out.pixels.fill(ground);
+            let (ox, oy) = ((nw - piece.width) / 2, (nh - piece.height) / 2);
+            for y in 0..piece.height {
+                for x in 0..piece.width {
+                    out.set(ox + x, oy + y, piece.get(x, y));
+                }
+            }
+            fig = fig.map(|[x, y, w, h]| [x + ox, y + oy, w, h]);
+            piece = out;
+        }
+    }
+    let mut outline = outline_in(&piece, gray, fig);
+    if how.enlarge {
+        let k = upscale_factor(piece.width, piece.height, &ratio);
+        if k > 1 {
+            piece = enlarge(&piece, k);
+            outline = enlarge(&outline, k);
+        }
+    }
+    SentPictures {
+        piece,
+        outline,
+        ratio,
+    }
 }
 
 /// A picture `k` times as large, each pixel a block of `k` by `k` whole
@@ -6061,5 +6150,305 @@ mod tests {
         assert_eq!(recipe.call, c.call);
         assert_eq!(recipe.references.get().unwrap().len(), 2);
         assert!(!recipe.unknown().contains(&"settings"));
+    }
+
+    /// The steps `gp theme generate --enhance` took on a piece before
+    /// [`sent_pictures`] was cut out of it, copied from enhance_calls as
+    /// it was (each step read the piece's file and wrote it again): the
+    /// turn and the gray, the model's ratio, the padding to the output's
+    /// shape, the outline, and both enlarged. The piece, the outline and
+    /// the ratio. Kept here as the reference `sent_pictures` is held to.
+    #[allow(clippy::too_many_arguments)]
+    fn steps_before(
+        dir: &Path,
+        raw: &Rgba,
+        piece_k: u32,
+        figure_box: Option<[u32; 4]>,
+        rotate: u32,
+        gray: bool,
+        model: &str,
+        slices: u32,
+    ) -> (Vec<u8>, Vec<u8>, String) {
+        fn upscale_to(piece: &Path, outline: &Path, ratio: &str) -> Result<u32> {
+            let img = Rgba::load(piece).map_err(|e| anyhow!("{}: {e}", piece.display()))?;
+            let (w, h) = (img.width.max(1), img.height.max(1));
+            let k = if let Some(side) = ratio.strip_prefix("auto_") {
+                let side = match side {
+                    "1.5k" => 1536.0,
+                    "2k" => 2048.0,
+                    _ => 1024.0,
+                };
+                ((side * side) / f64::from(w * h)).sqrt().floor() as u32
+            } else {
+                let (ow, oh) = ratio
+                    .split_once(':')
+                    .and_then(|(x, y)| Some((x.parse::<u32>().ok()?, y.parse::<u32>().ok()?)))
+                    .unwrap_or((w, h));
+                (ow / w).min(oh / h)
+            }
+            .max(1);
+            if k == 1 {
+                return Ok(1);
+            }
+            let big = |img: &Rgba| enlarge(img, k);
+            fs::write(piece, big(&img).png())?;
+            if let Ok(o) = Rgba::load(outline) {
+                fs::write(outline, big(&o).png())?;
+            }
+            Ok(k)
+        }
+        let piece = dir.join("piece.png");
+        let outline = dir.join("piece.outline.png");
+        fs::write(&piece, raw.png()).unwrap();
+        let mut fig: Option<[u32; 4]> = figure_box.map(|b| b.map(|v| v * piece_k / 4));
+        if rotate != 0 || gray {
+            let img = Rgba::load(&piece).unwrap();
+            fig = fig.map(|b| turn_box(b, (img.width, img.height), rotate));
+            let mut t = turn(&img, rotate);
+            if gray {
+                for p in &mut t.pixels {
+                    *p = if p[..3] == [255, 0, 255] {
+                        [255, 255, 255, 255]
+                    } else {
+                        let l =
+                            ((u32::from(p[0]) * 30 + u32::from(p[1]) * 59 + u32::from(p[2]) * 11)
+                                / 100) as u8;
+                        [l, l, l, 255]
+                    };
+                }
+            }
+            fs::write(&piece, t.png()).unwrap();
+        }
+        let (w, h) = png_size(&piece).unwrap_or((1, 1));
+        let want = f64::from(w) / f64::from(h.max(1));
+        let auto = rw::ratios(model).contains(&"auto_1k");
+        let ratio = if auto {
+            "auto_1k"
+        } else {
+            rw::ratios(model)
+                .iter()
+                .min_by(|a, b| {
+                    let r = |s: &str| {
+                        let (x, y) = s.split_once(':').unwrap_or(("1", "1"));
+                        x.parse::<f64>().unwrap_or(1.0) / y.parse::<f64>().unwrap_or(1.0)
+                    };
+                    (r(a) - want).abs().total_cmp(&(r(b) - want).abs())
+                })
+                .copied()
+                .unwrap_or("1024:1024")
+        };
+        if !ratio.starts_with("auto")
+            && let Ok(img) = Rgba::load(&piece)
+        {
+            let (rw_, rh_) = ratio
+                .split_once(':')
+                .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
+                .unwrap_or((1.0, 1.0));
+            let a = rw_ / rh_.max(1.0);
+            let (w0, h0) = (f64::from(img.width), f64::from(img.height));
+            let (nw, nh) = if w0 / h0 < a {
+                ((h0 * a).round() as u32, img.height)
+            } else {
+                (img.width, (w0 / a).round() as u32)
+            };
+            if (nw, nh) != (img.width, img.height) {
+                let ground = if gray {
+                    [255, 255, 255, 255]
+                } else {
+                    [255, 0, 255, 255]
+                };
+                let mut out = Rgba::new(nw, nh);
+                out.pixels.fill(ground);
+                let (ox, oy) = ((nw - img.width) / 2, (nh - img.height) / 2);
+                for y in 0..img.height {
+                    for x in 0..img.width {
+                        out.set(ox + x, oy + y, img.get(x, y));
+                    }
+                }
+                fig = fig.map(|[x, y, w, h]| [x + ox, y + oy, w, h]);
+                fs::write(&piece, out.png()).unwrap();
+            }
+        }
+        if let Ok(img) = Rgba::load(&piece) {
+            fs::write(&outline, outline_in(&img, gray, fig).png()).unwrap();
+        }
+        if slices <= 1 {
+            upscale_to(&piece, &outline, ratio).unwrap();
+        }
+        (
+            fs::read(&piece).unwrap(),
+            fs::read(&outline).unwrap(),
+            ratio.to_owned(),
+        )
+    }
+
+    /// A small hand-made piece on the magenta backdrop: a figure of four
+    /// colours that is the same under no turn, `w` by `h`.
+    fn hand_made(w: u32, h: u32) -> Rgba {
+        let mut img = Rgba::new(w, h);
+        img.pixels.fill([255, 0, 255, 255]);
+        for y in 1..h - 1 {
+            for x in 2..w - 1 {
+                if (x + 2 * y) % 5 == 0 {
+                    continue;
+                }
+                let c = match (x * 3 + y) % 4 {
+                    0 => [200, 40, 30, 255],
+                    1 => [20, 90, 210, 255],
+                    2 => [250, 250, 250, 255],
+                    _ => [10, 10, 10, 255],
+                };
+                img.set(x, y, c);
+            }
+        }
+        img.set(2, 1, [0, 255, 0, 255]);
+        img
+    }
+
+    /// GitHub issue 129: `sent_pictures` gives, byte for byte, the PNGs
+    /// the steps inside enhance_calls wrote before it was cut out of them
+    /// (`steps_before`, copied from that code): for a piece as it is,
+    /// turned each way, in gray, padded to a shape that is not square,
+    /// with a figure box, sliced so nothing is enlarged, and for these
+    /// together, on a model that pads to its ratio and on one that takes
+    /// the piece's own shape.
+    #[test]
+    fn sent_pictures_gives_the_bytes_the_steps_inside_enhance_calls_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let sizes = [(8, 16), (16, 8), (12, 12), (10, 23), (64, 20)];
+        let mut n = 0;
+        for model in ["gpt_image_2", "seedream5.5", "gen4_image"] {
+            for (w, h) in sizes {
+                let raw = hand_made(w, h);
+                for rotate in [0, 90, 180, 270] {
+                    for gray in [false, true] {
+                        for figure_box in [None, Some([8, 4, 16, 24])] {
+                            for slices in [1, 2] {
+                                // Enlarged, a picture is a million
+                                // pixels and slow to write: one size of
+                                // the five is enlarged for each model,
+                                // and every case is run sliced.
+                                if slices == 1 && (w, h) != (10, 23) {
+                                    continue;
+                                }
+                                let old = steps_before(
+                                    d.path(),
+                                    &raw,
+                                    4,
+                                    figure_box,
+                                    rotate,
+                                    gray,
+                                    model,
+                                    slices,
+                                );
+                                let new = sent_pictures(
+                                    &raw,
+                                    &Sending {
+                                        piece_k: 4,
+                                        figure_box,
+                                        rotate,
+                                        gray,
+                                        model,
+                                        ratio: None,
+                                        enlarge: slices <= 1,
+                                    },
+                                );
+                                let what = format!(
+                                    "{model} {w}x{h} rotate {rotate} gray {gray} box {figure_box:?} slices {slices}"
+                                );
+                                assert_eq!(new.ratio, old.2, "{what}");
+                                assert!(new.piece.png() == old.0, "the piece: {what}");
+                                assert!(new.outline.png() == old.1, "the outline: {what}");
+                                // A record's own ratio gives the same.
+                                let again = sent_pictures(
+                                    &raw,
+                                    &Sending {
+                                        piece_k: 4,
+                                        figure_box,
+                                        rotate,
+                                        gray,
+                                        model,
+                                        ratio: Some(&old.2),
+                                        enlarge: slices <= 1,
+                                    },
+                                );
+                                assert!(again.piece.png() == old.0, "by its ratio: {what}");
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 3 * (5 + 1) * 4 * 2 * 2);
+    }
+
+    /// GitHub issue 129: the pixels `sent_pictures` gives for one small
+    /// hand-made piece, turned 90 degrees, in gray, padded to a ratio
+    /// that is not its shape and with a figure box, by fixed sha256. The
+    /// hash is of the pixels (width, height, then each pixel's four
+    /// bytes), so a change of the PNG writer does not move it, and a
+    /// change of any step does. The reference test above holds the steps
+    /// to the old code; this one holds them when that copy is gone.
+    #[test]
+    fn sent_pictures_of_a_hand_made_piece_has_these_pixels() {
+        let pixels = |img: &Rgba| {
+            let mut b = Vec::new();
+            b.extend(img.width.to_le_bytes());
+            b.extend(img.height.to_le_bytes());
+            for p in &img.pixels {
+                b.extend(p);
+            }
+            gp_theme::format::sha256_hex(&b)
+        };
+        let raw = hand_made(8, 16);
+        assert_eq!(
+            pixels(&raw),
+            "28e5f4425d4fee4ae1975c19b22e3235067485da2016d984f9c7cd9f349eec7d"
+        );
+        let sent = sent_pictures(
+            &raw,
+            &Sending {
+                piece_k: 4,
+                figure_box: Some([8, 4, 16, 24]),
+                rotate: 90,
+                gray: true,
+                model: "gpt_image_2",
+                ratio: Some("3:2"),
+                enlarge: false,
+            },
+        );
+        assert_eq!(sent.ratio, "3:2");
+        assert_eq!((sent.piece.width, sent.piece.height), (16, 11));
+        assert_eq!(
+            pixels(&sent.piece),
+            "f1eb6b31ea975623ff72e9084f3220c7119bc04b003b63189f3e666ac184280b"
+        );
+        assert_eq!(
+            pixels(&sent.outline),
+            "2dd0cfa1bfa799e4785330f19d3cf0ca02c7fab1c175c930b5f2337ed2793045"
+        );
+        // Enlarged to an output of 48 by 32: each pixel a block of 2.
+        let big = sent_pictures(
+            &raw,
+            &Sending {
+                piece_k: 4,
+                figure_box: Some([8, 4, 16, 24]),
+                rotate: 90,
+                gray: true,
+                model: "gpt_image_2",
+                ratio: Some("48:32"),
+                enlarge: true,
+            },
+        );
+        assert_eq!((big.piece.width, big.piece.height), (32, 22));
+        assert_eq!(
+            pixels(&big.piece),
+            "a505d11b354e38ba908a16901b4fa80721b8e44e60bcce693ae049104097c73c"
+        );
+        assert_eq!(
+            pixels(&big.outline),
+            "e61cd4670a6c35acef22a0e75a7f42cfb4c5c040ef69dea36171474d2e355c77"
+        );
     }
 }

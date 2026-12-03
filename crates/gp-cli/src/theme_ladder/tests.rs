@@ -137,6 +137,7 @@ fn a_pose_kept_as_approved_is_done_in_recipes_stale_and_rebuilds_while_its_decis
             date: (!remove).then(|| "2026-12-02".to_owned()),
             remove,
             write: true,
+            src: Some(m.src.clone()),
         };
         let o = crate::theme_pose::run(&cmd, &m.paths).unwrap();
         assert_eq!(o.exit, 0, "{}", o.text);

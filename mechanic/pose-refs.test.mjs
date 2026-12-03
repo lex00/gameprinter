@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead, REMAKE_OPEN, remakeTicks, remakeModel, remakeLabel, remakeCost, remakeBody, remakeState, remakeWords, remakeSays } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead, keptParts, keptTitle, builtParts, REMAKE_OPEN, remakeTicks, remakeModel, remakeLabel, remakeCost, remakeBody, remakeState, remakeWords, remakeSays } from "./pose-refs.js";
 import { readFileSync } from "node:fs";
 
 // A made-up pose as api/poses/CELL gives it.
@@ -214,6 +214,73 @@ test("a pose's head lines are one line each, with the rest for when the line is 
   const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
   assert.match(css, /\.pose-head-line > summary \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis/);
   assert.match(css, /#pose-stage figcaption, #pose-parts-says \{ width: 0; min-width: 100%;/);
+});
+
+test("a kept pose is marked on the rail and its panel says the decision and what is built from it in the server's words", () => {
+  // The rail: KEPT in place of APPROVED while the decision stands, KEEP
+  // ENDED once it fell; both show with the approved poses.
+  const older = new Set(["R03"]);
+  assert.deepEqual(poseStatus({ cell: "R02", approved: true, kept: "stands" }, older), { key: "approved", word: "KEPT", tone: "ok" });
+  assert.deepEqual(poseStatus({ cell: "R03", approved: true, kept: "stands" }, older), { key: "approved", word: "KEPT", tone: "ok" });
+  assert.deepEqual(poseStatus({ cell: "R02", approved: true, kept: "fallen" }, older), { key: "approved", word: "KEEP ENDED", tone: "warn" });
+  assert.equal(poseStatus({ cell: "R03", approved: true, kept: "fallen" }, older).key, "older");
+  assert.equal(poseStatus({ cell: "R02", approved: true, kept: "stands", making: true }).key, "making");
+  // A pose opened again is open, whatever its record still keeps.
+  assert.equal(poseStatus({ cell: "R02", approved: false, kept: "fallen" }).word, "OPEN");
+  assert.equal(inFilter(poseStatus({ cell: "R02", approved: true, kept: "stands" }), "approved"), true);
+  assert.equal(keptTitle({ kept: "stands" }), " It is kept as approved by decision.");
+  assert.match(keptTitle({ kept: "fallen" }), /no longer counts/);
+  assert.equal(keptTitle({}), "");
+
+  // The panel's line: who and the day, and whether it stands, as the
+  // server says; the rest is the server's words.
+  const d = { by: "owner", at: "2026-12-02", why: "The approved one reads better.", picture: "ab" };
+  const stands = keptParts({ cell: "R02", kept: d, kept_stands: true, kept_fallen: [],
+    kept_line: "kept as approved by decision, by owner on 2026-12-02: The approved one reads better.",
+    kept_against: "its look, pose R01 @ 5f0c1d2e3a4b; layer global 0a1b2c3d4e5f" });
+  assert.equal(stands.line, "KEPT AS APPROVED BY OWNER ON 2026-12-02: THE DECISION STANDS");
+  assert.equal(stands.stands, true);
+  assert.deepEqual(stands.rest.slice(0, 2), [
+    "kept as approved by decision, by owner on 2026-12-02: The approved one reads better.",
+    "decided against: its look, pose R01 @ 5f0c1d2e3a4b; layer global 0a1b2c3d4e5f",
+  ]);
+  assert.match(stands.rest.at(-1), /^It counts until /);
+  const moved = "its look, pose R01, has another picked picture than when the decision was made: the decision names 5f0c1d2e3a4b, now 9a8b7c6d5e4f";
+  const fell = keptParts({ cell: "R02", kept: d, kept_stands: false, kept_fallen: [moved],
+    kept_line: `a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: ${moved}`, kept_against: "" });
+  assert.equal(fell.line, "KEPT AS APPROVED BY OWNER ON 2026-12-02: THE DECISION NO LONGER COUNTS");
+  assert.equal(fell.stands, false);
+  assert.deepEqual(fell.rest.slice(0, 4), [
+    `a decision to keep its approved picture, by owner on 2026-12-02, no longer counts: ${moved}`,
+    "why it was kept: The approved one reads better.",
+    "what moved:",
+    `  ${moved}`,
+  ]);
+  // No word of the server on whether it stands is not a yes.
+  assert.equal(keptParts({ cell: "R02", kept: d }).stands, false);
+  assert.equal(keptParts({ cell: "R02" }), null);
+  assert.equal(keptParts({ cell: "R02", kept: null }), null);
+
+  // What is built from the pose: the server's line and lines, as they are.
+  const built = builtParts({ built: { line: "BUILT FROM THIS POSE: 2 element records, 1 waits for a rebuild; art.txt draws 1 file for it",
+    lines: ["art.txt draws for its game pictures: art/a.png", "up to date: element poster (art/poster.png)", "waits for a rebuild: element close-up (art/close.png): its input figure names pose R02's earlier picture aaaaaaaaaaaa, not bbbbbbbbbbbb"],
+    waiting: ["close-up (its input figure names pose R02's earlier picture aaaaaaaaaaaa, not bbbbbbbbbbbb)"] } });
+  assert.equal(built.line, "BUILT FROM THIS POSE: 2 element records, 1 waits for a rebuild; art.txt draws 1 file for it");
+  assert.equal(built.rest.split("\n").length, 3);
+  assert.equal(built.waiting, 1);
+  assert.equal(builtParts({ built: { line: "", lines: [], waiting: [] } }), null);
+  assert.equal(builtParts({}), null);
+  // Nothing was read: the notes are shown, never "nothing is built".
+  const unread = builtParts({ built: { line: "", lines: [], waiting: [], notes: ["the theme's source folder was not found, so no element record was read"] } });
+  assert.equal(unread.line, "BUILT FROM THIS POSE: NOT READ");
+  assert.equal(unread.rest, "the theme's source folder was not found, so no element record was read");
+  assert.equal(unread.waiting, 0);
+  const js = readFileSync(new URL("./pose-editor.js", import.meta.url), "utf8");
+  for (const id of ["pose-kept", "pose-built"]) assert.ok(js.includes(`headLine("${id}"`), `#${id} is a head line`);
+  assert.ok(js.includes("if (v.built !== undefined) lastBuilt = { cell: v.cell, built: v.built };"), "a reply with no built keeps the lines the pose had");
+  assert.ok(js.includes("if (r.home_only) say(r.home_only);"), "UNLOCK says the change is in the home alone, in the server's words");
+  assert.ok(js.includes("if (v.seeded) say(v.seeded);"), "the list says once that the home was made from the source");
+  assert.ok(js.includes("keptTitle(p)"), "the rail's tile says the decision in its title");
 });
 
 test("the pruned candidates stand behind one tile, and an approved pose's bar leads with UNLOCK", () => {

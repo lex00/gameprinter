@@ -346,17 +346,47 @@ pub fn run(cmd: &PromptsCmd, paths: &Paths) -> Result<Outcome> {
         PromptsCmd::Migrate { plan: a, replace } => {
             let run = pose::run_dir(&paths.home, &a.game, &a.theme);
             let m = plan(&run, a)?;
+            // The approved poses' records as they are, to say which changed.
+            let approved: Vec<(String, Vec<u8>)> = m
+                .poses
+                .iter()
+                .map(|(p, _)| p.cell.clone())
+                .filter(|c| pose::read(&run, c).is_some_and(|r| r.approved))
+                .map(|c| {
+                    let bytes = fs::read(pose::record_path(&run, &c)).unwrap_or_default();
+                    (c, bytes)
+                })
+                .collect();
             let n = layers::apply(&run, &m, *replace).map_err(|e| anyhow!("{e}"))?;
             let whole = m.poses.len() - n;
+            let changed: Vec<&str> = approved
+                .iter()
+                .filter(|(c, was)| fs::read(pose::record_path(&run, c)).unwrap_or_default() != *was)
+                .map(|(c, _)| c.as_str())
+                .collect();
             let mut v = plan_json(&m);
             v["written"] = json!({"run": run, "layered": n, "whole": whole});
-            Ok(Outcome::ok(
-                v,
-                format!(
-                    "wrote {}: the theme's layers, and the own parts of {n} poses in their records ({whole} keep their whole prompt). No record's prompt, picture, candidate or approval was changed, and no call was made.\n",
-                    run.join("prompts").display()
-                ),
-            ))
+            let mut text = format!(
+                "wrote {}: the theme's layers, and the own parts of {n} poses in their records ({whole} keep their whole prompt). No record's prompt, picture, candidate or approval was changed, and no call was made.\n",
+                run.join("prompts").display()
+            );
+            // The source's records of approved poses are the truth, and
+            // this wrote the home's.
+            if !changed.is_empty() {
+                let words = pose::home_only_words(&a.game, &a.theme);
+                text.push_str(&format!(
+                    "{} of approved poses changed ({}). {words}\n",
+                    if changed.len() == 1 {
+                        "1 record".to_owned()
+                    } else {
+                        format!("{} records", changed.len())
+                    },
+                    changed.join(", ")
+                ));
+                v["home_only"] = json!(words);
+                v["home_only_poses"] = json!(changed);
+            }
+            Ok(Outcome::ok(v, text))
         }
         PromptsCmd::Show {
             game,
@@ -531,6 +561,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(done.json["written"]["layered"], 4);
+        // The approved poses' records changed in the home alone, and the
+        // output says how that reaches the theme's source.
+        let approved: Vec<&str> = CELLS
+            .iter()
+            .zip(&before)
+            .filter(|(_, was)| was.approved)
+            .map(|(c, _)| *c)
+            .collect();
+        if approved.is_empty() {
+            assert_eq!(done.json.get("home_only"), None);
+        } else {
+            assert_eq!(done.json["home_only_poses"], json!(approved));
+            assert!(
+                done.text.ends_with("This change is in the home's run folder only: gp theme pose drift hilltop chalk lists it, and the next approval or gp theme pose land hilltop chalk carries it into the theme's source.\n"),
+                "{}",
+                done.text
+            );
+        }
         let l = layers::read(&run).unwrap();
         assert_eq!(l.theme.global, GLOBAL);
         assert_eq!(l.characters["baker"].description, BAKER);
