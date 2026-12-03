@@ -2832,20 +2832,25 @@ fn upscale_to(piece: &Path, outline: &Path, ratio: &str) -> Result<u32> {
     if k == 1 {
         return Ok(1);
     }
-    let big = |img: &Rgba| {
-        let mut out = Rgba::new(img.width * k, img.height * k);
-        for y in 0..out.height {
-            for x in 0..out.width {
-                out.set(x, y, img.get(x / k, y / k));
-            }
-        }
-        out
-    };
+    let big = |img: &Rgba| enlarge(img, k);
     fs::write(piece, big(&img).png())?;
     if let Ok(o) = Rgba::load(outline) {
         fs::write(outline, big(&o).png())?;
     }
     Ok(k)
+}
+
+/// A picture `k` times as large, each pixel a block of `k` by `k` whole
+/// pixels: how a piece and its `@outline` are brought to a size a model
+/// reads, with no smoothing.
+pub(crate) fn enlarge(img: &Rgba, k: u32) -> Rgba {
+    let mut out = Rgba::new(img.width * k, img.height * k);
+    for y in 0..out.height {
+        for x in 0..out.width {
+            out.set(x, y, img.get(x / k, y / k));
+        }
+    }
+    out
 }
 
 /// A section of a piece: its box in the piece, with its overlap, and the

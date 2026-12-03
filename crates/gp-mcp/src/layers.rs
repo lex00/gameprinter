@@ -779,6 +779,38 @@ pub fn compose_element(
     own: &BTreeMap<String, String>,
     sent: &[String],
 ) -> Composed {
+    compose_element_outlined(l, scene, own, sent, &[])
+}
+
+/// The layer an item's outline reference is given when neither the record
+/// nor the theme has words for its tag: no shared layer, gp's own words
+/// ([`item_outline_text`]).
+pub const ITEM_OUTLINE_LAYER: &str = "gp:outline";
+
+/// gp's own words for an item's outline reference `tag`, a silhouette gp
+/// drew of the picture the item has to land like: what the picture is and
+/// that the object fills it. A pose's `@outline` has the theme's own text
+/// (`[refs] outline`) and never this.
+pub fn item_outline_text(tag: &str) -> String {
+    format!(
+        "@{tag} is the exact silhouette of the object, in black on white. Draw the object to fill that shape exactly: the same outline, the same proportions and the same place in the picture, on a flat pure magenta background."
+    )
+}
+
+/// [`compose_element`] for an element whose call sends silhouettes gp
+/// drew: `outlines` are the tags, of those in `sent`, that are outline
+/// references. Such a reference's words are the record's own `ref.TAG`,
+/// else with a scene the theme's `[refs]` text for the tag, else
+/// [`item_outline_text`], with a scene or without: a silhouette sent with
+/// no word about it says nothing to a model. With no outline tag this is
+/// [`compose_element`] to the byte.
+pub fn compose_element_outlined(
+    l: &Layers,
+    scene: &str,
+    own: &BTreeMap<String, String>,
+    sent: &[String],
+    outlines: &[String],
+) -> Composed {
     let shared = !scene.is_empty();
     let mut parts: Vec<(String, String, bool, String)> = Vec::new();
     if shared {
@@ -792,19 +824,23 @@ pub fn compose_element(
     }
     for tag in sent {
         let slot = format!("ref.{tag}");
-        match own.get(&slot) {
-            Some(t) => parts.push((slot, ELEMENT.into(), true, t.clone())),
-            None if shared => parts.push((
+        let theirs = l
+            .theme
+            .refs
+            .get(tag)
+            .filter(|_| shared)
+            .map(|t| plain(&t.replace(LOOK_FEATURES, "")))
+            .filter(|t| !t.trim().is_empty());
+        match (own.get(&slot), theirs) {
+            (Some(t), _) => parts.push((slot, ELEMENT.into(), true, t.clone())),
+            (None, Some(t)) => parts.push((slot, format!("ref:{tag}"), false, t)),
+            (None, None) if outlines.contains(tag) => parts.push((
                 slot,
-                format!("ref:{tag}"),
+                ITEM_OUTLINE_LAYER.into(),
                 false,
-                l.theme
-                    .refs
-                    .get(tag)
-                    .map(|t| plain(&t.replace(LOOK_FEATURES, "")))
-                    .unwrap_or_default(),
+                item_outline_text(tag),
             )),
-            None => {}
+            (None, None) => {}
         }
     }
     for slot in [ELEMENT, EXTRA] {
@@ -2096,6 +2132,74 @@ mod tests {
         );
         let l2 = with_text(&l, "scene:shed:setting", "A dim shed.").unwrap();
         assert_eq!(text_of(&l2, "scene:shed:setting").unwrap(), "A dim shed.");
+    }
+
+    /// An item's outline reference, a silhouette gp drew, has words by
+    /// three rules: the record's own `ref.TAG`, else with a scene the
+    /// theme's `[refs]` text for the tag, else gp's own sentence, with a
+    /// scene or without. A reference that is no outline is as it was, and
+    /// so is every pose's prompt, which never holds gp's sentence.
+    #[test]
+    fn an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own() {
+        let mut l = chalk();
+        let a_pose = compose(&l, &own("baker", "yard", "kneading"), &sent());
+        assert!(a_pose.text.contains(OUTLINE), "{}", a_pose.text);
+        let mine: BTreeMap<String, String> = [(ELEMENT.to_owned(), "A water barrel.".to_owned())]
+            .into_iter()
+            .collect();
+        let shape = tags(&["shape"]);
+        const OURS: &str = "@shape is the exact silhouette of the object, in black on white. Draw the object to fill that shape exactly: the same outline, the same proportions and the same place in the picture, on a flat pure magenta background.";
+        assert_eq!(item_outline_text("shape"), OURS);
+        // Neither the record nor the theme has words for the tag.
+        for scene in ["yard", ""] {
+            let c = compose_element_outlined(&l, scene, &mine, &shape, &shape);
+            assert_eq!(c.text, format!("{OURS}\nA water barrel."), "{scene:?}");
+            assert_eq!(
+                (c.parts[0].slot.as_str(), c.parts[0].layer.as_str()),
+                ("ref.shape", ITEM_OUTLINE_LAYER)
+            );
+            assert!(!c.parts[0].own);
+            assert!(element_versions(&c, &l).is_empty(), "no shared layer");
+        }
+        // The same tag sent as a plain reference has no words, as before.
+        for scene in ["yard", ""] {
+            let c = compose_element_outlined(&l, scene, &mine, &shape, &[]);
+            assert_eq!(c.text, "A water barrel.");
+            assert_eq!(c, compose_element(&l, scene, &mine, &shape));
+        }
+        // The theme's text for the tag, with a scene.
+        l.theme
+            .refs
+            .insert("shape".into(), "Fill @shape to its edge.".into());
+        let c = compose_element_outlined(&l, "yard", &mine, &shape, &shape);
+        assert_eq!(c.text, "Fill @shape to its edge.\nA water barrel.");
+        assert_eq!(c, compose_element(&l, "yard", &mine, &shape));
+        let v = element_versions(&c, &l);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].layer, "ref:shape");
+        // With no scene no shared layer is read, and gp's words go.
+        let c = compose_element_outlined(&l, "", &mine, &shape, &shape);
+        assert_eq!(c.text, format!("{OURS}\nA water barrel."));
+        // The record's own words stand in place of either.
+        let mut worded = mine.clone();
+        worded.insert("ref.shape".into(), "@shape is the barrel's shape.".into());
+        for scene in ["yard", ""] {
+            let c = compose_element_outlined(&l, scene, &worded, &shape, &shape);
+            assert_eq!(c.text, "@shape is the barrel's shape.\nA water barrel.");
+            assert!(c.parts[0].own);
+        }
+        // A pose's prompt is what it was, with the theme's own text for
+        // @outline and none of gp's words for an item.
+        let after = compose(&l, &own("baker", "yard", "kneading"), &sent());
+        assert_eq!(after, a_pose);
+        assert_eq!(
+            after.text,
+            format!(
+                "{GLOBAL}\n{BAKER}\n{OUTLINE}\n{YARD}\nMatch @look's shading exactly: take only his look from it (his hat, apron and face); the pose comes from @orig.\n{}\n{YARD_ONLY}",
+                pose_of("kneading")
+            )
+        );
+        assert!(!after.text.contains("silhouette of the object"));
     }
 
     fn own(character: &str, scene: &str, words: &str) -> PoseLayers {

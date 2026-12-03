@@ -151,8 +151,14 @@ pub struct Reference {
     pub tag: String,
     pub sha256: String,
     /// Where it came from: `element:ID#FILE`, `theme:FILE`,
-    /// `pose:CELL@SHA`, `file:PATH` or `unknown`.
+    /// `pose:CELL@SHA`, `file:PATH` or `unknown`; or `outline:` before
+    /// one of those, for the silhouette gp draws of that file, which is
+    /// then what `sha256` is of.
     pub from: String,
+    /// An `outline:` reference only: the sha256 of the file the
+    /// silhouette was drawn from, as it was then. Left out when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_sha256: String,
 }
 
 /// A drawn source: a canvas and shapes in order.
@@ -1021,6 +1027,9 @@ pub fn problems(r: &Record) -> Vec<String> {
                 said(&format!("{n}'s tag"), &f.tag, false);
                 said(&format!("{n}'s sha256"), &f.sha256, true);
                 said(&format!("{n}'s from"), &f.from, false);
+                if !f.source_sha256.is_empty() {
+                    said(&format!("{n}'s source_sha256"), &f.source_sha256, true);
+                }
             }
             // A prompt's picture is its approved candidate's, or the one
             // a call has yet to make: the steps and outputs take it by
@@ -1413,11 +1422,13 @@ fn samples() -> Vec<Record> {
                         tag: "style".into(),
                         sha256: sha('3'),
                         from: "element:wall#pieces/wall.png".into(),
+                        source_sha256: String::new(),
                     },
                     Reference {
                         tag: "face".into(),
                         sha256: UNKNOWN.into(),
                         from: "pose:R01@abcd".into(),
+                        source_sha256: String::new(),
                     },
                 ],
             }),

@@ -1446,6 +1446,7 @@ pub(crate) mod tests {
                 kind: crate::theme_element::KindArg::Prompt,
                 out: Vec::new(),
                 like: Some("art/wall.png".into()),
+                outline: false,
                 write: true,
                 src: Some(src.clone()),
                 theme_dir: Some(theme.clone()),

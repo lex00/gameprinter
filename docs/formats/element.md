@@ -33,7 +33,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 
 | `kind` | Fields | Meaning |
 |---|---|---|
-| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `theme:FILE`, `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH` or `unknown`. Before an approval the record says what to ask for (`model`, `ratio`, `[source.own]`, the references by tag and `from`) and `prompt`, `call` and `result` are `unknown`; `gp theme element approve` fills every field from the candidate it takes ("Generating and approving", below) |
+| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`, and for an outline reference `source_sha256`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `theme:FILE`, `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH` or `unknown`, or `outline:` before one of the first four: the picture sent is then the silhouette gp draws of that file ("An outline reference", below), `sha256` is that silhouette's, and `source_sha256` the file's. A reference that is no outline has no `source_sha256`, and its record is the bytes it was before the field. Before an approval the record says what to ask for (`model`, `ratio`, `[source.own]`, the references by tag and `from`) and `prompt`, `call` and `result` are `unknown`; `gp theme element approve` fills every field from the candidate it takes ("Generating and approving", below) |
 | `drawn` | `canvas = [W, H]`, `[[source.draw]]` | Drawn by gp from a closed list of shapes, in order. A flat swatch is one `fill` |
 | `derived` | `[[source.input]]` (`name`, `sha256`, `from`) | Made from other pictures by the steps alone. `from` says where an input is read ("Where an input is read", below). `sha256` is the input's hash when the element was built, or `unknown`: it is what lets a check say an input changed since. A record with no input is one whose script step makes its picture from nothing |
 | `adopted` | `why` (`hand`, `script` or `lost`), `made_by`, `script_sha256`, `[source.near]` | A file kept as the theme ships it. gp cannot make it again. `made_by` is a script's path in the source folder or words, and `script_sha256` that script's hash when the file is kept; gp never runs an adopted record's script (a script gp runs is a `script` step of a record that is not adopted). An adopted record has no `[[step]]` |
@@ -311,7 +311,7 @@ With `--class item` or `--class block` and `--note TEXT` the record has `class` 
 
 An item, a picture that is no pose's, is made on an image model from a prompt record the way a pose is from its own: candidates first, and one of them approved. The owner on 2026-12-02: scripts don't give the flexibility an AI sprite does, and are fine for textures and building blocks. So an object's record is a prompt and steps that hold for any result.
 
-`gp theme element new GAME THEME ID --kind prompt [--like FILE] [--write]` writes the record to start from. With `--like art/barrel.png`, a picture the theme ships, the canvas is that picture's size and the box its solid pixels' box, and the output is that file:
+`gp theme element new GAME THEME ID --kind prompt [--like FILE [--outline]] [--write]` writes the record to start from. With `--like art/barrel.png`, a picture the theme ships, the canvas is that picture's size and the box its solid pixels' box, and the output is that file:
 
 ```toml
 format = "gp-element 1"
@@ -383,6 +383,32 @@ art/barrel.png's solid box is 16x24 at 8,8 of its 32x32 canvas, and the fit_box 
 
 It writes `by = "box"` whatever the picture: the proportions a model will draw are not known when the record is written, so a stretch is a person's edit of the record once a candidate shows how large it would be.
 
+With `--like FILE --outline` the skeleton has one reference more, and is otherwise the same record:
+
+```toml
+[[source.reference]]
+tag = "outline"
+sha256 = "unknown"
+from = "outline:theme:art/barrel.png"
+```
+
+`--outline` with no `--like` is refused.
+
+### An outline reference
+
+The owner on 2026-12-02: every picture of a theme that cannot be made again has a silhouette, which can be used to make it an AI sprite. An item asked for in words alone comes back in the model's own proportions, and landing it takes rounds of rewording and a stretch. A pose is made with its silhouette sent as `@outline`, so the model fills that shape. An item does the same from the theme's own picture with a reference whose `from` begins `outline:`.
+
+| `from` | The silhouette is of |
+|---|---|
+| `outline:theme:FILE` | `theme/FILE` as it is when the call is made |
+| `outline:element:ID#FILE`, `outline:pose:CELL@SHA`, `outline:file:PATH` | The file that form names ("Where an input is read", above), as it is then |
+
+gp draws the picture sent (`theme_element_item::item_outline`): the file's solid pixels (alpha 128 or more, whatever their colour) in flat black on white, the form a pose's `@outline` has and the same code (`theme_generate::outline_of`, and `enlarge` for the size). The object's box is cut out, made larger by a whole number with each pixel a block of whole pixels and no smoothing, and centred on a white canvas of the call's own size, the ratio's pixels (832 by 1248 for `832:1248`). The number is the largest at which the object stays inside the middle three quarters of the canvas each way, so an eighth of the canvas at least is clear on every side: a 16 by 24 object on 832 by 1248 is drawn 39 times as large, 624 by 936 at 104,156. An object too large for that margin goes at its own size, and one larger than the canvas is a problem the dry run names. The canvas is the ratio the first model of the call is asked for, which is the record's when that model has it; a ratio that is not `W:H` is a problem too.
+
+The silhouette is drawn again at each `generate`, dry or paid, and written to the run folder as `RUN/elements/ID/outline-TAG.png`, where a person can look at it. A paid run that makes a candidate also keeps it as `elements/kept/SHA.png`, beside the results, so the recipe names bytes that are there. `build` and `check` do not read it.
+
+The item's own output is often the file the silhouette is drawn from. An approval then writes that file, so a later `generate` draws the silhouette of the approved picture, and the dry run says the file changed. To hold a shape through approvals, keep a copy of the picture in the source folder and name it with `outline:file:PATH`.
+
 ### The prompt
 
 A record with words under `[source.own]` as `element` composes its prompt from parts, in this order, each a line:
@@ -391,11 +417,27 @@ A record with words under `[source.own]` as `element` composes its prompt from p
 |---|---|
 | `look` | The theme's prompt layers, `look` in `prompts/theme.toml`: the words of the theme's look that hold for a thing as for a character. Only for a record that names a `scene` |
 | `scene:NAME:setting` | The layers' `[settings]` table, by the record's scene: the place itself, its light and materials |
-| `ref:TAG` | For each reference the call sends, the layers' `[refs]` text for its tag, or the record's own `ref.TAG` under `[source.own]` in its place |
+| `ref:TAG` | For each reference the call sends, the layers' `[refs]` text for its tag, or the record's own `ref.TAG` under `[source.own]` in its place. An outline reference with neither has gp's own sentence, below |
 | `element` | The record's own words: what the thing is, and the flat backdrop |
 | `extra` | The record's own, when it has some |
 
 The layers are read from the theme's run folder (`RUN/prompts`), else from the source folder's copy (`NAME-src/pose-run/prompts`). The poses' layers (`global`, a scene's `proportions` and `only`, a character's) are not sent: they speak of a character and its frame. A record with no scene sends its own words alone, and one with no `element` words sends its `prompt` whole, which is how an approved record made elsewhere is sent again. `look` and `[settings]` are kept and versioned as every layer is (`prompts/history.jsonl`), so a candidate names each by its version's hash.
+
+An outline reference's words come from the first of three places that has some (`layers::compose_element_outlined`):
+
+| From | When |
+|---|---|
+| The record's own `ref.TAG` under `[source.own]` | Always, when written. Empty words send none |
+| The layers' `[refs]` text for the tag | For a record that names a `scene`, when the theme keeps a text for that tag. Its part is `ref:TAG`, with its version's hash on the candidate |
+| gp's own sentence (`layers::item_outline_text`) | Otherwise, with a scene or without. Its part is `gp:outline`, which is no layer: the candidate has it in its `prompt` and names no version |
+
+gp's sentence, for the tag `outline`:
+
+```
+@outline is the exact silhouette of the object, in black on white. Draw the object to fill that shape exactly: the same outline, the same proportions and the same place in the picture, on a flat pure magenta background.
+```
+
+A theme whose poses send `@outline` keeps a `[refs]` text for that tag written for a pose, and an item of a scene with the tag `outline` takes it. Where such a text names a picture the item's call does not send (`@orig`), the dry run says so under the part and names `ref.TAG` as the place for the item's own words. A pose's prompt is composed by `layers::compose` and never holds gp's sentence.
 
 ### `gp theme element generate`
 
@@ -421,7 +463,37 @@ Cap: 3 credits ($0.03) with what the ledger holds.
 dry run: no call made
 ```
 
+An outline reference is listed with the silhouette's hash, the file it was drawn from and that file's hash, the silhouette's size and where it was written, and its words are a part of the prompt:
+
+```
+  [gp:outline] @outline is the exact silhouette of the object, in black on white. Draw the object to fill that shape exactly: the same outline, the same proportions and the same place in the picture, on a flat pure magenta background.
+...
+references:
+  @style  theme:art/wall.png  sha256 43397d0f490e
+  @outline  outline:theme:art/barrel.png  sha256 5d0c7a1be2f4  the silhouette gp drew of theme:art/barrel.png (sha256 9b1e63f0a7c2), 832x1248: RUN/elements/barrel/outline-outline.png
+```
+
+The dry run writes that picture to the run folder, nothing to the source folder or the theme, and makes no call. `--json` has each under `outlines`: `tag`, `from`, `of`, `source_sha256`, `sha256`, `size`, `picture`, `of_the_original` and `kept_in`.
+
+A reference the record has hashes for, an approved record's, is held against the file as it is now, and this line is what names a changed one. No other command reads a reference's file: `check` and `build` run the steps on the kept result.
+
+| The line ends | When |
+|---|---|
+| `(the record has HASH: the file changed since)` | A plain reference whose file is other bytes than the record's `sha256` |
+| `(the record has the silhouette HASH of the file HASH: the file changed since, and its silhouette with it)` | An outline reference whose file and silhouette are both other bytes |
+| `(the record has the file HASH: the file changed since, and its silhouette is the same)` | The file is other bytes of the same shape, as after an approval that wrote it |
+| `(the record has the silhouette HASH of the same file: the picture's size or gp's drawing changed since)` | The same file gives another silhouette: another ratio, or a gp that draws it otherwise |
+
 A reference that is the original game's own art is refused, by the rule that keeps such a picture out of every repo and names it by hash only: a file whose bytes a pose's call sent as its original's frame, the outline cut from it or another pose's original (read from the candidates and approved recipes of the theme's pose run and of the source folder's copy), or a pose's `original.png`. The dry run names it and exits 1, and a paid run sends nothing. `gp theme generate`'s own checks of a reference's path hold too.
+
+The silhouette of such a file goes by the rule a pose's `@outline` goes by. A pose's outline is cut from the original's frame, sent, named in the pose's recipe by its hash and never brought into a repo (`gp_mcp::pose::SentRef::of_the_original`; [An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)). So `outline:` of a file a pose's run marks as the original's own art is sent, and its silhouette is kept in the run folder alone: the candidate and the approved record name it by `sha256` and its file by `source_sha256`, and no copy is written to `elements/kept`. The dry run says so under the reference, and a paid run under its candidates:
+
+```
+  @outline  outline:theme:art/barrel.png  sha256 5d0c7a1be2f4  the silhouette gp drew of theme:art/barrel.png (sha256 9b1e63f0a7c2), 832x1248: RUN/elements/barrel/outline-outline.png
+    theme:art/barrel.png is the original game's own art (pose R01 sent these bytes as @orig (the original's frame)): its silhouette is sent, as a pose's @outline is, and is kept in the run folder alone, named by its hash and never written to elements/kept
+```
+
+The same file as a plain `theme:` reference is refused as before.
 
 Each result is kept as a candidate, built by the record's steps and measured. Neither the record nor the theme is written, so an approved record is as it was after any number of new candidates. A record with a script step keeps its candidates unbuilt: generate runs no script.
 
@@ -436,7 +508,7 @@ A line of `elements/ID.candidates.jsonl` (`gp_mcp::element::Candidate`), oldest 
 | `model`, `credits`, `made_ms`, `gp` | The model, what the call cost, when, and gp's version |
 | `prompt` | The prompt as sent |
 | `settings` | `ratio`, `quality` and `background` as sent, and the result's `size` |
-| `references` | Each reference sent: `tag`, the `sha256` of its bytes then, `from` |
+| `references` | Each reference sent: `tag`, the `sha256` of its bytes then, `from`. For an outline reference `sha256` is of the silhouette as sent, `from` is as the record writes it, and `source_sha256` is of the file it was drawn from then; the silhouette is at `elements/kept/SHA.png` unless that file is the original game's own art |
 | `layers` | Each shared layer the prompt held, by that version's hash |
 | `own` | The record's own parts then |
 | `call`, `task` | The call's key in the run's ledger, and the service's task |
@@ -490,7 +562,7 @@ barrel: candidate r1 e6946cb3c67a (seedream5.5, 2 credits)
 nothing was written: give --write
 ```
 
-With `--write` each output that differs is written to the theme as a PNG (one whose pixels equal the file's is left, as `build` leaves it), each output takes its file's sha256 and size, `[approved]` is written, and `[source]` is filled from the candidate: the model, ratio and quality sent (`none` for a quality the call had not), the prompt as sent, the call, the result, each reference with its hash and each layer's version. After it the record alone is the recipe, and `gp theme element check` classes the picture `recipe`:
+With `--write` each output that differs is written to the theme as a PNG (one whose pixels equal the file's is left, as `build` leaves it), each output takes its file's sha256 and size, `[approved]` is written, and `[source]` is filled from the candidate: the model, ratio and quality sent (`none` for a quality the call had not), the prompt as sent, the call, the result, each reference with its hash (an outline reference with its silhouette's and its file's, `source_sha256` after `from`) and each layer's version. After it the record alone is the recipe, and `gp theme element check` classes the picture `recipe`:
 
 ```toml
 [source]
@@ -644,4 +716,4 @@ feeds = ["stage_piece lamp-left"]
 
 What only running a record finds is said by `build` and `check`: a script that is not there or fails, an input or a prompt's result that is not kept, a box outside its picture, an object the picture has not, a drawing with a shape other than `fill`.
 
-Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box` and `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words`.
+Tests: `element::tests::a_record_of_each_source_kind_and_every_step_round_trips_byte_for_byte`, `a_file_with_an_unknown_or_missing_field_is_refused_by_name` and `problems_names_each_fault_of_a_record`; each step's pixels in `theme_ops::tests`, a script's folder, environment, failures and time limit in `theme_script::tests`, and that no process starts without the flag in `theme_element::tests::a_script_is_run_only_with_run_scripts` (its script writes a marker file outside its folder). An item's generate, candidates and approve, against a stand-in service on this machine, in `theme_element_item::tests`: `a_new_prompt_record_has_the_steps_for_an_object_and_the_box_of_the_picture_it_is_like`, `a_dry_run_prints_the_prompt_and_the_references_and_makes_no_call`, `generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside`, `results_of_other_sizes_and_places_land_in_one_box_and_one_under_min_iou_is_marked`, `approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone`, `a_reference_that_is_the_originals_own_art_is_refused`, `the_lifted_fit_box_gives_pastes_bytes`, `measure_gives_the_boxs_offset_and_the_silhouettes_share`, `fit_box_by_stretch_fills_the_box_exactly_and_the_other_forms_are_as_they_were`, `a_candidate_short_one_way_is_told_the_stretch_that_would_fill_the_box`, `a_rebuild_changes_the_built_outputs_and_the_fit_only_and_only_with_write`, `an_items_outline_is_its_solid_pixels_in_black_on_white_enlarged_and_centred`, `new_with_outline_writes_the_reference_and_needs_like`, `an_outline_reference_sends_the_files_silhouette_and_the_recipe_names_both_hashes` and `the_silhouette_of_the_originals_own_art_is_sent_and_never_kept_in_the_source_folder`, with `element::tests::a_fit_box_step_by_stretch_round_trips_and_another_word_is_refused_by_name`; the prompt's parts in `layers::tests::an_element_composes_from_the_look_the_setting_and_its_own_words` and `an_items_outline_reference_takes_the_records_words_the_themes_or_gps_own`.

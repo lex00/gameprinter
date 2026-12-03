@@ -268,7 +268,9 @@ pub enum ElementCmd {
     /// flat key-colour background: words that ask for that background,
     /// and the steps key, cut object 1, fit_box and pad, which land any
     /// result in one box of one canvas; --like FILE takes the canvas and
-    /// the box from a picture the theme ships), with an output for each
+    /// the box from a picture the theme ships, and --outline with it
+    /// sends that picture's silhouette for the model to fill), with an
+    /// output for each
     /// --out, its sha256 all zeros until `gp theme element build --write`
     /// or `gp theme element approve --write` sets it. Refused for an id
     /// that has a record. Without --write it prints the record and writes
@@ -292,6 +294,12 @@ pub enum ElementCmd {
         /// pixels' box is where the steps land the object.
         #[arg(long, value_name = "FILE")]
         like: Option<String>,
+        /// With --like: the record sends that picture's silhouette as
+        /// @outline (a reference from outline:theme:FILE, which gp draws
+        /// from the file when the call is made), so the model fills the
+        /// shape the theme's picture has.
+        #[arg(long)]
+        outline: bool,
         /// Write the record. Without it, the record is only printed.
         #[arg(long)]
         write: bool,
@@ -2172,10 +2180,16 @@ fn new(
     kind: KindArg,
     out: &[String],
     like: Option<&str>,
+    outline: bool,
     write: bool,
 ) -> Result<Outcome> {
     if like.is_some() && kind != KindArg::Prompt {
         bail!("--like is for --kind prompt: the picture a new object has to land like");
+    }
+    if outline && like.is_none() {
+        bail!(
+            "--outline goes with --like FILE: the picture whose silhouette the record sends as @outline"
+        );
     }
     let like = like.map(as_art_names);
     if !element::id_ok(id) {
@@ -2202,7 +2216,7 @@ fn new(
     let mut like_box = None;
     let (source, steps, from) = match kind {
         KindArg::Prompt => {
-            let s = crate::theme_element_item::skeleton(f, like.as_deref())?;
+            let s = crate::theme_element_item::skeleton(f, like.as_deref(), outline)?;
             size = s.size;
             like_box = s.like_box;
             (s.source, s.steps, crate::theme_element_item::PLACED)
@@ -2599,6 +2613,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             kind,
             out,
             like,
+            outline,
             write,
             src,
             theme_dir,
@@ -2611,7 +2626,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                 theme_dir.as_ref().or(src.as_ref()),
                 src.as_ref(),
             )?;
-            new(&f, id, *kind, out, like.as_deref(), *write)
+            new(&f, id, *kind, out, like.as_deref(), *outline, *write)
         }
         ElementCmd::Generate {
             game,
@@ -4899,6 +4914,7 @@ mod tests {
             kind,
             out: out.iter().map(|o| (*o).to_owned()).collect(),
             like: None,
+            outline: false,
             write,
             src: Some(src.clone()),
             theme_dir: Some(theme.clone()),
