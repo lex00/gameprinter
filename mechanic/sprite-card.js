@@ -132,8 +132,8 @@ export function spriteCard(p, done = () => {}) {
     const row = el("div", "pic-row");
     row.append(
       words,
-      btn("ACCEPT", "pic-accept ask-yes", "Put the change in your game. You can put the old sprite back after.", () => answerSprite(p.id, "accept", words.value.trim())),
-      btn("REJECT", "pic-reject ask-no", "Keep the sprite you have. Your agent hears what you wrote in the box.", () => answerSprite(p.id, "reject", words.value.trim())),
+      btn("ACCEPT", "btn primary pic-accept ask-yes", "Put the change in your game. You can put the old sprite back after.", () => answerSprite(p.id, "accept", words.value.trim())),
+      btn("REJECT", "btn pic-reject ask-no", "Keep the sprite you have. Your agent hears what you wrote in the box.", () => answerSprite(p.id, "reject", words.value.trim())),
     );
     card.append(row);
   } else {
@@ -148,7 +148,7 @@ export function spriteCard(p, done = () => {}) {
     card.append(says);
     if (p.state === "accepted") {
       card.append(pictures(p));
-      card.append(btn("PUT THE OLD ONE BACK", "pic-undo", "Put the sprite your game had before back", () => answerSprite(p.id, "undo")));
+      card.append(btn("PUT THE OLD ONE BACK", "btn quiet pic-undo", "Put the sprite your game had before back", () => answerSprite(p.id, "undo")));
     }
     if (p.told_ms == null) card.append(el("span", "muted pic-heard", "Your agent hears this when it looks next."));
   }

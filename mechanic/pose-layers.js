@@ -200,6 +200,8 @@ export function signature(v) {
 // ---------------------------------------------------------------------
 // The page.
 
+import { buttonClass } from "./pose-refs.js";
+
 let ctx = null;
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
@@ -212,7 +214,11 @@ const el = (tag, props = {}, ...kids) => {
   e.append(...kids);
   return e;
 };
-const button = (text, onClick, props = {}) => el("button", { type: "button", textContent: text, ...props, on: { click: onClick } });
+/** A button of ui.css's `kind` and `size` (a label that holds PAID is of
+ *  the paid kind), with the class its own rules and the checks know it by. */
+const button = (text, onClick, props = {}, kind = "", size = "") => el("button", { type: "button", textContent: text, ...props, className: `${buttonClass(text, kind, size)} ${props.className ?? ""}`.trim(), on: { click: onClick } });
+/** A pose's small picture to press, with its name under it. */
+const tile = (onClick, props = {}, more = "") => el("button", { type: "button", ...props, className: `tile small ${more} ${props.className ?? ""}`.replace(/\s+/g, " ").trim(), on: { click: onClick } });
 
 // The pose's own boxes against the server's words for them: words typed
 // and not sent stay through every render and reread of the same pose.
@@ -239,7 +245,7 @@ function fit(box) {
 }
 
 function prose(id, value, onInput) {
-  const t = quiet(el("textarea", { id, className: "pose-prose", wrap: "soft", spellcheck: false, value }));
+  const t = quiet(el("textarea", { id, className: "field prose pose-prose", wrap: "soft", spellcheck: false, value }));
   t.addEventListener("input", () => { fit(t); onInput?.(t); });
   return t;
 }
@@ -319,7 +325,7 @@ export function renderPose(v) {
 
   // Which scene and character the pose is of.
   const pick = (id, label, names, value, field) => {
-    const s = el("select", { id, disabled: locked });
+    const s = el("select", { id, className: "field", disabled: locked });
     s.append(new Option("none", ""));
     for (const n of names ?? []) s.append(new Option(n, n));
     if (value && !(names ?? []).includes(value)) s.append(new Option(value, value));
@@ -360,10 +366,10 @@ export function renderPose(v) {
       const name = layerName(x.key ?? x.slot);
       const li = el("li", { data: { slot: x.slot, why: x.why } });
       if (x.why === "off") {
-        li.append(`${name}: left out for this pose. `, button("PUT BACK", () => void own(offChange(L, x.slot, false)), { className: "band-back", disabled: locked }));
+        li.append(`${name}: left out for this pose. `, button("PUT BACK", () => void own(offChange(L, x.slot, false)), { className: "band-back", disabled: locked }, "", "s"));
       } else if (x.why === "no thing") {
         li.append(`${name}: not sent, because this pose names no such thing. `, thingField(L, locked), " ",
-          button("EDIT FOR ALL", () => void openEditor("game_draws", v.cell), { className: "band-edit", data: { key: "game_draws" }, title: "Change these words for every pose that names a thing. Saving makes no call." }));
+          button("EDIT FOR ALL", () => void openEditor("game_draws", v.cell), { className: "band-edit", data: { key: "game_draws" }, title: "Change these words for every pose that names a thing. Saving makes no call." }, "", "s"));
       } else {
         li.append(`${name}: not sent, because this pose's call doesn't send @${x.slot.slice(4)} (its picture is chosen under REFERENCES SENT).`);
       }
@@ -380,9 +386,9 @@ export function renderPose(v) {
 /** The small field for the name of the thing the game draws itself in this
  *  pose, with SET: one change of the pose's own parts, no call. */
 function thingField(L, locked) {
-  const box = quiet(el("input", { type: "text", id: "pose-own-thing", size: 14, value: L.game_draws ?? "", placeholder: "its name", disabled: locked, title: "The thing in this pose the game draws itself, by its name: it goes in the shared words in place of {thing}" }));
+  const box = quiet(el("input", { type: "text", id: "pose-own-thing", className: "field", size: 14, value: L.game_draws ?? "", placeholder: "its name", disabled: locked, title: "The thing in this pose the game draws itself, by its name: it goes in the shared words in place of {thing}" }));
   return el("span", { className: "thing" }, "THE THING: ", box, " ",
-    button("SET", () => void own(thingChange(box.value)), { className: "band-thing", disabled: locked }));
+    button("SET", () => void own(thingChange(box.value)), { className: "band-thing", disabled: locked }, "", "s"));
 }
 
 /** One shared part of the pose's prompt: its words read-only, with the
@@ -397,8 +403,8 @@ function band(v, p, locked) {
     // CHANGE FOR THIS POSE ONLY, open: the shared words to change.
     const box = prose("pose-own-words", wording.text, (t) => { wording.text = t.value; });
     words.append(box,
-      button("KEEP THESE WORDS FOR THIS POSE ONLY", () => { const text = box.value; wording = null; void own(replaceChange(L, p.slot, text)); }, { className: "band-own-save" }),
-      button("CANCEL", () => { wording = null; drawn = ""; ctx.render(v); }, { className: "band-own-cancel" }));
+      button("KEEP THESE WORDS FOR THIS POSE ONLY", () => { const text = box.value; wording = null; void own(replaceChange(L, p.slot, text)); }, { className: "band-own-save" }, "", "s"),
+      button("CANCEL", () => { wording = null; drawn = ""; ctx.render(v); }, { className: "band-own-cancel" }, "quiet", "s"));
     return li;
   }
   words.append(el("div", { className: "text", textContent: p.text }));
@@ -409,21 +415,21 @@ function band(v, p, locked) {
   for (const k of keys) {
     const d = draftOf(L.drafts?.[k]);
     if (d && (d.cell == null || d.cell === v.cell)) {
-      tools.append(el("div", { className: "draft", data: { key: k }, textContent: `DRAFT of ${layerName(k)}, not saved: tried on this pose only. No other pose's prompt has changed.` }),
-        button("OPEN THE DRAFT", () => void openEditor(k, v.cell), { className: "band-draft" }));
+      tools.append(el("div", { className: "ask line strong draft", data: { key: k }, textContent: `DRAFT of ${layerName(k)}, not saved: tried on this pose only. No other pose's prompt has changed.` }),
+        button("OPEN THE DRAFT", () => void openEditor(k, v.cell), { className: "band-draft" }, "", "s"));
     }
   }
   if (p.own) {
-    tools.append(button("USE THE SHARED WORDS AGAIN", () => void own(replaceChange(L, p.slot, null)), { className: "band-shared", disabled: locked, title: p.shared ? `The shared words: ${p.shared}` : "" }));
+    tools.append(button("USE THE SHARED WORDS AGAIN", () => void own(replaceChange(L, p.slot, null)), { className: "band-shared", disabled: locked, title: p.shared ? `The shared words: ${p.shared}` : "" }, "", "s"));
   } else {
     for (const k of keys) {
       const name = keys.length > 1 ? ` (${layerName(k)})` : "";
-      tools.append(button(`EDIT FOR ALL ${p.used_by ?? 0}${name}`, () => void openEditor(k, v.cell), { className: "band-edit", data: { key: k }, title: "Change this layer's words for every pose that uses it. Saving makes no call." }));
+      tools.append(button(`EDIT FOR ALL ${p.used_by ?? 0}${name}`, () => void openEditor(k, v.cell), { className: "band-edit", data: { key: k }, title: "Change this layer's words for every pose that uses it. Saving makes no call." }, "", "s"));
     }
-    tools.append(button("CHANGE FOR THIS POSE ONLY", () => { wording = { cell: v.cell, slot: p.slot, text: p.text }; drawn = ""; ctx.render(v); }, { className: "band-own", disabled: locked }));
+    tools.append(button("CHANGE FOR THIS POSE ONLY", () => { wording = { cell: v.cell, slot: p.slot, text: p.text }; drawn = ""; ctx.render(v); }, { className: "band-own", disabled: locked }, "", "s"));
   }
   if (p.slot === "game_draws") tools.append(thingField(L, locked));
-  tools.append(button("LEAVE OUT FOR THIS POSE", () => void own(offChange(L, p.slot, true)), { className: "band-off", disabled: locked }));
+  tools.append(button("LEAVE OUT FOR THIS POSE", () => void own(offChange(L, p.slot, true)), { className: "band-off", disabled: locked }, "quiet", "s"));
   words.append(tools);
   return li;
 }
@@ -434,7 +440,7 @@ function band(v, p, locked) {
 function olderWords(v, root) {
   const older = v.layered?.older ?? [];
   if (!v.approved || !older.length) return;
-  const box = el("div", { id: "pose-older" });
+  const box = el("div", { id: "pose-older", className: "ask line" });
   box.append(el("div", { className: "head", textContent: `OLDER WORDS: ${older.map((l) => layerName(l)).join(", ")}` }),
     el("div", { textContent: "This approved picture was made before those layers' words changed. It stays as it is until you make it again." }));
   if (v.approved_prompt) {
@@ -452,7 +458,7 @@ function olderWords(v, root) {
   }
   const again = button("MAKE IT AGAIN WITH TODAY'S WORDS (PAID)", () => {
     $("pose-older-ask")?.remove();
-    const ask = el("div", { id: "pose-older-ask" },
+    const ask = el("div", { id: "pose-older-ask", className: "ask" },
       "This unlocks the pose, which keeps its picture in the theme until you approve another, and then makes this one pose again with today's words: one paid call for each model ticked. ",
       button("UNLOCK AND GENERATE", async () => {
         const models = ctx.ticked();
@@ -467,10 +473,10 @@ function olderWords(v, root) {
           ctx.render(g ?? u);
           if (g) ctx.follow(cell);
         }, ask);
-      }, { id: "pose-older-go" }),
-      button("CANCEL", () => ask.remove()));
+      }, { id: "pose-older-go" }, "", ""),
+      button("CANCEL", () => ask.remove(), {}, "quiet", ""));
     box.append(ask);
-  }, { id: "pose-older-again", title: "Paid. It makes this one pose again; no button makes more than one." });
+  }, { id: "pose-older-again", title: "Paid. It makes this one pose again; no button makes more than one." }, "paid", "");
   box.append(again);
   root.append(box);
 }
@@ -480,7 +486,7 @@ function olderWords(v, root) {
 
 function editorNode() {
   let e = $("layer-editor");
-  if (!e) e = el("div", { id: "layer-editor" });
+  if (!e) e = el("div", { id: "layer-editor", className: "panel box" });
   return e;
 }
 
@@ -498,9 +504,9 @@ function closeEditor(force = false) {
   if (!e) { editing = null; return true; }
   if (!force && unsaved()) {
     if (!$("layer-leave-ask")) {
-      e.append(el("div", { id: "layer-leave-ask" }, "These words aren't saved. ",
-        button("KEEP EDITING", () => $("layer-leave-ask")?.remove()),
-        button("DROP MY CHANGES", () => closeEditor(true), { id: "layer-leave-drop" })));
+      e.append(el("div", { id: "layer-leave-ask", className: "ask" }, "These words aren't saved. ",
+        button("KEEP EDITING", () => $("layer-leave-ask")?.remove(), {}, "", ""),
+        button("DROP MY CHANGES", () => closeEditor(true), { id: "layer-leave-drop" }, "danger", "")));
     }
     return false;
   }
@@ -525,7 +531,7 @@ export async function openEditor(key, cell = null) {
   const text = prose("layer-text", editing.base, () => editorSays());
   const users = el("div", { id: "layer-users" });
   for (const c of row.used_by ?? []) {
-    const b = button("", () => void ctx.showPose(c), { className: "layer-user", data: { cell: c, approved: (row.approved ?? []).includes(c) ? "1" : "" }, title: `${c}${(row.approved ?? []).includes(c) ? ", approved" : ""}` });
+    const b = tile(() => void ctx.showPose(c), { className: "layer-user", data: { cell: c, approved: (row.approved ?? []).includes(c) ? "1" : "" }, title: `${c}${(row.approved ?? []).includes(c) ? ", approved" : ""}` }, (row.approved ?? []).includes(c) ? "ok" : "");
     b.append(ctx.thumb(c, 48), c);
     users.append(b);
   }
@@ -534,23 +540,23 @@ export async function openEditor(key, cell = null) {
     el("h4", { id: "layer-name", textContent: `${layerName(key)}: THE WORDS EVERY POSE THAT USES IT SENDS` }),
     el("div", { id: "layer-counts", textContent: usedBy(row) }),
     users,
-    draft ? el("div", { id: "layer-draft-says", textContent: `These are the layer's DRAFT words${draft.cell ? `, tried on ${draft.cell}` : ""}; the saved words are under WHAT CHANGES below. No pose's prompt changes until you save.` }) : "",
+    draft ? el("div", { id: "layer-draft-says", className: "ask line strong", textContent: `These are the layer's DRAFT words${draft.cell ? `, tried on ${draft.cell}` : ""}; the saved words are under WHAT CHANGES below. No pose's prompt changes until you save.` }) : "",
     text,
     el("div", { id: "layer-length" }),
     el("div", { id: "layer-diff-head", textContent: "WHAT CHANGES, AGAINST THE SAVED WORDS" }),
     el("div", { id: "layer-diff" }),
     el("div", { id: "layer-statement" }),
-    button(`SAVE FOR ALL ${n}`, () => void saveLayer(), { id: "layer-save", title: "Keeps these words as the layer's. It makes no call: each pose that uses the layer sends them at its next call." }),
+    button(`SAVE FOR ALL ${n}`, () => void saveLayer(), { id: "layer-save", title: "Keeps these words as the layer's. It makes no call: each pose that uses the layer sends them at its next call." }, "primary", ""),
   );
   if (cell) {
     e.append(
-      button("TRY ON THIS POSE (PAID)", () => void tryLayer(), { id: "layer-try", title: `Keeps these words as a draft and makes ${cell} alone with them: one paid call for each model ticked. No other pose changes.` }),
-      button("KEEP FOR THIS POSE ONLY", () => void keepLayer(), { id: "layer-keep", title: `${cell} takes these words for itself; the layer's saved words and every other pose stay as they are` }),
+      button("TRY ON THIS POSE (PAID)", () => void tryLayer(), { id: "layer-try", title: `Keeps these words as a draft and makes ${cell} alone with them: one paid call for each model ticked. No other pose changes.` }, "paid", ""),
+      button("KEEP FOR THIS POSE ONLY", () => void keepLayer(), { id: "layer-keep", title: `${cell} takes these words for itself; the layer's saved words and every other pose stay as they are` }, "", ""),
     );
   }
   e.append(
-    button("DISCARD", () => void discardLayer(), { id: "layer-discard", title: "Drops the draft and the words typed here; the layer's saved words stay" }),
-    button("CLOSE", () => { if (closeEditor()) ctx.changed(); }, { id: "layer-close" }),
+    button("DISCARD", () => void discardLayer(), { id: "layer-discard", title: "Drops the draft and the words typed here; the layer's saved words stay" }, "danger", ""),
+    button("CLOSE", () => { if (closeEditor()) ctx.changed(); }, { id: "layer-close" }, "quiet", ""),
     el("div", { id: "layer-says", ariaLive: "polite" }),
     historyOf(row),
   );
@@ -583,10 +589,10 @@ function historyOf(row) {
   const ol = el("ol");
   for (const ver of [...(row.versions ?? [])].reverse()) {
     const when = ver.at_ms ? new Date(ver.at_ms).toLocaleString() : "";
-    const li = el("li", { data: { sha: ver.sha256, current: ver.current ? "1" : "" } },
+    const li = el("li", { className: "band plain", data: { sha: ver.sha256, current: ver.current ? "1" : "" } },
       el("div", { className: "meta", textContent: `${when} · ${ver.who ?? ""} · made ${count(ver.approved_made_with ?? 0, "approved picture")}${ver.current ? " · THE SAVED WORDS" : ""}` }),
       el("div", { className: "text", textContent: ver.text }));
-    if (!ver.current) li.append(button("RESTORE", () => void restoreLayer(ver.sha256), { className: "layer-restore", title: "Saves these older words again as the layer's newest version. It makes no call." }));
+    if (!ver.current) li.append(button("RESTORE", () => void restoreLayer(ver.sha256), { className: "layer-restore", title: "Saves these older words again as the layer's newest version. It makes no call." }, "quiet", "s"));
     ol.append(li);
   }
   d.append(ol);
@@ -689,14 +695,14 @@ async function listPrompts(closing = true) {
   }
   says.textContent = `${ctx.theme()}: ${count(v.layers.length, "layer")}. A layer's words are sent by every pose that uses it; changing them makes no call.`;
   for (const row of v.layers) {
-    const li = el("li", { data: { key: row.key } },
+    const li = el("li", { className: "band", data: { key: row.key } },
       el("span", { className: "label", textContent: `${layerName(row.key)} · ${usedBy(row)}${draftOf(row.draft) ? " · HAS A DRAFT" : ""}` }),
       el("div", { className: "text", textContent: row.text || "(no words)" }),
-      button("EDIT", () => void openEditor(row.key, null), { className: "prompts-edit" }));
+      button("EDIT", () => void openEditor(row.key, null), { className: "prompts-edit" }, "", "s"));
     if ((row.older ?? []).length) {
       const old = el("div", { className: "older" }, `MADE WITH OLDER WORDS (${row.older.length}): `);
       for (const c of row.older) {
-        const b = button("", () => void ctx.showPose(c), { className: "older-pose", data: { cell: c }, title: `${c}: open it to see what changed, or to make it again (paid, one pose)` });
+        const b = tile(() => void ctx.showPose(c), { className: "older-pose", data: { cell: c }, title: `${c}: open it to see what changed, or to make it again (paid, one pose)` });
         b.append(ctx.thumb(c, 48), c);
         old.append(b);
       }
@@ -707,7 +713,7 @@ async function listPrompts(closing = true) {
   const whole = v.whole_prompt_poses ?? [];
   if (whole.length) {
     const w = el("div", { id: "prompts-whole" }, `POSES THAT KEEP A WHOLE PROMPT OF THEIR OWN (${whole.length}): `);
-    for (const c of whole) w.append(button(c, () => void ctx.showPose(c), { className: "whole-pose", data: { cell: c } }));
+    for (const c of whole) w.append(button(c, () => void ctx.showPose(c), { className: "whole-pose", data: { cell: c } }, "", "s"));
     ol.after(w);
   }
 }

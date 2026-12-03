@@ -19,10 +19,10 @@ JavaScript. Its pages:
 
 | Address | Files | What |
 |---|---|---|
-| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, screen.css, model-load.js, card-game.js, card-answer.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
-| `/start/` | start.html, style.css, journeys/, picture-card.js, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
-| `gp mechanic watch`'s page | watch.html, watch.js, style.css | The agent's status, pins, problems, talk and log, for a person watching an agent work |
-| `/refine` | refine.html, refine.js, refine.css, style.css | The refinement view: the rule `gp rule` found and the last `gp model refine` run, for developers |
+| `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, ui.css, screen.css, model-load.js, card-game.js, card-answer.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
+| `/start/` | start.html, ui.css, style.css, journeys/, picture-card.js, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
+| `gp mechanic watch`'s page | watch.html, watch.js, ui.css, style.css | The agent's status, pins, problems, talk and log, for a person watching an agent work |
+| `/refine` | refine.html, refine.js, refine.css, ui.css, style.css | The refinement view: the rule `gp rule` found and the last `gp model refine` run, for developers |
 
 The game is the one in the address; gp serve's root opens the one opened
 last, kept in `$GP_HOME/work/serve/last-game`, else the first screen,
@@ -857,8 +857,8 @@ pointing at the figure in the game:
   (`pose-refs.js`, `approveWhy`).
 - A control that can't be used looks it: every disabled button, select
   and input of the page is dimmed (opacity 0.45) with the default cursor
-  (`mechanic/screen.css`), the pose editor's as the cards'; `#record`
-  keeps its own muted look. On 2026-12-02 APPROVE on an approved pose
+  (`mechanic/ui.css`, [Shared looks](#shared-looks)), the pose editor's as
+  the cards' and RECORD's while a clip is sent. On 2026-12-02 APPROVE on an approved pose
   looked like any button, did nothing when pressed and read as broken
   (GitHub issue 107). `scripts/web/check-mechanic.mjs --only poses`
   reads an approved pose's APPROVE in the browser: disabled, dimmed,
@@ -1210,6 +1210,80 @@ made-up run, and sends nothing to a generate route. Not driven there:
 TRY ON THIS POSE, MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and the question
 on leaving with unsaved words.
 
+## Shared looks
+
+`mechanic/ui.css` holds the looks every page builds from (GitHub issue
+115, landing 1). Each page links it before its own stylesheet: the screen
+page before `screen.css`, the first screen, the watch page and the
+refinement view before `style.css`. The servers serve it beside those
+files (`/ui.css`, gp serve's `/start/ui.css` and `/mechanic/GAME/ui.css`).
+A page's own stylesheet says where things stand and how large they are;
+it names no colour of its own.
+
+The tokens, in `:root`:
+
+- The colours by name: `--bg`, `--panel`, `--rule`, `--muted`, `--fg`,
+  `--line`, `--accent`, `--gold`, `--warn`, `--rec`, `--bad`, `--ok`,
+  `--pick` (what is picked) and `--key` (the ground behind a picture with
+  see-through parts), and five grounds (`--ask-ground`, `--ask-ground-2`,
+  `--halt-ground`, `--add-ground`, `--drop-ground`). The `--nes-NN` names
+  the older rules use stand for the same colours.
+- One grey scale, `--grey-0` (black) to `--grey-6` (white).
+- Spaces `--s1` to `--s4` (4, 8, 12, 16px), font sizes `--f-xs` to `--f-xl`
+  (11, 12, 13, 15, 22px), the faces `--mono` and `--prose`.
+- The three heights of a thing to press: `--h-s` 22px, `--h-m` 28px,
+  `--h-l` 44px.
+
+The parts, each a class:
+
+| Class | What |
+|---|---|
+| `.btn` | A button: white outline on black, 28px tall |
+| `.btn.primary` | The next step: gold, filled |
+| `.btn.paid` | It spends money: a gold outline with a thick gold right end. A button has it exactly when its label holds PAID |
+| `.btn.danger` | It stops or drops something: red |
+| `.btn.quiet` | It can wait: muted |
+| `.btn.link` | It goes somewhere: underlined words, no box |
+| `.btn.s`, `.btn.l` | 22px, only inside a dense list or a band; 44px, a card's answers |
+| `.btn[aria-pressed="true"]`, `.btn.toggle.on`, `.seg .btn.on` | A button that stays pressed, inverted; `.seg` joins a row of them |
+| `.tile`, `.tile.on`, `.tile.ok` | A picture to press with its words under it (a sprite, a pose, a candidate, a choice); the picked one; an approved one |
+| `.card`, `.card.ask`, `.card.done`, `.card.info`, `.card.halt` | A box that asks or tells, in its tone |
+| `.row` | A compact card in a list |
+| `.panel`, `.panel.box`, `.panel-head`, `.panel-body` | A region of the page; with an outline; its head; its body, which scrolls on its own |
+| `.band`, `.band.own`, `.band.plain` | A label at the left edge with its words beside it, under a rule; this pose's own; one with no label column |
+| `.tag`, `.tag.ok`, `.tag.warn`, `.tag.ask`, `.tag.work` | One or two words in a thin outline, in a tone |
+| `.field`, `.field.quiet`, `.field.prose` | Where a person types or chooses; with a muted edge; prose at 16px |
+| `.ask`, `.ask.line`, `.ask.line.strong` | A question in the page with its buttons, in the warn tone; as a line with only the left edge; bold |
+
+Every disabled button, select and input is dimmed to opacity 0.45 with
+the default cursor.
+
+The rules a change to a page keeps:
+
+- A button is a `.btn` of at most one kind at one of the three sizes, or
+  a `.tile`. `pose-refs.js`'s `buttonClass(label, kind, size)` gives the
+  classes for a button made in a script, and makes a label that holds
+  PAID the paid kind whatever was asked for.
+- A colour is one of the names above, never a number: `mechanic/ui.css`
+  is the one file under `mechanic/` that writes a hex colour or a colour
+  function. What a script draws on a canvas reads the name from the page
+  (`screen.js`, `colour`).
+- A script writes a style only for a size or a place it works out (a
+  canvas at the pose's size, the figure box's rectangle, a box as tall as
+  its text); a look is a class.
+
+`node --test mechanic/ui.test.mjs` reads the files for the second and
+third rule and for the tokens and classes; `scripts/web/check-mechanic.mjs`
+(`sharedLooks`) reads the first in the browser, on the screen page with a
+card, the loop's page, an open pose, the layer editor and the PROMPTS
+list, with every disabled button's opacity and cursor and, inside the
+pose editor and PROMPTS, that no style attribute holds a colour or a
+border.
+
+Not yet on the shared parts: the first screen's step heads (a button
+that folds its step), the panels' own scroll (nothing scrolls on its own
+yet but the sprite runs), and the headings.
+
 ## Routes
 
 | Route | What |
@@ -1230,7 +1304,7 @@ on leaving with unsaved words.
 | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone |
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
-| `GET /screen.html`, `/screen.js`, `/screen.css` | [The screen](#the-screen) |
+| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks) |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |

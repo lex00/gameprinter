@@ -213,7 +213,7 @@ fn waiting_page(game: &str, made: &State) -> Response {
         ),
     };
     let body = format!(
-        "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Game Printer</title><link rel=stylesheet href=\"style.css\"><style>#wait{{padding:24px 16px;max-width:60ch}}#wait .wait-say{{color:var(--nes-28);font-weight:700}}.wait-btn{{font:bold 13px var(--mono);color:var(--fg);border:2px solid var(--line);padding:2px 10px;text-decoration:none}}#wait-why{{white-space:pre-wrap;font-size:12px}}</style></head><body><header><span id=logo>GAME PRINTER</span><span id=title>{game}</span><div id=next-line><span class=nx-stands id=wait-line>{line}</span></div></header><main style=\"display:block\"><section id=wait aria-live=polite><p class=wait-say>{line}</p>{more}</section></main>{script}</body></html>"
+        "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Game Printer</title><link rel=stylesheet href=\"ui.css\"><link rel=stylesheet href=\"style.css\"><style>#wait{{padding:24px 16px;max-width:60ch}}#wait .wait-say{{color:var(--nes-28);font-weight:700}}.wait-btn{{font:bold 13px var(--mono);color:var(--fg);border:2px solid var(--line);padding:2px 10px;text-decoration:none}}#wait-why{{white-space:pre-wrap;font-size:12px}}</style></head><body><header><span id=logo>GAME PRINTER</span><span id=title>{game}</span><div id=next-line><span class=nx-stands id=wait-line>{line}</span></div></header><main style=\"display:block\"><section id=wait aria-live=polite><p class=wait-say>{line}</p>{more}</section></main>{script}</body></html>"
     );
     let mut r = Response::bytes("text/html; charset=utf-8", body.into_bytes());
     r.status = 200;
@@ -240,8 +240,8 @@ fn mechanic(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail>
             return Ok(match file {
                 "" | "index.html" | "screen.html" => waiting_page(game, &made),
                 // The waiting page's look, from the page's own files.
-                "style.css" => match mserver::repo_root()
-                    .map(|r| crate::repo::page_files(&r, "mechanic").join("style.css"))
+                "ui.css" | "style.css" => match mserver::repo_root()
+                    .map(|r| crate::repo::page_files(&r, "mechanic").join(file))
                     .and_then(|f| Ok(std::fs::read(f)?))
                 {
                     Ok(b) => Response::bytes("text/css; charset=utf-8", b),

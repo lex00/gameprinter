@@ -60,6 +60,14 @@ import { openControls } from "./controls.js";
 
 const $ = (id) => document.getElementById(id);
 
+/** One of ui.css's colours by its name (`--warn`), for what is drawn on a
+ * canvas, which takes no var(): the page's files write no colour by number. */
+const colours = new Map();
+function colour(name) {
+  if (!colours.get(name)) colours.set(name, getComputedStyle(document.documentElement).getPropertyValue(name).trim());
+  return colours.get(name) || "magenta";
+}
+
 /** Whether this is the loop's page (screen.html?page=loop), not the screen. */
 const LOOP_PAGE = new URLSearchParams(location.search).get("page") === "loop";
 document.body.classList.toggle("loop-page", LOOP_PAGE);
@@ -86,7 +94,7 @@ function shortText(cls, text) {
   const s = el("span", cls, short);
   if (short === full) return s;
   s.title = full;
-  const more = el("button", "more", "MORE");
+  const more = el("button", "btn s quiet more", "MORE");
   more.type = "button";
   more.title = "Show all of it";
   more.addEventListener("click", (e) => {
@@ -824,14 +832,14 @@ function grabModel() {
   const g = offB.getContext("2d", { willReadFrequently: true });
   if (!model.on || !c || !c.width) {
     if (!model.everOn) {
-      g.fillStyle = "#000";
+      g.fillStyle = colour("--bg");
       g.fillRect(0, 0, W, H);
     }
     return false;
   }
   model.everOn = true;
   g.imageSmoothingEnabled = false;
-  g.fillStyle = "#000";
+  g.fillStyle = colour("--bg");
   g.fillRect(0, 0, W, H);
   const [vl, vt, vw, vh] = model.visible ?? [0, 0, W, H];
   if (c.width > vw || c.height > vh) {
@@ -868,9 +876,11 @@ function badge(g, text) {
   g.font = `${Math.max(8, Math.round(H / 30))}px monospace`;
   const h = Math.max(10, Math.round(H / 24));
   const y = g.canvas.height - h - 2;
-  g.fillStyle = "rgba(0,0,0,0.75)";
+  g.fillStyle = colour("--bg");
+  g.globalAlpha = 0.75;
   g.fillRect(2, y, g.measureText(text).width + 8, h);
-  g.fillStyle = "rgb(252,160,68)";
+  g.globalAlpha = 1;
+  g.fillStyle = colour("--warn");
   g.fillText(text, 6, y + h - 2);
   g.restore();
 }
@@ -1060,8 +1070,8 @@ async function judgeOn(r) {
 
 /** A LOOK AT IT button for row `r`'s clip; with `r.ask` (a gate card's),
  * the model beside the original is the card's change. */
-function judgeButton(r) {
-  const b = el("button", "judge", `LOOK AT IT: ${judgeWords(r)}`);
+function judgeButton(r, size = "s") {
+  const b = el("button", `btn ${size} judge`, `LOOK AT IT: ${judgeWords(r)}`);
   b.type = "button";
   b.title = r.ask
     ? "Sets this clip up on the screens above: the original beside the model after this change, at the frames in question (BEFORE shows main's)"
@@ -1080,7 +1090,7 @@ const confirmable = (r) => r?.status === "asking you" && !r.confirmed && r.clip?
  * gate) with no worker. */
 function confirmButton(r) {
   if (!confirmable(r)) return null;
-  const b = el("button", "judge confirm", "CONFIRM: IT LOOKS RIGHT");
+  const b = el("button", "btn s primary judge confirm", "CONFIRM: IT LOOKS RIGHT");
   b.type = "button";
   b.title = "Say it looks right, so no later change can make it look worse";
   b.addEventListener("click", async (e) => {
@@ -1106,7 +1116,7 @@ function confirmButton(r) {
  * row. */
 function landItButton(r) {
   if (!r.iterating) return null;
-  const b = el("button", "judge confirm", "LAND IT");
+  const b = el("button", "btn s primary judge confirm", "LAND IT");
   b.type = "button";
   b.title = "You are done trying it: a worker gates all of its work as one patch and puts one card up for your YES. Nothing lands before that YES";
   b.addEventListener("click", async (e) => {
@@ -1250,7 +1260,7 @@ function backToClipless() {
 // stands both games at its first frame; while the clip stands in a run,
 // the missing sprites are boxed on the original's side.
 
-const RUN_BOX = "rgb(255,0,255)";
+const RUN_BOX = "--key";
 const sprites = { id: null, open: false, runs: null, at: -1, loading: null };
 
 /** The list follows the clip shown: SPRITE RUNS on a corpus clip only,
@@ -1309,7 +1319,7 @@ function drawSpriteRuns(v) {
     : `No sprite runs: on each of the ${v.frames} frames scanned the model draws the sprites the original shows, and no others (model version ${v.model}).`;
   $("sprite-runs-list").replaceChildren(...runs.map((r) => {
     const li = el("li");
-    const b = el("button", "sprite-run", runWords(r));
+    const b = el("button", "btn s link sprite-run", runWords(r));
     b.type = "button";
     b.dataset.from = String(r.from);
     b.addEventListener("click", (e) => {
@@ -1345,7 +1355,7 @@ function drawSpriteBoxes() {
   const r = sprites.runs[i];
   const g = $("a").getContext("2d");
   g.save();
-  g.strokeStyle = RUN_BOX;
+  g.strokeStyle = colour(RUN_BOX);
   g.lineWidth = 1;
   for (const [x, y, w, h] of r.boxes?.[clip.f - r.from] ?? []) g.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
   g.restore();
@@ -1493,7 +1503,8 @@ function startRecording() {
   drawClips();
   clipFor = session?.mechanic ?? null;
   markTarget();
-  $("record").classList.add("on");
+  $("record").classList.add("on", "danger");
+  $("record").classList.remove("primary");
   $("record").textContent = "STOP AND SEND";
   $("record-seal").hidden = false;
   // The play so far goes up as the recording starts, so sending later
@@ -1511,7 +1522,8 @@ function startRecording() {
 async function stopRecording(send = true, seal = false) {
   const r = recording;
   recording = null;
-  $("record").classList.remove("on");
+  $("record").classList.remove("on", "danger");
+  $("record").classList.add("primary");
   $("record").textContent = "RECORD";
   $("record-seal").hidden = true;
   if (!r || !send) { markTarget(); return; }
@@ -1636,7 +1648,7 @@ function withSeen(text) {
 /** A COMMENT button that opens a line under `host`; what is typed goes to
  * the row's talk as the person's turn (POST api/talk), naming `clips`. */
 function commentBox(host, mechanic, clips, label, word = "COMMENT") {
-  const b = el("button", "comment-open", word);
+  const b = el("button", "btn s quiet comment-open", word);
   b.type = "button";
   b.title = label;
   b.addEventListener("click", (e) => {
@@ -1645,9 +1657,9 @@ function commentBox(host, mechanic, clips, label, word = "COMMENT") {
     if (host.querySelector("form.comment")) return;
     const f = el("form", "comment");
     f.autocomplete = "off";
-    const t = el("input", "comment-text");
+    const t = el("input", "field comment-text");
     t.placeholder = label;
-    const go = el("button", "", "SEND");
+    const go = el("button", "btn s", "SEND");
     go.type = "submit";
     f.append(t, go);
     for (const x of [f, t, go]) x.addEventListener("click", (ev) => ev.stopPropagation());
@@ -1797,7 +1809,7 @@ function drawQueue() {
     q.append(head);
     for (const r of of) q.append(queueRow(r, g, opened.has(r.mechanic)));
   }
-  if (!q.children.length) q.append(el("li", "", "No rows yet: tell your agent what to put in the quest log."));
+  if (!q.children.length) q.append(el("li", "row", "No rows yet: tell your agent what to put in the quest log."));
   markTarget();
 }
 
@@ -1831,13 +1843,13 @@ function plainLine(r) {
  * RECORD INTO THIS ROW and COMMENT). Only RECORD INTO THIS ROW moves where
  * the next recording goes. LOOK AT IT and CONFIRM stay on the card. */
 function queueRow(r, g, open) {
-  const li = el("li", `qcard qrow-${g}`);
+  const li = el("li", `row qcard qrow-${g}`);
   li.dataset.mechanic = r.mechanic;
   const status = g === "working" ? "agent working" : String(r.status ?? "");
   const head = el("div", "qhead");
   const name = el("span", "qname", cardTitle(r.mechanic));
   name.title = r.mechanic;
-  head.append(el("span", `st st-${status.replace(/ /g, "-")}`, badgeOf(r)), name);
+  head.append(el("span", `tag st st-${status.replace(/ /g, "-")}`, badgeOf(r)), name);
   if (g === "working") {
     li.classList.add("active");
     const who = r.worker ?? workerOn(r)?.worker;
@@ -1875,7 +1887,7 @@ function queueRow(r, g, open) {
   const turns = talkOf(r.mechanic);
   if (turns.length) more.append(talkLines(turns));
   const acts = el("div", "qacts");
-  const here = el("button", "qhere", "RECORD INTO THIS ROW");
+  const here = el("button", "btn s quiet qhere", "RECORD INTO THIS ROW");
   here.type = "button";
   here.title = "Recordings go to this row from now on";
   here.addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); void pickRow(r.mechanic); });
@@ -2161,7 +2173,7 @@ async function sendAnswer(a, answer, o = {}) {
  * `control` names it on its card, so the redraw gives the cursor back to
  * the same control. */
 function cardButton(cls, word, title, control) {
-  const b = el("button", cls, word);
+  const b = el("button", `btn ${cls}`, word);
   b.type = "button";
   if (title) b.title = title;
   b.dataset.control = control;
@@ -2181,7 +2193,7 @@ function groupHead(g, members) {
   const row = String(g.row ?? "").split("/").slice(1).join("/");
   head.append(el("span", "ask-head", `${members.length} CARDS FOR ${row.toUpperCase()}, ALIKE BUT FOR ${String(g.by).toUpperCase()}`));
   const gate = members.every(isGate);
-  const all = cardButton("card-yes", gate ? `LAND ALL ${members.length}` : `YES TO ALL ${members.length}`, gate
+  const all = cardButton("l primary card-yes", gate ? `LAND ALL ${members.length}` : `YES TO ALL ${members.length}`, gate
     ? "Land each of these cards' changes, one after another: the checks run for each"
     : "Say YES to each of these cards; each still has its own answers below", `all:${g.id}`);
   all.disabled = members.some((x) => asksSending.has(x.id));
@@ -2282,7 +2294,7 @@ function drawCard(a, c) {
   const sending = asksSending.has(a.id);
   const open = asksOpen.has(a.id);
   const controls = cardControls(a);
-  const card = el("div", `qcard${asking ? "" : " ran"}${c.grouped ? " in-group" : ""}${sending ? " sending" : ""}`);
+  const card = el("div", `card ${asking ? "ask" : "done"} qcard${asking ? "" : " ran"}${c.grouped ? " in-group" : ""}${sending ? " sending" : ""}`);
   card.dataset.ask = a.id;
   const redraw = () => drawAsks();
 
@@ -2290,7 +2302,7 @@ function drawCard(a, c) {
   const top = el("div", "card-top");
   const short = String(a.short ?? "");
   if (short) {
-    const chip = cardButton("card-id", short, `Card ${short}: click to copy its id. Say "card ${short}" to your agent`, "id");
+    const chip = cardButton("s primary card-id", short, `Card ${short}: click to copy its id. Say "card ${short}" to your agent`, "id");
     chip.addEventListener("click", () => {
       navigator.clipboard?.writeText(short).then(() => note(`Copied: card ${short}.`, 2500), () => {});
     });
@@ -2305,7 +2317,7 @@ function drawCard(a, c) {
   // step's), which a click opens: where to write without answering.
   const row = askRow(a);
   if (row && !other) {
-    const go = cardButton("card-row", `row: ${row}`, "Open this quest-log item. Write there to say something without answering the card", "row");
+    const go = cardButton("s link card-row", `row: ${row}`, "Open this quest-log item. Write there to say something without answering the card", "row");
     go.addEventListener("click", (e) => { e.currentTarget.blur(); toQuestLog(row); });
     top.append(go);
   } else if (row) top.append(el("span", "card-norow", `row: ${row}`));
@@ -2348,7 +2360,7 @@ function drawCard(a, c) {
     // of them opens here; its page has the card with its LOOK AT IT.
     const href = gamePage(other, location.pathname, location.search);
     if (href) {
-      const go = el("a", "card-look", `${a.clip ? "LOOK AT IT" : "OPEN IT"} ON ${other.toUpperCase()}'S PAGE`);
+      const go = el("a", "btn l card-look", `${a.clip ? "LOOK AT IT" : "OPEN IT"} ON ${other.toUpperCase()}'S PAGE`);
       go.href = href;
       go.dataset.control = "look";
       go.title = `Open ${other}'s page, where this card ${a.clip ? "sets its clip up on the screens" : "is"}`;
@@ -2370,7 +2382,7 @@ function drawCard(a, c) {
     // the box is open with words in it (answerBody).
     const answers = el("div", "card-answers");
     for (const b of [controls.yes, controls.no]) {
-      const btn = cardButton(b.answer === "yes" ? "card-yes" : "card-no", b.word, b.title, b.answer);
+      const btn = cardButton(b.answer === "yes" ? "l primary card-yes" : "l card-no", b.word, b.title, b.answer);
       btn.disabled = sending;
       btn.addEventListener("click", () => void sendAnswer(a, b.answer));
       answers.append(btn);
@@ -2381,7 +2393,7 @@ function drawCard(a, c) {
     if (controls.fix && asksWording.has(a.id)) {
       const fix = el("div", "card-fix");
       const label = el("label", "card-fix-label", controls.fix.word);
-      const t = el("textarea", "card-words");
+      const t = el("textarea", "field quiet card-words");
       t.id = `card-words-${a.id}`;
       label.htmlFor = t.id;
       t.rows = 2;
@@ -2389,7 +2401,7 @@ function drawCard(a, c) {
       t.placeholder = "What should be fixed, in your words";
       t.value = askWords.get(a.id) ?? "";
       t.disabled = sending;
-      const send = cardButton("card-fix-send", `SEND: ${controls.fix.word}`, controls.fix.title, "fix");
+      const send = cardButton("l primary card-fix-send", `SEND: ${controls.fix.word}`, controls.fix.title, "fix");
       send.disabled = !canSend("fix", t.value, sending);
       t.addEventListener("input", () => {
         askWords.set(a.id, t.value);
@@ -2402,7 +2414,7 @@ function drawCard(a, c) {
         if (does === "stay" && !ev.shiftKey) ev.preventDefault();
       });
       send.addEventListener("click", () => void sendAnswer(a, "fix"));
-      const close = cardButton("card-quiet", "CLOSE THE BOX", "Closes the box and keeps what you wrote; nothing is sent", "fix-close");
+      const close = cardButton("l quiet card-quiet", "CLOSE THE BOX", "Closes the box and keeps what you wrote; nothing is sent", "fix-close");
       close.addEventListener("click", () => { asksWording.delete(a.id); redraw(); });
       const line = el("div", "card-fix-line");
       line.append(send, close, el("span", "card-hint", boxHint(controls)));
@@ -2417,7 +2429,7 @@ function drawCard(a, c) {
   // The quieter line: KEEP IT AND FIX THIS..., NOT NEEDED ANY MORE, MORE.
   const second = el("div", "card-second");
   if (asking && controls.fix && !asksWording.has(a.id)) {
-    const b = cardButton("card-fix-open", `${controls.fix.word}...`, `${controls.fix.title}. Opens a box for your words; nothing is sent until you press its SEND`, "fix-open");
+    const b = cardButton("l card-fix-open", `${controls.fix.word}...`, `${controls.fix.title}. Opens a box for your words; nothing is sent until you press its SEND`, "fix-open");
     b.disabled = sending;
     b.addEventListener("click", () => {
       asksWording.add(a.id);
@@ -2427,7 +2439,7 @@ function drawCard(a, c) {
     second.append(b);
   }
   if (asking && controls.notNeeded) {
-    const b = cardButton("card-quiet", controls.notNeeded.word, controls.notNeeded.title, "not_needed");
+    const b = cardButton("l quiet card-quiet", controls.notNeeded.word, controls.notNeeded.title, "not_needed");
     b.disabled = sending;
     b.addEventListener("click", () => void sendAnswer(a, "not_needed"));
     second.append(b);
@@ -2435,7 +2447,7 @@ function drawCard(a, c) {
       ? "Closes the card and its row with your words. No worker starts."
       : "Closes the card with your words. Nothing is done."));
   }
-  const more = cardButton("card-more-toggle", open ? "LESS" : "MORE", open ? "Close the detail" : "What changes, the checks, what was not checked and the command in full", "more");
+  const more = cardButton("l link card-more-toggle", open ? "LESS" : "MORE", open ? "Close the detail" : "What changes, the checks, what was not checked and the command in full", "more");
   more.setAttribute("aria-expanded", String(open));
   more.addEventListener("click", () => {
     if (asksOpen.has(a.id)) asksOpen.delete(a.id); else asksOpen.add(a.id);
@@ -2448,7 +2460,7 @@ function drawCard(a, c) {
 
 /** LOOK AT IT for a card: the row's clip set up on the screens. */
 function cardLook(r) {
-  const b = judgeButton(r);
+  const b = judgeButton(r, "l");
   b.dataset.control = "look";
   return b;
 }
@@ -2486,7 +2498,7 @@ function moreOf(a, c, o) {
   // duplicate_of).
   const others = o.asking ? c.list.filter((x) => x.id !== a.id && !x.ran && (x.state === "open" || x.state === "yes") && (x.game ?? "") === (a.game ?? "")) : [];
   if (others.length) {
-    const d = el("select", "card-duplicate");
+    const d = el("select", "field quiet card-duplicate");
     d.title = "Say NO because another card already makes this change: this card's row waits for that one";
     d.setAttribute("aria-label", "Refuse this card as a duplicate of another card");
     d.dataset.control = "duplicate";
@@ -2577,12 +2589,12 @@ function answerBox(m, clips, o = {}) {
   f.autocomplete = "off";
   f.dataset.mechanic = m;
   const keep = `${o.kind ?? "answer"}:${m}`;
-  const t = el("input", "comment-text");
+  const t = el("input", "field comment-text");
   t.placeholder = o.placeholder ?? `Your answer on ${cardTitle(m)}`;
   t.setAttribute("aria-label", t.placeholder);
   t.value = typedWords.get(keep) ?? "";
   t.addEventListener("input", () => { if (t.value) typedWords.set(keep, t.value); else typedWords.delete(keep); });
-  const go = el("button", "", o.word ?? "ANSWER");
+  const go = el("button", "btn s primary", o.word ?? "ANSWER");
   go.type = "submit";
   f.append(t, go);
   for (const x of [f, t, go]) x.addEventListener("click", (ev) => ev.stopPropagation());
@@ -2614,7 +2626,7 @@ function answerBox(m, clips, o = {}) {
 
 /** A LOOK AT IT button for a clip a turn of the talk names. */
 function lookButton(m, c) {
-  const b = el("button", "judge", `LOOK AT IT: CLIP ${c.n}${c.frame ? `, FRAME ${c.frame}` : ""}`);
+  const b = el("button", "btn s judge", `LOOK AT IT: CLIP ${c.n}${c.frame ? `, FRAME ${c.frame}` : ""}`);
   b.type = "button";
   b.title = "Shows this clip on the screens above: the original beside the model";
   b.addEventListener("click", (e) => {
@@ -2648,7 +2660,7 @@ function drawYourTurn() {
     const li = el("li", "turn-item");
     li.dataset.step = s.id;
     li.append(el("span", "turn-row", s.act.row.toUpperCase()), shortText("turn-says", s.says));
-    const b = el("button", "turn-play", "PLAY FROM HERE");
+    const b = el("button", "btn s primary turn-play", "PLAY FROM HERE");
     b.type = "button";
     b.title = `Plays from ${s.act.row}'s start point and records into it: play the stretch, then RECORD (or R) sends it`;
     b.addEventListener("click", (e) => { e.currentTarget.blur(); void playFrom(s.act.row); });
@@ -2853,7 +2865,7 @@ function drawNowWork() {
   for (const { r, w, there, last } of lines) {
     work.push(() => {
       part(`now-label${w ? "" : " now-absent"}`, w ? "WORKING ON " : "MARKED WORKING, NO AGENT: ");
-      const name = el("button", "now-row", r.mechanic.toUpperCase());
+      const name = el("button", "btn s link now-row", r.mechanic.toUpperCase());
       name.type = "button";
       name.title = `${there}, ${last}. Click to open it in the quest log`;
       name.addEventListener("click", (e) => { e.currentTarget.blur(); toQuestLog(r.mechanic); });
@@ -3157,14 +3169,14 @@ function drawProgress() {
       ? `The scoreboard can't be read: ${board.error}`
       : "This game has no scoreboard yet: its parts show here once it has one.";
   for (const { l, state, confirm, says } of parts) {
-    const li = el("li", `part part-${state}`);
+    const li = el("li", `row part part-${state}`);
     const head = el("div", "phead");
     const name = String(l.name ?? "").replace(/^./, (c) => c.toUpperCase());
     head.append(el("span", "pname", name));
     if (state === "locked") {
       head.append(el("span", "pstate plocked", `LOCKED ${l.locked.day ?? ""}`.trim()));
     } else if (state === "ready") {
-      const b = el("button", "pstate pready", "READY FOR YOU");
+      const b = el("button", "btn s primary pstate pready", "READY FOR YOU");
       b.type = "button";
       b.title = "It measures near full: it waits for you in YOUR TURN, below";
       b.addEventListener("click", (e) => {
@@ -3274,11 +3286,11 @@ async function refreshSteps() {
   for (const s of mine) {
     // A small card: who, the row it is for and one line of what; a click
     // shows all its words, its id, OPEN THE ROW and OBJECT TO THIS STEP.
-    const li = el("li", "scard");
+    const li = el("li", "row scard");
     li.dataset.step = s.id;
     const row = (s.touches ?? []).find((t) => t.startsWith(`row:${game}/`))?.slice(`row:${game}/`.length) ?? null;
     const head = el("div", "shead");
-    head.append(el("span", `swho swho-${s.who}`, WHO[s.who] ?? (s.who ?? "").toUpperCase()));
+    head.append(el("span", `tag swho swho-${s.who}`, WHO[s.who] ?? (s.who ?? "").toUpperCase()));
     if (row) {
       const name = el("span", "srow", cardTitle(row));
       name.title = row;
@@ -3296,7 +3308,7 @@ async function refreshSteps() {
     more.append(el("div", "sfull", says), el("div", "sid", `step ${s.id}`));
     const acts = el("div", "sacts");
     if (row) {
-      const open = el("button", "sopen", "OPEN THE ROW");
+      const open = el("button", "btn s quiet sopen", "OPEN THE ROW");
       open.type = "button";
       open.title = `Open ${row} in the quest log`;
       open.addEventListener("click", (e) => { e.stopPropagation(); toQuestLog(row); });
@@ -3308,7 +3320,7 @@ async function refreshSteps() {
       if (e.target.closest("form, button")) return;
       li.classList.toggle("expanded");
     });
-    const b = el("button", "swrong", "OBJECT TO THIS STEP");
+    const b = el("button", "btn s danger swrong", "OBJECT TO THIS STEP");
     b.type = "button";
     b.title = "Say why this step is wrong: the loop halts until a change to the tool fixes the rule";
     b.addEventListener("click", (e) => {
@@ -3316,12 +3328,12 @@ async function refreshSteps() {
       if (li.querySelector("form")) return;
       stepsWriting = true;
       const f = el("form");
-      const why = el("input");
+      const why = el("input", "field");
       why.placeholder = "What is wrong with this step?";
       why.setAttribute("aria-label", "What is wrong with this step");
-      const send = el("button", "", "HALT THE LOOP");
+      const send = el("button", "btn s danger", "HALT THE LOOP");
       send.type = "submit";
-      const keep = el("button", "", "CANCEL");
+      const keep = el("button", "btn s", "CANCEL");
       keep.type = "button";
       keep.addEventListener("click", () => { f.remove(); stepsWriting = false; });
       f.addEventListener("submit", async (e) => {
@@ -3345,7 +3357,7 @@ async function refreshSteps() {
     li.append(more);
     list.append(li);
   }
-  if (mine.length === 0 && !v.halted) list.append(el("li", "", "Nothing open for this game."));
+  if (mine.length === 0 && !v.halted) list.append(el("li", "row", "Nothing open for this game."));
   drawNowLoop(v);
 }
 
@@ -3363,13 +3375,13 @@ function drawWorkers(v) {
   list.textContent = "";
   for (const w of shown) {
     const live = LIVE.includes(w.state);
-    const li = el("li", live ? "live" : "");
-    li.append(el("span", "wstate", (w.state ?? "").toUpperCase()));
+    const li = el("li", live ? "row live" : "row");
+    li.append(el("span", "tag wstate", (w.state ?? "").toUpperCase()));
     const st = w.step ?? {};
     li.append(el("span", "wsays", st.subject ? `${st.subject}: ${st.says}` : st.says ?? ""));
     li.append(el("span", "sid", st.id ?? ""));
     if (live) {
-      const b = el("button", "wstop", "STOP");
+      const b = el("button", "btn s danger wstop", "STOP");
       b.type = "button";
       b.title = "Stop this worker and what it started";
       b.addEventListener("click", async () => {

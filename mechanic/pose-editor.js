@@ -19,7 +19,7 @@
 // bands in place of the box, and PROMPTS lists the layers (pose-layers.js).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -51,21 +51,22 @@ function thumb(cell, h) {
   img.src = `${api(`/${encodeURIComponent(cell)}/thumb.png`)}&t=${Date.now()}`;
   img.alt = cell;
   img.loading = "lazy";
-  img.style.cssText = `height:${h}px;image-rendering:pixelated;display:block;margin:0 auto;background:#f0f`;
-  img.onerror = () => { img.style.visibility = "hidden"; };
+  // Its looks are classes of ui.css and screen.css: drawn pixel for pixel on
+  // the key ground, at one of the three heights the lists use.
+  img.className = `px on-key pose-thumb t${h}`;
+  img.onerror = () => { img.classList.add("no-pic"); };
   return img;
 }
 
 function card(pic, text, onClick, data = {}) {
   const b = document.createElement("button");
   b.type = "button";
-  b.style.cssText = "display:inline-flex;flex-direction:column;align-items:center;gap:4px;margin:4px;padding:6px;min-width:96px;vertical-align:top";
+  b.className = "tile";
   const t = document.createElement("span");
   t.textContent = text;
   b.append(pic, t);
   b.addEventListener("click", onClick);
   const li = document.createElement("li");
-  li.style.display = "inline-block";
   Object.assign(li.dataset, data);
   li.append(b);
   return li;
@@ -78,7 +79,6 @@ let allPoses = [];
 async function list() {
   const ul = $("pose-list");
   ul.replaceChildren();
-  ul.style.cssText = "list-style:none;padding:0";
   $("pose-panel").hidden = true;
   if (!theme()) { say("Pick a theme (THEMES, or ?look=THEME) to see its sprites."); return; }
   const r = await fetch(api());
@@ -121,13 +121,13 @@ function poses(label, ps) {
   ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list()));
   for (const p of ps) {
     const pair = document.createElement("span");
-    pair.style.cssText = "display:flex;gap:6px";
+    pair.className = "pose-pair";
     const o = new Image();
     o.src = api(`/${encodeURIComponent(p.cell)}/orig.png`);
     o.alt = `${p.cell} original`;
     o.loading = "lazy";
-    o.style.cssText = "height:128px;image-rendering:pixelated;background:#f0f";
-    o.onerror = () => { o.style.visibility = "hidden"; };
+    o.className = "px on-key t128";
+    o.onerror = () => { o.classList.add("no-pic"); };
     pair.append(o, thumb(p.cell, 128));
     ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell), { cell: p.cell }));
   }
@@ -143,7 +143,6 @@ function modelBoxes() {
   box.id = "pose-models";
   for (const m of MODELS) {
     const l = document.createElement("label");
-    l.style.marginRight = "10px";
     const c = document.createElement("input");
     c.type = "checkbox";
     c.value = m;
@@ -168,9 +167,11 @@ function drawResult(v) {
   c.width = w;
   c.height = h;
   c.dataset.size = `${w}x${h}`;
+  // Its size on the page is the pose's own, 4 to a game pixel: a number,
+  // not a look, so it is set here.
+  c.className = "px";
   c.style.width = `${w * 4}px`;
   c.style.height = `${h * 4}px`;
-  c.style.imageRendering = "pixelated";
   for (const old of box.querySelectorAll("canvas, #pose-parts-says")) old.remove();
   box.append(c);
   // A pose nobody has picked for yet has "" as its picked: its newest
@@ -204,14 +205,16 @@ function drawParts(v, img, box) {
   c.id = "pose-as-drawn";
   c.width = w * K;
   c.height = h * K;
-  c.style.cssText = `width:${w * K}px;height:${h * K}px;image-rendering:pixelated;margin-left:12px`;
+  c.className = "px";
+  c.style.width = `${w * K}px`;
+  c.style.height = `${h * K}px`;
   const g = c.getContext("2d", { willReadFrequently: true });
   const k = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
   const dw = img.naturalWidth * k, dh = img.naturalHeight * k;
   g.drawImage(img, (c.width - dw) / 2, c.height - dh, dw, dh);
   const says = document.createElement("div");
   says.id = "pose-parts-says";
-  says.style.cssText = "display:block;margin:6px 0";
+  says.className = "pose-line";
   try {
     const data = g.getImageData(0, 0, c.width, c.height);
     const r = compose(data.data, c.width, c.height, parts, (v.part_size ?? [32])[0], K);
@@ -219,7 +222,7 @@ function drawParts(v, img, box) {
     g.putImageData(data, 0, 0);
     says.textContent = partsWords(parts, r.derived);
     says.dataset.mismatch = r.derived.some((d) => d.mismatch) ? "1" : "";
-    if (says.dataset.mismatch) says.style.cssText += ";font-weight:bold;border-left:4px solid #f80;padding-left:6px";
+    if (says.dataset.mismatch) says.className = "ask line strong";
   } catch (e) {
     says.textContent = `AS THE GAME DRAWS IT: could not be drawn here (${e.message ?? e})`;
   }
@@ -242,7 +245,7 @@ function flagDangling() {
     d = document.createElement("div");
     d.id = "pose-dangling";
     d.setAttribute("aria-live", "polite");
-    d.style.cssText = "display:block;margin:6px 0;font-weight:bold;border-left:4px solid #f80;padding-left:6px";
+    d.className = "ask line strong";
     $("pose-refs").before(d);
   }
   const text = shown?.refs ? danglingWords(wholePrompt(), shown.refs) : "";
@@ -260,21 +263,21 @@ async function changeRefs(body, gone = []) {
   if (named.length && !("sentence" in body)) {
     const ask = document.createElement("div");
     ask.id = "pose-ref-ask";
-    ask.style.cssText = "display:block;margin:8px 0;padding:8px;border:2px solid #f80";
+    ask.className = "ask";
     const names = named.map((t) => `@${t}`).join(", ");
     ask.append(`The prompt names ${names}. `);
-    const button = (text, then) => {
+    const button = (text, then, kind = "") => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = text;
-      b.style.marginRight = "8px";
+      b.className = buttonClass(text, kind);
       b.addEventListener("click", then);
       ask.append(b);
       return b;
     };
     button("REMOVE IT AND ITS SENTENCE", () => void changeRefs({ ...body, sentence: true }, gone)).dataset.sentence = "1";
     button("REMOVE IT, KEEP THE SENTENCE", () => void changeRefs({ ...body, sentence: false }, gone));
-    button("CANCEL", () => { ask.remove(); if (shown) render(shown); });
+    button("CANCEL", () => { ask.remove(); if (shown) render(shown); }, "quiet");
     $("pose-refs").after(ask);
     return;
   }
@@ -300,7 +303,7 @@ function render(v) {
   if ((v.shared_pictures ?? []).length) {
     const s = document.createElement("div");
     s.id = "pose-shared-pictures";
-    s.style.cssText = "display:block;margin:6px 0";
+    s.className = "pose-line";
     s.textContent = "SHARED PICTURES: " + v.shared_pictures.map((x) => {
       const others = x.poses.filter((c) => c !== x.owner).join(", ");
       return x.owner === v.cell
@@ -317,7 +320,7 @@ function render(v) {
   if (anchor) {
     const s = document.createElement("div");
     s.id = "pose-anchor";
-    s.style.cssText = "display:block;margin:6px 0";
+    s.className = "pose-line";
     s.textContent = anchor;
     $("pose-cell").after(s);
   }
@@ -329,12 +332,11 @@ function render(v) {
     const d = document.createElement("details");
     d.id = "pose-recipe";
     d.dataset.of = `${v.cell} ${recipe.text}`;
-    d.style.cssText = "display:block;margin:6px 0";
+    d.className = "pose-line";
     const sum = document.createElement("summary");
     sum.textContent = recipe.line;
     const pre = document.createElement("pre");
     pre.textContent = recipe.text;
-    pre.style.whiteSpace = "pre-wrap";
     d.append(sum, pre);
     $("pose-cell").after(d);
   }
@@ -364,7 +366,7 @@ function render(v) {
   if (from) {
     const s = document.createElement("div");
     s.id = "pose-copied";
-    s.style.cssText = "display:block;margin:6px 0";
+    s.className = "pose-line";
     s.textContent = v.copied_from
       ? `THIS PROMPT IS ${from}'S APPROVED PROMPT WITH ITS OWN POSE SENTENCE${v.copied_behind ? `; ${from}'s prompt has changed since it was copied` : ""}`
       : `STARTED FROM ${from}'S APPROVED PROMPT: change the pose sentence, or any word you like`;
@@ -393,6 +395,7 @@ function render(v) {
     const b = document.createElement("button");
     b.type = "button";
     b.id = "pose-copy";
+    b.className = "btn";
     b.textContent = "COPY PROMPT";
     b.title = "Copy this pose's whole prompt, to paste into another pose";
     b.addEventListener("click", async () => {
@@ -412,18 +415,18 @@ function render(v) {
     const t = ref.tag;
     const f = document.createElement("figure");
     f.dataset.ref = t;
-    f.style.cssText = "display:inline-block;margin:0 10px 0 0;text-align:center;vertical-align:top";
+    f.className = "pose-ref";
     const i = new Image();
     i.src = `${api(`/${encodeURIComponent(v.cell)}/ref/${encodeURIComponent(t)}`)}&t=${Date.now()}`;
     i.alt = `@${t}`;
-    i.style.cssText = "height:160px;image-rendering:pixelated;display:block;margin:0 auto";
+    i.className = "px";
     const c = document.createElement("figcaption");
     c.textContent = `@${t}: ${ref.what}`;
     f.append(i, c);
     if (ref.remove) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "pose-ref-remove";
+      b.className = `${buttonClass(ref.remove.label, "quiet")} pose-ref-remove`;
       b.dataset.body = JSON.stringify(ref.remove.body);
       b.textContent = ref.remove.label;
       b.disabled = !!v.approved;
@@ -444,10 +447,9 @@ function render(v) {
   $("pose-ref-opts")?.remove();
   const opts = document.createElement("div");
   opts.id = "pose-ref-opts";
-  opts.style.cssText = "display:block;margin:8px 0";
   const box = (label, on, key, tags) => {
     const l = document.createElement("label");
-    l.style.marginRight = "16px";
+    l.className = "opt";
     const c = document.createElement("input");
     c.type = "checkbox";
     c.checked = !!on;
@@ -463,7 +465,7 @@ function render(v) {
   const mineOwn = ownControl(v);
   if (mineOwn) {
     const l = document.createElement("label");
-    l.style.marginRight = "16px";
+    l.className = "opt";
     l.title = mineOwn.why;
     const c = document.createElement("input");
     c.type = "checkbox";
@@ -480,9 +482,10 @@ function render(v) {
   const lookable = allPoses.filter((x) => x.cell !== v.cell && mine && x.group === mine.group && (x.candidates ?? 0) > 0);
   if (lookable.length || v.look) {
     const l = document.createElement("label");
-    l.style.marginLeft = "16px";
+    l.className = "opt-pick";
     const sel = document.createElement("select");
     sel.id = "pose-look";
+    sel.className = "field";
     sel.disabled = !!v.approved;
     sel.append(new Option(v.look ? "no look (the same as REMOVE on @look)" : "no look sent", ""));
     for (const x of lookable) sel.append(new Option(`${x.cell}${x.approved ? " (approved)" : ""}`, x.cell));
@@ -495,9 +498,10 @@ function render(v) {
   // THE FACE: a picture in the run's refs folder sent as @face.
   if ((v.ref_files ?? []).length || v.face) {
     const l = document.createElement("label");
-    l.style.marginLeft = "16px";
+    l.className = "opt-pick";
     const sel = document.createElement("select");
     sel.id = "pose-face";
+    sel.className = "field";
     sel.disabled = !!v.approved;
     sel.append(new Option(v.face ? "no face (the same as REMOVE on @face)" : "no face sent", ""));
     for (const n of v.ref_files ?? []) sel.append(new Option(n, n));
@@ -510,19 +514,18 @@ function render(v) {
   if (same.length) {
     const row = document.createElement("div");
     row.id = "pose-more-refs";
-    row.style.cssText = "display:block;margin:10px 0;padding:8px;border:1px solid #666";
     const h = document.createElement("div");
     h.textContent = "ADD ANOTHER ORIGINAL POSE AS A REFERENCE: click one to send it too (as @pose_CELL; say in the prompt what it is for), click again to stop";
-    h.style.marginBottom = "6px";
+    h.className = "head";
     row.append(h);
     for (const x of same) {
       const b = document.createElement("button");
       b.type = "button";
       b.title = chosen.has(x.cell) ? `${x.cell}: sent as @pose_${x.cell}; click to stop sending it` : `send ${x.cell}'s original as @pose_${x.cell}`;
-      b.style.cssText = `padding:3px;margin:3px;vertical-align:top;${chosen.has(x.cell) ? "outline:4px solid #ff0" : ""}`;
+      b.className = `tile small${chosen.has(x.cell) ? " on" : ""}`;
       const i = new Image();
       i.src = api(`/${encodeURIComponent(x.cell)}/orig.png`);
-      i.style.cssText = "height:96px;image-rendering:pixelated;display:block";
+      i.className = "px";
       b.append(i, x.cell);
       // One pose added or taken off, by name: never the whole list as
       // this page read it earlier.
@@ -539,7 +542,6 @@ function render(v) {
   boxSays();
   const ol = $("pose-candidates");
   ol.replaceChildren();
-  ol.style.cssText = "list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start";
   // The original first, at the same height as every candidate and in the
   // same frame: gp pads the piece it sends, centred, to the output's shape,
   // so a result's figure stands where the original stands in that frame
@@ -547,10 +549,10 @@ function render(v) {
   if (v.original) {
     const li = document.createElement("li");
     const frame = document.createElement("div");
-    frame.style.cssText = "height:256px;aspect-ratio:9/16;background:#f0f;display:flex;justify-content:center;align-items:center";
+    frame.className = "cand-frame on-key";
     const img = new Image();
     img.src = api(`/${encodeURIComponent(v.cell)}/original.png`);
-    img.style.cssText = "max-height:100%;max-width:100%;image-rendering:pixelated;display:block";
+    img.className = "px";
     frame.append(img);
     const t = document.createElement("span");
     t.textContent = "THE ORIGINAL";
@@ -578,22 +580,20 @@ function render(v) {
     if (c.pruned) {
       li.dataset.pruned = "1";
       li.title = "Its picture was pruned as older than the approved one. Its prompt is still in the pose's candidates.";
-      li.style.cssText = "max-width:200px;font-size:12px;opacity:0.6";
+      li.className = "cand tile gone";
       const gone = document.createElement("div");
-      gone.style.cssText = "height:64px;width:96px;border:1px dashed currentColor;display:flex;align-items:center;justify-content:center";
+      gone.className = "no-picture";
       gone.textContent = "NO PICTURE";
       li.append(gone, t);
       ol.append(li);
       continue;
     }
     li.tabIndex = 0;
-    li.classList.toggle("on", c.sha256 === (picked ?? v.picked));
+    // The picked one has ui.css's pick outline (.tile.on).
+    li.className = `cand tile${c.sha256 === (picked ?? v.picked) ? " on" : ""}`;
     const img = new Image();
     img.src = api(`/${encodeURIComponent(v.cell)}/${c.sha256}.png`);
     img.alt = `round ${c.round}`;
-    img.style.cssText = "height:256px;display:block";
-    li.style.cssText = "cursor:pointer;max-width:200px;font-size:12px";
-    li.style.outline = c.sha256 === (picked ?? v.picked) ? "3px solid #ff0" : "";
     li.append(img, t);
     li.addEventListener("click", () => { picked = c.sha256; render(shown); });
     ol.append(li);
@@ -610,6 +610,7 @@ function render(v) {
     u = document.createElement("button");
     u.type = "button";
     u.id = "pose-unlock";
+    u.className = "btn quiet";
     u.textContent = "UNLOCK";
     u.title = "Open this approved pose again to redo it: its history and its picture in the theme stay until you approve another";
     u.addEventListener("click", async () => {
@@ -800,6 +801,7 @@ function sharedMarks(v) {
   ol.replaceChildren();
   for (const m of marks) {
     const li = document.createElement("li");
+    li.className = "band";
     li.dataset.poses = m.poses;
     li.dataset.own = m.poses > 1 ? "" : "1";
     const label = document.createElement("span");
@@ -833,13 +835,14 @@ function sharedBox(v) {
     box.id = "pose-shared";
     const pre = document.createElement("pre");
     pre.id = "pose-shared-words";
-    pre.style.cssText = "white-space:pre-wrap;opacity:.8;border-left:3px solid #888;padding-left:6px";
     const d = document.createElement("textarea");
     d.id = "pose-description";
+    d.className = "field prose";
     for (const k of ["keydown", "keyup", "keypress"]) d.addEventListener(k, (ev) => ev.stopPropagation());
     const save = document.createElement("button");
     save.type = "button";
     save.id = "pose-description-save";
+    save.className = "btn primary";
     save.addEventListener("click", async () => {
       const name = shown?.character_record?.name;
       if (!name) return;
@@ -874,18 +877,18 @@ function whenSure(go, at = $("pose-making")) {
   const ask = document.createElement("div");
   ask.id = "pose-anchor-ask";
   ask.dataset.cell = shown.cell;
-  ask.style.cssText = "display:block;margin:8px 0;padding:8px;border:2px solid #f80";
+  ask.className = "ask";
   ask.append(q.question);
-  const button = (text, then) => {
+  const button = (text, then, kind = "") => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = text;
-    b.style.marginRight = "8px";
+    b.className = buttonClass(text, kind);
     b.addEventListener("click", then);
     ask.append(b);
   };
   button(q.yes, () => { ask.remove(); void go(q.body); });
-  button(q.no, () => ask.remove());
+  button(q.no, () => ask.remove(), "quiet");
   at.after(ask);
 }
 

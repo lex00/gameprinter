@@ -74,7 +74,7 @@ export function mountJourney(box, kind, name, nav) {
       if (stopped) return;
       box.textContent = "";
       box.append(el("p", "jr-err", `This copy can't be read: ${e.message ?? e}`));
-      const back = el("button", "jr-btn", "BACK TO THE FIRST SCREEN");
+      const back = el("button", "btn jr-btn", "BACK TO THE FIRST SCREEN");
       back.type = "button";
       back.addEventListener("click", nav.home);
       box.append(back);
@@ -122,7 +122,7 @@ export function mountJourney(box, kind, name, nav) {
     wrap.dataset.act = which;
     const [label, about] = BUTTONS[which];
     const job = v.jobs?.[which] ?? { state: "never" };
-    const b = el("button", `jr-btn${opts.go ? " go" : ""}`, job.state === "running" ? `${label}: RUNNING` : label);
+    const b = el("button", `btn${opts.go ? " primary" : ""} jr-btn${opts.go ? " go" : ""}`, job.state === "running" ? `${label}: RUNNING` : label);
     b.type = "button";
     b.title = about;
     b.disabled = job.state === "running";
@@ -140,7 +140,7 @@ export function mountJourney(box, kind, name, nav) {
 
   function doneButton(step, label, title) {
     const done = (v.answer.facts.steps_done ?? []).includes(step);
-    const b = el("button", `jr-btn${done ? "" : " go"}`, done ? `${label}: DONE (PRESS TO UNDO)` : label);
+    const b = el("button", `btn${done ? "" : " primary"} jr-btn${done ? "" : " go"}`, done ? `${label}: DONE (PRESS TO UNDO)` : label);
     b.type = "button";
     b.title = title;
     b.dataset.done = step;
@@ -175,7 +175,7 @@ export function mountJourney(box, kind, name, nav) {
         t.addEventListener("input", () => typed.set("style", t.value));
         const l = el("label", "jr-field");
         l.append(el("span", "", "The style, in a few words"), t);
-        const save = el("button", "jr-btn go", "SAVE THE STYLE");
+        const save = el("button", "btn primary jr-btn go", "SAVE THE STYLE");
         save.type = "button";
         save.addEventListener("click", () => { typed.delete("style"); void set({ style: t.value }, "style"); });
         b.append(l, save);
@@ -226,7 +226,7 @@ export function mountJourney(box, kind, name, nav) {
         const pl = v.jobs?.["look-play"];
         const links = pl?.state === "done" ? (pl.json?.links ?? []) : [];
         links.forEach((l, i) => {
-          const a = el("a", "jr-btn go jr-link", links.length > 1 ? `OPEN THE GAME (${i + 1})` : "OPEN THE GAME");
+          const a = el("a", "btn primary jr-btn go jr-link", links.length > 1 ? `OPEN THE GAME (${i + 1})` : "OPEN THE GAME");
           a.href = l;
           a.target = "_blank";
           a.rel = "noopener";
@@ -287,7 +287,7 @@ export function mountJourney(box, kind, name, nav) {
           t.value = s.request.body;
           t.setAttribute("aria-label", "The request's text");
           b.append(t);
-          const c = el("button", "jr-btn", "COPY THE TEXT");
+          const c = el("button", "btn jr-btn", "COPY THE TEXT");
           c.type = "button";
           c.addEventListener("click", async () => {
             try { await navigator.clipboard.writeText(`${s.request.title}\n\n${s.request.body}`); c.textContent = "COPIED"; } catch (e) { t.select(); }
@@ -332,11 +332,11 @@ export function mountJourney(box, kind, name, nav) {
       next.disabled = moment === pairs.length - 1;
     };
     const go = (d) => { moment = Math.max(0, Math.min(pairs.length - 1, moment + d)); show(); };
-    const prev = el("button", "jr-btn", "BEFORE");
+    const prev = el("button", "btn jr-btn", "BEFORE");
     prev.type = "button";
     prev.title = "The moment before";
     prev.addEventListener("click", () => go(-1));
-    const next = el("button", "jr-btn", "NEXT");
+    const next = el("button", "btn jr-btn", "NEXT");
     next.type = "button";
     next.title = "The moment after";
     next.addEventListener("click", () => go(1));
@@ -363,7 +363,7 @@ export function mountJourney(box, kind, name, nav) {
 
   function playLink(label = "PLAY IT") {
     if (!v.files.play) return null;
-    const a = el("a", "jr-btn go", label);
+    const a = el("a", "btn primary jr-btn go", label);
     a.href = v.files.play;
     a.target = "_blank";
     a.rel = "noopener";
@@ -418,7 +418,7 @@ export function mountJourney(box, kind, name, nav) {
       case "N5": {
         b.append(el("p", "", "Give your game pictures of its own with a theme: the same steps as making a theme for any game."));
         for (const t of f.themes ?? []) {
-          const c = el("button", "jr-btn go", `CARRY ON WITH THE THEME ${t}`);
+          const c = el("button", "btn primary jr-btn go", `CARRY ON WITH THE THEME ${t}`);
           c.type = "button";
           c.addEventListener("click", () => nav.open(`theme/${t}`));
           b.append(c);
@@ -431,7 +431,7 @@ export function mountJourney(box, kind, name, nav) {
         title.addEventListener("input", () => typed.set("look-title", title.value));
         const l = el("label", "jr-field");
         l.append(el("span", "", "A name for its theme"), title);
-        const go = el("button", "jr-btn go", "MAKE A THEME FOR IT");
+        const go = el("button", "btn primary jr-btn go", "MAKE A THEME FOR IT");
         go.type = "button";
         go.addEventListener("click", async () => {
           errors.delete("look");
@@ -472,7 +472,7 @@ export function mountJourney(box, kind, name, nav) {
           l.rel = "noopener";
           p.append(l);
           b.append(p);
-          const c = el("button", "jr-btn", "COPY THE LINK");
+          const c = el("button", "btn jr-btn", "COPY THE LINK");
           c.type = "button";
           c.addEventListener("click", async () => {
             try { await navigator.clipboard.writeText(href); c.textContent = "COPIED"; } catch (e) { c.textContent = "COPY IT FROM ABOVE"; }
@@ -529,7 +529,7 @@ export function mountJourney(box, kind, name, nav) {
         t.addEventListener("keydown", (ev) => ev.stopPropagation());
         card.append(t);
         for (const [word, val, title] of buttons) {
-          const b = el("button", `ask-${val}`, word);
+          const b = el("button", `btn${val === "yes" ? " primary" : ""} ask-${val}`, word);
           b.type = "button";
           b.title = title;
           b.addEventListener("click", async () => {
@@ -553,7 +553,7 @@ export function mountJourney(box, kind, name, nav) {
     const c = v.copy;
     box.textContent = "";
     const head = el("div", "jr-head");
-    const back = el("button", "jr-btn", "FIRST SCREEN");
+    const back = el("button", "btn jr-btn", "FIRST SCREEN");
     back.type = "button";
     back.title = "What you want to do, and your copies";
     back.addEventListener("click", nav.home);
@@ -572,7 +572,7 @@ export function mountJourney(box, kind, name, nav) {
     line.append(next);
     if (a.next.act?.do === "start" && BUTTONS[a.next.act.action]) {
       const j = v.jobs?.[a.next.act.action];
-      const b = el("button", "jr-btn go", j?.state === "running" ? `${BUTTONS[a.next.act.action][0]}: RUNNING` : BUTTONS[a.next.act.action][0]);
+      const b = el("button", "btn primary jr-btn go", j?.state === "running" ? `${BUTTONS[a.next.act.action][0]}: RUNNING` : BUTTONS[a.next.act.action][0]);
       b.type = "button";
       b.disabled = j?.state === "running";
       b.addEventListener("click", () => void press(a.next.act.action));
@@ -612,7 +612,7 @@ export function mountJourney(box, kind, name, nav) {
     box.append(ol);
     // A theme for a new game: the way back to the game.
     if (kind === "theme" && c.from?.kind === "new") {
-      const g = el("button", "jr-btn", `BACK TO YOUR GAME ${c.from.name}`);
+      const g = el("button", "btn jr-btn", `BACK TO YOUR GAME ${c.from.name}`);
       g.type = "button";
       g.addEventListener("click", () => nav.open(`new/${c.from.name}`));
       box.append(g);

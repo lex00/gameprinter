@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Game Printer</title>
+  <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="screen.css">
 </head>
 <body>
@@ -18,22 +19,22 @@
       <label class="pick" title="The pictures the model is drawn in: the game's own, or one of your themes for this game">PICTURES
         <select id="pictures"><option value="game">THE GAME'S OWN</option></select>
       </label>
-      <div id="views" role="group" aria-label="How the two show">
-        <button type="button" data-view="side" title="The original and the model side by side">SIDE BY SIDE</button>
-        <button type="button" data-view="top" title="The model over the original, as see-through as the slider says">ON TOP</button>
-        <button type="button" data-view="diff" title="The difference between the two: black where they match">DIFFERENCE</button>
-        <button type="button" data-view="solo" title="The model alone at its own size, played from its own start">MODEL ONLY</button>
+      <div id="views" class="seg" role="group" aria-label="How the two show">
+        <button type="button" class="btn" data-view="side" title="The original and the model side by side">SIDE BY SIDE</button>
+        <button type="button" class="btn" data-view="top" title="The model over the original, as see-through as the slider says">ON TOP</button>
+        <button type="button" class="btn" data-view="diff" title="The difference between the two: black where they match">DIFFERENCE</button>
+        <button type="button" class="btn" data-view="solo" title="The model alone at its own size, played from its own start">MODEL ONLY</button>
       </div>
       <label id="opacity-pick" class="pick" hidden title="How much of the model shows over the original">MODEL
         <input type="range" id="opacity" min="0" max="100" value="50"><span id="opacity-at">50%</span>
       </label>
-      <button type="button" id="settings-open" title="F1, or press in the right stick: the game's own settings screen, with its modes (retro, normal) and every switch the game has. It opens in MODEL ONLY, where the model plays alone; beside the original the model is always the model as written.">SETTINGS</button>
-      <button type="button" id="record" title="R: record what you play on THE ORIGINAL as a clip for the outlined quest-log row; press again to send it to your agent">RECORD</button>
-      <button type="button" id="record-seal" hidden title="Keeps this recording as a held-out run: sealed, so no worker or agent ever sees it, and scored on the model on the scoreboard (docs/sealed.md). Record a whole level from its start for it">STOP AND SEAL</button>
+      <button type="button" id="settings-open" class="btn" title="F1, or press in the right stick: the game's own settings screen, with its modes (retro, normal) and every switch the game has. It opens in MODEL ONLY, where the model plays alone; beside the original the model is always the model as written.">SETTINGS</button>
+      <button type="button" id="record" class="btn primary" title="R: record what you play on THE ORIGINAL as a clip for the outlined quest-log row; press again to send it to your agent">RECORD</button>
+      <button type="button" id="record-seal" class="btn quiet" hidden title="Keeps this recording as a held-out run: sealed, so no worker or agent ever sees it, and scored on the model on the scoreboard (docs/sealed.md). Record a whole level from its start for it">STOP AND SEAL</button>
       <span id="rec-to" title="The quest-log row a recording goes to: RECORD INTO THIS ROW on another row changes it"></span>
-      <button type="button" id="follow-on" class="on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
-      <button type="button" id="poses-open" title="The pose editor: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve">POSES</button>
-      <button type="button" id="prompts-open" title="The theme's pose prompts in layers: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</button>
+      <button type="button" id="follow-on" class="btn toggle on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
+      <button type="button" id="poses-open" class="btn" title="The pose editor: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve">POSES</button>
+      <button type="button" id="prompts-open" class="btn" title="The theme's pose prompts in layers: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</button>
     </div>
   </header>
   <main>
@@ -47,17 +48,17 @@
     </div>
     <div id="clipbar" hidden>
       <span id="clip-name"></span>
-      <button type="button" id="clip-play" title="Space: play or stand still">PLAY</button>
+      <button type="button" id="clip-play" class="btn" title="Space: play or stand still">PLAY</button>
       <input type="range" id="clip-scrub" min="0" max="1" value="0" aria-label="The clip's frame">
       <span id="clip-at"></span>
       <!-- A gate card's LOOK AT IT plays the card's change (the model as
            its patch would leave it); this goes between it and main's. -->
-      <button type="button" id="clip-before" hidden title="The model on main, before this change">BEFORE</button>
+      <button type="button" id="clip-before" class="btn" hidden title="The model on main, before this change">BEFORE</button>
       <!-- A corpus clip's sprite runs (api/screen/sprite-runs): the frames
            where the original shows a sprite the model doesn't, or the model
            one the original doesn't. -->
-      <button type="button" id="clip-runs" hidden title="The frames where the original and the model differ on sprites, each a click from its first frame">SPRITE RUNS</button>
-      <button type="button" id="clip-live" title="Esc: back to playing the game">BACK TO PLAYING</button>
+      <button type="button" id="clip-runs" class="btn" hidden title="The frames where the original and the model differ on sprites, each a click from its first frame">SPRITE RUNS</button>
+      <button type="button" id="clip-live" class="btn" title="Esc: back to playing the game">BACK TO PLAYING</button>
     </div>
     <div id="sprite-runs" hidden>
       <p id="sprite-runs-says"></p>
@@ -65,23 +66,23 @@
     </div>
     <!-- The pose editor (pose-editor.js): a theme's poses, one opened with
          its original, prompt, candidates and result. -->
-    <section id="poses" hidden>
+    <section id="poses" class="panel" hidden>
       <p id="pose-says"></p>
       <ol id="pose-list"></ol>
       <div id="pose-panel" hidden>
         <h3 id="pose-cell"></h3>
-        <figure id="pose-original"><figcaption>THE ORIGINAL, 4X</figcaption><img alt="the original frame at 4x" style="image-rendering: pixelated"><div id="pose-figure-rect" hidden></div></figure>
+        <figure id="pose-original"><figcaption>THE ORIGINAL, 4X</figcaption><img alt="the original frame at 4x" class="px"><div id="pose-figure-rect" hidden></div></figure>
         <!-- Where the pose's figure is in the original (pose-editor.js,
              drawFigureBox): for a pose whose original also holds something
              the game draws itself. -->
         <div id="pose-figure-box" title="For a pose whose original also holds something the game draws itself: the box of the figure alone, in the original's own pixels (4 a game pixel). The result's figure is fitted onto it, standing on its bottom; @outline and the outline score keep to it">
           <span>THE FIGURE'S BOX IN THE ORIGINAL</span>
-          <label>X <input type="number" id="pose-fb-x" min="0" step="1"></label>
-          <label>Y <input type="number" id="pose-fb-y" min="0" step="1"></label>
-          <label>W <input type="number" id="pose-fb-w" min="1" step="1"></label>
-          <label>H <input type="number" id="pose-fb-h" min="1" step="1"></label>
-          <button type="button" id="pose-fb-set">SET</button>
-          <button type="button" id="pose-fb-clear">CLEAR</button>
+          <label>X <input type="number" id="pose-fb-x" class="field" min="0" step="1"></label>
+          <label>Y <input type="number" id="pose-fb-y" class="field" min="0" step="1"></label>
+          <label>W <input type="number" id="pose-fb-w" class="field" min="1" step="1"></label>
+          <label>H <input type="number" id="pose-fb-h" class="field" min="1" step="1"></label>
+          <button type="button" id="pose-fb-set" class="btn">SET</button>
+          <button type="button" id="pose-fb-clear" class="btn quiet">CLEAR</button>
           <span id="pose-fb-says" aria-live="polite"></span>
         </div>
         <!-- The prompt box (pose-editor.js, fitBox and boxSays): prose in a
@@ -89,25 +90,25 @@
              mode, the references it names and its length under it. -->
         <div id="pose-box">
           <label>THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS
-            <textarea id="pose-prompt" wrap="soft" spellcheck="false"></textarea>
+            <textarea id="pose-prompt" class="field prose" wrap="soft" spellcheck="false"></textarea>
           </label>
           <div id="pose-box-tools">
-            <button type="button" id="pose-full" aria-pressed="false" title="Show the prompt box over the whole pose panel; Esc or this button brings it back, the text kept">FULL HEIGHT</button>
+            <button type="button" id="pose-full" class="btn" aria-pressed="false" title="Show the prompt box over the whole pose panel; Esc or this button brings it back, the text kept">FULL HEIGHT</button>
             <span id="pose-length" aria-live="polite"></span>
             <div id="pose-tags"></div>
           </div>
         </div>
         <p id="pose-refs"></p>
-        <button type="button" id="pose-generate" title="Keep this prompt as the pose's and make it again, alone, through gp theme generate (paid, in the run's ledger)">GENERATE</button>
+        <button type="button" id="pose-generate" class="btn" title="Keep this prompt as the pose's and make it again, alone, through gp theme generate (paid, in the run's ledger)">GENERATE</button>
         <span id="pose-making" aria-live="polite"></span>
         <ol id="pose-candidates"></ol>
         <figure id="pose-result"><figcaption>THE PICKED ONE AT THE GAME'S SIZE</figcaption></figure>
-        <button type="button" id="pose-approve" title="Put the picked candidate into the theme and lock the pose: no later round or fit changes it">APPROVE</button>
+        <button type="button" id="pose-approve" class="btn primary" title="Put the picked candidate into the theme and lock the pose: no later round or fit changes it">APPROVE</button>
       </div>
     </section>
     <!-- The theme's prompt layers (pose-layers.js): every layer with the
          poses that use it, and the layer editor. -->
-    <section id="prompts" hidden>
+    <section id="prompts" class="panel" hidden>
       <p id="prompts-says"></p>
       <ol id="prompts-list"></ol>
     </section>
@@ -119,11 +120,11 @@
     <details id="input-set">
       <summary>CONTROLS' TIMING</summary>
       <p id="input-last">Press a button to see how it was read.</p>
-      <label title="How long a press is held on after you let go, in ms. A pull that fell a little short of what the game asks then counts. 0 is the original's own timing.">HOLD ASSIST <input type="number" id="input-assist" min="0" max="100" step="1"> ms</label>
-      <label title="How far past a game frame's own time its reading may look, in ms. More answers sooner; 0 reads exactly at the frame's time.">READ AHEAD <input type="number" id="input-lead" min="0" max="50" step="1"> ms</label>
-      <label title="How fast the game runs when you play, as a percent of its own speed. 50 is half speed: the original and the model both slow down, and a recording made slowed plays back at full speed. Clips always play at 100.">GAME SPEED <input type="number" id="input-speed" min="25" max="100" step="5"> %</label>
-      <label title="How far the right stick must move, as a percent of its reach, to count as a pull beginning or ending. A pull ends as soon as the stick has come back this far from where it got to. Smaller answers sooner; raise it if a pull drops out while you hold it.">STICK TRAVEL <input type="number" id="input-stick" min="1" max="50" step="1"> %</label>
-      <label title="How often the gamepad is read, in ms. A page can only poll a gamepad; a smaller number catches a quick pull sooner.">GAMEPAD READ EVERY <input type="number" id="input-poll" min="1" max="16" step="1"> ms</label>
+      <label title="How long a press is held on after you let go, in ms. A pull that fell a little short of what the game asks then counts. 0 is the original's own timing.">HOLD ASSIST <input type="number" id="input-assist" class="field quiet" min="0" max="100" step="1"> ms</label>
+      <label title="How far past a game frame's own time its reading may look, in ms. More answers sooner; 0 reads exactly at the frame's time.">READ AHEAD <input type="number" id="input-lead" class="field quiet" min="0" max="50" step="1"> ms</label>
+      <label title="How fast the game runs when you play, as a percent of its own speed. 50 is half speed: the original and the model both slow down, and a recording made slowed plays back at full speed. Clips always play at 100.">GAME SPEED <input type="number" id="input-speed" class="field quiet" min="25" max="100" step="5"> %</label>
+      <label title="How far the right stick must move, as a percent of its reach, to count as a pull beginning or ending. A pull ends as soon as the stick has come back this far from where it got to. Smaller answers sooner; raise it if a pull drops out while you hold it.">STICK TRAVEL <input type="number" id="input-stick" class="field quiet" min="1" max="50" step="1"> %</label>
+      <label title="How often the gamepad is read, in ms. A page can only poll a gamepad; a smaller number catches a quick pull sooner.">GAMEPAD READ EVERY <input type="number" id="input-poll" class="field quiet" min="1" max="16" step="1"> ms</label>
     </details>
     <!-- The page shows three things (owner, page-minimal): the screens; YOUR
          TURN, only what the person can act on (cards, questions, clips to
@@ -134,7 +135,7 @@
          file showing #details: PROGRESS, this YOUR TURN (moved there), and
          the quest log, steps, workers and clips folded under WHAT THE
          AGENTS ARE DOING. -->
-    <section id="your-turn" aria-live="polite" aria-label="Your turn">
+    <section id="your-turn" class="card ask" aria-live="polite" aria-label="Your turn">
       <h2>YOUR TURN</h2>
       <div id="asks" class="asks"></div>
       <ol id="turn"></ol>
@@ -189,9 +190,9 @@
         <section id="quest" aria-label="The quest log">
           <h2>QUEST LOG</h2>
           <form id="tell" autocomplete="off">
-            <input id="tell-text" placeholder="A new item for the quest log (NEW ITEM), or a comment for the open row (SEND)" aria-label="A new item, or a comment to your agent">
-            <button type="submit" id="tell-row" title="Enter: make it a new item in the quest log, which the loop then drives">NEW ITEM</button>
-            <button type="button" id="tell-send" title="Send it to your agent in the open row's talk">SEND</button>
+            <input id="tell-text" class="field" placeholder="A new item for the quest log (NEW ITEM), or a comment for the open row (SEND)" aria-label="A new item, or a comment to your agent">
+            <button type="submit" id="tell-row" class="btn" title="Enter: make it a new item in the quest log, which the loop then drives">NEW ITEM</button>
+            <button type="button" id="tell-send" class="btn" title="Send it to your agent in the open row's talk">SEND</button>
           </form>
           <p id="rec-how" class="how">RECORD (or R) sends what you play on THE ORIGINAL as a clip to the outlined row. Click a row for the rest.</p>
           <ol id="queue"></ol>
@@ -199,7 +200,7 @@
         <section id="loop-box" aria-label="The loop's steps">
           <h2>STEPS</h2>
           <p class="how">What the loop does next for this game. Click a step for the rest.</p>
-          <p id="halt" hidden></p>
+          <p id="halt" class="card halt" hidden></p>
           <ol id="steps"></ol>
           <h2>WORKERS</h2>
           <p id="runner" class="how"></p>

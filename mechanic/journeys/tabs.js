@@ -131,7 +131,7 @@ function playPane(box, kind, name, nav) {
     const job = v.jobs?.[which] ?? { state: "never" };
     const wrap = el("div", "jr-act");
     wrap.dataset.act = which;
-    const b = el("button", "jr-btn go", job.state === "running" ? `${label}: RUNNING` : label);
+    const b = el("button", "btn primary jr-btn go", job.state === "running" ? `${label}: RUNNING` : label);
     b.type = "button";
     b.title = about;
     b.disabled = job.state === "running";
@@ -152,7 +152,7 @@ function playPane(box, kind, name, nav) {
     f.src = src;
     f.title = label;
     f.allow = "autoplay; gamepad; fullscreen";
-    const open = el("a", "jr-btn jr-link", "OPEN IT IN A TAB OF ITS OWN");
+    const open = el("a", "btn jr-btn jr-link", "OPEN IT IN A TAB OF ITS OWN");
     open.href = own;
     open.target = "_blank";
     open.rel = "noopener";

@@ -63,7 +63,7 @@ function copyItem(c) {
   const at = el("span", "cp-at");
   const who = el("span", `jr-who who-${c.who}`, WHO[c.who] ?? c.who);
   at.append(`Step ${c.stage.n} of ${c.stage.of}, ${c.stage.name}. Next: `, who, ` ${c.says}`);
-  const b = el("button", "jr-btn go", "CARRY ON");
+  const b = el("button", "btn primary jr-btn go", "CARRY ON");
   b.type = "button";
   b.title = `Open ${c.name} at its step, in its ${(FIRST_TAB[c.journey] ?? "").toUpperCase()} tab`;
   b.addEventListener("click", () => openCopy(`${c.journey}/${c.name}`));
@@ -157,7 +157,7 @@ function themeForm(box) {
   }
   box.append(field("The game", pick), field("A name for your theme", title), field("The style, in a few words", style));
   const err = el("p", "jr-err");
-  const go = el("button", "jr-btn go", "MAKE MY THEME");
+  const go = el("button", "btn primary jr-btn go", "MAKE MY THEME");
   go.type = "button";
   go.id = "theme-go";
   go.addEventListener("click", async () => {
@@ -209,7 +209,7 @@ function newForm(box) {
   name.placeholder = "like my_hop";
   box.append(el("h3", "", "Start from nothing or a template"), list, field("A name for your game: letters, digits and _, starting with a letter", name));
   const err = el("p", "jr-err");
-  const go = el("button", "jr-btn go", "MAKE MY GAME");
+  const go = el("button", "btn primary jr-btn go", "MAKE MY GAME");
   go.type = "button";
   go.id = "new-go";
   go.addEventListener("click", async () => {

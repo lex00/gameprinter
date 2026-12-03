@@ -15,19 +15,17 @@ body.start q { color: var(--nes-28); quotes: '"' '"'; }
 
 /* The three choices. */
 #start-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; }
-#start-choices button { display: flex; flex-direction: column; gap: 6px; text-align: left; font: 13px/1.4 var(--mono); background: var(--nes-0f); color: var(--fg); border: 2px solid var(--line); box-shadow: 4px 4px 0 var(--nes-2d); padding: 10px 12px; cursor: pointer; min-width: 0; }
-#start-choices button b { font-size: 15px; letter-spacing: 0.06em; color: var(--nes-28); }
-#start-choices button span { color: var(--muted); overflow-wrap: anywhere; }
-#start-choices button.on { border-color: var(--nes-28); background: var(--panel); }
+#start-choices .tile { display: flex; align-items: stretch; gap: 6px; margin: 0; text-align: left; font: 13px/1.4 var(--mono); box-shadow: 4px 4px 0 var(--rule); padding: 10px 12px; min-width: 0; }
+#start-choices .tile b { font-size: 15px; letter-spacing: 0.06em; color: var(--nes-28); }
+#start-choices .tile span { color: var(--muted); overflow-wrap: anywhere; }
+#start-choices .tile.on { outline: 0; border-color: var(--gold); background: var(--panel); }
 
 .jr-box { margin-top: 14px; background: var(--panel); border: 2px solid var(--line); box-shadow: 4px 4px 0 var(--nes-2d); padding: 8px 12px 12px; min-width: 0; }
 .jr-box[hidden], #carry[hidden], #journey[hidden], #port-have[hidden] { display: none; }
 .jr-box > h2:first-child { margin-top: 4px; }
 
 /* Buttons and fields, as the rest of the page has them. */
-body.start button.jr-btn, body.start a.jr-btn { display: inline-block; font: bold 13px var(--mono); letter-spacing: 0.04em; background: var(--nes-0f); color: var(--fg); border: 2px solid var(--line); padding: 4px 12px; cursor: pointer; text-decoration: none; margin: 4px 8px 4px 0; }
-body.start .jr-btn.go { border-color: var(--nes-2a); }
-body.start .jr-btn:disabled { opacity: 0.5; cursor: default; }
+body.start .jr-btn { margin: 4px 8px 4px 0; font-size: 13px; letter-spacing: 0.04em; }
 .jr-field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; max-width: 60ch; }
 .jr-field span { color: var(--muted); font-size: 13px; }
 .jr-field input, .jr-field select, .jr-field textarea { font: 14px var(--mono); background: var(--nes-0f); color: var(--fg); border: 2px solid var(--nes-00); padding: 4px 6px; min-width: 0; max-width: 100%; }
@@ -99,9 +97,9 @@ img.jr-stage { max-width: min(100%, 768px); }
    copy's own tabs showing, and what is open in the header's picker. */
 body.start #tabs { margin-top: 10px; }
 body.start #tabs[hidden], body.start #tabs button[hidden], #pane-play[hidden], #copy-pick[hidden] { display: none; }
-#copy-pick { font: bold 12px var(--mono); background: var(--nes-0f, #000); color: var(--fg); border: 2px solid var(--line); padding: 1px 4px; align-self: center; min-width: 0; max-width: 100%; }
+#copy-pick { font: bold 12px var(--mono); background: var(--nes-0f); color: var(--fg); border: 2px solid var(--line); padding: 1px 4px; align-self: center; min-width: 0; max-width: 100%; }
 #pane-play { min-width: 0; }
-iframe.cp-game { display: block; width: 100%; height: min(86vh, 900px); border: 2px solid var(--nes-2d); background: #000; margin: 6px 0; }
+iframe.cp-game { display: block; width: 100%; height: min(86vh, 900px); border: 2px solid var(--nes-2d); background: var(--bg); margin: 6px 0; }
 
 /* Carry on: each copy and each game being ported. */
 #carry ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -115,6 +113,6 @@ iframe.cp-game { display: block; width: 100%; height: min(86vh, 900px); border: 
 #games li a { font-weight: 700; }
 
 @media (max-width: 560px) {
-  body.start button.jr-btn, body.start a.jr-btn { padding: 6px 14px; }
+  body.start .jr-btn { min-height: 36px; padding: 0 14px; }
   .jr-line .nx-next { flex-basis: 100%; }
 }

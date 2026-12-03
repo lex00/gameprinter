@@ -184,6 +184,64 @@ function fakeDecider() {
 const frame = (page) => page.evaluate(() => Number(document.body.dataset.frame ?? -1));
 const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.textContent ?? "", sel);
 
+/** The shared looks (mechanic/ui.css; GitHub issue 115, landing 1), on
+ * what `page` shows now. Every button in sight is a button of ui.css (class
+ * btn, of at most one kind: primary, paid, danger, quiet or link) at one of
+ * its three heights (22px with s, 44px with l, else 28px), or a tile (a
+ * picture to press, as tall as its picture); a disabled one has opacity
+ * 0.45 and the default cursor; one whose label holds PAID is of the paid
+ * kind, and no other is. Nothing inside `panels` writes a colour, a ground,
+ * a border or an outline into a style attribute. With `need`, each kind
+ * and size named there has to be among what is in sight, so the check
+ * can't pass on a page that shows none. The line for ok(). */
+async function sharedLooks(page, where, panels = [], need = []) {
+  const v = await page.evaluate((panels) => {
+    const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
+    const KINDS = ["primary", "paid", "danger", "quiet", "link"];
+    const wrong = [], have = new Set();
+    let n = 0, off = 0, tiles = 0;
+    for (const b of document.querySelectorAll("button")) {
+      if (!seen(b)) continue;
+      n += 1;
+      const name = `${b.id ? `#${b.id} ` : ""}"${b.textContent.trim().slice(0, 40)}"`;
+      const c = b.classList, cs = getComputedStyle(b);
+      if (b.disabled) {
+        off += 1;
+        have.add("disabled");
+        if (cs.opacity !== "0.45" || cs.cursor !== "default") wrong.push(`${name} is disabled with opacity ${cs.opacity} and cursor ${cs.cursor}`);
+      } else if (cs.opacity !== "1" || cs.cursor !== "pointer") wrong.push(`${name} is enabled with opacity ${cs.opacity} and cursor ${cs.cursor}`);
+      const says = /\bPAID\b/.test(b.textContent);
+      if (says !== c.contains("paid")) wrong.push(`${name} ${says ? "says PAID and is not of the paid kind" : "is of the paid kind and its label doesn't say PAID"}`);
+      if (c.contains("tile")) { tiles += 1; have.add("tile"); if (c.contains("btn")) wrong.push(`${name} is both a tile and a button`); continue; }
+      if (!c.contains("btn")) { wrong.push(`${name} is no button of ui.css (class "${b.className}")`); continue; }
+      const kinds = KINDS.filter((k) => c.contains(k));
+      if (kinds.length > 1) wrong.push(`${name} is of ${kinds.length} kinds: ${kinds.join(", ")}`);
+      have.add(kinds[0] ?? "plain");
+      if (c.contains("s") && c.contains("l")) wrong.push(`${name} is of two sizes`);
+      const want = c.contains("s") ? 22 : c.contains("l") ? 44 : 28;
+      have.add(String(want));
+      const h = Math.round(b.getBoundingClientRect().height * 10) / 10;
+      if (h !== want) wrong.push(`${name} is ${h}px tall, not ${want}`);
+    }
+    let styled = 0;
+    for (const sel of panels) {
+      const root = document.querySelector(sel);
+      if (!root) { wrong.push(`no ${sel} on the page`); continue; }
+      for (const e of root.querySelectorAll("[style]")) {
+        styled += 1;
+        const set = [...e.style].filter((k) => /color|background|border|outline/.test(k));
+        if (set.length) wrong.push(`${sel}: <${e.tagName.toLowerCase()}${e.id ? ` id=${e.id}` : ""}> has ${set.join(", ")} in its style ("${e.getAttribute("style")}")`);
+      }
+    }
+    return { n, off, tiles, styled, wrong, have: [...have] };
+  }, panels);
+  if (v.wrong.length) fail(`${where}: ${v.wrong.join("; ")}`);
+  if (!v.n) fail(`${where}: no button is in sight`);
+  const missing = need.filter((k) => !v.have.includes(k));
+  if (missing.length) fail(`${where}: nothing in sight is ${missing.join(" or ")} (in sight: ${v.have.join(", ")})`);
+  return `${where}: each of the ${v.n} buttons in sight is a button of ui.css of one kind at 22, 28 or 44px (${v.tiles} of them tiles), the ${v.off} disabled at opacity 0.45 with the default cursor, PAID in a label exactly where the kind is paid${panels.length ? `, and no colour or border in a style inside ${panels.join(" and ")} (${v.styled} elements with a style, each a size or a place)` : ""}`;
+}
+
 /** What `page` shows, in one line, for a wait on it that timed out: its
  * address, its title, its busy line, why it couldn't start, and gp serve's
  * waiting or moving line when it is one of those. */
@@ -364,6 +422,10 @@ async function onTheScreenPage() {
     if (!asked.ask_id) fail(`paid clip agents weren't asked for: ${JSON.stringify(asked)}`);
     const card = cardOf(asked.ask_id);
     await until("the yes card under YOUR TURN", () => page.isVisible(ctl(asked.ask_id, "yes")), 15000);
+    await shot(page, "card");
+    ok(await sharedLooks(page, "the screen page with a card asking", [], ["primary", "plain", "quiet", "link", "44", "22", "28"]));
+    const answers = await page.evaluate((id) => ["yes", "no"].map((k) => document.querySelector(`#asks .qcard[data-ask="${id}"] [data-control="${k}"]`).className), asked.ask_id);
+    if (!/\bprimary\b/.test(answers[0]) || /\bprimary\b/.test(answers[1])) fail(`the card's YES and NO are of the kinds ${JSON.stringify(answers)}`);
     // The card as built to the approved mock: its short id on a chip (the
     // one api/asks gives), its kind, YES and NO, NOT NEEDED ANY MORE and
     // MORE, each at least 44px tall. Raised outside the loop it has no
@@ -431,6 +493,8 @@ async function onTheScreenPage() {
     // Enter sends nothing and the card stays.
     await page.keyboard.press("Enter");
     if (await page.isDisabled(ctl(id, "fix"))) fail("SEND: KEEP IT AND FIX THIS is off with words written");
+    await shot(page, "card-fix");
+    ok(await sharedLooks(page, "a row's card with its words box and MORE open"));
     await page.click(ctl(id, "more"));
     await until("the row's card's MORE", () => page.isVisible(`${cardOf(id)} .card-more`));
     await page.click(ctl(id, "words"));
@@ -489,6 +553,8 @@ async function onTheScreenPage() {
     const seen = [];
     for (const [what, query] of [["the screen page", ""], ["the loop's page", "screen.html?page=loop"]]) {
       await open(query);
+      await shot(page, `${query ? "loop" : "screen"}-1400`);
+      ok(await sharedLooks(page, what));
       await page.setViewportSize({ width: 360, height: 780 });
       await page.waitForTimeout(400);
       const f = await pastTheEdge(page);
@@ -1493,6 +1559,7 @@ async function poseReferences() {
   if (!/the part at 32,0 is the part at 0,0 mirrored, and THE PICTURE DOES NOT MATCH THERE/.test(parts.says) || !parts.flagged) fail(`the parts picture's words don't name the mirrored part: ${parts.says}`);
   ok(`the picked candidate is drawn again by its parts (${parts.size.join("x")}), its top right the top left mirrored, and says so: ${parts.says.slice(0, 110)}...`);
   await shot(page, "pose-references");
+  ok(await sharedLooks(page, "the screen page with a pose open", ["#poses", "#prompts"], ["tile", "primary", "quiet", "plain", "28"]));
 
   // A tag the prompt names and the call doesn't send, as it is typed.
   const first = await box();
@@ -1656,6 +1723,7 @@ async function poseReferences() {
   for (const k of ["generate", "set", "field", "look"]) if (!dimmed(dim[k])) fail(`an approved pose's disabled ${k} isn't dimmed: ${JSON.stringify(dim[k])}`);
   if (dim.unlock.off || dim.unlock.opacity !== "1" || dim.unlock.cursor !== "pointer") fail(`UNLOCK, which is enabled, looks ${JSON.stringify(dim.unlock)}`);
   ok(`an approved pose's APPROVE is disabled, dimmed (opacity ${dim.approve.opacity}, cursor ${dim.approve.cursor}) and says "${dim.why}"; its GENERATE, its look and its figure box controls are dimmed too, and UNLOCK is not`);
+  ok(await sharedLooks(page, "an approved pose open", ["#poses", "#prompts"], ["disabled", "primary", "quiet"]));
 
   // An approved pose has one line that opens its recipe, read-only
   // (GitHub issue 114).
@@ -1820,6 +1888,7 @@ async function the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing() {
   if (JSON.stringify(marks.rows.slice(0, 3)) !== JSON.stringify(want) || marks.summary !== "WHICH SENTENCES ARE SHARED (of the kept prompt)") fail(`the marks under the box: ${JSON.stringify(marks).slice(0, 600)}`);
   ok(`under the box: ${strip.join(", ")}; and its ${marks.rows.length} sentences marked (${marks.rows.slice(0, 3).map((r) => r[0]).join("; ")}; ...)`);
   await shot(page, "pose-prompt-box");
+  ok(await sharedLooks(page, "a pose that keeps a whole prompt, open", ["#poses", "#prompts"]));
 
   // Enter is a new line of the prompt and sends nothing.
   let n = posts.length;
@@ -2013,6 +2082,7 @@ async function posePromptLayers() {
   if (/mono|courier|menlo|consolas/i.test(font[0]) || font[1] !== "16px") fail(`THIS POSE's box is set in ${font}`);
   ok(`a layered pose shows its prompt as ${b1.length} bands in send order (${wantLabels.slice(0, 3).join("; ")}; ...), the look's part listed as not sent, and no whole-prompt box`);
   await shot(page, "pose-layers");
+  ok(await sharedLooks(page, "a layered pose open", ["#poses", "#prompts"], ["tile", "primary", "quiet", "plain", "22", "28"]));
 
   // Words typed in THIS POSE stay through a reread, and count.
   let n = posts.length;
@@ -2051,6 +2121,7 @@ async function posePromptLayers() {
   if ((await page.inputValue("#pose-own-extra")) !== typed) fail("saving a layer lost the words typed in THIS POSE");
   ok(`EDIT FOR ALL on the baker's band opens his words with "${ed.counts}", the words that change and "${said.statement.slice(0, 48)}..."; SAVE FOR ALL 3 sends {key, text} to prompts/save alone and R02's prompt is composed from the new words`);
   await shot(page, "pose-layer-editor");
+  ok(await sharedLooks(page, "the layer editor open on a pose", ["#poses", "#prompts"], ["paid", "primary", "danger", "quiet", "disabled"]));
   await page.click("#layer-close");
   await until("the editor closed", async () => !(await page.isVisible("#layer-editor")));
 
@@ -2140,6 +2211,7 @@ async function posePromptLayers() {
   if ((await read("R01")).prompt !== composed(poseOf.R01)) fail("after RESTORE R01 isn't composed from the restored words");
   ok(`PROMPTS lists the theme's ${listed.keys.length} layers with their poses, R03 under the baker's older words and S01 as keeping a whole prompt; the baker's history has 2 versions and RESTORE makes the older one a third, newest`);
   await shot(page, "pose-prompts-list");
+  ok(await sharedLooks(page, "the PROMPTS list", ["#poses", "#prompts"], ["tile", "22"]));
 
   // A pose with no layers is as it was: the plain prompt box.
   await page.click('#prompts-whole .whole-pose[data-cell="S01"]');

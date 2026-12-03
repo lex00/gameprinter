@@ -1,16 +1,6 @@
-/* The screen (screen.html): the mechanic page's colours, one screen. */
-:root {
-  --bg: #000000;
-  --panel: #1c1c1c;
-  --line: #fcfcfc;
-  --fg: #fcfcfc;
-  --muted: #bcbcbc;
-  --accent: #3cbcfc;
-  --gold: #f8b800;
-  --orange: #fca044;
-  --rec: #f83800;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace;
-}
+/* The screen (screen.html): where things stand on the mechanic page, one
+   screen. Its colours, sizes and the looks of its buttons, cards, rows,
+   bands, tags, fields and asks are ui.css's, loaded before this file. */
 * { box-sizing: border-box; border-radius: 0; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 var(--mono); }
 header { display: flex; gap: 8px 16px; align-items: center; justify-content: center; padding: 10px 16px; border-bottom: 2px solid var(--line); flex-wrap: wrap; }
@@ -19,29 +9,16 @@ header { display: flex; gap: 8px 16px; align-items: center; justify-content: cen
 #controls { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; justify-content: center; }
 .pick { display: flex; gap: 6px; align-items: center; font: bold 12px var(--mono); color: var(--muted); }
 .pick[hidden] { display: none; }
-select, button { font: bold 12px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 8px; cursor: pointer; }
-/* A control that can't be used looks it, wherever it is on the page (GitHub
-   issue 107: a disabled APPROVE looked like an enabled one and read as
-   broken). The cursor is marked important because many rules below give
-   their own buttons a pointer by id. #record keeps its own muted look. */
-button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default !important; }
-select { padding: 1px 4px; }
 #views { display: flex; }
-#views button + button { border-left: 0; }
-#views button.on { background: var(--fg); color: var(--bg); }
 #opacity { width: 120px; accent-color: var(--accent); }
 #opacity-at { min-width: 4ch; color: var(--fg); }
-#record.on { color: var(--rec); border-color: var(--rec); }
-#record-seal { color: var(--gold); border-color: var(--gold); }
 #record-seal[hidden] { display: none; }
-#follow-on.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 /* Which the screen is doing: following the agent's work, or the person's. */
 #no-agent { margin: 0 0 6px; padding: 3px 10px; font: bold 13px var(--mono); text-align: center; max-width: 100ch; color: var(--gold); border: 2px solid var(--gold); }
 #follow { margin: 0; padding: 3px 10px; font: bold 13px var(--mono); text-align: center; max-width: 100ch; border: 2px solid var(--panel); }
 #follow.following { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 #follow.you { color: var(--gold); border-color: var(--gold); }
 #follow.off, #follow.idle { color: var(--muted); }
-#record:disabled { color: var(--muted); border-color: var(--muted); cursor: default; opacity: 1; }
 main { padding: 12px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 #screens { display: flex; gap: 12px; justify-content: center; align-items: flex-start; max-width: 100%; }
 #screens figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -49,8 +26,8 @@ main { padding: 12px 16px; display: flex; flex-direction: column; align-items: c
 figcaption { font: bold 12px var(--mono); letter-spacing: 0.08em; color: var(--muted); }
 /* A gate card's change on the model's screen (AFTER THIS CHANGE). */
 #fig-b.after figcaption { color: var(--fg); }
-#fig-b.after canvas { border-color: rgb(252, 160, 68); }
-canvas { display: block; background: #000; border: 2px solid var(--line); image-rendering: pixelated; width: var(--cw, 256px); height: var(--ch, 240px); }
+#fig-b.after canvas { border-color: var(--warn); }
+canvas { display: block; background: var(--bg); border: 2px solid var(--line); image-rendering: pixelated; width: var(--cw, 256px); height: var(--ch, 240px); }
 #clipbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; font-size: 13px; }
 #clipbar[hidden] { display: none; }
 #clip-name { color: var(--gold); font-weight: 700; }
@@ -60,15 +37,15 @@ canvas { display: block; background: #000; border: 2px solid var(--line); image-
 #sprite-runs[hidden] { display: none; }
 #sprite-runs-says { margin: 4px 0; color: var(--muted); }
 #sprite-runs-list { margin: 0; padding-left: 2.5em; max-height: 14em; overflow-y: auto; }
-#sprite-runs-list button { font: inherit; text-align: left; background: none; border: none; color: var(--accent); cursor: pointer; padding: 2px 0; overflow-wrap: anywhere; }
-#sprite-runs-list li.at button { color: var(--gold); font-weight: 700; }
+#sprite-runs-list .btn { font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#sprite-runs-list li.at .btn { color: var(--gold); font-weight: 700; }
 #line { margin: 0; color: var(--gold); font-size: 13px; min-height: 1.45em; text-align: center; max-width: 90ch; }
 #keys { margin: 0; color: var(--muted); font-size: 12px; text-align: center; max-width: 90ch; }
 #input-set { margin: 0; color: var(--muted); font-size: 12px; text-align: center; max-width: 90ch; }
 #input-set summary { cursor: pointer; font: bold 11px var(--mono); letter-spacing: 0.06em; }
 #input-set p { margin: 4px 0; color: var(--gold); }
 #input-set label { display: inline-block; margin: 2px 8px; white-space: nowrap; }
-#input-set input { width: 4.5em; font: 12px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--muted); padding: 0 4px; }
+#input-set input { width: 4.5em; font-size: 12px; padding: 0 4px; }
 body.loop-page #input-set { display: none; }
 /* The model's page, drawn off screen; its picture is copied onto THE MODEL. */
 #model-frame { position: absolute; left: -10000px; top: 0; width: 512px; height: 480px; border: 0; }
@@ -85,14 +62,13 @@ body.loop-page #input-set { display: none; }
 #below h2 { margin: 0 0 4px; font: bold 13px var(--mono); letter-spacing: 0.08em; color: var(--gold); }
 .how { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
 #queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-#queue li { border: 2px solid var(--panel); background: var(--panel); padding: 4px 8px; cursor: pointer; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
+#queue li { cursor: pointer; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
 #queue li:hover { border-color: var(--muted); }
 #queue li.open { border-color: var(--fg); }
-#queue li.target { border: 2px dashed var(--gold); background: #2a2000; }
-#queue li.target.recording { border: 2px solid var(--rec); background: #2a0800; }
+#queue li.target { border: 2px dashed var(--gold); background: var(--ask-ground); }
+#queue li.target.recording { border: 2px solid var(--rec); background: var(--halt-ground); }
 #queue .qname { font-weight: 700; }
-#queue .st { font: bold 11px var(--mono); padding: 0 4px; border: 1px solid var(--muted); color: var(--muted); }
-#queue .st-done { color: #58d854; border-color: #58d854; }
+#queue .st-done { color: var(--ok); border-color: var(--ok); }
 #queue .st-asking-you { color: var(--gold); border-color: var(--gold); }
 #queue .st-agent-working { color: var(--accent); border-color: var(--accent); }
 #queue li.active { border-color: var(--accent); }
@@ -107,7 +83,6 @@ body.loop-page #input-set { display: none; }
 #queue .qtech { display: inline; margin-left: 6px; }
 #queue .qtech summary { display: inline; cursor: pointer; font: bold 11px var(--mono); }
 #queue .qtech[open] span { display: block; font-family: var(--mono); }
-#queue .qhere { font: bold 11px var(--mono); }
 /* A row and a step as a small card: a head (badge, short title, who), one
    line of what, and the rest (.qmore, .smore) only once it is clicked open. */
 #queue li.qcard, #steps li.scard { display: block; padding: 5px 8px; }
@@ -126,7 +101,7 @@ body.loop-page #input-set { display: none; }
 #steps li.expanded { border-color: var(--fg); }
 #steps .smore form { margin-top: 4px; }
 #tell { display: flex; gap: 6px; margin-top: 8px; }
-#tell-text { flex: 1; min-width: 0; font: 13px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 6px; }
+#tell-text { flex: 1; min-width: 0; }
 #clips h3 { margin: 8px 0 2px; font: bold 12px var(--mono); color: var(--fg); letter-spacing: 0.06em; }
 #clips h3:first-child { margin-top: 0; }
 #clips ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -140,41 +115,37 @@ body.loop-page #input-set { display: none; }
 #clips .empty { color: var(--muted); font-size: 12px; }
 #quest { grid-row: span 2; }
 #steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-#steps li { border: 2px solid var(--panel); background: var(--panel); padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
-#steps .swho { font: bold 11px var(--mono); padding: 0 4px; border: 1px solid var(--muted); color: var(--muted); }
+#steps li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
 #steps .swho-agent, #steps .swho-tools { color: var(--accent); border-color: var(--accent); }
 #steps .swho-person { color: var(--gold); border-color: var(--gold); }
 #steps .ssays { flex: 1 1 320px; }
 #steps .sid { color: var(--muted); font: 11px var(--mono); }
-#steps .swrong { color: var(--rec); border-color: var(--rec); background: transparent; }
 #steps form { flex-basis: 100%; display: flex; gap: 6px; }
-#steps form input { flex: 1; min-width: 0; font: 13px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 6px; }
+#steps form input { flex: 1; min-width: 0; }
 #loop-box h2 + .how, #loop-box ol + h2 { margin-top: 8px; }
 #workers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-#workers li { border: 2px solid var(--panel); background: var(--panel); padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
+#workers li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
 #workers li.live { border-color: var(--accent); }
-#workers .wstate { font: bold 11px var(--mono); padding: 0 4px; border: 1px solid var(--muted); color: var(--muted); }
 #workers li.live .wstate { color: var(--accent); border-color: var(--accent); }
 #workers .wsays { flex: 1 1 320px; }
 #workers .wlast { flex-basis: 100%; color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
-#workers .wstop { color: var(--rec); border-color: var(--rec); background: transparent; }
-#halt { margin: 0 0 6px; border: 2px solid var(--rec); background: #2a0800; padding: 6px 10px; }
+#halt { margin: 0 0 6px; padding: 6px 10px; }
 @media (max-width: 800px) {
   #below { grid-template-columns: minmax(0, 1fr); }
 }
 /* YOUR TURN: what the person can do now, each with its button, right
    under the screens. */
-#your-turn { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; background: var(--bg); border: 2px solid var(--gold); }
+#your-turn { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; }
 #your-turn h2 { margin: 0; font: bold 11px var(--mono); color: var(--gold); letter-spacing: 0.08em; }
 #turn { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 #turn:empty { display: none; }
-#turn .turn-item { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); background: #2a2000; padding: 2px 6px; font-size: 13px; }
+#turn .turn-item { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); background: var(--ask-ground); padding: 2px 6px; font-size: 13px; }
 #turn .turn-item:has(form.comment) { flex-wrap: wrap; }
 #turn .turn-row { flex: none; font: bold 11px var(--mono); color: var(--gold); }
 #turn .turn-says { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #turn .turn-item:hover .turn-says, #turn .turn-item:has(form.comment) .turn-says { white-space: normal; }
-#turn .turn-play { flex: none; font: bold 12px var(--mono); padding: 0 10px; color: var(--bg); background: var(--gold); border: 2px solid var(--gold); cursor: pointer; }
-#turn .comment-open { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin: 0; }
+#turn .turn-play { flex: none; }
+#turn .comment-open { flex: none; margin: 0; }
 #turn-none { margin: 0; color: var(--muted); font: bold 11px var(--mono); }
 #turn-none[hidden] { display: none; }
 /* The agent's asks in YOUR TURN (the rules for a card are further down,
@@ -184,27 +155,25 @@ body.loop-page #input-set { display: none; }
 .asks[hidden], #cards-said[hidden] { display: none; }
 /* A card wraps: with a long LOOK AT IT its buttons and answer box go to a
    second line, where on one line they ran off the page's right edge. */
-.asks .ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); background: #2a2000; padding: 2px 6px; font-size: 13px; }
+.asks .ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); background: var(--ask-ground); padding: 2px 6px; font-size: 13px; }
 .asks .ask-card.open { flex-wrap: wrap; }
-.asks .ask-card.ran { border-color: var(--muted); background: var(--panel, #1c1c1c); }
+.asks .ask-card.ran { border-color: var(--muted); background: var(--panel); }
 .asks .ask-head { flex: none; font: bold 11px var(--mono); color: var(--gold); letter-spacing: 0.06em; white-space: nowrap; }
 .asks .ask-detail { flex-basis: 100%; order: 3; color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
 .asks .ask-card:not(.open) .ask-detail, .asks .ask-card:not(.open) .ask-says { display: none; }
 /* A row's cards that differ by one argument: one head with YES TO ALL,
    its cards under it, each led by its own value of that argument. */
-.asks .ask-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); border-bottom: none; background: #3a2c00; padding: 2px 6px; font-size: 13px; }
-.asks button { flex: none; font: bold 12px var(--mono); padding: 0 10px; }
-.asks .ask-yes { color: var(--bg); background: var(--gold); border: 2px solid var(--gold); }
-.asks .ask-no { color: var(--fg); background: transparent; border: 2px solid var(--muted); }
+.asks .ask-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; border: 2px solid var(--gold); border-bottom: none; background: var(--ask-ground-2); padding: 2px 6px; font-size: 13px; }
+.asks button { flex: none; }
 /* Comments on a quest-log row or a clip, and the talk they go into. */
-.comment-open { font: bold 11px var(--mono); padding: 0 6px; margin-left: 6px; }
+.comment-open { margin-left: 6px; }
 form.comment { display: flex; gap: 6px; flex-basis: 100%; margin-top: 4px; }
-form.comment .comment-text { flex: 1; min-width: 0; font: 13px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 6px; }
+form.comment .comment-text { flex: 1; min-width: 0; height: var(--h-s); }
 .talk { flex-basis: 100%; display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
 .talk-line { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .talk-you { color: var(--gold); }
 /* LOOK AT IT: a row's clip to judge on, set up on the screens. */
-button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-left: 6px; color: var(--bg); background: var(--gold); border: 2px solid var(--gold); cursor: pointer; white-space: nowrap; }
+button.judge { flex: none; margin-left: 6px; white-space: nowrap; }
 #turn button.judge { margin-left: 0; }
 .asks .ask-says { flex-basis: 100%; order: 2; color: var(--muted); font-size: 12px; }
 /* A card of the agent's (screen.js drawCard), built to the mock the owner
@@ -212,20 +181,19 @@ button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-
    question in large type, what yes does beside what there is to look at,
    two primary answers, then a quieter line (KEEP IT AND FIX THIS, NOT
    NEEDED ANY MORE, MORE). The colours and the font are the page's. Every
-   control is at least 44px tall. */
-.asks .qcard { margin: 4px 0; display: flex; flex-direction: column; gap: 14px; max-width: 760px; border: 2px solid var(--gold); background: var(--bg); padding: 20px; }
+   control is 44px tall (ui.css, .btn.l) but the id chip and the row's link,
+   which are 22px. The box itself is ui.css's card in the ask tone. */
+.asks .qcard { margin: 4px 0; display: flex; flex-direction: column; gap: 14px; max-width: 760px; padding: 20px; }
 .asks .qcard.in-group { margin-left: 12px; }
 .asks .qcard.sending { opacity: 0.7; }
-.asks .qcard button, .asks .qcard select, .asks .ask-group button { min-height: 44px; padding: 0 14px; font: bold 13px var(--mono); cursor: pointer; }
-.asks .qcard button:disabled, .asks .qcard select:disabled, .asks .ask-group button:disabled { opacity: 0.45; cursor: default; }
 .asks .qcard :focus-visible, .asks .ask-group :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .asks .card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
 /* The short id, a chip: a click copies it. */
-.asks .qcard .card-id { min-height: 0; padding: 4px 8px; background: var(--gold); color: var(--bg); border: none; letter-spacing: 0.06em; }
+.asks .qcard button, .asks .qcard select, .asks .ask-group button { min-height: 44px; }
+.asks .qcard .card-id, .asks .qcard .card-row { min-height: var(--h-s); }
+.asks .qcard .card-id { letter-spacing: 0.06em; }
 .asks .card-kind { color: var(--gold); font-weight: 700; letter-spacing: 0.06em; }
 .asks .card-other { color: var(--orange); }
-.asks .qcard .card-row { min-height: 0; padding: 2px 0; background: transparent; border: none; color: var(--accent); text-decoration: underline; }
-.asks .qcard .card-row:hover { color: var(--fg); }
 .asks .card-norow { color: var(--muted); }
 .asks .card-age, .asks .card-stands { margin-left: auto; color: var(--muted); }
 .asks .card-stands { font-weight: 700; letter-spacing: 0.06em; }
@@ -233,33 +201,27 @@ button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-
 .asks .card-question { margin: 0; font: bold 22px/1.25 var(--mono); overflow-wrap: anywhere; }
 .asks .card-body { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-start; }
 .asks .card-says { margin: 0; flex: 1 1 18em; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
-.asks .qcard button.judge, .asks .qcard a.card-look { flex: 0 1 auto; min-width: 0; margin: 0; white-space: normal; text-align: left; color: var(--gold); background: transparent; border: 2px solid var(--gold); }
-.asks .qcard a.card-look { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; font: bold 13px var(--mono); text-decoration: none; }
+.asks .qcard button.judge, .asks .qcard a.card-look { flex: 0 1 auto; min-width: 0; margin: 0; white-space: normal; text-align: left; }
 .asks .card-warn { margin: 0; color: var(--rec); font-size: 13px; overflow-wrap: anywhere; }
 .asks .card-line { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 /* The two primary answers. */
 .asks .card-answers { display: flex; flex-wrap: wrap; gap: 12px; }
-.asks .qcard .card-yes, .asks .qcard .card-no { min-height: 48px; padding: 0 22px; font-size: 15px; }
-.asks .qcard .card-yes, .asks .ask-group .card-yes { background: var(--gold); color: var(--bg); border: 2px solid var(--gold); }
-.asks .qcard .card-no { background: transparent; color: var(--fg); border: 2px solid var(--fg); }
+.asks .qcard .card-yes, .asks .qcard .card-no { padding: 0 22px; font-size: 15px; }
 /* KEEP IT AND FIX THIS, open: the words box and its own send. */
 .asks .card-fix { display: flex; flex-direction: column; gap: 10px; border: 2px solid var(--gold); padding: 14px; }
 .asks .card-fix-label { font: bold 13px var(--mono); color: var(--gold); letter-spacing: 0.06em; }
-.asks .card-words { width: 100%; background: var(--bg); color: var(--fg); border: 2px solid var(--muted); padding: 8px; font: 14px var(--mono); resize: vertical; }
+.asks .card-words { width: 100%; padding: 8px; font-size: 14px; resize: vertical; }
 .asks .card-fix-line, .asks .card-second { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
-.asks .qcard .card-fix-send { background: var(--gold); color: var(--bg); border: 2px solid var(--gold); }
 .asks .card-hint { flex: 1 1 14em; font-size: 12px; color: var(--muted); }
 /* The quieter line under the answers. */
 .asks .card-second { border-top: 2px solid var(--panel); padding-top: 14px; }
-.asks .qcard .card-fix-open { background: transparent; color: var(--gold); border: 2px solid var(--gold); }
-.asks .qcard .card-quiet { background: transparent; color: var(--muted); border: 2px solid var(--muted); }
-.asks .qcard .card-more-toggle { margin-left: auto; background: transparent; color: var(--accent); border: 2px solid var(--accent); }
+.asks .qcard .card-more-toggle { margin-left: auto; }
 /* MORE: the detail. */
 .asks .card-more { display: flex; flex-direction: column; gap: 8px; border: 2px solid var(--accent); padding: 14px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .asks .card-more-label { font-weight: 700; color: var(--accent); letter-spacing: 0.06em; }
 .asks .card-more-line.muted { color: var(--muted); }
 .asks .card-more-line.gold { color: var(--gold); }
-.asks .qcard .card-duplicate { align-self: flex-start; max-width: 100%; background: var(--bg); color: var(--fg); border: 2px solid var(--muted); font-weight: 400; }
+.asks .qcard .card-duplicate { align-self: flex-start; max-width: 100%; min-height: 44px; padding: 0 14px; font: 13px var(--mono); }
 /* A card answered, running or finished: smaller, under CARDS YOU ANSWERED. */
 .asks .qcard.ran { gap: 8px; padding: 10px 14px; border-color: var(--muted); background: var(--panel); }
 .asks .qcard.ran .card-question { font-size: 14px; }
@@ -269,7 +231,7 @@ button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-
 #now-work { display: flex; flex-direction: column; gap: 4px; }
 #now .now-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; border: 2px solid var(--accent); padding: 6px 10px; }
 #now .now-label { font: bold 12px var(--mono); color: var(--accent); letter-spacing: 0.08em; }
-#now .now-row { font: bold 14px var(--mono); color: var(--fg); background: transparent; border: none; padding: 0; text-decoration: underline; cursor: pointer; }
+#now .now-row { font-size: 14px; }
 #now .now-who { color: var(--muted); font: 12px var(--mono); }
 #now .now-status { flex-basis: 100%; }
 #now .now-item.now-absent { border-style: dashed; border-color: var(--muted); }
@@ -289,7 +251,7 @@ button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-
 #steps li.srow-link:hover { border-color: var(--muted); }
 #steps .srow { font: 12px var(--mono); color: var(--accent); }
 .asks .ask-ran-running { color: var(--accent); }
-.asks .ask-ran-landed, .asks .ask-ran-passed { color: var(--ok, #6c6); }
+.asks .ask-ran-landed, .asks .ask-ran-passed { color: var(--ok); }
 .asks .ask-ran-failed { color: var(--rec); }
 /* The screens stay at the top: YOUR TURN and the status line sit under
    them, in the page's flow, not pinned over it. */
@@ -301,7 +263,6 @@ button.judge { flex: none; font: bold 12px var(--mono); padding: 0 10px; margin-
 #turn .turn-ask { flex-wrap: wrap; }
 #turn .turn-ask .turn-says { white-space: normal; flex: 1 1 300px; }
 #turn form.answer { margin-top: 2px; }
-#turn form.answer button { color: var(--bg); background: var(--gold); border-color: var(--gold); }
 /* The status line: one line under YOUR TURN. */
 #now .now-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; padding: 3px 10px; border: 2px solid var(--panel); font: 12px var(--mono); color: var(--muted); }
 #now .now-line .now-label { font-weight: 700; color: var(--accent); }
@@ -327,7 +288,7 @@ body.loop-page main:has(#clipbar[hidden]) #screens { display: none; }
 #details #below { width: 100%; border-top: 0; margin-top: 0; padding-top: 4px; }
 /* A long sentence in YOUR TURN or the status line: its first sentence,
    the rest a click away. */
-.more { font: bold 11px var(--mono); padding: 0 6px; margin-left: 6px; color: var(--accent); border-color: var(--accent); background: transparent; }
+.more { margin-left: 6px; }
 #quest #tell { margin: 0 0 8px; }
 /* Finished rows are archived and parked rows wait: DONE and IN LINE stay
    folded until opened. */
@@ -342,7 +303,7 @@ body.loop-page main:has(#clipbar[hidden]) #screens { display: none; }
 #scoreboard th { text-align: left; color: var(--gold); font-weight: 700; letter-spacing: 0.06em; padding: 2px 8px; border-bottom: 2px solid var(--panel); }
 #scoreboard td { padding: 2px 8px; white-space: nowrap; }
 #scoreboard td .mv { color: var(--muted); margin-left: 6px; }
-#scoreboard td .mv.up { color: #58d854; }
+#scoreboard td .mv.up { color: var(--ok); }
 #scoreboard td .mv.down { color: var(--rec); }
 #scoreboard td.old { color: var(--muted); }
 /* The loop's page leads with PROGRESS: a line a part of the game, its
@@ -350,24 +311,23 @@ body.loop-page main:has(#clipbar[hidden]) #screens { display: none; }
 #progress { margin: 6px 0 8px; }
 #progress h2, #agents summary { margin: 0 0 4px; font: bold 13px var(--mono); letter-spacing: 0.08em; color: var(--gold); }
 #parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-#parts .part { border: 2px solid var(--panel); background: var(--panel); padding: 6px 10px; }
+#parts .part { padding: 6px 10px; }
 #parts .part-ready { border-color: var(--gold); }
-#parts .part-locked { border-color: #58d854; }
+#parts .part-locked { border-color: var(--ok); }
 #parts .phead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 #parts .pname { font: bold 15px var(--mono); }
 #parts .pstate { font: bold 12px var(--mono); padding: 0 6px; }
-#parts .plocked { color: var(--bg); background: #58d854; }
-#parts .pready { color: var(--bg); background: var(--gold); border-color: var(--gold); cursor: pointer; }
+#parts .plocked { color: var(--bg); background: var(--ok); }
 #parts .pbars { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 #parts .pbars.old { opacity: 0.6; }
 #parts .pbar { display: flex; gap: 8px; align-items: center; font-size: 12px; flex-wrap: wrap; }
 #parts .pbar-label { width: 11ch; color: var(--muted); font-weight: 700; }
 #parts .pbar-track { flex: 0 1 320px; min-width: 120px; height: 10px; border: 1px solid var(--muted); background: var(--bg); }
 #parts .pbar-fill { display: block; height: 100%; background: var(--accent); }
-#parts .pbar-fill.full { background: #58d854; }
+#parts .pbar-fill.full { background: var(--ok); }
 #parts .pbar-n { color: var(--fg); }
 #parts .pmoved { font-weight: 700; }
-#parts .pmoved.up { color: #58d854; }
+#parts .pmoved.up { color: var(--ok); }
 #parts .pmoved.down { color: var(--rec); }
 #parts .psays { margin-top: 4px; font-size: 13px; color: var(--fg); }
 /* YOUR TURN on the loop's page sits under PROGRESS, full width. */
@@ -382,28 +342,59 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #agents-held[hidden] { display: none; }
 #queue .qmore form.answer { margin-top: 6px; }
 
-/* The pose editor (pose-editor.js). An approved pose's own words: the
-   prompt that made its picture, against the prompt in the box. */
+/* The pose editor (pose-editor.js). Where its lists, pictures and lines
+   stand; pose-editor.js names these classes and writes a style only for a
+   size or a place it works out (a canvas at the pose's size, the figure
+   box's rectangle, a box as tall as its text). */
+#pose-list { list-style: none; padding: 0; }
+#pose-list li { display: inline-block; }
+.pose-pair { display: flex; gap: 6px; }
+.pose-thumb { display: block; margin: 0 auto; }
+.t48 { height: 48px; }
+.t96 { height: 96px; }
+.t128 { height: 128px; }
+.no-pic { visibility: hidden; }
+.pose-line { display: block; margin: 6px 0; }
+#pose-recipe pre { white-space: pre-wrap; }
+#pose-as-drawn { margin-left: 12px; }
+#pose-models label { margin-right: 10px; }
+.pose-ref { display: inline-block; margin: 0 10px 0 0; text-align: center; vertical-align: top; }
+.pose-ref img { height: 160px; display: block; margin: 0 auto; }
+#pose-ref-opts { display: block; margin: 8px 0; }
+#pose-ref-opts .opt { margin-right: 16px; }
+#pose-ref-opts .opt-pick { margin-left: 16px; }
+#pose-more-refs { display: block; margin: 10px 0; padding: 8px; border: 1px solid var(--grey-4); }
+#pose-more-refs .head { margin-bottom: 6px; }
+#pose-more-refs img { height: 96px; display: block; }
+#pose-candidates { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+#pose-candidates .cand { max-width: 200px; }
+#pose-candidates .cand img { height: 256px; display: block; }
+.cand-frame { height: 256px; aspect-ratio: 9/16; display: flex; justify-content: center; align-items: center; }
+.cand-frame img { max-height: 100%; max-width: 100%; display: block; }
+.no-picture { height: 64px; width: 96px; border: 1px dashed currentColor; display: flex; align-items: center; justify-content: center; }
+#pose-shared-words { white-space: pre-wrap; opacity: .8; border-left: 3px solid var(--grey-4); padding-left: 6px; }
+/* An approved pose's own words: the prompt that made its picture, against
+   the prompt in the box. */
 /* Why APPROVE can't be pressed, beside it. */
 #pose-approve-why { margin-left: 8px; color: var(--muted); }
 /* The pose's figure box (GitHub issue 109): four numbers under the
    original, and the box drawn over the original's picture. */
 #pose-original { position: relative; }
-#pose-figure-rect { position: absolute; box-sizing: border-box; border: 2px solid #ff0; pointer-events: none; }
+#pose-figure-rect { position: absolute; box-sizing: border-box; border: 2px solid var(--pick); pointer-events: none; }
 #pose-figure-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; max-width: 80ch; }
-#pose-figure-box input { width: 6ch; font: 12px var(--mono); background: var(--bg); color: var(--fg); border: 2px solid var(--line); padding: 2px 4px; }
+#pose-figure-box input { width: 6ch; font-size: 12px; padding: 2px 4px; }
 #pose-approved-words { display: block; margin: 6px 0; max-width: 80ch; }
-#pose-approved-words[data-differs="1"] { border-left: 4px solid #f80; padding-left: 6px; }
+#pose-approved-words[data-differs="1"] { border-left: 4px solid var(--warn); padding-left: 6px; }
 #pose-approved-words .head { font-weight: bold; }
 #pose-approved-words ul { margin: 2px 0 6px; padding-left: 20px; }
 #pose-approved-words pre { white-space: pre-wrap; user-select: text; margin: 6px 0; }
 /* Which sentences of the kept prompt other poses share. */
 #pose-marks { display: block; margin: 6px 0; max-width: 100ch; }
 #pose-marks ol { list-style: none; margin: 6px 0; padding: 0; }
-#pose-marks li { display: grid; grid-template-columns: 24ch 1fr; gap: 10px; padding: 2px 0; border-top: 1px solid #333; }
+#pose-marks li { --band-label: 24ch; padding: 2px 0; }
 #pose-marks .mark { font-size: 12px; text-transform: uppercase; opacity: .8; }
 #pose-marks li[data-own="1"] .mark { opacity: 1; font-weight: bold; }
-#pose-marks .text { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#pose-marks .text { font: 16px/1.5 var(--prose); }
 /* The prompt box: prompts are prose, so a proportional face at 16px;
    pose-editor.js sets its height to its text, from 6 lines to 60% of the
    window, and the person can drag it taller. */
@@ -412,21 +403,20 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #pose-box label[hidden] { display: none; }
 #pose-prompt, #pose-description, .pose-prose {
   display: block; box-sizing: border-box; width: 100%; max-width: 80ch;
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  padding: 6px 8px; white-space: pre-wrap; overflow-wrap: break-word;
+  white-space: pre-wrap; overflow-wrap: break-word;
   overflow-y: auto; resize: vertical; min-height: calc(6 * 1.5em + 14px);
 }
 #pose-description { min-height: calc(2 * 1.5em + 14px); }
 #pose-box-tools { margin: 4px 0; max-width: 80ch; }
 #pose-length { margin-left: 10px; }
-#pose-tags { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; margin-top: 4px; }
+#pose-tags { font-family: var(--mono); font-size: 13px; margin-top: 4px; }
 #pose-tags span { margin-right: 14px; white-space: nowrap; }
-#pose-tags span[data-sent="0"] { font-weight: bold; color: #f80; }
+#pose-tags span[data-sent="0"] { font-weight: bold; color: var(--warn); }
 #pose-models label[data-over="1"] { opacity: .7; }
-#pose-models .why { font-size: 12px; margin-left: 4px; color: #f80; }
+#pose-models .why { font-size: 12px; margin-left: 4px; color: var(--warn); }
 /* FULL HEIGHT: the box over the pose panel (pose-editor.js places it on
    the panel's part of the window). */
-#pose-box.full { position: fixed; z-index: 60; margin: 0; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg, #111); border: 2px solid var(--line, #666); }
+#pose-box.full { position: fixed; z-index: 60; margin: 0; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg); border: 2px solid var(--line); }
 #pose-box.full label { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 #pose-box.full #pose-prompt { flex: 1; height: auto !important; min-height: 0; resize: none; }
 /* Prompts in layers (pose-layers.js). A layered pose's prompt as bands in
@@ -436,33 +426,26 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #pose-layers[hidden] { display: none; }
 #pose-layer-of label { margin-right: 16px; }
 #pose-bands, #prompts-list { list-style: none; margin: 6px 0; padding: 0; }
-#pose-bands .band, #prompts-list li { display: grid; grid-template-columns: 26ch 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid #333; }
-#pose-bands .label, #prompts-list .label { font-size: 12px; text-transform: uppercase; opacity: .8; border-left: 4px solid #666; padding-left: 6px; }
-#pose-bands .band.own .label { opacity: 1; font-weight: bold; border-left-color: #ff0; }
 #pose-bands .text, #prompts-list .text, #layer-history .text, #pose-left-out .left-text {
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 16px/1.5 var(--prose);
   white-space: pre-wrap; overflow-wrap: break-word; max-width: 80ch; user-select: text;
 }
 #pose-bands .tools { margin-top: 4px; }
 #pose-bands .tools button, #layer-editor button, #prompts-list button { margin: 2px 8px 2px 0; }
-#pose-bands .draft, #layer-draft-says { border-left: 4px solid #f80; padding-left: 6px; margin: 4px 0; font-weight: bold; }
 #pose-left-out { margin: 4px 0; padding-left: 20px; }
 #pose-left-out .left-text { opacity: .7; }
-#pose-older { display: block; margin: 6px 0; border-left: 4px solid #f80; padding-left: 6px; max-width: 80ch; }
+#pose-older { max-width: 80ch; }
 #pose-older .head { font-weight: bold; }
-#pose-older-ask, #layer-leave-ask { margin: 6px 0; padding: 8px; border: 2px solid #f80; }
 /* The layer editor: a shared layer's words, who uses them, what changes. */
-#layer-editor { display: block; margin: 10px 0; padding: 10px; border: 2px solid var(--line, #666); max-width: 110ch; }
+#layer-editor { margin: 10px 0; max-width: 110ch; }
 #layer-editor h4 { margin: 0 0 6px; }
-#layer-users button, #prompts-list .older button { padding: 3px; vertical-align: top; font-size: 12px; }
-#layer-users button[data-approved="1"] { outline: 2px solid #6c6; }
-#layer-diff { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 80ch; margin: 4px 0; }
-#layer-diff ins { background: #153; text-decoration: none; }
-#layer-diff del { background: #511; }
+#layer-diff { font: 16px/1.5 var(--prose); max-width: 80ch; margin: 4px 0; }
+#layer-diff ins { background: var(--add-ground); text-decoration: none; }
+#layer-diff del { background: var(--drop-ground); }
 #layer-statement { margin: 6px 0; font-weight: bold; max-width: 80ch; }
 #layer-history ol { list-style: none; padding: 0; }
-#layer-history li { padding: 6px 0; border-top: 1px solid #333; }
 #layer-history .meta { font-size: 12px; opacity: .8; }
 #prompts { display: block; margin: 6px 0; }
 #prompts[hidden] { display: none; }
 #prompts-whole { margin: 8px 0; }
+#prompts-list .band > .btn { align-self: start; justify-self: start; }

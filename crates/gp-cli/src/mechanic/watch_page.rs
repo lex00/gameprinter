@@ -59,6 +59,7 @@ fn handle(w: &Watch, req: &Request) -> Result<Response> {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET" | "HEAD", "/") => page("watch.html", "text/html; charset=utf-8"),
         ("GET" | "HEAD", "/watch.js") => page("watch.js", "text/javascript; charset=utf-8"),
+        ("GET" | "HEAD", "/ui.css") => page("ui.css", "text/css; charset=utf-8"),
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         ("GET" | "HEAD", "/api/watch") => {
             let mut v = super::watch::view(&w.session.dir);

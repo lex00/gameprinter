@@ -1,0 +1,163 @@
+/* The shared looks of gp's pages (docs/mechanic-page.md, "Shared looks";
+   GitHub issue 115, landing 1): the colours, sizes and spaces by name, and
+   the parts every page builds from: the button in its kinds and sizes, the
+   tile, the card, the row, the panel, the band, the tag, the field and the
+   ask. Every page loads this file first; a page's own stylesheet places
+   things and names no colour of its own. This is the one file under
+   mechanic/ that writes a colour's number (mechanic/ui.test.mjs). */
+:root {
+  /* One grey scale, dark to light. */
+  --grey-0: #000000;
+  --grey-1: #1c1c1c;
+  --grey-2: #3c3c3c;
+  --grey-3: #5c5c5c;
+  --grey-4: #7c7c7c;
+  --grey-5: #bcbcbc;
+  --grey-6: #fcfcfc;
+  /* The named colours. */
+  --bg: var(--grey-0);
+  --panel: var(--grey-1);
+  --rule: var(--grey-2);
+  --muted: var(--grey-5);
+  --fg: var(--grey-6);
+  --line: var(--grey-6);
+  --accent: #3cbcfc;
+  --gold: #f8b800;
+  --warn: #fca044;
+  --orange: var(--warn);
+  --rec: #f83800;
+  --bad: #f87858;
+  --ok: #58d854;
+  --ok-dark: #00a800;
+  /* What is picked, and the ground behind a picture with see-through parts. */
+  --pick: var(--gold);
+  --key: #ff00ff;
+  /* Grounds: behind an ask, a group of asks, a halt, words added and words
+     dropped. */
+  --ask-ground: #2a2000;
+  --ask-ground-2: #3a2c00;
+  --halt-ground: #2a0800;
+  --add-ground: #115533;
+  --drop-ground: #551111;
+  /* The older rules' names for the same colours, by their PPU numbers. */
+  --nes-0f: var(--grey-0);
+  --nes-1d: var(--grey-1);
+  --nes-2d: var(--grey-2);
+  --nes-00: var(--grey-4);
+  --nes-10: var(--grey-5);
+  --nes-30: var(--grey-6);
+  --nes-21: var(--accent);
+  --nes-2a: var(--ok);
+  --nes-1a: var(--ok-dark);
+  --nes-28: var(--gold);
+  --nes-27: var(--warn);
+  --nes-16: var(--rec);
+  --nes-26: var(--bad);
+  /* Faces: the page's, and prose a person reads or writes at length. */
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace;
+  --prose: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Font sizes. */
+  --f-xs: 11px;
+  --f-s: 12px;
+  --f-m: 13px;
+  --f-l: 15px;
+  --f-xl: 22px;
+  /* Spaces, in steps of 4. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  /* The three heights of a thing to press: inside a dense list, at work,
+     and a card's answers. */
+  --h-s: 22px;
+  --h-m: 28px;
+  --h-l: 44px;
+}
+
+/* The button. Plain is a white outline on black, 28px tall. Its kinds:
+   primary (the next step: gold, filled), paid (it spends money, and its
+   label says PAID: a gold outline with a thick gold right end), danger
+   (it stops or drops something: red), quiet (it can wait: muted) and link
+   (it goes somewhere: underlined words, no box). Its sizes: s, 22px, only
+   inside a dense list or a band; l, 44px, for a card's answers. */
+.btn { min-height: var(--h-m); padding: 0 10px; font: bold var(--f-s)/1.2 var(--mono); color: var(--fg); background: var(--bg); border: 2px solid var(--line); cursor: pointer; text-decoration: none; }
+a.btn { display: inline-flex; align-items: center; }
+a.btn[hidden] { display: none; }
+.btn.s { min-height: var(--h-s); padding: 0 8px; }
+.btn.l { min-height: var(--h-l); padding: 0 14px; font-size: var(--f-m); }
+.btn.primary { color: var(--bg); background: var(--gold); border-color: var(--gold); }
+.btn.paid { color: var(--gold); border-color: var(--gold); border-right-width: 10px; }
+.btn.danger { color: var(--rec); border-color: var(--rec); }
+.btn.quiet { color: var(--muted); border-color: var(--muted); }
+.btn.link { padding-left: 0; padding-right: 0; color: var(--accent); background: transparent; border-color: transparent; text-decoration: underline; }
+.btn.link:hover { color: var(--fg); }
+/* A button that stays pressed, and a row of them joined as one (.seg). */
+.btn[aria-pressed="true"], .btn.toggle.on, .seg .btn.on { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.seg { display: flex; }
+.seg .btn + .btn { border-left: 0; }
+/* A control that can't be used looks it, whatever its kind (GitHub issue
+   107). The cursor is marked important because a page's own rules give
+   some of their buttons a pointer by id. */
+button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default !important; }
+
+/* The tile: a picture to press, with its words under it (a sprite, a pose,
+   a candidate, a choice). The picked one has the pick outline. */
+.tile { cursor: pointer; font-size: var(--f-s); }
+button.tile { display: inline-flex; flex-direction: column; align-items: center; gap: var(--s1); margin: var(--s1); padding: 6px; min-width: 96px; vertical-align: top; font: bold var(--f-s) var(--mono); color: var(--fg); background: var(--bg); border: 2px solid var(--line); }
+button.tile.small { gap: 0; margin: 3px; padding: 3px; min-width: 0; }
+.tile.on { outline: 3px solid var(--pick); }
+.tile.ok { outline: 2px solid var(--ok); }
+.tile.gone { cursor: default; opacity: 0.6; }
+
+/* The card: a box that asks or tells, in its tone. */
+.card { border: 2px solid var(--line); background: var(--bg); padding: var(--s4); }
+.card.ask { border-color: var(--gold); }
+.card.done { border-color: var(--muted); background: var(--panel); }
+.card.info { border-color: var(--accent); }
+.card.halt { border-color: var(--rec); background: var(--halt-ground); }
+
+/* The row: a compact card in a list, one line and a fold. */
+.row { border: 2px solid var(--panel); background: var(--panel); padding: var(--s1) var(--s2); }
+
+/* The panel: a region of the page. With .box it has an outline; its
+   .panel-body scrolls on its own under its .panel-head. */
+.panel { display: block; min-width: 0; }
+.panel[hidden] { display: none; }
+.panel.box { padding: 10px; border: 2px solid var(--line); }
+.panel-head { display: flex; align-items: center; gap: var(--s2); min-height: var(--h-m); }
+.panel-body { min-height: 0; overflow-y: auto; }
+
+/* The band: a label at the left edge and its words beside it, under a
+   rule. The one that is this pose's own has the pick edge. */
+.band { display: grid; grid-template-columns: var(--band-label, 26ch) 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--rule); }
+.band.plain { display: block; }
+.band > .label { font-size: var(--f-s); text-transform: uppercase; opacity: 0.8; border-left: 4px solid var(--grey-4); padding-left: 6px; }
+.band.own > .label { opacity: 1; font-weight: bold; border-left-color: var(--pick); }
+
+/* The tag: one or two words in a thin outline, in a tone. */
+.tag { font: bold var(--f-xs) var(--mono); padding: 0 var(--s1); border: 1px solid var(--muted); color: var(--muted); }
+.tag.ok { color: var(--ok); border-color: var(--ok); }
+.tag.warn { color: var(--warn); border-color: var(--warn); }
+.tag.ask { color: var(--gold); border-color: var(--gold); }
+.tag.work { color: var(--accent); border-color: var(--accent); }
+
+/* The field: where a person types or chooses. Prose is in the prose face
+   at 16px. */
+.field, select { font: var(--f-m) var(--mono); color: var(--fg); background: var(--bg); border: 2px solid var(--line); padding: 2px 6px; }
+select { font: bold var(--f-s) var(--mono); padding: 1px 4px; cursor: pointer; }
+.field.quiet { border-color: var(--muted); }
+.field.prose { font: 16px/1.5 var(--prose); padding: 6px 8px; }
+
+/* The ask: a question in the page with its buttons, in the warn tone. As
+   a line it has only the left edge, and strong it is bold. */
+.ask { display: block; margin: var(--s2) 0; padding: var(--s2); border: 2px solid var(--warn); }
+.ask .btn { margin-right: var(--s2); }
+.ask.line { margin: 6px 0; padding: 0 0 0 6px; border: 0; border-left: 4px solid var(--warn); }
+.ask.line.strong { font-weight: bold; }
+.ask[hidden] { display: none; }
+
+/* A picture drawn pixel for pixel, and the ground behind one with
+   see-through parts. */
+.px { image-rendering: pixelated; }
+.on-key { background: var(--key); }
+.tile[hidden], .seg[hidden] { display: none; }

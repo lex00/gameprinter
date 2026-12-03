@@ -55,7 +55,7 @@ export async function answerSound(id, what, words) {
 /** One clip's button: plays it from the start, or stops it. */
 function player(p, which, label) {
   if (which === "old" && p.kind === "role" && p.old_sha == null) {
-    const b = el("button", "snd-play snd-play-old snd-none", p.state === "open" ? "NO SOUND THERE YET" : "THERE WAS NONE BEFORE");
+    const b = el("button", "btn snd-play snd-play-old snd-none", p.state === "open" ? "NO SOUND THERE YET" : "THERE WAS NONE BEFORE");
     b.type = "button";
     b.tabIndex = -1;
     b.disabled = true;
@@ -67,7 +67,7 @@ function player(p, which, label) {
   const audio = el("audio", `snd-${which}`);
   audio.preload = "none";
   audio.src = `/api/sounds/${encodeURIComponent(p.id)}/${which}.wav`;
-  const b = el("button", `snd-play snd-play-${which}`, label);
+  const b = el("button", `btn snd-play snd-play-${which}`, label);
   b.type = "button";
   b.tabIndex = -1;
   b.title = which === "old" ? "Play the sound as it is in your game now" : "Play the sound with your agent's change";
@@ -160,8 +160,8 @@ export function soundCard(p, done = () => {}) {
     const row = el("div", "pic-row");
     row.append(
       words,
-      btn("ACCEPT", "pic-accept ask-yes", "Put the new sound in your game. You can put the old one back after.", () => answerSound(p.id, "accept", words.value.trim())),
-      btn("REJECT", "pic-reject ask-no", "Keep the sound you have. Your agent hears what you wrote in the box.", () => answerSound(p.id, "reject", words.value.trim())),
+      btn("ACCEPT", "btn primary pic-accept ask-yes", "Put the new sound in your game. You can put the old one back after.", () => answerSound(p.id, "accept", words.value.trim())),
+      btn("REJECT", "btn pic-reject ask-no", "Keep the sound you have. Your agent hears what you wrote in the box.", () => answerSound(p.id, "reject", words.value.trim())),
     );
     card.append(row);
   } else {
@@ -177,7 +177,7 @@ export function soundCard(p, done = () => {}) {
     card.append(says);
     if (p.state === "accepted") {
       card.append(pair(p));
-      card.append(btn("PUT THE OLD ONE BACK", "pic-undo", "Put the sound your game had before back in it", () => answerSound(p.id, "undo")));
+      card.append(btn("PUT THE OLD ONE BACK", "btn quiet pic-undo", "Put the sound your game had before back in it", () => answerSound(p.id, "undo")));
     }
     if (p.told_ms == null && p.state !== "stale") card.append(el("span", "muted pic-heard", "Your agent hears this when it looks next."));
   }

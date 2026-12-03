@@ -193,3 +193,15 @@ export function cutSentences(text, sentences) {
   }
   return out.trim();
 }
+
+/**
+ * The classes of a button of the pose editor (ui.css): `btn`, its kind and
+ * its size. A label that holds PAID is of the paid kind whatever was asked
+ * for, and no other label is, so what spends money looks it and nothing
+ * else does. `kind` is "", primary, danger, quiet or link; `size` is "", s
+ * or l.
+ */
+export function buttonClass(label, kind = "", size = "") {
+  const paid = /\bPAID\b/.test(String(label ?? ""));
+  return ["btn", paid ? "paid" : kind === "paid" ? "" : kind, size].filter(Boolean).join(" ");
+}

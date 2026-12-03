@@ -143,8 +143,8 @@ export function pictureCard(p, done = () => {}) {
     const row = el("div", "pic-row");
     row.append(
       words,
-      btn("ACCEPT", "pic-accept ask-yes", "Put the new picture in your theme. You can put the old one back after.", () => answer(p.id, "accept", words.value.trim())),
-      btn("REJECT", "pic-reject ask-no", "Keep the picture you have. Your agent hears what you wrote in the box.", () => answer(p.id, "reject", words.value.trim())),
+      btn("ACCEPT", "btn primary pic-accept ask-yes", "Put the new picture in your theme. You can put the old one back after.", () => answer(p.id, "accept", words.value.trim())),
+      btn("REJECT", "btn pic-reject ask-no", "Keep the picture you have. Your agent hears what you wrote in the box.", () => answer(p.id, "reject", words.value.trim())),
     );
     card.append(row);
   } else {
@@ -160,7 +160,7 @@ export function pictureCard(p, done = () => {}) {
     card.append(says);
     if (p.state === "accepted") {
       card.append(pair(p));
-      card.append(btn("PUT THE OLD ONE BACK", "pic-undo", "Put the picture your theme had before back in it", () => answer(p.id, "undo")));
+      card.append(btn("PUT THE OLD ONE BACK", "btn quiet pic-undo", "Put the picture your theme had before back in it", () => answer(p.id, "undo")));
     }
     if (p.told_ms == null && p.state !== "stale") card.append(el("span", "muted pic-heard", "Your agent hears this when it looks next."));
   }

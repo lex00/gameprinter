@@ -11,7 +11,7 @@
 //!
 //! | Route | What |
 //! |---|---|
-//! | `GET /` (and `/index.html`, the older page's address), `/screen.js`, `/screen.css`, `/nesplayer.js` | The page |
+//! | `GET /` (and `/index.html`, the older page's address), `/screen.js`, `/screen.css`, `/ui.css`, `/nesplayer.js` | The page |
 //! | `GET /gp_play.wasm`, `/rom` | The player and the ROM |
 //! | `GET /gp_controls.wasm`, `/controls.js`, `/shell-keys.js` | The controls the page and the screen page read their keys and gamepads through (docs/controls.md): the module beside the player, or `$GP_CONTROLS_WASM`, and the public page's scripts |
 //! | `GET /api/session` | The open session's state ([`Session::state`]) |
@@ -1083,6 +1083,9 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             }
         }
         ("GET" | "HEAD", "/screen.css") => page("screen.css", "text/css; charset=utf-8"),
+        // The shared looks every page loads first (docs/mechanic-page.md,
+        // "Shared looks").
+        ("GET" | "HEAD", "/ui.css") => page("ui.css", "text/css; charset=utf-8"),
         ("GET" | "HEAD", "/api/screen") => screen_state(s),
         ("POST", "/api/screen") => {
             let v: Value = serde_json::from_slice(&req.body)?;
