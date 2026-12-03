@@ -3021,22 +3021,25 @@ mod tests {
     /// that runs one test fewer than it should, and `ctl/unlisted` has
     /// cargo hand the runner a binary its JSON leaves out. The stand-in
     /// cargo adds each call to `<times>/cargo-calls` (whether the caller
-    /// held the build lock for it, then its arguments), sleeps
-    /// `ctl/cargo-SUB-sleep` seconds in its command SUB, and fails its
+    /// held the build lock for it, then its arguments), waits in its
+    /// command SUB until the command `ctl/cargo-SUB-after` names has been
+    /// called (`<times>/cargo-SUB.alone` after 5 min without it), and fails its
     /// build, clippy or test build with `ctl/build-fails`,
     /// `ctl/clippy-fails` or `ctl/test-build-fails`. With
     /// `ctl/tests-own-gp` its `test --no-run` leaves a gp of other bytes
     /// where `build` writes gp, as cargo does when the two resolve a
     /// dependency apart. Each binary adds
     /// how many are running to `<times>/at-once`; with `ctl/pair` it waits
-    /// for a second run to start (`<times>/pair.alone` after 30 s without
+    /// for a second run to start (`<times>/pair.alone` after 5 min without
     /// one); one named in `ctl/serial` leaves `<times>/serial.overlap` when
     /// another named there is running. The
     /// repo has one slow test, `a_slow_one`. The just stand-in leaves
     /// GP_GATE_RUNS_TESTS and GP_GATE_RUN in `<target>/just-seen`, and the
     /// gp it was handed (`target/fastdev/gp`, the patched build) in
     /// `<times>/just-gp` and its $GP_CLIPPY_TARGET_DIR in
-    /// `<times>/just-clippy-target`.
+    /// `<times>/just-clippy-target`. Each test binary adds its process ID
+    /// to `<times>/test.pids` when it starts, a line each, before it writes
+    /// `<times>/test.start`.
     fn gate_rig(root: &Path) -> Cx {
         let c = cx(root);
         fs::create_dir_all(&c.repo).unwrap();
@@ -3064,11 +3067,12 @@ mod tests {
         fs::create_dir_all(&times).unwrap();
         // `ctl/meet`: each lane, once started, waits until both have
         // started (just check, a cargo test run), so the lanes end only if
-        // they ran at once. One that waits 30 s without the other leaves
-        // NAME.alone and goes on.
+        // they ran at once. One that waits 5 min without the other leaves
+        // NAME.alone and goes on: long enough that a busy machine does not
+        // reach it, and a test that finds NAME.alone fails.
         let meet = |me: &str| {
             format!(
-                "if [ -f '{ctl}/meet' ]; then n=0; while [ ! -f '{times}/just.start' ] || [ ! -f '{times}/test.start' ]; do n=$((n+1)); if [ $n -gt 300 ]; then : > '{times}/{me}.alone'; break; fi; sleep 0.1; done; fi",
+                "if [ -f '{ctl}/meet' ]; then n=0; while [ ! -f '{times}/just.start' ] || [ ! -f '{times}/test.start' ]; do n=$((n+1)); if [ $n -gt 3000 ]; then : > '{times}/{me}.alone'; break; fi; sleep 0.1; done; fi",
                 ctl = ctl.display(),
                 times = times.display()
             )
@@ -3082,13 +3086,13 @@ me=$(basename "$0")
 me=${{me%-0a1b}}
 if [ "$1" = --list ]; then printf '%s::one: test\n%s::two: test\n' "$me" "$me"; exit 0; fi
 echo "$me|${{GP_SLOW_TESTS:-}}|${{GP_GAMES_DIR:-}}|$(pwd -P)|${{CARGO_PKG_NAME:-}}" >> '{times}/ran'
-echo $$ > '{times}/test.pid'
+echo $$ >> '{times}/test.pids'
 date +%s > '{times}/test.start'
 {meet_test}
 mkdir -p '{times}/running'
 : > "{times}/running/$me"
 ls '{times}/running' | wc -l >> '{times}/at-once'
-if [ -f '{ctl}/pair' ]; then n=0; while [ "$(wc -l < '{times}/ran')" -lt 2 ]; do n=$((n+1)); if [ $n -gt 300 ]; then : > '{times}/pair.alone'; break; fi; sleep 0.1; done; fi
+if [ -f '{ctl}/pair' ]; then n=0; while [ "$(wc -l < '{times}/ran')" -lt 2 ]; do n=$((n+1)); if [ $n -gt 3000 ]; then : > '{times}/pair.alone'; break; fi; sleep 0.1; done; fi
 serial=0
 case " $(cat '{ctl}/serial' 2>/dev/null) " in *" $me "*) serial=1 ;; esac
 if [ $serial = 1 ]; then mkdir '{times}/serial-now' 2>/dev/null || : > '{times}/serial.overlap'; fi
@@ -3123,7 +3127,7 @@ echo "test result: ok. $ran passed; 0 failed; 0 ignored; 0 measured; $out filter
 prev=''
 for a in "$@"; do [ "$prev" = --target-dir ] && CARGO_TARGET_DIR=$a; prev=$a; done
 echo "${{GP_CARGO_LOCK_HELD:-0}} $*" >> '{times}/cargo-calls'
-[ -f "{ctl}/cargo-$1-sleep" ] && sleep "$(cat "{ctl}/cargo-$1-sleep")"
+if [ -f "{ctl}/cargo-$1-after" ]; then n=0; while ! grep -q "^[^ ]* $(cat "{ctl}/cargo-$1-after") " '{times}/cargo-calls'; do n=$((n+1)); if [ $n -gt 3000 ]; then : > "{times}/cargo-$1.alone"; break; fi; sleep 0.1; done; fi
 if [ "$1" = clippy ] && [ -f '{ctl}/clippy-fails' ]; then echo 'error: a lint says no' >&2; exit 101; fi
 if [ "$1" = build ] && [ -f '{ctl}/build-fails' ]; then echo 'error: gp does not build' >&2; exit 101; fi
 if [ "$1" = test ]; then
@@ -3177,8 +3181,8 @@ mv "$out.new" "$out"
                 runner = root.join("logs/test-binaries.py").display(),
             ),
         );
-        // just check: `ctl/just-fails` fails it after 0.2 s, `ctl/just-sleep`
-        // holds it.
+        // just check: `ctl/just-fails` fails it 0.2 s after `ctl/meet`'s
+        // wait, if that is on; `ctl/just-sleep` holds it.
         script(
             &locked.join("just"),
             &format!(
@@ -3895,7 +3899,7 @@ date +%s > '{times}/just.end'
         assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
         assert!(
             stamp(&c, "pair.alone").is_none(),
-            "a binary waited 30 s and no other started: they ran one after another"
+            "a binary waited 5 min and no other started: they ran one after another"
         );
         assert_eq!(most_at_once(&c), 2, "{:?}", stamp(&c, "at-once"));
         assert_eq!(ran(&c).len(), 6);
@@ -4472,7 +4476,10 @@ print("held")
     fn a_checked_tree_is_compiled_at_once_under_one_hold_of_the_build_lock() {
         let dir = tempfile::tempdir().unwrap();
         let c = gate_rig(dir.path());
-        switch(&c, "cargo-test-sleep", "0.5");
+        // The tests' build ends only once clippy has been called, so
+        // clippy's call comes before gp's build, which follows the tests',
+        // by that wait and by no clock.
+        switch(&c, "cargo-test-after", "clippy");
         let lock_file = || {
             fs::create_dir_all(c.home.join("work")).unwrap();
             fs::OpenOptions::new()
@@ -4518,11 +4525,15 @@ print("held")
         let test_build = format!(
             "test --target-dir {target} --jobs 6 -q --workspace --profile fastdev --no-run"
         );
-        // The tests' build sleeps half a second: clippy started beside it,
+        // The tests' build waited for clippy's call: clippy started beside it,
         // in its own folder, and gp's build, in the tests' folder, after it.
         assert_eq!(held.len(), 3, "{calls:?}");
         assert!(held[..2].contains(&test_build.as_str()), "{held:?}");
         assert!(held[..2].contains(&clippy.as_str()), "{held:?}");
+        assert!(
+            stamp(&c, "cargo-test.alone").is_none(),
+            "the tests' build waited 5 min and clippy was not called beside it"
+        );
         assert_eq!(held[2], build);
         // The lanes' own calls came after the three and hold nothing.
         let last_held = calls.iter().rposition(|(held, _, _)| *held).unwrap();
@@ -4864,50 +4875,87 @@ print("held")
         for n in ["just", "test"] {
             assert!(
                 stamp(&c, &format!("{n}.alone")).is_none(),
-                "{n} waited 30 s and the other lane didn't start: they ran one after the other"
+                "{n} waited 5 min and the other lane didn't start: they ran one after the other"
             );
         }
     }
 
-    /// A lane that fails stops the other at once: just check fails after
-    /// 0.2 s while a test run would take 30.
+    /// Fails if a lane of a test with `ctl/meet` on waited alone: then the
+    /// other lane had not started when this one went on, and the test's
+    /// order did not hold.
+    fn lanes_met(c: &Cx) {
+        for n in ["just", "test"] {
+            assert!(
+                stamp(c, &format!("{n}.alone")).is_none(),
+                "{n} waited 5 min and the other lane didn't start"
+            );
+        }
+    }
+
+    /// A lane that fails stops the other: just check fails once a test
+    /// binary runs, and the test runs that had started are gone when the
+    /// gate ends. The order is held by `ctl/meet` and by no clock: just
+    /// check waits for a test binary's start stamp before it fails, so
+    /// there is always a started test run to stop, also on a machine where
+    /// the tests lane is slow to start (GitHub issue 126). Not stopped, a
+    /// test binary would sleep its 10 min and write test.end, which is far
+    /// longer than a gate takes to stop a lane and bounds nothing else.
     #[test]
     fn the_first_failing_lane_stops_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let c = gate_rig(dir.path());
+        switch(&c, "meet", "");
         switch(&c, "just-fails", "");
-        switch(&c, "test-sleep", "30");
+        switch(&c, "test-sleep", "600");
         let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
         let o = dry_run(&c, &patch);
         assert_eq!(o.json["verdict"], "FAIL", "{}", o.text);
         assert_eq!(o.json["phase"], "just check", "{}", o.text);
-        // Not stopped, a test run would have slept its 30 s and written
-        // test.end before the gate ended; no clock bound is needed.
+        lanes_met(&c);
         assert!(stamp(&c, "test.end").is_none(), "the tests were stopped");
-        // just check fails after 0.2 s, which on a slow machine is before
-        // the tests lane has started its first test binary: then there is
-        // no test.pid and nothing of the test run to find alive.
-        if let Some(pid) = stamp(&c, "test.pid") {
-            let alive = Command::new("kill")
-                .args(["-0", pid.trim()])
-                .status()
-                .unwrap()
-                .success();
-            assert!(!alive, "the test run {pid} is gone");
+        // Every test binary that started wrote its process ID before the
+        // start stamp just check waited for, so there is at least one.
+        let pids = stamp(&c, "test.pids").expect("a test binary had started");
+        let pids: Vec<&str> = pids.split_whitespace().collect();
+        assert!(!pids.is_empty(), "a test binary had started");
+        // The gate waits for the lane's first process and signals the rest
+        // of its group, so a test binary may take a moment more to end. The
+        // 2 min are for that moment on a busy machine.
+        let t = std::time::Instant::now();
+        for pid in pids {
+            let alive = || {
+                Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            while alive() {
+                assert!(t.elapsed().as_secs() < 120, "the test run {pid} lives");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
 
-    /// A failing test stops just check.
+    /// A failing test stops just check. The order is held by `ctl/meet`
+    /// and by no clock: the failing test binary waits for just check to
+    /// have started before it fails, so there is a running just check to
+    /// stop. Not stopped, just check would sleep its 10 min and write
+    /// just.end. With a sleep of 30 s the test failed on a busy machine
+    /// (GitHub issue 126): the tests lane took longer than that to reach
+    /// its failing binary, so just check had ended by itself.
     #[test]
     fn a_failing_test_stops_check_early() {
         let dir = tempfile::tempdir().unwrap();
         let c = gate_rig(dir.path());
-        switch(&c, "just-sleep", "30");
+        switch(&c, "meet", "");
+        switch(&c, "just-sleep", "600");
         let patch = patch_of(&c, "tool.txt", "a failing test\n");
         let o = dry_run(&c, &patch);
         assert_eq!(o.json["phase"], "tests", "{}", o.text);
-        // Not stopped, just check would have slept its 30 s and written
-        // just.end before the gate ended.
+        lanes_met(&c);
+        assert!(stamp(&c, "just.start").is_some(), "just check had started");
         assert!(stamp(&c, "just.end").is_none(), "just check was stopped");
     }
 

@@ -2549,12 +2549,17 @@ mod tests {
         let waits = crate::lock_wait::dir(dir.path());
         std::fs::create_dir_all(&waits).unwrap();
         // It waits 4 s for "the lock", closes its record (to the second)
-        // and works 0.2 s; the limit is 2 s.
+        // and works 0.2 s; the limit is 2 s. It writes its record beside
+        // it and moves it into place, as a gate does (lock_wait's write):
+        // written in place, the record was once read empty in the moment
+        // of its closing, 4 s in, which is when the limit and the 2 s
+        // counted so far are up and the record is read again, and the run
+        // was stopped as one with no record (GitHub issue 126).
         let script = format!(
-            "f='{w}/s1.'$$'.0.json'; \
-             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":null}}' > \"$f\"; \
+            "f='{w}/s1.'$$'.0.json'; t='{w}/s1.'$$'.0.tmp'; \
+             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":null}}' > \"$t\"; mv \"$t\" \"$f\"; \
              sleep 4; \
-             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":'$(date +%s)'000}}' > \"$f\"; \
+             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":'$(date +%s)'000}}' > \"$t\"; mv \"$t\" \"$f\"; \
              sleep 0.2; echo done",
             w = waits.display()
         );
@@ -2566,66 +2571,101 @@ mod tests {
         let r = run_limited(sh(&script), Duration::from_secs(2)).unwrap();
         assert!(!r.timed_out, "{r:?}");
         assert_eq!((r.code, r.stdout.as_slice()), (Some(0), &b"done\n"[..]));
-        // A run with no record of a wait runs out its two seconds.
-        let r = run_limited(sh("sleep 4; echo done"), Duration::from_secs(2)).unwrap();
+        // A run with no record of a wait runs out its two seconds. Its
+        // sleep ends only by being stopped, however late the stop comes.
+        let r = run_limited(sh("sleep 600; echo done"), Duration::from_secs(2)).unwrap();
         assert!(r.timed_out, "{r:?}");
     }
 
+    /// A command past its time limit is stopped with the child it started,
+    /// no sooner than the limit, and what it printed before is kept.
+    ///
+    /// The limit counts from the command's start, so the test cannot hold
+    /// the order "the script has printed, then the limit is up" on the
+    /// limit's side. The script had not printed after 5 s, and the reply's
+    /// stdout was empty (GitHub issue 126): macOS checks a new executable
+    /// file the first time it is run, and with many tests writing scripts
+    /// and running them that first run took 10 to 21 s where the second
+    /// took none. So the script is run once before the limited run, where
+    /// it only exits, and the wait for the system's check is over before
+    /// the limit starts. The script also says when it is ready, by a file
+    /// it writes after its last line of output, and a run stopped before
+    /// that file is there is made again with twice the limit. Every run
+    /// must be stopped, and after its limit; the run that was ready is the
+    /// one read in full. There is no bound on how late a stop may come.
     #[test]
     fn a_command_past_its_time_limit_is_stopped() {
-        let dir = tempfile::tempdir().unwrap();
-        // It starts a child of its own, which must stop with it. Each
-        // writes its process ID first, so the test can look for both after.
-        // The limit (5 s) is far beyond what a shell needs to start even on
-        // a loaded machine, and far short of the sleeps (120 s): a limit of
-        // 1 s once failed when the script hadn't printed yet.
-        let pids = dir.path().join("pids");
-        let gp = fake_gp(
-            dir.path(),
-            &format!(
-                "echo $$ > '{p}'; sleep 120 & echo $! >> '{p}'; echo started; sleep 120",
-                p = pids.display()
-            ),
-        );
-        let c = config(dir.path(), &gp);
-        let started = Instant::now();
-        let r = call(&c, json!({"command": "env", "timeout_s": 5}));
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "{:?}",
-            started.elapsed()
-        );
-        assert!(r.is_error);
-        assert!(
-            r.json["timed_out"].as_str().unwrap().contains("after 5 s"),
-            "{}",
-            r.json
-        );
-        assert_eq!(r.json["timeout_s"], 5);
-        assert_eq!(r.json["stdout"], "started\n");
-        assert_eq!(r.json["exit"], Value::Null);
-        // The command and its child are gone (a stopped child may linger a
-        // moment as a zombie until it is reaped).
-        let list = std::fs::read_to_string(&pids).unwrap();
-        let ids: Vec<&str> = list.split_whitespace().collect();
-        assert_eq!(ids.len(), 2, "{list}");
-        let alive = |id: &str| {
-            Command::new("ps")
-                .args(["-o", "stat=", "-p", id])
-                .output()
-                .map(|o| {
-                    let st = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-                    !st.is_empty() && !st.starts_with('Z')
-                })
-                .unwrap_or(false)
-        };
-        let t0 = Instant::now();
-        while ids.iter().any(|id| alive(id)) {
-            assert!(
-                t0.elapsed() < Duration::from_secs(10),
-                "still running: {list}"
+        let mut limit = 5_u64;
+        loop {
+            let dir = tempfile::tempdir().unwrap();
+            // It starts a child of its own, which must stop with it. Each
+            // writes its process ID first, so the test can look for both
+            // after. The sleeps (10 min) end only by being stopped.
+            let (pids, ready) = (dir.path().join("pids"), dir.path().join("ready"));
+            let gp = fake_gp(
+                dir.path(),
+                &format!(
+                    "[ \"$1\" = --first-run ] && exit 0; echo $$ > '{p}'; sleep 600 & echo $! >> '{p}'; echo started; : > '{r}'; sleep 600",
+                    p = pids.display(),
+                    r = ready.display()
+                ),
             );
-            std::thread::sleep(Duration::from_millis(50));
+            assert!(
+                Command::new(&gp)
+                    .arg("--first-run")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let c = config(dir.path(), &gp);
+            let started = Instant::now();
+            let r = call(&c, json!({"command": "env", "timeout_s": limit}));
+            let took = started.elapsed();
+            assert!(took >= Duration::from_secs(limit), "{took:?} of {limit} s");
+            assert!(r.is_error);
+            assert!(
+                r.json["timed_out"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("after {limit} s")),
+                "{}",
+                r.json
+            );
+            assert_eq!(r.json["timeout_s"], limit);
+            assert_eq!(r.json["exit"], Value::Null);
+            if !ready.exists() {
+                // Stopped before it had printed: this run says nothing of
+                // what a stopped command leaves.
+                assert!(limit < 300, "the script was not ready after {limit} s");
+                limit *= 2;
+                continue;
+            }
+            assert_eq!(r.json["stdout"], "started\n");
+            // The command and its child are gone (a stopped child may linger
+            // a moment as a zombie until it is reaped). The 2 min are for
+            // that moment on a busy machine.
+            let list = std::fs::read_to_string(&pids).unwrap();
+            let ids: Vec<&str> = list.split_whitespace().collect();
+            assert_eq!(ids.len(), 2, "{list}");
+            let alive = |id: &str| {
+                Command::new("ps")
+                    .args(["-o", "stat=", "-p", id])
+                    .output()
+                    .map(|o| {
+                        let st = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+                        !st.is_empty() && !st.starts_with('Z')
+                    })
+                    .unwrap_or(false)
+            };
+            let t0 = Instant::now();
+            while ids.iter().any(|id| alive(id)) {
+                assert!(
+                    t0.elapsed() < Duration::from_secs(120),
+                    "still running: {list}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            break;
         }
     }
 
