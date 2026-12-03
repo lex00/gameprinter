@@ -6086,6 +6086,118 @@ mod tests {
         assert_eq!(nothing_made(&run), before);
     }
 
+    /// GitHub issue 125: a row queued asking you with a clip, a plain
+    /// sentence and no say is in the reply YOUR TURN reads, its sentence
+    /// the question in its talk as `gp mechanic say` writes one; a row
+    /// queued with another status is as before, in no session and not in
+    /// the reply.
+    #[test]
+    fn a_row_queued_asking_with_a_clip_is_in_the_reply_your_turn_reads() {
+        use crate::mechanic::{MechanicCmd, RowChange, queue, run};
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let p = &srv.paths;
+        let listed = |m: &str| -> Option<Value> {
+            let (st, body) = get(&srv, "/api/screen/clips");
+            assert_eq!(st, 200, "{body}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            v["mechanics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .cloned()
+        };
+        let row = |m: &str| -> Value {
+            read_queue(&srv.queue_file().unwrap())
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap()
+        };
+        let clip = json!({"mechanic": "walk", "n": 1, "from": 10, "to": 40, "look": "game"});
+        let words = "Does the grab at the ledge look right to you?";
+        let asking = RowChange {
+            status: Some("asking you"),
+            note: Some("the grab's frames are drawn from the clip"),
+            plain: Some(words),
+            clip: Some(&clip),
+            measure_needed: Some("the person's yes on the look"),
+            ..RowChange::blank()
+        };
+        let o = queue(p, "mosshop", Some("ledge-grab"), &asking).unwrap();
+        assert!(o.text.contains("\nasked: "), "{}", o.text);
+        assert_eq!(o.json["asked_turn"], 1);
+        let l = listed("ledge-grab").expect("the row is listed");
+        assert_eq!(l["talk"].as_array().unwrap().len(), 1, "{l}");
+        assert_eq!(l["talk"][0]["text"], words);
+        assert_eq!(l["talk"][0]["by"], "agent");
+        assert_eq!(l["waiting_for"], "player");
+        assert_eq!(row("ledge-grab")["status"], "asking you");
+        assert_eq!(row("ledge-grab")["clip"], clip);
+        // The turn is the one gp mechanic say writes for the same words.
+        run(
+            &MechanicCmd::Say {
+                game: "mosshop".into(),
+                mechanic: "fireball-moves".into(),
+                text: words.into(),
+                choices: vec![],
+                show: None,
+                frame: None,
+                against: None,
+                judge: false,
+                measure: false,
+                decide: String::new(),
+                games: None,
+                facts: vec![],
+            },
+            p,
+        )
+        .unwrap();
+        let bare = |mut t: Value| {
+            t.as_object_mut().unwrap().remove("at_ms");
+            t
+        };
+        let said = listed("fireball-moves").unwrap()["talk"][0].clone();
+        assert_eq!(bare(l["talk"][0].clone()), bare(said));
+        // Set asking again: the talk has its question, and gets no other.
+        let o = queue(p, "mosshop", Some("ledge-grab"), &asking).unwrap();
+        assert!(!o.text.contains("asked:"), "{}", o.text);
+        assert_eq!(
+            listed("ledge-grab").unwrap()["talk"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        // Another status with the same clip and sentence: the row as the
+        // call wrote it, no session and no place in the reply.
+        let next = RowChange {
+            status: Some("next"),
+            ..asking
+        };
+        let o = queue(p, "mosshop", Some("wall-slide"), &next).unwrap();
+        assert!(!o.text.contains("asked:"), "{}", o.text);
+        assert!(o.json.get("asked_turn").is_none());
+        assert!(!Session::exists(p, "mosshop", "wall-slide").unwrap());
+        assert!(listed("wall-slide").is_none());
+        let r = row("wall-slide");
+        assert_eq!((&r["status"], &r["plain"]), (&json!("next"), &json!(words)));
+        // Asking with a clip and no sentence: nothing to ask with, and the
+        // reply says how to ask.
+        let mute = RowChange {
+            plain: None,
+            ..asking
+        };
+        let o = queue(p, "mosshop", Some("rope-swing"), &mute).unwrap();
+        assert!(
+            o.text.contains("gp mechanic say mosshop rope-swing"),
+            "{}",
+            o.text
+        );
+        assert!(!Session::exists(p, "mosshop", "rope-swing").unwrap());
+        assert!(listed("rope-swing").is_none());
+    }
+
     fn server(d: &Path) -> Server {
         let p = paths(d);
         let repo = d.join("repo");

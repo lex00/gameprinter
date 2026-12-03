@@ -443,8 +443,11 @@ fn remember(run: &Path, layer: &str, text: &str, who: &str) -> Result<(), String
         .append(true)
         .open(&f)
         .map_err(|e| format!("{}: {e}", f.display()))?;
-    let line = serde_json::to_string(&v).map_err(|e| e.to_string())?;
-    writeln!(out, "{line}").map_err(|e| format!("writing {}: {e}", f.display()))
+    // The line and its newline in one write, so a line another process
+    // appends at the same time is never inside it (local file systems).
+    let line = serde_json::to_string(&v).map_err(|e| e.to_string())? + "\n";
+    out.write_all(line.as_bytes())
+        .map_err(|e| format!("writing {}: {e}", f.display()))
 }
 
 /// The text a layer key ([`Version::layer`]) holds now.

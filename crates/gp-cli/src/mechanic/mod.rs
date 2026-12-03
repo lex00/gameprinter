@@ -1583,6 +1583,40 @@ struct RowChange<'a> {
     under_step: bool,
 }
 
+#[cfg(test)]
+impl RowChange<'static> {
+    /// A change of nothing, for a test to set its fields on.
+    fn blank() -> Self {
+        RowChange {
+            status: None,
+            note: None,
+            plain: None,
+            worker: None,
+            known: &[],
+            reads: &[],
+            opens: &[],
+            out_of_scope: None,
+            in_scope: false,
+            repo: None,
+            clip: None,
+            no_clip: false,
+            target: None,
+            no_target: false,
+            measure_needed: None,
+            waits_on: None,
+            parked: None,
+            blocker: None,
+            no_wait: false,
+            iterating: None,
+            iterating_on: &[],
+            no_iterating: false,
+            batch: None,
+            games: None,
+            under_step: false,
+        }
+    }
+}
+
 /// What a park puts in front of a row's note: "Parked: WHY. ".
 fn parked_words(why: &str) -> String {
     format!("Parked: {}. ", why.trim().trim_end_matches('.'))
@@ -1825,6 +1859,50 @@ fn clip_words(cl: &Value) -> String {
         s.push_str(&format!(", in {l}"));
     }
     s
+}
+
+/// What [`ask_in_talk`] did for a row set asking.
+enum Asked {
+    /// Nothing to do: the row doesn't ask with a clip, or its talk has a
+    /// turn already.
+    No,
+    /// The row has no sentence (`plain`) to ask with.
+    NoWords,
+    /// The sentence went in the talk as this turn.
+    Turn(usize),
+}
+
+/// A row that `gp mechanic queue` set asking you, with a clip and no turn
+/// in its talk, asks in its talk: its session is made from the row when it
+/// has none and its plain sentence is the agent's turn, as `gp mechanic
+/// say GAME ROW SENTENCE` writes it. The page lists a row's question from
+/// its talk, and `api/screen/clips` lists no row without a session, so a
+/// row queued asking with a clip and no say never showed under YOUR TURN
+/// (GitHub issue 125). A row asking on its card alone is left: the page
+/// shows the card.
+fn ask_in_talk(paths: &Paths, game: &str, m: &str) -> Result<Asked> {
+    let row = read_queue(&queue_file(paths, game)?)
+        .into_iter()
+        .find(|r| r["mechanic"] == json!(m));
+    let Some(row) = row.filter(|r| r["status"] == json!("asking you") && r.get("clip").is_some())
+    else {
+        return Ok(Asked::No);
+    };
+    if Session::exists(paths, game, m)? && !Session::open(paths, game, m)?.turns()?.is_empty() {
+        return Ok(Asked::No);
+    }
+    let Some(plain) = row["plain"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(Asked::NoWords);
+    };
+    let none: &[String] = &[];
+    let s = Session::open_or_make(paths, game, m)?;
+    let n = s.turn(json!({"by": "agent", "text": plain, "choices": none,
+        "show": null, "against": null, "facts": none}))?;
+    Ok(Asked::Turn(n))
 }
 
 fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Result<Outcome> {
@@ -2138,6 +2216,17 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             }
             Ok(())
         })?;
+        // A row set asking with a clip and nothing in its talk gets its
+        // sentence there as the question (GitHub issue 125).
+        let asked = match c.status {
+            Some("asking you") => ask_in_talk(paths, game, m)?,
+            _ => Asked::No,
+        };
+        if let Asked::NoWords = asked {
+            hint = Some(format!(
+                "{m} asks the person with a clip and no question in its talk, so the page doesn't list it under YOUR TURN: give the row its sentence (--plain WORDS) with the status, or ask with gp mechanic say {game} {m} WORDS"
+            ));
+        }
         // On filing or changing a row: whether the loop's runner takes it,
         // and if not exactly why (crate::loop_cmd::runner_takes, by the
         // runner's own notion of open and taken).
@@ -2169,13 +2258,17 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             format!("\nchanged: {}", names.join(", "))
         });
         text.push_str(&format!("\nrunner: {runner_says}"));
+        let mut v = json!({"row": row, "changed": changed, "runner": runner_says, "hint": hint});
+        if let Asked::Turn(n) = asked {
+            text.push_str(&format!(
+                "\nasked: the row's sentence is turn {n} of its talk, the question the page lists under YOUR TURN"
+            ));
+            v["asked_turn"] = json!(n);
+        }
         if let Some(h) = &hint {
             text.push_str(&format!("\nhint: {h}"));
         }
-        return Ok(Outcome::ok(
-            json!({"row": row, "changed": changed, "runner": runner_says, "hint": hint}),
-            text,
-        ));
+        return Ok(Outcome::ok(v, text));
     }
     let mut q = scores::scored_queue(&paths.home, game);
     // The target as this call's games checkout measures it.

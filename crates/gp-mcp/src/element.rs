@@ -1625,13 +1625,16 @@ pub fn add_candidate(
     }
     c.round = have.iter().map(|x| x.round).max().unwrap_or(0) + 1;
     let f = candidates_path(src, id);
-    let line = serde_json::to_string(&c).map_err(|e| e.to_string())?;
+    // The line and its newline in one write, so a line another process
+    // appends at the same time is never inside it (local file systems).
+    let line = serde_json::to_string(&c).map_err(|e| e.to_string())? + "\n";
     let mut out = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&f)
         .map_err(|e| format!("{}: {e}", f.display()))?;
-    writeln!(out, "{line}").map_err(|e| format!("writing {}: {e}", f.display()))?;
+    out.write_all(line.as_bytes())
+        .map_err(|e| format!("writing {}: {e}", f.display()))?;
     Ok(c)
 }
 

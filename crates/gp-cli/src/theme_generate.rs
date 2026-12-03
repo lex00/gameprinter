@@ -1509,6 +1509,29 @@ pub struct Ledger {
     file: PathBuf,
     attempts: BTreeMap<String, BTreeMap<u32, Attempt>>,
     spent: u32,
+    /// The file ended in a line with no newline when it was read.
+    unfinished: bool,
+}
+
+/// What a ledger's text holds: the lines that read, the numbers (from 1)
+/// of the lines that don't, and whether the text ends in a line with no
+/// newline. Such a tail is unfinished: a run was killed while it wrote
+/// it, or another run is writing it now. It is left out and is not among
+/// the unreadable lines, whatever it holds.
+fn ledger_lines(text: &str) -> (Vec<Entry>, Vec<usize>, bool) {
+    let unfinished = !text.is_empty() && !text.ends_with('\n');
+    let whole = text.lines().count() - usize::from(unfinished);
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    for (n, line) in text.lines().take(whole).enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Entry>(line) {
+            Ok(e) => good.push(e),
+            Err(_) => bad.push(n + 1),
+        }
+    }
+    (good, bad, unfinished)
 }
 
 impl Ledger {
@@ -1517,19 +1540,17 @@ impl Ledger {
             file: file.to_owned(),
             attempts: BTreeMap::new(),
             spent: 0,
+            unfinished: false,
         };
         if let Ok(text) = fs::read_to_string(file) {
-            for (n, line) in text.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                // A line cut short by a kill is the last; it is left out.
-                let Ok(e) = serde_json::from_str::<Entry>(line) else {
-                    eprintln!("ledger line {} unreadable, left out", n + 1);
-                    continue;
-                };
-                l.apply(&e);
+            let (good, bad, unfinished) = ledger_lines(&text);
+            for n in bad {
+                eprintln!("ledger line {n} unreadable, left out");
             }
+            for e in &good {
+                l.apply(e);
+            }
+            l.unfinished = unfinished;
         }
         Ok(l)
     }
@@ -1562,6 +1583,12 @@ impl Ledger {
     }
 
     /// Appends a line, synced to disk before the call it records is made.
+    /// The line and its newline go in one write on a file opened for
+    /// append, so a line of another run at the same time is before it or
+    /// after it and never inside it. That holds on the local file systems
+    /// gp runs on, for writes of a line's size (a few kB); a network file
+    /// system may not keep it. After a tail with no newline the first
+    /// line starts with one, so it is not joined to the tail.
     fn write(&mut self, mut e: Entry) -> Result<()> {
         self.apply(&e);
         e.spent = self.spent;
@@ -1569,7 +1596,11 @@ impl Ledger {
             .create(true)
             .append(true)
             .open(&self.file)?;
-        writeln!(f, "{}", serde_json::to_string(&e)?)?;
+        let mut line = String::from(if self.unfinished { "\n" } else { "" });
+        line.push_str(&serde_json::to_string(&e)?);
+        line.push('\n');
+        f.write_all(line.as_bytes())?;
+        self.unfinished = false;
         f.sync_data()?;
         Ok(())
     }
@@ -5701,6 +5732,109 @@ mod tests {
         let last: Entry =
             serde_json::from_str(fs::read_to_string(&f).unwrap().lines().last().unwrap()).unwrap();
         assert_eq!(last.spent, 20);
+    }
+
+    /// GitHub issue 118: several runs append to one ledger at once, as
+    /// several generates of one run folder do, and every line is whole.
+    #[test]
+    fn lines_appended_from_many_threads_at_once_are_each_whole() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        let size = |w: usize, n: usize| 300 + (w * 211 + n * 17) % 1700;
+        let go = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for w in 0..8usize {
+                let (f, go) = (&f, &go);
+                s.spawn(move || {
+                    let mut l = Ledger::open(f).unwrap();
+                    go.wait();
+                    for n in 0..200usize {
+                        l.write(Entry {
+                            event: "stopped".into(),
+                            call: format!("w{w}"),
+                            attempt: n as u32,
+                            note: Some(format!("{w}").repeat(size(w, n))),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&f).unwrap();
+        let (good, bad, unfinished) = ledger_lines(&text);
+        assert_eq!((bad, unfinished), (vec![], false));
+        assert_eq!(text.lines().count(), 1600, "no line joined or split");
+        let mut next = [0usize; 8];
+        for e in &good {
+            let w: usize = e.call[1..].parse().unwrap();
+            // A writer's lines are in its order, each with all its bytes.
+            assert_eq!(e.attempt as usize, next[w], "{}", e.call);
+            assert_eq!(
+                e.note.as_deref(),
+                Some(format!("{w}").repeat(size(w, next[w])).as_str())
+            );
+            next[w] += 1;
+        }
+        assert_eq!(next, [200; 8]);
+    }
+
+    /// GitHub issue 118: a last line with no newline is an unfinished
+    /// tail, left out and counted apart from the unreadable lines; a line
+    /// before it that doesn't read is still named by its number.
+    #[test]
+    fn an_unfinished_tail_is_left_out_apart_and_a_bad_middle_line_is_named() {
+        let line = |event: &str, est: u32| {
+            format!("{{\"event\":\"{event}\",\"key\":\"c@1\",\"credits_est\":{est}}}\n")
+        };
+        let whole = line("submitting", 20);
+        // No text, and a text of whole lines.
+        assert!(matches!(ledger_lines(""), (g, b, false) if g.is_empty() && b.is_empty()));
+        let (good, bad, tail) = ledger_lines(&whole);
+        assert_eq!((good.len(), bad, tail), (1, vec![], false));
+        // A tail cut short: left out, no unreadable line.
+        let (good, bad, tail) = ledger_lines(&format!("{whole}{{\"event\":\"subm"));
+        assert_eq!((good.len(), bad, tail), (1, vec![], true));
+        // A tail that reads and has no newline is as unfinished.
+        let (good, bad, tail) = ledger_lines(&format!("{whole}{}", whole.trim_end()));
+        assert_eq!((good.len(), bad, tail), (1, vec![], true));
+        // A bad line in the middle is named; so is a bad last line that
+        // has its newline.
+        let (good, bad, tail) = ledger_lines(&format!("{whole}{{\"event\":\"subm\n\n{whole}"));
+        assert_eq!((good.len(), bad, tail), (2, vec![2], false));
+        let (good, bad, tail) = ledger_lines(&format!("{whole}half\n{whole}cut"));
+        assert_eq!((good.len(), bad, tail), (2, vec![2], true));
+        let (good, bad, tail) = ledger_lines(&format!("{whole}half\n"));
+        assert_eq!((good.len(), bad, tail), (1, vec![1 + 1], false));
+
+        // On a file: the tail is not counted, and the next line appended
+        // is not joined to it.
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        fs::write(
+            &f,
+            format!("{whole}{{\"event\":\"submitted\",\"key\":\"c@1\",\"ta"),
+        )
+        .unwrap();
+        let mut l = Ledger::open(&f).unwrap();
+        assert_eq!(l.spent(), 20);
+        let e = |event: &str| Entry {
+            event: event.into(),
+            key: "d@2".into(),
+            credits_est: 5,
+            ..Default::default()
+        };
+        l.write(e("submitting")).unwrap();
+        l.write(e("submitted")).unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        let (good, bad, tail) = ledger_lines(&text);
+        assert_eq!((good.len(), bad, tail), (3, vec![2], false), "{text}");
+        assert_eq!(
+            text.lines().count(),
+            4,
+            "one newline before the first line only"
+        );
+        assert_eq!(Ledger::open(&f).unwrap().spent(), 25);
     }
 
     /// A stand-in for Runway on this machine: every request made is said

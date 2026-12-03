@@ -251,8 +251,11 @@ pub(crate) fn settle(f: &Folders, r: &Record, equal: bool) -> Result<Option<Stri
         .append(true)
         .open(&p)
         .with_context(|| p.display().to_string())?;
+    // The line and its newline in one write, so a line another process
+    // appends at the same time is never inside it (local file systems).
     let text = serde_json::to_string(&line)?;
-    writeln!(file, "{}{text}", if ends_whole { "" } else { "\n" })
+    let text = format!("{}{text}\n", if ends_whole { "" } else { "\n" });
+    file.write_all(text.as_bytes())
         .with_context(|| p.display().to_string())?;
     let name = format!("elements/proved/{}.jsonl", r.id);
     Ok(Some(if equal {

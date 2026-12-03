@@ -631,7 +631,7 @@ row's clip, or `{"id": ID}` for a corpus clip, with `from`, `to` and
 `look`; `--no-clip` takes it off). A row set asking with no clip is
 refused unless its newest card is in play, from a loop step or not (the
 session is an agent too: worker-ask-needs-a-clip-everywhere), and one
-with a card in play gets a hint to give it the clip. The row in the quest log, its item in YOUR TURN, its card and its
+with a card in play gets a hint to give it the clip. YOUR TURN lists a row's question from its talk, so a row set asking with a clip and no turn in its talk gets one from the same call: its session is made from the row when it has none, and its plain sentence (`--plain`) is the question, as `gp mechanic say GAME ROW SENTENCE` writes it (the reply says `asked:` and the turn). With no plain sentence nothing is asked and the reply's hint says to give one or to ask with `gp mechanic say` (GitHub issue 125). The row in the quest log, its item in YOUR TURN, its card and its
 button in NOW then have LOOK AT IT with the clip in words, and a click on
 any of them (or on the row itself) sets it up on the screens: the original
 beside the model, in that theme (game for the game's own pictures), at
