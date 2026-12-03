@@ -220,7 +220,7 @@ On 2026-12-02 the owner's disk filled, 9.5 GB free of 926, and no shell command 
 | `CHECKOUT/.claude/worktrees/NAME/target` | an agent worktree's target |
 | `$GP_HOME/work/loop/trees/ID/target` | a loop worktree's target |
 | `$GP_HOME/work/target/loop-ID` (or under `$GP_TARGET_DIR`) | a loop worker's build |
-| The gate's home's `tool/target`, `tool/target-tests` and the `target` in each of its trees | the gate's build |
+| The gate's home's `tool/target`, `tool/target-clippy`, the older `tool/target-tests` and the `target` in each of its trees | the gate's build |
 
 A folder's size is read for at most 5 s. One that takes longer is listed before the measured ones as `over 5 s, not measured`, since a folder too large to read in that time is likely among the largest; after 30 s of reading in all, the folders left are `not measured` and listed last. The checkout is the one gp was built from, or the checkout that one is a worktree of. The problem ends with the two commands that free space.
 

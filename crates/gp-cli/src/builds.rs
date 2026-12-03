@@ -581,13 +581,20 @@ pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
 }
 
 /// The tool gate's build folders under its home (crate::gate::gate_home):
-/// they build again on its next run.
+/// they build again on its next run. `target` is gp's and the tests',
+/// `target-clippy` clippy's (crate::tool_gate, `compiles`), and
+/// `target-tests` was the tests' own until 2026-12-03: no gate of this gp
+/// builds there, and it is listed so that it is still cleared.
 fn gate_builds(gate_home: &Path) -> Vec<PathBuf> {
     let tool = gate_home.join("tool");
-    vec![tool.join("target"), tool.join("target-tests")]
+    vec![
+        tool.join("target"),
+        tool.join("target-clippy"),
+        tool.join("target-tests"),
+    ]
 }
 
-/// Every build folder of the gate's under its home: its two targets and
+/// Every build folder of the gate's under its home: its targets and
 /// the build inside each of its trees.
 pub(crate) fn gate_folders(gate_home: &Path) -> Vec<PathBuf> {
     let mut out = gate_builds(gate_home);

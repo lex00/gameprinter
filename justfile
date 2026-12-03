@@ -10,6 +10,12 @@ profile_dir := if profile == "dev" { "debug" } else { profile }
 # to target/, its features unified otherwise) never replaces the binary
 # another lane is running.
 gp := env_var_or_default("GP_CHECK_BIN", target / profile_dir / "gp")
+# Where check's clippy step compiles: the target folder, unless
+# GP_CLIPPY_TARGET_DIR names another. The tool gate names one, the folder it
+# ran this same clippy in beside its build of the tests (two cargo runs in
+# one target folder wait for each other; docs/gate.md, "The compiles"), so
+# the step finds its work done there.
+clippy_target := env_var_or_default("GP_CLIPPY_TARGET_DIR", target)
 mosshop_dir := target / "mosshop"
 mosshop_rom := mosshop_dir / "mosshop.nes"
 assets := gp_home / "work" / "assets" / "mosshop"
@@ -215,7 +221,7 @@ check-web: build mosshop
 # that the tools name no ported game (scripts/check/no-game-names.sh).
 _check-rust:
     scripts/check/step.sh game-names bash scripts/check/no-game-names.sh
-    scripts/check/step.sh clippy cargo clippy -q --workspace --all-targets --profile {{profile}} -- -D warnings
+    CARGO_TARGET_DIR={{quote(clippy_target)}} scripts/check/step.sh clippy cargo clippy -q --workspace --all-targets --profile {{profile}} -- -D warnings
     scripts/check/step.sh cli-docs {{gp}} self docs --check CLI.md
     scripts/check/step.sh schemas {{gp}} self schemas --check schema
     scripts/check/step.sh baseline-mosshop {{gp}} baseline check --rom {{quote(mosshop_rom)}} baselines/mosshop

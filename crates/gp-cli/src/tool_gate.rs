@@ -502,12 +502,13 @@ fn built_gp(c: &Cx) -> PathBuf {
 /// machine's build lock: a cargo that sees it takes no lock of its own.
 const LOCK_HELD: &str = "GP_CARGO_LOCK_HELD";
 
-/// The fewest jobs free memory must allow (at locked.py's 3 GB a job, 24
+/// The fewest jobs free memory must allow (at locked.py's 3 GB a job, 27
 /// GB) for the gate's compiles to run at once. The largest compiler of
-/// each, from the lock's own log of 13 landings on 2026-12-03: 7.8 GB in
-/// the build, 8.4 GB in the test build, which runs two such at once, and
-/// 4.4 GB in clippy, which runs after the build.
-const AT_ONCE_JOBS: usize = 8;
+/// each, from the lock's own log of the tool gate's builds of 2026-12-01
+/// to 2026-12-03: 8.4 GB in the test build, which runs two such at once
+/// (gp and gp's unit tests), and 4.4 GB in clippy, which runs two as well
+/// (gp checked as the binary and as its tests): 25.6 GB.
+const AT_ONCE_JOBS: usize = 9;
 
 /// The machine's build lock (`$GP_HOME/work/build.lock`, a lock the kernel
 /// drops when its holder ends), held by this gate for its compiles, with
@@ -592,12 +593,13 @@ fn jobs_for(gb: f64, per_job: Option<&str>, asked: Option<&str>, cores: usize) -
     cap.min(upper)
 }
 
-/// The jobs of the two compiles that run at once, the build's (clippy's
-/// after it) and the test build's, out of the `jobs` the lock allows: a
-/// third and the rest, since the test build compiles gp twice. They add up
-/// to `jobs`, so the two together take no more than one build under the
-/// lock would. `None` under [`AT_ONCE_JOBS`]: the compiles then run one
-/// after another, each with them all.
+/// The jobs of the two compiles that run at once, clippy's and the test
+/// build's (the build of gp after it finds its work done), out of the
+/// `jobs` the lock allows: a third and the rest, since the test build
+/// compiles gp twice with machine code and clippy only checks it. They
+/// add up to `jobs`, so the two together take no more than one build
+/// under the lock would. `None` under [`AT_ONCE_JOBS`]: the compiles then
+/// run one after another, each with them all.
 fn shares(jobs: usize) -> Option<(usize, usize)> {
     (jobs >= AT_ONCE_JOBS).then(|| (jobs / 3, jobs - jobs / 3))
 }
@@ -762,23 +764,34 @@ fn compile(
     r
 }
 
-/// The gate's three compiles before its lanes: gp built for publishing
-/// (`cargo build -p gp-cli`, [`build`]'s command), then clippy in the same
-/// target folder, and beside the two the tests built in theirs
-/// ([`tests_target`]). Each is the command a lane runs again after it, the
+/// The gate's three compiles before its lanes: the tests built
+/// (`cargo test --workspace --no-run`), then gp built for publishing
+/// (`cargo build -p gp-cli`, [`build`]'s command) in the same target
+/// folder, and beside the two clippy in a folder of its own
+/// ([`clippy_target`]). Each is the command a lane runs again after it, the
 /// test runner's own build and `just check`'s build and clippy, which then
 /// find their work done: nothing is checked here that a lane doesn't
 /// check, and a compile that fails here fails the gate with the phase its
 /// lane would have given (build, `just check` for clippy, tests).
 ///
+/// The tests' build compiles gp itself, for the tests that run it, and
+/// gp's unit tests, two compilers side by side. The build of gp after it,
+/// in the same folder, is that same gp and compiles nothing (0.1 to 0.2
+/// s, measured). Until 2026-12-03 the build had a folder of its own beside
+/// the tests' and compiled gp a second time, 56 s beside the tests' 60 s,
+/// with clippy 22 s after it: 78 s where this order took 51 s on the same
+/// change (GitHub issue 117; docs/gate.md, "The compiles"). A patch whose
+/// gp doesn't compile fails the tests' build first; the build of gp is
+/// then run to say which it is, so the phase is still build when gp
+/// itself is broken and tests when only a test is.
+///
 /// The locked cargo (scripts/cargo/locked.py) lets one build compile on
 /// the machine at a time, so as lanes these three ran one after another
 /// whatever the lanes did, 106 s at the median of 13 landings on
 /// 2026-12-03, and cargo's question of what the tests would run waited
-/// for clippy (GitHub issue 117). The gate takes that lock once for the
-/// three and gives them the jobs one build would get ([`shares`]); with
-/// less free memory than [`AT_ONCE_JOBS`] asks they run in turn under the
-/// same hold.
+/// for clippy. The gate takes that lock once for the three and gives them
+/// the jobs one build would get ([`shares`]); with less free memory than
+/// [`AT_ONCE_JOBS`] asks they run in turn under the same hold.
 fn compiles(c: &Cx) -> std::result::Result<(), Failed> {
     let failed = |why, phase| Failed { why, phase };
     let no_roms = no_roms_dir(c).map_err(|why| failed(why, "tests"))?;
@@ -794,7 +807,7 @@ fn compiles(c: &Cx) -> std::result::Result<(), Failed> {
         c.steps.record("build lock", l.waited, true);
     }
     let at_once = lock.is_none_or(|l| shares(l.jobs).is_some());
-    let (build_jobs, test_jobs) = match lock {
+    let (clippy_jobs, test_jobs) = match lock {
         None => (None, None),
         Some(l) => match shares(l.jobs) {
             Some((b, t)) => (Some(b.max(1)), Some(t.max(1))),
@@ -802,16 +815,16 @@ fn compiles(c: &Cx) -> std::result::Result<(), Failed> {
         },
     };
     progress(match (lock, at_once) {
-        (None, _) => "building gp and the tests at once, then clippy".to_owned(),
+        (None, _) => "building the tests and then gp, and clippy beside them".to_owned(),
         (Some(l), true) => format!(
-            "building gp and the tests at once, then clippy, under one hold of the build lock: {} and {} of {} jobs ({:.0} GB free)",
-            build_jobs.unwrap_or(1),
+            "building the tests and then gp, and clippy beside them, under one hold of the build lock: {} and {} of {} jobs ({:.0} GB free)",
             test_jobs.unwrap_or(1),
+            clippy_jobs.unwrap_or(1),
             l.jobs,
             l.free_gb
         ),
         (Some(l), false) => format!(
-            "building gp, clippy and the tests one after another: {:.0} GB free allow {} jobs, and at once they take {AT_ONCE_JOBS}",
+            "building the tests, gp and clippy one after another: {:.0} GB free allow {} jobs, and at once they take {AT_ONCE_JOBS}",
             l.free_gb, l.jobs
         ),
     });
@@ -821,7 +834,7 @@ fn compiles(c: &Cx) -> std::result::Result<(), Failed> {
             lock,
             "build",
             "cargo build",
-            &mut compile_cmd(c, build_jobs, "build", &c.target, &BUILD),
+            &mut compile_cmd(c, test_jobs, "build", &c.target, &BUILD),
             stop,
         )
     };
@@ -831,51 +844,105 @@ fn compiles(c: &Cx) -> std::result::Result<(), Failed> {
             lock,
             "clippy",
             "cargo clippy",
-            &mut compile_cmd(c, build_jobs, "clippy", &c.target, &CLIPPY),
+            &mut compile_cmd(c, clippy_jobs, "clippy", &clippy_target(c), &CLIPPY),
             stop,
         )
     };
     let tests_step = |stop: &AtomicBool| {
-        let mut cmd = compile_cmd(c, test_jobs, "test", &tests_target(c), &TEST_BUILD);
+        let mut cmd = compile_cmd(c, test_jobs, "test", &c.target, &TEST_BUILD);
         tests_env(&mut cmd, &no_roms);
         compile(c, lock, "test build", "cargo test --no-run", &mut cmd, stop)
+    };
+    // The tests' build and then gp's, in the one folder. When the tests'
+    // build fails, gp's says whether it is gp that doesn't build.
+    let gp_broken = AtomicBool::new(false);
+    let tests_then_gp = |stop: &AtomicBool| -> std::result::Result<(), String> {
+        let tests = tests_step(stop);
+        if tests.is_err() && stop.load(Ordering::SeqCst) {
+            // Stopped for clippy's failure: there is nothing to find out.
+            return tests;
+        }
+        let with_tests = tests.is_ok().then(|| gp_mark(c)).flatten();
+        if let Err(why) = build_step(stop) {
+            gp_broken.store(true, Ordering::SeqCst);
+            return Err(why);
+        }
+        tests?;
+        if with_tests.is_some_and(|m| gp_mark(c).is_some_and(|b| b != m)) {
+            c.steps.note(GP_BUILT_TWICE);
+            progress(GP_BUILT_TWICE);
+        }
+        Ok(())
     };
     if !at_once {
         let t = std::time::Instant::now();
         let stop = AtomicBool::new(false);
-        let r = build_step(&stop)
-            .map_err(|why| failed(why, "build"))
-            .and_then(|()| clippy_step(&stop).map_err(|why| failed(why, "just check")))
-            .and_then(|()| tests_step(&stop).map_err(|why| failed(why, "tests")));
+        let r = tests_then_gp(&stop)
+            .map_err(|why| {
+                let phase = if gp_broken.load(Ordering::SeqCst) {
+                    "build"
+                } else {
+                    "tests"
+                };
+                failed(why, phase)
+            })
+            .and_then(|()| clippy_step(&stop).map_err(|why| failed(why, "just check")));
         c.steps
             .record("compile", t.elapsed().as_secs_f64(), r.is_ok());
         return r;
     }
-    let lints_failed = AtomicBool::new(false);
     let lanes: Vec<(&'static str, &'static str, LaneFn<'_>)> = vec![
-        (
-            "build",
-            "build",
-            Box::new(|stop| {
-                build_step(stop)?;
-                clippy_step(stop)
-                    .inspect_err(|_| lints_failed.store(true, Ordering::SeqCst))
-                    .map(|()| Vec::new())
-            }),
-        ),
         (
             "test build",
             "tests",
-            Box::new(|stop| tests_step(stop).map(|()| Vec::new())),
+            Box::new(|stop| tests_then_gp(stop).map(|()| Vec::new())),
+        ),
+        (
+            "clippy",
+            "just check",
+            Box::new(|stop| clippy_step(stop).map(|()| Vec::new())),
         ),
     ];
     run_lanes(c, "compile", lanes).map(|_| ()).map_err(|f| {
-        if f.phase == "build" && lints_failed.load(Ordering::SeqCst) {
-            failed(f.why, "just check")
+        if f.phase == "tests" && gp_broken.load(Ordering::SeqCst) {
+            failed(f.why, "build")
         } else {
             f
         }
     })
+}
+
+/// What the gate says when the gp the tests' build made and the gp
+/// `cargo build -p gp-cli` made in the same folder are not the same file:
+/// cargo compiled gp twice, as it does when the workspace's tests turn on
+/// a feature of a shared dependency that gp alone does not.
+const GP_BUILT_TWICE: &str = "the tests' build and the build of gp made two different gp: a dependency gets other features under cargo test --workspace than under cargo build -p gp-cli, so gp compiles twice a gate (cargo tree -e features -i CRATE says who asks for a feature); the gp that is published is cargo build -p gp-cli's";
+
+/// A mark of the built gp's bytes, to tell whether a later cargo run in
+/// the same folder put another gp there. `None` when there is no file.
+fn gp_mark(c: &Cx) -> Option<String> {
+    let mut h = blake3::Hasher::new();
+    let mut f = fs::File::open(built_gp(c)).ok()?;
+    std::io::copy(&mut f, &mut h).ok()?;
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// The gp to publish is `cargo build -p gp-cli`'s: `built` is its mark
+/// from before the lanes ([`gp_mark`]). The tests lane's cargo works in
+/// the same folder, and where its gp is another ([`GP_BUILT_TWICE`]) it
+/// leaves its own there; gp is then built again, and the line says so.
+/// `just check` runs a copy of the gp it finds after its own build of gp
+/// (the justfile, GP_CHECK_BIN), which in that case can be either of the
+/// two: both are the patched tree's code.
+fn gp_as_built(c: &Cx, built: Option<&str>) -> std::result::Result<Option<String>, String> {
+    if built.is_none() || gp_mark(c).as_deref() == built {
+        return Ok(None);
+    }
+    c.steps.time("build again", || build(c), Result::is_ok)?;
+    Ok(Some(
+        "gp built again after the lanes: the tests' cargo had left its own gp in the build folder"
+            .to_owned(),
+    ))
 }
 
 /// The build's arguments after `cargo build`: gp, in the gate's profile.
@@ -1118,6 +1185,7 @@ fn check_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, Str
             .arg("check")
             .current_dir(&c.tree)
             .env("CARGO_TARGET_DIR", &c.target)
+            .env("GP_CLIPPY_TARGET_DIR", clippy_target(c))
             .env("GP_PROFILE", PROFILE)
             .env("GP_GATE_RUNS_TESTS", "1")
             .env("GP_GATE_RUN", std::process::id().to_string())
@@ -1134,15 +1202,26 @@ fn check_lane(c: &Cx, stop: &AtomicBool) -> std::result::Result<Vec<String>, Str
     r.map(|_| Vec::new())
 }
 
-/// The tests' own target folder, `<gate home>/tool/target-tests`. A
-/// `--workspace` build resolves some shared dependencies with more features
-/// than `-p gp-cli` does (syn's extra-traits, fold and visit, through the
-/// workspace's dev-dependencies), which changes thiserror's build, so in one
-/// target folder each rebuilt tetanes-core and everything above it, gp-cli
-/// too, for the other: 40 s or more a gate, and a gp that changed under
-/// `just check`. Apart, each stays built.
-fn tests_target(c: &Cx) -> PathBuf {
-    c.target.with_file_name("target-tests")
+/// Clippy's own target folder, `<gate home>/tool/target-clippy`: two cargo
+/// runs in one target folder wait for each other, and in its own clippy
+/// runs beside the tests' build ([`compiles`]). `just check` is handed it
+/// as $GP_CLIPPY_TARGET_DIR, which its clippy step builds in (the
+/// justfile, `clippy_target`), so the lane finds the gate's clippy done.
+///
+/// The tests are built in the gate's one target folder with gp, where
+/// they had a folder of their own (`tool/target-tests`) until 2026-12-03.
+/// That folder was for a `--workspace` build that resolved some shared
+/// dependencies with more features than `-p gp-cli` did (syn's
+/// extra-traits, fold and visit, through the workspace's
+/// dev-dependencies), so in one folder each rebuilt tetanes-core and
+/// everything above it for the other. On 2026-12-03 the two resolve the
+/// same: the gate's two folders held gp under one name, `gp-HASH` of
+/// cargo's, and `cargo build -p gp-cli` after the tests' build in one
+/// folder took 0.1 to 0.2 s, eight times of eight. Should they part
+/// again the gate says so ([`GP_BUILT_TWICE`]) and still publishes
+/// `cargo build -p gp-cli`'s gp ([`gp_as_built`]).
+fn clippy_target(c: &Cx) -> PathBuf {
+    c.target.with_file_name("target-clippy")
 }
 
 /// The folder the tests get as their $GP_ROM_DIR, `<gate home>/tool/no-roms`,
@@ -1191,8 +1270,8 @@ fn test_logs(c: &Cx) -> PathBuf {
 }
 
 /// The tests lane's command: the runner ([`TEST_BINARIES`], written to
-/// `script`) on the workspace, in the gate's profile and the tests' own
-/// target folder ([`tests_target`]), with the gate's cargo. No ROM and no
+/// `script`) on the workspace, in the gate's profile and target folder,
+/// where [`compiles`] built them, with the gate's cargo. No ROM and no
 /// games checkout of the caller's reach the tests: $GP_ROM_DIR is `no_roms`
 /// (an empty folder, [`no_roms_dir`]) and $GP_GAMES_DIR is unset.
 fn tests_cmd(c: &Cx, no_roms: &Path, script: &Path) -> Command {
@@ -1216,8 +1295,7 @@ fn tests_cmd(c: &Cx, no_roms: &Path, script: &Path) -> Command {
     if parts.is_file() {
         cmd.arg("--parts").arg(parts);
     }
-    cmd.current_dir(&c.tree)
-        .env("CARGO_TARGET_DIR", tests_target(c));
+    cmd.current_dir(&c.tree).env("CARGO_TARGET_DIR", &c.target);
     tests_env(&mut cmd, no_roms);
     cmd
 }
@@ -1235,7 +1313,7 @@ fn test_step(name: &str) -> String {
 
 /// The lane of the tests, on their own: the patch can't remove them by
 /// changing the justfile. The workspace's tests in the gate's profile,
-/// built once in their own target folder ([`tests_target`]), then each test
+/// built once in the gate's target folder ([`compiles`]), then each test
 /// binary run as a process of its own, several at once, and the doctests
 /// beside them ([`TEST_BINARIES`]): the lane takes as long as its longest
 /// binary, where `cargo test` took their sum (GitHub issue 117). Each
@@ -1607,6 +1685,7 @@ fn trial(
         }
     }
     if before.is_none() {
+        let built = gp_mark(c);
         let lanes: Vec<(&'static str, &'static str, LaneFn<'_>)> = vec![
             ("check", "just check", Box::new(|stop| check_lane(c, stop))),
             ("tests", "tests", Box::new(|stop| tests_lane(c, stop))),
@@ -1614,6 +1693,15 @@ fn trial(
         match run_lanes(c, "lanes", lanes) {
             Ok(l) => lines.extend(l),
             Err(f) => return Ok(Err(f)),
+        }
+        // The tests lane's cargo works in the folder gp was built in.
+        match gp_as_built(c, built.as_deref()) {
+            Ok(Some(l)) => {
+                c.steps.note(&l);
+                lines.push(l);
+            }
+            Ok(None) => {}
+            Err(why) => refuse!(why, "build"),
         }
     }
     if let Some(msg) = module_build_note(crate::self_check::why_no_module_build()) {
@@ -2936,7 +3024,10 @@ mod tests {
     /// held the build lock for it, then its arguments), sleeps
     /// `ctl/cargo-SUB-sleep` seconds in its command SUB, and fails its
     /// build, clippy or test build with `ctl/build-fails`,
-    /// `ctl/clippy-fails` or `ctl/test-build-fails`. Each binary adds
+    /// `ctl/clippy-fails` or `ctl/test-build-fails`. With
+    /// `ctl/tests-own-gp` its `test --no-run` leaves a gp of other bytes
+    /// where `build` writes gp, as cargo does when the two resolve a
+    /// dependency apart. Each binary adds
     /// how many are running to `<times>/at-once`; with `ctl/pair` it waits
     /// for a second run to start (`<times>/pair.alone` after 30 s without
     /// one); one named in `ctl/serial` leaves `<times>/serial.overlap` when
@@ -2944,7 +3035,8 @@ mod tests {
     /// repo has one slow test, `a_slow_one`. The just stand-in leaves
     /// GP_GATE_RUNS_TESTS and GP_GATE_RUN in `<target>/just-seen`, and the
     /// gp it was handed (`target/fastdev/gp`, the patched build) in
-    /// `<times>/just-gp`.
+    /// `<times>/just-gp` and its $GP_CLIPPY_TARGET_DIR in
+    /// `<times>/just-clippy-target`.
     fn gate_rig(root: &Path) -> Cx {
         let c = cx(root);
         fs::create_dir_all(&c.repo).unwrap();
@@ -3040,6 +3132,11 @@ if [ "$1" = test ]; then
   case " $* " in
   *" --no-run "*)
     if [ -f '{ctl}/test-build-fails' ]; then echo 'error: a test does not build' >&2; exit 101; fi
+    if [ -f '{ctl}/tests-own-gp' ]; then
+      mkdir -p "$CARGO_TARGET_DIR/fastdev"
+      printf '#!/bin/sh\necho built for the tests\n' > "$CARGO_TARGET_DIR/fastdev/gp"
+      chmod +x "$CARGO_TARGET_DIR/fastdev/gp"
+    fi
     deps="$CARGO_TARGET_DIR/fastdev/deps"
     mkdir -p "$deps"
     for b in {bins}; do
@@ -3088,6 +3185,7 @@ mv "$out.new" "$out"
                 r#"#!/bin/sh
 printf 'GP_GATE_RUNS_TESTS=%s\nGP_GATE_RUN=%s\n' "${{GP_GATE_RUNS_TESTS:-}}" "${{GP_GATE_RUN:-}}" > "$CARGO_TARGET_DIR/just-seen"
 "$CARGO_TARGET_DIR/fastdev/gp" > '{times}/just-gp'
+printf '%s\n' "${{GP_CLIPPY_TARGET_DIR:-}}" > '{times}/just-clippy-target'
 date +%s > '{times}/just.start'
 {meet_just}
 if [ -f '{ctl}/just-fails' ]; then sleep 0.2; echo 'check-step: clippy 0.2 s (failed)'; exit 1; fi
@@ -3552,7 +3650,6 @@ date +%s > '{times}/just.end'
                 "repo",
                 "steps.jsonl",
                 "target",
-                "target-tests",
                 "times",
                 "tree"
             ]
@@ -3602,7 +3699,7 @@ date +%s > '{times}/just.end'
         let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
         let o = dry_run(&c, &patch);
         assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
-        let seen = fs::read_to_string(tests_target(&c).join("cargo-test-seen")).unwrap();
+        let seen = fs::read_to_string(c.target.join("cargo-test-seen")).unwrap();
         let runs: Vec<&str> = seen.lines().collect();
         // The gate's own build of the tests before the lanes, then the
         // runner's: its build, cargo asked what it would run, and the
@@ -3612,7 +3709,7 @@ date +%s > '{times}/just.end'
             runs[0],
             format!(
                 "test --target-dir {} --jobs 6 -q --workspace --profile fastdev --no-run | GP_SLOW_TESTS=",
-                tests_target(&c).display()
+                c.target.display()
             )
         );
         assert_eq!(
@@ -4234,11 +4331,11 @@ print("held")
             "hook",
             "fmt",
             "build lock",
-            "build",
-            "clippy",
-            "lane build",
             "test build",
+            "build",
             "lane test build",
+            "clippy",
+            "lane clippy",
             "compile",
             "lane check",
             "check/fmt",
@@ -4366,15 +4463,16 @@ print("held")
 
     /// A tree that is checked has its three compiles done before the lanes,
     /// under one hold of the machine's build lock, which the gate waits for
-    /// as any build does: gp and the tests at once, clippy after gp, with
-    /// the jobs one build would get between them. The lanes' own cargo
-    /// calls come after and take the lock themselves. With too few jobs for
-    /// two at once the three run in turn, each with them all.
+    /// as any build does: the tests and clippy at once, each in its own
+    /// folder, and gp after the tests in theirs, with the jobs one build
+    /// would get between them. The lanes' own cargo calls come after and
+    /// take the lock themselves. With too few jobs for two at once the
+    /// three run in turn, each with them all.
     #[test]
     fn a_checked_tree_is_compiled_at_once_under_one_hold_of_the_build_lock() {
         let dir = tempfile::tempdir().unwrap();
         let c = gate_rig(dir.path());
-        switch(&c, "cargo-build-sleep", "1");
+        switch(&c, "cargo-test-sleep", "0.5");
         let lock_file = || {
             fs::create_dir_all(c.home.join("work")).unwrap();
             fs::OpenOptions::new()
@@ -4411,19 +4509,21 @@ print("held")
             .map(|(_, _, line)| line.as_str())
             .collect();
         let target = c.target.display().to_string();
-        let tests = tests_target(&c).display().to_string();
-        let build = format!("build --target-dir {target} --jobs 3 -q --profile fastdev -p gp-cli");
+        let lints = clippy_target(&c).display().to_string();
+        assert_ne!(target, lints);
+        let build = format!("build --target-dir {target} --jobs 6 -q --profile fastdev -p gp-cli");
         let clippy = format!(
-            "clippy --target-dir {target} --jobs 3 -q --workspace --all-targets --profile fastdev -- -D warnings"
+            "clippy --target-dir {lints} --jobs 3 -q --workspace --all-targets --profile fastdev -- -D warnings"
         );
-        let test_build =
-            format!("test --target-dir {tests} --jobs 6 -q --workspace --profile fastdev --no-run");
-        // The build sleeps a second: the test build started beside it, and
-        // clippy, in the build's folder, after it.
+        let test_build = format!(
+            "test --target-dir {target} --jobs 6 -q --workspace --profile fastdev --no-run"
+        );
+        // The tests' build sleeps half a second: clippy started beside it,
+        // in its own folder, and gp's build, in the tests' folder, after it.
         assert_eq!(held.len(), 3, "{calls:?}");
-        assert!(held[..2].contains(&build.as_str()), "{held:?}");
         assert!(held[..2].contains(&test_build.as_str()), "{held:?}");
-        assert_eq!(held[2], clippy);
+        assert!(held[..2].contains(&clippy.as_str()), "{held:?}");
+        assert_eq!(held[2], build);
         // The lanes' own calls came after the three and hold nothing.
         let last_held = calls.iter().rposition(|(held, _, _)| *held).unwrap();
         let after: Vec<&str> = calls[last_held + 1..]
@@ -4445,11 +4545,14 @@ print("held")
                 .unwrap_or_else(|| panic!("no passing step {name}: {steps:?}"))
         };
         assert!(at("fmt") < at("build lock"));
-        assert!(at("build lock") < at("build") && at("build lock") < at("test build"));
-        assert!(at("build") < at("clippy") && at("clippy") < at("compile"));
-        assert!(at("test build") < at("compile") && at("compile") < at("test compile"));
+        assert!(at("build lock") < at("test build") && at("build lock") < at("clippy"));
+        assert!(at("test build") < at("build") && at("build") < at("compile"));
+        assert!(at("clippy") < at("compile") && at("compile") < at("test compile"));
         assert!(at("compile") < at("lane check") && at("lane check") < at("lanes"));
+        // One gp was built, so nothing is said of two and none is built again.
+        assert!(!steps.iter().any(|(s, _)| s == "build again"), "{steps:?}");
         let text = fs::read_to_string(dir.path().join("steps.jsonl")).unwrap();
+        assert!(!text.contains("two different gp"), "{text}");
         let waited = text
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -4463,33 +4566,77 @@ print("held")
         let log = fs::read_to_string(c.home.join("work/build-log.jsonl")).unwrap();
         assert_eq!(log.lines().count(), 3, "{log}");
         assert!(log.contains(&build) && log.contains(&clippy) && log.contains(&test_build));
+        // `just check` is told where the gate's clippy was built.
+        assert_eq!(stamp(&c, "just-clippy-target").unwrap().trim(), lints);
 
         // Fewer jobs than two compiles at once take: in turn, each with all.
         let dir = tempfile::tempdir().unwrap();
         let mut c = gate_rig(dir.path());
         c.build_jobs = Some(AT_ONCE_JOBS - 1);
-        switch(&c, "cargo-build-sleep", "0.5");
         let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
         let o = dry_run(&c, &patch);
         assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
         let calls = cargo_calls(&c);
+        let all = format!(" --jobs {} ", AT_ONCE_JOBS - 1);
         let held: Vec<(&str, bool)> = calls
             .iter()
             .filter(|(held, _, _)| *held)
-            .map(|(_, sub, line)| (sub.as_str(), line.contains(" --jobs 7 ")))
+            .map(|(_, sub, line)| (sub.as_str(), line.contains(&all)))
             .collect();
         assert_eq!(
             held,
-            [("build", true), ("clippy", true), ("test", true)],
+            [("test", true), ("build", true), ("clippy", true)],
             "{calls:?}"
         );
         assert!(steps_of(dir.path()).contains(&("compile".to_owned(), true)));
     }
 
+    /// Where the tests' build and the build of gp make two different gp in
+    /// the one folder, the gate says so, and the gp it leaves for
+    /// publishing is `cargo build -p gp-cli`'s: the tests lane's cargo put
+    /// its own there again, and gp is built once more after the lanes.
+    #[test]
+    fn a_gp_the_tests_cargo_left_in_the_build_folder_is_not_the_one_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = gate_rig(dir.path());
+        switch(&c, "tests-own-gp", "");
+        let patch = patch_of(&c, "tool.txt", "the tool, said again\n");
+        let o = dry_run(&c, &patch);
+        assert_eq!(o.json["verdict"], "PASS", "{}", o.text);
+        let tree = fs::canonicalize(&c.tree).unwrap();
+        assert_eq!(
+            fs::read_to_string(built_gp(&c)).unwrap(),
+            format!("#!/bin/sh\necho built in {}\n", tree.display())
+        );
+        let steps = steps_of(dir.path());
+        assert!(
+            steps.contains(&("build again".to_owned(), true)),
+            "{steps:?}"
+        );
+        let builds: Vec<bool> = cargo_calls(&c)
+            .into_iter()
+            .filter(|(_, sub, _)| sub == "build")
+            .map(|(held, _, _)| held)
+            .collect();
+        assert_eq!(
+            builds,
+            [true, false],
+            "under the gate's hold, then on its own"
+        );
+        let text = fs::read_to_string(dir.path().join("steps.jsonl")).unwrap();
+        assert!(text.contains(GP_BUILT_TWICE), "{text}");
+        assert!(
+            o.text.contains("gp built again after the lanes"),
+            "{}",
+            o.text
+        );
+    }
+
     /// A compile that fails before the lanes fails the gate as its lane
     /// would have: gp's build as build, clippy as `just check`, the tests'
     /// build as tests, each with cargo's words and the files they are kept
-    /// in, and no lane runs.
+    /// in, and no lane runs. The tests' build compiles gp too, so when it
+    /// fails gp's build still runs and says whether gp is what is broken.
     #[test]
     fn a_compile_that_fails_is_its_lanes_failure() {
         for (jobs, at_once) in [(9, true), (AT_ONCE_JOBS - 1, false)] {
@@ -4538,12 +4685,15 @@ print("held")
                     "{:?}",
                     cargo_calls(&c)
                 );
-                if switch_on == "build-fails" {
-                    assert!(
-                        !cargo_calls(&c).iter().any(|(_, sub, _)| sub == "clippy"),
-                        "clippy waits for the build: {:?}",
-                        cargo_calls(&c)
-                    );
+                // gp's build said which it was: it ran after the tests'
+                // build, also when that one failed.
+                if switch_on != "clippy-fails" {
+                    let subs: Vec<String> = cargo_calls(&c)
+                        .into_iter()
+                        .filter(|(_, sub, _)| sub == "test" || sub == "build")
+                        .map(|(_, sub, _)| sub)
+                        .collect();
+                    assert_eq!(subs, ["test", "build"], "{hint}");
                 }
             }
         }
@@ -4567,7 +4717,7 @@ print("held")
             o.text
         );
         assert!(o.text.contains("Diff in src/lib.rs"), "{}", o.text);
-        assert!(!tests_target(&c).join("cargo-test-seen").exists());
+        assert!(!c.target.join("cargo-test-seen").exists());
         let steps = fs::read_to_string(dir.path().join("steps.jsonl")).unwrap();
         assert!(
             !steps.contains(r#""step":"build""#),
@@ -4899,7 +5049,7 @@ print("held")
         assert!(o.text.contains("c.patch is left out"), "{}", o.text);
         let log = git(&c.repo, &["log", "--format=%s", &format!("{tip}..main")]).unwrap();
         assert_eq!(log, "b.patch by the batch\na.patch by the batch");
-        let tests = fs::read_to_string(tests_target(&c).join("cargo-test-seen")).unwrap();
+        let tests = fs::read_to_string(c.target.join("cargo-test-seen")).unwrap();
         let builds = tests
             .lines()
             .filter(|l| l.contains("--message-format"))
