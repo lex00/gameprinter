@@ -1501,10 +1501,6 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
     if let Err((phase, why)) = before_the_lock(&repo, &cwd, &onto, &a.patch) {
         return Ok(fail_before_the_lock(a, phase, &why));
     }
-    let waited = lock.try_lock().is_err();
-    if !waited {
-        lock.unlock()?;
-    }
     // While it waits, a holder that is gone or stuck past its watch is
     // cleared, and a dry run whose caller is gone leaves the line
     // (gate_hold::Waiter).
@@ -1573,12 +1569,10 @@ pub(crate) fn run(a: &ToolGateArgs, paths: &Paths) -> Result<Outcome> {
             crate::builds::gb(freed)
         ));
     }
-    // The yeses the runner starts together reach the lock within a moment of
-    // each other: a gate that found it free waits that moment before it
-    // takes the waiting ones in.
-    if ticket.is_some() && !waited {
-        std::thread::sleep(BATCH_SETTLE);
-    }
+    // The yeses the runner starts together take their tickets within a
+    // moment of each other: the gate waits that moment, counted from the
+    // newest ticket, where it takes its batch (gate_queue::Ticket::claim).
+    // It waited 3 s here as well whenever it found the lock free.
     let mut items = vec![Item {
         patch,
         message: own_message(a),
@@ -1638,9 +1632,6 @@ const BATCH: &str = "batch-tool-lock";
 
 /// The run name of a tool gate's ticket: tool gates batch only together.
 const TOOL_RUN: &str = "tool gate";
-/// How long a gate that found the lock free waits for the gates started
-/// with it to take their tickets.
-const BATCH_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Gates `items` (this gate's own first) as one batch. When it lands, each
 /// patch it took in is answered with the landing, and one it left out is

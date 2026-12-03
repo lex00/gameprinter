@@ -15,6 +15,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -23,6 +24,37 @@ use crate::Outcome;
 
 /// The most patches one gate takes into its batch.
 pub(crate) const BATCH_MAX: usize = 8;
+
+/// The longest a gate waits for others before it takes its batch, counted
+/// from its own ticket (`GP_GATE_GATHER_MS`).
+const GATHER: Duration = Duration::from_secs(8);
+
+/// How long no ticket may have come into the queue for a gate to take its
+/// batch: the gates the runner starts in one pass take their tickets within
+/// a moment of each other, each as it starts and before it waits for the
+/// lock.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// How long a gate about to take its batch waits before it looks at the
+/// queue again, zero when it takes the batch now. `now`, `mine` (its own
+/// ticket) and `newest` (the newest ticket it could take) are times as a
+/// ticket's name has them ([`time_of`]). It waits until the queue has been
+/// still for `quiet`, its own ticket counted, and never past `most` after
+/// its own ticket. So a gate that waited for the lock, or spent `quiet`
+/// on its way to its batch, waits for nothing: whatever started with it has
+/// its ticket by then. A clock set back reads as no time gone.
+fn gather_wait(now: u128, mine: u128, newest: u128, quiet: Duration, most: Duration) -> Duration {
+    let since =
+        |t: u128| Duration::from_nanos(u64::try_from(now.saturating_sub(t)).unwrap_or(u64::MAX));
+    quiet
+        .saturating_sub(since(newest.max(mine)))
+        .min(most.saturating_sub(since(mine)))
+}
+
+/// When a ticket was taken: the time at the start of its name.
+fn time_of(name: &str) -> Option<u128> {
+    name.split('-').next()?.parse().ok()
+}
 
 /// What a waiting gate asks, written into its ticket.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -155,43 +187,86 @@ impl Ticket {
         })
     }
 
+    /// The waiting tickets this gate can take into its batch, in queue
+    /// order: not its own, not claimed, and agreeing with it
+    /// ([`Request::batches_with`]).
+    fn takeable(&self) -> Vec<(String, Request)> {
+        tickets(&self.queue)
+            .into_iter()
+            .filter(|n| *n != self.name && !side(&self.queue, n, "claim").exists())
+            .filter_map(|n| {
+                let r = fs::read(side(&self.queue, &n, "json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Request>(&b).ok())?;
+                self.req.batches_with(&r).then_some((n, r))
+            })
+            .collect()
+    }
+
+    /// Waits while gates that could share this gate's batch may still be
+    /// taking their tickets, and says how long it waited: until no ticket
+    /// it could take, nor its own, is newer than `quiet`, and at the latest
+    /// `most` after its own ticket ([`gather_wait`]); not at all once the
+    /// batch is full. `now` is the clock the tickets are named by and
+    /// `sleep` the wait, so a test passes its own and waits for nothing. The
+    /// time it waits is never more than `most`, whatever the clock says.
+    fn gather(
+        &self,
+        quiet: Duration,
+        most: Duration,
+        now: &dyn Fn() -> u128,
+        sleep: &dyn Fn(Duration),
+    ) -> Duration {
+        let mine = time_of(&self.name).unwrap_or(0);
+        let mut waited = Duration::ZERO;
+        loop {
+            let waiting = self.takeable();
+            let newest = waiting
+                .iter()
+                .filter_map(|(n, _)| time_of(n))
+                .max()
+                .unwrap_or(mine);
+            let wait =
+                gather_wait(now(), mine, newest, quiet, most).min(most.saturating_sub(waited));
+            if wait.is_zero() || waiting.len() + 1 >= BATCH_MAX {
+                return waited;
+            }
+            sleep(wait);
+            waited += wait;
+        }
+    }
+
     /// Claims the waiting tickets that can share this gate's batch, in
     /// queue order, at most [`BATCH_MAX`] with this one: their names and
     /// requests.
     pub(crate) fn claim(&self) -> Vec<(String, Request)> {
-        // The gate that holds the lock waits a few seconds before it takes
-        // its batch: the runner starts every approved card's gate in one
-        // pass, and the first to the lock used to start alone, with the
-        // rest each scoring the corpus again behind it. GP_GATE_GATHER_MS
-        // sets the wait; a test waits for nothing.
-        let gather = std::env::var("GP_GATE_GATHER_MS")
+        // The runner starts every approved card's gate in one pass, and the
+        // first to the lock used to start alone, with the rest each scoring
+        // the corpus again behind it. So a gate waits for the others before
+        // it takes its batch, but only while one may still be coming
+        // ([`Ticket::gather`]): it waited 8 s every time, and 3 s more in
+        // the tool gate, with nothing in the queue and nothing on its way
+        // (GitHub issue 117). GP_GATE_GATHER_MS sets the longest wait; a
+        // test waits for nothing.
+        let most = std::env::var("GP_GATE_GATHER_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(if cfg!(test) { 0 } else { 8000 });
-        if gather > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(gather));
-        }
+            .map_or(
+                if cfg!(test) { Duration::ZERO } else { GATHER },
+                Duration::from_millis,
+            );
+        self.gather(QUIET, most, &now_ns, &std::thread::sleep);
         let mut out = Vec::new();
-        for n in tickets(&self.queue) {
+        for (n, r) in self.takeable() {
             if out.len() + 1 >= BATCH_MAX {
                 break;
             }
-            if n == self.name || side(&self.queue, &n, "claim").exists() {
-                continue;
-            }
-            let Some(r) = fs::read(side(&self.queue, &n, "json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Request>(&b).ok())
-            else {
-                continue;
-            };
-            if self.req.batches_with(&r)
-                && fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(side(&self.queue, &n, "claim"))
-                    .and_then(|mut f| write!(f, "{}", std::process::id()))
-                    .is_ok()
+            if fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(side(&self.queue, &n, "claim"))
+                .and_then(|mut f| write!(f, "{}", std::process::id()))
+                .is_ok()
             {
                 out.push((n, r));
             }
@@ -529,6 +604,179 @@ mod tests {
             // A dry run's place goes with it.
             assert_eq!(dry_waiting(&home.join("queue")), Vec::<String>::new());
         }
+    }
+
+    /// A ticket in `home`'s queue taken at `at` (a ticket's name is its
+    /// time and its pid), by this process so that it reads as alive.
+    fn put(home: &Path, at: u128, r: &Request) -> String {
+        let name = format!("{at:024}-{}", std::process::id());
+        let queue = home.join("queue");
+        fs::write(side(&queue, &name, "patch"), "diff").unwrap();
+        fs::write(side(&queue, &name, "json"), serde_json::to_vec(r).unwrap()).unwrap();
+        name
+    }
+
+    /// How long a gate waits before it looks at the queue again: until no
+    /// ticket has come for the quiet time, and never past the longest wait
+    /// after its own ticket.
+    #[test]
+    fn a_gate_waits_only_while_the_queue_is_not_still() {
+        let s = Duration::from_millis;
+        let at = |ms: u128| 1_000_000_000_000 + ms * 1_000_000;
+        // Each row: now, the newest ticket it could take, the quiet time
+        // and the longest wait, all in ms after its own ticket, and the
+        // wait.
+        for (now, newest, quiet, most, want) in [
+            // Nothing else in the queue: only its own ticket's age counts.
+            (0, 0, 2000, 8000, 2000),
+            (500, 0, 2000, 8000, 1500),
+            (2000, 0, 2000, 8000, 0),
+            (300_000, 0, 2000, 8000, 0),
+            // A ticket that came after its own.
+            (2500, 1000, 2000, 8000, 500),
+            (3000, 1000, 2000, 8000, 0),
+            // Tickets that keep coming hold it to the longest wait.
+            (7500, 7400, 2000, 8000, 500),
+            (8000, 7900, 2000, 8000, 0),
+            (9000, 8900, 2000, 8000, 0),
+            // No longest wait is no wait.
+            (0, 0, 2000, 0, 0),
+            (100, 50, 2000, 1000, 900),
+        ] {
+            assert_eq!(
+                gather_wait(at(now), at(0), at(newest), s(quiet), s(most)),
+                s(want),
+                "now {now}, newest {newest}, quiet {quiet}, most {most}"
+            );
+        }
+        // A ticket older than its own (it waited before this gate came)
+        // never makes it wait longer than its own does.
+        assert_eq!(
+            gather_wait(at(500), at(400), at(0), s(2000), s(8000)),
+            s(1900)
+        );
+        // A clock set back: no time gone, so the whole quiet time, which
+        // the gate's own count of its waits ends (the next test).
+        assert_eq!(
+            gather_wait(at(0), at(900), at(900), s(2000), s(8000)),
+            s(2000)
+        );
+        assert_eq!(time_of("000000000000000000001234-77"), Some(1234));
+        assert_eq!(time_of("x-77"), None);
+    }
+
+    /// A gate about to take its batch waits for nothing when the queue is
+    /// still, waits on while tickets it could take keep coming, and takes
+    /// its batch at the longest wait whatever comes. The clock and the wait
+    /// are the test's own: nothing here sleeps.
+    #[test]
+    fn a_gate_takes_its_batch_at_once_unless_a_ticket_just_came() {
+        use std::cell::{Cell, RefCell};
+        let s = Duration::from_millis;
+        let ms = |n: u128| n * 1_000_000;
+        // One gate that comes to its batch `first` ms after its ticket,
+        // with a quiet time of 2 s and the longest wait `most`. `comes` are
+        // the tickets that come while it waits and `before` those that
+        // waited before it came, each as ms from its ticket and a game.
+        // Says each wait, in ms, and how many tickets it then takes.
+        let run = |first: u128, most: u64, comes: &[(u128, &str)], before: &[(u128, &str)]| {
+            let t = tempfile::tempdir().unwrap();
+            let home = t.path().to_owned();
+            let patch = home.join("p.patch");
+            fs::write(&patch, "diff").unwrap();
+            let me = Ticket::enter(&home, req(&home, "mosshop", "main", "gate"), &patch).unwrap();
+            let mine = time_of(&me.name).unwrap();
+            for (at, game) in before {
+                put(&home, mine - ms(*at), &req(&home, game, "main", "gate"));
+            }
+            let clock = Cell::new(mine + ms(first));
+            let waits = RefCell::new(Vec::<u128>::new());
+            let left = RefCell::new(comes.to_vec());
+            let waited = me.gather(s(2000), s(most), &|| clock.get(), &|d| {
+                waits.borrow_mut().push(d.as_millis());
+                clock.set(clock.get() + d.as_nanos());
+                // The tickets that came by now.
+                left.borrow_mut().retain(|(at, game)| {
+                    let came = mine + ms(*at) <= clock.get();
+                    if came {
+                        put(&home, mine + ms(*at), &req(&home, game, "main", "gate"));
+                    }
+                    !came
+                });
+            });
+            let waits = waits.into_inner();
+            assert_eq!(waited.as_millis(), waits.iter().sum::<u128>());
+            // What it takes then: claim's own longest wait is none in a
+            // test.
+            (waits, me.claim().len())
+        };
+        // Nothing waiting and its own ticket two seconds old or more (it
+        // waited for the lock, or was that long on its way): no wait.
+        assert_eq!(run(2000, 8000, &[], &[]), (vec![], 0));
+        assert_eq!(run(600_000, 8000, &[], &[]), (vec![], 0));
+        // Tickets that waited since before it came: taken with no wait.
+        assert_eq!(
+            run(5000, 8000, &[], &[(90_000, "mosshop"), (100, "mosshop")]),
+            (vec![], 2)
+        );
+        // Straight from its ticket to its batch: the rest of the quiet time.
+        assert_eq!(run(300, 8000, &[], &[]), (vec![1700], 0));
+        // One that comes in that time is waited for, the quiet time counted
+        // from its ticket, and taken.
+        assert_eq!(
+            run(300, 8000, &[(1500, "mosshop")], &[]),
+            (vec![1700, 1500], 1)
+        );
+        // A ticket it could not take (another game) holds it for nothing.
+        assert_eq!(run(300, 8000, &[(1500, "hilltop")], &[]), (vec![1700], 0));
+        assert_eq!(run(2500, 8000, &[], &[(100, "hilltop")]), (vec![], 0));
+        // Tickets that keep coming: the batch is taken at the longest wait
+        // after its own ticket, with those that came by then.
+        let coming: Vec<(u128, &str)> = (1..=12).map(|k| (k * 1500, "mosshop")).collect();
+        let (waits, took) = run(0, 8000, &coming, &[]);
+        assert_eq!(waits.iter().sum::<u128>(), 8000, "{waits:?}");
+        assert_eq!(took, 5, "those of 1.5 to 7.5 s");
+        // A full batch waits for no more.
+        let full: Vec<(u128, &str)> = (1..=7).map(|k| (k, "mosshop")).collect();
+        assert_eq!(run(0, 8000, &[], &full), (vec![], BATCH_MAX - 1));
+        assert_eq!(run(0, 8000, &full, &[]), (vec![2000], BATCH_MAX - 1));
+        // No longest wait (GP_GATE_GATHER_MS=0, and every test): none.
+        assert_eq!(run(0, 0, &[(1, "mosshop")], &[(1, "mosshop")]), (vec![], 1));
+        // A clock set back an hour: it still waits no more than the longest
+        // wait in all.
+        let t = tempfile::tempdir().unwrap();
+        let patch = t.path().join("p.patch");
+        fs::write(&patch, "diff").unwrap();
+        let me = Ticket::enter(t.path(), req(t.path(), "mosshop", "main", "gate"), &patch).unwrap();
+        let back = time_of(&me.name).unwrap() - ms(3_600_000);
+        let slept = Cell::new(Duration::ZERO);
+        let waited = me.gather(s(2000), s(8000), &|| back, &|d| slept.set(slept.get() + d));
+        assert_eq!((waited, slept.get()), (s(8000), s(8000)));
+    }
+
+    /// The gate's own wait is the one above with the real clock and the
+    /// real sleep, 2 s of quiet and 8 s at most, and the tool gate has no
+    /// wait of its own before its batch: its 3 s for the gates started with
+    /// it is the quiet time here.
+    #[test]
+    fn the_gates_wait_for_a_batch_only_in_claim() {
+        let src = include_str!("gate_queue.rs");
+        let claim = &src[src.find("    pub(crate) fn claim(").unwrap()..];
+        let claim = &claim[..claim.find("\n    }\n").unwrap()];
+        assert!(claim.contains("self.gather(QUIET, most, &now_ns, &std::thread::sleep);"));
+        assert!(claim.contains("if cfg!(test) { Duration::ZERO } else { GATHER }"));
+        assert_eq!(
+            (QUIET, GATHER),
+            (Duration::from_secs(2), Duration::from_secs(8))
+        );
+        let tool = include_str!("tool_gate.rs");
+        let run = &tool[tool.find("\npub(crate) fn run(a: &ToolGateArgs").unwrap()..];
+        let run = &run[..run.find("\n}\n").unwrap()];
+        assert!(run.contains(".claim()"));
+        assert!(
+            !run.contains("sleep("),
+            "the tool gate sleeps on its way to its batch"
+        );
     }
 
     /// The lock line says how a gate came to hold the lock.
