@@ -1152,14 +1152,39 @@ fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
 /// newer card's own end is what to watch (row
 /// trouble-card-failed-in-the-last-hour-fail-patch-4257db: a card with no
 /// row failed on a merge conflict, its maker asked again with the patch
-/// rebased, and health still named the first for an hour).
+/// rebased, and health still named the first for an hour). So is a gate
+/// card whose patch file a newer card of the same command and game gates
+/// again with other arguments, such as the `--removes-test` its FAIL asked
+/// for (row trouble-card-failed-in-the-last-hour-fail-tests-5483c6: the
+/// flag made another key, and health named the first card for an hour
+/// while the second waited for the person's yes).
 fn asked_again(a: &Value, cards: &[Value]) -> bool {
     let made = a["made_ms"].as_u64().unwrap_or(0);
-    a["key"].as_str().is_some_and(|k| {
-        cards.iter().any(|b| {
-            b["key"].as_str() == Some(k)
-                && b["id"] != a["id"]
-                && b["made_ms"].as_u64().unwrap_or(0) > made
+    let patch = patch_arg(a);
+    cards.iter().any(|b| {
+        b["id"] != a["id"]
+            && b["made_ms"].as_u64().unwrap_or(0) > made
+            && ((a["key"].is_string() && b["key"] == a["key"])
+                || (patch.is_some()
+                    && patch_arg(b) == patch
+                    && b["command"] == a["command"]
+                    && b["game"] == a["game"]))
+    })
+}
+
+/// The patch file a card's call gates (`--patch FILE` or `--patch=FILE`
+/// of its argv, the path it was called with).
+fn patch_arg(a: &Value) -> Option<&str> {
+    let argv: Vec<&str> = a["argv"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    argv.iter().enumerate().find_map(|(i, s)| {
+        s.strip_prefix("--patch=").or_else(|| {
+            (*s == "--patch")
+                .then(|| argv.get(i + 1).copied())
+                .flatten()
         })
     })
 }
@@ -2940,8 +2965,11 @@ mod tests {
         let dir = gp_mcp::asks::dir(home);
         std::fs::create_dir_all(&dir).unwrap();
         let card = |id: &str, key: &str, made: u64, ran: Value| {
+            // A key is its call's (gp_mcp::asks::key): another key, another
+            // patch.
+            let patch = format!("/w/{key}.patch");
             let a = json!({"id": id, "command": "tool gate", "game": null, "key": key,
-                "argv": ["--patch", "/w/fix.patch", "--onto", "main"],
+                "argv": ["--patch", patch, "--onto", "main"],
                 "made_ms": made, "state": "used", "row_settled": true, "ran": ran});
             std::fs::write(dir.join(format!("{id}.json")), a.to_string()).unwrap();
         };
@@ -2970,6 +2998,112 @@ mod tests {
         card("2-again", "k1", now - 2000, conflict.clone());
         assert!(failed("2-again").is_some());
         assert_eq!(failed("1-first"), None);
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-fail-tests-5483c6: a tool
+    /// gate card failed because its patch took an assertion out unnamed,
+    /// and its maker gated the same patch file again with the
+    /// `--removes-test` the FAIL asked for. The flag makes another key, and
+    /// the first card is taken up all the same; a card of another patch,
+    /// command or game, or an older one, takes up nothing.
+    #[test]
+    fn a_card_asked_again_with_a_flag_more_is_taken_up() {
+        let now = gp_mcp::asks::now_ms();
+        let fewer = json!({"state": "failed", "done_ms": now - 5000, "lines": [
+            "FAIL (tests): the patch leaves crates/x/src/lib.rs with 1 fewer assertion(s), and doesn't name it",
+            "(ran in /g)"]});
+        let card = |id: &str, command: &str, game: Value, made: u64, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            json!({"id": id, "command": command, "game": game,
+                "key": gp_mcp::asks::key(command, &argv), "argv": argv,
+                "made_ms": made, "state": "used", "row_settled": true, "ran": fewer})
+        };
+        let first = card(
+            "1-first",
+            "tool gate",
+            Value::Null,
+            now - 9000,
+            &["--patch", "/w/batch/0002.patch", "--onto", "main"],
+        );
+        let problem = |cards: &[Value]| {
+            failed_card_problem(&first, now).filter(|_| !asked_again(&first, cards))
+        };
+        assert!(problem(std::slice::from_ref(&first)).is_some());
+        let again = card(
+            "2-again",
+            "tool gate",
+            Value::Null,
+            now - 2000,
+            &[
+                "--patch",
+                "/w/batch/0002.patch",
+                "--onto",
+                "main",
+                "--removes-test",
+                "crates/x/src/lib.rs",
+            ],
+        );
+        assert_ne!(again["key"], first["key"]);
+        assert_eq!(problem(&[first.clone(), again.clone()]), None);
+        // The patch given as --patch=FILE is the same file.
+        let eq = card(
+            "2-eq",
+            "tool gate",
+            Value::Null,
+            now - 2000,
+            &["--patch=/w/batch/0002.patch", "--removes-test", "x"],
+        );
+        assert_eq!(problem(&[first.clone(), eq]), None);
+        // Not taken up by another patch, command or game, nor by an older
+        // card.
+        for other in [
+            card(
+                "2-patch",
+                "tool gate",
+                Value::Null,
+                now - 2000,
+                &["--patch", "/w/batch/0003.patch"],
+            ),
+            card(
+                "2-model",
+                "model gate",
+                Value::Null,
+                now - 2000,
+                &["--patch", "/w/batch/0002.patch"],
+            ),
+            card(
+                "2-game",
+                "tool gate",
+                json!("hilltop"),
+                now - 2000,
+                &["--patch", "/w/batch/0002.patch"],
+            ),
+            card(
+                "0-older",
+                "tool gate",
+                Value::Null,
+                now - 20000,
+                &["--patch", "/w/batch/0002.patch", "--removes-test", "x"],
+            ),
+            card(
+                "2-none",
+                "tool gate",
+                Value::Null,
+                now - 2000,
+                &["--onto", "main"],
+            ),
+        ] {
+            assert!(
+                problem(&[first.clone(), other.clone()]).is_some(),
+                "{other}"
+            );
+        }
+        // A card with no patch is asked again only by its own key.
+        let plain = card("1-plain", "tool release", Value::Null, now - 9000, &["v1"]);
+        let later = card("2-plain", "tool release", Value::Null, now - 2000, &["v2"]);
+        assert!(!asked_again(&plain, &[plain.clone(), later]));
+        let same = card("3-plain", "tool release", Value::Null, now - 1000, &["v1"]);
+        assert!(asked_again(&plain, &[plain.clone(), same]));
     }
 
     /// Row trouble-card-failed-in-the-last-hour-it-stands-534e39: a card
