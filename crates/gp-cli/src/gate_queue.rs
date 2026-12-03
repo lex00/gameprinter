@@ -432,6 +432,20 @@ impl Drop for Waiting {
 /// it goes first. A landing whose batch already gave it its outcome goes at
 /// once: it only reads it. Returns how it came to hold the lock.
 pub(crate) fn take_turn(lock: &fs::File, queue_home: &Path, me: Comer) -> std::io::Result<Turn> {
+    take_turn_then(lock, queue_home, me, || ())
+}
+
+/// [`take_turn`], with `came` called once when this gate has come to the
+/// lock: its place in the line is written and those ahead of it are counted
+/// ([`Turn::ahead`]), and it has not yet waited for the lock. A gate that
+/// comes after `came` returned finds this one in the line. The queue's test
+/// holds its gates' order by it; a gate passes nothing.
+fn take_turn_then(
+    lock: &fs::File,
+    queue_home: &Path,
+    me: Comer,
+    came: impl FnOnce(),
+) -> std::io::Result<Turn> {
     // A loop step's gate keeps a record of its wait, so the runner's clock
     // for the step and gp_run's for the call leave it out
     // (gp_mcp::lock_wait); closed when it returns, holding the lock or not.
@@ -469,6 +483,7 @@ pub(crate) fn take_turn(lock: &fs::File, queue_home: &Path, me: Comer) -> std::i
         ahead: ahead_of(&queue, &me, &mine).len(),
         ..Turn::default()
     };
+    came();
     let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     loop {
         lock.lock()?;
@@ -537,6 +552,13 @@ mod tests {
     /// order the flock wakes them in. A ticket that never takes the lock
     /// holds no one back. Each gate
     /// says how many were ahead of it when it came.
+    ///
+    /// The order the gates come in is held by a signal and not by time: a
+    /// gate says when its place is in the line and it has counted those
+    /// ahead ([`take_turn_then`]), and the next comes only then. With 30 ms
+    /// between them a landing on a busy machine once came before the one
+    /// started ahead of it had its place, and counted no one ahead (GitHub
+    /// issue 121), which is the row of a ticket whose gate has not come.
     #[test]
     fn the_lock_goes_to_landings_then_dry_runs_each_oldest_first() {
         // Each row: the gates in the order they came to the held lock
@@ -579,22 +601,22 @@ mod tests {
                 });
                 if g == 's' {
                     kept.push(ticket);
-                    std::thread::sleep(std::time::Duration::from_millis(30));
                     continue;
                 }
+                let (came, has_come) = std::sync::mpsc::channel::<()>();
                 gates.push(std::thread::spawn(move || {
                     let me = match &ticket {
                         Some(t) => Comer::Landing(t),
                         None => Comer::DryRun,
                     };
-                    let turn = take_turn(&lock, &home, me).unwrap();
+                    let turn = take_turn_then(&lock, &home, me, || came.send(()).unwrap()).unwrap();
+                    // Said while it holds the lock, so in the order they ran.
                     ran.lock().unwrap().push(format!("{g}{k}:{}", turn.ahead));
-                    std::thread::sleep(std::time::Duration::from_millis(20));
                     drop(ticket);
                     drop(lock);
                 }));
-                // Each gate is waiting on the lock before the next comes.
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                // Each gate has its place in the line before the next comes.
+                has_come.recv().unwrap();
             }
             held.unlock().unwrap();
             for g in gates {
