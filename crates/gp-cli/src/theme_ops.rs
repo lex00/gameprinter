@@ -1,0 +1,1507 @@
+//! The closed operations on a picture that an element's record names as
+//! its steps (docs/formats/element.md, `[[step]]`; GitHub issue 101), and
+//! [`run`], which executes a record's steps.
+//!
+//! Each is a pure function of its pictures and arguments, so one record
+//! gives the same pixels on every machine. The arithmetic is whole numbers,
+//! or f64 with only `+ - * /`, `floor`, `round` and `sqrt` in a fixed
+//! order, which IEEE 754 fixes to the bit; the one sine the Lanczos filter
+//! needs is a polynomial here ([`sin_pi`]), not the platform's. No filter
+//! claims to give another library's bytes: a picture a script scaled with
+//! its own library is reproduced by running the script (a `script` step),
+//! or made again with these.
+//!
+//! | Step | Function | What |
+//! |---|---|---|
+//! | `key` | [`key`] | The backdrop cleared: found as `gp theme fit` finds it (`auto`), or every pixel within `near` of a colour; `rim` also clears the mixed pixels at the edge ([`strip_rim`]) |
+//! | `cut` | [`cut_box`], [`cut_object`] | A box, or the N-th object in reading order ([`objects`]: 8-connected parts, a part under a fiftieth of the largest dropped) |
+//! | `scale` | [`scale`] | `nearest`, `box`, `bilinear`, `lanczos3` to exactly the size; `area_hard` is [`shrink`] |
+//! | `flip` | [`flip`], [`flip_y`] | Mirrored |
+//! | `lean` | [`lean`] | Each row moved right of the row below it |
+//! | `pad` | [`pad`] | On a clear canvas at an offset |
+//! | `recolor` | [`recolor`] | Exact colours swapped, then a palette rule's saturation, lightness and tint |
+//! | `compose` | [`compose`] | Pictures laid over one another, one optionally a hole |
+//! | `tile` | [`tile`] | Laid side by side and row by row to a size |
+//!
+//! [`cut`], [`strip_rim`], `parts`, [`flip`], [`lean`] and [`shrink`] are
+//! `gp theme look cut`'s own, moved here as they were; it calls them here.
+
+use std::collections::BTreeMap;
+
+use gp_mcp::element::{Across, Filter, SOURCE, Step};
+use gp_theme::color::Rgb;
+use gp_theme::pix::Rgba;
+
+use crate::theme_fit::{clear_background, drop_lone, edge_color, near_color, opaque_box};
+use crate::theme_fit_large::footprint;
+
+/// The picture's objects, each cropped to its outline, with the backdrop
+/// and its rim cleared: one, or with `each` every part in reading order.
+pub(crate) fn cut(img: &Rgba, key: Option<[u8; 3]>, each: bool) -> Vec<Rgba> {
+    let (mut clear, bg) = match key {
+        Some(k) => {
+            let mut out = img.clone();
+            for p in &mut out.pixels {
+                if near_color(*p, k, 48) {
+                    *p = [0; 4];
+                } else {
+                    p[3] = 255;
+                }
+            }
+            (out, Some(k))
+        }
+        None => {
+            let alpha = img.pixels.iter().any(|p| p[3] < 128);
+            (
+                clear_background(img),
+                if alpha { None } else { edge_color(img) },
+            )
+        }
+    };
+    if let Some(bg) = bg {
+        strip_rim(&mut clear, bg);
+    }
+    let parts = parts(&clear);
+    let Some(largest) = parts.iter().map(Vec::len).max() else {
+        return Vec::new();
+    };
+    let kept: Vec<Vec<(u32, u32)>> = parts
+        .into_iter()
+        .filter(|p| p.len() * 50 >= largest)
+        .collect();
+    let groups: Vec<Vec<(u32, u32)>> = if each {
+        reading_order(kept)
+    } else {
+        vec![kept.into_iter().flatten().collect()]
+    };
+    groups.iter().map(|g| crop(&clear, g)).collect()
+}
+
+/// Clears the object pixels beside the backdrop that are a mix of their
+/// own neighbour's color and the backdrop's (the soft edge a model paints
+/// over a flat backdrop), up to three pixels deep.
+pub(crate) fn strip_rim(img: &mut Rgba, bg: [u8; 3]) {
+    let solid =
+        |img: &Rgba, x: i64, y: i64| x >= 0 && y >= 0 && img.get(x as u32, y as u32)[3] >= 128;
+    for _ in 0..3 {
+        let mut gone = Vec::new();
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let p = img.get(x, y);
+                let (xi, yi) = (i64::from(x), i64::from(y));
+                if p[3] < 128 {
+                    continue;
+                }
+                let beside_clear = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|(dx, dy)| !solid(img, xi + dx, yi + dy));
+                if !beside_clear {
+                    continue;
+                }
+                // The neighbour least like the backdrop: the object's own
+                // color this pixel would be a mix of.
+                let mut q = p;
+                let mut far = dist2(p, bg);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if solid(img, xi + dx, yi + dy) {
+                            let n = img.get((xi + dx) as u32, (yi + dy) as u32);
+                            if dist2(n, bg) > far {
+                                far = dist2(n, bg);
+                                q = n;
+                            }
+                        }
+                    }
+                }
+                if near_color(p, bg, 64) || mixed(p, q, bg) {
+                    gone.push((x, y));
+                }
+            }
+        }
+        if gone.is_empty() {
+            break;
+        }
+        for (x, y) in gone {
+            img.set(x, y, [0; 4]);
+        }
+    }
+}
+
+fn dist2(p: [u8; 4], c: [u8; 3]) -> i32 {
+    (0..3)
+        .map(|k| (i32::from(p[k]) - i32::from(c[k])).pow(2))
+        .sum()
+}
+
+/// Whether `p` lies on the way from `q` to the backdrop `bg`, a fifth of
+/// the way or more.
+fn mixed(p: [u8; 4], q: [u8; 4], bg: [u8; 3]) -> bool {
+    let v: [f64; 3] = [0, 1, 2].map(|k| f64::from(bg[k]) - f64::from(q[k]));
+    let d: [f64; 3] = [0, 1, 2].map(|k| f64::from(p[k]) - f64::from(q[k]));
+    let l2: f64 = v.iter().map(|c| c * c).sum();
+    if l2 < 40.0 * 40.0 {
+        return false;
+    }
+    let t = (0..3).map(|k| v[k] * d[k]).sum::<f64>() / l2;
+    let off: f64 = (0..3)
+        .map(|k| (d[k] - t * v[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    (0.2..=1.1).contains(&t) && off < 24.0
+}
+
+/// The opaque pixels' 8-connected parts.
+fn parts(img: &Rgba) -> Vec<Vec<(u32, u32)>> {
+    let (w, h) = (img.width, img.height);
+    let mut seen = vec![false; (w * h) as usize];
+    let mut out = Vec::new();
+    for y0 in 0..h {
+        for x0 in 0..w {
+            let i0 = (y0 * w + x0) as usize;
+            if seen[i0] || img.get(x0, y0)[3] < 128 {
+                continue;
+            }
+            seen[i0] = true;
+            let mut part = Vec::new();
+            let mut stack = vec![(x0, y0)];
+            while let Some((x, y)) = stack.pop() {
+                part.push((x, y));
+                for dy in -1i64..=1 {
+                    for dx in -1i64..=1 {
+                        let (nx, ny) = (i64::from(x) + dx, i64::from(y) + dy);
+                        if nx < 0 || ny < 0 || nx >= i64::from(w) || ny >= i64::from(h) {
+                            continue;
+                        }
+                        let (nx, ny) = (nx as u32, ny as u32);
+                        let i = (ny * w + nx) as usize;
+                        if !seen[i] && img.get(nx, ny)[3] >= 128 {
+                            seen[i] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            out.push(part);
+        }
+    }
+    out
+}
+
+/// A part's box, `[x0, y0, x1, y1)`.
+fn box_of(part: &[(u32, u32)]) -> [u32; 4] {
+    part.iter().fold([u32::MAX, u32::MAX, 0, 0], |b, &(x, y)| {
+        [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
+    })
+}
+
+/// An object's pixels, by place.
+type Part = Vec<(u32, u32)>;
+
+/// Parts in reading order: a row is the parts whose rows overlap the
+/// first one's, top to bottom, each row left to right.
+fn reading_order(parts: Vec<Part>) -> Vec<Part> {
+    let mut left: Vec<([u32; 4], Part)> = parts.into_iter().map(|p| (box_of(&p), p)).collect();
+    left.sort_by_key(|(b, _)| (b[1], b[0]));
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let top = left[0].0;
+        let (mut row, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(b, _)| b[1] < top[3]);
+        row.sort_by_key(|(b, _)| b[0]);
+        out.extend(row.into_iter().map(|(_, p)| p));
+        left = rest;
+    }
+    out
+}
+
+/// The pixels of a part, alone, cropped to their box.
+fn crop(img: &Rgba, part: &[(u32, u32)]) -> Rgba {
+    let b = box_of(part);
+    let mut out = Rgba::new(b[2] - b[0], b[3] - b[1]);
+    for &(x, y) in part {
+        out.set(x - b[0], y - b[1], img.get(x, y));
+    }
+    out
+}
+
+/// Mirrored left to right.
+pub(crate) fn flip(img: &Rgba) -> Rgba {
+    let mut out = Rgba::new(img.width, img.height);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            out.set(img.width - 1 - x, y, img.get(x, y));
+        }
+    }
+    out
+}
+
+/// Each row moved `k` pixels a row right of the row below it, the bottom
+/// row kept, on a canvas wide enough for all of it.
+pub(crate) fn lean(img: &Rgba, k: f64) -> Rgba {
+    let h = img.height;
+    if h == 0 {
+        return img.clone();
+    }
+    let reach = k * f64::from(h - 1);
+    let extra = reach.abs().ceil() as u32;
+    let base = if k < 0.0 { reach.abs() } else { 0.0 };
+    let mut out = Rgba::new(img.width + extra, h);
+    for y in 0..h {
+        let shift = (base + k * f64::from(h - 1 - y)).round() as u32;
+        for x in 0..img.width {
+            out.set(x + shift, y, img.get(x, y));
+        }
+    }
+    let Some(b) = opaque_box(&out) else {
+        return out;
+    };
+    let whole: Vec<(u32, u32)> = (b[1]..b[3])
+        .flat_map(|y| (b[0]..b[2]).map(move |x| (x, y)))
+        .collect();
+    crop(&out, &whole)
+}
+
+/// The object shrunk at one scale both ways to fit `size`, standing on
+/// the bottom, centered, by fit's area averaging; lone pixels dropped.
+pub(crate) fn shrink(obj: &Rgba, size: [u32; 2]) -> Rgba {
+    let [w, h] = size;
+    let mut out = Rgba::new(w, h);
+    if obj.width == 0 || obj.height == 0 {
+        return out;
+    }
+    // Object pixels per output pixel.
+    let f = (f64::from(obj.width) / f64::from(w)).max(f64::from(obj.height) / f64::from(h));
+    let (ow, oh) = (f64::from(obj.width) / f, f64::from(obj.height) / f);
+    let (ox, oy) = ((f64::from(w) - ow) / 2.0, f64::from(h) - oh);
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = ((f64::from(x) - ox) * f, (f64::from(y) - oy) * f);
+            if let Some(p) = footprint(obj, sx, sy, f) {
+                out.set(x, y, p);
+            }
+        }
+    }
+    drop_lone(&mut out);
+    out
+}
+
+/// How near a colour a `key` step clears when it names no `near`: the
+/// distance `gp theme look cut --key` uses.
+pub(crate) const KEY_NEAR: u32 = 48;
+
+/// `RRGGBB` or `RRGGBBAA` as a pixel; six digits are solid.
+pub(crate) fn color(s: &str) -> Result<[u8; 4], String> {
+    let ok = (s.len() == 6 || s.len() == 8) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if !ok {
+        return Err(format!("{s:?} is not a colour (RRGGBB or RRGGBBAA)"));
+    }
+    let b = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
+    Ok([b(0), b(2), b(4), if s.len() == 8 { b(6) } else { 255 }])
+}
+
+/// The picture with its backdrop cleared and every other pixel solid.
+/// With no colour the backdrop is found as `gp theme fit` finds it
+/// (alpha, the key colours, or a flood from the edge over the edge's
+/// commonest colour); with one, every pixel within `near` of it (the
+/// distance in RGB) is cleared, inside the object too. `rim` then clears
+/// the object pixels beside the backdrop that are a mix of the two
+/// ([`strip_rim`]). With `rim` and no colour, or the colour and `near`
+/// 48, this is the first half of [`cut`].
+pub(crate) fn key(img: &Rgba, color: Option<[u8; 3]>, near: u32, rim: bool) -> Rgba {
+    let (mut clear, bg) = match color {
+        Some(k) => {
+            let mut out = img.clone();
+            let near = i32::try_from(near).unwrap_or(i32::MAX).min(442);
+            for p in &mut out.pixels {
+                if near_color(*p, k, near) {
+                    *p = [0; 4];
+                } else {
+                    p[3] = 255;
+                }
+            }
+            (out, Some(k))
+        }
+        None => {
+            let alpha = img.pixels.iter().any(|p| p[3] < 128);
+            (
+                clear_background(img),
+                if alpha { None } else { edge_color(img) },
+            )
+        }
+    };
+    if let (true, Some(bg)) = (rim, bg) {
+        strip_rim(&mut clear, bg);
+    }
+    clear
+}
+
+/// The picture's objects in reading order, each cropped to its outline:
+/// the solid pixels' 8-connected parts, a part under a fiftieth of the
+/// largest dropped. The second half of [`cut`] with `each`.
+pub(crate) fn objects(img: &Rgba) -> Vec<Rgba> {
+    let parts = parts(img);
+    let Some(largest) = parts.iter().map(Vec::len).max() else {
+        return Vec::new();
+    };
+    let kept: Vec<Part> = parts
+        .into_iter()
+        .filter(|p| p.len() * 50 >= largest)
+        .collect();
+    reading_order(kept).iter().map(|g| crop(img, g)).collect()
+}
+
+/// The `n`-th object of the picture, from 1 ([`objects`]).
+pub(crate) fn cut_object(img: &Rgba, n: u32) -> Result<Rgba, String> {
+    let mut all = objects(img);
+    let have = all.len();
+    if n == 0 || n as usize > have {
+        return Err(format!(
+            "object {n} is asked for and the picture has {have}"
+        ));
+    }
+    Ok(all.swap_remove(n as usize - 1))
+}
+
+/// The box `[x, y, w, h]` of the picture, which holds all of it.
+pub(crate) fn cut_box(img: &Rgba, [x, y, w, h]: [u32; 4]) -> Result<Rgba, String> {
+    let inside = w > 0
+        && h > 0
+        && x.checked_add(w).is_some_and(|r| r <= img.width)
+        && y.checked_add(h).is_some_and(|b| b <= img.height);
+    if !inside {
+        return Err(format!(
+            "the box {x},{y} {w}x{h} is not inside the picture, which is {}x{}",
+            img.width, img.height
+        ));
+    }
+    let mut out = Rgba::new(w, h);
+    for oy in 0..h {
+        for ox in 0..w {
+            out.set(ox, oy, img.get(x + ox, y + oy));
+        }
+    }
+    Ok(out)
+}
+
+/// Mirrored top to bottom.
+pub(crate) fn flip_y(img: &Rgba) -> Rgba {
+    let mut out = Rgba::new(img.width, img.height);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            out.set(x, img.height - 1 - y, img.get(x, y));
+        }
+    }
+    out
+}
+
+/// The picture on a clear canvas of `size`, its top left at `at`; what
+/// falls outside the canvas is left off.
+pub(crate) fn pad(img: &Rgba, size: [u32; 2], at: [i32; 2]) -> Rgba {
+    let mut out = Rgba::new(size[0], size[1]);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let (ox, oy) = (
+                i64::from(x) + i64::from(at[0]),
+                i64::from(y) + i64::from(at[1]),
+            );
+            if ox >= 0 && oy >= 0 && ox < i64::from(size[0]) && oy < i64::from(size[1]) {
+                out.set(ox as u32, oy as u32, img.get(x, y));
+            }
+        }
+    }
+    out
+}
+
+/// A canvas of one colour: a `drawn` source's `fill`.
+pub(crate) fn fill(canvas: [u32; 2], c: [u8; 4]) -> Rgba {
+    let mut out = Rgba::new(canvas[0], canvas[1]);
+    out.pixels.fill(c);
+    out
+}
+
+/// A recolor step's arguments, read: its exact pairs, then the palette
+/// rule's parts (docs/formats/theme.md, "Palette rules").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Recolor {
+    /// `(FROM, whether FROM names an alpha, TO, whether TO does)`.
+    pub pairs: Vec<([u8; 4], bool, [u8; 4], bool)>,
+    /// What saturation and lightness are multiplied by.
+    pub saturation: Option<f64>,
+    pub lightness: Option<f64>,
+    /// A colour mixed in, and how far (0 to 1).
+    pub tint: Option<(Rgb, f64)>,
+}
+
+impl Recolor {
+    /// From the step's fields: pairs of `RRGGBB` or `RRGGBBAA`,
+    /// saturation, lightness and tint_amount in thousandths, tint as
+    /// `RRGGBB` or empty.
+    pub(crate) fn read(
+        colors: &[[String; 2]],
+        saturation: Option<u32>,
+        lightness: Option<u32>,
+        tint: &str,
+        tint_amount: Option<u32>,
+    ) -> Result<Self, String> {
+        let mut pairs = Vec::new();
+        for [a, b] in colors {
+            pairs.push((color(a)?, a.len() == 8, color(b)?, b.len() == 8));
+        }
+        let part = |v: Option<u32>| v.map(|v| f64::from(v) / 1000.0);
+        let tint = if tint.is_empty() {
+            None
+        } else {
+            let [r, g, b, _] = color(tint)?;
+            Some((
+                Rgb([r, g, b]),
+                f64::from(tint_amount.unwrap_or(500)) / 1000.0,
+            ))
+        };
+        Ok(Self {
+            pairs,
+            saturation: part(saturation),
+            lightness: part(lightness),
+            tint,
+        })
+    }
+}
+
+/// The picture recoloured, with the meaning a theme's palette rule gives
+/// the same words: a pixel one of the pairs names takes its new colour
+/// and skips the rest (a FROM of six digits matches whatever the pixel's
+/// alpha, which a TO of six digits keeps); every other pixel has its
+/// saturation and lightness multiplied in HSL and the tint mixed in. A
+/// wholly clear pixel is left as it is.
+pub(crate) fn recolor(img: &Rgba, r: &Recolor) -> Rgba {
+    let mut out = img.clone();
+    for p in &mut out.pixels {
+        if p[3] == 0 {
+            continue;
+        }
+        let hit = r
+            .pairs
+            .iter()
+            .find(|(from, with_alpha, ..)| from[..3] == p[..3] && (!with_alpha || from[3] == p[3]));
+        if let Some((_, _, to, sets_alpha)) = hit {
+            *p = [to[0], to[1], to[2], if *sets_alpha { to[3] } else { p[3] }];
+            continue;
+        }
+        let mut c = Rgb([p[0], p[1], p[2]]);
+        if r.saturation.is_some() || r.lightness.is_some() {
+            let [h, s, l] = c.hsl();
+            c = Rgb::from_hsl([
+                h,
+                s * r.saturation.unwrap_or(1.0),
+                l * r.lightness.unwrap_or(1.0),
+            ]);
+        }
+        if let Some((t, a)) = r.tint {
+            c = c.mix(t, a);
+        }
+        *p = [c.0[0], c.0[1], c.0[2], p[3]];
+    }
+    out
+}
+
+/// `a / b` to the nearest whole number, halves up; `b` above 0.
+fn round_div(a: i64, b: i64) -> i64 {
+    (2 * a + b).div_euclid(2 * b)
+}
+
+/// Pictures laid on a clear canvas of `size` in order, each `(picture,
+/// its top left, whether it is a hole)`. A picture is drawn over what is
+/// under it by its alpha, in whole numbers; a hole draws nothing and
+/// clears the canvas under its solid pixels (alpha 128 or more).
+pub(crate) fn compose(size: [u32; 2], layers: &[(&Rgba, [i32; 2], bool)]) -> Rgba {
+    let mut out = Rgba::new(size[0], size[1]);
+    for (img, at, hole) in layers {
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let (ox, oy) = (
+                    i64::from(x) + i64::from(at[0]),
+                    i64::from(y) + i64::from(at[1]),
+                );
+                if ox < 0 || oy < 0 || ox >= i64::from(size[0]) || oy >= i64::from(size[1]) {
+                    continue;
+                }
+                let (ox, oy) = (ox as u32, oy as u32);
+                let s = img.get(x, y);
+                if *hole {
+                    if s[3] >= 128 {
+                        out.set(ox, oy, [0; 4]);
+                    }
+                    continue;
+                }
+                let d = out.get(ox, oy);
+                let (sa, da) = (i64::from(s[3]), i64::from(d[3]));
+                // The alpha over, times 255.
+                let oa = sa * 255 + da * (255 - sa);
+                if oa == 0 {
+                    continue;
+                }
+                let ch = |k: usize| {
+                    round_div(
+                        i64::from(s[k]) * sa * 255 + i64::from(d[k]) * da * (255 - sa),
+                        oa,
+                    ) as u8
+                };
+                out.set(ox, oy, [ch(0), ch(1), ch(2), round_div(oa, 255) as u8]);
+            }
+        }
+    }
+    out
+}
+
+/// The picture laid side by side and row by row from the top left to
+/// fill `size`. With `mirror` every other column of copies is mirrored
+/// left to right and every other row of copies top to bottom, so each
+/// copy meets its neighbour on the same edge.
+pub(crate) fn tile(img: &Rgba, size: [u32; 2], mirror: bool) -> Rgba {
+    let mut out = Rgba::new(size[0], size[1]);
+    if img.width == 0 || img.height == 0 {
+        return out;
+    }
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let (mut sx, mut sy) = (x % img.width, y % img.height);
+            if mirror && (x / img.width) % 2 == 1 {
+                sx = img.width - 1 - sx;
+            }
+            if mirror && (y / img.height) % 2 == 1 {
+                sy = img.height - 1 - sy;
+            }
+            out.set(x, y, img.get(sx, sy));
+        }
+    }
+    out
+}
+
+/// The sine of `x` half turns (`sin(pi x)`), by folding `x` into a
+/// quarter turn and a fixed polynomial: the same bits on every machine,
+/// which the platform's `sin` does not promise. Within 1e-11.
+fn sin_pi(x: f64) -> f64 {
+    // Into [-1, 1), then onto [-1/2, 1/2] by the sine's own symmetry.
+    let mut r = x - 2.0 * ((x + 1.0) / 2.0).floor();
+    if r > 0.5 {
+        r = 1.0 - r;
+    } else if r < -0.5 {
+        r = -1.0 - r;
+    }
+    let t = std::f64::consts::PI * r;
+    let t2 = t * t;
+    // t - t^3/3! + t^5/5! ... to t^17, from the inside out.
+    let mut s = 1.0;
+    for k in [17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0] {
+        s = 1.0 - s * t2 / (k * (k - 1.0));
+    }
+    t * s
+}
+
+/// A filter's weight at `x` source pixels from an output pixel's centre,
+/// and how far it reaches.
+fn kernel(filter: Filter, x: f64) -> f64 {
+    let x = x.abs();
+    match filter {
+        Filter::Bilinear if x < 1.0 => 1.0 - x,
+        Filter::Lanczos3 if x == 0.0 => 1.0,
+        Filter::Lanczos3 if x < 3.0 => {
+            let pi = std::f64::consts::PI;
+            3.0 * sin_pi(x) * sin_pi(x / 3.0) / (pi * pi * x * x)
+        }
+        _ => 0.0,
+    }
+}
+
+/// What a weight's whole number stands for when it is not a count of
+/// pixels: weights along one line add up to this.
+const WEIGHT_ONE: i64 = 1 << 14;
+
+/// One output pixel's source pixels along a line: the first, and each
+/// one's weight.
+type Taps = (u32, Vec<i64>);
+
+/// The weights of each of `n_out` output pixels over `n_in` source
+/// pixels along one line, and what they add up to.
+///
+/// `box` is exact: each source pixel weighs the length of it the output
+/// pixel covers, in units of `1/n_out` of a pixel, so the weights add up
+/// to `n_in`. `bilinear` and `lanczos3` sample their kernel at each source
+/// pixel's centre, the kernel stretched by the scale when shrinking,
+/// source pixels off the edge left out, and are rounded to whole numbers
+/// that add up to [`WEIGHT_ONE`] (what rounding leaves over goes to the
+/// largest).
+fn taps(filter: Filter, n_in: u32, n_out: u32) -> (Vec<Taps>, i64) {
+    if filter == Filter::Box {
+        let (ni, no) = (i64::from(n_in), i64::from(n_out));
+        let all = (0..no)
+            .map(|i| {
+                let (a, b) = (i * ni, (i + 1) * ni);
+                let first = a / no;
+                let last = (b - 1) / no;
+                let w = (first..=last)
+                    .map(|j| b.min((j + 1) * no) - a.max(j * no))
+                    .collect();
+                (first as u32, w)
+            })
+            .collect();
+        return (all, ni);
+    }
+    let scale = f64::from(n_in) / f64::from(n_out);
+    let stretch = scale.max(1.0);
+    let reach = stretch * if filter == Filter::Lanczos3 { 3.0 } else { 1.0 };
+    let all = (0..n_out)
+        .map(|i| {
+            let centre = (f64::from(i) + 0.5) * scale;
+            let first = ((centre - reach).floor() as i64).max(0);
+            let last = ((centre + reach).ceil() as i64).min(i64::from(n_in) - 1);
+            let real: Vec<f64> = (first..=last)
+                .map(|j| kernel(filter, (j as f64 + 0.5 - centre) / stretch))
+                .collect();
+            let sum: f64 = real.iter().sum();
+            let mut w: Vec<i64> = real
+                .iter()
+                .map(|v| (v / sum * WEIGHT_ONE as f64).round() as i64)
+                .collect();
+            let over = WEIGHT_ONE - w.iter().sum::<i64>();
+            let mut top = 0;
+            for (k, v) in w.iter().enumerate() {
+                if *v > w[top] {
+                    top = k;
+                }
+            }
+            w[top] += over;
+            (first as u32, w)
+        })
+        .collect();
+    (all, WEIGHT_ONE)
+}
+
+/// The picture at exactly `size`, by a named filter.
+///
+/// - `nearest`: the source pixel under each output pixel's centre.
+/// - `box`: the mean of the source pixels each output pixel covers, by
+///   the area of each it covers.
+/// - `bilinear`, `lanczos3`: the kernel of that name, across then down.
+/// - `area_hard`: [`shrink`], which keeps the picture's proportions.
+///
+/// `box`, `bilinear` and `lanczos3` weigh each pixel's colour by its
+/// alpha, so a clear pixel's colour never bleeds into a solid one, and
+/// work in whole numbers once the weights are made ([`taps`]). A pixel
+/// whose alpha comes out 0 is wholly clear.
+pub(crate) fn scale(img: &Rgba, size: [u32; 2], filter: Filter) -> Rgba {
+    let [w, h] = size;
+    if img.width == 0 || img.height == 0 || w == 0 || h == 0 {
+        return Rgba::new(w, h);
+    }
+    match filter {
+        Filter::AreaHard => return shrink(img, size),
+        Filter::Nearest => {
+            let mut out = Rgba::new(w, h);
+            let at = |i: u32, n_in: u32, n_out: u32| {
+                ((2 * u64::from(i) + 1) * u64::from(n_in) / (2 * u64::from(n_out))) as u32
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(x, y, img.get(at(x, img.width, w), at(y, img.height, h)));
+                }
+            }
+            return out;
+        }
+        Filter::Box | Filter::Bilinear | Filter::Lanczos3 => {}
+    }
+    let (across, one_x) = taps(filter, img.width, w);
+    let (down, one_y) = taps(filter, img.height, h);
+    // Across: each source row to `w` sums of colour times alpha, and of
+    // alpha, times `one_x`.
+    let mut rows: Vec<[i64; 4]> = vec![[0; 4]; (w * img.height) as usize];
+    for y in 0..img.height {
+        for (x, (first, weights)) in across.iter().enumerate() {
+            let mut acc = [0i64; 4];
+            for (k, wt) in weights.iter().enumerate() {
+                let p = img.get(first + k as u32, y);
+                let a = i64::from(p[3]);
+                for c in 0..3 {
+                    acc[c] += wt * i64::from(p[c]) * a;
+                }
+                acc[3] += wt * a;
+            }
+            rows[(y * w) as usize + x] = acc;
+        }
+    }
+    let mut out = Rgba::new(w, h);
+    let one = one_x * one_y;
+    for (y, (first, weights)) in down.iter().enumerate() {
+        for x in 0..w {
+            let mut acc = [0i64; 4];
+            for (k, wt) in weights.iter().enumerate() {
+                let r = rows[((first + k as u32) * w + x) as usize];
+                for c in 0..4 {
+                    acc[c] += wt * r[c];
+                }
+            }
+            let alpha = round_div(acc[3], one).clamp(0, 255);
+            if alpha == 0 || acc[3] <= 0 {
+                continue;
+            }
+            let ch = |c: usize| round_div(acc[c], acc[3]).clamp(0, 255) as u8;
+            out.set(x, y as u32, [ch(0), ch(1), ch(2), alpha as u8]);
+        }
+    }
+    out
+}
+
+/// How two pictures differ.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub(crate) struct Diff {
+    /// The pixels that are not the same, counted over a canvas that holds
+    /// both from their top left; where one picture has no pixel it counts
+    /// as clear.
+    pub pixels: u64,
+    /// That as a share of the canvas's pixels, in hundredths of a percent
+    /// rounded (so 12.34).
+    pub percent: f64,
+    /// The mean difference of a channel (red, green, blue, alpha; 0 to
+    /// 255) over the whole canvas, in hundredths rounded.
+    pub mean: f64,
+}
+
+/// How `a` and `b` differ; `pixels` 0 only for two pictures of one size
+/// with every pixel the same.
+pub(crate) fn diff(a: &Rgba, b: &Rgba) -> Diff {
+    let (w, h) = (a.width.max(b.width), a.height.max(b.height));
+    let (mut pixels, mut sum) = (0u64, 0u64);
+    for y in 0..h {
+        for x in 0..w {
+            let (p, q) = (a.get(x, y), b.get(x, y));
+            let inside = |i: &Rgba| x < i.width && y < i.height;
+            if p != q || inside(a) != inside(b) {
+                pixels += 1;
+            }
+            for c in 0..4 {
+                sum += u64::from(p[c].abs_diff(q[c]));
+            }
+        }
+    }
+    let total = u64::from(w) * u64::from(h);
+    let hundredths = |n: u64, d: u64| {
+        if d == 0 {
+            0.0
+        } else {
+            ((n * 200 + d) / (2 * d)) as f64 / 100.0
+        }
+    };
+    Diff {
+        pixels,
+        percent: hundredths(pixels * 100, total),
+        mean: hundredths(sum, total * 4),
+    }
+}
+
+/// Pictures by name.
+pub(crate) type Pictures = BTreeMap<String, Rgba>;
+
+/// What runs a `script` step: given the step and the pictures there are,
+/// the pictures it wrote by name, in its outputs' order.
+pub(crate) type ScriptRunner<'a> =
+    &'a mut dyn FnMut(&Step, &Pictures) -> Result<Vec<(String, Rgba)>, String>;
+
+/// A record's steps run in order, with no script among them: see
+/// [`run_with`].
+pub(crate) fn run(
+    steps: &[Step],
+    start: Option<&Rgba>,
+    inputs: &Pictures,
+) -> Result<Pictures, String> {
+    run_with(steps, start, inputs, &mut |_, _| {
+        Err("a script step is run by gp theme element build and check".to_owned())
+    })
+}
+
+/// A record's steps run in order. `start` is the source's picture (a
+/// derived source's first input), named `source`; `inputs` are a derived
+/// source's, by name. A step takes the picture its `on` names, or with
+/// none the step before's result (`start` for the first), and its result
+/// goes by its `as`. A script step is handed to `script` and its outputs
+/// become pictures by their names, the first of them what the next step
+/// takes. Gives every picture by name: `source`, the inputs and each
+/// named result. An error names the step by its number and op.
+pub(crate) fn run_with(
+    steps: &[Step],
+    start: Option<&Rgba>,
+    inputs: &Pictures,
+    script: ScriptRunner,
+) -> Result<Pictures, String> {
+    let mut named = inputs.clone();
+    let mut current: Option<Rgba> = start.cloned();
+    if let Some(s) = start {
+        named.insert(SOURCE.to_owned(), s.clone());
+    }
+    for (i, step) in steps.iter().enumerate() {
+        let here = |e: String| format!("step {} ({}): {e}", i + 1, step.op());
+        let pick = |name: &str| -> Result<&Rgba, String> {
+            named
+                .get(name)
+                .ok_or_else(|| format!("{name:?} names no picture made before it"))
+        };
+        let taken = || -> Result<&Rgba, String> {
+            match step.on() {
+                "" => current
+                    .as_ref()
+                    .ok_or_else(|| "it names no picture (`on`) and nothing comes before it".into()),
+                on => pick(on),
+            }
+        };
+        let made: Rgba = match step {
+            Step::Key {
+                color: c,
+                near,
+                rim,
+                ..
+            } => {
+                let k = match c.as_str() {
+                    "auto" => None,
+                    c => {
+                        let [r, g, b, _] = color(c).map_err(here)?;
+                        Some([r, g, b])
+                    }
+                };
+                key(taken().map_err(here)?, k, near.unwrap_or(KEY_NEAR), *rim)
+            }
+            Step::Cut { rect, object, .. } => {
+                let img = taken().map_err(here)?;
+                match (rect, object) {
+                    (Some(b), None) => cut_box(img, *b),
+                    (None, Some(n)) => cut_object(img, *n),
+                    _ => Err("it takes one of `box` and `object`".to_owned()),
+                }
+                .map_err(here)?
+            }
+            Step::Scale { size, filter, .. } => scale(taken().map_err(here)?, *size, *filter),
+            Step::Flip { across, .. } => {
+                let img = taken().map_err(here)?;
+                match across {
+                    Across::X => flip(img),
+                    Across::Y => flip_y(img),
+                }
+            }
+            Step::Lean { thousandths, .. } => {
+                lean(taken().map_err(here)?, f64::from(*thousandths) / 1000.0)
+            }
+            Step::Pad { size, at, .. } => pad(taken().map_err(here)?, *size, *at),
+            Step::Recolor {
+                colors,
+                saturation,
+                lightness,
+                tint,
+                tint_amount,
+                ..
+            } => {
+                let r = Recolor::read(colors, *saturation, *lightness, tint, *tint_amount)
+                    .map_err(here)?;
+                recolor(taken().map_err(here)?, &r)
+            }
+            Step::Compose { size, layers, .. } => {
+                let mut laid = Vec::new();
+                for l in layers {
+                    laid.push((pick(&l.picture).map_err(here)?, l.at, l.hole));
+                }
+                compose(*size, &laid)
+            }
+            Step::Tile { size, mirror, .. } => tile(taken().map_err(here)?, *size, *mirror),
+            Step::Script { .. } => {
+                let wrote = script(step, &named).map_err(here)?;
+                let Some((_, first)) = wrote.first() else {
+                    return Err(here("it wrote no picture".to_owned()));
+                };
+                current = Some(first.clone());
+                named.extend(wrote);
+                continue;
+            }
+        };
+        if !step.name().is_empty() {
+            named.insert(step.name().to_owned(), made.clone());
+        }
+        current = Some(made);
+    }
+    Ok(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use gp_mcp::element::Layer;
+
+    use super::*;
+
+    const R: [u8; 4] = [200, 0, 0, 255];
+    const G: [u8; 4] = [0, 200, 0, 255];
+    const B: [u8; 4] = [0, 0, 200, 255];
+    const W: [u8; 4] = [255, 255, 255, 255];
+    const O: [u8; 4] = [0; 4];
+
+    /// A picture from rows of pixels.
+    fn pic(rows: &[&[[u8; 4]]]) -> Rgba {
+        let mut img = Rgba::new(rows[0].len() as u32, rows.len() as u32);
+        for (y, row) in rows.iter().enumerate() {
+            for (x, p) in row.iter().enumerate() {
+                img.set(x as u32, y as u32, *p);
+            }
+        }
+        img
+    }
+
+    /// A picture's rows of pixels.
+    fn rows(img: &Rgba) -> Vec<Vec<[u8; 4]>> {
+        (0..img.height)
+            .map(|y| (0..img.width).map(|x| img.get(x, y)).collect())
+            .collect()
+    }
+
+    /// A white sheet 40 by 20 with a red 10 by 10 object at (4, 8), a
+    /// blue 10 by 10 one at (24, 4), higher, and one black speck.
+    fn sheet() -> Rgba {
+        let mut img = fill([40, 20], W);
+        for y in 0..10 {
+            for x in 0..10 {
+                img.set(4 + x, 8 + y, R);
+                img.set(24 + x, 4 + y, B);
+            }
+        }
+        img.set(38, 18, [0, 0, 0, 255]);
+        img
+    }
+
+    /// `key`: by colour, every pixel within `near` is cleared, inside the
+    /// object too, and the rest made solid; with no colour the backdrop
+    /// is flooded from the edge, so the same colour inside stays.
+    #[test]
+    fn key_clears_the_backdrop_by_colour_or_by_a_flood_from_the_edge() {
+        let near_white = [250, 250, 250, 255];
+        let img = pic(&[
+            &[W, W, W, W, W],
+            &[W, R, R, R, W],
+            &[W, R, near_white, R, W],
+            &[W, R, R, [200, 0, 0, 90], W],
+            &[W, W, W, W, W],
+        ]);
+        let by_colour = key(&img, Some([255, 255, 255]), 48, false);
+        assert_eq!(
+            rows(&by_colour),
+            [
+                vec![O, O, O, O, O],
+                vec![O, R, R, R, O],
+                vec![O, R, O, R, O],
+                vec![O, R, R, R, O],
+                vec![O, O, O, O, O],
+            ]
+        );
+        // A `near` under the pocket's distance from white leaves it.
+        let tight = key(&img, Some([255, 255, 255]), 5, false);
+        assert_eq!(tight.get(2, 2), near_white);
+        assert_eq!(tight.get(0, 0), O);
+        // The flood from the edge: the pocket is not reached.
+        let solid = pic(&[
+            &[W, W, W, W, W],
+            &[W, R, R, R, W],
+            &[W, R, W, R, W],
+            &[W, R, R, R, W],
+            &[W, W, W, W, W],
+        ]);
+        let auto = key(&solid, None, 48, false);
+        assert_eq!(
+            rows(&auto),
+            [
+                vec![O, O, O, O, O],
+                vec![O, R, R, R, O],
+                vec![O, R, W, R, O],
+                vec![O, R, R, R, O],
+                vec![O, O, O, O, O],
+            ]
+        );
+        // `rim` takes the pixels that are a mix of the object and the
+        // backdrop: a pink ring round a red square on white.
+        let pink = [228, 128, 128, 255];
+        let mut soft = fill([9, 9], W);
+        for y in 2..7 {
+            for x in 2..7 {
+                soft.set(x, y, pink);
+            }
+        }
+        for y in 3..6 {
+            for x in 3..6 {
+                soft.set(x, y, R);
+            }
+        }
+        let kept = key(&soft, None, 48, false);
+        assert_eq!(opaque_box(&kept), Some([2, 2, 7, 7]));
+        let rimless = key(&soft, None, 48, true);
+        assert_eq!(opaque_box(&rimless), Some([3, 3, 6, 6]));
+        assert!(rimless.pixels.iter().all(|p| *p == O || *p == R));
+    }
+
+    /// The moved cut is the key and the objects together: `gp theme look
+    /// cut --each` gives what a `key` step with `rim` and a `cut` step by
+    /// object give, with a colour and without.
+    #[test]
+    fn key_then_cut_by_object_is_what_look_cut_gives_for_each_object() {
+        let img = sheet();
+        for k in [None, Some([255, 255, 255])] {
+            let whole = cut(&img, k, true);
+            assert_eq!(whole.len(), 2);
+            let keyed = key(&img, k, KEY_NEAR, true);
+            assert_eq!(objects(&keyed), whole);
+            for (n, want) in whole.iter().enumerate() {
+                assert_eq!(&cut_object(&keyed, n as u32 + 1).unwrap(), want);
+            }
+        }
+    }
+
+    /// `cut`: a box by its corner and size, and the N-th object in
+    /// reading order with the speck dropped; a box that leaves the
+    /// picture and an object there isn't are refused.
+    #[test]
+    fn cut_takes_a_box_or_the_nth_object_in_reading_order() {
+        let img = pic(&[&[R, G, B], &[W, O, R], &[G, B, W]]);
+        assert_eq!(
+            rows(&cut_box(&img, [1, 0, 2, 2]).unwrap()),
+            [vec![G, B], vec![O, R]]
+        );
+        assert_eq!(cut_box(&img, [0, 0, 3, 3]).unwrap(), img);
+        let e = cut_box(&img, [2, 2, 2, 1]).unwrap_err();
+        assert_eq!(e, "the box 2,2 2x1 is not inside the picture, which is 3x3");
+        assert!(cut_box(&img, [0, 0, 0, 1]).is_err());
+        let keyed = key(&sheet(), None, KEY_NEAR, false);
+        // The blue one is higher and its rows overlap the red one's, so
+        // they are one row of objects, read left to right.
+        let first = cut_object(&keyed, 1).unwrap();
+        assert_eq!((first.width, first.height), (10, 10));
+        assert!(first.pixels.iter().all(|p| *p == R));
+        let second = cut_object(&keyed, 2).unwrap();
+        assert!(second.pixels.iter().all(|p| *p == B));
+        assert_eq!(
+            cut_object(&keyed, 3).unwrap_err(),
+            "object 3 is asked for and the picture has 2"
+        );
+        assert!(cut_object(&keyed, 0).is_err());
+    }
+
+    /// `scale`: each filter's pixels on pictures small enough to work by
+    /// hand.
+    #[test]
+    fn scale_gives_each_filters_pixels() {
+        let img = pic(&[&[R, R, G, G], &[R, R, G, G], &[B, B, W, W], &[B, B, W, W]]);
+        // Nearest and box, halved: each block is one pixel.
+        for f in [Filter::Nearest, Filter::Box] {
+            assert_eq!(rows(&scale(&img, [2, 2], f)), [vec![R, G], vec![B, W]]);
+        }
+        // Nearest, doubled: each pixel four times.
+        let two = pic(&[&[R, G]]);
+        assert_eq!(
+            rows(&scale(&two, [4, 2], Filter::Nearest)),
+            [vec![R, R, G, G], vec![R, R, G, G]]
+        );
+        // Box: the mean by area. Four across to one: (200+200+0+0)/4.
+        let line = pic(&[&[R, R, G, G]]);
+        assert_eq!(
+            rows(&scale(&line, [1, 1], Filter::Box)),
+            [vec![[100, 100, 0, 255]]]
+        );
+        // Three across to two: each output pixel covers one pixel and
+        // half the middle one, so two thirds and one third.
+        let three = pic(&[&[[90, 0, 0, 255], [0, 90, 0, 255], [0, 0, 90, 255]]]);
+        assert_eq!(
+            rows(&scale(&three, [2, 1], Filter::Box)),
+            [vec![[60, 30, 0, 255], [0, 30, 60, 255]]]
+        );
+        // A clear pixel's colour is not mixed in, and the alpha is the
+        // mean.
+        let half = pic(&[&[R, [9, 9, 9, 0]]]);
+        assert_eq!(
+            rows(&scale(&half, [1, 1], Filter::Box)),
+            [vec![[200, 0, 0, 128]]]
+        );
+        // Bilinear, doubled: the ends as they are, a quarter and three
+        // quarters of the way between.
+        let grey = pic(&[&[[0, 0, 0, 255], [200, 200, 200, 255]]]);
+        assert_eq!(
+            rows(&scale(&grey, [4, 1], Filter::Bilinear)),
+            [vec![
+                [0, 0, 0, 255],
+                [50, 50, 50, 255],
+                [150, 150, 150, 255],
+                [200, 200, 200, 255]
+            ]]
+        );
+        // Lanczos3: a picture at its own size is itself, a flat one stays
+        // flat at any size, and an edge rings by these amounts.
+        assert_eq!(scale(&img, [4, 4], Filter::Lanczos3), img);
+        let flat = fill([5, 3], [37, 99, 201, 255]);
+        for size in [[2, 2], [9, 7], [5, 1]] {
+            let s = scale(&flat, size, Filter::Lanczos3);
+            assert!(
+                s.pixels.iter().all(|p| *p == [37, 99, 201, 255]),
+                "{size:?}"
+            );
+        }
+        let edge = pic(&[&[
+            [0, 0, 0, 255],
+            [0, 0, 0, 255],
+            [0, 0, 0, 255],
+            [200, 200, 200, 255],
+            [200, 200, 200, 255],
+            [200, 200, 200, 255],
+        ]]);
+        let ring: Vec<u8> = scale(&edge, [12, 1], Filter::Lanczos3)
+            .pixels
+            .iter()
+            .map(|p| p[0])
+            .collect();
+        assert_eq!(ring, LANCZOS_EDGE);
+        // area_hard is look cut's shrink: one scale both ways, standing
+        // on the bottom, centred.
+        let tall = fill([4, 8], R);
+        let s = scale(&tall, [4, 4], Filter::AreaHard);
+        assert_eq!(s, shrink(&tall, [4, 4]));
+        assert_eq!(
+            rows(&s),
+            [
+                vec![O, R, R, O],
+                vec![O, R, R, O],
+                vec![O, R, R, O],
+                vec![O, R, R, O]
+            ]
+        );
+    }
+
+    /// What [`scale`] gives for a six pixel edge doubled with lanczos3.
+    const LANCZOS_EDGE: [u8; 12] = [0, 1, 6, 0, 0, 42, 158, 221, 213, 194, 199, 200];
+
+    /// The sine the Lanczos filter uses is the sine, to 1e-11, and exact
+    /// where the filter needs it to be.
+    #[test]
+    fn sin_pi_is_the_sine_of_half_turns() {
+        for i in -60..=60 {
+            let x = f64::from(i) / 10.0;
+            let want = (std::f64::consts::PI * x).sin();
+            assert!((sin_pi(x) - want).abs() < 1e-11, "{x}");
+        }
+        assert_eq!(sin_pi(0.0), 0.0);
+        assert_eq!(sin_pi(1.0), 0.0);
+        assert_eq!(sin_pi(-2.0), 0.0);
+        assert_eq!(sin_pi(3.0), 0.0);
+    }
+
+    /// `flip`: across x mirrors left to right, across y top to bottom.
+    #[test]
+    fn flip_mirrors_across_x_and_across_y() {
+        let img = pic(&[&[R, G, B], &[W, O, R]]);
+        assert_eq!(rows(&flip(&img)), [vec![B, G, R], vec![R, O, W]]);
+        assert_eq!(rows(&flip_y(&img)), [vec![W, O, R], vec![R, G, B]]);
+    }
+
+    /// `lean`: each row moved right of the row below it, in thousandths
+    /// of a pixel a row.
+    #[test]
+    fn lean_moves_each_row_right_of_the_row_below() {
+        let img = pic(&[&[R], &[G], &[B]]);
+        let out = run(
+            &[Step::Lean {
+                on: String::new(),
+                name: "leant".into(),
+                thousandths: 1000,
+            }],
+            Some(&img),
+            &Pictures::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&out["leant"]),
+            [vec![O, O, R], vec![O, G, O], vec![B, O, O]]
+        );
+        // Half a pixel a row, to the left.
+        assert_eq!(
+            rows(&lean(&img, -0.5)),
+            [vec![R, O], vec![O, G], vec![O, B]]
+        );
+    }
+
+    /// `pad`: on a clear canvas at an offset, what falls outside left
+    /// off.
+    #[test]
+    fn pad_puts_the_picture_on_a_clear_canvas_at_its_offset() {
+        let img = pic(&[&[R, G], &[B, W]]);
+        assert_eq!(
+            rows(&pad(&img, [4, 3], [1, 1])),
+            [vec![O, O, O, O], vec![O, R, G, O], vec![O, B, W, O]]
+        );
+        assert_eq!(rows(&pad(&img, [2, 2], [-1, 1])), [vec![O, O], vec![G, O]]);
+    }
+
+    /// `recolor`: the exact pairs, and the palette rule's saturation,
+    /// lightness and tint with the numbers a theme's palette rule gives.
+    #[test]
+    fn recolor_swaps_exact_colours_and_applies_the_palette_rules_parts() {
+        let faint = [200, 0, 0, 100];
+        let img = pic(&[&[R, G, faint, O]]);
+        let swap = Recolor::read(
+            &[
+                ["c80000".into(), "102030".into()],
+                ["00c800ff".into(), "0000ff80".into()],
+            ],
+            None,
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        // Six digits match whatever the alpha and keep it; eight match
+        // the alpha too and set it. A clear pixel is left.
+        assert_eq!(
+            rows(&recolor(&img, &swap)),
+            [vec![
+                [16, 32, 48, 255],
+                [0, 0, 255, 128],
+                [16, 32, 48, 100],
+                O
+            ]]
+        );
+        // Saturation 0: grey at the same lightness. Lightness halved.
+        let grey = Recolor::read(&[], Some(0), None, "", None).unwrap();
+        assert_eq!(
+            rows(&recolor(&img, &grey)),
+            [vec![
+                [100, 100, 100, 255],
+                [100, 100, 100, 255],
+                [100, 100, 100, 100],
+                O
+            ]]
+        );
+        let dark = Recolor::read(&[], None, Some(500), "", None).unwrap();
+        assert_eq!(recolor(&img, &dark).get(0, 0), [100, 0, 0, 255]);
+        // A tint mixed in a quarter of the way, and half with no amount.
+        let tint = Recolor::read(&[], None, None, "0000c8", Some(250)).unwrap();
+        assert_eq!(recolor(&img, &tint).get(0, 0), [150, 0, 50, 255]);
+        let tint = Recolor::read(&[], None, None, "0000c8", None).unwrap();
+        assert_eq!(recolor(&img, &tint).get(0, 0), [100, 0, 100, 255]);
+        // A pair's pixel skips the rest, as a palette rule's replace does.
+        let both = Recolor::read(
+            &[["c80000".into(), "ffffff".into()]],
+            Some(0),
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            rows(&recolor(&img, &both))[0][..2],
+            [W, [100, 100, 100, 255]]
+        );
+        // The same numbers as the theme's own palette rule gives.
+        let rule = Rgb::from_hsl({
+            let [h, s, l] = Rgb([30, 140, 60]).hsl();
+            [h, s * 1.2, l * 0.9]
+        })
+        .mix(Rgb([0xe0, 0x4a, 0x30]), 0.35);
+        let same = Recolor::read(&[], Some(1200), Some(900), "e04a30", Some(350)).unwrap();
+        let one = pic(&[&[[30, 140, 60, 255]]]);
+        assert_eq!(recolor(&one, &same).get(0, 0)[..3], rule.0[..]);
+        assert!(Recolor::read(&[["red".into(), "000000".into()]], None, None, "", None).is_err());
+    }
+
+    /// `compose`: layers in order at their offsets, drawn by alpha, and a
+    /// hole that clears what is under its solid pixels.
+    #[test]
+    fn compose_lays_pictures_in_order_and_one_as_a_hole() {
+        let base = fill([4, 2], R);
+        let dot = pic(&[&[G, O]]);
+        let glass = pic(&[&[[0, 0, 200, 128]]]);
+        let out = compose(
+            [4, 3],
+            &[
+                (&base, [0, 0], false),
+                (&dot, [1, 1], false),
+                (&glass, [3, 0], false),
+                (&dot, [0, 0], true),
+                (&glass, [0, 2], false),
+                (&dot, [3, 2], false),
+                (&dot, [-1, 2], false),
+            ],
+        );
+        assert_eq!(
+            rows(&out),
+            [
+                // The hole at 0,0; half blue over red at 3,0.
+                vec![O, R, R, [100, 0, 100, 255]],
+                vec![R, G, R, R],
+                // Half blue over nothing keeps its own colour and alpha;
+                // a picture half off the canvas draws what is on it.
+                vec![[0, 0, 200, 128], O, O, G],
+            ]
+        );
+    }
+
+    /// `tile`: side by side and row by row to the size, the last copy
+    /// cut off; with `mirror` every other copy turned over.
+    #[test]
+    fn tile_lays_copies_to_a_size_and_mirrors_every_other_one() {
+        let img = pic(&[&[R, G], &[B, W]]);
+        assert_eq!(
+            rows(&tile(&img, [5, 3], false)),
+            [
+                vec![R, G, R, G, R],
+                vec![B, W, B, W, B],
+                vec![R, G, R, G, R]
+            ]
+        );
+        assert_eq!(
+            rows(&tile(&img, [5, 4], true)),
+            [
+                vec![R, G, G, R, R],
+                vec![B, W, W, B, B],
+                vec![B, W, W, B, B],
+                vec![R, G, G, R, R]
+            ]
+        );
+    }
+
+    /// `diff`: the pixels that differ, their share and the mean
+    /// difference of a channel; a picture of another size differs where
+    /// the other has no pixel.
+    #[test]
+    fn diff_counts_the_pixels_that_differ() {
+        let a = pic(&[&[R, G], &[B, W]]);
+        assert_eq!(
+            diff(&a, &a),
+            Diff {
+                pixels: 0,
+                percent: 0.0,
+                mean: 0.0
+            }
+        );
+        let mut b = a.clone();
+        b.set(1, 0, [0, 190, 0, 255]);
+        // One pixel of four, one channel of sixteen off by 10.
+        assert_eq!(
+            diff(&a, &b),
+            Diff {
+                pixels: 1,
+                percent: 25.0,
+                mean: 0.63
+            }
+        );
+        // A clear row more: its two pixels differ, though clear on both.
+        let taller = pad(&a, [2, 3], [0, 0]);
+        assert_eq!(diff(&a, &taller).pixels, 2);
+        assert_eq!(diff(&a, &taller).percent, 33.33);
+        assert_eq!(diff(&a, &taller).mean, 0.0);
+    }
+
+    /// `run`: a step takes the picture its `on` names, or the step
+    /// before's result, the source's for the first; its result goes by
+    /// its `as`; an input is taken by its name; a fault names the step.
+    #[test]
+    fn run_names_each_steps_result_and_takes_pictures_by_name() {
+        let source = pic(&[&[R, G]]);
+        let inputs: Pictures = [("stamp".to_owned(), pic(&[&[B]]))].into_iter().collect();
+        let flip_x = |on: &str, name: &str| Step::Flip {
+            on: on.into(),
+            name: name.into(),
+            across: Across::X,
+        };
+        let steps = [
+            // The source, with no `on`.
+            flip_x("", "turned"),
+            // The step before's result, with no name of its own.
+            Step::Pad {
+                on: String::new(),
+                name: String::new(),
+                size: [3, 1],
+                at: [1, 0],
+            },
+            // That unnamed result again.
+            flip_x("", "padded"),
+            // An earlier result by name, though others came between.
+            Step::Tile {
+                on: "turned".into(),
+                name: "row".into(),
+                size: [4, 1],
+                mirror: false,
+            },
+            // The source and an input by name.
+            Step::Compose {
+                name: "stamped".into(),
+                size: [2, 1],
+                layers: vec![
+                    Layer {
+                        picture: "source".into(),
+                        at: [0, 0],
+                        hole: false,
+                    },
+                    Layer {
+                        picture: "stamp".into(),
+                        at: [1, 0],
+                        hole: false,
+                    },
+                ],
+            },
+        ];
+        let out = run(&steps, Some(&source), &inputs).unwrap();
+        assert_eq!(
+            out.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["padded", "row", "source", "stamp", "stamped", "turned"]
+        );
+        assert_eq!(rows(&out["turned"]), [vec![G, R]]);
+        assert_eq!(rows(&out["padded"]), [vec![R, G, O]]);
+        assert_eq!(rows(&out["row"]), [vec![G, R, G, R]]);
+        assert_eq!(rows(&out["stamped"]), [vec![R, B]]);
+        assert_eq!(out["source"], source);
+        // Faults, each with its step.
+        let e = run(&[flip_x("gone", "x")], Some(&source), &inputs).unwrap_err();
+        assert_eq!(e, "step 1 (flip): \"gone\" names no picture made before it");
+        let e = run(&[flip_x("", "x")], None, &inputs).unwrap_err();
+        assert_eq!(
+            e,
+            "step 1 (flip): it names no picture (`on`) and nothing comes before it"
+        );
+        let cut = Step::Cut {
+            on: String::new(),
+            name: String::new(),
+            rect: Some([0, 0, 9, 9]),
+            object: None,
+        };
+        let e = run(&[flip_x("", ""), cut], Some(&source), &inputs).unwrap_err();
+        assert!(
+            e.starts_with("step 2 (cut): the box 0,0 9x9 is not inside"),
+            "{e}"
+        );
+        // A script step is not run here.
+        let script = Step::Script {
+            run: vec!["sh".into(), "scripts/x.sh".into()],
+            script_sha256: "unknown".into(),
+            timeout_s: None,
+            env: BTreeMap::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        };
+        let e = run(std::slice::from_ref(&script), Some(&source), &inputs).unwrap_err();
+        assert!(
+            e.starts_with("step 1 (script): a script step is run by"),
+            "{e}"
+        );
+        // With a runner its outputs are pictures, and the next step
+        // takes the first.
+        let out = run_with(
+            &[script, flip_x("", "after")],
+            Some(&source),
+            &inputs,
+            &mut |_, named| {
+                Ok(vec![
+                    ("made".to_owned(), tile(&named["stamp"], [2, 1], false)),
+                    ("other".to_owned(), named["source"].clone()),
+                ])
+            },
+        )
+        .unwrap();
+        assert_eq!(rows(&out["made"]), [vec![B, B]]);
+        assert_eq!(rows(&out["after"]), [vec![B, B]]);
+        assert_eq!(out["other"], source);
+    }
+}

@@ -528,7 +528,7 @@ approved = true                           # the person took its result
 
 ### Elements
 
-The owner on 2026-12-02: any character or game item can be regenerated later in development, with good results. A pose's record and recipe cover the characters (below, "An approved pose's recipe"). Every other picture of a theme is an element: one picture, or one group made together, with a record in the theme's source folder, `GAME/themes/NAME-src/elements/ID.toml`, of the format `gp-element 1` ([element records](formats/element.md), GitHub issue 101). The code is `crates/gp-mcp/src/element.rs` (the record) and `crates/gp-cli/src/theme_element.rs` (the commands).
+The owner on 2026-12-02: any character or game item can be regenerated later in development, with good results. A pose's record and recipe cover the characters (below, "An approved pose's recipe"). Every other picture of a theme is an element: one picture, or one group made together, with a record in the theme's source folder, `GAME/themes/NAME-src/elements/ID.toml`, of the format `gp-element 1` ([element records](formats/element.md), GitHub issue 101). The code is `crates/gp-mcp/src/element.rs` (the record), `crates/gp-cli/src/theme_element.rs` (the commands), `crates/gp-cli/src/theme_ops.rs` (the steps) and `crates/gp-cli/src/theme_script.rs` (a script step's run).
 
 A record has a source, steps, outputs and an approval.
 
@@ -536,46 +536,83 @@ A record has a source, steps, outputs and an approval.
 |---|---|
 | `[source]`, kind `prompt` | A paid call: the model, ratio, quality, the composed prompt whole, the ledger's call, the result's hash, the element's own layer parts, each shared layer's version and each reference by tag, hash and where it came from. A field nothing recorded says `unknown` |
 | kind `drawn` | A canvas and shapes gp draws from a closed list (fill, rect, rounded_rect, ellipse, line, arc, polygon). A flat swatch is one fill |
-| kind `derived` | Other pictures by name, hash and origin (an element's file, a pose's picture, a theme file), which the steps turn into this one |
-| kind `adopted` | A file kept as the theme ships it, which gp cannot make again: why (`hand`, `script` or `lost`), and what made it, a script by its path and hash when it is kept. gp never runs the script |
-| `[[step]]` | A closed set, not run yet: `key`, `cut`, `scale`, `flip`, `lean`, `pad`, `recolor`, `compose`, `tile`. This version reads, writes and checks them and runs none |
+| kind `derived` | Other pictures by name, hash and origin (an element's file, a pose's picture, a theme file, a file of the source folder), which the steps turn into this one |
+| kind `adopted` | A file kept as the theme ships it, which gp cannot make again: why (`hand`, `script` or `lost`), and what made it, a script by its path and hash when it is kept. gp never runs an adopted record's script |
+| `[[step]]` | A closed set, run in order by `build` and `check`: `key`, `cut`, `scale`, `flip`, `lean`, `pad`, `recolor`, `compose`, `tile`, each a pure function in gp that gives the same pixels on every machine, and `script`, a kept script gp runs |
 | `[[output]]` | Each file under `theme/` with its size, sha256, the picture it is from and the art.txt lines it feeds |
 | `[approved]` | When, and each output's hash as approved |
 
-`gp theme element check GAME THEME [--only ID] [--strict]` gives every picture file art.txt draws one class and writes nothing:
+A script step is the owner's answer of 2026-12-02 to pictures a script made: if items are to be reproducible, gp runs the script. The step names the script (kept in the source folder, in a folder of its own), the pictures it is given and the PNGs it must write. gp runs it in a fresh folder that holds only copies of those inputs, an empty working folder and a read-only copy of the script's own folder, with PATH, HOME set to that folder, the step's own `env` and `GP_ELEMENT_IN` and `GP_ELEMENT_OUT`, no stdin and a time limit (120 s unless `timeout_s` says). That is isolation by folder and environment, not a security sandbox: the script runs as you and can reach anything you can by an absolute path, so read a script before gp runs it. gp runs one only when `check` or `build` is given `--run-scripts`: without the flag neither command starts a process, and from a tool the flag needs your yes, on a card that lists each script by path and sha256 ([mcp.md](mcp.md), "Every command"). Its pixels depend on the interpreter and libraries installed, which no record holds; `check --run-scripts` running it again is what tells you they have drifted, and a script-made picture counts as a recipe only while it still gives its pixels. [The format](formats/element.md#a-script-step) has the fields.
+
+`gp theme element check GAME THEME [--only ID] [--strict] [--no-build] [--run-scripts]` gives every picture file art.txt draws one class and writes nothing. It runs each record that is not adopted and has no script step (its source and its closed steps) and holds the result against the file; a record with a script step is run only with `--run-scripts`:
 
 | Class | When |
 |---|---|
-| pose | art.txt draws it for a game picture `theme/made-from.txt` names under a `cell` line, or it is a fit's copy of a pose's part held to its figure (`placed NAME with`, drawn by a `#+ with` line). Its record is the pose's |
-| recorded | A record that is not adopted names the file as an output and its sha256 is the file's. The steps are not run yet, so this does not say a rebuild gives the file: the output says "rebuild not checked yet" |
+| pose | art.txt draws it for a game picture `theme/made-from.txt` names under a `cell` line, or it is a fit's copy of a pose's part: one held to its figure (`placed NAME with`, drawn by a `#+ with` line), or a plain one under another entity's name (`placed NAME`, with NAME in the fit's own `fit` line). Its record is the pose's |
+| recipe | A record names the file as an output, and its source and steps, run again now, give the file's pixels |
+| differs | They give other pixels, or the file is not there: with how many pixels differ, their share, the mean difference of a channel, both sizes when they are not one, and under it each input or script of the record whose bytes changed since it was built |
+| recorded | A record that is not adopted names the file and its sha256 is the file's, and the record was not run: with `--no-build`, because it has a script step and no `--run-scripts` was given (the line says `its script was not run (--run-scripts runs it)`), or because it can't be built, which is then listed with what is wrong |
 | changed | Such a record names it and the file's bytes are others, or the file is not there |
 | adopted | An adopted record names it and its sha256 is the file's |
 | adopted, changed | An adopted record names it and the file's bytes are others |
 | none | No record names it |
 
-It prints the count of each class, then the files of each class but pose, then the picture files in `theme/` that art.txt draws nowhere, the records that feed a line art.txt no longer has (or write a file it no longer draws), and anything wrong with a record, a file in `elements/` that can't be read as one included. It exits 0. With `--strict` it exits 1 while a picture is none, changed, or adopted and changed. `--only ID` keeps to one record's pictures. `--json` gives the same under `counts`, `pictures`, `undrawn`, `stale` and `problems`.
+A plain `placed NAME` line is written both by a fit, for its copy of a pose's part under another entity's name, and by `gp theme look cut`, for a picture of the theme's own. The `fit` line tells them apart: a fit names there every picture it drew, its copies too, and a cut takes the name it writes off it. Where a made-from.txt has no `fit` line for the name (a fit older than those lines), such a picture is a pose's when its file is byte for byte a pose's picture. Found on a real theme, where a fit's plain copies read as having no record.
+
+It prints the count of each class, then the files of each class but pose, then the picture files in `theme/` that art.txt draws nowhere, the records that feed a line art.txt no longer has (or write a file it no longer draws), each input or script changed since its record was built (a script that changed is listed though its picture is still a recipe), and anything wrong with a record: a file in `elements/` that can't be read as one, a fault, a record that can't be built. It exits 0. With `--strict` it exits 1 while a picture is none, differs, changed, or adopted and changed, or a record can't be read, has a fault or can't be built. `--only ID` keeps to one record's pictures and runs that record alone. `--no-build` runs no record: the classes are by hash alone (recorded and changed, never recipe or differs), which is fast. `--json` gives the same under `counts`, `pictures` (with `diff`, `sizes` and `since` for one that differs, `script_not_run` for one whose record's script was not run), `undrawn`, `stale`, `changed_since_build`, `problems`, `rebuild_checked`, `scripts_run` and `scripts`.
+
+Without `--run-scripts` no script is run. A record with a script step is then classed by its hashes, and its scripts are listed by path and sha256; a script or a declared input whose bytes changed since the build is still named, since hashing a file runs nothing. The same theme with the plank as it was, checked without the flag:
 
 ```
-6 pictures art.txt draws: 1 pose; 1 recorded; 1 changed; 1 adopted; 1 adopted, changed; 1 none
-recorded (the record's hash is the file's; rebuild not checked yet):
-  art/lamp.png  element lamp
-changed (a record names it and the file's bytes are others):
-  art/door.png  element door: recorded 000000000000, the file is 5e1e77ddfa03
-adopted (kept as it ships: gp can't make it again):
-  art/wall.png  element wall
-adopted, changed (the file's bytes are not the ones adopted):
-  art/rug.png  element rug: recorded c48c5e793612, the file is feac0bbc9430
-none (no record: gp theme element adopt gives it one):
-  art/cup.png
-theme files nothing draws:
-  art/spare.png
+recorded (the record's hash is the file's; its record was not run: it could not be built, or it has a script step, see below):
+  art/stamp.png  element stamp: its script was not run (--run-scripts runs it)
+scripts not run (gp theme element check --run-scripts runs them, each in a folder of its own):
+  stamp: step 1 runs scripts/stamp.sh (sha256 6ab1f21b7b9278cab926f7caaeeaf156ae5a28dbb53213784176f4059ec5e1fc)
 ```
+
+Such a picture passes `--strict` while its hash is the file's, as a recorded picture did before records were run.
+
+Here a plank, adopted, was edited after three records were built from it, and the check was given `--run-scripts`:
+
+```
+6 pictures art.txt draws: 1 pose; 1 recipe; 3 differs; 0 recorded; 0 changed; 0 adopted; 1 adopted, changed; 0 none
+recipe (its record, run again, gives the file):
+  art/swatch.png  element swatch
+differs (its record, run again, gives other pixels):
+  art/plank-left.png  element plank-left: 1 pixel differs (12.5%), mean 16.41 a channel
+    input plank (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+  art/floor.png  element floor: 2 pixels differ (12.5%), mean 16.41 a channel
+    input plank (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+  art/stamp.png  element stamp: 1 pixel differs (12.5%), mean 16.41 a channel
+    step 1's input plank.png (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+adopted, changed (the file's bytes are not the ones adopted):
+  art/plank.png  element plank: recorded a9321d677a51, the file is 89da37d725da
+changed since the record was built:
+  floor: input plank (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+  plank-left: input plank (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+  stamp: step 1's input plank.png (theme:art/plank.png) changed since the build: recorded a9321d677a51, now 89da37d725da
+```
+
+`gp theme element build GAME THEME [ID...] [--write] [--run-scripts]` makes elements again from their records: every record, or the ones named, an element after the elements it takes pictures from. It runs the source (a drawing of `fill`, the inputs of a derived source, a prompt's result kept in `elements/kept`; it never makes a paid call) and the steps, and says for each output whether it equals the theme's file or how it differs. An adopted record is skipped, and so is a record with a script step unless `--run-scripts` is given (`stamp: skipped (it has a script step, and a script is run only with --run-scripts)`, with its scripts by path and sha256 under it); `--write` writes nothing for a skipped record. A record that can't be built is said with why (a drawing with a shape other than `fill`, by name; a result or an input that is not kept; a script that fails, with the end of its stderr), and the command then exits 1. Without `--write` it writes nothing (here with `--run-scripts`):
+
+```
+floor: art/floor.png equal
+plank: skipped (adopted: gp can't make it again)
+plank-left: art/plank-left.png differs: 8 pixels differ (100%), mean 132.5 a channel; the file is not there
+stamp: art/stamp.png differs: 8 pixels differ (100%), mean 132.5 a channel; the file is not there
+swatch: art/swatch.png differs: 24 pixels differ (100%), mean 111.25 a channel; the file is not there; art.txt's line would be `stage_piece sw art/swatch.png 6 4`
+1 output equal, 3 differ; 1 record skipped; nothing was written: give --write
+```
+
+With `--write` it writes each output that differs to the theme as a PNG, and into the record each output's sha256 and size and each input's and script's sha256 as the build read them, so nothing is stale after. An output whose pixels equal the file's is not written again, whatever encoder made the file: the record takes the file's own hash. A `stage_piece` line of art.txt that had the output's recorded size gets the new one. The equal-or-differs test is of pixels; the record's sha256 is of the file's bytes.
+
+`gp theme element new GAME THEME ID --kind derived|drawn|script [--out FILE]... [--write]` writes a record to fill in: one input and one step, a canvas with one fill, or a script step with one output, and an output for each `--out` (default `art/ID.png`) with the art.txt lines that file feeds and a sha256 of zeros until `build --write` sets it. It is refused for an id that has a record. Without `--write` it prints the record and writes nothing.
 
 `gp theme element adopt GAME THEME FILE... [--id ID] [--why hand|script|lost] [--made-by TEXT] [--all-unrecorded] [--write]` gives pictures that have no record an adopted one: each file's sha256 and size as shipped and the art.txt lines it feeds (each line that names the file, by its words before the file's name). FILE is a picture as art.txt names it, and `--all-unrecorded` takes every picture check calls none. It writes one record a file, named by the file's name (with its folder before it when that name is taken), or one record for all the files with `--id`. `--why` is `script` when `--made-by` names a file kept in the source folder, whose sha256 the record then keeps, and `lost` otherwise. It is refused for a pose's picture, a picture a record already names, a file art.txt does not draw and an id that has a record, so it never changes a record that is there. Without `--write` it writes nothing and lists the records it would write.
 
 `gp theme element show GAME THEME ID` prints one record and anything wrong with it.
 
-All three take `--src DIR` for the source folder, and check and adopt `--theme-dir DIR` for the theme's `theme/` folder, in place of the games checkout's. Not built yet: running the steps (`build`, and check saying whether a rebuild gives the file), `new`, `import`, `generate` and `approve`. Tests: `theme_element::tests::check_sorts_a_themes_pictures_into_their_classes_with_the_counts`, `strict_exits_1_until_no_picture_is_none_or_changed`, `adopt_lists_without_write_and_its_record_makes_the_picture_adopted`, `all_unrecorded_adopts_the_pictures_with_no_record_and_never_a_poses` and `a_poses_pictures_are_the_cells_and_their_held_copies`.
+All five take `--src DIR` for the source folder, and all but show `--theme-dir DIR` for the theme's `theme/` folder, in place of the games checkout's. Not built yet: `import`, `generate` and `approve`, a drawing's shapes other than `fill`, and a step for what `gp theme look cut` cuts without `--each`. Tests: `theme_element::tests::check_sorts_a_themes_pictures_into_their_classes_with_the_counts`, `strict_exits_1_until_no_picture_is_none_or_changed`, `adopt_lists_without_write_and_its_record_makes_the_picture_adopted`, `all_unrecorded_adopts_the_pictures_with_no_record_and_never_a_poses`, `a_poses_pictures_are_the_cells_and_their_held_copies`, `build_lists_then_writes_the_files_and_sets_the_output_hashes`, `a_rebuild_equal_to_the_file_is_a_recipe_and_a_changed_pixel_is_counted`, `a_changed_input_and_a_changed_script_are_named_since_the_build`, `a_record_that_cant_be_built_is_named_and_fails_strict`, `a_script_is_run_only_with_run_scripts`, `an_unreadable_or_faulty_record_fails_strict`, `a_fits_plain_copy_of_a_poses_part_is_classed_pose`, `new_writes_a_record_to_fill_in_and_build_makes_it_a_recipe` and `an_input_is_read_from_where_its_from_says`; the steps' in `theme_ops::tests` and a script's run in `theme_script::tests`.
 
 ### The key
 

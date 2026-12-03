@@ -1025,9 +1025,13 @@ fn the_yes(
     let found = asks::find(home, ask_id.as_deref(), &k);
     // What a call that replaces data would change, from its plan, so the
     // card shows it and a yes holds only while the plan is the same.
-    let plan = (ask == policy::Ask::Replace)
-        .then(|| plan_of(config, c, path, &built.argv))
-        .flatten();
+    let plan = match ask {
+        policy::Ask::Replace => plan_of(config, c, path, &built.argv),
+        // The scripts a call would run, so the card names each by path
+        // and sha256 and a yes holds only while they are those bytes.
+        policy::Ask::Script => scripts_plan(config, c, path, &built.argv),
+        _ => None,
+    };
     let refusal = |words: String, ask_v: Option<&Value>| {
         let mut v = json!({
             "refused": words,
@@ -1354,6 +1358,31 @@ pub fn plan_of(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> 
         .filter_map(|r| r["says"].as_str().map(|s| json!(s)))
         .collect();
     let hash = asks::key(&serde_json::to_string(replaces).ok()?, &[]);
+    Some(json!({"says": says, "hash": hash}))
+}
+
+/// The scripts a call with `--run-scripts` would run: the same call
+/// without that flag and without `--write`, which starts no process and
+/// writes nothing, and what its JSON lists under `scripts` (each with
+/// `says`, which names the script's path and sha256), with a hash of that:
+/// `{says, hash}`. None when the call can't run or lists nothing.
+pub fn scripts_plan(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> Option<Value> {
+    let words: Vec<String> = argv
+        .iter()
+        .filter(|x| *x != "--run-scripts" && *x != "--write")
+        .cloned()
+        .collect();
+    scripts_said(&run_quietly(config, c, path, &words)?)
+}
+
+/// [`scripts_plan`] from the call's JSON.
+fn scripts_said(v: &Value) -> Option<Value> {
+    let scripts = v.get("scripts")?.as_array()?;
+    let says: Vec<Value> = scripts
+        .iter()
+        .filter_map(|r| r["says"].as_str().map(|s| json!(s)))
+        .collect();
+    let hash = asks::key(&serde_json::to_string(scripts).ok()?, &[]);
     Some(json!({"says": says, "hash": hash}))
 }
 
@@ -1883,6 +1912,28 @@ pub fn run_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 101: the card for a call that runs a theme's scripts
+    /// lists each by what the call without the flag says of it, and its
+    /// hash is another when a script's bytes are, so a yes to one list
+    /// is no yes to the other. A call that lists no scripts has no plan.
+    #[test]
+    fn a_scripts_card_lists_each_script_and_a_changed_script_is_another_plan() {
+        let said = |sha: &str| {
+            json!({"scripts_run": false, "scripts": [{
+                "element": "stamp", "step": 1, "script": "scripts/stamp.sh", "sha256": sha,
+                "says": format!("runs the script scripts/stamp.sh (sha256 {sha}) of element stamp, step 1"),
+            }]})
+        };
+        let a = scripts_said(&said("aa11")).unwrap();
+        assert_eq!(
+            a["says"],
+            json!(["runs the script scripts/stamp.sh (sha256 aa11) of element stamp, step 1"])
+        );
+        assert_eq!(a, scripts_said(&said("aa11")).unwrap());
+        assert_ne!(a["hash"], scripts_said(&said("bb22")).unwrap()["hash"]);
+        assert_eq!(scripts_said(&json!({"pictures": []})), None);
+    }
 
     fn tree() -> Tree {
         serde_json::from_value(json!({

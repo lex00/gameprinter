@@ -1794,6 +1794,7 @@ pub fn says(n: &New) -> String {
                 Ask::Spend => "Spend money",
                 Ask::Download => "Download a lot",
                 Ask::Replace => "Change or remove what is already in your games",
+                Ask::Script => "Run scripts kept in a theme's source folder on your machine",
             };
             if about.is_empty() {
                 format!("{lead}.")

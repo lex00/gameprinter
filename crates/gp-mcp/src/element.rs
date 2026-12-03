@@ -5,12 +5,13 @@
 //! One file an element, `GAME/themes/NAME-src/elements/ID.toml`, format
 //! `gp-element 1`: where its pixels came from (`[source]`, one of four
 //! kinds), the steps that turn them into the theme's files (`[[step]]`, a
-//! closed set), the files it writes with their sha256 (`[[output]]`), and
-//! the approval. This module is the format: it reads, writes and checks a
-//! record. It runs no step: the steps are typed here so a later build
-//! needs no format change.
+//! closed set, one of which runs a kept script), the files it writes with
+//! their sha256 (`[[output]]`), and the approval. This module is the
+//! format: it reads, writes and checks a record. It runs no step: gp-cli's
+//! `theme_ops` and `theme_script` do, for `gp theme element build` and
+//! `check`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -91,7 +92,7 @@ pub struct Prompt {
     pub result: String,
     /// The element's own layer parts, by part.
     #[serde(default)]
-    pub own: std::collections::BTreeMap<String, String>,
+    pub own: BTreeMap<String, String>,
     /// Each shared layer the prompt held, by the sha256 of that version in
     /// the layers' history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -241,11 +242,46 @@ pub struct Near {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Filter {
+    /// The source pixel under each output pixel's centre.
     Nearest,
+    /// The mean of the source pixels each output pixel covers.
     Box,
     Bilinear,
+    /// What `gp theme look cut` shrinks with: one scale both ways to fit
+    /// the size, standing on the bottom, centred; a pixel is solid when
+    /// half its area is the object and takes the mean of the object's
+    /// pixels only; lone pixels dropped.
+    AreaHard,
     Lanczos3,
 }
+
+/// One picture a script step is given, as a file `name` in its input
+/// folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptInput {
+    /// The file's name in the input folder (`plank.png`).
+    pub name: String,
+    /// `element:ID#FILE`, `pose:CELL@SHA` or `theme:FILE` as a derived
+    /// source's input, `file:PATH` under the source folder, or
+    /// `picture:NAME` for a picture of this record made before the step.
+    pub from: String,
+    /// The file's sha256 when the element was built, or `unknown`.
+    pub sha256: String,
+}
+
+/// One picture a script step must write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptOutput {
+    /// The name later steps and outputs take it by.
+    pub name: String,
+    /// The PNG it writes, from its working folder.
+    pub file: String,
+}
+
+/// The seconds a script step may run when it names none.
+pub const SCRIPT_TIMEOUT_S: u32 = 120;
 
 /// A flip step's direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,7 +307,7 @@ pub struct Layer {
 
 /// One step, of a closed set. `on` is the picture it takes (left out: the
 /// step before's result, the source's for the first), `as` the name its
-/// result goes by for a later step or an output. None is run yet.
+/// result goes by for a later step or an output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
@@ -283,6 +319,10 @@ pub enum Step {
         #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
         name: String,
         color: String,
+        /// How near `color` a pixel is cleared, as a distance in RGB
+        /// (left out: 48). Not used with `auto`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        near: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rim: bool,
     },
@@ -333,13 +373,26 @@ pub enum Step {
         size: [u32; 2],
         at: [i32; 2],
     },
-    /// Each pixel of a colour drawn in another: pairs `[FROM, TO]`.
+    /// Each pixel of a colour drawn in another: pairs `[FROM, TO]`. Then,
+    /// for a pixel no pair names, a theme's palette rule: `saturation`
+    /// and `lightness` multiply (in thousandths, 1000 as it is), and
+    /// `tint` (RRGGBB) is mixed in `tint_amount` thousandths of the way
+    /// (left out: 500).
     Recolor {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         on: String,
         #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
         name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         colors: Vec<[String; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saturation: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lightness: Option<u32>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint_amount: Option<u32>,
     },
     /// Pictures laid on a clear canvas of `size` in order, one as a hole.
     Compose {
@@ -360,11 +413,30 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mirror: bool,
     },
+    /// A kept script gp runs in a folder of its own: `run` is its argv
+    /// (the first word found on PATH, the script by its path from the
+    /// theme's source folder), `inputs` the pictures it is given and
+    /// `outputs` the PNGs it must write, each a named picture for the
+    /// steps and outputs after it. A step after it with no `on` takes its
+    /// first output.
+    Script {
+        run: Vec<String>,
+        /// The script's sha256 when the element was built, or `unknown`.
+        script_sha256: String,
+        /// The seconds it may run (left out: 120).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_s: Option<u32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<ScriptInput>,
+        outputs: Vec<ScriptOutput>,
+    },
 }
 
 /// Every step's name, the closed set.
-pub const OPS: [&str; 9] = [
-    "key", "cut", "scale", "flip", "lean", "pad", "recolor", "compose", "tile",
+pub const OPS: [&str; 10] = [
+    "key", "cut", "scale", "flip", "lean", "pad", "recolor", "compose", "tile", "script",
 ];
 
 impl Step {
@@ -379,11 +451,12 @@ impl Step {
             Step::Recolor { .. } => "recolor",
             Step::Compose { .. } => "compose",
             Step::Tile { .. } => "tile",
+            Step::Script { .. } => "script",
         }
     }
 
     /// The picture it takes by name, empty for the one before it. A
-    /// compose step takes its layers'.
+    /// compose step takes its layers' and a script step its inputs'.
     pub fn on(&self) -> &str {
         match self {
             Step::Key { on, .. }
@@ -394,11 +467,12 @@ impl Step {
             | Step::Pad { on, .. }
             | Step::Recolor { on, .. }
             | Step::Tile { on, .. } => on,
-            Step::Compose { .. } => "",
+            Step::Compose { .. } | Step::Script { .. } => "",
         }
     }
 
-    /// The name its result goes by, or empty.
+    /// The name its result goes by, or empty. A script step's results go
+    /// by its outputs' names.
     pub fn name(&self) -> &str {
         match self {
             Step::Key { name, .. }
@@ -410,6 +484,7 @@ impl Step {
             | Step::Recolor { name, .. }
             | Step::Compose { name, .. }
             | Step::Tile { name, .. } => name,
+            Step::Script { .. } => "",
         }
     }
 }
@@ -592,6 +667,13 @@ fn step_problems(
                 }
                 out.extend(layers.iter().filter_map(|l| takes(&l.picture, "its layer")));
             }
+            Step::Script { inputs, .. } => {
+                out.extend(inputs.iter().filter_map(|i| {
+                    i.from
+                        .strip_prefix("picture:")
+                        .and_then(|p| takes(p, "its input"))
+                }));
+            }
             _ if s.on().is_empty() => {
                 if !current {
                     out.push(format!(
@@ -625,8 +707,19 @@ fn step_problems(
             {
                 out.push(format!("{here}: its size has no width or height"));
             }
-            Step::Recolor { colors, .. } => {
-                if colors.is_empty() {
+            Step::Recolor {
+                colors,
+                saturation,
+                lightness,
+                tint,
+                tint_amount,
+                ..
+            } => {
+                if colors.is_empty()
+                    && saturation.is_none()
+                    && lightness.is_none()
+                    && tint.is_empty()
+                {
                     out.push(format!("{here}: it names no colour"));
                 }
                 for [a, b] in colors {
@@ -634,6 +727,104 @@ fn step_problems(
                         if !color_ok(c) {
                             out.push(format!("{here}: {c:?} is not a colour (RRGGBB)"));
                         }
+                    }
+                }
+                if !tint.is_empty() && (tint.len() != 6 || !color_ok(tint)) {
+                    out.push(format!(
+                        "{here}: its tint {tint:?} is not a colour (RRGGBB)"
+                    ));
+                }
+                if saturation.is_some_and(|v| v > 4000) || lightness.is_some_and(|v| v > 4000) {
+                    out.push(format!(
+                        "{here}: saturation and lightness are 0 to 4000 thousandths"
+                    ));
+                }
+                if tint_amount.is_some_and(|v| v > 1000) {
+                    out.push(format!("{here}: tint_amount is 0 to 1000 thousandths"));
+                }
+            }
+            Step::Script {
+                run,
+                script_sha256,
+                timeout_s,
+                env,
+                inputs,
+                outputs,
+            } => {
+                if run.is_empty() || run.iter().any(String::is_empty) {
+                    out.push(format!(
+                        "{here}: `run` is the words that start it, such as [\"python3\", \"scripts/NAME.py\"]"
+                    ));
+                }
+                if script_sha256 != UNKNOWN && !hash_ok(script_sha256) {
+                    out.push(format!(
+                        "{here}: script_sha256 is not a sha256 (64 hex digits) or \"{UNKNOWN}\""
+                    ));
+                }
+                if *timeout_s == Some(0) {
+                    out.push(format!("{here}: timeout_s is a second or more"));
+                }
+                for k in env.keys() {
+                    let ok = !k.is_empty()
+                        && k.bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                    if !ok || k.starts_with("GP_ELEMENT_") {
+                        out.push(format!(
+                            "{here}: {k:?} can't be set in env: capitals, digits and `_`, and not gp's own GP_ELEMENT_ names"
+                        ));
+                    }
+                }
+                let plain = |f: &str| {
+                    !f.is_empty()
+                        && !f.starts_with('.')
+                        && f.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                };
+                let mut files = BTreeSet::new();
+                for i in inputs {
+                    if !plain(&i.name) || !files.insert(&i.name) {
+                        out.push(format!(
+                            "{here}: its input {:?} is not a plain file name given once",
+                            i.name
+                        ));
+                    }
+                    let known = ["element:", "pose:", "theme:", "file:", "picture:"]
+                        .iter()
+                        .any(|p| i.from.strip_prefix(p).is_some_and(|r| !r.is_empty()));
+                    if !known {
+                        out.push(format!(
+                            "{here}: its input {}'s from {:?} is not element:ID#FILE, pose:CELL@SHA, theme:FILE, file:PATH or picture:NAME",
+                            i.name, i.from
+                        ));
+                    }
+                    if i.sha256 != UNKNOWN && !hash_ok(&i.sha256) {
+                        out.push(format!(
+                            "{here}: its input {}'s sha256 is not a sha256 (64 hex digits) or \"{UNKNOWN}\"",
+                            i.name
+                        ));
+                    }
+                }
+                if outputs.is_empty() {
+                    out.push(format!(
+                        "{here}: it names no output, so it makes no picture"
+                    ));
+                }
+                for o in outputs {
+                    let f = &o.file;
+                    if f.is_empty()
+                        || f.starts_with('/')
+                        || f.contains('\\')
+                        || f.split('/').any(|p| p == ".." || p.is_empty())
+                    {
+                        out.push(format!(
+                            "{here}: its output {:?} writes {f:?}, which is not a file in its working folder",
+                            o.name
+                        ));
+                    }
+                    if o.name.is_empty() || o.name == SOURCE || o.name == SHIPPED {
+                        out.push(format!("{here}: an output can't be named {:?}", o.name));
+                    } else if !named.insert(o.name.clone()) {
+                        out.push(format!("{here}: the name {:?} is given twice", o.name));
                     }
                 }
             }
@@ -851,7 +1042,7 @@ pub fn problems(r: &Record) -> Vec<String> {
 
 /// What is wrong between records: a theme file two of them write.
 pub fn problems_across(all: &[Record]) -> Vec<String> {
-    let mut first: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut first: BTreeMap<&str, &str> = BTreeMap::new();
     let mut out = Vec::new();
     for r in all {
         let mut mine: BTreeSet<&str> = BTreeSet::new();
@@ -922,6 +1113,7 @@ fn samples() -> Vec<Record> {
                     on: String::new(),
                     name: "keyed".into(),
                     color: "auto".into(),
+                    near: None,
                     rim: true,
                 },
                 Step::Cut {
@@ -1011,6 +1203,10 @@ fn samples() -> Vec<Record> {
                 on: String::new(),
                 name: "night".into(),
                 colors: vec![["102030".into(), "000010".into()]],
+                saturation: Some(800),
+                lightness: None,
+                tint: "3a2a5a".into(),
+                tint_amount: Some(250),
             }],
             outputs: vec![
                 out("pieces/sign.png", SOURCE, '6'),
@@ -1059,8 +1255,30 @@ fn samples() -> Vec<Record> {
                         },
                     ],
                 },
+                Step::Script {
+                    run: vec!["python3".into(), "scripts/wear.py".into()],
+                    script_sha256: sha('e'),
+                    timeout_s: Some(30),
+                    env: [("WEAR".to_owned(), "3".to_owned())].into_iter().collect(),
+                    inputs: vec![
+                        ScriptInput {
+                            name: "floor.png".into(),
+                            from: "picture:floor".into(),
+                            sha256: UNKNOWN.into(),
+                        },
+                        ScriptInput {
+                            name: "grain.png".into(),
+                            from: "file:samples/grain.png".into(),
+                            sha256: sha('f'),
+                        },
+                    ],
+                    outputs: vec![ScriptOutput {
+                        name: "worn".into(),
+                        file: "worn.png".into(),
+                    }],
+                },
                 Step::Cut {
-                    on: "floor".into(),
+                    on: "worn".into(),
                     name: "edge".into(),
                     rect: Some([0, 0, 64, 32]),
                     object: None,
@@ -1087,6 +1305,7 @@ fn samples() -> Vec<Record> {
                             on: String::new(),
                             name: String::new(),
                             color: "ff00ff".into(),
+                            near: Some(32),
                             rim: false,
                         },
                         Step::Scale {
@@ -1185,6 +1404,24 @@ mod tests {
         assert!(err(&kind).contains("found"), "{}", err(&kind));
         let op = good.replace("op = \"key\"", "op = \"blur\"");
         assert!(err(&op).contains("blur"), "{}", err(&op));
+        // A script step's own tables refuse an unknown field too.
+        let script = to_text(&samples()[2]).unwrap();
+        assert!(
+            script.contains("op = \"script\"\nrun = [\"python3\", \"scripts/wear.py\"]\n"),
+            "{script}"
+        );
+        assert!(script.contains("\n[step.env]\nWEAR = \"3\"\n"), "{script}");
+        assert!(
+            script.contains("\n[[step.inputs]]\nname = \"floor.png\"\nfrom = \"picture:floor\"\n"),
+            "{script}"
+        );
+        let net = script.replace("timeout_s = 30", "timeout_s = 30\nnetwork = true");
+        assert!(err(&net).contains("network"), "{}", err(&net));
+        let input = script.replace(
+            "name = \"grain.png\"",
+            "name = \"grain.png\"\nmode = \"ro\"",
+        );
+        assert!(err(&input).contains("mode"), "{}", err(&input));
         let in_step = good.replace("op = \"scale\"", "op = \"scale\"\nangle = 3");
         assert!(err(&in_step).contains("angle"), "{}", err(&in_step));
         let no_sha = good.replace(&format!("sha256 = \"{}\"\n", "d".repeat(64)), "");
@@ -1320,6 +1557,10 @@ mod tests {
             on: String::new(),
             name: SOURCE.into(),
             colors: vec![["red".into(), "000000".into()]],
+            saturation: None,
+            lightness: None,
+            tint: String::new(),
+            tint_amount: None,
         };
         has(&r, "\"red\" is not a colour");
         has(&r, "`as` can't be \"source\"");
@@ -1331,6 +1572,86 @@ mod tests {
         }
         has(&r, "source.canvas has no width or height");
         has(&r, "source.draw 1: \"blue\" is not a colour");
+        // A recolor step's other form, out of its ranges.
+        let mut r = sign.clone();
+        r.steps[0] = Step::Recolor {
+            on: String::new(),
+            name: "night".into(),
+            colors: Vec::new(),
+            saturation: Some(5000),
+            lightness: None,
+            tint: "blue".into(),
+            tint_amount: Some(2000),
+        };
+        has(&r, "its tint \"blue\" is not a colour (RRGGBB)");
+        has(&r, "saturation and lightness are 0 to 4000 thousandths");
+        has(&r, "tint_amount is 0 to 1000 thousandths");
+        // A script step (GitHub issue 101, the owner 2026-12-02).
+        let mut r = floor.clone();
+        assert_eq!(r.steps[2].op(), "script");
+        r.steps[2] = Step::Script {
+            run: Vec::new(),
+            script_sha256: "abc".into(),
+            timeout_s: Some(0),
+            env: [
+                ("shine".to_owned(), "2".to_owned()),
+                ("GP_ELEMENT_IN".to_owned(), "/".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            inputs: vec![
+                ScriptInput {
+                    name: "sub/plank.png".into(),
+                    from: "picture:nothing".into(),
+                    sha256: "zz".into(),
+                },
+                ScriptInput {
+                    name: "web.png".into(),
+                    from: "https://example.invalid/web.png".into(),
+                    sha256: UNKNOWN.into(),
+                },
+            ],
+            outputs: vec![ScriptOutput {
+                name: "run".into(),
+                file: "../made.png".into(),
+            }],
+        };
+        for want in [
+            "step 3 (script): `run` is the words that start it",
+            "step 3 (script): script_sha256 is not a sha256 (64 hex digits) or \"unknown\"",
+            "step 3 (script): timeout_s is a second or more",
+            "step 3 (script): \"shine\" can't be set in env",
+            "step 3 (script): \"GP_ELEMENT_IN\" can't be set in env",
+            "step 3 (script): its input \"sub/plank.png\" is not a plain file name given once",
+            "step 3 (script): its input \"nothing\" names no picture made before it",
+            "step 3 (script): its input web.png's from \"https://example.invalid/web.png\" is not element:ID#FILE",
+            "step 3 (script): its input sub/plank.png's sha256 is not a sha256",
+            "step 3 (script): its output \"run\" writes \"../made.png\", which is not a file in its working folder",
+            // A script's output is a name like a step's `as`.
+            "step 3 (script): the name \"run\" is given twice",
+            // And the step after it no longer has the picture it took.
+            "step 4 (cut): `on` \"worn\" names no picture made before it",
+        ] {
+            has(&r, want);
+        }
+        if let Step::Script { outputs, .. } = &mut r.steps[2] {
+            outputs.clear();
+        }
+        has(
+            &r,
+            "step 3 (script): it names no output, so it makes no picture",
+        );
+        // A script step needs no picture before it: a record whose
+        // script makes its picture from nothing is sound.
+        let mut r = floor.clone();
+        if let Source::Derived(d) = &mut r.source {
+            d.inputs.clear();
+        }
+        r.steps.drain(..2);
+        if let Step::Script { inputs, .. } = &mut r.steps[0] {
+            inputs.remove(0);
+        }
+        assert_eq!(problems(&r), Vec::<String>::new());
         // An adopted record.
         let mut r = door.clone();
         r.steps = lamp.steps.clone();

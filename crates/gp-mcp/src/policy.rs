@@ -72,6 +72,9 @@ pub enum Ask {
     Download,
     /// Changes or removes data already in the person's games.
     Replace,
+    /// Runs a script kept in a theme's source folder, which an element's
+    /// record names with its sha256.
+    Script,
 }
 
 impl Ask {
@@ -81,6 +84,7 @@ impl Ask {
             Ask::Spend => "spends",
             Ask::Download => "downloads",
             Ask::Replace => "replaces",
+            Ask::Script => "runs scripts",
         }
     }
 
@@ -98,6 +102,9 @@ impl Ask {
             }
             Ask::Replace => {
                 "it changes or removes data already in the person's games. Tell the person exactly what it changes (the plan in this reply lists it) and ask them"
+            }
+            Ask::Script => {
+                "it runs scripts kept in the theme's source folder, as programs on the person's machine with no sandbox. Tell the person which script of which element it runs, by path and sha256 (the plan in this reply lists them; the same call without --run-scripts runs nothing and lists them too), and ask them"
             }
         }
     }
@@ -245,6 +252,9 @@ use Rule::{Read, Write};
 const PUBLISH: Rule = Rule::Ask(Ask::Publish, &[]);
 const DOWNLOAD: Rule = Rule::Ask(Ask::Download, &[]);
 const DRY_RUN: &[&str] = &["dry-run"];
+/// The flag that lets gp theme element check and build run the scripts a
+/// theme's element records name.
+const RUN_SCRIPTS: &[&str] = &["run-scripts"];
 /// The writes a call makes a read with a flag (read-only-flags-are-decided-
 /// as-reads): given one of its flags, the command writes nothing, as the
 /// flag's help says (gp-cli's tests hold each help to it). Such a call is
@@ -416,9 +426,34 @@ pub const TABLE: &[Row] = &[
     // GAME/themes/NAME-src/elements, under gp_run's net like theme fit and
     // theme look cut; without it, a list only.
     r("theme element adopt", J, Write),
+    // With --write writes the theme's pictures a record's rebuild gives
+    // (GAME/themes/NAME/theme) and the hashes into the record
+    // (GAME/themes/NAME-src/elements), in the games checkout: the rule
+    // theme element adopt has, under gp_run's net, which holds a change to
+    // a file that is there for the person's yes. Without it, a list only.
+    // It starts no process unless --run-scripts is given, which runs the
+    // scripts the records' script steps name (files kept in the theme's
+    // source folder, each named with its sha256) and so needs the
+    // person's yes; the card lists each script by path and sha256
+    // (crate::run::scripts_plan), and the yes holds for those bytes only.
+    r(
+        "theme element build",
+        J,
+        Rule::AskWith(Ask::Script, RUN_SCRIPTS, Base::Write),
+    ),
     // Reads the theme's art.txt, made-from.txt, pictures and element
-    // records; writes nothing.
-    r("theme element check", J, Read),
+    // records, and runs each record's closed steps again to hold its
+    // result against the file; writes nothing to the theme or its source
+    // folder and starts no process. With --run-scripts it runs the
+    // records' scripts too, and needs the person's yes as build does.
+    r(
+        "theme element check",
+        J,
+        Rule::AskWith(Ask::Script, RUN_SCRIPTS, Base::Read),
+    ),
+    // With --write adds one new record to the theme's source folder,
+    // never over one that is there; without it, prints it.
+    r("theme element new", J, Write),
     // Reads one element's record.
     r("theme element show", J, Read),
     r("theme fetch", O, DOWNLOAD),
@@ -1389,6 +1424,66 @@ mod tests {
                 ),
                 "{p} guards itself, so its rule asks on what names a change"
             );
+        }
+    }
+
+    /// GitHub issue 101: a command that would run a theme's kept scripts
+    /// runs none without --run-scripts, where its base rule holds (check
+    /// a read, build a write under the net), and with the flag needs the
+    /// person's yes, whatever else is given. No element command is ruled
+    /// a read that runs a program.
+    #[test]
+    fn an_elements_scripts_run_only_on_the_persons_yes() {
+        let check = row("theme element check").unwrap();
+        let build = row("theme element build").unwrap();
+        assert_eq!(
+            check.rule,
+            Rule::AskWith(Ask::Script, &["run-scripts"], Base::Read)
+        );
+        assert_eq!(
+            build.rule,
+            Rule::AskWith(Ask::Script, &["run-scripts"], Base::Write)
+        );
+        for flags in [&[][..], &["strict"], &["no-build"], &["only"]] {
+            assert_eq!(
+                decide(check, &given(flags), &[]),
+                Decision::Run { writes: false },
+                "{flags:?}"
+            );
+            assert!(!check.rule.words().is_empty());
+        }
+        for flags in [&[][..], &["write"]] {
+            assert_eq!(
+                decide(build, &given(flags), &[]),
+                Decision::RunHeld,
+                "{flags:?}"
+            );
+        }
+        for flags in [&["run-scripts"][..], &["run-scripts", "strict"]] {
+            assert_eq!(
+                decide(check, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Script),
+                "{flags:?}"
+            );
+        }
+        for flags in [&["run-scripts"][..], &["run-scripts", "write"]] {
+            assert_eq!(
+                decide(build, &given(flags), &[]),
+                Decision::NeedsYes(Ask::Script),
+                "{flags:?}"
+            );
+        }
+        assert_eq!(check.rule.kind(), "ask");
+        assert_eq!(check.rule.name(), "read; ask with an argument");
+        assert_eq!(build.rule.name(), "write; ask with an argument");
+        assert!(Ask::Script.before().contains("by path and sha256"));
+        // The other element commands start no process.
+        for (p, rule) in [
+            ("theme element adopt", Rule::Write),
+            ("theme element new", Rule::Write),
+            ("theme element show", Rule::Read),
+        ] {
+            assert_eq!(row(p).unwrap().rule, rule, "{p}");
         }
     }
 

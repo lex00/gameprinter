@@ -3,15 +3,20 @@
 //! issue 101; gp_mcp::element).
 //!
 //! - `check` gives every picture file the theme's art.txt draws one class:
-//!   a pose's, recorded, changed, adopted, adopted and changed, or none.
-//!   It writes nothing.
+//!   a pose's, a recipe (its record's source and steps, run again, give the
+//!   file's pixels), differs, recorded or changed (by hash, where the
+//!   record could not be run or with `--no-build`), adopted, adopted and
+//!   changed, or none. It writes nothing.
 //! - `show` prints one element's record.
 //! - `adopt` writes an adopted record for pictures that have none: the
 //!   shipped file's hash and size, and why gp cannot make it again.
+//! - `build` runs records' sources and steps ([`crate::theme_ops`],
+//!   [`crate::theme_script`]) and says how each output compares with the
+//!   file; with `--write` it writes the files and the hashes.
+//! - `new` writes a record to fill in.
 //!
 //! The theme is `GAME/themes/NAME/theme` in the games checkout and its
-//! records are in `GAME/themes/NAME-src/elements`. No step of a record is
-//! run here: a recorded picture is one whose hash is the record's.
+//! records are in `GAME/themes/NAME-src/elements`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -20,13 +25,15 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Subcommand, ValueEnum};
 use gp_evidence::Paths;
-use gp_mcp::element::{self, Record, Source};
+use gp_mcp::element::{self, Record, Source, Step};
 use gp_present::art::{ArtRules, OnRule};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::theme_fit_large::{MADE_FROM, MadeKind, made_lines};
+use crate::theme_fit_large::{MADE_FROM, MadeKind, fitted_names, made_lines};
+use crate::theme_ops::{self, Diff, Pictures};
+use gp_theme::pix::Rgba;
 
 /// Why a picture is adopted, as `--why` takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -54,16 +61,24 @@ pub enum ElementCmd {
     /// Give every picture file a theme's art.txt draws one class, by the
     /// element records in the theme's source folder
     /// (GAME/themes/THEME-src/elements): pose (fitted from a pose's cell,
-    /// whose record is the pose's), recorded (a record's output names the
-    /// file and its sha256 is the file's; the record's steps are not run
-    /// yet, so this does not say a rebuild gives the file), changed (a
-    /// record names it and the file's bytes are others), adopted (a record
-    /// says gp cannot make it again, and its hash is the file's), adopted
-    /// and changed, or none (no record). Prints the count of each class,
-    /// then the files of each class but pose, the theme's picture files
-    /// nothing draws, the records that feed a line art.txt no longer has,
-    /// and what is wrong with any record. Exits 0; with --strict, 1 when a
-    /// picture is none, changed, or adopted and changed. Writes nothing.
+    /// or a fit's copy of a pose's part; its record is the pose's), recipe
+    /// (a record's source and steps, run again now, give the file's
+    /// pixels), differs (they give other pixels: with how many, their
+    /// share, the mean difference, and each input or script whose bytes
+    /// changed since the record was built), recorded or changed (the
+    /// record could not be run, or --no-build: its sha256 is the file's,
+    /// or is not), adopted (a record says gp cannot make it again, and its
+    /// hash is the file's), adopted and changed, or none (no record). No
+    /// script is run unless --run-scripts is given: without it a record
+    /// with a script step is not run, its pictures are recorded or changed
+    /// by their hashes, and its scripts are listed with their sha256.
+    /// Prints the count of each class, then the files of each class but
+    /// pose, the theme's picture files nothing draws, the records that
+    /// feed a line art.txt no longer has, the inputs and scripts changed
+    /// since a build, and what is wrong with any record. Exits 0; with
+    /// --strict, 1 when a picture is none, differs, changed, or adopted
+    /// and changed, or a record can't be read, has a fault or can't be
+    /// built. Writes nothing.
     Check {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -72,10 +87,21 @@ pub enum ElementCmd {
         /// Only the pictures of this element's record.
         #[arg(long, value_name = "ID")]
         only: Option<String>,
-        /// Exit 1 when a picture has no record, or a record's hash is not
-        /// its file's.
+        /// Exit 1 when a picture has no record, a rebuild gives other
+        /// pixels, a record's hash is not its file's, or a record can't
+        /// be read, has a fault or can't be built.
         #[arg(long)]
         strict: bool,
+        /// Run no record: class by the records' hashes alone (recorded,
+        /// changed), which is fast.
+        #[arg(long, conflicts_with = "run_scripts")]
+        no_build: bool,
+        /// Run the records' script steps too: each script, a file kept in
+        /// the theme's source folder, in a folder of its own that holds
+        /// only its declared inputs. Without it no script is run. From a
+        /// tool it needs the person's yes.
+        #[arg(long)]
+        run_scripts: bool,
         /// The theme's source folder, in place of GAME/themes/THEME-src.
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
@@ -88,8 +114,8 @@ pub enum ElementCmd {
     /// (GAME/themes/THEME-src/elements/ID.toml): where its pixels came
     /// from (a prompt with its model, references and layers, shapes gp
     /// draws, other pictures, or a file adopted as it ships), its steps,
-    /// which are not run yet, the files it writes with their sha256, and
-    /// its approval; then anything wrong with the record. Writes nothing.
+    /// the files it writes with their sha256, and its approval; then
+    /// anything wrong with the record. Writes nothing.
     Show {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -147,6 +173,90 @@ pub enum ElementCmd {
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
+    /// Make elements again from their records: run each record's source
+    /// (a one-colour drawing, other pictures of the theme, or a prompt's
+    /// kept result; no paid call is ever made) and its steps, and say
+    /// for each output whether it equals the theme's file or how it
+    /// differs (pixels, their share, the mean difference of a channel).
+    /// No script is run unless --run-scripts is given: without it a
+    /// record with a script step is skipped, with or without --write,
+    /// and its scripts are listed with their sha256. With no ID, every
+    /// record, an element after the elements it takes pictures from. An
+    /// adopted record is skipped, and a drawing of shapes other than
+    /// fill is refused by name. Without
+    /// --write it writes nothing. With it, it writes each output that
+    /// differs to the theme, and into the record each output's sha256 and
+    /// size and each input's and script's sha256 as they are now; a
+    /// `stage_piece` line that had the output's old size gets the new one.
+    /// Exits 1 when a record could not be built.
+    Build {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The elements, by their records' names (default: all).
+        #[arg(value_name = "ID")]
+        ids: Vec<String>,
+        /// Write the files and the records. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// Run the records' script steps too: each script, a file kept in
+        /// the theme's source folder, in a folder of its own that holds
+        /// only its declared inputs. Without it a record with a script
+        /// step is skipped. From a tool it needs the person's yes.
+        #[arg(long)]
+        run_scripts: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder (art.txt and the pictures), in place
+        /// of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Write a new element's record for a person to fill in
+    /// (GAME/themes/THEME-src/elements/ID.toml): derived (one input and
+    /// one step), drawn (a canvas and one fill) or script (a script step
+    /// with one output), with an output for each --out, its sha256 all
+    /// zeros until `gp theme element build --write` sets it. Refused for
+    /// an id that has a record. Without --write it prints the record and
+    /// writes nothing.
+    New {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element's name: lower-case letters, digits, `-`, `_`, `.`.
+        id: String,
+        /// What the record starts as.
+        #[arg(long, value_enum)]
+        kind: KindArg,
+        /// A file it writes, as art.txt names it (default: art/ID.png).
+        /// Repeatable.
+        #[arg(long, value_name = "FILE")]
+        out: Vec<String>,
+        /// Write the record. Without it, the record is only printed.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder (art.txt, for the lines each file
+        /// feeds), in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+}
+
+/// What a new record starts as, as `--kind` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KindArg {
+    /// Made from other pictures by steps.
+    Derived,
+    /// Drawn by gp: a canvas of one colour.
+    Drawn,
+    /// Made by a kept script gp runs.
+    Script,
 }
 
 /// The folders a command reads: the theme's `theme/` and its source
@@ -181,15 +291,28 @@ fn folders(
 }
 
 const POSE: &str = "pose";
+const RECIPE: &str = "recipe";
+const DIFFERS: &str = "differs";
 const RECORDED: &str = "recorded";
 const CHANGED: &str = "changed";
 const ADOPTED: &str = "adopted";
 const ADOPTED_CHANGED: &str = "adopted, changed";
 const NONE: &str = "none";
-/// The classes, in the order they are counted.
-const CLASSES: [&str; 6] = [POSE, RECORDED, CHANGED, ADOPTED, ADOPTED_CHANGED, NONE];
+/// The classes, in the order they are counted, when the records are run.
+const CLASSES: [&str; 8] = [
+    POSE,
+    RECIPE,
+    DIFFERS,
+    RECORDED,
+    CHANGED,
+    ADOPTED,
+    ADOPTED_CHANGED,
+    NONE,
+];
+/// The classes with `--no-build`, where no record is run.
+const HASH_CLASSES: [&str; 6] = [POSE, RECORDED, CHANGED, ADOPTED, ADOPTED_CHANGED, NONE];
 /// The classes --strict fails on.
-const STRICT: [&str; 3] = [CHANGED, ADOPTED_CHANGED, NONE];
+const STRICT: [&str; 4] = [DIFFERS, CHANGED, ADOPTED_CHANGED, NONE];
 
 /// One picture file art.txt draws, with its class.
 #[derive(Debug, Clone, Serialize)]
@@ -204,6 +327,20 @@ struct Entry {
     recorded: Option<String>,
     /// The file's sha256 now; None when the file is not there.
     sha256: Option<String>,
+    /// How the record's rebuild differs from the file, for `differs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<Diff>,
+    /// The rebuild's size, then the file's, when they are not the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sizes: Option<[[u32; 2]; 2]>,
+    /// For `differs`: each input or script of the record whose bytes
+    /// changed since it was built.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    since: Vec<String>,
+    /// Its record has a script step and was not run, since no
+    /// `--run-scripts` was given: the class is by the record's hash.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    script_not_run: bool,
 }
 
 /// A theme's pictures by class, and what else `check` says.
@@ -213,37 +350,45 @@ struct Inventory {
     undrawn: Vec<String>,
     /// Records that feed a line art.txt no longer has.
     stale: Vec<String>,
-    /// What is wrong with the records.
+    /// What is wrong with the records, a record that can't be built
+    /// included.
     problems: Vec<String>,
+    /// Each input or script whose bytes changed since its record was
+    /// built, as `ID: what`.
+    since: Vec<String>,
+    /// The scripts of the records not run for want of `--run-scripts`.
+    scripts: Vec<ScriptToRun>,
     records: Vec<Record>,
     /// art.txt's lines, each as its words.
     lines: Vec<Vec<String>>,
 }
 
 /// The picture files a pose's fit drew: each a `pic` rule draws for a game
-/// picture made-from.txt names under a `cell` line, and each a `#+ with`
-/// rule draws for one a fit copied to another name (`placed NAME with`).
+/// picture made-from.txt names under a `cell` line, each a `#+ with` rule
+/// draws for one a fit copied to another name (`placed NAME with`), and
+/// each a `pic` rule draws for a fit's plain copy of a pose's part under
+/// another entity's name.
+///
+/// A plain `placed NAME` line is written by a fit for such a copy and by
+/// `gp theme look cut` for a picture of the theme's own. The `fit` lines
+/// tell them apart: a fit names every picture it drew there, its copies
+/// too, and a cut takes the name it writes off them. So a `placed` name a
+/// `fit` line still holds is a fit's copy, a pose's picture.
 fn pose_files(rules: &ArtRules, made: &str) -> BTreeSet<String> {
     let (mut cells, mut held): (BTreeSet<String>, BTreeSet<String>) = Default::default();
+    let fitted = fitted_names(made);
     for l in made_lines(made) {
         match l.kind {
             MadeKind::Cell { .. } => cells.extend(l.names),
             MadeKind::PlacedWith(_) => held.extend(l.names),
+            MadeKind::Placed => cells.extend(l.names.into_iter().filter(|n| fitted.contains(n))),
             _ => {}
         }
     }
     let body = |n: &str| n.split_once('@').map_or(n, |(b, _)| b).to_owned();
     let named = |set: &BTreeSet<String>, n: &str| set.contains(n) || set.contains(&body(n));
     let mut out = BTreeSet::new();
-    let plain = rules
-        .pics
-        .iter()
-        .chain(rules.region_pics.iter().map(|(_, p)| p))
-        .chain(rules.on_screen.iter().filter_map(|o| match &o.rule {
-            OnRule::Pic(p) => Some(p),
-            _ => None,
-        }));
-    for p in plain {
+    for p in plain_pics(rules) {
         if named(&cells, &p.build) {
             out.insert(p.art.art.clone());
         }
@@ -256,6 +401,429 @@ fn pose_files(rules: &ArtRules, made: &str) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// The `pic` rules that draw a game picture wherever it is shown.
+fn plain_pics(rules: &ArtRules) -> impl Iterator<Item = &gp_present::art::ArtPic> {
+    rules
+        .pics
+        .iter()
+        .chain(rules.region_pics.iter().map(|(_, p)| p))
+        .chain(rules.on_screen.iter().filter_map(|o| match &o.rule {
+            OnRule::Pic(p) => Some(p),
+            _ => None,
+        }))
+}
+
+/// The files of plain `placed` names no `fit` line holds that are still a
+/// fit's copies: a made-from.txt written before fits kept `fit` lines
+/// can't say who placed a name, so such a picture is a pose's when its
+/// file is byte for byte a pose's picture (a part copied with no cut of
+/// its own). `poses` are the files [`pose_files`] found.
+fn older_copies(
+    theme: &std::path::Path,
+    rules: &ArtRules,
+    made: &str,
+    poses: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let placed: BTreeSet<String> = made_lines(made)
+        .into_iter()
+        .filter(|l| l.kind == MadeKind::Placed)
+        .flat_map(|l| l.names)
+        .collect();
+    let files: BTreeSet<&String> = plain_pics(rules)
+        .filter(|p| placed.contains(&p.build) && !poses.contains(&p.art.art))
+        .map(|p| &p.art.art)
+        .collect();
+    if files.is_empty() {
+        return BTreeSet::new();
+    }
+    let hash = |file: &String| fs::read(theme.join(file)).ok().map(|b| element::sha_of(&b));
+    let of_poses: BTreeSet<String> = poses.iter().filter_map(hash).collect();
+    files
+        .into_iter()
+        .filter(|f| hash(f).is_some_and(|h| of_poses.contains(&h)))
+        .cloned()
+        .collect()
+}
+
+/// Whether `p` is a path inside a folder: its parts, with no `..`.
+fn inside(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains('\\')
+        && !p.split('/').any(|x| x == ".." || x.is_empty())
+}
+
+/// The file an input's `from` names: `theme:FILE` and `element:ID#FILE`
+/// are the theme's file as it is now, `pose:CELL@SHA` a picture of the
+/// pose's the source folder keeps, `file:PATH` a file of the source
+/// folder.
+fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
+    let bad = || format!("{from:?} is not element:ID#FILE, pose:CELL@SHA, theme:FILE or file:PATH");
+    let (kind, rest) = from.split_once(':').ok_or_else(bad)?;
+    match kind {
+        "theme" if inside(rest) => Ok(f.theme.join(rest)),
+        "element" => match rest.split_once('#') {
+            Some((_, file)) if inside(file) => Ok(f.theme.join(file)),
+            _ => Err(bad()),
+        },
+        "file" if inside(rest) => Ok(f.src.join(rest)),
+        "pose" => {
+            let (cell, sha) = rest
+                .split_once('@')
+                .filter(|(c, s)| inside(c) && inside(s))
+                .ok_or_else(bad)?;
+            let run = f.src.join("pose-run");
+            [
+                run.join("poses").join(cell).join(format!("{sha}.png")),
+                run.join("kept").join(format!("{sha}.png")),
+                element::kept(&f.src).join(format!("{sha}.png")),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "{from}: {} keeps no picture {sha}.png of that pose (pose-run/poses/{cell}, pose-run/kept, elements/kept)",
+                    f.src.display()
+                )
+            })
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// An input's file read: its bytes' sha256 and its picture.
+fn read_input(f: &Folders, from: &str) -> Result<(String, Vec<u8>, Rgba), String> {
+    let p = from_file(f, from)?;
+    let bytes = fs::read(&p).map_err(|e| format!("{from}: {}: {e}", p.display()))?;
+    let img = Rgba::load(&p).map_err(|e| format!("{from}: {e}"))?;
+    Ok((element::sha_of(&bytes), bytes, img))
+}
+
+/// `what changed since the build: recorded SHA, now SHA`, or nothing when
+/// the record's hash is the one now or it kept none.
+fn changed_since(what: &str, recorded: &str, now: &str) -> Option<String> {
+    (recorded != element::UNKNOWN && recorded != now).then(|| {
+        format!(
+            "{what} changed since the build: recorded {}, now {}",
+            short(recorded),
+            short(now)
+        )
+    })
+}
+
+/// What running one record gave: its pictures by name, and what of its
+/// inputs is not as it was when the record was built.
+struct Built {
+    pictures: Pictures,
+    /// Each input or script whose bytes are not the record's.
+    since: Vec<String>,
+    /// A derived source's inputs' sha256 now, in their order.
+    inputs_now: Vec<String>,
+    /// For each script step, by its place among the steps: the script's
+    /// sha256 now, and its inputs' (None for a picture of the record's
+    /// own, which has no file).
+    scripts_now: BTreeMap<usize, (String, Vec<Option<String>>)>,
+}
+
+/// The flag that lets `check` and `build` run a record's script steps.
+const RUN_SCRIPTS: &str = "--run-scripts";
+
+/// A script a record's step names, which `--run-scripts` would run.
+#[derive(Debug, Clone, Serialize)]
+struct ScriptToRun {
+    element: String,
+    /// The step, counted from 1.
+    step: usize,
+    /// The script's path from the source folder; the step's `run` words
+    /// where none of them is a file there.
+    script: String,
+    /// The file's sha256 now; None when it can't be read.
+    sha256: Option<String>,
+    /// For a card that asks before it runs: `runs the script ...`.
+    says: String,
+}
+
+impl ScriptToRun {
+    /// Its line in a list: `ID: step N runs PATH (sha256 SHA)`.
+    fn line(&self) -> String {
+        match &self.sha256 {
+            Some(sha) => format!(
+                "{}: step {} runs {} (sha256 {sha})",
+                self.element, self.step, self.script
+            ),
+            None => format!("{}: step {}: {}", self.element, self.step, self.script),
+        }
+    }
+}
+
+/// A record with a script step, read and not run: what of its inputs and
+/// scripts is not as it was when the record was built, and its scripts.
+struct NotRun {
+    since: Vec<String>,
+    scripts: Vec<ScriptToRun>,
+}
+
+/// One record's source and steps, run.
+enum Build {
+    /// Not run, and why: an adopted record.
+    Skipped(String),
+    /// Not run: it has a script step and no `--run-scripts` was given.
+    NotRun(NotRun),
+    /// It can't be run, and why.
+    Failed(String),
+    Built(Box<Built>),
+}
+
+fn shape_word(s: &element::Shape) -> &'static str {
+    use element::Shape as S;
+    match s {
+        S::Fill { .. } => "fill",
+        S::Rect { .. } => "rect",
+        S::RoundedRect { .. } => "rounded_rect",
+        S::Ellipse { .. } => "ellipse",
+        S::Line { .. } => "line",
+        S::Arc { .. } => "arc",
+        S::Polygon { .. } => "polygon",
+    }
+}
+
+/// What a record with a script step says with no script run: the files
+/// it names are read and hashed, and no process is started.
+fn not_run(f: &Folders, r: &Record) -> NotRun {
+    let mut since = Vec::new();
+    let mut scripts = Vec::new();
+    if let Source::Derived(d) = &r.source {
+        for i in &d.inputs {
+            if let Ok((sha, ..)) = read_input(f, &i.from) {
+                since.extend(changed_since(
+                    &format!("input {} ({})", i.name, i.from),
+                    &i.sha256,
+                    &sha,
+                ));
+            }
+        }
+    }
+    for (at, step) in r.steps.iter().enumerate() {
+        let Step::Script {
+            run,
+            script_sha256,
+            inputs,
+            ..
+        } = step
+        else {
+            continue;
+        };
+        match crate::theme_script::script_now(&f.src, run) {
+            Ok((path, sha)) => {
+                since.extend(changed_since(
+                    &format!("the script {path} (step {})", at + 1),
+                    script_sha256,
+                    &sha,
+                ));
+                scripts.push(ScriptToRun {
+                    element: r.id.clone(),
+                    step: at + 1,
+                    says: format!(
+                        "runs the script {path} (sha256 {sha}) of element {}, step {}, as `{}`",
+                        r.id,
+                        at + 1,
+                        run.join(" ")
+                    ),
+                    script: path,
+                    sha256: Some(sha),
+                });
+            }
+            Err(e) => scripts.push(ScriptToRun {
+                element: r.id.clone(),
+                step: at + 1,
+                says: format!(
+                    "would run `{}` for element {}, step {}, which fails: {e}",
+                    run.join(" "),
+                    r.id,
+                    at + 1
+                ),
+                script: e,
+                sha256: None,
+            }),
+        }
+        for i in inputs.iter().filter(|i| !i.from.starts_with("picture:")) {
+            if let Ok((sha, ..)) = read_input(f, &i.from) {
+                since.extend(changed_since(
+                    &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
+                    &i.sha256,
+                    &sha,
+                ));
+            }
+        }
+    }
+    NotRun { since, scripts }
+}
+
+/// Runs a record: its source's picture (a drawing of fills, a prompt's
+/// kept result, a derived source's inputs), then its steps, a script step
+/// in a folder of its own ([`crate::theme_script`]) and only with
+/// `run_scripts`: without it a record that has one is read and not run
+/// ([`not_run`]), so no process is started. No call to a model is made,
+/// and nothing of the theme or its source folder is written.
+fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
+    if matches!(r.source, Source::Adopted(_)) {
+        return Build::Skipped("adopted: gp can't make it again".to_owned());
+    }
+    if let Some(w) = element::problems(r).first() {
+        return Build::Failed(format!("its record has something wrong: {w}"));
+    }
+    if !run_scripts && r.steps.iter().any(|s| matches!(s, Step::Script { .. })) {
+        return Build::NotRun(not_run(f, r));
+    }
+    let mut since = Vec::new();
+    let mut inputs = Pictures::new();
+    let mut inputs_now = Vec::new();
+    let start: Option<Rgba> = match &r.source {
+        Source::Adopted(_) => None,
+        Source::Drawn(d) => {
+            let mut canvas = None;
+            for (i, s) in d.draw.iter().enumerate() {
+                let element::Shape::Fill { color } = s else {
+                    return Build::Failed(format!(
+                        "source.draw {} is a {}: of a drawing's shapes only fill is drawn yet",
+                        i + 1,
+                        shape_word(s)
+                    ));
+                };
+                match theme_ops::color(color) {
+                    Ok(c) => canvas = Some(theme_ops::fill(d.canvas, c)),
+                    Err(e) => return Build::Failed(e),
+                }
+            }
+            canvas
+        }
+        Source::Prompt(p) => {
+            let kept = element::kept(&f.src).join(format!("{}.png", p.result));
+            let bytes = match fs::read(&kept) {
+                Ok(b) => b,
+                Err(_) => {
+                    return Build::Failed(format!(
+                        "its prompt's result is not kept: {} is not there, and gp makes no call to get it again",
+                        kept.display()
+                    ));
+                }
+            };
+            if element::sha_of(&bytes) != p.result {
+                return Build::Failed(format!(
+                    "{} is not the picture its name says: its sha256 is {}",
+                    kept.display(),
+                    short(&element::sha_of(&bytes))
+                ));
+            }
+            match Rgba::from_png(&bytes) {
+                Ok(img) => Some(img),
+                Err(e) => return Build::Failed(format!("{}: {e}", kept.display())),
+            }
+        }
+        Source::Derived(d) => {
+            let mut first = None;
+            for i in &d.inputs {
+                let (sha, _, img) = match read_input(f, &i.from) {
+                    Ok(x) => x,
+                    Err(e) => return Build::Failed(format!("input {}: {e}", i.name)),
+                };
+                since.extend(changed_since(
+                    &format!("input {} ({})", i.name, i.from),
+                    &i.sha256,
+                    &sha,
+                ));
+                inputs_now.push(sha);
+                first.get_or_insert_with(|| img.clone());
+                inputs.insert(i.name.clone(), img);
+            }
+            first
+        }
+    };
+    let mut scripts_now = BTreeMap::new();
+    let mut script = |step: &Step, named: &Pictures| -> Result<Vec<(String, Rgba)>, String> {
+        let Step::Script {
+            run,
+            script_sha256,
+            timeout_s,
+            env,
+            inputs,
+            outputs,
+        } = step
+        else {
+            return Err("not a script step".to_owned());
+        };
+        let at = r
+            .steps
+            .iter()
+            .position(|s| std::ptr::eq(s, step))
+            .unwrap_or(0);
+        let (path, sha) = crate::theme_script::script_now(&f.src, run)?;
+        since.extend(changed_since(
+            &format!("the script {path} (step {})", at + 1),
+            script_sha256,
+            &sha,
+        ));
+        let mut given = Vec::new();
+        let mut now = Vec::new();
+        for i in inputs {
+            let bytes = match i.from.strip_prefix("picture:") {
+                Some(name) => {
+                    now.push(None);
+                    named
+                        .get(name)
+                        .ok_or_else(|| format!("its input {}: no picture {name:?}", i.name))?
+                        .png()
+                }
+                None => {
+                    let (sha, bytes, _) =
+                        read_input(f, &i.from).map_err(|e| format!("its input {}: {e}", i.name))?;
+                    since.extend(changed_since(
+                        &format!("step {}'s input {} ({})", at + 1, i.name, i.from),
+                        &i.sha256,
+                        &sha,
+                    ));
+                    now.push(Some(sha));
+                    bytes
+                }
+            };
+            given.push((i.name.clone(), bytes));
+        }
+        scripts_now.insert(at, (sha, now));
+        crate::theme_script::run_script(
+            &f.src,
+            &crate::theme_script::Script {
+                run,
+                timeout_s: *timeout_s,
+                env,
+                outputs,
+            },
+            &given,
+            None,
+        )
+    };
+    // A record with no script step runs nothing outside gp.
+    let ran = if r.steps.iter().any(|s| matches!(s, Step::Script { .. })) {
+        theme_ops::run_with(&r.steps, start.as_ref(), &inputs, &mut script)
+    } else {
+        theme_ops::run(&r.steps, start.as_ref(), &inputs)
+    };
+    match ran {
+        Err(e) => Build::Failed(e),
+        Ok(pictures) => match r.outputs.iter().find(|o| !pictures.contains_key(&o.from)) {
+            Some(o) => Build::Failed(format!(
+                "output {} is from {:?}, a picture its source and steps did not make",
+                o.file, o.from
+            )),
+            None => Build::Built(Box::new(Built {
+                pictures,
+                since,
+                inputs_now,
+                scripts_now,
+            })),
+        },
+    }
 }
 
 /// The art.txt lines a file feeds: each line that names it, by the line's
@@ -281,7 +849,24 @@ fn fed(lines: &[Vec<String>], file: &str, feed: &str) -> bool {
     })
 }
 
-fn inventory(f: &Folders) -> Result<Inventory> {
+/// What `inventory` does with the records: whether it runs them, and for
+/// which element alone.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    build: bool,
+    /// Whether a record's script steps are run too.
+    run_scripts: bool,
+    only: Option<&'a str>,
+}
+
+/// No record run: the classes by hash.
+const BY_HASH: Run = Run {
+    build: false,
+    run_scripts: false,
+    only: None,
+};
+
+fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
     let art = f.theme.join("art.txt");
     let text = fs::read_to_string(&art)
         .with_context(|| format!("{}: a theme's theme/ folder has art.txt", art.display()))?;
@@ -291,7 +876,8 @@ fn inventory(f: &Folders) -> Result<Inventory> {
         .map(|l| l.split_whitespace().map(str::to_owned).collect())
         .collect();
     let made = fs::read_to_string(f.theme.join(MADE_FROM)).unwrap_or_default();
-    let poses = pose_files(&rules, &made);
+    let mut poses = pose_files(&rules, &made);
+    poses.extend(older_copies(&f.theme, &rules, &made, &poses));
     let (records, mut problems) = element::read_all(&f.src);
     for r in &records {
         problems.extend(
@@ -301,6 +887,29 @@ fn inventory(f: &Folders) -> Result<Inventory> {
         );
     }
     problems.extend(element::problems_across(&records));
+    // Each record run, when asked: its pictures by name.
+    let mut built: BTreeMap<&str, Built> = BTreeMap::new();
+    let mut since = Vec::new();
+    let mut scripts: Vec<ScriptToRun> = Vec::new();
+    if run.build {
+        for r in records
+            .iter()
+            .filter(|r| run.only.is_none_or(|id| r.id == id))
+        {
+            match build_record(f, r, run.run_scripts) {
+                Build::Skipped(_) => {}
+                Build::NotRun(n) => {
+                    since.extend(n.since.iter().map(|l| format!("{}: {l}", r.id)));
+                    scripts.extend(n.scripts);
+                }
+                Build::Failed(e) => problems.push(format!("{}: can't be built: {e}", r.id)),
+                Build::Built(b) => {
+                    since.extend(b.since.iter().map(|l| format!("{}: {l}", r.id)));
+                    built.insert(&r.id, *b);
+                }
+            }
+        }
+    }
     // The first record that names each file.
     let mut by_file: BTreeMap<&str, (&Record, &element::Output)> = BTreeMap::new();
     for r in &records {
@@ -316,16 +925,35 @@ fn inventory(f: &Folders) -> Result<Inventory> {
                 .ok()
                 .map(|b| element::sha_of(&b));
             let of = by_file.get(file.as_str());
+            let (mut diff, mut sizes, mut stale_now) = (None, None, Vec::new());
             let class = match of {
                 _ if poses.contains(file) => POSE,
                 None => NONE,
                 Some((r, o)) => {
                     let same = sha256.as_deref() == Some(o.sha256.as_str());
-                    match (matches!(r.source, Source::Adopted(_)), same) {
-                        (true, true) => ADOPTED,
-                        (true, false) => ADOPTED_CHANGED,
-                        (false, true) => RECORDED,
-                        (false, false) => CHANGED,
+                    let made = built
+                        .get(r.id.as_str())
+                        .and_then(|b| b.pictures.get(&o.from).map(|p| (b, p)));
+                    match (matches!(r.source, Source::Adopted(_)), same, made) {
+                        (true, true, _) => ADOPTED,
+                        (true, false, _) => ADOPTED_CHANGED,
+                        (false, _, Some((b, pic))) => {
+                            let shipped =
+                                Rgba::load(&f.theme.join(file)).unwrap_or_else(|_| Rgba::new(0, 0));
+                            let d = theme_ops::diff(pic, &shipped);
+                            let (a, b_size) =
+                                ([pic.width, pic.height], [shipped.width, shipped.height]);
+                            if d.pixels == 0 && a == b_size {
+                                RECIPE
+                            } else {
+                                diff = Some(d);
+                                sizes = (a != b_size).then_some([a, b_size]);
+                                stale_now.clone_from(&b.since);
+                                DIFFERS
+                            }
+                        }
+                        (false, true, None) => RECORDED,
+                        (false, false, None) => CHANGED,
                     }
                 }
             };
@@ -336,6 +964,10 @@ fn inventory(f: &Folders) -> Result<Inventory> {
                 element: of.map(|(r, _)| r.id.clone()),
                 recorded: of.map(|(_, o)| o.sha256.clone()),
                 sha256,
+                diff,
+                sizes,
+                since: stale_now,
+                script_not_run: of.is_some_and(|(r, _)| scripts.iter().any(|s| s.element == r.id)),
             }
         })
         .collect();
@@ -366,6 +998,8 @@ fn inventory(f: &Folders) -> Result<Inventory> {
         undrawn,
         stale,
         problems,
+        since,
+        scripts,
         records,
         lines,
     })
@@ -380,7 +1014,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// What `gp theme element check` says.
-fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>) -> String {
+fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>, build: bool) -> String {
     let count = |c: &str| entries.iter().filter(|e| e.class == c).count();
     let mut t = format!(
         "{}{}: {}\n",
@@ -389,16 +1023,25 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>) -> String
             Some(id) => format!(" of element {id}"),
             None => " art.txt draws".to_owned(),
         },
-        CLASSES
+        classes(build)
             .iter()
             .map(|c| format!("{} {c}", count(c)))
             .collect::<Vec<_>>()
             .join("; ")
     );
     let heads = [
+        (RECIPE, "recipe (its record, run again, gives the file)"),
+        (
+            DIFFERS,
+            "differs (its record, run again, gives other pixels)",
+        ),
         (
             RECORDED,
-            "recorded (the record's hash is the file's; rebuild not checked yet)",
+            if build {
+                "recorded (the record's hash is the file's; its record was not run: it could not be built, or it has a script step, see below)"
+            } else {
+                "recorded (the record's hash is the file's; no record was run)"
+            },
         ),
         (
             CHANGED,
@@ -429,11 +1072,39 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>) -> String
             t.push_str(&match (class, &e.sha256) {
                 (NONE, Some(_)) => format!("  {}\n", e.file),
                 (NONE, None) => format!("  {} (the file is not there)\n", e.file),
-                (RECORDED | ADOPTED, _) => format!("  {}  element {id}\n", e.file),
+                (RECORDED, _) if e.script_not_run => format!(
+                    "  {}  element {id}: its script was not run ({RUN_SCRIPTS} runs it)\n",
+                    e.file
+                ),
+                (RECORDED | ADOPTED | RECIPE, _) => format!("  {}  element {id}\n", e.file),
+                (DIFFERS, now) => {
+                    let mut l = format!(
+                        "  {}  element {id}: {}{}\n",
+                        e.file,
+                        e.diff.map(|d| diff_words(&d)).unwrap_or_default(),
+                        match (e.sizes, now) {
+                            (_, None) => "; the file is not there".to_owned(),
+                            (Some([a, b]), _) => format!(
+                                "; the rebuild is {}x{}, the file {}x{}",
+                                a[0], a[1], b[0], b[1]
+                            ),
+                            _ => String::new(),
+                        }
+                    );
+                    for w in &e.since {
+                        l.push_str(&format!("    {w}\n"));
+                    }
+                    l
+                }
                 (_, Some(now)) => format!(
-                    "  {}  element {id}: recorded {rec}, the file is {}\n",
+                    "  {}  element {id}: recorded {rec}, the file is {}{}\n",
                     e.file,
-                    short(now)
+                    short(now),
+                    if e.script_not_run {
+                        format!("; its script was not run ({RUN_SCRIPTS} runs it)")
+                    } else {
+                        String::new()
+                    }
                 ),
                 (_, None) => format!(
                     "  {}  element {id}: recorded {rec}, the file is not there\n",
@@ -454,9 +1125,42 @@ fn check_text(inv: &Inventory, entries: &[&Entry], only: Option<&str>) -> String
     let mine = |l: &&String| only.is_none_or(|id| l.starts_with(&format!("{id}: ")));
     let stale: Vec<String> = inv.stale.iter().filter(mine).cloned().collect();
     list("records that feed a line art.txt no longer has", &stale);
+    let since: Vec<String> = inv.since.iter().filter(mine).cloned().collect();
+    list("changed since the record was built", &since);
+    let scripts: Vec<String> = inv
+        .scripts
+        .iter()
+        .map(ScriptToRun::line)
+        .filter(|l| mine(&l))
+        .collect();
+    list(
+        &format!(
+            "scripts not run (gp theme element check {RUN_SCRIPTS} runs them, each in a folder of its own)"
+        ),
+        &scripts,
+    );
     let problems: Vec<String> = inv.problems.iter().filter(mine).cloned().collect();
     list("records with something wrong", &problems);
     t
+}
+
+/// The classes a check counts: all of them when records are run.
+fn classes(build: bool) -> &'static [&'static str] {
+    if build { &CLASSES } else { &HASH_CLASSES }
+}
+
+/// A difference in words: `3 pixels differ (7.5%), mean 1.25 a channel`.
+fn diff_words(d: &Diff) -> String {
+    format!(
+        "{} ({}%), mean {} a channel",
+        if d.pixels == 1 {
+            "1 pixel differs".to_owned()
+        } else {
+            format!("{} pixels differ", d.pixels)
+        },
+        d.percent,
+        d.mean
+    )
 }
 
 /// A record's name for one file: the file's name without its extension,
@@ -505,7 +1209,7 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
     if a.files.is_empty() && !a.all_unrecorded {
         bail!("name the pictures to adopt (as art.txt names them), or give --all-unrecorded");
     }
-    let inv = inventory(f)?;
+    let inv = inventory(f, BY_HASH)?;
     let mut files: Vec<String> = Vec::new();
     for raw in a.files {
         let file = as_art_names(raw);
@@ -654,6 +1358,408 @@ fn adopt(f: &Folders, a: &AdoptArgs) -> Result<Outcome> {
     ))
 }
 
+/// The elements a record takes a picture from (`element:ID#FILE`), in its
+/// source's inputs and its script steps'.
+fn takes_from(r: &Record) -> Vec<&str> {
+    fn of(from: &str) -> Option<&str> {
+        from.strip_prefix("element:")
+            .map(|rest| rest.split_once('#').map_or(rest, |(id, _)| id))
+    }
+    let mut out: Vec<&str> = Vec::new();
+    if let Source::Derived(d) = &r.source {
+        out.extend(d.inputs.iter().filter_map(|i| of(&i.from)));
+    }
+    for s in &r.steps {
+        if let Step::Script { inputs, .. } = s {
+            out.extend(inputs.iter().filter_map(|i| of(&i.from)));
+        }
+    }
+    out
+}
+
+/// `chosen` in an order that builds an element after each chosen element
+/// it takes a picture from; by id otherwise, and where they go round.
+fn build_order<'a>(chosen: &[&'a Record]) -> Vec<&'a Record> {
+    fn visit<'a>(
+        r: &'a Record,
+        chosen: &[&'a Record],
+        seen: &mut BTreeSet<&'a str>,
+        out: &mut Vec<&'a Record>,
+    ) {
+        if !seen.insert(&r.id) {
+            return;
+        }
+        for dep in takes_from(r) {
+            if let Some(d) = chosen.iter().find(|c| c.id == dep) {
+                visit(d, chosen, seen, out);
+            }
+        }
+        out.push(r);
+    }
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    for r in chosen {
+        visit(r, chosen, &mut seen, &mut out);
+    }
+    out
+}
+
+/// `gp theme element build`: each record run, and each output held
+/// against the theme's file; with `write`, the files and the records
+/// written.
+fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<Outcome> {
+    let (records, unread) = element::read_all(&f.src);
+    let mut chosen: Vec<&Record> = Vec::new();
+    for id in ids {
+        match records.iter().find(|r| &r.id == id) {
+            Some(r) if !chosen.iter().any(|c| c.id == r.id) => chosen.push(r),
+            Some(_) => {}
+            None => bail!(
+                "no element {id}: {} is not there, or can't be read",
+                element::record_path(&f.src, id).display()
+            ),
+        }
+    }
+    if ids.is_empty() {
+        chosen = records.iter().collect();
+    }
+    let art_path = f.theme.join("art.txt");
+    let (mut text, mut list) = (String::new(), Vec::new());
+    let (mut equal, mut differ, mut skipped, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    if ids.is_empty() {
+        for u in &unread {
+            failed += 1;
+            text.push_str(&format!("can't be read: {u}\n"));
+        }
+    }
+    let mut scripts: Vec<ScriptToRun> = Vec::new();
+    for r in build_order(&chosen) {
+        let b = match build_record(f, r, run_scripts) {
+            Build::NotRun(n) => {
+                skipped += 1;
+                let why =
+                    format!("it has a script step, and a script is run only with {RUN_SCRIPTS}");
+                text.push_str(&format!("{}: skipped ({why})\n", r.id));
+                for s in &n.scripts {
+                    text.push_str(&format!("    {}\n", s.line()));
+                }
+                for l in &n.since {
+                    text.push_str(&format!("    {l}\n"));
+                }
+                list.push(json!({
+                    "id": r.id,
+                    "state": "skipped",
+                    "why": why,
+                    "script_not_run": true,
+                    "changed_since_build": n.since,
+                }));
+                scripts.extend(n.scripts);
+                continue;
+            }
+            Build::Skipped(why) => {
+                skipped += 1;
+                text.push_str(&format!("{}: skipped ({why})\n", r.id));
+                list.push(json!({"id": r.id, "state": "skipped", "why": why}));
+                continue;
+            }
+            Build::Failed(why) => {
+                failed += 1;
+                text.push_str(&format!("{}: not built: {why}\n", r.id));
+                list.push(json!({"id": r.id, "state": "failed", "why": why}));
+                continue;
+            }
+            Build::Built(b) => b,
+        };
+        if let Some(o) = r.outputs.iter().find(|o| !o.file.ends_with(".png")) {
+            failed += 1;
+            let why = format!("output {} is not a PNG, and a build writes PNGs", o.file);
+            text.push_str(&format!("{}: not built: {why}\n", r.id));
+            list.push(json!({"id": r.id, "state": "failed", "why": why}));
+            continue;
+        }
+        let mut new = r.clone();
+        let mut outs = Vec::new();
+        for (o, new_o) in r.outputs.iter().zip(&mut new.outputs) {
+            let pic = &b.pictures[&o.from];
+            let path = f.theme.join(&o.file);
+            let shipped = Rgba::load(&path).ok();
+            let d = theme_ops::diff(pic, shipped.as_ref().unwrap_or(&Rgba::new(0, 0)));
+            let size = [pic.width, pic.height];
+            let same = shipped.is_some() && d.pixels == 0;
+            let mut line = if same {
+                equal += 1;
+                format!("{}: {} equal", r.id, o.file)
+            } else {
+                differ += 1;
+                format!(
+                    "{}: {} differs: {}{}",
+                    r.id,
+                    o.file,
+                    diff_words(&d),
+                    match &shipped {
+                        None => "; the file is not there".to_owned(),
+                        Some(s) if [s.width, s.height] != size => format!(
+                            "; the rebuild is {}x{}, the file {}x{}",
+                            size[0], size[1], s.width, s.height
+                        ),
+                        Some(_) => String::new(),
+                    }
+                )
+            };
+            // The file's hash for the record: the file's own bytes where
+            // the pixels are the same, so an equal file is never written
+            // again; else the rebuild's PNG.
+            let png = (!same).then(|| pic.png());
+            let sha256 = match &png {
+                Some(bytes) => element::sha_of(bytes),
+                None => element::sha_of(&fs::read(&path).with_context(|| o.file.clone())?),
+            };
+            if let (true, Some(bytes)) = (write, &png) {
+                if let Some(dir) = path.parent() {
+                    fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+                }
+                fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+                line.push_str(&format!(
+                    "; wrote it, {}x{} {}",
+                    size[0],
+                    size[1],
+                    short(&sha256)
+                ));
+            }
+            // A stage piece's line keeps its piece's size: one that had
+            // the output's recorded size follows it to the new one.
+            if size != o.size
+                && let Ok(art) = fs::read_to_string(&art_path)
+            {
+                for feed in &o.feeds {
+                    let Some(name) = feed.strip_prefix("stage_piece ") else {
+                        continue;
+                    };
+                    let had = art.lines().find_map(|l| {
+                        let w: Vec<&str> = l.split_whitespace().collect();
+                        (w.len() >= 5
+                            && w[0] == "stage_piece"
+                            && w[1] == name
+                            && w[2] == o.file
+                            && w[3] == o.size[0].to_string()
+                            && w[4] == o.size[1].to_string())
+                        .then(|| w.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>())
+                    });
+                    let Some(mut w) = had else { continue };
+                    w[3] = size[0].to_string();
+                    w[4] = size[1].to_string();
+                    let piece = w.join(" ");
+                    if write {
+                        let set = crate::theme_look_cut::set_piece_line(&art, name, &piece);
+                        ArtRules::read(&set)
+                            .map_err(|e| anyhow!("{} with `{piece}`: {e}", art_path.display()))?;
+                        fs::write(&art_path, set)
+                            .with_context(|| format!("writing {}", art_path.display()))?;
+                        line.push_str(&format!("; `{piece}` in art.txt"));
+                    } else {
+                        line.push_str(&format!("; art.txt's line would be `{piece}`"));
+                    }
+                }
+            }
+            new_o.sha256.clone_from(&sha256);
+            new_o.size = size;
+            text.push_str(&line);
+            text.push('\n');
+            outs.push(json!({
+                "file": o.file,
+                "equal": same,
+                "diff": (!same).then_some(d),
+                "size": size,
+                "sha256": sha256,
+                "wrote": write && !same,
+            }));
+        }
+        for l in &b.since {
+            text.push_str(&format!("    {l}\n"));
+        }
+        // The inputs' and scripts' hashes as this build read them.
+        if let Source::Derived(d) = &mut new.source {
+            for (i, sha) in d.inputs.iter_mut().zip(&b.inputs_now) {
+                i.sha256.clone_from(sha);
+            }
+        }
+        for (at, (script, ins)) in &b.scripts_now {
+            if let Some(Step::Script {
+                script_sha256,
+                inputs,
+                ..
+            }) = new.steps.get_mut(*at)
+            {
+                script_sha256.clone_from(script);
+                for (i, sha) in inputs.iter_mut().zip(ins) {
+                    if let Some(sha) = sha {
+                        i.sha256.clone_from(sha);
+                    }
+                }
+            }
+        }
+        let record_changed = new != *r;
+        if write && record_changed {
+            let p = element::write(&f.src, &new).map_err(|e| anyhow!("{e}"))?;
+            text.push_str(&format!("{}: record written, {}\n", r.id, p.display()));
+        }
+        list.push(json!({
+            "id": r.id,
+            "state": "built",
+            "outputs": outs,
+            "changed_since_build": b.since,
+            "record_written": write && record_changed,
+        }));
+    }
+    let mut sum = format!(
+        "{} equal, {}",
+        plural(equal, "output", "outputs"),
+        if differ == 1 {
+            "1 differs".to_owned()
+        } else {
+            format!("{differ} differ")
+        }
+    );
+    if skipped > 0 {
+        sum.push_str(&format!(
+            "; {} skipped",
+            plural(skipped, "record", "records")
+        ));
+    }
+    if failed > 0 {
+        sum.push_str(&format!(
+            "; {} not built",
+            plural(failed, "record", "records")
+        ));
+    }
+    text.push_str(&if write {
+        format!("{sum}; written\n")
+    } else {
+        format!("{sum}; nothing was written: give --write\n")
+    });
+    let mut o = Outcome::ok(
+        json!({
+            "theme": f.theme,
+            "src": f.src,
+            "elements": list,
+            "unread": if ids.is_empty() { unread } else { Vec::new() },
+            "equal": equal,
+            "differ": differ,
+            "written": write,
+            "scripts_run": run_scripts,
+            "scripts": scripts,
+        }),
+        text,
+    );
+    o.exit = u8::from(failed > 0);
+    Ok(o)
+}
+
+/// `gp theme element new`: a record of one kind for a person to fill in.
+fn new(f: &Folders, id: &str, kind: KindArg, out: &[String], write: bool) -> Result<Outcome> {
+    if !element::id_ok(id) {
+        bail!("{id:?} can't name an element: lower-case letters, digits, `-`, `_` and `.`");
+    }
+    let path = element::record_path(&f.src, id);
+    if path.exists() {
+        bail!(
+            "element {id} has a record, {}: new writes a new record and changes none",
+            path.display()
+        );
+    }
+    let lines: Vec<Vec<String>> = fs::read_to_string(f.theme.join("art.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split_whitespace().map(str::to_owned).collect())
+        .collect();
+    let files: Vec<String> = if out.is_empty() {
+        vec![format!("art/{id}.png")]
+    } else {
+        out.iter().map(|o| as_art_names(o)).collect()
+    };
+    let (source, steps, from) = match kind {
+        KindArg::Drawn => (
+            Source::Drawn(element::Drawn {
+                canvas: [16, 16],
+                draw: vec![element::Shape::Fill {
+                    color: "808080".to_owned(),
+                }],
+            }),
+            Vec::new(),
+            element::SOURCE,
+        ),
+        KindArg::Derived => (
+            Source::Derived(element::Derived {
+                inputs: vec![element::Input {
+                    name: "base".to_owned(),
+                    sha256: element::UNKNOWN.to_owned(),
+                    from: "theme:art/BASE.png".to_owned(),
+                }],
+            }),
+            vec![Step::Flip {
+                on: "base".to_owned(),
+                name: "made".to_owned(),
+                across: element::Across::X,
+            }],
+            "made",
+        ),
+        KindArg::Script => (
+            Source::Derived(element::Derived { inputs: Vec::new() }),
+            vec![Step::Script {
+                run: vec!["python3".to_owned(), format!("scripts/{id}.py")],
+                script_sha256: element::UNKNOWN.to_owned(),
+                timeout_s: None,
+                env: BTreeMap::new(),
+                inputs: Vec::new(),
+                outputs: vec![element::ScriptOutput {
+                    name: "made".to_owned(),
+                    file: "made.png".to_owned(),
+                }],
+            }],
+            "made",
+        ),
+    };
+    let r = Record {
+        id: id.to_owned(),
+        scene: String::new(),
+        note: String::new(),
+        source,
+        steps,
+        outputs: files
+            .iter()
+            .map(|file| element::Output {
+                file: file.clone(),
+                from: from.to_owned(),
+                size: [1, 1],
+                sha256: "0".repeat(64),
+                feeds: feeds_of(&lines, file),
+            })
+            .collect(),
+        approved: None,
+    };
+    let wrong = element::problems(&r);
+    if !wrong.is_empty() {
+        bail!("{id}: {}", wrong.join("; "));
+    }
+    if write {
+        element::write(&f.src, &r).map_err(|e| anyhow!("{e}"))?;
+    }
+    let body = element::to_text(&r).map_err(|e| anyhow!("{e}"))?;
+    let text = format!(
+        "{} {}\n\n{body}\nfill it in, then `gp theme element build` shows what it makes{}\n",
+        if write { "wrote" } else { "would write" },
+        path.display(),
+        if write {
+            ""
+        } else {
+            "; nothing was written: give --write"
+        }
+    );
+    Ok(Outcome::ok(
+        json!({"path": path, "record": r, "written": write}),
+        text,
+    ))
+}
+
 pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
     match cmd {
         ElementCmd::Check {
@@ -661,11 +1767,21 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
             theme,
             only,
             strict,
+            no_build,
+            run_scripts,
             src,
             theme_dir,
         } => {
             let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
-            let inv = inventory(&f)?;
+            let build = !*no_build;
+            let inv = inventory(
+                &f,
+                Run {
+                    build,
+                    run_scripts: *run_scripts,
+                    only: only.as_deref(),
+                },
+            )?;
             let entries: Vec<&Entry> = match only {
                 None => inv.entries.iter().collect(),
                 Some(id) => {
@@ -681,12 +1797,19 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
                         .collect()
                 }
             };
-            let text = check_text(&inv, &entries, only.as_deref());
-            let counts: BTreeMap<&str, usize> = CLASSES
+            let text = check_text(&inv, &entries, only.as_deref(), build);
+            let counts: BTreeMap<&str, usize> = classes(build)
                 .iter()
                 .map(|c| (*c, entries.iter().filter(|e| e.class == *c).count()))
                 .collect();
-            let failing = entries.iter().any(|e| STRICT.contains(&e.class));
+            // A record that can't be read, has a fault or can't be built
+            // fails --strict too: for one element, only its own.
+            let mine = |l: &&String| {
+                only.as_deref()
+                    .is_none_or(|id| l.starts_with(&format!("{id}: ")))
+            };
+            let failing = entries.iter().any(|e| STRICT.contains(&e.class))
+                || inv.problems.iter().any(|l| mine(&l));
             let mut o = Outcome::ok(
                 json!({
                     "theme": f.theme,
@@ -696,7 +1819,10 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
                     "undrawn": inv.undrawn,
                     "stale": inv.stale,
                     "problems": inv.problems,
-                    "rebuild_checked": false,
+                    "changed_since_build": inv.since,
+                    "rebuild_checked": build,
+                    "scripts_run": build && *run_scripts,
+                    "scripts": inv.scripts.iter().filter(|s| only.as_deref().is_none_or(|id| s.element == id)).collect::<Vec<_>>(),
                     "strict": strict,
                 }),
                 text,
@@ -722,7 +1848,7 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
                 if r.steps.is_empty() {
                     "no steps".to_owned()
                 } else {
-                    format!("{} (not run yet)", plural(r.steps.len(), "step", "steps"))
+                    plural(r.steps.len(), "step", "steps")
                 },
                 plural(r.outputs.len(), "output", "outputs"),
                 if r.approved.is_some() {
@@ -771,6 +1897,38 @@ pub fn run(cmd: &ElementCmd, _paths: &Paths) -> Result<Outcome> {
                     write: *write,
                 },
             )
+        }
+        ElementCmd::Build {
+            game,
+            theme,
+            ids,
+            write,
+            run_scripts,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            build(&f, ids, *write, *run_scripts)
+        }
+        ElementCmd::New {
+            game,
+            theme,
+            id,
+            kind,
+            out,
+            write,
+            src,
+            theme_dir,
+        } => {
+            // The theme's folder is read only for art.txt's lines: with
+            // --src alone, a folder that has none stands in.
+            let f = folders(
+                game,
+                theme,
+                theme_dir.as_ref().or(src.as_ref()),
+                src.as_ref(),
+            )?;
+            new(&f, id, *kind, out, *write)
         }
     }
 }
@@ -904,6 +2062,8 @@ mod tests {
             theme: "hilltop".into(),
             only: only.map(str::to_owned),
             strict,
+            no_build: true,
+            run_scripts: false,
             src: Some(src.to_owned()),
             theme_dir: Some(theme.to_owned()),
         }
@@ -963,7 +2123,7 @@ mod tests {
         ] {
             assert_eq!(class_of(&o, file), class, "{file}\n{}", o.text);
         }
-        for c in CLASSES {
+        for c in HASH_CLASSES {
             assert_eq!(o.json["counts"][c], 1, "{c}");
         }
         assert_eq!(o.exit, 0);
@@ -975,7 +2135,7 @@ mod tests {
             "{}",
             o.text
         );
-        assert!(o.text.contains("rebuild not checked yet"), "{}", o.text);
+        assert!(o.text.contains("no record was run"), "{}", o.text);
         assert!(
             o.text.contains("  art/lamp.png  element lamp\n"),
             "{}",
@@ -1366,5 +2526,1304 @@ mod tests {
         );
         let files: Vec<String> = pose_files(&rules, made).into_iter().collect();
         assert_eq!(files, ["art/cup.png", "art/hero-cup.png", "art/hero.png"]);
+    }
+
+    /// `check` that runs the records, their script steps too.
+    fn check_built(theme: &Path, src: &Path, only: Option<&str>, strict: bool) -> ElementCmd {
+        check_scripts(theme, src, only, strict, true)
+    }
+
+    fn check_scripts(
+        theme: &Path,
+        src: &Path,
+        only: Option<&str>,
+        strict: bool,
+        run_scripts: bool,
+    ) -> ElementCmd {
+        ElementCmd::Check {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            only: only.map(str::to_owned),
+            strict,
+            no_build: false,
+            run_scripts,
+            src: Some(src.to_owned()),
+            theme_dir: Some(theme.to_owned()),
+        }
+    }
+
+    /// `build` that runs the records' script steps too.
+    fn build_cmd(theme: &Path, src: &Path, ids: &[&str], write: bool) -> ElementCmd {
+        build_scripts(theme, src, ids, write, true)
+    }
+
+    fn build_scripts(
+        theme: &Path,
+        src: &Path,
+        ids: &[&str],
+        write: bool,
+        run_scripts: bool,
+    ) -> ElementCmd {
+        ElementCmd::Build {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            ids: ids.iter().map(|i| (*i).to_owned()).collect(),
+            write,
+            run_scripts,
+            src: Some(src.to_owned()),
+            theme_dir: Some(theme.to_owned()),
+        }
+    }
+
+    const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    /// A record with no scene, note or approval.
+    fn record(id: &str, source: Source, steps: Vec<Step>, outputs: Vec<element::Output>) -> Record {
+        Record {
+            id: id.to_owned(),
+            scene: String::new(),
+            note: String::new(),
+            source,
+            steps,
+            outputs,
+            approved: None,
+        }
+    }
+
+    /// An output whose record was never built: no hash, no size.
+    fn unbuilt(file: &str, from: &str, feed: &str) -> element::Output {
+        element::Output {
+            file: file.to_owned(),
+            from: from.to_owned(),
+            size: [1, 1],
+            sha256: ZEROS.to_owned(),
+            feeds: vec![feed.to_owned()],
+        }
+    }
+
+    fn input(name: &str, from: &str) -> element::Input {
+        element::Input {
+            name: name.to_owned(),
+            sha256: element::UNKNOWN.to_owned(),
+            from: from.to_owned(),
+        }
+    }
+
+    fn sha_of_file(p: &Path) -> String {
+        element::sha_of(&fs::read(p).unwrap())
+    }
+
+    /// A made-up theme whose every picture but the pose's and one adopted
+    /// base is made by a record, none of them built yet (no hash in any
+    /// record, and of the made pictures only the adopted base is there):
+    ///
+    /// - art/hero.png: a pose's.
+    /// - art/plank.png: adopted, 4 by 2, each pixel its own colour.
+    /// - art/swatch.png (element swatch): drawn, one fill, a stage piece.
+    /// - art/plank-left.png (plank-left): derived, the plank mirrored.
+    /// - art/floor.png (floor): derived, the plank tiled to 8 by 2 with
+    ///   every other copy mirrored.
+    /// - art/stamp.png (stamp): a script copies the plank, then a flip.
+    fn unbuilt_theme(d: &Path) -> (PathBuf, PathBuf) {
+        let (theme, src) = (d.join("theme"), d.join("src"));
+        png(&theme.join("art/hero.png"), 4, 4, [1, 2, 3, 255]);
+        let mut plank = Rgba::new(4, 2);
+        for (i, p) in plank.pixels.iter_mut().enumerate() {
+            *p = [i as u8 * 30, 200 - i as u8 * 20, 40, 255];
+        }
+        fs::write(theme.join("art/plank.png"), plank.png()).unwrap();
+        fs::write(
+            theme.join("art.txt"),
+            "gp-art 1\nscale 4\n\
+             stage 2 40 30 60 20 16 30\n\
+             stage_piece sw art/swatch.png 1 1\n\
+             pic frame-0-0.png art/hero.png 16 16 0 0\n\
+             pic frame-1-0.png art/plank.png 16 16 0 0\n\
+             pic frame-2-0.png art/plank-left.png 16 16 0 0\n\
+             pic frame-3-0.png art/floor.png 16 16 0 0\n\
+             pic frame-4-0.png art/stamp.png 16 16 0 0\n",
+        )
+        .unwrap();
+        fs::write(
+            theme.join(MADE_FROM),
+            "gp-made-from 1\nsheets sheets.json\ncell sheet-01 R01 frame-0-0.png\n",
+        )
+        .unwrap();
+        fs::create_dir_all(src.join("scripts")).unwrap();
+        fs::write(
+            src.join("scripts/stamp.sh"),
+            "cp \"$GP_ELEMENT_IN/plank.png\" made.png\n",
+        )
+        .unwrap();
+        let from_plank = || {
+            Source::Derived(element::Derived {
+                inputs: vec![input("plank", "theme:art/plank.png")],
+            })
+        };
+        let flip = |on: &str, name: &str| Step::Flip {
+            on: on.to_owned(),
+            name: name.to_owned(),
+            across: element::Across::X,
+        };
+        let records = [
+            record(
+                "plank",
+                Source::Adopted(element::Adopted {
+                    why: element::Why::Hand,
+                    made_by: String::new(),
+                    script_sha256: String::new(),
+                    near: None,
+                }),
+                Vec::new(),
+                vec![element::Output {
+                    file: "art/plank.png".into(),
+                    from: element::SHIPPED.into(),
+                    size: [4, 2],
+                    sha256: sha_of_file(&theme.join("art/plank.png")),
+                    feeds: vec!["pic frame-1-0.png".into()],
+                }],
+            ),
+            record(
+                "swatch",
+                Source::Drawn(element::Drawn {
+                    canvas: [6, 4],
+                    draw: vec![element::Shape::Fill {
+                        color: "3a2a5a".into(),
+                    }],
+                }),
+                Vec::new(),
+                vec![unbuilt("art/swatch.png", element::SOURCE, "stage_piece sw")],
+            ),
+            record(
+                "plank-left",
+                from_plank(),
+                vec![flip("", "left")],
+                vec![unbuilt("art/plank-left.png", "left", "pic frame-2-0.png")],
+            ),
+            record(
+                "floor",
+                from_plank(),
+                vec![Step::Tile {
+                    on: "plank".into(),
+                    name: "run".into(),
+                    size: [8, 2],
+                    mirror: true,
+                }],
+                vec![unbuilt("art/floor.png", "run", "pic frame-3-0.png")],
+            ),
+            record(
+                "stamp",
+                Source::Derived(element::Derived { inputs: Vec::new() }),
+                vec![
+                    Step::Script {
+                        run: vec!["/bin/sh".into(), "scripts/stamp.sh".into()],
+                        script_sha256: element::UNKNOWN.into(),
+                        timeout_s: None,
+                        env: BTreeMap::new(),
+                        inputs: vec![element::ScriptInput {
+                            name: "plank.png".into(),
+                            from: "theme:art/plank.png".into(),
+                            sha256: element::UNKNOWN.into(),
+                        }],
+                        outputs: vec![element::ScriptOutput {
+                            name: "copied".into(),
+                            file: "made.png".into(),
+                        }],
+                    },
+                    // The step after a script takes its first output.
+                    flip("", "stamped"),
+                ],
+                vec![unbuilt("art/stamp.png", "stamped", "pic frame-4-0.png")],
+            ),
+        ];
+        for r in records {
+            assert_eq!(element::problems(&r), Vec::<String>::new(), "{}", r.id);
+            element::write(&src, &r).unwrap();
+        }
+        (theme, src)
+    }
+
+    /// The same theme with every record built and written.
+    fn built_theme(d: &Path) -> (PathBuf, PathBuf) {
+        let (theme, src) = unbuilt_theme(d);
+        let o = run(&build_cmd(&theme, &src, &[], true), &paths(d)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        (theme, src)
+    }
+
+    /// GitHub issue 101, landing 2: no script is run unless --run-scripts
+    /// is given. The made-up theme's script writes a marker file outside
+    /// its folder, at an absolute path its step's env gives it, so the
+    /// marker tells whether a process was started. Without the flag check
+    /// classes the script's picture by its record's hash and says the
+    /// script was not run, with the flag's name, the script's path and
+    /// its sha256, and still names a script and a declared input whose
+    /// bytes changed; build skips the record and --write writes nothing
+    /// for it. With the flag both run it.
+    #[test]
+    fn a_script_is_run_only_with_run_scripts() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = unbuilt_theme(d.path());
+        let mark = d.path().join("ran.txt");
+        let script = src.join("scripts/stamp.sh");
+        fs::write(
+            &script,
+            "cp \"$GP_ELEMENT_IN/plank.png\" made.png\necho ran > \"$MARK\"\n",
+        )
+        .unwrap();
+        let mut stamp = element::read(&src, "stamp").unwrap();
+        let Step::Script { env, .. } = &mut stamp.steps[0] else {
+            panic!("stamp's first step is its script");
+        };
+        env.insert("MARK".into(), mark.to_string_lossy().into_owned());
+        element::write(&src, &stamp).unwrap();
+        let ran = |what: &str, want: bool| {
+            assert_eq!(mark.exists(), want, "{what}");
+            let _ = fs::remove_file(&mark);
+        };
+
+        // Nothing built yet: without the flag, build skips the record
+        // and, with --write, writes neither its picture nor its record.
+        let record_was = fs::read(element::record_path(&src, "stamp")).unwrap();
+        for write in [false, true] {
+            let o = run(&build_scripts(&theme, &src, &["stamp"], write, false), &p).unwrap();
+            ran("build without the flag", false);
+            assert_eq!(o.exit, 0, "{}", o.text);
+            let sha = sha_of_file(&script);
+            assert_eq!(
+                o.text,
+                format!(
+                    "stamp: skipped (it has a script step, and a script is run only with --run-scripts)\n    stamp: step 1 runs scripts/stamp.sh (sha256 {sha})\n0 outputs equal, 0 differ; 1 record skipped; {}\n",
+                    if write {
+                        "written"
+                    } else {
+                        "nothing was written: give --write"
+                    }
+                )
+            );
+            assert_eq!(o.json["scripts_run"], false);
+            assert_eq!(o.json["elements"][0]["script_not_run"], true);
+            assert_eq!(o.json["scripts"][0]["script"], "scripts/stamp.sh");
+            assert_eq!(o.json["scripts"][0]["sha256"], json!(sha));
+            assert_eq!(
+                o.json["scripts"][0]["says"],
+                json!(format!(
+                    "runs the script scripts/stamp.sh (sha256 {sha}) of element stamp, step 1, as `/bin/sh scripts/stamp.sh`"
+                ))
+            );
+            assert!(!theme.join("art/stamp.png").exists(), "{write}");
+            assert_eq!(
+                fs::read(element::record_path(&src, "stamp")).unwrap(),
+                record_was
+            );
+        }
+        // The whole theme without the flag: the closed records are built
+        // and written, the script's is not.
+        let o = run(&build_scripts(&theme, &src, &[], true, false), &p).unwrap();
+        ran("build of every record without the flag", false);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(theme.join("art/floor.png").exists());
+        assert!(!theme.join("art/stamp.png").exists());
+
+        // With the flag the script runs and its picture is written.
+        let o = run(&build_scripts(&theme, &src, &["stamp"], true, true), &p).unwrap();
+        ran("build with the flag", true);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["scripts_run"], true);
+        assert_eq!(o.json["scripts"], json!([]));
+        assert!(theme.join("art/stamp.png").exists());
+
+        // check without the flag: recorded by its hash, the script named
+        // and not run, and --strict passes as it did before records ran.
+        let sha = sha_of_file(&script);
+        let o = run(&check_scripts(&theme, &src, None, true, false), &p).unwrap();
+        ran("check without the flag", false);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(class_of(&o, "art/stamp.png"), "recorded");
+        assert_eq!(class_of(&o, "art/floor.png"), "recipe");
+        assert_eq!(o.json["rebuild_checked"], true);
+        assert_eq!(o.json["scripts_run"], false);
+        assert_eq!(o.json["scripts"][0]["sha256"], json!(sha));
+        assert!(
+            o.text.contains(
+                "recorded (the record's hash is the file's; its record was not run: it could not be built, or it has a script step, see below):\n  art/stamp.png  element stamp: its script was not run (--run-scripts runs it)\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(&format!(
+                "scripts not run (gp theme element check --run-scripts runs them, each in a folder of its own):\n  stamp: step 1 runs scripts/stamp.sh (sha256 {sha})\n"
+            )),
+            "{}",
+            o.text
+        );
+        assert!(
+            !o.text.contains("records with something wrong"),
+            "{}",
+            o.text
+        );
+        let one = run(&check_scripts(&theme, &src, Some("floor"), true, false), &p).unwrap();
+        assert_eq!(one.json["scripts"], json!([]));
+        assert!(!one.text.contains("scripts not run"), "{}", one.text);
+
+        // A script and a declared input whose bytes changed are still
+        // named, with nothing run.
+        let mut edited = fs::read(&script).unwrap();
+        edited.extend_from_slice(b"# a later edit\n");
+        fs::write(&script, edited).unwrap();
+        let plank_was = sha_of_file(&theme.join("art/plank.png"));
+        png(&theme.join("art/plank.png"), 4, 2, [9, 9, 9, 255]);
+        let o = run(&check_scripts(&theme, &src, None, false, false), &p).unwrap();
+        ran("check of a changed script without the flag", false);
+        assert_eq!(class_of(&o, "art/stamp.png"), "recorded");
+        let since: Vec<&str> = o.json["changed_since_build"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l.as_str())
+            .filter(|l| l.starts_with("stamp: "))
+            .collect();
+        assert_eq!(
+            since,
+            [
+                format!(
+                    "stamp: the script scripts/stamp.sh (step 1) changed since the build: recorded {}, now {}",
+                    short(&sha),
+                    short(&sha_of_file(&script))
+                ),
+                format!(
+                    "stamp: step 1's input plank.png (theme:art/plank.png) changed since the build: recorded {}, now {}",
+                    short(&plank_was),
+                    short(&sha_of_file(&theme.join("art/plank.png")))
+                ),
+            ]
+        );
+        let b = run(&build_scripts(&theme, &src, &["stamp"], false, false), &p).unwrap();
+        ran("build of a changed script without the flag", false);
+        assert!(
+            b.text
+                .contains("    the script scripts/stamp.sh (step 1) changed since the build: "),
+            "{}",
+            b.text
+        );
+
+        // With the flag check runs it: the changed plank gives other
+        // pixels than the file's.
+        let o = run(&check_scripts(&theme, &src, None, false, true), &p).unwrap();
+        ran("check with the flag", true);
+        assert_eq!(o.json["scripts_run"], true);
+        assert_eq!(o.json["scripts"], json!([]));
+        assert_eq!(class_of(&o, "art/stamp.png"), "differs");
+        assert!(!o.text.contains("scripts not run"), "{}", o.text);
+
+        // --no-build runs nothing either, and names no script.
+        let o = run(&check(&theme, &src, None, false), &p).unwrap();
+        ran("check --no-build", false);
+        assert_eq!(o.json["scripts"], json!([]));
+    }
+
+    /// GitHub issue 101, landing 2: build runs each record and, without
+    /// --write, only says how each output compares with the theme's file;
+    /// with it, it writes the files that differ and sets each output's
+    /// sha256 and size, each input's and script's sha256, and the
+    /// stage_piece line's size. A script step's output is used by the
+    /// step after it. A second build finds every output equal and writes
+    /// nothing.
+    #[test]
+    fn build_lists_then_writes_the_files_and_sets_the_output_hashes() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = unbuilt_theme(d.path());
+        let plank = Rgba::load(&theme.join("art/plank.png")).unwrap();
+        // A file with the right pixels from another encoder's bytes is
+        // left as it is: here the floor, written with other bytes than
+        // gp's own PNG of it would be.
+        let floor = theme_ops::tile(&plank, [8, 2], true);
+        let mut other_bytes = floor.png();
+        other_bytes.extend_from_slice(b"trailing bytes a PNG reader passes over");
+        fs::write(theme.join("art/floor.png"), &other_bytes).unwrap();
+        assert_eq!(Rgba::from_png(&other_bytes).unwrap(), floor);
+
+        let before = crate::theme_look::files_under(d.path());
+        let stamp_was = fs::read(element::record_path(&src, "stamp")).unwrap();
+        let o = run(&build_cmd(&theme, &src, &[], false), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["written"], false);
+        for line in [
+            "plank: skipped (adopted: gp can't make it again)\n",
+            "floor: art/floor.png equal\n",
+            "plank-left: art/plank-left.png differs: 8 pixels differ (100%), mean 132.5 a channel; the file is not there\n",
+            "stamp: art/stamp.png differs: 8 pixels differ (100%), mean 132.5 a channel; the file is not there\n",
+            "swatch: art/swatch.png differs: 24 pixels differ (100%), mean 111.25 a channel; the file is not there; art.txt's line would be `stage_piece sw art/swatch.png 6 4`\n",
+            "1 output equal, 3 differ; 1 record skipped; nothing was written: give --write\n",
+        ] {
+            assert!(o.text.contains(line), "{line}\n{}", o.text);
+        }
+        // Nothing was written: no file is new, and the records and
+        // art.txt are as they were.
+        assert_eq!(crate::theme_look::files_under(d.path()), before);
+        assert_eq!(
+            fs::read(element::record_path(&src, "stamp")).unwrap(),
+            stamp_was
+        );
+        assert!(
+            fs::read_to_string(theme.join("art.txt"))
+                .unwrap()
+                .contains("stage_piece sw art/swatch.png 1 1\n")
+        );
+
+        let o = run(&build_cmd(&theme, &src, &[], true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(
+            o.text
+                .contains("1 output equal, 3 differ; 1 record skipped; written\n"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("; wrote it, 6x4 "), "{}", o.text);
+        assert!(
+            o.text
+                .contains("; `stage_piece sw art/swatch.png 6 4` in art.txt\n"),
+            "{}",
+            o.text
+        );
+        // The pictures: the swatch one colour, the plank mirrored, and
+        // the script's copy mirrored by the step after it.
+        let swatch = Rgba::load(&theme.join("art/swatch.png")).unwrap();
+        assert_eq!((swatch.width, swatch.height), (6, 4));
+        assert!(swatch.pixels.iter().all(|c| *c == [0x3a, 0x2a, 0x5a, 255]));
+        let left = theme_ops::flip(&plank);
+        assert_eq!(Rgba::load(&theme.join("art/plank-left.png")).unwrap(), left);
+        assert_eq!(Rgba::load(&theme.join("art/stamp.png")).unwrap(), left);
+        // The equal file's bytes were left.
+        assert_eq!(fs::read(theme.join("art/floor.png")).unwrap(), other_bytes);
+        // Each record's outputs hold their files' hashes and sizes.
+        for (id, file, size) in [
+            ("swatch", "art/swatch.png", [6, 4]),
+            ("plank-left", "art/plank-left.png", [4, 2]),
+            ("floor", "art/floor.png", [8, 2]),
+            ("stamp", "art/stamp.png", [4, 2]),
+        ] {
+            let r = element::read(&src, id).unwrap();
+            assert_eq!(r.outputs[0].sha256, sha_of_file(&theme.join(file)), "{id}");
+            assert_eq!(r.outputs[0].size, size, "{id}");
+        }
+        // The inputs' and the script's hashes as the build read them.
+        let plank_sha = sha_of_file(&theme.join("art/plank.png"));
+        let Source::Derived(dv) = element::read(&src, "floor").unwrap().source else {
+            panic!("floor is derived");
+        };
+        assert_eq!(dv.inputs[0].sha256, plank_sha);
+        let stamp = element::read(&src, "stamp").unwrap();
+        let Step::Script {
+            script_sha256,
+            inputs,
+            ..
+        } = &stamp.steps[0]
+        else {
+            panic!("stamp's first step is its script");
+        };
+        assert_eq!(script_sha256, &sha_of_file(&src.join("scripts/stamp.sh")));
+        assert_eq!(inputs[0].sha256, plank_sha);
+        // The stage piece's line has the swatch's size, once.
+        let art = fs::read_to_string(theme.join("art.txt")).unwrap();
+        assert!(art.contains("stage_piece sw art/swatch.png 6 4\n"), "{art}");
+        assert_eq!(art.matches("stage_piece sw").count(), 1, "{art}");
+
+        // Built again: every output equal, no file and no record written.
+        let files = |d: &Path| -> Vec<(String, Vec<u8>)> {
+            crate::theme_look::files_under(d)
+                .into_iter()
+                .map(|f| (f.clone(), fs::read(d.join(&f)).unwrap()))
+                .collect()
+        };
+        let was = files(d.path());
+        let o = run(&build_cmd(&theme, &src, &[], true), &p).unwrap();
+        assert!(
+            o.text
+                .contains("4 outputs equal, 0 differ; 1 record skipped; written\n"),
+            "{}",
+            o.text
+        );
+        assert!(!o.text.contains("record written"), "{}", o.text);
+        assert_eq!(files(d.path()), was);
+        // One element by name; a name there is no record for is refused.
+        let o = run(&build_cmd(&theme, &src, &["stamp"], false), &p).unwrap();
+        assert_eq!(
+            o.text,
+            "stamp: art/stamp.png equal\n1 output equal, 0 differ; nothing was written: give --write\n"
+        );
+        assert!(run(&build_cmd(&theme, &src, &["gate"], false), &p).is_err());
+    }
+
+    /// A rebuild equal to the file is a recipe; one changed pixel is a
+    /// picture that differs, named with its count; --strict fails on it.
+    #[test]
+    fn a_rebuild_equal_to_the_file_is_a_recipe_and_a_changed_pixel_is_counted() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = built_theme(d.path());
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["rebuild_checked"], true);
+        assert_eq!(
+            o.text,
+            "6 pictures art.txt draws: 1 pose; 4 recipe; 0 differs; 0 recorded; 0 changed; 1 adopted; 0 adopted, changed; 0 none\n\
+             recipe (its record, run again, gives the file):\n\
+             \x20 art/plank-left.png  element plank-left\n\
+             \x20 art/floor.png  element floor\n\
+             \x20 art/stamp.png  element stamp\n\
+             \x20 art/swatch.png  element swatch\n\
+             adopted (kept as it ships: gp can't make it again):\n\
+             \x20 art/plank.png  element plank\n"
+        );
+        for file in [
+            "art/floor.png",
+            "art/plank-left.png",
+            "art/stamp.png",
+            "art/swatch.png",
+        ] {
+            assert_eq!(class_of(&o, file), "recipe");
+        }
+        // With --no-build the same pictures are only recorded.
+        let h = run(&check(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(h.json["rebuild_checked"], false);
+        assert_eq!(class_of(&h, "art/floor.png"), "recorded");
+        assert!(
+            h.text.starts_with(
+                "6 pictures art.txt draws: 1 pose; 4 recorded; 0 changed; 1 adopted; 0 adopted, changed; 0 none\n"
+            ),
+            "{}",
+            h.text
+        );
+
+        // One pixel of the floor edited by hand: one channel, by 10.
+        let mut floor = Rgba::load(&theme.join("art/floor.png")).unwrap();
+        let was = floor.get(5, 1);
+        floor.set(5, 1, [was[0], was[1], was[2] + 10, was[3]]);
+        fs::write(theme.join("art/floor.png"), floor.png()).unwrap();
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        assert_eq!(class_of(&o, "art/floor.png"), "differs");
+        assert_eq!(o.json["counts"]["differs"], 1);
+        assert_eq!(o.json["counts"]["recipe"], 3);
+        assert!(
+            o.text.contains(
+                "differs (its record, run again, gives other pixels):\n  art/floor.png  element floor: 1 pixel differs (6.25%), mean 0.16 a channel\n"
+            ),
+            "{}",
+            o.text
+        );
+        let entry = o.json["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["file"] == "art/floor.png")
+            .unwrap();
+        assert_eq!(
+            entry["diff"],
+            json!({"pixels": 1, "percent": 6.25, "mean": 0.16})
+        );
+        // No input of it changed, so none is named.
+        assert_eq!(o.json["changed_since_build"], json!([]));
+        assert!(!o.text.contains("since the build"), "{}", o.text);
+        // Without --strict it exits 0 with the same words, and one
+        // element alone is checked by its name.
+        let loose = run(&check_built(&theme, &src, None, false), &p).unwrap();
+        assert_eq!((loose.exit, &loose.text), (0, &o.text));
+        let one = run(&check_built(&theme, &src, Some("floor"), true), &p).unwrap();
+        assert_eq!(one.exit, 1);
+        assert!(
+            one.text
+                .starts_with("1 picture of element floor: 0 pose; 0 recipe; 1 differs; "),
+            "{}",
+            one.text
+        );
+        assert_eq!(
+            run(&check_built(&theme, &src, Some("stamp"), true), &p)
+                .unwrap()
+                .exit,
+            0
+        );
+        // A picture of another size differs, with both sizes; a file
+        // that is gone differs too.
+        png(&theme.join("art/swatch.png"), 6, 5, [0x3a, 0x2a, 0x5a, 255]);
+        fs::remove_file(theme.join("art/stamp.png")).unwrap();
+        let o = run(&check_built(&theme, &src, None, false), &p).unwrap();
+        assert!(
+            o.text.contains(
+                "  art/swatch.png  element swatch: 6 pixels differ (20%), mean 22.25 a channel; the rebuild is 6x4, the file 6x5\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(
+                "  art/stamp.png  element stamp: 8 pixels differ (100%), mean 132.5 a channel; the file is not there\n"
+            ),
+            "{}",
+            o.text
+        );
+        // build --write makes each again, and the hand's pixel goes.
+        run(&build_cmd(&theme, &src, &[], true), &p).unwrap();
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["counts"]["recipe"], 4);
+    }
+
+    /// An input whose bytes changed since the record was built is named
+    /// stale with both hashes, for a derived source's input and a script
+    /// step's; a script whose own bytes changed is reported, whether or
+    /// not its result still equals the file.
+    #[test]
+    fn a_changed_input_and_a_changed_script_are_named_since_the_build() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = built_theme(d.path());
+        let short_of = |f: &Path| short(&sha_of_file(f)).to_owned();
+        // The script edited, to the same effect: its picture is still a
+        // recipe, and the change is reported.
+        let script = src.join("scripts/stamp.sh");
+        let script_was = short_of(&script);
+        fs::write(
+            &script,
+            "# a note\ncp \"$GP_ELEMENT_IN/plank.png\" made.png\n",
+        )
+        .unwrap();
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(class_of(&o, "art/stamp.png"), "recipe");
+        let line = format!(
+            "stamp: the script scripts/stamp.sh (step 1) changed since the build: recorded {script_was}, now {}",
+            short_of(&script)
+        );
+        assert_eq!(o.json["changed_since_build"], json!([line]));
+        assert!(
+            o.text
+                .contains(&format!("changed since the record was built:\n  {line}\n")),
+            "{}",
+            o.text
+        );
+        // The script edited to another effect: its picture differs, and
+        // the script is named under it.
+        fs::write(&script, "cp \"$HOME/script/blank.png\" made.png\n").unwrap();
+        png(&src.join("scripts/blank.png"), 4, 2, [9, 9, 9, 255]);
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        assert_eq!(class_of(&o, "art/stamp.png"), "differs");
+        assert!(
+            o.text.contains(&format!(
+                "  art/stamp.png  element stamp: 8 pixels differ (100%), mean 62.56 a channel\n    the script scripts/stamp.sh (step 1) changed since the build: recorded {script_was}, now {}\n",
+                short_of(&script)
+            )),
+            "{}",
+            o.text
+        );
+        // Put back, and the plank, an input of three records, edited:
+        // each of their pictures differs and names the input.
+        fs::write(&script, "cp \"$GP_ELEMENT_IN/plank.png\" made.png\n").unwrap();
+        let plank = theme.join("art/plank.png");
+        let plank_was = short_of(&plank);
+        let mut img = Rgba::load(&plank).unwrap();
+        img.set(0, 0, [255, 255, 255, 255]);
+        fs::write(&plank, img.png()).unwrap();
+        let now = short_of(&plank);
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        assert_eq!(class_of(&o, "art/plank.png"), "adopted, changed");
+        for file in ["art/plank-left.png", "art/floor.png", "art/stamp.png"] {
+            assert_eq!(class_of(&o, file), "differs", "{}", o.text);
+        }
+        assert_eq!(class_of(&o, "art/swatch.png"), "recipe");
+        let derived = format!(
+            "input plank (theme:art/plank.png) changed since the build: recorded {plank_was}, now {now}"
+        );
+        let scripted = format!(
+            "step 1's input plank.png (theme:art/plank.png) changed since the build: recorded {plank_was}, now {now}"
+        );
+        assert!(
+            o.text.contains(&format!(
+                "  art/plank-left.png  element plank-left: 1 pixel differs (12.5%), mean 16.41 a channel\n    {derived}\n"
+            )),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(&format!(
+                "  art/stamp.png  element stamp: 1 pixel differs (12.5%), mean 16.41 a channel\n    {scripted}\n"
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            o.json["changed_since_build"],
+            json!([
+                format!("floor: {derived}"),
+                format!("plank-left: {derived}"),
+                format!("stamp: {scripted}"),
+            ])
+        );
+        let entry = o.json["pictures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["file"] == "art/floor.png")
+            .unwrap();
+        assert_eq!(entry["since"], json!([derived]));
+        // build says the same under each record, and with --write takes
+        // the input as it is now: nothing is stale after.
+        let b = run(&build_cmd(&theme, &src, &["floor"], false), &p).unwrap();
+        assert!(
+            b.text.contains(&format!(
+                "floor: art/floor.png differs: 2 pixels differ (12.5%), mean 16.41 a channel\n    {derived}\n"
+            )),
+            "{}",
+            b.text
+        );
+        run(&build_cmd(&theme, &src, &[], true), &p).unwrap();
+        let o = run(&check_built(&theme, &src, None, false), &p).unwrap();
+        assert_eq!(o.json["changed_since_build"], json!([]));
+        assert_eq!(o.json["counts"]["recipe"], 4);
+        assert_eq!(o.json["counts"]["adopted, changed"], 1);
+    }
+
+    /// A record that can't be built is said so by build, which exits 1,
+    /// and by check among the records with something wrong, where its
+    /// picture is classed by its hash and --strict fails: a script that
+    /// writes nothing (with its stderr), a drawing of a shape other than
+    /// fill (by name), a prompt whose result is not kept, an input that
+    /// is not there. A prompt's kept result is its source's picture.
+    #[test]
+    fn a_record_that_cant_be_built_is_named_and_fails_strict() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = built_theme(d.path());
+        assert_eq!(
+            run(&check_built(&theme, &src, None, true), &p)
+                .unwrap()
+                .exit,
+            0
+        );
+        // The script writes nothing now.
+        fs::write(src.join("scripts/stamp.sh"), "echo the paint ran out >&2\n").unwrap();
+        let why = "step 1 (script): the script scripts/stamp.sh ended well and wrote no made.png (its output \"copied\"); its stderr ends:\n    the paint ran out";
+        let b = run(&build_cmd(&theme, &src, &["stamp"], true), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert_eq!(
+            b.text,
+            format!(
+                "stamp: not built: {why}\n0 outputs equal, 0 differ; 1 record not built; written\n"
+            )
+        );
+        let o = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(o.exit, 1);
+        // Its picture is as recorded, by its hash; the record is named.
+        assert_eq!(class_of(&o, "art/stamp.png"), "recorded");
+        assert!(
+            o.text.contains(
+                "recorded (the record's hash is the file's; its record was not run: it could not be built, or it has a script step, see below):\n  art/stamp.png  element stamp\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(&format!(
+                "records with something wrong:\n  stamp: can't be built: {why}\n"
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            run(&check_built(&theme, &src, None, false), &p)
+                .unwrap()
+                .exit,
+            0
+        );
+        // Another element's own check is not failed by it.
+        assert_eq!(
+            run(&check_built(&theme, &src, Some("floor"), true), &p)
+                .unwrap()
+                .exit,
+            0
+        );
+        assert_eq!(
+            run(&check_built(&theme, &src, Some("stamp"), true), &p)
+                .unwrap()
+                .exit,
+            1
+        );
+        fs::write(
+            src.join("scripts/stamp.sh"),
+            "cp \"$GP_ELEMENT_IN/plank.png\" made.png\n",
+        )
+        .unwrap();
+
+        // A drawing with a shape other than fill.
+        let mut swatch = element::read(&src, "swatch").unwrap();
+        if let Source::Drawn(dr) = &mut swatch.source {
+            dr.draw.push(element::Shape::Rect {
+                at: [1, 1, 2, 2],
+                color: "ffffff".into(),
+            });
+        }
+        element::write(&src, &swatch).unwrap();
+        let b = run(&build_cmd(&theme, &src, &["swatch"], false), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert!(
+            b.text.starts_with(
+                "swatch: not built: source.draw 2 is a rect: of a drawing's shapes only fill is drawn yet\n"
+            ),
+            "{}",
+            b.text
+        );
+        // An input that is not there.
+        let mut left = element::read(&src, "plank-left").unwrap();
+        if let Source::Derived(dv) = &mut left.source {
+            dv.inputs[0].from = "file:samples/plank.png".into();
+        }
+        element::write(&src, &left).unwrap();
+        let b = run(&build_cmd(&theme, &src, &["plank-left"], false), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert!(
+            b.text
+                .starts_with("plank-left: not built: input plank: file:samples/plank.png: "),
+            "{}",
+            b.text
+        );
+        // The same file kept in the source folder is read from there.
+        fs::create_dir_all(src.join("samples")).unwrap();
+        fs::copy(theme.join("art/plank.png"), src.join("samples/plank.png")).unwrap();
+        let b = run(&build_cmd(&theme, &src, &["plank-left"], false), &p).unwrap();
+        assert!(
+            b.text.starts_with("plank-left: art/plank-left.png equal\n"),
+            "{}",
+            b.text
+        );
+        // A prompt source: its kept result is the source's picture, by
+        // its hash, and no call is made; one not kept can't be built.
+        let result = fs::read(theme.join("art/plank.png")).unwrap();
+        let sha = element::sha_of(&result);
+        let unknown = || element::UNKNOWN.to_owned();
+        let floor = record(
+            "floor",
+            Source::Prompt(element::Prompt {
+                model: unknown(),
+                ratio: unknown(),
+                quality: unknown(),
+                prompt: "Planks.".into(),
+                call: unknown(),
+                result: sha.clone(),
+                own: BTreeMap::new(),
+                layers: Vec::new(),
+                references: Vec::new(),
+            }),
+            vec![Step::Tile {
+                on: String::new(),
+                name: "run".into(),
+                size: [8, 2],
+                mirror: true,
+            }],
+            element::read(&src, "floor").unwrap().outputs,
+        );
+        element::write(&src, &floor).unwrap();
+        let b = run(&build_cmd(&theme, &src, &["floor"], false), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert!(
+            b.text
+                .contains("floor: not built: its prompt's result is not kept: "),
+            "{}",
+            b.text
+        );
+        assert!(b.text.contains("gp makes no call"), "{}", b.text);
+        fs::create_dir_all(element::kept(&src)).unwrap();
+        fs::write(element::kept(&src).join(format!("{sha}.png")), &result).unwrap();
+        let b = run(&build_cmd(&theme, &src, &["floor"], false), &p).unwrap();
+        assert_eq!(b.exit, 0);
+        assert!(
+            b.text.starts_with("floor: art/floor.png equal\n"),
+            "{}",
+            b.text
+        );
+        // A kept file whose bytes are not its name's is refused.
+        fs::write(element::kept(&src).join(format!("{sha}.png")), b"other").unwrap();
+        let b = run(&build_cmd(&theme, &src, &["floor"], false), &p).unwrap();
+        assert!(
+            b.text.contains("is not the picture its name says"),
+            "{}",
+            b.text
+        );
+    }
+
+    /// An unreadable or faulty record fails --strict, with records run
+    /// and with --no-build, though every picture is in a passing class.
+    #[test]
+    fn an_unreadable_or_faulty_record_fails_strict() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = built_theme(d.path());
+        let exits = |theme: &Path, src: &Path| {
+            (
+                run(&check_built(theme, src, None, true), &p).unwrap().exit,
+                run(&check(theme, src, None, true), &p).unwrap().exit,
+                run(&check(theme, src, None, false), &p).unwrap().exit,
+            )
+        };
+        assert_eq!(exits(&theme, &src), (0, 0, 0));
+        // A file that is no record.
+        let odd = element::dir(&src).join("odd.toml");
+        fs::write(&odd, "format = \"gp-element 1\"\nid = \"odd\"\n").unwrap();
+        assert_eq!(exits(&theme, &src), (1, 1, 0));
+        let o = run(&check(&theme, &src, None, true), &p).unwrap();
+        assert!(
+            o.text.contains("records with something wrong:\n"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("odd.toml"), "{}", o.text);
+        // Every picture is still in a class that passes.
+        assert_eq!(o.json["counts"]["none"], 0);
+        assert_eq!(o.json["counts"]["changed"], 0);
+        fs::remove_file(&odd).unwrap();
+        assert_eq!(exits(&theme, &src), (0, 0, 0));
+        // A record that reads and has a fault: an approval of a file it
+        // does not write.
+        let mut swatch = element::read(&src, "swatch").unwrap();
+        swatch.approved = Some(element::Approved {
+            at_ms: 1,
+            outputs: vec![element::ApprovedOutput {
+                file: "art/gone.png".into(),
+                sha256: ZEROS.into(),
+            }],
+        });
+        element::write(&src, &swatch).unwrap();
+        assert_eq!(exits(&theme, &src), (1, 1, 0));
+        // Only its own element's check fails for it.
+        assert_eq!(
+            run(&check(&theme, &src, Some("floor"), true), &p)
+                .unwrap()
+                .exit,
+            0
+        );
+        assert_eq!(
+            run(&check(&theme, &src, Some("swatch"), true), &p)
+                .unwrap()
+                .exit,
+            1
+        );
+    }
+
+    /// Found on a real theme: a fit's plain copy of a pose's part under
+    /// another entity's name (`placed NAME`, with the name in the fit's
+    /// own `fit` line) was classed none. It is a pose's picture; a
+    /// picture `gp theme look cut` placed is not, and a cut of a name a
+    /// fit placed takes the name off the `fit` line. A made-from.txt from
+    /// before fits wrote `fit` lines tells by the bytes.
+    #[test]
+    fn a_fits_plain_copy_of_a_poses_part_is_classed_pose() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = (d.path().join("theme"), d.path().join("src"));
+        // The hero's cell lists the hero and its cup; the cup's picture
+        // is copied under the shelf's name (frame-2) in bank 3 too; the
+        // lamp was cut from a returned picture; the stool was copied by a
+        // fit older than `fit` lines, and the rug placed with other bytes.
+        png(&theme.join("art/hero.png"), 4, 4, [1, 2, 3, 255]);
+        png(&theme.join("art/cup.png"), 2, 2, [9, 9, 9, 255]);
+        png(&theme.join("art/shelf-cup.png"), 2, 2, [9, 9, 9, 254]);
+        png(&theme.join("art/shelf-cup-bank3.png"), 2, 2, [9, 9, 9, 253]);
+        png(&theme.join("art/lamp.png"), 3, 3, [50, 50, 0, 255]);
+        png(&theme.join("art/stool.png"), 2, 2, [9, 9, 9, 255]);
+        png(&theme.join("art/rug.png"), 2, 2, [7, 7, 7, 255]);
+        fs::write(
+            theme.join("art.txt"),
+            "gp-art 1\nscale 4\n\
+             pic frame-0-0.png art/hero.png 16 16 0 0\n\
+             pic frame-1-0.png art/cup.png 16 16 0 0\n\
+             pic frame-2-0.png art/shelf-cup.png 16 16 0 0\n\
+             pic frame-2-0.png@3 art/shelf-cup-bank3.png 16 16 0 0\n\
+             pic frame-3-0.png art/lamp.png 16 16 0 0\n\
+             pic frame-4-0.png art/stool.png 16 16 0 0\n\
+             pic frame-5-0.png art/rug.png 16 16 0 0\n",
+        )
+        .unwrap();
+        let rules = ArtRules::read(&fs::read_to_string(theme.join("art.txt")).unwrap()).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        // As a fit writes it: its cell, its copies each a `placed` line,
+        // and one `fit` line naming every picture it drew.
+        fs::write(
+            theme.join(MADE_FROM),
+            "gp-made-from 1\nsheets sheets.json\n\
+             cell sheet-01 R01 frame-0-0.png frame-1-0.png\n\
+             placed frame-2-0.png\n\
+             placed frame-2-0.png@3\n\
+             placed frame-3-0.png\n\
+             placed frame-4-0.png frame-5-0.png\n\
+             fit model frame-0-0.png frame-1-0.png frame-2-0.png frame-2-0.png@3\n",
+        )
+        .unwrap();
+        let classes = |theme: &Path| -> Vec<(String, String)> {
+            let o = run(&check(theme, &src, None, false), &p).unwrap();
+            let mut all: Vec<(String, String)> = o.json["pictures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    (
+                        e["file"]
+                            .as_str()
+                            .unwrap()
+                            .trim_start_matches("art/")
+                            .to_owned(),
+                        e["class"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let want = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(f, c)| ((*f).to_owned(), (*c).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            classes(&theme),
+            want(&[
+                ("cup.png", "pose"),
+                ("hero.png", "pose"),
+                // The cut's picture has no record.
+                ("lamp.png", "none"),
+                // Placed by nothing a `fit` line names, with bytes of its
+                // own: no pose's.
+                ("rug.png", "none"),
+                // The fit's plain copies, banked or not.
+                ("shelf-cup-bank3.png", "pose"),
+                ("shelf-cup.png", "pose"),
+                // No `fit` line names it, and its bytes are the cup's.
+                ("stool.png", "pose"),
+            ])
+        );
+        // A pose's picture is never adopted, so --all-unrecorded takes
+        // the lamp and the rug alone.
+        let o = run(&adopt_cmd(&theme, &src, &[], None, true, false), &p).unwrap();
+        assert!(o.text.contains("2 records would be written"), "{}", o.text);
+        let e = run(
+            &adopt_cmd(&theme, &src, &["art/shelf-cup.png"], None, false, false),
+            &p,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("is a pose's picture"), "{e}");
+        // The shelf's cup cut from a returned picture in place of the
+        // fit's copy: the cut takes the name off the `fit` line, and the
+        // picture is the theme's own, with no record.
+        let mut returned = Rgba::new(40, 40);
+        returned.pixels.fill([255, 255, 255, 255]);
+        for y in 10..30 {
+            for x in 10..30 {
+                returned.set(x, y, [0, 90, 200, 255]);
+            }
+        }
+        let image = d.path().join("returned.png");
+        fs::write(&image, returned.png()).unwrap();
+        crate::theme_look_cut::cut_cmd(
+            &crate::theme_look_cut::CutArgs {
+                image,
+                out: Some(theme.join("art/shelf-cup.png")),
+                size: Some("2x2".into()),
+                key: None,
+                flip: false,
+                lean: 0.0,
+                each: false,
+                for_names: vec!["frame-2-0.png".into()],
+                theme: None,
+                piece: None,
+                class: None,
+                game: None,
+                rom: None,
+                dry_run: false,
+            },
+            &p,
+        )
+        .unwrap();
+        let made = fs::read_to_string(theme.join(MADE_FROM)).unwrap();
+        assert!(
+            made.contains("fit model frame-0-0.png frame-1-0.png frame-2-0.png@3\n"),
+            "{made}"
+        );
+        assert!(made.ends_with("placed frame-2-0.png\n"), "{made}");
+        let now = classes(&theme);
+        assert!(
+            now.contains(&("shelf-cup.png".to_owned(), "none".to_owned())),
+            "{now:?}"
+        );
+        assert!(
+            now.contains(&("shelf-cup-bank3.png".to_owned(), "pose".to_owned())),
+            "{now:?}"
+        );
+    }
+
+    /// new prints a record of each kind without --write and writes it
+    /// with it; the record reads with nothing wrong, its picture differs
+    /// until built, and `build --write` makes a drawn one a recipe. An id
+    /// that has a record is refused.
+    #[test]
+    fn new_writes_a_record_to_fill_in_and_build_makes_it_a_recipe() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = built_theme(d.path());
+        let mut art = fs::read_to_string(theme.join("art.txt")).unwrap();
+        art.push_str(
+            "pic frame-5-0.png art/sky.png 16 16 0 0\npic frame-6-0.png art/sky.png 16 16 0 0\n",
+        );
+        fs::write(theme.join("art.txt"), art).unwrap();
+        let new_cmd = |id: &str, kind: KindArg, out: &[&str], write: bool| ElementCmd::New {
+            game: "mosshop".into(),
+            theme: "hilltop".into(),
+            id: id.to_owned(),
+            kind,
+            out: out.iter().map(|o| (*o).to_owned()).collect(),
+            write,
+            src: Some(src.clone()),
+            theme_dir: Some(theme.clone()),
+        };
+        let o = run(&new_cmd("sky", KindArg::Drawn, &[], false), &p).unwrap();
+        assert!(o.text.starts_with("would write "), "{}", o.text);
+        assert!(
+            o.text.contains("nothing was written: give --write"),
+            "{}",
+            o.text
+        );
+        assert!(!element::record_path(&src, "sky").exists());
+        let o = run(&new_cmd("sky", KindArg::Drawn, &[], true), &p).unwrap();
+        assert!(o.text.starts_with("wrote "), "{}", o.text);
+        assert!(
+            o.text.contains(
+                "format = \"gp-element 1\"\nid = \"sky\"\n\n[source]\nkind = \"drawn\"\ncanvas = [16, 16]\n\n[[source.draw]]\nshape = \"fill\"\ncolor = \"808080\"\n\n[[output]]\nfile = \"art/sky.png\"\nfrom = \"source\"\nsize = [1, 1]\n"
+            ),
+            "{}",
+            o.text
+        );
+        let r = element::read(&src, "sky").unwrap();
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        // The lines art.txt feeds it to, as adopt finds them.
+        assert_eq!(
+            r.outputs[0].feeds,
+            ["pic frame-5-0.png", "pic frame-6-0.png"]
+        );
+        assert_eq!(r.outputs[0].sha256, ZEROS);
+        // Not built yet: its picture is not there, so it differs.
+        let c = run(&check_built(&theme, &src, None, false), &p).unwrap();
+        assert_eq!(class_of(&c, "art/sky.png"), "differs");
+        run(&build_cmd(&theme, &src, &["sky"], true), &p).unwrap();
+        let c = run(&check_built(&theme, &src, None, true), &p).unwrap();
+        assert_eq!(class_of(&c, "art/sky.png"), "recipe");
+        assert_eq!(c.exit, 0, "{}", c.text);
+        let sky = Rgba::load(&theme.join("art/sky.png")).unwrap();
+        assert_eq!((sky.width, sky.height), (16, 16));
+        assert!(sky.pixels.iter().all(|c| *c == [128, 128, 128, 255]));
+        // Refused: an id with a record, and one that can't name one.
+        let e = run(&new_cmd("sky", KindArg::Derived, &[], true), &p)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("element sky has a record"), "{e}");
+        assert!(run(&new_cmd("Sky Two", KindArg::Drawn, &[], true), &p).is_err());
+        // The other kinds, each with the files --out names.
+        let o = run(
+            &new_cmd(
+                "tap",
+                KindArg::Script,
+                &["theme/art/tap.png", "art/tap-on.png"],
+                true,
+            ),
+            &p,
+        )
+        .unwrap();
+        assert!(
+            o.text.contains(
+                "[[step]]\nop = \"script\"\nrun = [\"python3\", \"scripts/tap.py\"]\nscript_sha256 = \"unknown\"\n\n[[step.outputs]]\nname = \"made\"\nfile = \"made.png\"\n"
+            ),
+            "{}",
+            o.text
+        );
+        let r = element::read(&src, "tap").unwrap();
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        let files: Vec<&str> = r.outputs.iter().map(|o| o.file.as_str()).collect();
+        assert_eq!(files, ["art/tap.png", "art/tap-on.png"]);
+        assert!(r.outputs.iter().all(|o| o.from == "made"));
+        run(&new_cmd("mirror", KindArg::Derived, &[], true), &p).unwrap();
+        let r = element::read(&src, "mirror").unwrap();
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        assert_eq!(r.source.kind(), "derived");
+        assert_eq!(r.steps.len(), 1);
+        assert_eq!(r.outputs[0].file, "art/mirror.png");
+        // Until its input is named for real, build says what is missing.
+        let b = run(&build_cmd(&theme, &src, &["mirror"], false), &p).unwrap();
+        assert_eq!(b.exit, 1);
+        assert!(
+            b.text
+                .starts_with("mirror: not built: input base: theme:art/BASE.png: "),
+            "{}",
+            b.text
+        );
+    }
+
+    /// Where an input's `from` is read: the theme's file for `theme:` and
+    /// `element:`, the source folder's for `file:`, and for `pose:` the
+    /// source folder's copy of that picture of the pose, in the three
+    /// places one is kept; anything else, and a path that climbs out, is
+    /// refused.
+    #[test]
+    fn an_input_is_read_from_where_its_from_says() {
+        let d = tempfile::tempdir().unwrap();
+        let f = Folders {
+            theme: d.path().join("theme"),
+            src: d.path().join("src"),
+        };
+        assert_eq!(
+            from_file(&f, "theme:art/plank.png").unwrap(),
+            f.theme.join("art/plank.png")
+        );
+        assert_eq!(
+            from_file(&f, "element:plank#art/plank.png").unwrap(),
+            f.theme.join("art/plank.png")
+        );
+        assert_eq!(
+            from_file(&f, "file:samples/plank.png").unwrap(),
+            f.src.join("samples/plank.png")
+        );
+        let sha = "ab".repeat(32);
+        let pose = format!("pose:R01@{sha}");
+        let e = from_file(&f, &pose).unwrap_err();
+        assert!(e.contains("keeps no picture"), "{e}");
+        let places = [
+            element::kept(&f.src).join(format!("{sha}.png")),
+            f.src.join(format!("pose-run/kept/{sha}.png")),
+            f.src.join(format!("pose-run/poses/R01/{sha}.png")),
+        ];
+        // Each place found, the pose's own folder before the kept ones.
+        for place in &places {
+            png(place, 1, 1, [1, 1, 1, 255]);
+            assert_eq!(&from_file(&f, &pose).unwrap(), place);
+        }
+        for bad in [
+            "theme:../outside.png",
+            "theme:/etc/hosts",
+            "file:a/../../b.png",
+            "element:plank",
+            "pose:R01",
+            "pose:../R01@ab",
+            "picture:run",
+            "https://example.invalid/x.png",
+            "plank.png",
+        ] {
+            let e = from_file(&f, bad).unwrap_err();
+            assert!(e.contains("is not element:ID#FILE"), "{bad}: {e}");
+        }
     }
 }

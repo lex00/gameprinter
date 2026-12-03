@@ -1115,7 +1115,7 @@ pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
     // sprites' outlines): cleared at the result's own size, before the
     // shrink picks one of those pixels for a sprite's edge.
     if let Some(bg) = ground {
-        crate::theme_look_cut::strip_rim(&mut img, bg);
+        crate::theme_ops::strip_rim(&mut img, bg);
     }
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
     let sy = f64::from(sheet.height) / f64::from(p.grid[1].max(1));

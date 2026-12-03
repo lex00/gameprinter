@@ -34,8 +34,13 @@ use crate::Outcome;
 
 /// The theme's rules, in its theme/ folder.
 const ART_FILE: &str = "art.txt";
-use crate::theme_fit::{clear_background, drop_lone, edge_color, near_color, opaque_box};
-use crate::theme_fit_large::{MADE_FROM, MADE_FROM_FORMAT, footprint};
+// Its tests measure a cut by its solid box.
+#[cfg(test)]
+use crate::theme_fit::opaque_box;
+use crate::theme_fit_large::{MADE_FROM, MADE_FROM_FORMAT};
+// The cut itself is one of the closed operations an element's record
+// names, so it lives with them (GitHub issue 101).
+use crate::theme_ops::{cut, flip, lean, shrink};
 
 #[derive(Args)]
 pub struct CutArgs {
@@ -414,7 +419,7 @@ fn group_size(
 /// `text` (an art.txt) with `line` in place of piece `name`'s
 /// `stage_piece` line, or after the last `stage_piece` line, or after the
 /// `stage` line.
-fn set_piece_line(text: &str, name: &str, line: &str) -> String {
+pub(crate) fn set_piece_line(text: &str, name: &str, line: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let first = |l: &str| l.split_whitespace().next().map(str::to_owned);
     let own = lines.iter().position(|l| {
@@ -517,255 +522,6 @@ fn parse_color(s: &str) -> Result<[u8; 3]> {
     }
     let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
     Ok([b(0), b(2), b(4)])
-}
-
-/// The picture's objects, each cropped to its outline, with the backdrop
-/// and its rim cleared: one, or with `each` every part in reading order.
-fn cut(img: &Rgba, key: Option<[u8; 3]>, each: bool) -> Vec<Rgba> {
-    let (mut clear, bg) = match key {
-        Some(k) => {
-            let mut out = img.clone();
-            for p in &mut out.pixels {
-                if near_color(*p, k, 48) {
-                    *p = [0; 4];
-                } else {
-                    p[3] = 255;
-                }
-            }
-            (out, Some(k))
-        }
-        None => {
-            let alpha = img.pixels.iter().any(|p| p[3] < 128);
-            (
-                clear_background(img),
-                if alpha { None } else { edge_color(img) },
-            )
-        }
-    };
-    if let Some(bg) = bg {
-        strip_rim(&mut clear, bg);
-    }
-    let parts = parts(&clear);
-    let Some(largest) = parts.iter().map(Vec::len).max() else {
-        return Vec::new();
-    };
-    let kept: Vec<Vec<(u32, u32)>> = parts
-        .into_iter()
-        .filter(|p| p.len() * 50 >= largest)
-        .collect();
-    let groups: Vec<Vec<(u32, u32)>> = if each {
-        reading_order(kept)
-    } else {
-        vec![kept.into_iter().flatten().collect()]
-    };
-    groups.iter().map(|g| crop(&clear, g)).collect()
-}
-
-/// Clears the object pixels beside the backdrop that are a mix of their
-/// own neighbour's color and the backdrop's (the soft edge a model paints
-/// over a flat backdrop), up to three pixels deep.
-pub(crate) fn strip_rim(img: &mut Rgba, bg: [u8; 3]) {
-    let solid =
-        |img: &Rgba, x: i64, y: i64| x >= 0 && y >= 0 && img.get(x as u32, y as u32)[3] >= 128;
-    for _ in 0..3 {
-        let mut gone = Vec::new();
-        for y in 0..img.height {
-            for x in 0..img.width {
-                let p = img.get(x, y);
-                let (xi, yi) = (i64::from(x), i64::from(y));
-                if p[3] < 128 {
-                    continue;
-                }
-                let beside_clear = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                    .iter()
-                    .any(|(dx, dy)| !solid(img, xi + dx, yi + dy));
-                if !beside_clear {
-                    continue;
-                }
-                // The neighbour least like the backdrop: the object's own
-                // color this pixel would be a mix of.
-                let mut q = p;
-                let mut far = dist2(p, bg);
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        if solid(img, xi + dx, yi + dy) {
-                            let n = img.get((xi + dx) as u32, (yi + dy) as u32);
-                            if dist2(n, bg) > far {
-                                far = dist2(n, bg);
-                                q = n;
-                            }
-                        }
-                    }
-                }
-                if near_color(p, bg, 64) || mixed(p, q, bg) {
-                    gone.push((x, y));
-                }
-            }
-        }
-        if gone.is_empty() {
-            break;
-        }
-        for (x, y) in gone {
-            img.set(x, y, [0; 4]);
-        }
-    }
-}
-
-fn dist2(p: [u8; 4], c: [u8; 3]) -> i32 {
-    (0..3)
-        .map(|k| (i32::from(p[k]) - i32::from(c[k])).pow(2))
-        .sum()
-}
-
-/// Whether `p` lies on the way from `q` to the backdrop `bg`, a fifth of
-/// the way or more.
-fn mixed(p: [u8; 4], q: [u8; 4], bg: [u8; 3]) -> bool {
-    let v: [f64; 3] = [0, 1, 2].map(|k| f64::from(bg[k]) - f64::from(q[k]));
-    let d: [f64; 3] = [0, 1, 2].map(|k| f64::from(p[k]) - f64::from(q[k]));
-    let l2: f64 = v.iter().map(|c| c * c).sum();
-    if l2 < 40.0 * 40.0 {
-        return false;
-    }
-    let t = (0..3).map(|k| v[k] * d[k]).sum::<f64>() / l2;
-    let off: f64 = (0..3)
-        .map(|k| (d[k] - t * v[k]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    (0.2..=1.1).contains(&t) && off < 24.0
-}
-
-/// The opaque pixels' 8-connected parts.
-fn parts(img: &Rgba) -> Vec<Vec<(u32, u32)>> {
-    let (w, h) = (img.width, img.height);
-    let mut seen = vec![false; (w * h) as usize];
-    let mut out = Vec::new();
-    for y0 in 0..h {
-        for x0 in 0..w {
-            let i0 = (y0 * w + x0) as usize;
-            if seen[i0] || img.get(x0, y0)[3] < 128 {
-                continue;
-            }
-            seen[i0] = true;
-            let mut part = Vec::new();
-            let mut stack = vec![(x0, y0)];
-            while let Some((x, y)) = stack.pop() {
-                part.push((x, y));
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
-                        let (nx, ny) = (i64::from(x) + dx, i64::from(y) + dy);
-                        if nx < 0 || ny < 0 || nx >= i64::from(w) || ny >= i64::from(h) {
-                            continue;
-                        }
-                        let (nx, ny) = (nx as u32, ny as u32);
-                        let i = (ny * w + nx) as usize;
-                        if !seen[i] && img.get(nx, ny)[3] >= 128 {
-                            seen[i] = true;
-                            stack.push((nx, ny));
-                        }
-                    }
-                }
-            }
-            out.push(part);
-        }
-    }
-    out
-}
-
-/// A part's box, `[x0, y0, x1, y1)`.
-fn box_of(part: &[(u32, u32)]) -> [u32; 4] {
-    part.iter().fold([u32::MAX, u32::MAX, 0, 0], |b, &(x, y)| {
-        [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
-    })
-}
-
-/// An object's pixels, by place.
-type Part = Vec<(u32, u32)>;
-
-/// Parts in reading order: a row is the parts whose rows overlap the
-/// first one's, top to bottom, each row left to right.
-fn reading_order(parts: Vec<Part>) -> Vec<Part> {
-    let mut left: Vec<([u32; 4], Part)> = parts.into_iter().map(|p| (box_of(&p), p)).collect();
-    left.sort_by_key(|(b, _)| (b[1], b[0]));
-    let mut out = Vec::new();
-    while !left.is_empty() {
-        let top = left[0].0;
-        let (mut row, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(b, _)| b[1] < top[3]);
-        row.sort_by_key(|(b, _)| b[0]);
-        out.extend(row.into_iter().map(|(_, p)| p));
-        left = rest;
-    }
-    out
-}
-
-/// The pixels of a part, alone, cropped to their box.
-fn crop(img: &Rgba, part: &[(u32, u32)]) -> Rgba {
-    let b = box_of(part);
-    let mut out = Rgba::new(b[2] - b[0], b[3] - b[1]);
-    for &(x, y) in part {
-        out.set(x - b[0], y - b[1], img.get(x, y));
-    }
-    out
-}
-
-/// Mirrored left to right.
-fn flip(img: &Rgba) -> Rgba {
-    let mut out = Rgba::new(img.width, img.height);
-    for y in 0..img.height {
-        for x in 0..img.width {
-            out.set(img.width - 1 - x, y, img.get(x, y));
-        }
-    }
-    out
-}
-
-/// Each row moved `k` pixels a row right of the row below it, the bottom
-/// row kept, on a canvas wide enough for all of it.
-fn lean(img: &Rgba, k: f64) -> Rgba {
-    let h = img.height;
-    if h == 0 {
-        return img.clone();
-    }
-    let reach = k * f64::from(h - 1);
-    let extra = reach.abs().ceil() as u32;
-    let base = if k < 0.0 { reach.abs() } else { 0.0 };
-    let mut out = Rgba::new(img.width + extra, h);
-    for y in 0..h {
-        let shift = (base + k * f64::from(h - 1 - y)).round() as u32;
-        for x in 0..img.width {
-            out.set(x + shift, y, img.get(x, y));
-        }
-    }
-    let Some(b) = opaque_box(&out) else {
-        return out;
-    };
-    let whole: Vec<(u32, u32)> = (b[1]..b[3])
-        .flat_map(|y| (b[0]..b[2]).map(move |x| (x, y)))
-        .collect();
-    crop(&out, &whole)
-}
-
-/// The object shrunk at one scale both ways to fit `size`, standing on
-/// the bottom, centered, by fit's area averaging; lone pixels dropped.
-fn shrink(obj: &Rgba, size: [u32; 2]) -> Rgba {
-    let [w, h] = size;
-    let mut out = Rgba::new(w, h);
-    if obj.width == 0 || obj.height == 0 {
-        return out;
-    }
-    // Object pixels per output pixel.
-    let f = (f64::from(obj.width) / f64::from(w)).max(f64::from(obj.height) / f64::from(h));
-    let (ow, oh) = (f64::from(obj.width) / f, f64::from(obj.height) / f);
-    let (ox, oy) = ((f64::from(w) - ow) / 2.0, f64::from(h) - oh);
-    for y in 0..h {
-        for x in 0..w {
-            let (sx, sy) = ((f64::from(x) - ox) * f, (f64::from(y) - oy) * f);
-            if let Some(p) = footprint(obj, sx, sy, f) {
-                out.set(x, y, p);
-            }
-        }
-    }
-    drop_lone(&mut out);
-    out
 }
 
 /// The theme/ folder above `out`: the nearest folder holding art.txt.

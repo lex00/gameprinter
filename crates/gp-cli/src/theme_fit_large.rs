@@ -820,6 +820,22 @@ pub(crate) fn made_lines(text: &str) -> Vec<MadeLine> {
         .collect()
 }
 
+/// The game pictures a fit drew, by a made-from.txt's `fit WAY NAME...`
+/// lines: every picture of a fit, its copies of a part under another
+/// entity's name among them. `gp theme look cut` takes a name off these
+/// lines when it writes that picture, so a `placed` name still here was
+/// placed by a fit and not by a cut.
+pub(crate) fn fitted_names(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next() == Some("fit")).then(|| w.skip(1).map(str::to_owned).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect()
+}
+
 /// The theme's pictures drawn for their own name, which a fit of another
 /// entity's cell never draws over: those `made-from.txt` names under a
 /// `cell`, `picture` or `hand` line. A `placed` one, or one with a `pic`
