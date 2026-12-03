@@ -1650,7 +1650,8 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 rows.into_iter().collect::<Vec<_>>().join(", ")
             ));
         }
-        // The games checkout clean: a local change blocks every landing.
+        // The games checkout clean: a landing whose patch changes a file
+        // the checkout has changed waits (gate::landing_note).
         if let Some(d) = games.as_deref() {
             let out = std::process::Command::new("git")
                 .args(["status", "--porcelain", "--", &g])
@@ -1659,26 +1660,14 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            let n = out.lines().count();
-            if n > 0 {
-                bad(
-                    &mut lines,
-                    &mut problems,
-                    format!(
-                        "The games checkout has {n} local changes under {g}/: a landing there fails until they are committed through a gate or set aside."
-                    ),
-                );
-                // The files on a line of their own, so the problem's words
-                // (and the trouble row they file into) stay the same.
-                lines.push(format!("           {}", local_changes(&out)));
-                lines.push(format!(
-                    "           gp loop set-aside {g} puts them in a git stash of the checkout, on the person's yes"
-                ));
-            } else {
-                ok(
-                    &mut lines,
-                    format!("The games checkout is clean under {g}/"),
-                );
+            for (problem, line) in checkout_says(&g, &out) {
+                if problem {
+                    bad(&mut lines, &mut problems, line);
+                } else if line.starts_with(' ') {
+                    lines.push(line);
+                } else {
+                    ok(&mut lines, line);
+                }
             }
         }
     }
@@ -2087,6 +2076,64 @@ fn yes_card_line(a: &Value, now: u64) -> Option<Result<String, String>> {
     )))
 }
 
+/// What gp loop health says of the games checkout's local changes under
+/// `game`/ (`porcelain` is `git status --porcelain` of it), as (problem,
+/// line) pairs; a line that starts with a space goes under the one before.
+/// A change under `game`/themes/ is a theme's work in progress, which gp's
+/// theme commands write in the checkout (gp theme element generate keeps
+/// each candidate beside its record there) and which only a landing whose
+/// patch changes the same file waits on, its dry run saying so first: it
+/// is named on an OK line. Any other change is a problem, since the loop's
+/// landings change a game's model, corpus and quest log
+/// (trouble-the-games-checkout-has-local-changes-475c14).
+fn checkout_says(game: &str, porcelain: &str) -> Vec<(bool, String)> {
+    let themes = format!("{game}/themes/");
+    let (mut theme, mut other) = (String::new(), String::new());
+    for l in porcelain.lines().filter(|l| l.len() > 3) {
+        let path = l[3..].trim().trim_start_matches('"');
+        let to = if path.starts_with(&themes) {
+            &mut theme
+        } else {
+            &mut other
+        };
+        to.push_str(l);
+        to.push('\n');
+    }
+    let mut says = Vec::new();
+    let n = other.lines().count();
+    if n > 0 {
+        says.push((
+            true,
+            format!(
+                "The games checkout has {n} local changes under {game}/: a landing there fails until they are committed through a gate or set aside."
+            ),
+        ));
+        // The files on a line of their own, so the problem's words (and
+        // the trouble row they file into) stay the same.
+        says.push((false, format!("           {}", local_changes(&other))));
+        says.push((
+            false,
+            format!(
+                "           gp loop set-aside {game} puts them in a git stash of the checkout, on the person's yes"
+            ),
+        ));
+    }
+    let t = theme.lines().count();
+    if t > 0 {
+        says.push((
+            false,
+            format!(
+                "The games checkout has {t} local changes under {themes}, a theme's work in progress: only a landing that changes the same files waits on them, and its dry run says so"
+            ),
+        ));
+        says.push((false, format!("           {}", local_changes(&theme))));
+    }
+    if n == 0 && t == 0 {
+        says.push((false, format!("The games checkout is clean under {game}/")));
+    }
+    says
+}
+
 /// The local changes `git status --porcelain` printed, for the line under
 /// the games checkout's problem: the files git changed, then the ones it
 /// doesn't track, the first few of each by path, so whoever clears them
@@ -2303,6 +2350,65 @@ mod tests {
             "{said}"
         );
         assert_eq!(local_changes("?? rooftop/a\n"), "not in git (1): rooftop/a");
+    }
+
+    /// A theme's work in progress in the games checkout (a record and the
+    /// candidates gp theme element generate keeps beside it, a picture an
+    /// approval wrote) is named on an OK line and is no problem; any other
+    /// change under the game still is, with the same words as before.
+    #[test]
+    fn a_themes_work_in_progress_is_no_problem_of_the_checkout() {
+        let problems = |says: &[(bool, String)]| says.iter().filter(|(p, _)| *p).count();
+        let clean = checkout_says("rooftop", "");
+        assert_eq!(
+            clean,
+            vec![(
+                false,
+                "The games checkout is clean under rooftop/".to_owned()
+            )]
+        );
+
+        let theme =
+            "?? rooftop/themes/dusk-src/elements/\n M rooftop/themes/dusk/theme/pieces/crate.png\n";
+        let says = checkout_says("rooftop", theme);
+        assert_eq!(problems(&says), 0, "{says:?}");
+        assert_eq!(says.len(), 2, "{says:?}");
+        assert!(
+            says[0].1.starts_with("The games checkout has 2 local changes under rooftop/themes/, a theme's work in progress"),
+            "{says:?}"
+        );
+        assert_eq!(
+            says[1].1,
+            "           changed (1): rooftop/themes/dusk/theme/pieces/crate.png; not in git (1): rooftop/themes/dusk-src/elements/"
+        );
+
+        // A change outside themes/ is the problem it was, its files apart
+        // from the theme's.
+        let both = format!("{theme} M rooftop/model.toml\n?? rooftop/inputs/c1.presses\n");
+        let says = checkout_says("rooftop", &both);
+        assert_eq!(problems(&says), 1, "{says:?}");
+        assert_eq!(
+            says[0],
+            (
+                true,
+                "The games checkout has 2 local changes under rooftop/: a landing there fails until they are committed through a gate or set aside.".to_owned()
+            )
+        );
+        assert_eq!(
+            says[1].1,
+            "           changed (1): rooftop/model.toml; not in git (1): rooftop/inputs/c1.presses"
+        );
+        assert!(says[2].1.contains("gp loop set-aside rooftop"), "{says:?}");
+        assert!(
+            says[3].1.contains("2 local changes under rooftop/themes/"),
+            "{says:?}"
+        );
+
+        // A folder named like themes elsewhere, or the whole game not in
+        // git, is no theme's.
+        let says = checkout_says("rooftop", "?? rooftop/themes.toml\n?? rooftop/\n");
+        assert_eq!(problems(&says), 1, "{says:?}");
+        assert_eq!(says.len(), 3, "{says:?}");
     }
 
     /// gp loop set-aside puts a game's local changes, untracked files too,
