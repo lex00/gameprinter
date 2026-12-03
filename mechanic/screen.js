@@ -71,6 +71,12 @@ function colour(name) {
 /** Whether this is the loop's page (screen.html?page=loop), not the screen. */
 const LOOP_PAGE = new URLSearchParams(location.search).get("page") === "loop";
 document.body.classList.toggle("loop-page", LOOP_PAGE);
+// The pose workspace (screen.html?page=poses, pose-editor.js): this file
+// with the pose editor alone in it, a page one window tall. This script
+// names the game there and starts nothing else: no player, no ROM, no
+// polling, and the keys are the page's own.
+const POSE_PAGE = new URLSearchParams(location.search).get("page") === "poses";
+document.body.classList.toggle("pose-page", POSE_PAGE);
 /** The loop's page, opened at row `m` when one is given. */
 const loopHref = (m) => `screen.html?page=loop${m ? `&row=${encodeURIComponent(m)}` : ""}`;
 // The loop's page leads with PROGRESS, then YOUR TURN (the screen page's,
@@ -3697,6 +3703,8 @@ function frame(now) {
 // Keys and buttons -----------------------------------------------------
 
 window.addEventListener("keydown", (e) => {
+  // The pose workspace plays no game: every key is the page's own.
+  if (POSE_PAGE) return;
   // Typing to the agent: the keys are the box's.
   if (e.target?.id === "tell-text") {
     if (e.code === "Escape") e.target.blur();
@@ -3800,6 +3808,11 @@ async function setUpPictures() {
 
 async function main() {
   wire();
+  if (POSE_PAGE) {
+    session = await api("api/session").catch(() => null);
+    $("title").textContent = `${session?.game ?? ""} POSES`;
+    return;
+  }
   // PROGRESS first (progress-shows-at-once): it says it is reading until
   // the scoreboard's first answer, asked for now, while the player, the
   // ROM and the session load.

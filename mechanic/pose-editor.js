@@ -21,9 +21,18 @@
 // for each model ticked (paidCounts); REMOVE is the one way to take a
 // reference off, and what adds one takes no press while it is sent; an
 // approved pose's candidates take no click (GitHub issue 115, landing 2).
+// The editor is a window of its own, the pose workspace (GitHub issue 115,
+// landing 3): the mechanic page at ?page=poses&look=THEME, with &pose=CELL
+// for one pose open and &prompts=1 for the PROMPTS list (pose-refs.js,
+// poseAddress). Three panels, each scrolling on its own: the rail of the
+// theme's poses by sprite with a status each and a filter; the centre with
+// the original beside the picked candidate, the candidates in one strip
+// and the bar that stays (the models, GENERATE, APPROVE, UNLOCK, the
+// status line); the right with the prompt and the references. The screen
+// page has a link here, POSES and PROMPTS, and SEE IN GAME goes back.
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto } from "./pose-refs.js";
+import { references, tagsNamed, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageScale, POSE_FILTERS } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 
@@ -38,6 +47,9 @@ function theme() {
 }
 
 const api = (rest = "") => `api/poses${rest}?look=${encodeURIComponent(theme())}`;
+/** Whether this is the pose workspace (the address says page=poses), or
+ *  the screen page, which only links to it. */
+const POSE_PAGE = poseRoute(location.search).page;
 let open = null, picked = null, shown = null;
 // The prompt box against the server's words for it: an edit the person
 // hasn't sent yet (the box differs from the words last loaded for this
@@ -78,19 +90,22 @@ function card(pic, text, onClick, data = {}, title = "") {
 }
 
 let allPoses = [];
+// The rail: the sprites in their order, each with its poses; the cells of
+// the approved poses made with older words; the sprite unfolded.
+let sprites = [], olderCells = new Set(), unfolded = null;
 
-/** The theme's sprites, one picture each: its figures and objects by
- *  their label, the one most worked on first. */
+/** The theme's poses read again and the rail drawn from them: its sprites
+ *  (its figures and objects by their label, the one most worked on first),
+ *  each with its poses. False when there is none to show. */
 async function list() {
   const ul = $("pose-list");
-  ul.replaceChildren();
-  $("pose-panel").hidden = true;
-  if (!theme()) { say("Pick a theme (THEMES, or ?look=THEME) to see its sprites."); return; }
+  const none = (text) => { allPoses = []; sprites = []; ul.replaceChildren(); say(text); return false; };
+  if (!theme()) return none("Pick a theme (THEMES, or ?look=THEME) to see its sprites.");
   const r = await fetch(api());
   const v = await r.json().catch(() => ({}));
-  if (!r.ok) { say(v.error ?? `api/poses: ${r.status}`); return; }
+  if (!r.ok) return none(v.error ?? `api/poses: ${r.status}`);
   allPoses = v.poses ?? [];
-  if (!allPoses.length) { say(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`); return; }
+  if (!allPoses.length) return none(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`);
   // A sprite is a label, split by character where the sheets name one
   // (a pose's words before its first colon, shared by two or more cells:
   // "first room's first guest, the old long-nosed man"), so each guest is
@@ -108,34 +123,72 @@ async function list() {
     groups.get(k).push(p);
   }
   const worked = (ps) => ps.reduce((n, p) => n + (p.candidates ?? 0), 0);
-  const order = [...groups].sort((a, b) => worked(b[1]) - worked(a[1]) || a[1].length - b[1].length);
-  say(`${theme()}: ${groups.size} sprites. Pick one to see its poses.`);
-  for (const [label, ps] of order) {
-    const first = ps.find((p) => p.candidates) ?? ps[0];
-    const done = ps.filter((p) => p.approved).length;
-    ul.append(card(thumb(first.cell, 96), `${label} · ${ps.length} pose${ps.length === 1 ? "" : "s"}${done ? ` · ${done} approved` : ""}`, () => void poses(label, ps), { group: label }, `Show ${label}'s ${ps.length === 1 ? "pose" : `${ps.length} poses`}: nothing changes`));
-  }
+  sprites = [...groups].sort((a, b) => worked(b[1]) - worked(a[1]) || a[1].length - b[1].length);
+  // The approved poses made with older words than their layers hold now
+  // (the PROMPTS list's own answer; a theme with no layers has none).
+  olderCells = new Set(await layers.olderCells().catch(() => []));
+  drawRail();
+  return true;
 }
 
-/** One sprite's poses, a picture each. */
-function poses(label, ps) {
+/** The rail: ALL SPRITES, then each sprite's head with its poses under it,
+ *  each pose a picture with its cell and its status (pose-refs.js,
+ *  poseStatus). Which of them show is markRail's. */
+function drawRail() {
   const ul = $("pose-list");
   ul.replaceChildren();
-  $("pose-panel").hidden = true;
-  say(`${label}: ${ps.length} poses. Pick one to edit it.`);
-  ul.append(card(document.createTextNode("<"), "ALL SPRITES", () => void list(), {}, "Back to the list of the theme's sprites: nothing changes"));
-  for (const p of ps) {
-    const pair = document.createElement("span");
-    pair.className = "pose-pair";
-    const o = new Image();
-    o.src = api(`/${encodeURIComponent(p.cell)}/orig.png`);
-    o.alt = `${p.cell} original`;
-    o.loading = "lazy";
-    o.className = "px on-key t128";
-    o.onerror = () => { o.classList.add("no-pic"); };
-    pair.append(o, thumb(p.cell, 128));
-    ul.append(card(pair, `${p.cell}: old | new${p.approved ? " · approved" : ""}${p.candidates ? ` · ${p.candidates} tried` : ""}`, () => void openPose(p.cell), { cell: p.cell }, `Open ${p.cell}: its original, its prompt, its candidates and its result. Opening changes nothing`));
+  const all = card(document.createTextNode("<"), "ALL SPRITES", () => void visit(null), {}, "Back to the list of the theme's sprites, with no pose open: nothing changes");
+  all.className = "rail-all";
+  ul.append(all);
+  for (const [label, ps] of sprites) {
+    const done = ps.filter((p) => p.approved).length;
+    const head = document.createElement("li");
+    head.className = "rail-group";
+    head.dataset.group = label;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn s quiet rail-head";
+    b.textContent = `${label} · ${ps.length}${done ? ` · ${done} approved` : ""}`;
+    b.title = `${label}: ${ps.length === 1 ? "1 pose" : `${ps.length} poses`}${done ? `, ${done} approved` : ""}. Shows them here; nothing changes`;
+    b.addEventListener("click", () => { unfolded = label; markRail(); });
+    head.append(b);
+    ul.append(head);
+    for (const p of ps) {
+      const s = poseStatus(p, olderCells);
+      const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, status: s.key },
+        `Open ${p.cell} (${s.word.toLowerCase()}${p.candidates ? `, ${p.candidates} tried` : ""}): its original, its prompt, its candidates and its result. Opening changes nothing`);
+      li.className = "rail-pose";
+      const tag = document.createElement("span");
+      tag.className = `tag ${s.tone}`.trim();
+      tag.textContent = s.word;
+      li.querySelector("button").append(tag);
+      ul.append(li);
+    }
   }
+  markRail();
+}
+
+/** Which of the rail shows: the poses the filter lets through, of every
+ *  sprite while no pose is open or a filter is set, else of the sprite
+ *  unfolded (the open pose's, or the one whose head was pressed); the open
+ *  pose marked. */
+function markRail() {
+  const ul = $("pose-list"), filter = $("pose-filter").value;
+  const everySprite = !open || filter !== "all";
+  const counts = new Map();
+  let n = 0;
+  for (const li of ul.querySelectorAll("li.rail-pose")) {
+    const passes = inFilter({ key: li.dataset.status }, filter);
+    if (passes) { n += 1; counts.set(li.dataset.of, (counts.get(li.dataset.of) ?? 0) + 1); }
+    li.hidden = !passes || !(everySprite || li.dataset.of === unfolded);
+    li.querySelector("button").classList.toggle("on", li.dataset.cell === open);
+  }
+  for (const li of ul.querySelectorAll("li.rail-group")) {
+    li.hidden = !counts.get(li.dataset.group);
+    li.querySelector("button").setAttribute("aria-expanded", String(everySprite || li.dataset.group === unfolded));
+  }
+  const word = POSE_FILTERS.find(([k]) => k === filter)?.[1] ?? "";
+  if (sprites.length) say(`${theme()}: ${sprites.length} sprite${sprites.length === 1 ? "" : "s"}, ${allPoses.length} pose${allPoses.length === 1 ? "" : "s"}${filter === "all" ? "" : `; ${n} ${word}`}`);
 }
 
 /** The models GENERATE can send a pose to; each ticked makes its own
@@ -171,6 +224,12 @@ function paidCounts() {
   for (const b of document.querySelectorAll("button[data-paid]")) labelInto(b, paidLabel(b.dataset.paid, n));
 }
 
+/** How many page pixels a game pixel of a pose `h` tall takes in the
+ *  stage, whose height is the stylesheet's (--stage-h). */
+function stageK(h) {
+  return stageScale(h, parseFloat(getComputedStyle($("pose-stage")).getPropertyValue("--stage-h")));
+}
+
 /** The picked candidate drawn at the game's size, standing on the bottom. */
 function drawResult(v) {
   const box = $("pose-result");
@@ -179,11 +238,12 @@ function drawResult(v) {
   c.width = w;
   c.height = h;
   c.dataset.size = `${w}x${h}`;
-  // Its size on the page is the pose's own, 4 to a game pixel: a number,
-  // not a look, so it is set here.
+  // Its size on the page is the pose's own, 4 to a game pixel or as many
+  // as the stage's height takes: a number, not a look, so it is set here.
+  const S = stageK(h);
   c.className = "px";
-  c.style.width = `${w * 4}px`;
-  c.style.height = `${h * 4}px`;
+  c.style.width = `${w * S}px`;
+  c.style.height = `${h * S}px`;
   for (const old of box.querySelectorAll("canvas, #pose-parts-says")) old.remove();
   box.append(c);
   // A pose nobody has picked for yet has "" as its picked: its newest
@@ -217,9 +277,10 @@ function drawParts(v, img, box) {
   c.id = "pose-as-drawn";
   c.width = w * K;
   c.height = h * K;
+  const S = stageK(h);
   c.className = "px";
-  c.style.width = `${w * K}px`;
-  c.style.height = `${h * K}px`;
+  c.style.width = `${w * S}px`;
+  c.style.height = `${h * S}px`;
   const g = c.getContext("2d", { willReadFrequently: true });
   const k = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
   const dw = img.naturalWidth * k, dh = img.naturalHeight * k;
@@ -308,6 +369,7 @@ async function changeRefs(body, gone = []) {
 function render(v) {
   shown = v;
   $("pose-panel").hidden = false;
+  document.body.classList.add("pose-open");
   $("pose-cell").textContent = `${v.cell}${v.approved ? ": APPROVED, locked" : ""}`;
   // A game picture several poses share is one pose's: the first in the
   // sheet, the only pose whose APPROVE draws it; APPROVE of another leaves
@@ -655,7 +717,7 @@ function render(v) {
     u.addEventListener("click", async () => {
       if (!open) return;
       const r = await post("unlock", {});
-      if (r) render(r);
+      if (r) { render(r); void list(); }
     });
     $("pose-approve").after(u);
   }
@@ -946,7 +1008,53 @@ async function openPose(cell) {
   picked = null;
   $("pose-ref-ask")?.remove();
   $("pose-anchor-ask")?.remove();
+  unfolded = allPoses.find((p) => p.cell === cell)?.group ?? unfolded;
+  markRail();
+  document.title = `${cell} · ${theme()} poses`;
   render(await fetchPose(cell));
+  for (const id of ["pose-work", "pose-right"]) $(id).scrollTop = 0;
+  $("pose-list").querySelector("li.rail-pose button.on")?.scrollIntoView({ block: "nearest" });
+}
+
+/** No pose open: the rail alone, every sprite's poses in it. */
+function closePose() {
+  if ($("pose-box").classList.contains("full")) fullBox(false);
+  open = null;
+  picked = null;
+  shown = null;
+  $("pose-panel").hidden = true;
+  document.body.classList.remove("pose-open");
+  document.title = `${theme() || "No theme"} poses`;
+  markRail();
+}
+
+/** The workspace as its address says: the PROMPTS list, a pose open, or
+ *  the rail alone. Called when the page loads, when a press changes the
+ *  address (visit) and when the browser goes back or forward. */
+async function route() {
+  const at = poseRoute(location.search);
+  $("pose-see").href = `?look=${encodeURIComponent(theme())}&pictures=${encodeURIComponent(theme())}`;
+  $("poses-open").href = poseAddress(theme(), at.pose ?? open);
+  $("prompts").hidden = !at.prompts;
+  $("poses").hidden = at.prompts;
+  $("prompts-open").setAttribute("aria-pressed", String(at.prompts));
+  $("poses-open").setAttribute("aria-current", at.prompts ? "false" : "page");
+  if (at.prompts) { document.title = `${theme() || "No theme"} prompts`; await layers.listPrompts(); return; }
+  if (!allPoses.length && !(await list())) { closePose(); return; }
+  if (at.pose && allPoses.some((p) => p.cell === at.pose)) await openPose(at.pose);
+  else {
+    closePose();
+    if (at.pose) say(`${theme()} has no pose ${at.pose}. Pick one of these.`);
+  }
+}
+
+/** Goes to a pose (null: the rail alone) or to the PROMPTS list: a new
+ *  entry in the browser's history, so back returns to where this was
+ *  pressed. */
+function visit(pose, prompts = false) {
+  const to = poseAddress(theme(), pose, prompts);
+  if (to !== location.search) history.pushState(null, "", to);
+  return route();
 }
 
 /** Follows a GENERATE until it ends, then shows its new candidate. */
@@ -956,7 +1064,7 @@ async function follow(cell) {
     if (open !== cell) return;
     const v = await fetchPose(cell);
     render(v);
-    if (v.making?.state !== "making") return;
+    if (v.making?.state !== "making") { void list(); return; }
   }
 }
 
@@ -1000,11 +1108,26 @@ $("pose-prompt").addEventListener("keydown", (ev) => {
 $("pose-full").addEventListener("click", () => fullBox(!$("pose-box").classList.contains("full")));
 window.addEventListener("resize", () => { if ($("pose-box").classList.contains("full")) fullBox(true); else { fitted = null; fitBox(); } });
 
-$("poses-open").addEventListener("click", () => {
-  const s = $("poses");
-  s.hidden = !s.hidden;
-  if (!s.hidden) void list();
+// POSES and PROMPTS. On the screen page they are links to the workspace,
+// for the theme the page shows when they are pressed; in the workspace
+// they go between its poses and its PROMPTS list.
+$("poses-open").addEventListener("click", (ev) => {
+  ev.preventDefault();
+  if (POSE_PAGE) void visit(open);
+  else location.href = poseAddress(theme());
 });
+$("prompts-open").addEventListener("click", (ev) => {
+  ev.preventDefault();
+  if (!POSE_PAGE) location.href = poseAddress(theme(), null, true);
+  else if (poseRoute(location.search).prompts) void visit(open);
+  else void visit(null, true);
+});
+for (const [key, word] of POSE_FILTERS) $("pose-filter").append(new Option(word, key));
+$("pose-filter").addEventListener("change", (ev) => { ev.target.blur(); markRail(); });
+if (POSE_PAGE) {
+  window.addEventListener("popstate", () => void route());
+  void route();
+}
 $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
   const models = ticked();
@@ -1016,7 +1139,7 @@ $("pose-generate").addEventListener("click", async () => {
       : { prompt: $("pose-prompt").value };
   whenSure(async (extra) => {
     const v = await post("generate", { ...words, models, ...extra });
-    if (v) { render(v); void follow(open); }
+    if (v) { render(v); void list(); void follow(open); }
   });
 });
 $("pose-original").querySelector("img").addEventListener("load", placeFigureRect);
@@ -1056,12 +1179,6 @@ layers.init({
   follow: (cell) => void follow(cell),
   says: (text) => { $("pose-making").textContent = text; },
   changed: () => { flagDangling(); boxSays(); },
-  // A pose opened from the PROMPTS list: the pose editor shown, its list
-  // read (the poses of one sprite are known from it), then the pose.
-  showPose: async (cell) => {
-    $("poses").hidden = false;
-    await list();
-    await openPose(cell);
-    $("pose-panel").scrollIntoView({ block: "start" });
-  },
+  // A pose opened from the PROMPTS list: its address in the workspace.
+  showPose: (cell) => visit(cell),
 });

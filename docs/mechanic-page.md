@@ -190,6 +190,11 @@ quest log, the steps, the workers and the clips) in place of the
 scoreboard; it shows the screens only while a clip is open on them. Both
 are laid out in [the screen](#the-screen).
 
+The pose workspace (`screen.html?page=poses&look=THEME`) is the same file
+again with the pose editor alone in it, one window tall: no screens, no
+YOUR TURN, no player and no polling. It is laid out in
+[the pose workspace](#the-pose-workspace).
+
 A click on a quest log row only opens it: its clips, notes and talk show,
 and nothing goes to the agent. RECORD INTO THIS ROW on the open row makes
 it the row the next recording goes to, and SEND puts the typed words in
@@ -806,14 +811,73 @@ runs now and which wait (RUNNING NOW, 1 OF 3; WAITS, 2 OF 3), and one it
 finished says LANDED, DONE or FAILED with its last line, then leaves a
 minute later.
 
+### The pose workspace
+
+The pose editor is a window of its own (GitHub issue 115, landing 3; the
+owner's yes of 2026-12-02): the mechanic page at a query that names the
+look and the pose.
+
+| Address | What it shows |
+|---|---|
+| `?page=poses&look=THEME` | The theme's poses, by sprite, and no pose open |
+| `?page=poses&look=THEME&pose=CELL` | That pose open |
+| `?page=poses&look=THEME&prompts=1` | The theme's PROMPTS list |
+
+`pose-refs.js` writes and reads it (`poseAddress`, `poseRoute`), and
+`pose-editor.js` shows what it says (`route`). A press that opens a pose
+or the PROMPTS list writes the address as a new entry of the browser's
+history (`visit`), so back and forward go between the poses opened and a
+reload stays on the pose. An address for a pose the theme has not shows
+the list and says so.
+
+On the screen page POSES (`#poses-open`) and PROMPTS (`#prompts-open`)
+are links to it, for the theme that page shows, and the editor is no
+longer inside that page. In the workspace the header holds SEE IN GAME
+(`#pose-see`, back to the screen page with the theme's pictures), POSES
+and PROMPTS, which go between the poses and the PROMPTS list. `screen.js`
+names the game there and starts nothing else, and the keys are the
+page's own.
+
+The page is exactly one window tall and never scrolls
+(`body.pose-page`); three panels each scroll on their own:
+
+- The rail (`#pose-rail`, 184px): SHOW, a filter (`#pose-filter`: ALL
+  POSES, OPEN, APPROVED, OLDER WORDS, MAKING) that changes only the list;
+  one line with the counts (`#pose-says`); and the list (`#pose-list`),
+  each sprite's head (`li[data-group]`) with its poses under it
+  (`li[data-cell]`), each pose a small picture, its cell and a status tag
+  (`pose-refs.js`, `poseStatus`). A pose is MAKING while this server
+  makes it (`making` on its line of `GET api/poses`), OLDER WORDS when
+  it is approved and a layer it uses has changed since (the PROMPTS
+  list's `older`), else APPROVED or OPEN. With a pose open the rail
+  shows its sprite's poses and the other sprites' heads, and a head
+  unfolds its sprite; with a filter set, or no pose open, every sprite's
+  poses show. ALL SPRITES goes to the address with no pose.
+- The centre (`#pose-centre`): the part that scrolls (`#pose-work`) has
+  the pose's name and lines, the stage (`#pose-stage`: the original
+  beside the picked candidate at the game's size and as the game draws
+  it, each at most `--stage-h` tall, 256px, or 176px in a window under
+  800px), the figure's box, and the candidates in one strip that scrolls
+  sideways (`#pose-candidates`, 168px tall, 120px in a short window).
+  Under it the bar (`#pose-bar`) stays: the models, COPY PROMPT,
+  GENERATE, APPROVE, UNLOCK with why APPROVE is off, and the status line
+  (`#pose-making`), where the anchor's question also stands.
+- The right (`#pose-right`): the prompt (the box or the bands, the layer
+  editor under them) and the references, as before.
+
+With no pose open the rail is the whole page. Every control kept its id,
+its handler and its request; `mechanic/pose-refs.test.mjs` holds the ids
+to the frame, and `scripts/web/check-mechanic.mjs`
+(`the_pose_workspace_is_one_window_with_three_panels_that_scroll_alone`)
+reads the frame in the browser at 1440x900 and 1280x720.
+
 ### The pose editor
 
 For a theme whose figures are made by `gp theme generate --enhance` from
-an arcade game's own frames, one panel per pose (a cell of the theme's
-sheet), opened from a POSES list (`#poses-open`, `#pose-list`) or by
-pointing at the figure in the game:
+an arcade game's own frames, one pose (a cell of the theme's sheet) at a
+time, opened from the rail of [the pose workspace](#the-pose-workspace):
 
-- The original: the frame the pose stands for, cut out and drawn 4x, its
+- The original: the frame the pose stands for, cut out and drawn 4x (or as large as the stage's height takes), its
   outline, the pose played over every game frame it stands for, and the
   map of the game's sprites it covers with the theme's cut boxes (the
   glass, the tap) drawn on.
@@ -1189,7 +1253,8 @@ HISTORY in the editor lists the layer's versions newest first, each with
 its date, who saved it and how many approved pictures it made. RESTORE on
 an older one saves its words again as a new version; nothing is removed.
 
-PROMPTS (`#prompts-open`, beside POSES) lists every layer with its
+PROMPTS (`#prompts-open`, beside POSES; in the workspace at `&prompts=1`,
+in place of the poses) lists every layer with its
 used-by count and EDIT, the approved poses made with older words than the
 layer now holds as thumbnails that open the pose, and the poses that keep
 a whole prompt of their own. A layer's count is of the poses whose
@@ -1399,8 +1464,9 @@ pose editor and PROMPTS, that no style attribute holds a colour or a
 border.
 
 Not yet on the shared parts: the first screen's step heads (a button
-that folds its step), the panels' own scroll (nothing scrolls on its own
-yet but the sprite runs), and the headings.
+that folds its step) and the headings. The pose workspace's three panels
+scroll on their own (`.panel-body`); the screen page's and the loop's
+page's do not yet.
 
 ## Routes
 
@@ -1422,7 +1488,8 @@ yet but the sprite runs), and the headings.
 | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone |
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
-| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks) |
+| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace). The query is the page's own: the server reads none of it |
+| `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many) and `making` (this server is making it now) |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
 | `GET /api/screen/work-clip?id=ID` | A corpus clip's play from power-on, its start and length, for the screen to follow a refine on it |

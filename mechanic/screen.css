@@ -348,9 +348,63 @@ body.loop-page #your-turn h2 { font-size: 13px; }
    stand; pose-editor.js names these classes and writes a style only for a
    size or a place it works out (a canvas at the pose's size, the figure
    box's rectangle, a box as tall as its text). */
-#pose-list { list-style: none; padding: 0; }
-#pose-list li { display: inline-block; }
-.pose-pair { display: flex; gap: 6px; }
+/* The pose workspace (screen.html?page=poses, body.pose-page): the page is
+   one window tall and never scrolls; the rail, the centre's pictures and
+   the right panel each scroll on their own, and the centre's bar stays.
+   The screen page shows none of it but the links POSES and PROMPTS. */
+body:not(.pose-page) .pose-only { display: none; }
+body.pose-page { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+body.pose-page header { flex: none; padding: 6px 16px; }
+body.pose-page #controls > :not(.pose-nav) { display: none; }
+body.pose-page main { flex: 1; min-height: 0; padding: 0; display: block; }
+body.pose-page main > :not(#poses):not(#prompts) { display: none; }
+body.pose-page #poses { height: 100%; display: grid; grid-template-columns: 184px minmax(0, 16fr) minmax(0, 15fr); grid-template-rows: minmax(0, 1fr); }
+body.pose-page #poses[hidden] { display: none; }
+body.pose-page #prompts { height: 100%; margin: 0; padding: 8px 16px; overflow-y: auto; }
+.pose-nav[aria-pressed="true"], body.pose-page #poses-open[aria-current="page"] { color: var(--bg); background: var(--fg); }
+a.pose-nav { display: inline-flex; align-items: center; }
+#pose-rail { display: flex; flex-direction: column; min-height: 0; padding: 6px 6px 0; border-right: 2px solid var(--rule); }
+#pose-rail .panel-head { flex: none; }
+#pose-says { flex: none; margin: 4px 0; font-size: 12px; color: var(--muted); }
+#pose-list { flex: 1; list-style: none; margin: 0; padding: 0 2px 6px 0; }
+#pose-list li[hidden] { display: none; }
+#pose-list .rail-head { display: block; width: 100%; margin: 6px 0 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+#pose-list .rail-head[aria-expanded="true"] { color: var(--fg); border-color: var(--line); }
+#pose-list .tile { display: flex; flex-direction: row; align-items: center; gap: 6px; width: 100%; min-width: 0; margin: 2px 0; padding: 3px; text-align: left; }
+#pose-list .tile.on { outline-offset: -3px; }
+#pose-list .tile .tag { margin-left: auto; white-space: nowrap; }
+#pose-list .rail-all .tile { justify-content: center; }
+/* No pose open: the rail is the whole page, the sprites' poses in rows. */
+body:not(.pose-open) #pose-rail { grid-column: 1 / -1; border-right: 0; }
+body:not(.pose-open) #pose-list { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 8px; }
+body:not(.pose-open) #pose-list .rail-group { flex-basis: 100%; }
+body:not(.pose-open) #pose-list .rail-pose { width: 172px; }
+body:not(.pose-open) #pose-list .rail-all { display: none; }
+#pose-panel { display: contents; }
+#pose-panel[hidden] { display: none; }
+#pose-centre { display: flex; flex-direction: column; min-height: 0; border-right: 2px solid var(--rule); }
+#pose-work { flex: 1; padding: 6px 12px; overflow-x: auto; }
+#pose-cell { margin: 0 0 4px; }
+#pose-right { padding: 6px 12px; }
+/* The original beside the picked candidate, each as tall as the stage at
+   most (pose-editor.js draws the canvases to --stage-h). */
+#pose-stage { --stage-h: 256px; display: flex; gap: 12px; align-items: flex-start; }
+#pose-stage figure { margin: 0; min-width: 0; flex: none; }
+#pose-stage figcaption { font-size: 12px; color: var(--muted); }
+#pose-original img { display: block; max-height: var(--stage-h); }
+#pose-result { display: grid; grid-template-columns: auto auto; column-gap: 12px; justify-content: start; }
+#pose-result figcaption, #pose-parts-says { grid-column: 1 / -1; }
+#pose-parts-says { max-width: 60ch; }
+/* The bar that stays: it is the centre's last row and never scrolls away. */
+#pose-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-top: 2px solid var(--line); background: var(--bg); font-size: 12px; }
+#pose-bar > * { order: 3; }
+#pose-bar #pose-models { order: 1; flex-basis: 100%; }
+#pose-bar #pose-copy { order: 2; }
+#pose-bar #pose-making { order: 4; flex-basis: 100%; min-height: 1.45em; }
+#pose-bar .ask { order: 5; flex-basis: 100%; }
+@media (max-height: 800px) {
+  #pose-stage { --stage-h: 176px; }
+}
 .pose-thumb { display: block; margin: 0 auto; }
 .t48 { height: 48px; }
 .t96 { height: 96px; }
@@ -358,8 +412,7 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 .no-pic { visibility: hidden; }
 .pose-line { display: block; margin: 6px 0; }
 #pose-recipe pre { white-space: pre-wrap; }
-#pose-as-drawn { margin-left: 12px; }
-#pose-models label { margin-right: 10px; }
+#pose-models label { display: inline-block; margin-right: 10px; white-space: nowrap; }
 .pose-ref { display: inline-block; margin: 0 10px 0 0; text-align: center; vertical-align: top; }
 .pose-ref img { height: 160px; display: block; margin: 0 auto; }
 #pose-ref-opts { display: block; margin: 8px 0; }
@@ -369,10 +422,16 @@ body.loop-page #your-turn h2 { font-size: 13px; }
 #pose-more-refs { display: block; margin: 10px 0; padding: 8px; border: 1px solid var(--grey-4); }
 #pose-more-refs .head { margin-bottom: 6px; }
 #pose-more-refs img { height: 96px; display: block; }
-#pose-candidates { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+/* The candidates: one strip that scrolls sideways. */
+#pose-candidates { --cand-h: 168px; }
+@media (max-height: 800px) {
+  #pose-candidates { --cand-h: 120px; }
+}
+#pose-candidates { list-style: none; margin: 8px 0 0; padding: 4px 4px 8px; display: flex; flex-wrap: nowrap; gap: 10px; align-items: flex-start; overflow-x: auto; }
+#pose-candidates > li { flex: none; font-size: 12px; }
 #pose-candidates .cand { max-width: 200px; }
-#pose-candidates .cand img { height: 256px; display: block; }
-.cand-frame { height: 256px; aspect-ratio: 9/16; display: flex; justify-content: center; align-items: center; }
+#pose-candidates .cand img { height: var(--cand-h); display: block; }
+.cand-frame { height: var(--cand-h); aspect-ratio: 9/16; display: flex; justify-content: center; align-items: center; }
 .cand-frame img { max-height: 100%; max-width: 100%; display: block; }
 .no-picture { height: 64px; width: 96px; border: 1px dashed currentColor; display: flex; align-items: center; justify-content: center; }
 #pose-shared-words { white-space: pre-wrap; opacity: .8; border-left: 3px solid var(--grey-4); padding-left: 6px; }
@@ -384,7 +443,7 @@ body.loop-page #your-turn h2 { font-size: 13px; }
    original, and the box drawn over the original's picture. */
 #pose-original { position: relative; }
 #pose-figure-rect { position: absolute; box-sizing: border-box; border: 2px solid var(--pick); pointer-events: none; }
-#pose-figure-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; max-width: 80ch; }
+#pose-figure-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; max-width: 80ch; font-size: 12px; }
 #pose-figure-box input { width: 6ch; font-size: 12px; padding: 2px 4px; }
 #pose-approved-words { display: block; margin: 6px 0; max-width: 80ch; }
 #pose-approved-words[data-differs="1"] { border-left: 4px solid var(--warn); padding-left: 6px; }

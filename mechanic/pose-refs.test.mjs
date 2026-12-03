@@ -1,7 +1,8 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageScale, POSE_FILTERS } from "./pose-refs.js";
+import { readFileSync } from "node:fs";
 
 // A made-up pose as api/poses/CELL gives it.
 const pose = {
@@ -77,6 +78,88 @@ test("a look anchor says how many poses follow it, and its GENERATE asks first",
   assert.deepEqual([ask.yes, ask.no], ["MAKE THE ANCHOR AGAIN · 1 CALL · PAID", "NO, LEAVE IT"]);
   assert.equal(anchorAsk(anchor, 3).yes, "MAKE THE ANCHOR AGAIN · 3 CALLS · PAID");
   assert.equal(ask.no, LEAVE);
+});
+
+// GitHub issue 115, landing 3: the pose workspace, a window of its own.
+test("the pose workspace's address names the look and the pose, and reads back as it was written", () => {
+  assert.equal(poseAddress("chalk"), "?page=poses&look=chalk");
+  assert.equal(poseAddress("chalk", "R02"), "?page=poses&look=chalk&pose=R02");
+  assert.equal(poseAddress("chalk", "R02", true), "?page=poses&look=chalk&prompts=1");
+  assert.equal(poseAddress("", null), "?page=poses");
+  // A name with a space or an ampersand is one value.
+  assert.deepEqual(poseRoute(poseAddress("soft chalk & slate", "R 1")), { page: true, look: "soft chalk & slate", pose: "R 1", prompts: false });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02"), { page: true, look: "chalk", pose: "R02", prompts: false });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk"), { page: true, look: "chalk", pose: null, prompts: false });
+  // The PROMPTS list has no pose open.
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&prompts=1"), { page: true, look: "chalk", pose: null, prompts: true });
+  // The screen page and the loop's page are not the workspace.
+  assert.equal(poseRoute("?look=chalk").page, false);
+  assert.equal(poseRoute("?page=loop").page, false);
+  assert.equal(poseRoute("").page, false);
+});
+
+test("a pose's status on the rail is making, older words, approved or open, and the filter shows one of them", () => {
+  const older = new Set(["R03"]);
+  assert.deepEqual(poseStatus({ cell: "R01" }, older), { key: "open", word: "OPEN", tone: "" });
+  assert.deepEqual(poseStatus({ cell: "R02", approved: true }, older), { key: "approved", word: "APPROVED", tone: "ok" });
+  assert.deepEqual(poseStatus({ cell: "R03", approved: true }, older), { key: "older", word: "OLDER WORDS", tone: "warn" });
+  // Older words are an approved pose's: an open pose of that cell is open.
+  assert.equal(poseStatus({ cell: "R03", approved: false }, older).key, "open");
+  // Being made wins over the rest.
+  assert.deepEqual(poseStatus({ cell: "R03", approved: true, making: true }, older), { key: "making", word: "MAKING", tone: "work" });
+  assert.equal(poseStatus({ cell: "R01", making: true }).key, "making");
+  assert.equal(poseStatus({ cell: "R01" }).key, "open");
+  // The filter: every status has its choice, and all shows all.
+  const each = [{ cell: "a" }, { cell: "b", approved: true }, { cell: "R03", approved: true }, { cell: "d", making: true }].map((p) => poseStatus(p, older));
+  assert.deepEqual(POSE_FILTERS.map(([k]) => k), ["all", "open", "approved", "older", "making"]);
+  const shown = (f) => each.filter((s) => inFilter(s, f)).map((s) => s.key);
+  assert.deepEqual(shown("all"), ["open", "approved", "older", "making"]);
+  assert.deepEqual(shown("open"), ["open"]);
+  // A pose made with older words is approved too.
+  assert.deepEqual(shown("approved"), ["approved", "older"]);
+  assert.deepEqual(shown("older"), ["older"]);
+  assert.deepEqual(shown("making"), ["making"]);
+});
+
+test("a pose is drawn in the stage at 4 to a game pixel, or at what the stage's height takes", () => {
+  assert.equal(stageScale(32, 256), 4);
+  assert.equal(stageScale(64, 256), 4);
+  assert.equal(stageScale(128, 256), 2);
+  assert.equal(stageScale(64, 176), 2.75);
+  // With no stage to read (the stylesheet not loaded), the editor's own 4.
+  assert.equal(stageScale(64, NaN), 4);
+  assert.equal(stageScale(0, 256), 4);
+});
+
+test("the workspace keeps every control of the pose editor by its id, and the screen page only links to it", () => {
+  const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
+  const ids = (text) => [...text.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  const section = html.slice(html.indexOf('<section id="poses"'), html.indexOf("</section>", html.indexOf('<section id="poses"')));
+  // What the page writes of the editor, each once and inside the workspace.
+  for (const id of ["pose-says", "pose-list", "pose-panel", "pose-cell", "pose-original", "pose-figure-rect", "pose-figure-box", "pose-fb-x", "pose-fb-y", "pose-fb-w", "pose-fb-h", "pose-fb-set", "pose-fb-clear", "pose-fb-says", "pose-box", "pose-prompt", "pose-box-tools", "pose-full", "pose-length", "pose-tags", "pose-refs", "pose-generate", "pose-making", "pose-candidates", "pose-result", "pose-approve"]) {
+    assert.equal(ids(html).filter((x) => x === id).length, 1, `#${id} is written once`);
+    assert.ok(ids(section).includes(id), `#${id} is inside the workspace`);
+  }
+  // The frame: the rail, the centre with its scrolling part and its bar,
+  // the right; the pictures side by side in the stage; the bar holds
+  // GENERATE, APPROVE and the status line, and the right the prompt and
+  // the references.
+  const inside = (outer, inner) => { const at = section.indexOf(`id="${outer}"`), end = section.indexOf(`id="${inner}"`); return at >= 0 && end > at; };
+  for (const [outer, inner] of [["pose-rail", "pose-filter"], ["pose-rail", "pose-list"], ["pose-centre", "pose-work"], ["pose-work", "pose-stage"], ["pose-stage", "pose-original"], ["pose-stage", "pose-result"], ["pose-work", "pose-candidates"], ["pose-bar", "pose-generate"], ["pose-bar", "pose-approve"], ["pose-bar", "pose-making"], ["pose-right", "pose-box"], ["pose-right", "pose-refs"]]) assert.ok(inside(outer, inner), `#${inner} is in #${outer}`);
+  assert.ok(section.indexOf('id="pose-candidates"') < section.indexOf('id="pose-bar"') && section.indexOf('id="pose-bar"') < section.indexOf('id="pose-right"'), "the strip, then the bar, then the right panel");
+  // POSES and PROMPTS are links to the workspace, and SEE IN GAME is there.
+  for (const id of ["poses-open", "prompts-open", "pose-see"]) assert.match(html, new RegExp(`<a id="${id}" class="btn pose-nav[^"]*" href="[^"]*"`), `#${id} is a link`);
+  // The workspace is one window: its page never scrolls, its panels do.
+  const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
+  assert.match(css, /body\.pose-page \{[^}]*height: 100vh;[^}]*overflow: hidden/);
+  assert.match(css, /body\.pose-page main > :not\(#poses\):not\(#prompts\) \{ display: none; \}/);
+  assert.match(css, /#pose-candidates \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto/);
+  assert.match(css, /#pose-bar \{ flex: none;/);
+  // The editor's script opens no editor on the screen page: it routes
+  // only where the address says page=poses.
+  const js = readFileSync(new URL("./pose-editor.js", import.meta.url), "utf8");
+  assert.match(js, /if \(POSE_PAGE\) \{\n  window\.addEventListener\("popstate"/);
+  assert.ok(js.includes("history.pushState(null, \"\", to)"), "a pose opened is a new entry in the browser's history");
 });
 
 // GitHub issue 115, landing 2: what spends money says so, with the count.

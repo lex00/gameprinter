@@ -12,6 +12,56 @@
 // take no press while it is (sentWhy). The words of a button that spends
 // money are made here too (paidLabel), with the count of calls it makes.
 
+// The pose workspace (GitHub issue 115, landing 3): its address, and the
+// status the rail shows for each pose.
+
+/** The address of the pose workspace for `theme`: the list of its poses,
+ *  one pose open (`pose`), or its PROMPTS list (`prompts`). A query on the
+ *  mechanic page's own address, so a reload stays where it was and the
+ *  browser's back and forward go between poses. */
+export function poseAddress(theme, pose = null, prompts = false) {
+  const q = new URLSearchParams({ page: "poses" });
+  if (theme) q.set("look", theme);
+  if (prompts) q.set("prompts", "1");
+  else if (pose) q.set("pose", pose);
+  return `?${q}`;
+}
+
+/** What an address's query asks of the pose workspace: {page (it is the
+ *  workspace's), look, pose, prompts}. */
+export function poseRoute(search) {
+  const q = new URLSearchParams(search);
+  const prompts = q.get("prompts") === "1";
+  return { page: q.get("page") === "poses", look: q.get("look") ?? "", pose: prompts ? null : q.get("pose") || null, prompts };
+}
+
+/** The rail's filter: each choice by its key and its words. */
+export const POSE_FILTERS = [["all", "ALL POSES"], ["open", "OPEN"], ["approved", "APPROVED"], ["older", "OLDER WORDS"], ["making", "MAKING"]];
+
+/** A pose's status on the rail, from its line of api/poses (`p`) and the
+ *  cells of approved poses made with older words than their layers hold
+ *  (`older`): {key, word, tone}, the tone a tag's of ui.css. Being made
+ *  wins, since that is what changes next. */
+export function poseStatus(p, older = new Set()) {
+  if (p?.making) return { key: "making", word: "MAKING", tone: "work" };
+  if (p?.approved && older.has(p.cell)) return { key: "older", word: "OLDER WORDS", tone: "warn" };
+  if (p?.approved) return { key: "approved", word: "APPROVED", tone: "ok" };
+  return { key: "open", word: "OPEN", tone: "" };
+}
+
+/** Whether a pose of `status` shows under the rail's `filter`. A pose made
+ *  with older words is approved too. */
+export function inFilter(status, filter) {
+  return filter === "all" || !filter || status.key === filter || (filter === "approved" && status.key === "older");
+}
+
+/** How many times larger than the game a pose `h` pixels tall is drawn in
+ *  a stage `stage` pixels tall: 4, the editor's own scale, or less where 4
+ *  would not fit. */
+export function stageScale(h, stage) {
+  return h > 0 && stage > 0 ? Math.min(4, stage / h) : 4;
+}
+
 /** Why a control that adds the reference `tag` takes no press while the
  *  reference is sent: there is one way to take it off. */
 export function sentWhy(tag) {

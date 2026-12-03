@@ -33,8 +33,13 @@
       <button type="button" id="record-seal" class="btn quiet" hidden title="Keeps this recording as a held-out run: sealed, so no worker or agent ever sees it, and scored on the model on the scoreboard (docs/sealed.md). Record a whole level from its start for it">STOP AND SEAL</button>
       <span id="rec-to" title="The quest-log row a recording goes to: RECORD INTO THIS ROW on another row changes it"></span>
       <button type="button" id="follow-on" class="btn toggle on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
-      <button type="button" id="poses-open" class="btn" title="The pose editor: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve">POSES</button>
-      <button type="button" id="prompts-open" class="btn" title="The theme's pose prompts in layers: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</button>
+      <!-- The pose workspace (pose-editor.js): a window of its own, this
+           page at ?page=poses. On the screen page POSES and PROMPTS are
+           links to it; there they go between its poses and its PROMPTS
+           list, and SEE IN GAME comes back here. -->
+      <a id="pose-see" class="btn pose-nav pose-only" href="?" title="Back to the screen page, the game shown in this theme's pictures. Nothing changes">SEE IN GAME</a>
+      <a id="poses-open" class="btn pose-nav" href="?page=poses" title="The pose workspace, a page of its own: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve. Opening changes nothing">POSES</a>
+      <a id="prompts-open" class="btn pose-nav" href="?page=poses&amp;prompts=1" role="button" aria-pressed="false" title="The theme's pose prompts in layers, in the pose workspace: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</a>
     </div>
   </header>
   <main>
@@ -64,14 +69,31 @@
       <p id="sprite-runs-says"></p>
       <ol id="sprite-runs-list"></ol>
     </div>
-    <!-- The pose editor (pose-editor.js): a theme's poses, one opened with
-         its original, prompt, candidates and result. -->
+    <!-- The pose workspace (pose-editor.js), shown at ?page=poses alone:
+         three panels that each scroll on their own, in a page that never
+         scrolls. The rail of the theme's poses; the centre, one pose's
+         pictures and the bar that stays; the right, its prompt and its
+         references. -->
     <section id="poses" class="panel" hidden>
-      <p id="pose-says"></p>
-      <ol id="pose-list"></ol>
+      <nav id="pose-rail" class="panel" aria-label="The theme's poses">
+        <div class="panel-head">
+          <label class="pick" title="Which poses the list shows: all of them, or those of one status. It changes only the list">SHOW
+            <select id="pose-filter" class="field" aria-label="Which poses the list shows"></select>
+          </label>
+        </div>
+        <p id="pose-says" aria-live="polite"></p>
+        <ol id="pose-list" class="panel-body"></ol>
+      </nav>
       <div id="pose-panel" hidden>
+       <div id="pose-centre" class="panel">
+        <div id="pose-work" class="panel-body">
         <h3 id="pose-cell"></h3>
-        <figure id="pose-original"><figcaption>THE ORIGINAL, 4X</figcaption><img alt="the original frame at 4x" class="px"><div id="pose-figure-rect" hidden></div></figure>
+        <!-- The original beside the picked candidate at the game's size
+             and as the game draws it, at one height. -->
+        <div id="pose-stage">
+        <figure id="pose-original"><figcaption>THE ORIGINAL</figcaption><img alt="the original frame" class="px"><div id="pose-figure-rect" hidden></div></figure>
+        <figure id="pose-result"><figcaption>THE PICKED ONE AT THE GAME'S SIZE</figcaption></figure>
+        </div>
         <!-- Where the pose's figure is in the original (pose-editor.js,
              drawFigureBox): for a pose whose original also holds something
              the game draws itself. -->
@@ -85,6 +107,18 @@
           <button type="button" id="pose-fb-clear" class="btn quiet" title="Takes the pose's figure box away: the figure is placed by the whole original again. No call is made">CLEAR</button>
           <span id="pose-fb-says" aria-live="polite"></span>
         </div>
+        <!-- Every candidate, in one strip that scrolls sideways. -->
+        <ol id="pose-candidates"></ol>
+        </div>
+        <!-- The bar that stays under the pictures: the models, GENERATE,
+             APPROVE, UNLOCK and the status line. -->
+        <div id="pose-bar">
+          <button type="button" id="pose-generate" class="btn paid" data-paid="GENERATE" title="Keeps this prompt as the pose's and makes the pose again, alone, through gp theme generate: one paid call for each model ticked, in the run's ledger. Its result is a new candidate"><span class="what">GENERATE · 1 CALL</span><span class="sep"> · </span><span class="paid-tab">PAID</span></button>
+          <button type="button" id="pose-approve" class="btn primary" title="Puts the picked candidate into the theme and locks the pose: no later round or fit changes it. No call is made">APPROVE</button>
+          <span id="pose-making" aria-live="polite"></span>
+        </div>
+       </div>
+       <div id="pose-right" class="panel panel-body">
         <!-- The prompt box (pose-editor.js, fitBox and boxSays): prose in a
              proportional font, as tall as its text, with a full-height
              mode, the references it names and its length under it. -->
@@ -99,11 +133,7 @@
           </div>
         </div>
         <p id="pose-refs"></p>
-        <button type="button" id="pose-generate" class="btn paid" data-paid="GENERATE" title="Keeps this prompt as the pose's and makes the pose again, alone, through gp theme generate: one paid call for each model ticked, in the run's ledger. Its result is a new candidate"><span class="what">GENERATE · 1 CALL</span><span class="sep"> · </span><span class="paid-tab">PAID</span></button>
-        <span id="pose-making" aria-live="polite"></span>
-        <ol id="pose-candidates"></ol>
-        <figure id="pose-result"><figcaption>THE PICKED ONE AT THE GAME'S SIZE</figcaption></figure>
-        <button type="button" id="pose-approve" class="btn primary" title="Puts the picked candidate into the theme and locks the pose: no later round or fit changes it. No call is made">APPROVE</button>
+       </div>
       </div>
     </section>
     <!-- The theme's prompt layers (pose-layers.js): every layer with the

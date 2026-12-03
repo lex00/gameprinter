@@ -1934,7 +1934,16 @@ fn poses_route(
         v
     };
     match (method, parts.as_slice()) {
-        ("GET" | "HEAD", [""]) => Response::json(&pose::list(&run)),
+        // The theme's poses. Each says whether this server is making it
+        // now, for the pose workspace's rail (GitHub issue 115, landing 3).
+        ("GET" | "HEAD", [""]) => {
+            let mut v = pose::list(&run);
+            for p in v["poses"].as_array_mut().into_iter().flatten() {
+                let now = p["cell"].as_str().is_some_and(|c| making_now(&run, c));
+                p["making"] = json!(now);
+            }
+            Response::json(&v)
+        }
         // A character's shared words (character-description-in-every-pose):
         // its template, its description, its look anchor and outline, kept
         // once for all its poses.
@@ -6958,6 +6967,40 @@ mod tests {
     /// the pose's references and is taken off by its own change. The
     /// pose's followers are as they were. GitHub issue 114: APPROVE from
     /// the page keeps the recipe with where the picture was pasted.
+    /// GitHub issue 115, landing 3: the pose workspace's rail shows which
+    /// poses are being made, from the list alone.
+    #[test]
+    fn the_pose_list_says_which_poses_this_server_is_making_now() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let making = || -> Vec<(String, bool)> {
+            let (st, b) = get(&srv, "/api/poses?look=chalk");
+            assert_eq!(st, 200);
+            let v: Value = serde_json::from_str(&b).unwrap();
+            v["poses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["cell"].as_str().unwrap().to_owned(),
+                        p["making"].as_bool().expect("each pose says making"),
+                    )
+                })
+                .collect()
+        };
+        let at = |r01: bool, r02: bool| vec![("R01".to_owned(), r01), ("R02".to_owned(), r02)];
+        assert_eq!(making(), at(false, false));
+        making_set(&run, "R02", true);
+        assert_eq!(making(), at(false, true));
+        // A making file left by a server that is gone is not being made.
+        making_set(&run, "R02", false);
+        fs::create_dir_all(making_path(&run, "R01").parent().unwrap()).unwrap();
+        fs::write(making_path(&run, "R01"), r#"{"state":"making"}"#).unwrap();
+        assert_eq!(making(), at(false, false));
+    }
+
     #[test]
     fn a_pose_sends_its_own_picked_picture_as_own_and_approve_keeps_the_recipe() {
         use gp_mcp::pose;

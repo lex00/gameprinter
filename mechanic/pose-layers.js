@@ -266,6 +266,14 @@ async function overview() {
   return r.json().catch(() => ({}));
 }
 
+/** The cells of the approved poses made with older words than a layer
+ *  they use holds now, for the rail's status (none for a theme whose
+ *  prompts aren't in layers). */
+export async function olderCells() {
+  const v = await overview();
+  return (v.layers ?? []).flatMap((row) => row.older ?? []);
+}
+
 /** A change to the open pose's own parts (api/poses/CELL/own), the pose
  *  shown again from the reply. */
 async function own(body) {
@@ -686,7 +694,7 @@ async function restoreLayer(sha256) {
 /** Every layer of the theme with how many poses use it, the approved
  *  poses made with older words than it holds, and the poses that keep a
  *  whole prompt. */
-async function listPrompts(closing = true) {
+export async function listPrompts(closing = true) {
   const says = $("prompts-says"), ol = $("prompts-list");
   if (closing && editing && !editing.cell) closeEditor(true);
   ol.replaceChildren();
@@ -726,10 +734,5 @@ async function listPrompts(closing = true) {
  *  open, render, fetchPose, follow, ticked, says, changed, showPose}). */
 export function init(c) {
   ctx = c;
-  $("prompts-open")?.addEventListener("click", () => {
-    const s = $("prompts");
-    s.hidden = !s.hidden;
-    if (!s.hidden) void listPrompts();
-  });
   window.addEventListener("resize", () => { for (const t of document.querySelectorAll("#pose-layers textarea, #layer-editor textarea")) fit(t); });
 }
