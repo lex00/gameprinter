@@ -78,7 +78,7 @@ Each step but `script` is a pure function in gp: whole-number arithmetic, or f64
 
 | `op` | Fields | Meaning |
 |---|---|---|
-| `key` | `color` (`auto` or `RRGGBB`), `near`, `rim` | Clear the backdrop and make every other pixel solid. `auto` finds it as `gp theme fit` does: the picture's own alpha, else the key colours, else a flood from the edge over the edge's commonest colour, so the same colour inside the object stays. A colour clears every pixel within `near` of it (the distance in RGB; left out, 48), inside the object too. `rim = true` also clears the object's pixels beside the backdrop that are a mix of the two, three pixels deep |
+| `key` | `color` (`auto` or `RRGGBB`), `near`, `rim`, `inside`, `inside_within` | Clear the backdrop and make every other pixel solid. `auto` finds it as `gp theme fit` does: the picture's own alpha, else the key colours, else a flood from the edge over the edge's commonest colour, so the same colour inside the object stays. A colour clears every pixel within `near` of it (the distance in RGB; left out, 48), inside the object too. `rim = true` also clears the object's pixels beside the backdrop that are a mix of the two, three pixels deep. `inside = true`, with `auto`, also clears the backdrop the object encloses: see below |
 | `cut` | `box = [x, y, w, h]` or `object = N` | Crop to a box, which must be inside the picture, or to the N-th object in reading order, from 1. Objects are the solid pixels' 8-connected parts, a part under a fiftieth of the largest dropped; a row is the objects whose rows overlap, read left to right. One of the two |
 | `scale` | `size = [W, H]`, `filter` | Resize: the filters below |
 | `flip` | `across` (`x` left to right, `y` top to bottom) | Mirror |
@@ -111,6 +111,17 @@ A `scale` step's filters, each to exactly `size` but the last:
 | `area_hard` | What `gp theme look cut` shrinks with: one scale both ways to fit `size`, the picture standing on the bottom and centred, so its proportions are kept. A pixel is solid when half its area is the object and takes the mean of the object's pixels only; lone pixels are dropped |
 
 `box`, `bilinear` and `lanczos3` weigh a pixel's colour by its alpha, so a clear pixel's colour never bleeds into a solid one. The weights of `bilinear` and `lanczos3` are rounded to 14 bits, and all the sums after are whole numbers.
+
+A `key` step's flood from the edge stops at the object, so backdrop the object encloses (the gaps between a wheel's spokes, a handle's loop) is not reached and stays solid, in the backdrop's colour. `inside = true` clears it (GitHub issue 119). The order is: the flood; then every solid pixel within `inside_within` of the backdrop's colour is cleared wherever it is; then, with `rim`, the rim's pass over the whole picture as before, so the mixed pixels on a hole's edge go by the rule the outer edge's go by and as deep. Without `rim` a hole's soft edge stays, as the outer one does.
+
+| Field | Meaning |
+|---|---|
+| `inside` | `true` or left out. Left out, the step gives the pixels it gave before the field was. Only with `color = "auto"`: a colour clears inside the object already, by `near`, and a record that has both is a problem `check` names |
+| `inside_within` | The distance in RGB, from 1 to 64; left out, 48, the number `near` has when left out. Only with `inside = true` |
+
+The backdrop's colour is the commonest colour of the picture's edge, each channel taken to 16 levels and then to the middle of its level (`theme_ops::backdrop_of`), so it is up to 8 a channel from the colour painted: for a pure magenta backdrop it is `f808f8`. A model's backdrop drifts inside a hole. A patch of (245, 25, 235) is 22 from that colour and one of (240, 40, 220) is 44, so 48 clears both; a distance of 32 clears the first only and leaves the second to the rim's three passes. A smaller `inside_within` keeps more of an object whose own colour is near the backdrop's: a pink 50 from it is kept at 48. A picture with alpha of its own has no backdrop colour, and `inside` clears nothing in it. On a backdrop that is the sheet's own key, each channel within 24 of `ff00ff`, `auto` cleared such holes before this field, by its rule for the key itself wherever it is.
+
+A gp from before `inside` refuses a record that has it, naming the field (`unknown field`), since a step's table takes no field it does not know. The format is still `gp-element 1`.
 
 A `key` with `rim` and then a `cut` by `object` give what `gp theme look cut --each` cuts, and `scale` with `area_hard` its shrink: those functions are the same code (`theme_ops::cut`, `strip_rim`, `shrink`). What `gp theme look cut` does without `--each`, all the objects cropped together, is not a step yet.
 
@@ -328,6 +339,7 @@ op = "key"
 as = "keyed"
 color = "auto"
 rim = true
+inside = true
 
 [[step]]
 op = "cut"
@@ -359,7 +371,7 @@ min_iou = 800
 max_box_shift = 2
 ```
 
-(`class = "item"` is the skeleton's own, which `gp theme catalogue` reads; `scene`, the words under `[source.own]`, the reference and `[fit]` here were written by hand after; the skeleton's own words are a stub that asks for the thing alone on a flat pure magenta background, which is what `key` clears.) The four steps take no number from a sample: the backdrop is found, the first object cut, scaled into the box and put at the box's place on the canvas. Two results of 200 by 200 and 300 by 260 pixels, the object at other places in each, give the same 32 by 32 picture with the object in the same 16 by 24 box.
+(`class = "item"` is the skeleton's own, which `gp theme catalogue` reads; `scene`, the words under `[source.own]`, the reference and `[fit]` here were written by hand after; the skeleton's own words are a stub that asks for the thing alone on a flat pure magenta background, which is what `key` clears.) The skeleton's `key` step has `inside = true`, which a step does not have unless it is written: a record from before the field builds the bytes it built. The four steps take no number from a sample: the backdrop is found and cleared, with what of it the object encloses, the first object cut, scaled into the box and put at the box's place on the canvas. Two results of 200 by 200 and 300 by 260 pixels, the object at other places in each, give the same 32 by 32 picture with the object in the same 16 by 24 box.
 
 With `--like` the command says the box it took, after the record:
 
@@ -442,6 +454,14 @@ approved: none
 ```
 
 The line under r3 is there for a candidate that is under the record's `[fit]` with its object exactly as wide as the theme's picture's and shorter, or exactly as tall and narrower, when the record's last `fit_box` step is by `box` or `height` (`theme_element_item::stretch_hint`). It names `by = "stretch"` and the ratio the stretch would be, the theme's picture's object over the built one in that direction, so a person can judge whether a stretch that large is wanted. `generate` prints it under such a candidate too, and the JSON has it as the candidate's `hint`. A candidate off in both directions, larger in one, or not under the `[fit]` has no such line, and a record with no `[fit]` marks nothing.
+
+A built candidate that still holds backdrop has a line under it too, whatever its fit (`theme_element_item::backdrop_left`):
+
+```
+      64 backdrop pixels left inside the object: the key step's inside = true clears them
+```
+
+The count is of the solid pixels of the candidate's built outputs within the key step's distance (`inside_within`, or 48) of the backdrop's colour, which is read from the kept picture as the record's first `key` step with `auto` reads it. `generate` prints the line as well, a rebuild prints it for what the steps give now, and the JSON of each has it as the candidate's `backdrop_left`: `pixels`, `within`, `color` and `says`, or null. Where the record's step has `inside = true` already the line says so in other words and names `--rebuild`, since the built picture may be from before the step was changed. An object whose own colour is that near the backdrop's is counted too. A result with alpha of its own, and a record with no `key` step by `auto`, have no such line.
 
 `gp theme element candidates GAME THEME ID --rebuild [--write]` runs the record's steps as they are now on each candidate's kept picture again and measures the fit again, against the theme's picture as it is now, so a changed step is judged on results already paid for. No call is made and no script run. Without `--write` it lists what each line says against what the steps give now and writes nothing. Here the record's `fit_box` step was changed to `by = "stretch"`:
 

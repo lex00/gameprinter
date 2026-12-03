@@ -61,7 +61,8 @@ pub(crate) struct Skeleton {
 
 /// A prompt record's start: words that ask for a flat key-colour backdrop,
 /// and the general steps for an object drawn on one: `key` (the backdrop
-/// found and cleared, with its rim), `cut` (object 1), `fit_box` (the
+/// found and cleared, with its rim and, by `inside = true`, with what of
+/// it the object encloses), `cut` (object 1), `fit_box` (the
 /// object scaled into the box, standing on its bottom row) and `pad` (the
 /// box at its place on the canvas). With `like`, a picture the theme
 /// ships as art.txt names it, the canvas is that picture's size, the box
@@ -93,6 +94,8 @@ pub(crate) fn skeleton(f: &Folders, like: Option<&str>) -> Result<Skeleton> {
             color: "auto".to_owned(),
             near: None,
             rim: true,
+            inside: true,
+            inside_within: None,
         },
         Step::Cut {
             on: String::new(),
@@ -277,6 +280,97 @@ fn stretch_hint(r: &Record, fit: &Fit, built: [i64; 2]) -> Option<String> {
         theirs[1],
         want as f64 / have as f64
     ))
+}
+
+/// Backdrop a candidate's built pictures still hold (GitHub issue 119).
+struct Left {
+    /// The solid pixels within `within` of `color`, over every output.
+    pixels: usize,
+    /// The distance in RGB: the key step's `inside_within`, or what it
+    /// is when the step names none.
+    within: u32,
+    /// The backdrop's colour as the key step takes it from the result.
+    color: [u8; 3],
+    /// The line under the candidate.
+    says: String,
+}
+
+impl Left {
+    fn json(&self) -> serde_json::Value {
+        json!({
+            "pixels": self.pixels,
+            "within": self.within,
+            "color": format!("{:02x}{:02x}{:02x}", self.color[0], self.color[1], self.color[2]),
+            "says": self.says,
+        })
+    }
+}
+
+/// What to say under a built candidate that still holds backdrop: solid
+/// pixels of its built pictures within the key step's distance of the
+/// backdrop's colour, which is read from `result`, the picture the model
+/// sent, as the record's first `key` step with `auto` reads it
+/// ([`theme_ops::backdrop_of`]). They are what the flood from the rim
+/// did not reach, the backdrop the object encloses, so the fault is
+/// named without the picture being looked at. None when there are none,
+/// for a record with no such step, and for a result with alpha of its
+/// own, which has no backdrop colour.
+fn backdrop_left(r: &Record, result: &Rgba, built: &[&Rgba]) -> Option<Left> {
+    let (inside, within) = r.steps.iter().find_map(|s| match s {
+        Step::Key {
+            color,
+            inside,
+            inside_within,
+            ..
+        } if color == "auto" => Some((*inside, inside_within.unwrap_or(element::KEY_INSIDE))),
+        _ => None,
+    })?;
+    let color = theme_ops::backdrop_of(result)?;
+    let pixels: usize = built
+        .iter()
+        .map(|p| theme_ops::backdrop_left(p, color, within))
+        .sum();
+    if pixels == 0 {
+        return None;
+    }
+    let says = if inside {
+        format!(
+            "{} within {within} of the backdrop's colour {:02x}{:02x}{:02x} in what was built, though the key step has inside = true: `gp theme element candidates --rebuild` builds it again if the step was changed since; else a later step mixed them, or they are the object's own colour",
+            plural(pixels, "solid pixel is", "solid pixels are"),
+            color[0],
+            color[1],
+            color[2]
+        )
+    } else {
+        format!(
+            "{} left inside the object: the key step's inside = true clears {}",
+            plural(pixels, "backdrop pixel", "backdrop pixels"),
+            if pixels == 1 { "it" } else { "them" }
+        )
+    };
+    Some(Left {
+        pixels,
+        within,
+        color,
+        says,
+    })
+}
+
+/// [`backdrop_left`] for a candidate as it is kept: its picture from the
+/// kept folder and its built outputs from beside it. None when either is
+/// not there.
+fn left_of(src: &Path, r: &Record, c: &Candidate) -> Option<Left> {
+    if c.outputs.is_empty() {
+        return None;
+    }
+    let dir = element::built_dir(src, &r.id, &c.sha256);
+    let built: Vec<Rgba> = c
+        .outputs
+        .iter()
+        .filter_map(|o| Rgba::load(&dir.join(&o.file)).ok())
+        .collect();
+    let result = Rgba::load(&element::kept_path(src, &c.sha256)).ok()?;
+    backdrop_left(r, &result, &built.iter().collect::<Vec<_>>())
 }
 
 /// [`stretch_hint`] for a candidate as its line keeps it, the object's
@@ -821,7 +915,14 @@ pub(crate) fn generate(
     }
     let mut json = plan;
     json["dry_run"] = json!(false);
-    json["candidates"] = json!(made);
+    json["candidates"] = made
+        .iter()
+        .map(|c| {
+            let mut v = json!(c);
+            v["backdrop_left"] = json!(left_of(&f.src, &r, c).as_ref().map(Left::json));
+            v
+        })
+        .collect();
     json["failed"] = json!(pass.failed);
     json["stopped"] = json!(pass.stopped);
     json["credits_spent"] = json!(spent);
@@ -834,11 +935,12 @@ pub(crate) fn generate(
 
 /// A candidate in one line of a list, and under it, where its fit is
 /// short one way only, the stretch that would fill the box
-/// ([`stretch_hint`]).
+/// ([`stretch_hint`]), and where its built picture still holds backdrop,
+/// how much ([`backdrop_left`]).
 fn candidate_line(src: &Path, r: &Record, c: &Candidate) -> String {
     let kept = element::kept_path(src, &c.sha256).is_file();
     format!(
-        "  r{}  {}  {}  {}  {}  {}\n{}",
+        "  r{}  {}  {}  {}  {}  {}\n{}{}",
         c.round,
         c.model,
         plural(c.credits as usize, "credit", "credits"),
@@ -847,6 +949,9 @@ fn candidate_line(src: &Path, r: &Record, c: &Candidate) -> String {
         built_words(c),
         hint_of(src, r, c)
             .map(|h| format!("      {h}\n"))
+            .unwrap_or_default(),
+        left_of(src, r, c)
+            .map(|l| format!("      {}\n", l.says))
             .unwrap_or_default()
     )
 }
@@ -925,13 +1030,17 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
                 continue;
             }
         };
-        let built = Rgba::from_png(&bytes)
-            .map_err(|e| format!("the result is no PNG gp reads: {e}"))
-            .and_then(|img| build_from(&r, &img));
+        let result =
+            Rgba::from_png(&bytes).map_err(|e| format!("the result is no PNG gp reads: {e}"));
+        let built = result
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|img| build_from(&r, img));
         let mut n = c.clone();
         (n.outputs, n.not_built, n.fit) = (Vec::new(), String::new(), None);
         let mut pngs: Vec<(String, Vec<u8>)> = Vec::new();
         let mut hint = None;
+        let mut backdrop = None;
         match &built {
             Ok(pics) => {
                 for (file, pic) in pics {
@@ -947,6 +1056,9 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
                 hint = n.fit.as_ref().and_then(|fit| {
                     let b = solid_box(&pics.iter().find(|p| p.0 == fit.file)?.1);
                     stretch_hint(&r, fit, [b[2], b[3]])
+                });
+                backdrop = result.as_ref().ok().and_then(|img| {
+                    backdrop_left(&r, img, &pics.iter().map(|p| &p.1).collect::<Vec<_>>())
                 });
             }
             Err(e) => n.not_built.clone_from(e),
@@ -983,12 +1095,16 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
         if let Some(h) = &hint {
             text.push_str(&format!("      {h}\n"));
         }
+        if let Some(l) = &backdrop {
+            text.push_str(&format!("      {}\n", l.says));
+        }
         rows.push(json!({
             "sha256": c.sha256, "round": c.round,
             "state": if same { "unchanged" } else { "changed" },
             "was": {"outputs": c.outputs, "not_built": c.not_built, "fit": c.fit},
             "now": {"outputs": n.outputs, "not_built": n.not_built, "fit": n.fit},
             "hint": hint,
+            "backdrop_left": backdrop.as_ref().map(Left::json),
         }));
         if write && !same {
             for (file, png) in &pngs {
@@ -1073,6 +1189,7 @@ pub(crate) fn candidates(
             v["kept"] = json!(element::kept_path(&f.src, &c.sha256).is_file());
             v["approved"] = json!(approved.as_deref() == Some(c.sha256.as_str()));
             v["hint"] = json!(hint_of(&f.src, &r, c));
+            v["backdrop_left"] = json!(left_of(&f.src, &r, c).as_ref().map(Left::json));
             v
         })
         .collect();
@@ -1528,7 +1645,7 @@ mod tests {
         for want in [
             "kind = \"prompt\"\nmodel = \"seedream5.5\"\n",
             "prompt = \"unknown\"\ncall = \"unknown\"\nresult = \"unknown\"\n",
-            "[[step]]\nop = \"key\"\nas = \"keyed\"\ncolor = \"auto\"\nrim = true\n",
+            "[[step]]\nop = \"key\"\nas = \"keyed\"\ncolor = \"auto\"\nrim = true\ninside = true\n\n",
             "[[step]]\nop = \"cut\"\nas = \"object\"\nobject = 1\n",
             "[[step]]\nop = \"fit_box\"\nas = \"boxed\"\nsize = [16, 24]\nby = \"box\"\nstand = \"bottom\"\n",
             "[[step]]\nop = \"pad\"\nas = \"placed\"\nsize = [32, 32]\nat = [8, 8]\n",
@@ -2042,7 +2159,7 @@ mod tests {
             )
             .unwrap();
             let got = Rgba::load(&sheet).unwrap();
-            let keyed = theme_ops::key(&raw, None, theme_ops::KEY_NEAR, true);
+            let keyed = theme_ops::key(&raw, None, theme_ops::KEY_NEAR, true, None);
             // The lifted fit, laid as the paste lays it: from the box's
             // left less the overhang, never left of the sheet.
             let (small, dx, dy) =
@@ -2359,6 +2476,144 @@ mod tests {
             o.text
         );
         assert_eq!(o.text.matches("stretch").count(), 0, "{}", o.text);
+    }
+
+    /// The record's `key` step with `inside` set to `on`.
+    fn set_inside(f: &Folders, on: bool) {
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        for s in &mut r.steps {
+            if let Step::Key { inside, .. } = s {
+                *inside = on;
+            }
+        }
+        element::write(&f.src, &r).unwrap();
+    }
+
+    const LEFT: &str = "      64 backdrop pixels left inside the object: the key step's inside = true clears them\n";
+
+    /// GitHub issue 119: a result whose object encloses backdrop (a 30
+    /// by 30 hole in a 60 by 90 object, on a model's magenta that is off
+    /// the sheet's key) built by a record whose key step has no `inside`
+    /// keeps the hole solid, 8 by 8 of the built 16 by 24, and the
+    /// candidate's line says how many pixels and what clears them, in
+    /// generate's report and in the list, text and JSON. A result with no
+    /// hole has no such line. With `inside = true` in the record a
+    /// rebuild clears the hole, the fit is measured on what is left, and
+    /// the line is gone. The record `new` writes has `inside = true`, and
+    /// the same result built by it has no such line from the start.
+    #[test]
+    fn a_candidate_that_still_holds_backdrop_is_told_so_and_inside_clears_it() {
+        let ground = [255, 30, 255, 255];
+        let holed = || {
+            let mut img = boxed(200, 200, ground, [20, 30, 60, 90], BROWN);
+            for y in 60..90 {
+                for x in 35..65 {
+                    img.set(x, y, ground);
+                }
+            }
+            img.png()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        set_inside(&f, false);
+        let text = fs::read_to_string(element::record_path(&f.src, "barrel")).unwrap();
+        assert!(!text.contains("inside"), "{text}");
+        let (client, _said) = service(vec![holed(), result(200, 200, [20, 30, 60, 90], BROWN)]);
+        let o = generate(&f, &ask(&run, 2, false), &paths(d.path()), Some(&client)).unwrap();
+        let all = element::candidates(&f.src, "barrel");
+        assert_eq!(all.len(), 2);
+        let sha = element::sha_of(&holed());
+        let with_hole = all.iter().find(|c| c.sha256 == sha).unwrap();
+        let line = format!(
+            "  r{}  seedream5.5  2 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n{LEFT}",
+            with_hole.round,
+            short(&sha)
+        );
+        let l = candidates(&f, "barrel", false, false).unwrap();
+        for text in [&o.text, &l.text] {
+            assert!(text.contains(&line), "{text}");
+            assert_eq!(text.matches("backdrop").count(), 1, "{text}");
+        }
+        for json in [&o.json, &l.json] {
+            let listed = json["candidates"].as_array().unwrap();
+            assert_eq!(listed.len(), 2);
+            for c in listed {
+                if c["sha256"] == sha.as_str() {
+                    assert_eq!(
+                        c["backdrop_left"],
+                        json!({"pixels": 64, "within": 48, "color": "f818f8", "says": LEFT.trim()})
+                    );
+                } else {
+                    assert!(c["backdrop_left"].is_null(), "{c}");
+                }
+            }
+        }
+        // The built picture: the box whole and solid, the hole in it the
+        // backdrop's colour.
+        let built = element::built_dir(&f.src, "barrel", &sha).join("art/barrel.png");
+        let before = Rgba::load(&built).unwrap();
+        assert_eq!(solid_box(&before), [8, 8, 16, 24]);
+        assert_eq!(before.get(8 + 4, 8 + 8), ground);
+        assert_eq!(before.get(8 + 11, 8 + 15), ground);
+        assert_eq!(before.get(8 + 3, 8 + 8), BROWN);
+        // The record changed to clear inside: until a rebuild the built
+        // picture is the old one, and the line says so in other words.
+        set_inside(&f, true);
+        let stale = candidates(&f, "barrel", false, false).unwrap();
+        assert!(!stale.text.contains(LEFT), "{}", stale.text);
+        assert!(
+            stale.text.contains("      64 solid pixels are within 48 of the backdrop's colour f818f8 in what was built, though the key step has inside = true: `gp theme element candidates --rebuild` builds it again if the step was changed since; "),
+            "{}",
+            stale.text
+        );
+        // A rebuild: the hole clear, the fit measured without it, no line.
+        let dry = candidates(&f, "barrel", true, false).unwrap();
+        assert!(
+            dry.text.contains(&format!(
+                "  r{}  {}  was built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n      now built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 0.833\n",
+                with_hole.round,
+                short(&sha)
+            )),
+            "{}",
+            dry.text
+        );
+        assert!(
+            dry.text.contains("1 changed, 1 unchanged, 0 left\n"),
+            "{}",
+            dry.text
+        );
+        assert_eq!(dry.text.matches("backdrop").count(), 0, "{}", dry.text);
+        for row in dry.json["candidates"].as_array().unwrap() {
+            assert!(row["backdrop_left"].is_null(), "{row}");
+        }
+        assert_eq!(Rgba::load(&built).unwrap().pixels, before.pixels);
+        candidates(&f, "barrel", true, true).unwrap();
+        let after = Rgba::load(&built).unwrap();
+        assert_eq!(solid_box(&after), [8, 8, 16, 24]);
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let hole = (12..20).contains(&x) && (16..24).contains(&y);
+                let want = if hole { [0; 4] } else { before.get(x, y) };
+                assert_eq!(after.get(x, y), want, "{x},{y}");
+            }
+        }
+        let l = candidates(&f, "barrel", false, false).unwrap();
+        assert_eq!(l.text.matches("backdrop").count(), 0, "{}", l.text);
+        assert!(l.text.contains("iou 0.833"), "{}", l.text);
+        // The record as `new` writes it clears the hole from the start.
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        let (client, _said) = service(vec![holed()]);
+        let o = generate(&f, &ask(&run, 1, false), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.text.matches("backdrop").count(), 0, "{}", o.text);
+        assert!(o.text.contains("iou 0.833"), "{}", o.text);
+        assert!(o.json["candidates"][0]["backdrop_left"].is_null());
+        assert_eq!(
+            Rgba::load(&element::built_dir(&f.src, "barrel", &sha).join("art/barrel.png"))
+                .unwrap()
+                .pixels,
+            after.pixels
+        );
     }
 
     /// `candidates --rebuild` runs the record's steps as they are now on

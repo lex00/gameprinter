@@ -372,6 +372,15 @@ pub struct Layer {
     pub hole: bool,
 }
 
+/// How near the backdrop's colour a pixel a `key` step's `inside` clears
+/// is when the step names no `inside_within`: a distance in RGB, the one
+/// a `key` step with a colour clears by everywhere when it names no `near`.
+pub const KEY_INSIDE: u32 = 48;
+
+/// The largest `inside_within`: the distance at which `rim` takes a pixel
+/// beside the backdrop.
+pub const KEY_INSIDE_MAX: u32 = 64;
+
 /// One step, of a closed set. `on` is the picture it takes (left out: the
 /// step before's result, the source's for the first), `as` the name its
 /// result goes by for a later step or an output.
@@ -379,7 +388,9 @@ pub struct Layer {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
     /// Clear the backdrop: `color` is `auto` (found by a flood from the
-    /// rim) or `RRGGBB`; `rim` also takes the mixed pixels of the edge.
+    /// rim) or `RRGGBB`; `rim` also takes the mixed pixels of the edge;
+    /// `inside` also takes the backdrop the object encloses, which the
+    /// flood does not reach.
     Key {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         on: String,
@@ -392,6 +403,20 @@ pub enum Step {
         near: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rim: bool,
+        /// With `auto`: after the flood, every pixel within
+        /// `inside_within` of the backdrop's colour is cleared wherever
+        /// it is, so a hole the object encloses is clear too, and `rim`
+        /// then takes the hole's mixed edge as it takes the outer one.
+        /// Left out: off, and the step gives what it gave before the
+        /// field was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inside: bool,
+        /// How near the backdrop's colour a pixel `inside` clears is, as
+        /// a distance in RGB (left out: [`KEY_INSIDE`], 48), from 1 to
+        /// [`KEY_INSIDE_MAX`]. A smaller one keeps more of an object whose
+        /// own colour is near the backdrop's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inside_within: Option<u32>,
     },
     /// Crop: a box `[x, y, w, h]`, or the N-th object in reading order
     /// from 1. One of the two.
@@ -768,10 +793,31 @@ fn step_problems(
             _ => out.extend(takes(s.on(), "`on`")),
         }
         match s {
-            Step::Key { color, .. } if color != "auto" && !color_ok(color) => {
-                out.push(format!(
-                    "{here}: its color is {color:?}, not `auto` or RRGGBB"
-                ));
+            Step::Key {
+                color,
+                inside,
+                inside_within,
+                ..
+            } => {
+                if color != "auto" && !color_ok(color) {
+                    out.push(format!(
+                        "{here}: its color is {color:?}, not `auto` or RRGGBB"
+                    ));
+                }
+                if *inside && color != "auto" {
+                    out.push(format!(
+                        "{here}: `inside` is for `color = \"auto\"`: with a colour, `near` clears inside the object already"
+                    ));
+                }
+                match inside_within {
+                    Some(_) if !*inside => out.push(format!(
+                        "{here}: `inside_within` is given without `inside = true`"
+                    )),
+                    Some(n) if *n == 0 || *n > KEY_INSIDE_MAX => out.push(format!(
+                        "{here}: its inside_within is {n}, not from 1 to {KEY_INSIDE_MAX}"
+                    )),
+                    _ => {}
+                }
             }
             Step::Cut { rect, object, .. } => match (rect, object) {
                 (Some(_), Some(_)) | (None, None) => {
@@ -1382,6 +1428,8 @@ fn samples() -> Vec<Record> {
                     color: "auto".into(),
                     near: None,
                     rim: true,
+                    inside: false,
+                    inside_within: None,
                 },
                 Step::Cut {
                     on: "keyed".into(),
@@ -1583,6 +1631,8 @@ fn samples() -> Vec<Record> {
                             color: "ff00ff".into(),
                             near: Some(32),
                             rim: false,
+                            inside: false,
+                            inside_within: None,
                         },
                         Step::Scale {
                             on: String::new(),
@@ -1690,6 +1740,84 @@ mod tests {
         }
         let e = from_text(&text.replace(height, &height.replace("height", "fill"))).unwrap_err();
         assert!(e.contains("fill"), "{e}");
+    }
+
+    /// GitHub issue 119: a key step's `inside` and `inside_within` are
+    /// written as read, a record without them is written without them,
+    /// and a bad value is refused: `inside` that is no true or false and an
+    /// `inside_within` that is no number by the value and the step (the
+    /// reader names no field for a value of the wrong kind), and by name a
+    /// field beside it this gp does not know (what a
+    /// gp from before `inside` says of a record that has it),
+    /// `inside_within` of 0 or over the largest, `inside_within` alone,
+    /// and `inside` with a colour.
+    #[test]
+    fn a_key_steps_inside_round_trips_and_a_bad_value_is_refused_by_name() {
+        let plain = "op = \"key\"\nas = \"keyed\"\ncolor = \"auto\"\nrim = true\n\n";
+        let text = samples()
+            .iter()
+            .map(|r| to_text(r).unwrap())
+            .find(|t| t.contains(plain))
+            .expect("a sample with a key step by auto");
+        assert!(!text.contains("inside"), "{text}");
+        let with = |more: &str| text.replace(plain, &format!("{}\n{more}\n\n", plain.trim_end()));
+        let key_of = |r: &Record| {
+            r.steps.iter().find_map(|s| match s {
+                Step::Key {
+                    inside,
+                    inside_within,
+                    ..
+                } => Some((*inside, *inside_within)),
+                _ => None,
+            })
+        };
+        assert_eq!(key_of(&from_text(&text).unwrap()), Some((false, None)));
+        for (more, want) in [
+            ("inside = true", (true, None)),
+            ("inside = true\ninside_within = 20", (true, Some(20))),
+            ("inside = true\ninside_within = 64", (true, Some(64))),
+        ] {
+            let other = with(more);
+            let r = from_text(&other).unwrap();
+            assert_eq!(key_of(&r), Some(want), "{more}");
+            assert_eq!(problems(&r), Vec::<String>::new(), "{more}");
+            assert_eq!(to_text(&r).unwrap(), other, "{more}");
+        }
+        // `inside = false` reads, and is written as the record without it.
+        let off = from_text(&with("inside = false")).unwrap();
+        assert_eq!(to_text(&off).unwrap(), text);
+        for (more, word) in [
+            ("inside = \"yes\"", "string \"yes\", expected a boolean"),
+            ("inside = 1", "integer `1`, expected a boolean"),
+            (
+                "inside = true\ninside_within = \"tight\"",
+                "string \"tight\"",
+            ),
+            ("inside = true\ninside_near = 20", "inside_near"),
+        ] {
+            let e = from_text(&with(more)).unwrap_err();
+            assert!(e.contains(word), "{more}: {e}");
+        }
+        let said = |more: &str| problems(&from_text(&with(more)).unwrap()).join("\n");
+        for (more, want) in [
+            (
+                "inside = true\ninside_within = 0",
+                "its inside_within is 0, not from 1 to 64",
+            ),
+            (
+                "inside = true\ninside_within = 65",
+                "its inside_within is 65, not from 1 to 64",
+            ),
+            (
+                "inside_within = 20",
+                "`inside_within` is given without `inside = true`",
+            ),
+        ] {
+            assert!(said(more).contains(want), "{more}: {}", said(more));
+        }
+        let colour = with("inside = true").replace("color = \"auto\"", "color = \"ff00ff\"");
+        let e = problems(&from_text(&colour).unwrap()).join("\n");
+        assert!(e.contains("`inside` is for `color = \"auto\"`"), "{e}");
     }
 
     /// A file that is not a record is refused with the field named, and

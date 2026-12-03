@@ -13,7 +13,7 @@
 //!
 //! | Step | Function | What |
 //! |---|---|---|
-//! | `key` | [`key`] | The backdrop cleared: found as `gp theme fit` finds it (`auto`), or every pixel within `near` of a colour; `rim` also clears the mixed pixels at the edge ([`strip_rim`]) |
+//! | `key` | [`key`] | The backdrop cleared: found as `gp theme fit` finds it (`auto`), or every pixel within `near` of a colour; `inside` also clears the backdrop the object encloses; `rim` also clears the mixed pixels at the edge ([`strip_rim`]) |
 //! | `cut` | [`cut_box`], [`cut_object`] | A box, or the N-th object in reading order ([`objects`]: 8-connected parts, a part under a fiftieth of the largest dropped) |
 //! | `scale` | [`scale`] | `nearest`, `box`, `bilinear`, `lanczos3` to exactly the size; `area_hard` is [`shrink`] |
 //! | `flip` | [`flip`], [`flip_y`] | Mirrored |
@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use gp_mcp::element::{Across, Filter, FitBy, SOURCE, Stand, Step};
+use gp_mcp::element::{Across, Filter, FitBy, KEY_INSIDE, SOURCE, Stand, Step};
 use gp_theme::color::Rgb;
 use gp_theme::pix::Rgba;
 
@@ -307,7 +307,25 @@ pub(crate) fn color(s: &str) -> Result<[u8; 4], String> {
 /// the object pixels beside the backdrop that are a mix of the two
 /// ([`strip_rim`]). With `rim` and no colour, or the colour and `near`
 /// 48, this is the first half of [`cut`].
-pub(crate) fn key(img: &Rgba, color: Option<[u8; 3]>, near: u32, rim: bool) -> Rgba {
+///
+/// `inside` is a distance, and None gives what this gave before it was
+/// (GitHub issue 119). The flood stops at the object, so backdrop the
+/// object encloses (the gaps between a wheel's spokes, a handle's loop)
+/// stays solid. With a distance, after the flood and before the rim,
+/// every solid pixel within it of the backdrop's colour
+/// ([`backdrop_of`]) is cleared wherever it is; the rim's pass then runs
+/// over the whole picture as it does without, so the mixed pixels on a
+/// hole's edge go as the outer edge's do, by the same rule and as deep.
+/// Without `rim` a hole's soft edge stays, as the outer one does. A
+/// picture with alpha of its own has no backdrop colour and `inside`
+/// clears nothing in it.
+pub(crate) fn key(
+    img: &Rgba,
+    color: Option<[u8; 3]>,
+    near: u32,
+    rim: bool,
+    inside: Option<u32>,
+) -> Rgba {
     let (mut clear, bg) = match color {
         Some(k) => {
             let mut out = img.clone();
@@ -321,18 +339,44 @@ pub(crate) fn key(img: &Rgba, color: Option<[u8; 3]>, near: u32, rim: bool) -> R
             }
             (out, Some(k))
         }
-        None => {
-            let alpha = img.pixels.iter().any(|p| p[3] < 128);
-            (
-                clear_background(img),
-                if alpha { None } else { edge_color(img) },
-            )
-        }
+        None => (clear_background(img), backdrop_of(img)),
     };
+    if let (Some(within), Some(bg)) = (inside, bg) {
+        let within = i32::try_from(within).unwrap_or(i32::MAX).min(442);
+        for p in &mut clear.pixels {
+            if p[3] >= 128 && near_color(*p, bg, within) {
+                *p = [0; 4];
+            }
+        }
+    }
     if let (true, Some(bg)) = (rim, bg) {
         strip_rim(&mut clear, bg);
     }
     clear
+}
+
+/// The backdrop's colour as a `key` step with `auto` takes it for its rim
+/// and its `inside`: the commonest colour of the picture's edge
+/// ([`edge_color`]: each channel to 16 levels, then the middle of its
+/// level, so up to 8 a channel from the colour painted). None for a
+/// picture with alpha of its own, whose backdrop is its clear pixels.
+pub(crate) fn backdrop_of(img: &Rgba) -> Option<[u8; 3]> {
+    if img.pixels.iter().any(|p| p[3] < 128) {
+        None
+    } else {
+        edge_color(img)
+    }
+}
+
+/// How many solid pixels of a built picture are within `within` of a
+/// backdrop's colour (the distance in RGB): backdrop the steps left in.
+pub(crate) fn backdrop_left(built: &Rgba, bg: [u8; 3], within: u32) -> usize {
+    let within = i32::try_from(within).unwrap_or(i32::MAX).min(442);
+    built
+        .pixels
+        .iter()
+        .filter(|p| p[3] >= 128 && near_color(**p, bg, within))
+        .count()
 }
 
 /// The picture's objects in reading order, each cropped to its outline:
@@ -934,8 +978,11 @@ pub(crate) fn run_with(
                 color: c,
                 near,
                 rim,
+                inside,
+                inside_within,
                 ..
             } => {
+                let inside = inside.then(|| inside_within.unwrap_or(KEY_INSIDE));
                 let k = match c.as_str() {
                     "auto" => None,
                     c => {
@@ -943,7 +990,13 @@ pub(crate) fn run_with(
                         Some([r, g, b])
                     }
                 };
-                key(taken().map_err(here)?, k, near.unwrap_or(KEY_NEAR), *rim)
+                key(
+                    taken().map_err(here)?,
+                    k,
+                    near.unwrap_or(KEY_NEAR),
+                    *rim,
+                    inside,
+                )
             }
             Step::Cut { rect, object, .. } => {
                 let img = taken().map_err(here)?;
@@ -1064,7 +1117,7 @@ mod tests {
             &[W, R, R, [200, 0, 0, 90], W],
             &[W, W, W, W, W],
         ]);
-        let by_colour = key(&img, Some([255, 255, 255]), 48, false);
+        let by_colour = key(&img, Some([255, 255, 255]), 48, false, None);
         assert_eq!(
             rows(&by_colour),
             [
@@ -1076,7 +1129,7 @@ mod tests {
             ]
         );
         // A `near` under the pocket's distance from white leaves it.
-        let tight = key(&img, Some([255, 255, 255]), 5, false);
+        let tight = key(&img, Some([255, 255, 255]), 5, false, None);
         assert_eq!(tight.get(2, 2), near_white);
         assert_eq!(tight.get(0, 0), O);
         // The flood from the edge: the pocket is not reached.
@@ -1087,7 +1140,7 @@ mod tests {
             &[W, R, R, R, W],
             &[W, W, W, W, W],
         ]);
-        let auto = key(&solid, None, 48, false);
+        let auto = key(&solid, None, 48, false, None);
         assert_eq!(
             rows(&auto),
             [
@@ -1112,11 +1165,217 @@ mod tests {
                 soft.set(x, y, R);
             }
         }
-        let kept = key(&soft, None, 48, false);
+        let kept = key(&soft, None, 48, false, None);
         assert_eq!(opaque_box(&kept), Some([2, 2, 7, 7]));
-        let rimless = key(&soft, None, 48, true);
+        let rimless = key(&soft, None, 48, true, None);
         assert_eq!(opaque_box(&rimless), Some([3, 3, 6, 6]));
         assert!(rimless.pixels.iter().all(|p| *p == O || *p == R));
+    }
+
+    /// An 11 by 11 picture of a ring on a flat backdrop: the backdrop on
+    /// the outer row, a green band two wide, then inside it a row of
+    /// `soft` (the hole's edge as a model paints it, half the band's
+    /// colour and half the backdrop's) round 3 by 3 of the backdrop.
+    /// `at` says what each place holds: 0 outside, 1 the band, 2 the soft
+    /// row, 3 the hole.
+    fn ring(at: impl Fn(u8) -> [u8; 4]) -> Rgba {
+        let mut img = Rgba::new(11, 11);
+        for y in 0..11u32 {
+            for x in 0..11u32 {
+                let d = x.min(y).min(10 - x).min(10 - y);
+                img.set(x, y, at(d.min(4) as u8));
+            }
+        }
+        img
+    }
+
+    const BAND: [u8; 4] = [0, 120, 0, 255];
+
+    /// GitHub issue 119: the flood from the rim stops at the object, so
+    /// the backdrop a ring encloses stays solid; with `inside` it is
+    /// cleared, and `rim` then takes the hole's soft edge as it takes the
+    /// outer one. On a model's magenta (off the sheet's key, so the
+    /// wherever-it-is rule for the exact key does not take it) and on
+    /// white, which is the plain flood. A step without the field gives
+    /// the pixels it gave before, by `key` and by a record's step.
+    #[test]
+    fn key_with_inside_clears_the_backdrop_a_ring_encloses_and_without_it_is_as_it_was() {
+        let magenta = [255, 30, 255, 255];
+        for (ground, soft) in [(magenta, [128, 75, 128, 255]), (W, [128, 188, 128, 255])] {
+            let painted = |hole: [u8; 4], edge: [u8; 4]| {
+                ring(|d| match d {
+                    0 => O,
+                    1 | 2 => BAND,
+                    3 => edge,
+                    _ => hole,
+                })
+            };
+            let img = ring(|d| match d {
+                0 => ground,
+                1 | 2 => BAND,
+                3 => soft,
+                _ => ground,
+            });
+            // Without the field: only what the flood reaches is clear,
+            // with the rim and without, and the hole is the backdrop.
+            let before = painted(ground, soft);
+            for rim in [false, true] {
+                assert_eq!(rows(&key(&img, None, KEY_NEAR, rim, None)), rows(&before));
+            }
+            assert_eq!(before.get(5, 5), ground);
+            // With it and no rim the hole is clear and its soft row
+            // stays; with the rim the soft row goes too and the band is
+            // whole.
+            let holed = key(&img, None, KEY_NEAR, false, Some(KEY_INSIDE));
+            assert_eq!(rows(&holed), rows(&painted(O, soft)));
+            let clean = key(&img, None, KEY_NEAR, true, Some(KEY_INSIDE));
+            assert_eq!(rows(&clean), rows(&painted(O, O)));
+            assert_eq!(
+                clean.pixels.iter().filter(|p| **p == BAND).count(),
+                9 * 9 - 5 * 5
+            );
+            assert!(clean.pixels.iter().all(|p| *p == O || *p == BAND));
+            // What is left of the backdrop, counted as a candidate's
+            // line counts it.
+            let bg = backdrop_of(&img).unwrap();
+            assert_eq!(backdrop_left(&before, bg, KEY_INSIDE), 9);
+            assert_eq!(backdrop_left(&clean, bg, KEY_INSIDE), 0);
+            // A record's step: without the field the same pixels as
+            // before it was, with it the clear hole.
+            let step = |inside: bool, inside_within: Option<u32>| Step::Key {
+                on: String::new(),
+                name: "keyed".into(),
+                color: "auto".into(),
+                near: None,
+                rim: true,
+                inside,
+                inside_within,
+            };
+            let built = |s: Step| run(&[s], Some(&img), &Pictures::new()).unwrap()["keyed"].clone();
+            assert_eq!(rows(&built(step(false, None))), rows(&before));
+            assert_eq!(rows(&built(step(true, None))), rows(&clean));
+            // A distance under the hole's own from the edge's colour
+            // (the edge's colour is the middle of a level of 16, so the
+            // painted backdrop is up to 8 a channel from it) clears none.
+            assert_eq!(rows(&built(step(true, Some(4)))), rows(&before));
+        }
+        // A picture with alpha of its own has no backdrop colour: the
+        // hole it paints solid stays.
+        let cut_out = ring(|d| match d {
+            0 => O,
+            1 | 2 => BAND,
+            _ => magenta,
+        });
+        assert_eq!(backdrop_of(&cut_out), None);
+        assert_eq!(
+            rows(&key(&cut_out, None, KEY_NEAR, true, Some(KEY_INSIDE))),
+            rows(&cut_out)
+        );
+    }
+
+    /// `inside` goes by its distance: a patch of the object's own colour
+    /// 50 from the backdrop's, which the flood would take if it reached
+    /// it, is kept at the 48 a step has when it names none, and cleared
+    /// only by a step that asks for 51 or more.
+    #[test]
+    fn inside_leaves_the_objects_own_colour_that_is_outside_its_distance() {
+        let magenta = [255, 30, 255, 255];
+        let pink = [248, 74, 248, 255];
+        let mut img = fill([9, 9], magenta);
+        for y in 1..8 {
+            for x in 1..8 {
+                let patch = (3..6).contains(&x) && (3..6).contains(&y);
+                img.set(x, y, if patch { pink } else { BAND });
+            }
+        }
+        assert_eq!(backdrop_of(&img), Some([248, 24, 248]));
+        assert!(!near_color(pink, [248, 24, 248], 50));
+        assert!(near_color(pink, [248, 24, 248], 51));
+        let plain = key(&img, None, KEY_NEAR, true, None);
+        assert_eq!(opaque_box(&plain), Some([1, 1, 8, 8]));
+        assert_eq!(plain.get(4, 4), pink);
+        assert_eq!(plain.pixels.iter().filter(|p| **p == pink).count(), 9);
+        let kept = key(&img, None, KEY_NEAR, true, Some(KEY_INSIDE));
+        assert_eq!(rows(&kept), rows(&plain));
+        let eaten = key(&img, None, KEY_NEAR, true, Some(51));
+        assert_eq!(eaten.pixels.iter().filter(|p| **p == pink).count(), 0);
+        assert_eq!(eaten.get(4, 4), O);
+        assert_eq!(eaten.pixels.iter().filter(|p| **p == BAND).count(), 40);
+    }
+
+    /// The case the issue was seen on, made up: a flat pure magenta
+    /// backdrop, a dark brown object 11 by 11, and inside it 7 by 7 of
+    /// backdrop as a model leaves it between two dark parts: a soft row
+    /// against the brown, then a row of the far end of the drift (240,
+    /// 40, 220), then 3 by 3 of its middle (245, 25, 235). None of it is
+    /// the sheet's exact key, so nothing clears it without `inside`. The
+    /// middle is 22 from the backdrop's colour and the far end 44, so 32
+    /// clears only the middle and leaves the rest to the rim's three
+    /// passes, which do not reach the soft row's corners; the 48 a step
+    /// has when it names none clears both and the rim then takes the
+    /// whole soft row. The brown is whole either way.
+    #[test]
+    fn inside_at_its_own_distance_clears_a_drifted_patch_between_dark_parts() {
+        let brown = [60, 35, 20, 255];
+        let (mid, far, soft) = (
+            [245, 25, 235, 255],
+            [240, 40, 220, 255],
+            [154, 22, 134, 255],
+        );
+        let mut img = fill([13, 13], [255, 0, 255, 255]);
+        for y in 1..12u32 {
+            for x in 1..12u32 {
+                let d = x.min(y).min(12 - x).min(12 - y);
+                img.set(
+                    x,
+                    y,
+                    match d {
+                        1 | 2 => brown,
+                        3 => soft,
+                        4 => far,
+                        _ => mid,
+                    },
+                );
+            }
+        }
+        let bg = backdrop_of(&img).unwrap();
+        assert_eq!(bg, [248, 8, 248]);
+        for (p, first) in [(mid, 22), (far, 44)] {
+            assert!(!near_color(p, bg, first - 1), "{p:?}");
+            assert!(near_color(p, bg, first), "{p:?}");
+        }
+        let count = |img: &Rgba, c: [u8; 4]| img.pixels.iter().filter(|p| **p == c).count();
+        let other = |img: &Rgba| {
+            img.pixels
+                .iter()
+                .filter(|p| p[3] != 0 && **p != brown)
+                .count()
+        };
+        // Without `inside` the 49 pixels stay, with the rim too.
+        let plain = key(&img, None, KEY_NEAR, true, None);
+        assert_eq!((count(&plain, brown), other(&plain)), (72, 49));
+        // At 32 and no rim only the middle goes.
+        let tight = key(&img, None, KEY_NEAR, false, Some(32));
+        assert_eq!(
+            (count(&tight, mid), count(&tight, far), count(&tight, soft)),
+            (0, 16, 24)
+        );
+        // At 32 the rim then works inward three deep and stops short.
+        let tight = key(&img, None, KEY_NEAR, true, Some(32));
+        assert_eq!((count(&tight, brown), other(&tight)), (72, 4));
+        assert_eq!(tight.get(3, 3), soft);
+        // At the step's own distance both go, and the rim takes the
+        // soft row whole.
+        assert_eq!(KEY_INSIDE, 48);
+        let own = key(&img, None, KEY_NEAR, false, Some(KEY_INSIDE));
+        assert_eq!(
+            (count(&own, mid), count(&own, far), count(&own, soft)),
+            (0, 0, 24)
+        );
+        let clean = key(&img, None, KEY_NEAR, true, Some(KEY_INSIDE));
+        assert_eq!((count(&clean, brown), other(&clean)), (72, 0));
+        assert_eq!(backdrop_left(&plain, bg, KEY_INSIDE), 25);
+        assert_eq!(backdrop_left(&clean, bg, KEY_INSIDE), 0);
     }
 
     /// The moved cut is the key and the objects together: `gp theme look
@@ -1128,7 +1387,7 @@ mod tests {
         for k in [None, Some([255, 255, 255])] {
             let whole = cut(&img, k, true);
             assert_eq!(whole.len(), 2);
-            let keyed = key(&img, k, KEY_NEAR, true);
+            let keyed = key(&img, k, KEY_NEAR, true, None);
             assert_eq!(objects(&keyed), whole);
             for (n, want) in whole.iter().enumerate() {
                 assert_eq!(&cut_object(&keyed, n as u32 + 1).unwrap(), want);
@@ -1150,7 +1409,7 @@ mod tests {
         let e = cut_box(&img, [2, 2, 2, 1]).unwrap_err();
         assert_eq!(e, "the box 2,2 2x1 is not inside the picture, which is 3x3");
         assert!(cut_box(&img, [0, 0, 0, 1]).is_err());
-        let keyed = key(&sheet(), None, KEY_NEAR, false);
+        let keyed = key(&sheet(), None, KEY_NEAR, false, None);
         // The blue one is higher and its rows overlap the red one's, so
         // they are one row of objects, read left to right.
         let first = cut_object(&keyed, 1).unwrap();
