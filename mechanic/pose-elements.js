@@ -100,7 +100,47 @@ export function pickDefault(v) {
  *  record's steps built of it, else what the model made. */
 export function candidatePicture(c, output = null) {
   if (c?.not_built || !(c?.outputs ?? []).length) return { rest: `/${c?.sha256}.png`, more: "" };
-  return { rest: `/built/${c.sha256}.png`, more: output ? `&output=${encodeURIComponent(output)}` : "" };
+  // A nudge builds the same candidate's outputs again: the built picture's
+  // own hash keeps the browser from showing the one before it.
+  const built = (c.outputs.find((o) => o.file === output) ?? c.outputs[0])?.sha256;
+  const t = c.nudge && built ? `&t=${built.slice(0, 12)}` : "";
+  return { rest: `/built/${c.sha256}.png`, more: `${output ? `&output=${encodeURIComponent(output)}` : ""}${t}` };
+}
+
+/** One press of a nudge button in pixels of the output: one pixel of the
+ *  game's own picture, when the record knows it, else one. */
+export function nudgeStep(o) {
+  const g = o?.original?.size?.[0];
+  const w = o?.size?.[0];
+  return g && w ? Math.max(1, Math.round(w / g)) : 1;
+}
+
+/** The scale one SMALLER or BIGGER press takes off or puts on, in percent. */
+export const NUDGE_SCALE_STEP = 2;
+
+/** The nudge a press makes of the candidate's: `what` is left, right, up,
+ *  down, smaller, bigger or reset. The whole nudge, as the route takes it. */
+export function nudged(c, what, step) {
+  const n = { by: [...(c?.nudge?.by ?? [0, 0])], scale: c?.nudge?.scale ?? 100 };
+  if (what === "left") n.by[0] -= step;
+  else if (what === "right") n.by[0] += step;
+  else if (what === "up") n.by[1] -= step;
+  else if (what === "down") n.by[1] += step;
+  else if (what === "smaller") n.scale = Math.max(25, n.scale - NUDGE_SCALE_STEP);
+  else if (what === "bigger") n.scale = Math.min(400, n.scale + NUDGE_SCALE_STEP);
+  else if (what === "reset") return { by: [0, 0], scale: 100 };
+  return n;
+}
+
+/** The line under the nudge buttons, in the game's pixels. */
+export function nudgeWords(c, step) {
+  const n = c?.nudge;
+  if (!c) return "Pick a candidate to nudge it.";
+  if (!n) return `Round ${c.round} is where the record's steps put it. A press moves it one game pixel, or scales it ${NUDGE_SCALE_STEP}%; APPROVE takes it as nudged.`;
+  const g = (v) => (v % step === 0 ? String(v / step) : (v / step).toFixed(1));
+  const side = (v, neg, pos) => (v ? `${g(Math.abs(v))} ${v < 0 ? neg : pos}` : "");
+  const moved = [side(n.by[0], "left", "right"), side(n.by[1], "up", "down")].filter(Boolean).join(" and ");
+  return `Round ${c.round} is nudged${moved ? ` ${moved} (game pixels)` : ""}${n.scale !== 100 ? `${moved ? "," : ""} at ${n.scale}%` : ""}. APPROVE takes it as nudged.`;
 }
 
 /** Why APPROVE can't be pressed, or "" when it can: `v` is api/elements/
@@ -238,6 +278,8 @@ let all = null, railOpen = false, onlyNoModel = false;
 // The element open, its last reply, the candidate picked and the output
 // shown.
 let open = null, shown = null, picked = null, output = null;
+// A nudge on its way to the server: the buttons wait for its reply.
+let nudging = false;
 
 const api = (rest = "", more = "") => `api/elements${rest}?look=${encodeURIComponent(ed.theme())}${more}`;
 const says = (text) => { $("element-says").textContent = text; };
@@ -408,6 +450,32 @@ function drawOriginal(v, o) {
   }
 }
 
+/** The nudge buttons for the picked candidate (GitHub issue 142). */
+function drawNudge(v) {
+  const bar = $("element-nudge");
+  const c = (v.candidates ?? []).find((x) => x.sha256 === picked);
+  bar.hidden = v.kind !== "prompt" || !c || !pickable(c);
+  const o = (v.outputs ?? []).find((x) => x.file === output) ?? v.outputs?.[0];
+  $("element-nudge-says").textContent = nudgeWords(c, nudgeStep(o));
+  for (const b of bar.querySelectorAll("button")) b.disabled = nudging || v.making?.state === "making" || (b.dataset.nudge === "reset" && !c?.nudge);
+}
+
+/** One press: the whole nudge posted, the element drawn again from the reply. */
+async function nudge(what) {
+  const c = (shown?.candidates ?? []).find((x) => x.sha256 === picked);
+  if (!open || !c || nudging) return;
+  const o = (shown.outputs ?? []).find((x) => x.file === output) ?? shown.outputs?.[0];
+  nudging = true;
+  drawNudge(shown);
+  const v = await post("nudge", { sha256: c.sha256, ...nudged(c, what, nudgeStep(o)) });
+  nudging = false;
+  if (v) {
+    render(v);
+    const g = v.nudged_now?.grown;
+    says(g ? `The border grew ${g.grow.map((n, i) => (n ? `${n} game pixel${n === 1 ? "" : "s"} ${["left", "up", "right", "down"][i]}` : "")).filter(Boolean).join(" and ")} to keep the nudged picture whole: ${g.size[0]} by ${g.size[1]} now, and art.txt places it to match.` : "");
+  } else if (shown) drawNudge(shown);
+}
+
 /** GENERATE and APPROVE as they stand for the reply and the pick. */
 function drawBar(v) {
   const prompt = v.kind === "prompt";
@@ -488,6 +556,7 @@ function render(v) {
     ol.append(li);
   }
   $("element-none").hidden = v.kind !== "prompt" || (v.candidates ?? []).length > 0;
+  drawNudge(v);
   // The words, for a prompt record: the box keeps what the person typed
   // through a reply that brings the same record again.
   const words = $("element-words");
@@ -616,6 +685,7 @@ export function init(editor) {
     });
   }
   $("element-close").addEventListener("click", () => void visit(null));
+  for (const b of $("element-nudge").querySelectorAll("button[data-nudge]")) b.addEventListener("click", () => void nudge(b.dataset.nudge));
   $("element-generate").addEventListener("click", async () => {
     if (!open || shown?.kind !== "prompt") return;
     says("starting...");

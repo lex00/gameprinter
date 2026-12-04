@@ -890,6 +890,28 @@ sha256 = "5b8f95f6f1f42b84e9a620d77c2674e2e7cf4286d1dbb5f25cbf31921988af2c"
 
 A candidate whose kept picture is gone can't be approved. When the approved one's picture is deleted later, `check` says so and the picture is classed by its hash: `barrel: can't be built: its approved candidate's picture is gone: .../elements/kept/SHA.png is not there, and gp makes no call to get it again`.
 
+### `gp theme element nudge`
+
+`gp theme element nudge GAME THEME ID --candidate SHA|rN [--by DX,DY] [--scale PERCENT] [--write]` moves and scales one candidate by hand, with no call (GitHub issue 142). The candidate is built again from its kept picture by the record's steps, and then each output is nudged on its own canvas: its solid pixels' box (alpha 128 or more) is scaled `--scale` percent about the box's middle by `gp theme fit`'s area averaging, and the whole picture is moved `--by` pixels of the output, x right and y down. What goes past an edge is cut off. The nudge given is the whole of it, not a step from the one the candidate has, and `--by 0,0 --scale 100` takes it away. The scale is from 25% to 400%, and a move at most 4096 pixels either way.
+
+Without `--write` it lists the outputs it would build. With it the nudge is kept on the candidate's line in `ID.candidates.jsonl`:
+
+```json
+{"sha256":"e6946cb3...","round":24,"model":"seedream5.5",...,"nudge":{"by":[-4,0],"scale":100}}
+```
+
+and its built pictures in `elements/built/ID/SHA/` are written again. The record and the theme are not changed. `approve` builds the candidate with its nudge and writes it to the record's source:
+
+```toml
+[source.nudge]
+by = [-4, 0]
+scale = 100
+```
+
+and the record's `build` applies it to each output after the steps, so the approved file is built again from the record alone. A candidate nudged after it was approved is no longer the approved one: `approve` takes it again. The page's NUDGE buttons (docs/mechanic-page.md) post one press at a time to `POST api/elements/ID/nudge`, which runs this with `--write`.
+
+Tests: `theme_ops::tests::a_nudge_moves_the_picture_and_scales_its_object_about_its_middle`, and `mechanic::elements::tests::a_nudged_candidate_is_built_moved_and_approved_with_its_nudge` (nudged, drawn in place, approved, built again by the record, nudged again and reset, with no call).
+
 ## A prompt record
 
 A made-up one with two outputs, as the format keeps a call and its steps.

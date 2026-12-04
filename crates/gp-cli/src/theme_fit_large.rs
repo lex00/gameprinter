@@ -1768,9 +1768,30 @@ fn fitted_rules(
                 w.get(k + 1).is_some_and(|n| *n == b)
                     && w[..k].iter().any(|p| now.iter().any(|x| x.as_str() == *p))
             };
+            // Only the part's own `pic` line and the `also` lines this fit
+            // writes again: another `also` line of the same part (a guest's
+            // beer in the glass, by hand) stays (owner 2026-12-04: a fit of
+            // one guest took another's beer lines off).
+            // An `also` line this fit copies from the plain name's (the
+            // theme's glass, below) is its own too.
+            let copied = |b: &str| {
+                w.get(k) == Some(&"also")
+                    && b.split_once('@').is_some_and(|(plain, _)| {
+                        let more = w[k + 2..].join(" ");
+                        old.lines().any(|o| {
+                            o.trim_start()
+                                .strip_prefix("also ")
+                                .and_then(|r| r.split_once(char::is_whitespace))
+                                .is_some_and(|(n, m)| n == plain && m.split_whitespace().collect::<Vec<_>>().join(" ") == more)
+                        })
+                    })
+            };
+            let pic = w.get(k) == Some(&"pic");
             if rule.is_some()
-                && (with_of.iter().any(|(b, now)| same(b, now))
-                    || beside.iter().any(|(b, now, _, _)| same(b, now)))
+                && (with_of
+                    .iter()
+                    .any(|(b, now)| same(b, now) && (pic || copied(b)))
+                    || beside.iter().any(|(b, now, _, _)| same(b, now) && pic))
             {
                 continue;
             }
@@ -1780,11 +1801,16 @@ fn fitted_rules(
         // lines go (our picture already holds the same cut, theme_cut),
         // each kept as a note the next fit reads its cut from again (row
         // fit-keeps-cut-rules: a refit lost the glass and tap cuts).
+        // A picture this fit writes only under `#+ with` lines draws only
+        // beside those figures: everywhere else the board's sprite is still
+        // drawn, so its recolor stays a line (a bank's clear-all on the
+        // guests' glass: as a note, every other guest of the bank showed the
+        // board's glass, owner 2026-12-04).
         if let Some(rest) = t.strip_prefix("#+ recolor ")
             && rest
                 .split_whitespace()
                 .next()
-                .is_some_and(|b| drawn.contains_key(b))
+                .is_some_and(|b| drawn.contains_key(b) && !with_of.contains_key(b))
         {
             let note = format!("{FIT_CUT}recolor {}", rest.trim_end());
             if !old.lines().any(|o| o.trim() == note) && !text.lines().any(|o| o == note) {
@@ -3899,6 +3925,69 @@ mod tests {
         assert_eq!(sheets_path(&s, home), p);
         assert_eq!(art_file("frame-1-0.png"), "art/frame-1-0.png");
         assert_eq!(art_file("sprite-cab-4d"), "art/sprite-cab-4d.png");
+    }
+
+    /// A part fitted only under `#+ with` lines (a guest's fist on the
+    /// glass sprite) keeps its bank's clear-all recolor as a line: every
+    /// other guest of the bank still shows the board's sprite there, and the
+    /// note let the board's glass show (owner 2026-12-04).
+    #[test]
+    fn a_part_fitted_under_with_lines_keeps_its_recolor_line() {
+        let clear = "#+ recolor sprite-guest-24@1 1=- 2=- 3=- 4=- 5=- 6=- 7=- 8=- 9=- 10=- 11=- 12=- 13=- 14=- 15=-";
+        let old = format!("gp-art 1\nscale 2\n{clear}\n");
+        let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> =
+            [("sprite-guest-24@1".to_owned(), ([32, 32], [0, 0]))]
+                .into_iter()
+                .collect();
+        let files: BTreeMap<String, String> = drawn
+            .keys()
+            .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+            .collect();
+        let with_of: BTreeMap<String, Vec<String>> = [(
+            "sprite-guest-24@1".to_owned(),
+            vec!["sprite-guest-3d@1".to_owned()],
+        )]
+        .into_iter()
+        .collect();
+        let fitted = fitted_rules(&old, true, 2, &drawn, &files, &with_of, &[], true).unwrap();
+        assert!(fitted.lines().any(|l| l == clear), "{fitted}");
+        assert!(!fitted.contains(FIT_CUT), "{fitted}");
+        assert!(
+            fitted.lines().any(|l| l.starts_with("#+ with sprite-guest-3d@1 pic sprite-guest-24@1 ")),
+            "{fitted}"
+        );
+    }
+
+    /// A refit of a guest whose `#+ with` list names another guest's body
+    /// writes its own lines again (its part's picture, the glass copied from
+    /// the plain `also` line) and leaves the other guest's lines that draw
+    /// other pictures in the same part (his beer, written by hand) as they
+    /// are (owner 2026-12-04: a fit took a guest's beer lines off).
+    #[test]
+    fn a_refit_keeps_another_guests_lines_on_the_same_part() {
+        let beer = "#+ with sprite-guest-31@0 also sprite-guest-24@0 art/drink/beer-6.png 48 32 -32 0 from=0 to=7";
+        let old = format!(
+            "gp-art 1\nscale 2\nalso sprite-guest-24 art/drink/glass.png 48 32 -32 0\n#+ with sprite-guest-31@0 sprite-guest-7e@0 pic sprite-guest-24@0 art/sprite-guest-24-bank0.png 32 32 0 0\n#+ with sprite-guest-31@0 sprite-guest-7e@0 also sprite-guest-24@0 art/drink/glass.png 48 32 -32 0\n{beer}\n"
+        );
+        let drawn: BTreeMap<String, ([u32; 2], [i64; 2])> =
+            [("sprite-guest-24@0".to_owned(), ([32, 32], [0, 0]))]
+                .into_iter()
+                .collect();
+        let files: BTreeMap<String, String> = drawn
+            .keys()
+            .map(|n| (n.clone(), art_file(&n.replace('@', "-bank"))))
+            .collect();
+        let with_of: BTreeMap<String, Vec<String>> = [(
+            "sprite-guest-24@0".to_owned(),
+            vec!["sprite-guest-31@0".to_owned(), "sprite-guest-7e@0".to_owned()],
+        )]
+        .into_iter()
+        .collect();
+        let fitted = fitted_rules(&old, true, 2, &drawn, &files, &with_of, &[], true).unwrap();
+        assert!(fitted.lines().any(|l| l == beer), "{fitted}");
+        let count = |needle: &str| fitted.lines().filter(|l| l.contains(needle)).count();
+        assert_eq!(count("pic sprite-guest-24@0 "), 1, "{fitted}");
+        assert_eq!(count("also sprite-guest-24@0 art/drink/glass.png"), 1, "{fitted}");
     }
 
     /// GitHub issue 137: a fit under a colour bank leaves the code's own

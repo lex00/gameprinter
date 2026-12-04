@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Subcommand, ValueEnum};
 use gp_evidence::Paths;
-use gp_mcp::element::{self, Record, Source, Step};
+use gp_mcp::element::{self, Prompt, Record, Source, Step};
 use gp_present::art::{ArtRules, OnRule};
 use serde::Serialize;
 use serde_json::json;
@@ -572,6 +572,97 @@ pub enum ElementCmd {
         #[arg(long, value_name = "SHA")]
         candidate: Option<String>,
         /// Write the files and the record. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder, in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Move and scale one candidate of a prompt record by hand (GitHub
+    /// issue 142): its outputs are built again by the record's steps and
+    /// then moved --by DX,DY pixels of the output (x right, y down) after
+    /// its solid pixels' box is scaled --scale percent about its middle, on
+    /// a canvas of the output's size, what goes past an edge cut off. The
+    /// nudge given is the whole of it, not a step: --by 0,0 --scale 100
+    /// takes it away. With --write it is kept on the candidate's line, and
+    /// its built pictures are written; APPROVE then carries it to the
+    /// record's source, and the record's build applies it. No call is
+    /// made, and neither the record nor the theme is changed.
+    Nudge {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// The candidate, by its sha256 or the start of it, or `rN` for
+        /// its round.
+        #[arg(long, value_name = "SHA")]
+        candidate: String,
+        /// The move, in pixels of the output: right and down.
+        #[arg(long, value_name = "DX,DY", value_parser = parse_by, allow_hyphen_values = true, default_value = "0,0")]
+        by: [i32; 2],
+        /// The scale of the output's solid pixels' box about its middle,
+        /// in percent.
+        #[arg(long, value_name = "PERCENT", default_value_t = 100)]
+        scale: u32,
+        /// Write the candidate's line and its built pictures. Without it,
+        /// a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder, whose pictures a fit is measured
+        /// against, in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
+    /// Grow a room piece's border (GitHub issue 142): more canvas on each
+    /// side given, in screen pixels, and the rooms place it as much the
+    /// other way, so every pixel drawn stays where the game draws it. It
+    /// changes the record (the `pad` step that makes the output, the
+    /// output's size, its shown-with pictures), art.txt (the piece's
+    /// `stage_piece` size and each `#+ room_at` that places it, a mirrored
+    /// cell mirroring the move) and the theme's file of it, padded, and
+    /// builds each candidate again. --to-fit CANDIDATE grows by what that
+    /// candidate's nudge cuts off. A piece drawn by its size (room_fill,
+    /// room_box, room_run, room_mask), by room_react or under, or in a list
+    /// of pieces is refused. Without --write it says what it would change.
+    Grow {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// The output, as the record names its file (default its first).
+        #[arg(long, value_name = "FILE")]
+        output: Option<String>,
+        /// Screen pixels more on the left.
+        #[arg(long, default_value_t = 0)]
+        left: u32,
+        /// Screen pixels more at the top.
+        #[arg(long, default_value_t = 0)]
+        top: u32,
+        /// Screen pixels more on the right.
+        #[arg(long, default_value_t = 0)]
+        right: u32,
+        /// Screen pixels more at the bottom.
+        #[arg(long, default_value_t = 0)]
+        bottom: u32,
+        /// Grow by what this candidate's nudge cuts off, by its sha256 or
+        /// the start of it, or `rN`, in place of the four sides.
+        #[arg(long, value_name = "SHA", conflicts_with_all = ["left", "top", "right", "bottom"])]
+        to_fit: Option<String>,
+        /// Another theme folder to change the same way (the page's copy).
+        /// Repeatable.
+        #[arg(long, value_name = "DIR")]
+        copy: Vec<PathBuf>,
+        /// Write the changes. Without it, a list only.
         #[arg(long)]
         write: bool,
         /// The theme's source folder, in place of GAME/themes/THEME-src.
@@ -1235,6 +1326,19 @@ fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
     } else {
         theme_ops::run(&r.steps, start.as_ref(), &inputs)
     };
+    // An approved candidate's nudge by hand is applied to each output, as
+    // its candidate's outputs were built (GitHub issue 142).
+    let ran = ran.map(|mut pictures| {
+        if let Source::Prompt(Prompt { nudge: Some(n), .. }) = &r.source {
+            let froms: BTreeSet<&String> = r.outputs.iter().map(|o| &o.from).collect();
+            for from in froms {
+                if let Some(p) = pictures.get_mut(from) {
+                    *p = theme_ops::nudge(p, n.by, n.scale);
+                }
+            }
+        }
+        pictures
+    });
     match ran {
         Err(e) => Build::Failed(e),
         Ok(pictures) => match r.outputs.iter().find(|o| !pictures.contains_key(&o.from)) {
@@ -3429,7 +3533,61 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             theme_dir,
         } => {
             let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            // A candidate nudged past its edge grows the border first.
+            if let (true, Some(c)) = (*write, candidate.as_deref()) {
+                crate::theme_element_grow::grow_to_keep(&f, id, c, &[])?;
+            }
             crate::theme_element_item::approve(&f, id, candidate.as_deref(), *write)
+        }
+        ElementCmd::Grow {
+            game,
+            theme,
+            id,
+            output,
+            left,
+            top,
+            right,
+            bottom,
+            to_fit,
+            copy,
+            write,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            let sides = match to_fit {
+                Some(c) => crate::theme_element_grow::fit_sides(&f, id, c, output.as_deref())?,
+                None => [*left, *top, *right, *bottom],
+            };
+            crate::theme_element_grow::grow(&f, id, output.as_deref(), sides, copy, *write)
+        }
+        ElementCmd::Nudge {
+            game,
+            theme,
+            id,
+            candidate,
+            by,
+            scale,
+            write,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            let mut o = crate::theme_element_item::nudge(
+                &f,
+                id,
+                candidate,
+                element::Nudge { by: *by, scale: *scale },
+                *write,
+            )?;
+            // Past the edge, the border grows to keep it.
+            if *write {
+                if let Some(g) = crate::theme_element_grow::grow_to_keep(&f, id, candidate, &[])? {
+                    o.text.push_str(&g.text);
+                    o.json["grown"] = g.json;
+                }
+            }
+            Ok(o)
         }
         ElementCmd::Original {
             game,
@@ -3527,6 +3685,20 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             Ok(Outcome::ok(json, text))
         }
     }
+}
+
+
+/// `--by DX,DY`: two whole numbers, either may be negative.
+fn parse_by(s: &str) -> Result<[i32; 2], String> {
+    let (x, y) = s
+        .split_once(',')
+        .ok_or_else(|| format!("{s:?} is not DX,DY"))?;
+    let n = |v: &str| {
+        v.trim()
+            .parse::<i32>()
+            .map_err(|_| format!("{v:?} in {s:?} is not a whole number"))
+    };
+    Ok([n(x)?, n(y)?])
 }
 
 #[cfg(test)]
@@ -6184,6 +6356,7 @@ mod tests {
                 own: BTreeMap::new(),
                 layers: Vec::new(),
                 references: Vec::new(),
+                nudge: None,
             }),
             vec![Step::Tile {
                 on: String::new(),

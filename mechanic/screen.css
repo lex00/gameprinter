@@ -437,8 +437,10 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #element-original-why { max-width: 36ch; margin: 4px 0; font-size: 12px; color: var(--gold); }
 #element-refs li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 32ch; }
 #element-send { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-#element-candidates { list-style: none; margin: 8px 0 0; padding: 4px 4px 8px; display: flex; flex-wrap: nowrap; gap: 10px; align-items: flex-start; overflow-x: auto; }
+#element-candidates { list-style: none; margin: 8px 0 0; padding: 4px 4px 8px; display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
 #element-candidates > li { flex: none; font-size: 12px; }
+#element-nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
+#element-nudge-says { flex-basis: 100%; margin: 0; font-size: 12px; }
 #element-candidates .cand { max-width: 220px; margin: 0; }
 #element-candidates .cand img { height: 128px; display: block; }
 #element-prompt { display: block; width: 100%; min-height: 8em; }

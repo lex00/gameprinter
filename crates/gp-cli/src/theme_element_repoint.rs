@@ -954,6 +954,7 @@ mod tests {
                 from: old.clone(),
                 source_sha256: String::new(),
             }],
+            nudge: None,
         });
         let text = element::to_text(&r).unwrap();
         assert_eq!(text.matches(&old).count(), 2);

@@ -249,7 +249,7 @@ pub(crate) fn skeleton(f: &Folders, like: Option<&str>, outline: bool) -> Result
                 source_sha256: String::new(),
             })
             .into_iter()
-            .collect(),
+            .collect(),        nudge: None,
     });
     Ok(Skeleton {
         source,
@@ -505,7 +505,11 @@ fn hint_of(src: &Path, r: &Record, c: &Candidate) -> Option<String> {
 
 /// The record's steps run on one result: each output's picture by file,
 /// in the outputs' order. A script step is not run here.
-pub(crate) fn build_from(r: &Record, result: &Rgba) -> Result<Vec<(String, Rgba)>, String> {
+pub(crate) fn build_from(
+    r: &Record,
+    result: &Rgba,
+    nudge: Option<&element::Nudge>,
+) -> Result<Vec<(String, Rgba)>, String> {
     if r.steps.iter().any(|s| matches!(s, Step::Script { .. })) {
         return Err(
             "it has a script step, and a candidate is built by the closed steps only".to_owned(),
@@ -517,7 +521,13 @@ pub(crate) fn build_from(r: &Record, result: &Rgba) -> Result<Vec<(String, Rgba)
         .map(|o| {
             pictures
                 .get(&o.from)
-                .map(|p| (o.file.clone(), p.clone()))
+                .map(|p| {
+                    let p = match nudge {
+                        Some(n) => theme_ops::nudge(p, n.by, n.scale),
+                        None => p.clone(),
+                    };
+                    (o.file.clone(), p)
+                })
                 .ok_or_else(|| {
                     format!(
                         "output {} is from {:?}, a picture its steps did not make",
@@ -1316,7 +1326,7 @@ pub(crate) fn generate(
         }
         let built = result
             .map_err(|e| format!("the result is no PNG gp reads: {e}"))
-            .and_then(|img| build_from(&r, &img));
+            .and_then(|img| build_from(&r, &img, None));
         let (mut outputs, mut not_built, mut fit) = (Vec::new(), String::new(), None);
         match &built {
             Ok(pics) => {
@@ -1399,6 +1409,12 @@ pub(crate) fn generate(
         .map(|c| {
             let mut v = json!(c);
             v["backdrop_left"] = json!(left_of(&f.src, &r, c).as_ref().map(Left::json));
+            // What its nudge cuts off at the output's border, by side in
+            // screen pixels: what EXTEND THE BORDER grows (issue 142).
+            if c.nudge.is_some() {
+                let file = r.outputs.first().map(|o| o.file.clone()).unwrap_or_default();
+                v["nudge_cut"] = json!(crate::theme_element_grow::cut_of(f, &r, c, &file));
+            }
             v
         })
         .collect();
@@ -1419,13 +1435,16 @@ pub(crate) fn generate(
 fn candidate_line(src: &Path, r: &Record, c: &Candidate) -> String {
     let kept = element::kept_path(src, &c.sha256).is_file();
     format!(
-        "  r{}  {}  {}  {}  {}  {}\n{}{}",
+        "  r{}  {}  {}  {}  {}  {}{}\n{}{}",
         c.round,
         c.model,
         plural(c.credits as usize, "credit", "credits"),
         short(&c.sha256),
         if kept { "picture kept" } else { "PICTURE GONE" },
         built_words(c),
+        c.nudge
+            .map(|n| format!("  nudged {},{} at {}%", n.by[0], n.by[1], n.scale))
+            .unwrap_or_default(),
         hint_of(src, r, c)
             .map(|h| format!("      {h}\n"))
             .unwrap_or_default(),
@@ -1514,7 +1533,7 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
         let built = result
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|img| build_from(&r, img));
+            .and_then(|img| build_from(&r, img, c.nudge.as_ref()));
         let mut n = c.clone();
         (n.outputs, n.not_built, n.fit) = (Vec::new(), String::new(), None);
         let mut pngs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1666,9 +1685,20 @@ pub(crate) fn candidates(
         .map(|c| {
             let mut v = json!(c);
             v["kept"] = json!(element::kept_path(&f.src, &c.sha256).is_file());
-            v["approved"] = json!(approved.as_deref() == Some(c.sha256.as_str()));
+            // The approved one is the record's picture with the record's
+            // nudge: one nudged since is a change APPROVE can take.
+            v["approved"] = json!(
+                approved.as_deref() == Some(c.sha256.as_str())
+                    && matches!(&r.source, Source::Prompt(p) if p.nudge == c.nudge)
+            );
             v["hint"] = json!(hint_of(&f.src, &r, c));
             v["backdrop_left"] = json!(left_of(&f.src, &r, c).as_ref().map(Left::json));
+            // What its nudge cuts off at the output's border, by side in
+            // screen pixels: what EXTEND THE BORDER grows (issue 142).
+            if c.nudge.is_some() {
+                let file = r.outputs.first().map(|o| o.file.clone()).unwrap_or_default();
+                v["nudge_cut"] = json!(crate::theme_element_grow::cut_of(f, &r, c, &file));
+            }
             v
         })
         .collect();
@@ -1705,6 +1735,84 @@ pub(crate) fn candidate_named<'a>(
 /// its call into the record's source. The outputs are built now, from the
 /// kept picture by the record's steps as they are, so what is written is
 /// what `gp theme element check` will build.
+/// Gives one candidate of a prompt record a move and a scale by hand
+/// (GitHub issue 142): its outputs are built again from its kept picture by
+/// the record's steps and then the nudge, and with `write` its line in the
+/// candidates file and its built pictures are written. `nudge` is the whole
+/// nudge, not a step from the one it has: a move of 0,0 at 100% takes it
+/// away. No call is made, and the record and the theme stay as they are:
+/// APPROVE takes the candidate with its nudge.
+pub(crate) fn nudge(
+    f: &Folders,
+    id: &str,
+    candidate: &str,
+    nudge: element::Nudge,
+    write: bool,
+) -> Result<Outcome> {
+    let (r, _) = prompt_record(f, id)?;
+    if let Some(why) = nudge.problem() {
+        bail!("the nudge: {why}");
+    }
+    let all = element::candidates(&f.src, id);
+    let c = candidate_named(&all, id, candidate)?;
+    let kept = element::kept_path(&f.src, &c.sha256);
+    let img = Rgba::load(&kept).map_err(|_| {
+        anyhow!(
+            "candidate r{}'s picture is gone: {} is not there",
+            c.round,
+            kept.display()
+        )
+    })?;
+    let n = nudge.some();
+    let built = build_from(&r, &img, n.as_ref()).map_err(|e| anyhow!("candidate r{}: {e}", c.round))?;
+    let mut now = c.clone();
+    now.outputs.clear();
+    now.not_built.clear();
+    let dir = element::built_dir(&f.src, id, &c.sha256);
+    for (file, pic) in &built {
+        let png = pic.png();
+        if write {
+            let to = dir.join(file);
+            if let Some(d) = to.parent() {
+                fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+            }
+            fs::write(&to, &png).with_context(|| to.display().to_string())?;
+        }
+        now.outputs.push(element::BuiltOutput {
+            file: file.clone(),
+            size: [pic.width, pic.height],
+            sha256: element::sha_of(&png),
+        });
+    }
+    now.fit = fit_of(f, &r, &built);
+    let says = match &n {
+        Some(x) => format!("moved {},{} and scaled {}%", x.by[0], x.by[1], x.scale),
+        None => "no nudge".to_owned(),
+    };
+    let mut text = format!("{id}: candidate r{} {}: {says}\n", c.round, short(&c.sha256));
+    for o in &now.outputs {
+        text.push_str(&format!("  {}: {}x{} {}\n", o.file, o.size[0], o.size[1], short(&o.sha256)));
+    }
+    if write {
+        now = element::set_nudge(&f.src, id, &c.sha256, n, &now).map_err(|e| anyhow!("{e}"))?;
+        text.push_str("written: its line and its built pictures; APPROVE takes it with the nudge\n");
+    } else {
+        text.push_str("nothing was written: give --write\n");
+    }
+    Ok(Outcome::ok(
+        json!({
+            "element": id,
+            "candidate": c.sha256,
+            "round": c.round,
+            "nudge": n,
+            "outputs": now.outputs,
+            "fit": now.fit,
+            "written": write,
+        }),
+        text,
+    ))
+}
+
 pub(crate) fn approve(
     f: &Folders,
     id: &str,
@@ -1740,7 +1848,7 @@ pub(crate) fn approve(
         );
     }
     let img = Rgba::from_png(&bytes).map_err(|e| anyhow!("{}: {e}", kept.display()))?;
-    let built = build_from(&r, &img).map_err(|e| anyhow!("candidate r{}: {e}", c.round))?;
+    let built = build_from(&r, &img, c.nudge.as_ref()).map_err(|e| anyhow!("candidate r{}: {e}", c.round))?;
     if let Some(o) = r.outputs.iter().find(|o| !o.file.ends_with(".png")) {
         bail!(
             "output {} is not a PNG, and an approval writes PNGs",
@@ -1823,6 +1931,7 @@ pub(crate) fn approve(
         },
         layers: c.layers.clone(),
         references: c.references.clone(),
+        nudge: c.nudge,
     });
     new.approved = Some(element::Approved {
         at_ms: now_ms(),
@@ -1840,6 +1949,7 @@ pub(crate) fn approve(
         ("prompt", p.prompt != c.prompt),
         ("call", p.call != c.call),
         ("result", p.result != c.sha256),
+        ("nudge", p.nudge != c.nudge),
     ];
     let changed: Vec<&str> = said.iter().filter(|x| x.1).map(|x| x.0).collect();
     text.push_str(&format!(

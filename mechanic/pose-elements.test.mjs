@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { RAIL_HEAD, ONLY_NO_MODEL, elementAddress, elementRoute, railHead, kindTag, inRail, candidateLine, pickable, pickDefault, candidatePicture, approveWhy, generateBody, placeWords, placeCaption, sendsWords, originalCaption, referenceWhat, sentLine, removeControl, sendControl, wordsDangling, danglingSays } from "./pose-elements.js";
+import { RAIL_HEAD, ONLY_NO_MODEL, elementAddress, elementRoute, railHead, kindTag, inRail, candidateLine, pickable, pickDefault, candidatePicture, nudgeStep, nudged, nudgeWords, NUDGE_SCALE_STEP, approveWhy, generateBody, placeWords, placeCaption, sendsWords, originalCaption, referenceWhat, sentLine, removeControl, sendControl, wordsDangling, danglingSays } from "./pose-elements.js";
 import { poseAddress, poseRoute } from "./pose-refs.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
@@ -198,4 +198,24 @@ test("the page has the panel's parts, the editor hooks the module in, and the se
   // The entries keep classes of their own, so the poses' filter and count
   // leave them be.
   assert.ok(!/className = "[^"]*\brail-(pose|group|remake|other)\b/.test(js));
+});
+
+test("a nudge press moves one game pixel of the output, scales a step, and RESET takes it away", () => {
+  const o = { file: "pieces/cask.png", size: [96, 128], original: { size: [48, 64] } };
+  assert.equal(nudgeStep(o), 2);
+  assert.equal(nudgeStep({ size: [32, 32] }), 1);
+  const c = { sha256: sha("a"), round: 4 };
+  assert.deepEqual(nudged(c, "left", 2), { by: [-2, 0], scale: 100 });
+  const n = { ...c, nudge: { by: [-2, 0], scale: 100 } };
+  assert.deepEqual(nudged(n, "down", 2), { by: [-2, 2], scale: 100 });
+  assert.deepEqual(nudged(n, "bigger", 2), { by: [-2, 0], scale: 100 + NUDGE_SCALE_STEP });
+  assert.deepEqual(nudged(n, "reset", 2), { by: [0, 0], scale: 100 });
+  assert.match(nudgeWords(c, 2), /where the record's steps put it/);
+  assert.match(nudgeWords({ ...c, nudge: { by: [-4, 2], scale: 96 } }, 2), /nudged 2 left and 1 down \(game pixels\), at 96%/);
+  assert.match(nudgeWords(null, 2), /Pick a candidate/);
+});
+
+test("a nudged candidate's built picture is asked for by its own hash", () => {
+  const c = { sha256: sha("a"), outputs: [{ file: "pieces/wall-barrel.png", sha256: sha("e") }], nudge: { by: [2, 0], scale: 100 } };
+  assert.deepEqual(candidatePicture(c, "pieces/wall-barrel.png"), { rest: `/built/${sha("a")}.png`, more: `&output=pieces%2Fwall-barrel.png&t=${sha("e").slice(0, 12)}` });
 });

@@ -466,6 +466,44 @@ pub(crate) fn flip_y(img: &Rgba) -> Rgba {
 
 /// The picture on a clear canvas of `size`, its top left at `at`; what
 /// falls outside the canvas is left off.
+/// A picture nudged by hand (GitHub issue 142, `element::Nudge`): its solid
+/// pixels' box (alpha 128 or more) scaled by `scale` percent about the
+/// box's middle with `area_scale`, then the whole moved `by` pixels, on a
+/// clear canvas of the picture's own size; what goes past an edge is cut
+/// off. A picture with no solid pixel is only moved.
+pub(crate) fn nudge(img: &Rgba, by: [i32; 2], scale: u32) -> Rgba {
+    let (w, h) = (img.width, img.height);
+    let solid: Vec<(u32, u32)> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| img.get(x, y)[3] >= 128)
+        .collect();
+    let scaled = if scale == 100 || solid.is_empty() {
+        img.clone()
+    } else {
+        let [bx, by0, x1, y1] = box_of(&solid);
+        let (bw, bh) = (x1 - bx, y1 - by0);
+        let mut part = Rgba::new(bw, bh);
+        for y in 0..bh {
+            for x in 0..bw {
+                part.set(x, y, img.get(bx + x, by0 + y));
+            }
+        }
+        let nw = ((u64::from(bw) * u64::from(scale) + 50) / 100).max(1) as u32;
+        let nh = ((u64::from(bh) * u64::from(scale) + 50) / 100).max(1) as u32;
+        let big = crate::theme_fit::area_scale(&part, nw, nh);
+        // The middle stays where it was, in doubled units so an odd
+        // difference rounds the same way each time.
+        let cx = 2 * i64::from(bx) + i64::from(bw);
+        let cy = 2 * i64::from(by0) + i64::from(bh);
+        let at = [
+            ((cx - i64::from(nw)).div_euclid(2)) as i32,
+            ((cy - i64::from(nh)).div_euclid(2)) as i32,
+        ];
+        pad(&big, [w, h], at)
+    };
+    pad(&scaled, [w, h], by)
+}
+
 pub(crate) fn pad(img: &Rgba, size: [u32; 2], at: [i32; 2]) -> Rgba {
     let mut out = Rgba::new(size[0], size[1]);
     for y in 0..img.height {
@@ -2008,6 +2046,24 @@ mod tests {
             rows(&lean(&img, -0.5)),
             [vec![R, O], vec![O, G], vec![O, B]]
         );
+    }
+
+    /// `nudge`: a move and a scale by hand, on the picture's own canvas.
+    #[test]
+    fn a_nudge_moves_the_picture_and_scales_its_object_about_its_middle() {
+        let img = pic(&[&[O, O, O, O], &[O, R, R, O], &[O, R, R, O], &[O, O, O, O]]);
+        // Moved one left and one down: the column that goes past the edge is cut off.
+        assert_eq!(
+            rows(&nudge(&img, [-2, 1], 100)),
+            [vec![O, O, O, O], vec![O, O, O, O], vec![R, O, O, O], vec![R, O, O, O]]
+        );
+        // Twice the size about its middle fills the canvas; half is one pixel at its top left of the middle.
+        assert_eq!(rows(&nudge(&img, [0, 0], 200)), vec![vec![R, R, R, R]; 4]);
+        assert_eq!(
+            rows(&nudge(&img, [0, 0], 50)),
+            [vec![O, O, O, O], vec![O, R, O, O], vec![O, O, O, O], vec![O, O, O, O]]
+        );
+        assert_eq!(nudge(&img, [0, 0], 100), img);
     }
 
     /// `pad`: on a clear canvas at an offset, what falls outside left

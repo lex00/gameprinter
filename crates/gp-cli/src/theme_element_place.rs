@@ -278,7 +278,7 @@ pub(crate) fn in_place_with(
                 kept.display()
             )
         })?;
-        let built = crate::theme_element_item::build_from(&r, &img)
+        let built = crate::theme_element_item::build_from(&r, &img, c.nudge.as_ref())
             .map_err(|e| anyhow!("candidate r{}: {e}", c.round))?;
         let pic = built
             .into_iter()
@@ -415,6 +415,7 @@ mod tests {
                 own: Default::default(),
                 layers: Vec::new(),
                 references: Vec::new(),
+                nudge: None,
             }),
             steps: Vec::new(),
             outputs: vec![Output {

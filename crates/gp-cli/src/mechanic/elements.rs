@@ -18,6 +18,8 @@
 //! | `GET api/elements/ID/original-outline.png` | That picture's silhouette, black on white |
 //! | `POST api/elements/ID/references` | One change to what the record's call sends: `{"remove": TAG}`, or `{"output", "orig": BOOL}` or `{"output", "outline": BOOL}` |
 //! | `POST api/elements/ID/generate` | `{"words", "models", "count"}`: `gp theme element generate --yes` |
+//! | `POST api/elements/ID/nudge` | `{"sha256", "by": [DX, DY], "scale": PERCENT}`: `gp theme element nudge --candidate SHA --by DX,DY --scale PERCENT --write` |
+//! | `POST api/elements/ID/grow` | `{"sha256"}`: `gp theme element grow --to-fit SHA --copy PAGECOPY --write` |
 //! | `POST api/elements/ID/approve` | `{"sha256"}`: `gp theme element approve --candidate SHA --write` |
 //!
 //! GENERATE is paid. It is the person's own press: the server refuses a
@@ -786,8 +788,66 @@ pub(crate) fn route_in(
             },
             Err(e) => Response::error(409, &e),
         },
+        ["nudge"] if post => {
+            let b = body();
+            let Some(sha) = b["sha256"].as_str() else {
+                return Response::error(400, "a nudge names its candidate: {\"sha256\", \"by\": [DX, DY], \"scale\": PERCENT}");
+            };
+            let by = |i: usize| b["by"][i].as_i64().and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+            let scale = b["scale"].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(100);
+            let n = element::Nudge { by: [by(0), by(1)], scale };
+            // A nudge past the edge grows the border to keep it.
+            let copies: Vec<PathBuf> = page_theme(paths, f, game, theme).into_iter().collect();
+            let done = item::nudge(f, id, sha, n, true).and_then(|o| {
+                let g = crate::theme_element_grow::grow_to_keep(f, id, sha, &copies)?;
+                Ok((o, g))
+            });
+            match done {
+                Ok((o, g)) => match element::read(&f.src, id) {
+                    Ok(r) => {
+                        let mut v = show(paths, f, game, theme, &r);
+                        let says = match &g {
+                            Some(g) => format!("{}{}", o.text, g.text),
+                            None => o.text.clone(),
+                        };
+                        v["nudged_now"] = json!({"candidate": o.json["candidate"], "nudge": o.json["nudge"], "grown": g.map(|g| g.json), "says": says});
+                        Response::json(&v)
+                    }
+                    Err(e) => Response::error(409, &e),
+                },
+                Err(e) => Response::error(409, &format!("{e:#}")),
+            }
+        }
+        ["grow"] if post => {
+            let b = body();
+            let Some(sha) = b["sha256"].as_str() else {
+                return Response::error(400, "EXTEND THE BORDER names the nudged candidate: {\"sha256\"}");
+            };
+            let copies: Vec<PathBuf> = page_theme(paths, f, game, theme).into_iter().collect();
+            let grown = crate::theme_element_grow::fit_sides(f, id, sha, None)
+                .and_then(|g| crate::theme_element_grow::grow(f, id, None, g, &copies, true));
+            match grown {
+                Ok(o) => match element::read(&f.src, id) {
+                    Ok(r) => {
+                        let mut v = show(paths, f, game, theme, &r);
+                        v["grown_now"] = json!({"grow": o.json["grow"], "size": o.json["size"], "says": o.text});
+                        Response::json(&v)
+                    }
+                    Err(e) => Response::error(409, &e),
+                },
+                Err(e) => Response::error(409, &format!("{e:#}")),
+            }
+        }
         ["approve"] if post => {
             let b = body();
+            // A candidate nudged past its edge grows the border first, so
+            // what is approved is the whole picture.
+            if let Some(sha) = b["sha256"].as_str() {
+                let copies: Vec<PathBuf> = page_theme(paths, f, game, theme).into_iter().collect();
+                if let Err(e) = crate::theme_element_grow::grow_to_keep(f, id, sha, &copies) {
+                    return Response::error(409, &format!("{e:#}"));
+                }
+            }
             match item::approve(f, id, b["sha256"].as_str(), true) {
                 Ok(o) => {
                     let mut v = match element::read(&f.src, id) {
@@ -817,6 +877,20 @@ pub(crate) fn route_in(
 /// when that is another folder than the games checkout's (the staged copy
 /// under `$GP_HOME/work/themes`), so the game shows the approved picture
 /// on its next load. Returns the files copied.
+/// The theme folder the game page plays, when it is another folder than
+/// the games checkout's (the staged copy under `$GP_HOME/work/themes`).
+fn page_theme(paths: &Paths, f: &Folders, game: &str, theme: &str) -> Option<PathBuf> {
+    let page = super::live::own_themes(paths, game)
+        .into_iter()
+        .find(|(id, _)| id == theme)
+        .map(|(_, dir)| dir)?;
+    let same = page
+        .canonicalize()
+        .ok()
+        .is_some_and(|x| f.theme.canonicalize().ok() == Some(x));
+    (!same).then_some(page)
+}
+
 fn to_page_copy(
     paths: &Paths,
     f: &Folders,
@@ -1314,6 +1388,110 @@ mod tests {
         // What it is shown with is still in the record.
         assert_eq!(r.shown_with.len(), 1);
         assert_eq!(posts(), 0, "an approval makes no call");
+        SERVICES.lock().unwrap().retain(|(s, _)| s != &f.src);
+    }
+
+    /// NUDGE (GitHub issue 142): a candidate moved and scaled by hand keeps
+    /// the nudge on its line and its built picture is built with it, in
+    /// place too; APPROVE carries the nudge to the record's source, whose
+    /// build then gives the theme's file as approved; a nudge after that
+    /// is a change APPROVE takes, and RESET takes it away. No call is made.
+    #[test]
+    fn a_nudged_candidate_is_built_moved_and_approved_with_its_nudge() {
+        let d = tempfile::tempdir().unwrap();
+        let f = made_up(d.path());
+        let (client, said) =
+            item::tests::service(vec![boxed(64, 64, MAGENTA, [16, 8, 32, 48], BROWN).png()]);
+        SERVICES
+            .lock()
+            .unwrap()
+            .push((f.src.clone(), client.api.clone()));
+        let (st, v) = post(d.path(), &f, "/wall-barrel/generate", json!({"words": WORDS}));
+        assert_eq!(st, 200, "{v}");
+        let v = made(d.path(), &f, "wall-barrel");
+        let sha = v["candidates"][0]["sha256"].as_str().unwrap().to_owned();
+        let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
+        assert_eq!(posts(), 1);
+        let built = |d: &Path| {
+            Rgba::from_png(&call(d, &f, "GET", &format!("/wall-barrel/built/{sha}.png"), None).body).unwrap()
+        };
+        let was = built(d.path());
+
+        let (st, v) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/nudge",
+            json!({"sha256": sha, "by": [-3, 2], "scale": 100}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["candidates"][0]["nudge"], json!({"by": [-3, 2], "scale": 100}));
+        let now = built(d.path());
+        let solid = |p: &Rgba| (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))).filter(|&(x, y)| p.get(x, y)[3] >= 128).count();
+        // Past the edge, the border grows to keep it: nothing is cut.
+        if v["nudged_now"]["grown"].is_null() {
+            assert_eq!(now, crate::theme_ops::nudge(&was, [-3, 2], 100));
+        } else {
+            assert!(now.width > was.width || now.height > was.height, "{v}");
+            let r = element::read(&f.src, "wall-barrel").unwrap();
+            assert_eq!(r.outputs[0].size, [now.width, now.height]);
+        }
+        assert_eq!(solid(&now), solid(&was), "the nudged picture keeps every pixel");
+        assert_ne!(now, was);
+        // In place, the candidate is drawn as nudged.
+        let place = call(d.path(), &f, "GET", &format!("/wall-barrel/in-place.png?candidate={sha}"), None);
+        assert_eq!(place.status, 200);
+
+        let (st, v) = post(d.path(), &f, "/wall-barrel/approve", json!({"sha256": sha}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["candidates"][0]["approved"], true);
+        let r = element::read(&f.src, "wall-barrel").unwrap();
+        let Source::Prompt(p) = &r.source else {
+            panic!("a prompt record")
+        };
+        assert_eq!(p.nudge, Some(element::Nudge { by: [-3, 2], scale: 100 }));
+        assert_eq!(Rgba::load(&f.theme.join("pieces/wall-barrel.png")).unwrap(), now);
+        // The record's own build gives the approved file again.
+        let b = crate::theme_element::run(
+            &crate::theme_element::ElementCmd::Build {
+                game: "agame".into(),
+                theme: "alook".into(),
+                ids: vec!["wall-barrel".into()],
+                write: false,
+                run_scripts: false,
+                src: Some(f.src.clone()),
+                theme_dir: Some(f.theme.clone()),
+            },
+            &paths(d.path()),
+        )
+        .unwrap();
+        assert_eq!(b.json["equal"], 1, "{}", b.text);
+        assert_eq!(b.json["differ"], 0, "{}", b.text);
+
+        // Nudged again after approval: a change APPROVE can take.
+        let (st, v) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/nudge",
+            json!({"sha256": sha, "by": [-3, 2], "scale": 110}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["candidates"][0]["approved"], false);
+        // RESET: no nudge, the steps' own picture.
+        let (st, v) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/nudge",
+            json!({"sha256": sha, "by": [0, 0], "scale": 100}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["candidates"][0]["nudge"], Value::Null);
+        assert_eq!(solid(&built(d.path())), solid(&was));
+        // Out of range, and no candidate named: refused.
+        let (st, _) = post(d.path(), &f, "/wall-barrel/nudge", json!({"sha256": sha, "scale": 1000}));
+        assert_eq!(st, 409);
+        let (st, _) = post(d.path(), &f, "/wall-barrel/nudge", json!({"by": [1, 0]}));
+        assert_eq!(st, 400);
+        assert_eq!(posts(), 0, "a nudge makes no call");
         SERVICES.lock().unwrap().retain(|(s, _)| s != &f.src);
     }
 

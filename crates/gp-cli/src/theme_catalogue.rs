@@ -1522,6 +1522,7 @@ pub(crate) mod tests {
                 own: BTreeMap::new(),
                 layers: Vec::new(),
                 references: Vec::new(),
+                nudge: None,
             }),
             Vec::new(),
             element::SOURCE,

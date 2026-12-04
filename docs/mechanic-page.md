@@ -1164,6 +1164,19 @@ second until the call ends, and the new candidate is then the one
 picked. gp serve does not move onto a newly published gp while the call
 runs.
 
+NUDGE THE PICKED ONE (`#element-nudge`, GitHub issue 142) moves the
+picked candidate a game pixel LEFT, RIGHT, UP or DOWN, or scales it 2%
+SMALLER or BIGGER about its middle; RESET puts it back. A game pixel is
+the output's width over the width of the game's own picture of it
+(`nudgeStep`): 2 pixels of the cask's 96 by 128 file, whose original is
+48 by 64. Each press posts the whole nudge to `POST
+api/elements/ID/nudge`, which is `gp theme element nudge --write`: the
+candidate's line keeps it and its built pictures are made again, and the
+picture in place, beside the shown-with pictures such as the tap, is
+drawn again from the reply. No call is made. APPROVE then takes the
+candidate as nudged, and the record's build makes it the same way
+(docs/formats/element.md, "gp theme element nudge").
+
 APPROVE (`#element-approve`) posts the picked candidate to
 `POST api/elements/ID/approve`, which is `gp theme element approve
 --candidate SHA --write`: the output and the record are written into
@@ -1866,6 +1879,7 @@ page's do not yet.
 | `GET /api/elements/ID?look=THEME` | One element: the list's fields, `note`, `why_not` (the line for a record no model made), `steps`, `problems`, each output with `sha256`, `feeds`, `shown_with`, `missing` and `placed` (its `stage_piece` name and size and the room rules that name it), `making`, and for a prompt record `prompt` (`words` and where they are kept, `own`, `whole`, `composed`, `parts`, `model`, `ratio`, `quality`, `credits`, `plan_problems`, `references` each with `tag`, `from`, `sha256` and `there`) and `candidates` oldest first (`round`, `model`, `credits`, `sha256`, `kept`: its picture is still there, `approved`, `outputs`, `not_built`, `fit`) |
 | `GET /api/elements/ID/shipped.png`, `/SHA.png`, `/built/SHA.png`, `/ref/TAG`, `/in-place.png` (`?look=THEME`) | An output as the theme ships it (`&output=FILE`, default the first); a candidate as the model made it; a candidate's output as the record's steps built it; a reference's picture; and an output in place, the theme's beside `&candidate=SHA` |
 | `POST /api/elements/ID/generate?look=THEME` | `{words, models, count}`: keeps the words as the record's own and runs `gp theme element generate --yes` (paid) in the background. 404 for an unknown id; 409 for a record no model made, empty words, an element being made, or a plan with problems |
+| `POST /api/elements/ID/nudge?look=THEME` | `{sha256, by: [DX, DY], scale}`: `gp theme element nudge --write`, the whole nudge kept on the candidate's line and its outputs built again; the reply is the element's. 400 with no candidate named, 409 for a scale or move out of range |
 | `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |

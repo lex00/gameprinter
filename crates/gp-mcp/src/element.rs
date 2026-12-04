@@ -242,6 +242,58 @@ pub struct Prompt {
     pub layers: Vec<LayerVersion>,
     #[serde(default, rename = "reference", skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
+    /// The approved candidate's nudge, when it had one: applied to each
+    /// output after the steps, as the candidate's was. Left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<Nudge>,
+}
+
+/// A move and a scale the owner gave a candidate by hand on the page
+/// (GitHub issue 142), applied to each output after the record's steps:
+/// the output's solid pixels' box is scaled by `scale` percent about its
+/// middle, then the whole picture moved `by` pixels of the output (x right,
+/// y down) on a canvas of the same size, what goes past an edge cut off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nudge {
+    #[serde(default)]
+    pub by: [i32; 2],
+    #[serde(default = "full_scale")]
+    pub scale: u32,
+}
+
+fn full_scale() -> u32 {
+    100
+}
+
+/// The smallest and largest a nudge's scale may be, in percent.
+pub const NUDGE_SCALE: (u32, u32) = (25, 400);
+
+/// The furthest a nudge may move a picture, either way, in pixels.
+pub const NUDGE_BY_MAX: i32 = 4096;
+
+impl Nudge {
+    /// None for a nudge that changes nothing.
+    pub fn some(self) -> Option<Self> {
+        (self.by != [0, 0] || self.scale != 100).then_some(self)
+    }
+
+    /// What is wrong with it, if anything.
+    pub fn problem(&self) -> Option<String> {
+        if self.scale < NUDGE_SCALE.0 || self.scale > NUDGE_SCALE.1 {
+            return Some(format!(
+                "its scale is {}%, not from {}% to {}%",
+                self.scale, NUDGE_SCALE.0, NUDGE_SCALE.1
+            ));
+        }
+        if self.by.iter().any(|v| v.abs() > NUDGE_BY_MAX) {
+            return Some(format!(
+                "it moves {},{}: past {NUDGE_BY_MAX} pixels either way",
+                self.by[0], self.by[1]
+            ));
+        }
+        None
+    }
 }
 
 /// One reference a call sent.
@@ -1312,6 +1364,9 @@ pub fn problems(r: &Record) -> Vec<String> {
             said("source.prompt", &p.prompt, false);
             said("source.call", &p.call, false);
             said("source.result", &p.result, true);
+            if let Some(why) = p.nudge.as_ref().and_then(Nudge::problem) {
+                out.push(format!("source.nudge: {why}"));
+            }
             for l in &p.layers {
                 said(
                     &format!("source.layers {:?}'s sha256", l.layer),
@@ -1606,6 +1661,11 @@ pub struct Candidate {
     pub not_built: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
+    /// The owner's move and scale of its outputs by hand (GitHub issue
+    /// 142): its outputs are built with it, and an approval carries it to
+    /// the record's source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<Nudge>,
 }
 
 /// An element's candidates file.
@@ -1670,6 +1730,42 @@ pub fn set_built(src: &Path, id: &str, new: &[Candidate]) -> Result<usize, Strin
         fs::rename(&tmp, &f).map_err(|e| format!("writing {}: {e}", f.display()))?;
     }
     Ok(changed)
+}
+
+/// Gives the candidate `sha` the nudge `nudge` (None: takes it away), and
+/// its `outputs`, `not_built` and `fit` those of `built`. Every other line
+/// keeps its bytes. An error when no line is that candidate's.
+pub fn set_nudge(
+    src: &Path,
+    id: &str,
+    sha: &str,
+    nudge: Option<Nudge>,
+    built: &Candidate,
+) -> Result<Candidate, String> {
+    let f = candidates_path(src, id);
+    let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut out = String::with_capacity(text.len());
+    let mut found = None;
+    for line in text.lines() {
+        match serde_json::from_str::<Candidate>(line) {
+            Ok(was) if was.sha256 == sha && found.is_none() => {
+                let mut c = was;
+                c.nudge = nudge;
+                c.outputs.clone_from(&built.outputs);
+                c.not_built.clone_from(&built.not_built);
+                c.fit.clone_from(&built.fit);
+                out.push_str(&serde_json::to_string(&c).map_err(|e| e.to_string())?);
+                found = Some(c);
+            }
+            _ => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    let c = found.ok_or_else(|| format!("element {id} has no candidate {sha}"))?;
+    let tmp = f.with_extension("jsonl.tmp");
+    fs::write(&tmp, out).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &f).map_err(|e| format!("writing {}: {e}", f.display()))?;
+    Ok(c)
 }
 
 /// Keeps a result as a candidate: its bytes as `elements/kept/SHA.png`
@@ -1754,6 +1850,7 @@ fn samples() -> Vec<Record> {
                         source_sha256: String::new(),
                     },
                 ],
+                nudge: None,
             }),
             steps: vec![
                 Step::Key {

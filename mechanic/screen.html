@@ -189,6 +189,17 @@
             <figure id="element-place"><figcaption id="element-place-says"></figcaption><img alt="the picture in place, the theme's beside the picked candidate" class="px"></figure>
           </div>
           <p id="element-placed"></p>
+          <div id="element-nudge" hidden>
+            <span class="ask">NUDGE THE PICKED ONE</span>
+            <button type="button" class="btn s quiet" data-nudge="left" title="Moves the picked candidate one game pixel left, kept on its line: the picture in place is drawn again. No call is made">LEFT</button>
+            <button type="button" class="btn s quiet" data-nudge="right" title="Moves the picked candidate one game pixel right, kept on its line. No call is made">RIGHT</button>
+            <button type="button" class="btn s quiet" data-nudge="up" title="Moves the picked candidate one game pixel up, kept on its line. No call is made">UP</button>
+            <button type="button" class="btn s quiet" data-nudge="down" title="Moves the picked candidate one game pixel down, kept on its line. No call is made">DOWN</button>
+            <button type="button" class="btn s quiet" data-nudge="smaller" title="Scales the picked candidate's picture 2% smaller about its middle, kept on its line. No call is made">SMALLER</button>
+            <button type="button" class="btn s quiet" data-nudge="bigger" title="Scales the picked candidate's picture 2% bigger about its middle, kept on its line. No call is made">BIGGER</button>
+            <button type="button" class="btn s quiet" data-nudge="reset" title="Puts the picked candidate back where the record's steps put it">RESET</button>
+            <p id="element-nudge-says"></p>
+          </div>
           <ol id="element-candidates"></ol>
           <p id="element-none" hidden>No candidate yet. GENERATE makes one from the words below.</p>
           <div id="element-words" hidden>
