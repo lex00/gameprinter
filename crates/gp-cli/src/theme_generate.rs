@@ -3826,8 +3826,18 @@ fn unlock(run: &Path) {
 }
 
 /// gp itself, for the steps that are other gp commands.
+/// A gp of this build, for a step of the run. It is given the games
+/// checkout this process found (`--games`, $GP_GAMES_DIR, gp serve's), as
+/// $GP_GAMES_DIR: gp serve keeps its `--games` in memory only, and a
+/// `gp theme look piece` started from a server running in another folder
+/// found no games checkout, so took no romset for the game's and cut no
+/// original ("no lifted files", 2026-12-04).
 fn gp() -> Result<Command> {
-    Ok(Command::new(std::env::current_exe()?))
+    let mut c = Command::new(std::env::current_exe()?);
+    if let Some(games) = crate::roms_cmd::games_dir(None) {
+        c.env("GP_GAMES_DIR", games);
+    }
+    Ok(c)
 }
 
 /// The refused slots and the readability verdict of `gp theme check
@@ -5114,6 +5124,22 @@ pub(crate) fn paid_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step's gp is told the games checkout this process found, as gp
+    /// serve's own is told nothing else: the one gp serve was started with.
+    #[test]
+    fn a_steps_gp_is_given_the_games_checkout_found_here() {
+        let games = tempfile::tempdir().unwrap();
+        crate::roms_cmd::serve_games(games.path());
+        let found = crate::roms_cmd::games_dir(None).expect("a games checkout");
+        let c = gp().unwrap();
+        let given = c
+            .get_envs()
+            .find(|(k, _)| *k == "GP_GAMES_DIR")
+            .and_then(|(_, v)| v)
+            .map(PathBuf::from);
+        assert_eq!(given, Some(found));
+    }
 
     /// A cell of one colour bank is shown in another (`gp theme pose sheet
     /// --banks`) by its parts with no bank, then in that one.
