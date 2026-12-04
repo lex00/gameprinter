@@ -190,6 +190,7 @@ function drawRail() {
       const li = card(thumb(p.cell, 48), p.cell, () => void visit(p.cell), { cell: p.cell, of: label, key, other: other ? "1" : "", status: s.key },
         `Open ${p.cell} (${s.word.toLowerCase()}${p.candidates ? `, ${p.candidates} tried` : ""}): its original, its prompt, its candidates and its result. Opening changes nothing.${keptTitle(p)}`);
       li.className = "rail-pose";
+      li.dataset.find = `${p.cell} ${label} ${p.label ?? ""} ${p.pose ?? ""} ${s.word}`.toLowerCase();
       const tag = document.createElement("span");
       tag.className = `tag ${s.tone}`.trim();
       tag.textContent = s.word;
@@ -245,8 +246,27 @@ function markRail() {
     o.setAttribute("aria-expanded", String(otherOpen));
     o.title = `${rest} ${rest === 1 ? "pose" : "poses"} of the game's sprites with no record in this theme's run${filter === "all" ? "" : ", of those the filter shows"}. ${otherOpen ? "Shuts" : "Opens"} them here; nothing changes`;
   }
+  searchRail();
   const word = POSE_FILTERS.find(([k]) => k === filter)?.[1] ?? "";
   if (allPoses.length) say(`${railWords(theme(), rail.counts)}${filter === "all" ? "" : `; ${n} ${word}`}`);
+}
+
+/** The search box over the rail: with words typed, the rail shows every
+ *  pose and picture whose cell, sprite, pose words or name holds each of
+ *  them, whatever is folded, and nothing else. Empty, the rail is as it
+ *  was. */
+function searchRail() {
+  const words = ($("pose-search")?.value ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return;
+  let n = 0;
+  for (const li of $("pose-list").children) {
+    const item = li.classList.contains("rail-pose") || li.classList.contains("rail-element");
+    const hay = item ? (li.dataset.find ?? `${li.textContent} ${li.querySelector("button")?.title ?? ""}`.toLowerCase()) : "";
+    const hit = item && words.every((w) => hay.includes(w));
+    li.hidden = !hit && !li.classList.contains("rail-all");
+    if (hit) n += 1;
+  }
+  $("pose-search-says").textContent = `${n} found`;
 }
 
 /** The models GENERATE can send a pose to; each ticked makes its own
@@ -1348,6 +1368,10 @@ $("prompts-open").addEventListener("click", (ev) => {
 });
 for (const [key, word] of POSE_FILTERS) $("pose-filter").append(new Option(word, key));
 $("pose-filter").addEventListener("change", (ev) => { ev.target.blur(); markRail(); });
+$("pose-search").addEventListener("input", () => {
+  if ($("pose-search").value.trim()) { elements.unfoldAll($("pose-list")); searchRail(); }
+  else { $("pose-search-says").textContent = ""; drawRail(); }
+});
 if (POSE_PAGE) {
   window.addEventListener("popstate", () => void route());
   void route();

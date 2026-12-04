@@ -293,6 +293,7 @@ export function rail(ul) {
     const li = document.createElement("li");
     li.className = "rail-element";
     li.dataset.element = e.id;
+    li.dataset.find = `${e.id} ${e.kind ?? ""} ${e.class ?? ""} ${e.note ?? ""} ${JSON.stringify(e.outputs ?? e.files ?? "")}`.toLowerCase();
     const t = document.createElement("button");
     t.type = "button";
     t.className = "tile";
@@ -315,6 +316,15 @@ export function rail(ul) {
     li.append(t);
     ul.append(li);
   }
+}
+
+/** For the rail's search: every element is in the list, whatever was
+ *  folded or filtered. */
+export function unfoldAll(ul) {
+  if (railOpen && !onlyNoModel) return;
+  railOpen = true;
+  onlyNoModel = false;
+  rail(ul);
 }
 
 /** The panel put away (the address names no element). */

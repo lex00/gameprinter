@@ -81,6 +81,10 @@
             <select id="pose-filter" class="field" aria-label="Which poses the list shows"></select>
           </label>
         </div>
+        <div class="panel-head" id="pose-search-row">
+          <input type="search" id="pose-search" class="field" placeholder="SEARCH: a cell, a sprite, a word" aria-label="Search the sprites and pictures" title="Shows every pose and picture whose cell, sprite name or pose words hold what you type, whatever is folded. It changes only the list">
+          <span id="pose-search-says" aria-live="polite"></span>
+        </div>
         <p id="pose-says" aria-live="polite"></p>
         <ol id="pose-list" class="panel-body"></ol>
       </nav>

@@ -611,3 +611,7 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #prompts[hidden] { display: none; }
 #prompts-whole { margin: 8px 0; }
 #prompts-list .band > .btn { align-self: start; justify-self: start; }
+
+#pose-search-row { gap: 6px; }
+#pose-search { flex: 1; min-width: 0; }
+#pose-search-says { white-space: nowrap; color: var(--muted); }
