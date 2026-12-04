@@ -1847,6 +1847,17 @@ mod tests {
     /// PROBLEM, starts no second one while its listener runs, and starts
     /// it again only an hour after.
     #[test]
+    fn the_games_runners_start_file_is_no_servers_heartbeat() {
+        // trouble-gp-serve-its-runner-last-looked-s-ago-4349a3: it shares
+        // the loop folder with gp serve's runner-PID.json beats.
+        let home = Path::new("/h");
+        let f = runner_started_file(home);
+        assert_eq!(f.parent(), Some(gp_mcp::steps::loop_dir(home).as_path()));
+        let n = f.file_name().unwrap().to_string_lossy();
+        assert!(!gp_mcp::steps::is_beat_name(&n), "{n}");
+    }
+
+    #[test]
     fn gp_serve_starts_the_games_runner_a_job_waits_on() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();

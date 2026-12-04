@@ -1492,8 +1492,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 .starts_with(&trees)
         });
     for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if !(n.starts_with("runner") && n.ends_with(".json")) {
+        if !gp_mcp::steps::is_beat_name(&e.file_name().to_string_lossy()) {
             continue;
         }
         let Some(b) = fs::read(e.path())

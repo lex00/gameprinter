@@ -7,8 +7,12 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Whether process `pid` is running.
+/// Whether process `pid` is running. Pid 0 is none: a record without a pid
+/// reads as 0, and `kill -0 0` asks this process group, which always runs.
 pub fn alive(pid: u64) -> bool {
+    if pid == 0 {
+        return false;
+    }
     if pid == u64::from(std::process::id()) {
         return true;
     }
@@ -177,6 +181,9 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         assert!(!alive(u64::from(pid)));
+        // A record with no pid (trouble-gp-serve-its-runner-last-looked-s-ago-4349a3).
+        assert!(!alive(0));
+        assert!(!alive_since(0, 0));
     }
 
     #[cfg(unix)]

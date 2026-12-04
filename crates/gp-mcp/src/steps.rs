@@ -339,16 +339,26 @@ pub fn beat_file(home: &Path) -> PathBuf {
     loop_dir(home).join(format!("runner-{}.json", std::process::id()))
 }
 
+/// Whether a file of the loop folder named `n` is a server's heartbeat:
+/// `runner-PID.json` ([`beat_file`]), or `runner.json` of a server from
+/// before beats had a pid in their name. Another `runner*.json` there,
+/// such as the games runner's start (gp-cli github_checks.rs), has no pid
+/// and isn't one: read as a beat, its pid 0 passes `kill -0` and health
+/// called it a server stuck since 1970 (trouble-gp-serve-its-runner-last-looked-s-ago-4349a3).
+pub fn is_beat_name(n: &str) -> bool {
+    n == "runner.json"
+        || n.strip_prefix("runner-")
+            .and_then(|r| r.strip_suffix(".json"))
+            .is_some_and(|pid| pid.parse::<u32>().is_ok_and(|pid| pid > 0))
+}
+
 /// Every server's heartbeat on this home.
 fn beats(home: &Path) -> Vec<Value> {
     std::fs::read_dir(loop_dir(home))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("runner") && n.ends_with(".json")
-        })
+        .filter(|e| is_beat_name(&e.file_name().to_string_lossy()))
         .filter_map(|e| std::fs::read(e.path()).ok())
         .filter_map(|b| serde_json::from_slice(&b).ok())
         .collect()
@@ -389,8 +399,7 @@ pub fn clear_ended_beats(home: &Path, now: u64, alive_since: impl Fn(u64, u64) -
         .flatten()
         .flatten()
     {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if !(n.starts_with("runner") && n.ends_with(".json")) {
+        if !is_beat_name(&e.file_name().to_string_lossy()) {
             continue;
         }
         let Some(b) = std::fs::read(e.path())
@@ -673,6 +682,46 @@ mod tests {
         assert!(left("runner-3.json"));
         assert!(left("runner-4.json"));
         assert!(!left("runner.json"));
+    }
+
+    #[test]
+    fn a_runner_file_without_a_pid_in_its_name_is_no_servers_heartbeat() {
+        // trouble-gp-serve-its-runner-last-looked-s-ago-4349a3: another
+        // runner*.json in the loop folder (the games runner's start) was
+        // read as a server's beat, pid 0, and health called it stuck.
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let dir = loop_dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("runner-7.json"),
+            serde_json::json!({"pid": 7, "at_ms": 5, "agent": true}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("runner-games-start.json"), r#"{"started_ms":5}"#).unwrap();
+        std::fs::write(dir.join("runner-7.json.tmp"), "{}").unwrap();
+        let pids: Vec<u64> = beats(home)
+            .iter()
+            .filter_map(|b| b["pid"].as_u64())
+            .collect();
+        assert_eq!(pids, [7]);
+        assert_eq!(beats(home).len(), 1);
+        assert!(is_beat_name("runner-7.json"));
+        assert!(is_beat_name("runner.json"));
+        for n in [
+            "runner-games-start.json",
+            "runner-0.json",
+            "runner-.json",
+            "runner-7x.json",
+            "runner-7.json.tmp",
+            "runners.json",
+        ] {
+            assert!(!is_beat_name(n), "{n}");
+        }
+        // Clearing ended beats leaves it alone too.
+        clear_ended_beats(home, 10 * ENDED_BEAT_KEPT_MS, |_, _| false);
+        assert!(dir.join("runner-games-start.json").exists());
+        assert!(!dir.join("runner-7.json").exists());
     }
 
     #[test]

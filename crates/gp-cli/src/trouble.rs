@@ -661,10 +661,7 @@ pub(crate) fn beats(home: &Path) -> Vec<Value> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("runner") && n.ends_with(".json")
-        })
+        .filter(|e| gp_mcp::steps::is_beat_name(&e.file_name().to_string_lossy()))
         .filter_map(|e| fs::read(e.path()).ok())
         .filter_map(|b| serde_json::from_slice(&b).ok())
         .collect()
