@@ -581,10 +581,8 @@ fn named_else(repo: &Path, src: Option<&Path>) -> BTreeMap<String, Vec<String>> 
             say(sha, format!("{cell}'s candidates' lines"));
         }
     }
-    if let Ok(text) = fs::read_to_string(repo.join("ledger.jsonl")) {
-        for sha in shas_in(&text) {
-            say(sha, "the ledger".to_owned());
-        }
+    for sha in shas_in(&pose::ledger_text(repo)) {
+        say(sha, "the ledger".to_owned());
     }
     // A file of refs/ is the same picture when it has the same bytes, and
     // a pose's refs.json names it by its file's name.
@@ -1603,6 +1601,73 @@ mod tests {
         assert_eq!(d.files[0].state, "home_missing");
         assert_eq!(d.files[1].state, "both_missing");
         assert_eq!(d.count(), 1);
+    }
+
+    /// A ledger kept in parts is compared file by file and carried as
+    /// one: the home turned its `ledger.jsonl` out into a part and wrote
+    /// on, so the part is new to the source and the file itself no longer
+    /// starts with the source's, and a landing brings both. A source
+    /// whose ledger has a line the home's lacks is left as it is.
+    #[test]
+    fn a_ledger_in_parts_is_compared_file_by_file_and_carried_as_one() {
+        use crate::theme_pose_carry as carry;
+        let m = made();
+        fs::write(
+            m.home.join("ledger-2026-01.jsonl"),
+            "{\"call\":1}\n{\"call\":2}\n",
+        )
+        .unwrap();
+        fs::write(m.home.join("ledger-2026-01-b.jsonl"), "").unwrap();
+        fs::write(m.home.join("ledger.jsonl"), "{\"call\":3}\n").unwrap();
+        // The parts are listed in the order they were written.
+        assert_eq!(
+            carry::whole_files(&m.home, &m.repo)[..3],
+            [
+                "ledger-2026-01.jsonl",
+                "ledger-2026-01-b.jsonl",
+                "ledger.jsonl"
+            ]
+        );
+        fs::remove_file(m.home.join("ledger-2026-01-b.jsonl")).unwrap();
+        let d = m.drift();
+        let states: Vec<(&str, &str)> = d
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), f.state.as_str()))
+            .collect();
+        assert_eq!(
+            states[..3],
+            [
+                ("ledger-2026-01.jsonl", "repo_missing"),
+                ("ledger.jsonl", "differ"),
+                ("plan.json", "same")
+            ]
+        );
+        assert_eq!(d.whole_files(), 2);
+        assert_eq!(d.carryable.files, ["ledger-2026-01.jsonl", "ledger.jsonl"]);
+        assert_eq!(d.carryable.left, Vec::<String>::new());
+        // The sha256 a part's line names is read as the ledger's.
+        assert_eq!(pose::ledger_text(&m.home).lines().count(), 3);
+        let c = carry::carry(&m.home, &m.repo, None, true).unwrap();
+        assert_eq!(c.files, ["ledger-2026-01.jsonl", "ledger.jsonl"]);
+        for f in ["ledger-2026-01.jsonl", "ledger.jsonl"] {
+            assert_eq!(
+                fs::read(m.repo.join(f)).unwrap(),
+                fs::read(m.home.join(f)).unwrap()
+            );
+        }
+        assert_eq!(m.drift().whole_files(), 0);
+        // The source's ledger went another way: nothing of it is written
+        // over.
+        fs::write(m.repo.join("ledger.jsonl"), "{\"call\":9}\n").unwrap();
+        fs::write(m.home.join("ledger.jsonl"), "{\"call\":3}\n{\"call\":4}\n").unwrap();
+        let c = carry::carry(&m.home, &m.repo, None, true).unwrap();
+        assert_eq!(c.files, Vec::<String>::new());
+        assert_eq!(c.left.len(), 1, "{:?}", c.left);
+        assert_eq!(
+            fs::read_to_string(m.repo.join("ledger.jsonl")).unwrap(),
+            "{\"call\":9}\n"
+        );
     }
 
     /// The theme's ladder (gp progress GAME/THEME) says how many pose

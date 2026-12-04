@@ -2352,10 +2352,74 @@ pub struct Filled {
     pub unknown: Vec<String>,
 }
 
+/// The files a ledger is kept in, in the order their lines were written.
+/// `file` is the one a run appends to (`ledger.jsonl`). The parts turned
+/// out of it are beside it, one or more a month (`ledger-2026-11.jsonl`,
+/// then `ledger-2026-11-b.jsonl`), so no file grows past what a games
+/// repo takes. A part's name less its `.jsonl` sorts in the order the
+/// parts were written, and `file` comes last. Only files that are there
+/// are listed.
+pub fn ledger_parts(file: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (
+        file.parent(),
+        file.file_stem().map(|s| s.to_string_lossy().into_owned()),
+    ) else {
+        return Vec::new();
+    };
+    let start = format!("{stem}-");
+    let mut parts: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| Some(n.strip_suffix(".jsonl")?.to_owned()))
+        .filter(|n| n.starts_with(&start))
+        .collect();
+    parts.sort();
+    let mut out: Vec<PathBuf> = parts
+        .iter()
+        .map(|n| dir.join(format!("{n}.jsonl")))
+        .collect();
+    if file.is_file() {
+        out.push(file.to_path_buf());
+    }
+    out
+}
+
+/// A ledger's whole text: each of its files ([`ledger_parts`]) in order.
+/// A part that ends with no line end gets one, so its last line is not
+/// joined to the next file's first. Empty when no file is there.
+pub fn ledger_text_of(file: &Path) -> String {
+    let mut text = String::new();
+    for f in ledger_parts(file) {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&fs::read_to_string(&f).unwrap_or_default());
+    }
+    text
+}
+
+/// The whole text of a run folder's ledger ([`ledger_text_of`] of its
+/// `ledger.jsonl`).
+pub fn ledger_text(run: &Path) -> String {
+    ledger_text_of(&run.join("ledger.jsonl"))
+}
+
+/// The files of a run folder's ledger by their names below the folder,
+/// in the order their lines were written.
+pub fn ledger_names(run: &Path) -> Vec<String> {
+    ledger_parts(&run.join("ledger.jsonl"))
+        .iter()
+        .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// The ledger's call that downloaded the picture `sha`, as (key, task):
 /// its `downloaded` line notes the result's sha256.
 fn ledger_call(run: &Path, sha: &str) -> Option<(String, String)> {
-    let text = fs::read_to_string(run.join("ledger.jsonl")).ok()?;
+    let text = ledger_text(run);
     let lines: Vec<Value> = text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())

@@ -43,11 +43,35 @@ use crate::mechanic::approve_card as card;
 /// layers ([`whole_files`]).
 pub(crate) const WHOLE: [&str; 3] = ["ledger.jsonl", "plan.json", "sheets/sheets.json"];
 
+/// Whether `file`, a path below a run folder, is a file of the run's
+/// ledger: `ledger.jsonl`, or a part turned out of it
+/// (`ledger-2026-11.jsonl`).
+pub(crate) fn of_ledger(file: &str) -> bool {
+    file == "ledger.jsonl"
+        || (file.starts_with("ledger-") && file.ends_with(".jsonl") && !file.contains('/'))
+}
+
 /// Every whole file compared and carried between the two places, by its
-/// path below the run folder: [`WHOLE`], then the prompt layers either
-/// place has.
+/// path below the run folder: the ledger's parts either place has, in
+/// the order they were written, then [`WHOLE`], then the prompt layers
+/// either place has.
 pub(crate) fn whole_files(home: &Path, src: &Path) -> Vec<String> {
-    let mut out: Vec<String> = WHOLE.iter().map(|f| (*f).to_owned()).collect();
+    let mut out: Vec<String> = Vec::new();
+    for f in pose::ledger_names(home)
+        .into_iter()
+        .chain(pose::ledger_names(src))
+    {
+        if f != "ledger.jsonl" && !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    // By the name less its `.jsonl`, the order the parts were written
+    // in: `ledger-2026-11` is before `ledger-2026-11-b`.
+    out.sort_by(|a, b| {
+        a.trim_end_matches(".jsonl")
+            .cmp(b.trim_end_matches(".jsonl"))
+    });
+    out.extend(WHOLE.iter().map(|f| (*f).to_owned()));
     for f in card::layer_files(home)
         .into_iter()
         .chain(card::layer_files(src))
@@ -124,9 +148,6 @@ pub(crate) fn whole(home: &Path, src: &Path, file: &str) -> Whole {
     if !file.ends_with(".jsonl") {
         return Whole::Carry;
     }
-    let Some(r) = r else {
-        return Whole::Carry;
-    };
     // A file that only grows: by its lines, so a last line with no line
     // end is the line it is.
     let lines = |b: &[u8]| -> Vec<Vec<u8>> {
@@ -135,7 +156,21 @@ pub(crate) fn whole(home: &Path, src: &Path, file: &str) -> Whole {
             .filter(|l| !l.is_empty())
             .collect()
     };
-    let (hl, rl) = (lines(&h), lines(&r));
+    // The ledger grows as one thing over its parts: a run turns
+    // `ledger.jsonl` out into a part and starts it again, so one file of
+    // it is carried when the home's whole ledger starts with the
+    // source's, whatever that file alone looks like.
+    let (hl, rl) = if of_ledger(file) {
+        (
+            lines(pose::ledger_text(home).as_bytes()),
+            lines(pose::ledger_text(src).as_bytes()),
+        )
+    } else {
+        let Some(r) = r else {
+            return Whole::Carry;
+        };
+        (lines(&h), lines(&r))
+    };
     if hl.starts_with(&rl) {
         Whole::Carry
     } else if rl.starts_with(&hl) {
@@ -257,8 +292,18 @@ pub(crate) fn carry_whole(
     write: bool,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (mut files, mut left) = (Vec::new(), Vec::new());
-    for f in whole_files(home, src) {
-        match whole(home, src, &f) {
+    // Each file's standing is read before any is written: the ledger's
+    // parts are compared as one, and a part copied first would change
+    // what the next is compared with.
+    let stands: Vec<(String, Whole)> = whole_files(home, src)
+        .into_iter()
+        .map(|f| {
+            let w = whole(home, src, &f);
+            (f, w)
+        })
+        .collect();
+    for (f, stand) in stands {
+        match stand {
             Whole::Same => {}
             Whole::Carry => {
                 if write {

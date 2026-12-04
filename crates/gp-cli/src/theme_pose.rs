@@ -951,8 +951,16 @@ fn landed(
     if let Some(home) = &p.home {
         use crate::theme_pose_carry as carry;
         let mut later = Vec::new();
-        for f in carry::whole_files(home, &p.run) {
-            match carry::whole(home, &p.run, &f) {
+        // Read before any is written, as carry_whole does.
+        let stands: Vec<(String, carry::Whole)> = carry::whole_files(home, &p.run)
+            .into_iter()
+            .map(|f| {
+                let w = carry::whole(home, &p.run, &f);
+                (f, w)
+            })
+            .collect();
+        for (f, stand) in stands {
+            match stand {
                 carry::Whole::Same => {}
                 carry::Whole::Left(why) => l.left.push(why),
                 carry::Whole::Carry => {

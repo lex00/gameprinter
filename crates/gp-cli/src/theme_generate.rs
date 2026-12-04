@@ -1791,6 +1791,38 @@ pub struct Ledger {
     spent: u32,
     /// The file ended in a line with no newline when it was read.
     unfinished: bool,
+    /// Whether this run has looked at turning the file out
+    /// ([`Ledger::turn`]): once, before its first line.
+    turned: bool,
+}
+
+/// The size past which the file a ledger appends to is turned out into a
+/// part of its own before the next run's first line: half of what a games
+/// repo's commit hook takes in one file, so a run's own lines fit after
+/// it.
+const LEDGER_PART_BYTES: u64 = 512 * 1024;
+
+/// The UTC month of a time, `YYYY-MM`.
+fn month_of(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut day = crate::game_new::date_of_days((secs / 86_400) as i64);
+    day.truncate(7);
+    day
+}
+
+/// The part a ledger's file is turned out to for `month`: the first of
+/// `STEM-MONTH.jsonl`, `STEM-MONTH-b.jsonl` and on to `-z` that is not
+/// there, which is after every part of that month in the order
+/// [`gp_mcp::pose::ledger_parts`] reads. None when all are taken.
+fn ledger_part(file: &Path, month: &str) -> Option<PathBuf> {
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    let dir = file.parent()?;
+    std::iter::once(String::new())
+        .chain(('b'..='z').map(|c| format!("-{c}")))
+        .map(|tail| dir.join(format!("{stem}-{month}{tail}.jsonl")))
+        .find(|f| !f.exists())
 }
 
 /// What a ledger's text holds: the lines that read, the numbers (from 1)
@@ -1821,8 +1853,11 @@ impl Ledger {
             attempts: BTreeMap::new(),
             spent: 0,
             unfinished: false,
+            turned: false,
         };
-        if let Ok(text) = fs::read_to_string(file) {
+        // Every file of the ledger, the parts turned out of it first.
+        let text = gp_mcp::pose::ledger_text_of(file);
+        if !text.is_empty() {
             let (good, bad, unfinished) = ledger_lines(&text);
             for n in bad {
                 eprintln!("ledger line {n} unreadable, left out");
@@ -1862,6 +1897,35 @@ impl Ledger {
         self.spent = self.spent.saturating_sub(before) + after;
     }
 
+    /// Turns the file out into a part of its own when it is from an
+    /// earlier month than now (by when it was last written: a line has no
+    /// time) or is past [`LEDGER_PART_BYTES`], so the next line starts a
+    /// new file. It is renamed and never rewritten, and
+    /// [`gp_mcp::pose::ledger_parts`] reads the parts in the order they
+    /// were written. A file with an unfinished last line stays: another
+    /// run may be writing it.
+    fn turn(&self, now: std::time::SystemTime) -> Result<()> {
+        let Ok(m) = fs::metadata(&self.file) else {
+            return Ok(());
+        };
+        if self.unfinished || m.len() == 0 {
+            return Ok(());
+        }
+        let this = month_of(now);
+        let was = m.modified().map_or_else(|_| this.clone(), month_of);
+        let month = if was < this {
+            was
+        } else if m.len() > LEDGER_PART_BYTES {
+            this
+        } else {
+            return Ok(());
+        };
+        if let Some(part) = ledger_part(&self.file, &month) {
+            fs::rename(&self.file, part)?;
+        }
+        Ok(())
+    }
+
     /// Appends a line, synced to disk before the call it records is made.
     /// The line and its newline go in one write on a file opened for
     /// append, so a line of another run at the same time is before it or
@@ -1872,6 +1936,10 @@ impl Ledger {
     fn write(&mut self, mut e: Entry) -> Result<()> {
         self.apply(&e);
         e.spent = self.spent;
+        if !self.turned {
+            self.turned = true;
+            self.turn(std::time::SystemTime::now())?;
+        }
         let mut f = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -6475,6 +6543,97 @@ mod tests {
             next[w] += 1;
         }
         assert_eq!(next, [200; 8]);
+    }
+
+    /// A ledger's file past the part size is turned out into a part of
+    /// the month before the next run's first line, a second part of one
+    /// month gets a letter, a file of an earlier month is turned out
+    /// whatever its size, and the ledger reads the same attempts and the
+    /// same credits over all its files.
+    #[test]
+    fn a_ledger_is_turned_out_into_parts_and_reads_the_same_over_them() {
+        use gp_mcp::pose::ledger_parts;
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        let line = |key: &str, est: u32| Entry {
+            event: "submitting".into(),
+            call: key.to_owned(),
+            key: key.to_owned(),
+            credits_est: est,
+            note: Some("x".repeat(2000)),
+            ..Default::default()
+        };
+        let names = || -> Vec<String> {
+            ledger_parts(&f)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let month = month_of(std::time::SystemTime::now());
+        // One run writes past the size: the file is looked at only before
+        // a run's first line, so it stays one file.
+        let mut l = Ledger::open(&f).unwrap();
+        for n in 0..300 {
+            l.write(line(&format!("k{n}"), 2)).unwrap();
+        }
+        assert!(fs::metadata(&f).unwrap().len() > LEDGER_PART_BYTES);
+        assert_eq!(names(), ["ledger.jsonl"]);
+        assert_eq!(l.spent(), 600);
+        // The next run reads it all, turns it out and starts the file again.
+        let mut l = Ledger::open(&f).unwrap();
+        assert_eq!((l.spent(), l.attempts.len()), (600, 300));
+        l.write(line("after", 3)).unwrap();
+        assert_eq!(
+            names(),
+            [format!("ledger-{month}.jsonl"), "ledger.jsonl".into()]
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap().lines().count(), 1);
+        let l = Ledger::open(&f).unwrap();
+        assert_eq!((l.spent(), l.attempts.len()), (603, 301));
+        // A second part of the month is after the first in reading order.
+        let mut l = Ledger::open(&f).unwrap();
+        for n in 0..300 {
+            l.write(line(&format!("m{n}"), 1)).unwrap();
+        }
+        Ledger::open(&f).unwrap().write(line("last", 1)).unwrap();
+        assert_eq!(
+            names(),
+            [
+                format!("ledger-{month}.jsonl"),
+                format!("ledger-{month}-b.jsonl"),
+                "ledger.jsonl".into()
+            ]
+        );
+        let text = gp_mcp::pose::ledger_text_of(&f);
+        let (good, bad, unfinished) = ledger_lines(&text);
+        assert_eq!((bad, unfinished), (vec![], false));
+        let calls: Vec<&str> = good.iter().map(|e| e.call.as_str()).collect();
+        assert_eq!(calls.len(), 602);
+        assert_eq!(
+            (calls[0], calls[300], calls[301], calls[601]),
+            ("k0", "after", "m0", "last")
+        );
+        let l = Ledger::open(&f).unwrap();
+        assert_eq!((l.spent(), l.attempts.len()), (904, 602));
+        // A small file last written in an earlier month is turned out to
+        // that month's next part.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(40 * 86_400);
+        l.turn(later).unwrap();
+        assert_eq!(
+            names(),
+            [
+                format!("ledger-{month}.jsonl"),
+                format!("ledger-{month}-b.jsonl"),
+                format!("ledger-{month}-c.jsonl")
+            ]
+        );
+        assert_eq!(Ledger::open(&f).unwrap().spent(), 904);
+        // A file whose last line is unfinished stays where it is.
+        fs::write(&f, "{\"event\":\"stopped\"}\n{\"eve").unwrap();
+        let l = Ledger::open(&f).unwrap();
+        l.turn(later + std::time::Duration::from_secs(40 * 86_400))
+            .unwrap();
+        assert!(f.is_file());
     }
 
     /// GitHub issue 118: a last line with no newline is an unfinished
