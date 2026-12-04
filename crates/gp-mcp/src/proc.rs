@@ -104,6 +104,24 @@ pub fn own_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Starts `cmd`, trying again for up to a second while the system says its
+/// program is busy (ETXTBSY). On Linux a program just written can't run
+/// while any process holds it open for writing, and a process another
+/// thread forks between its write and its exec does, until that child execs
+/// (trouble-github-s-check-of-gameprinter-fails-on-f0bfff).
+pub fn spawn_when_free(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Asks the group `pid` leads (started with [`own_group`]) to stop, then
 /// after `grace` stops what is left of it. On Windows the whole tree under
 /// `pid` is ended at once (taskkill /T /F): Windows has no polite signal a
@@ -212,6 +230,28 @@ mod tests {
         stop_group(child.id(), Duration::from_millis(100));
         let st = child.wait().unwrap();
         assert!(!st.success());
+    }
+
+    /// A program still open for writing (Linux refuses to run it, ETXTBSY)
+    /// starts once the writer lets go
+    /// (trouble-github-s-check-of-gameprinter-fails-on-f0bfff).
+    #[cfg(unix)]
+    #[test]
+    fn a_program_held_open_for_writing_starts_once_it_is_let_go() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("tool");
+        let mut w = std::fs::File::create(&f).unwrap();
+        w.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        w.flush().unwrap();
+        make_executable(&f).unwrap();
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(w);
+        });
+        let mut child = spawn_when_free(&mut Command::new(&f)).unwrap();
+        assert!(child.wait().unwrap().success());
+        held.join().unwrap();
     }
 
     #[test]

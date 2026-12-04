@@ -707,12 +707,12 @@ pub struct Ran {
 pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     crate::proc::own_group(&mut cmd);
     let started = Instant::now();
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("starting gp: {e}"))?;
+    let mut child = crate::proc::spawn_when_free(
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| format!("starting gp: {e}"))?;
     let reader = |mut r: Box<dyn std::io::Read + Send>| {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
