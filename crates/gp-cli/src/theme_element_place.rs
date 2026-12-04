@@ -35,6 +35,7 @@ pub(crate) struct Companion {
     pub picture: String,
     pub at: [i32; 2],
     pub over: bool,
+    pub flip: bool,
     pub img: Rgba,
 }
 
@@ -108,7 +109,12 @@ pub(crate) fn companions(theme: &Path, r: &Record, file: &str) -> (Vec<Companion
                 picture: w.picture.clone(),
                 at: w.at,
                 over: w.over,
-                img,
+                flip: w.flip,
+                img: if w.flip {
+                    crate::theme_ops::flip(&img)
+                } else {
+                    img
+                },
             }),
             Err(_) => missing.push(format!(
                 "{} is not in the theme, so {file} is shown without it",
@@ -295,7 +301,7 @@ pub(crate) fn in_place_with(
     let picture = sheet(&pieces, &with);
     let drawn: Vec<Value> = with
         .iter()
-        .map(|c| json!({"picture": c.picture, "at": c.at, "over": c.over}))
+        .map(|c| json!({"picture": c.picture, "at": c.at, "over": c.over, "flip": c.flip}))
         .collect();
     let mut text = format!(
         "{id}: {file} in place, {}x{}: {}{}, at the game's size and {ENLARGED} times larger\n",
@@ -424,12 +430,14 @@ mod tests {
                     picture: "pieces/handle.png".into(),
                     at: [-2, 1],
                     over: true,
+                    flip: false,
                 },
                 ShownWith {
                     output: "pieces/wall-barrel.png".into(),
                     picture: "pieces/plate.png".into(),
                     at: [3, -1],
                     over: false,
+                    flip: false,
                 },
             ],
             fit: None,

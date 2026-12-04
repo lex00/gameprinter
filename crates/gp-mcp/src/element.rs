@@ -88,6 +88,11 @@ pub struct ShownWith {
     /// draws it under.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub over: bool,
+    /// Whether it is drawn mirrored left to right, as the board draws a
+    /// sprite on a mirrored wall (a tap on a bar's left end). Left out, it
+    /// is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
 }
 
 fn yes() -> bool {
@@ -2083,12 +2088,14 @@ mod tests {
                 picture: "pieces/handle.png".into(),
                 at: [-42, 15],
                 over: true,
+                flip: false,
             },
             ShownWith {
                 output: file.clone(),
                 picture: "pieces/plate.png".into(),
                 at: [4, 0],
                 over: false,
+                flip: false,
             },
         ];
         assert_eq!(problems(&r), Vec::<String>::new());

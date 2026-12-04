@@ -325,6 +325,7 @@ Optional and repeatable: a picture an output is shown with when a person judges 
 | `picture` | A PNG of the theme's `theme/` folder (`pieces/room/handle.png`). Another element's output is such a file |
 | `at` | `[DX, DY]`: the picture's top left against the output's top left, in the theme's pixels. Either may be negative |
 | `over` | Left out, the picture is drawn over the output. `over = false` draws it under |
+| `flip` | `flip = true` draws the picture mirrored left to right, as the board draws a sprite on a mirrored wall (a tap at a bar's left end). Left out, it is drawn as it is |
 
 ```toml
 [[shown_with]]

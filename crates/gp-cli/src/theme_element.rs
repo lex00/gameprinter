@@ -2783,6 +2783,7 @@ fn shown_with_arg(arg: &str) -> Result<element::ShownWith> {
             y.trim().parse().map_err(|_| bad())?,
         ],
         over: true,
+        flip: false,
     })
 }
 
