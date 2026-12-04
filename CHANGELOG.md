@@ -2,6 +2,18 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.12
+
+Nothing stands between an agent and gp any more. An agent's shell runs every gp command as your own terminal does, `gp_run` runs paid calls and writes at once with no yes card, `gp self publish` is a plain write, and the release scripts refuse no one. `gp loop health` lists local changes in the games checkout on an OK line instead of as a problem, and AGENTS.md, the MCP instructions and the docs no longer put the tool gate before a commit.
+
+The pose editor became the pose workspace, a page of its own (`?page=poses`) with a search box, a remake panel and the theme's element records beside its poses. An element (a keg, a room piece, an item) is made, checked and approved there as a pose is: `gp theme element new`, `generate`, `build`, `check`, `adopt` and `keep`, with steps for key, cut, fit_box (it can stretch), pad, flip, compose and drawn shapes. An element's `[[shown_with]]` picture previews it with another picture at its place, mirrored with `flip = true`. Approving an element copies its pictures into the theme the game page plays, so the game shows them on its next load. `gp theme pose make` makes every pose of a new character, and `gp theme pose part`, `banks`, `drift` and `keep` cover a sprite's parts, its colour banks and approved pictures kept on purpose. A theme's records in the games repo are the truth, and gp's home is the working copy.
+
+New theme rules. `#+ room_cells` can test a cell's place with `col=LO-HI` and `row=LO-HI`, so a room drawn the same on both sides can give each side its own piece. `#+ on SCREEN... x=LO-HI` holds a picture rule only while the body is at that board x. `#+ with PICTURE...` holds a rule only while the figure shows one of those pictures, and `#+ show_through` draws a lower picture again where the board shows it through an upper one. The board lists its sprites in sprite RAM's order.
+
+`gp theme catalogue` lists every picture a theme draws with its class, owner, source and recipe state. `gp progress GAME/THEME` prints a ROM theme's twelve-stage ladder and its next step. `gp theme look item` draws one item into every board sprite that holds it.
+
+Also: `gp serve` starts the games repo's self-hosted runner when a games job has waited over an hour, and starts no worker while free disk is under the floor `gp loop health` holds; GitHub's check runs as sharded jobs; a run's ledger is kept in dated parts; the tests give every thread that builds gp's command tree 8 MB of stack.
+
 ## gp 0.1.11
 
 `brew install lex00/tap/gp` works again. The archives built since 2026-11-22, 0.1.10's among them, went out without `THIRD-PARTY.md`: the build's `cargo install cargo-about` built no binary (it needed `--features cli`), the build skipped the file with one line in its log, and the formula installed the file by name. The install stopped with "No such file or directory - THIRD-PARTY.md" (lex00/homebrew-tap issue 1). 0.1.11's archives hold the file. A build with no cargo-about now stops, the archive check fails an archive that lacks the file, and the tap's formula installs it only when the archive has it.
