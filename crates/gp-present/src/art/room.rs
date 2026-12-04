@@ -16,7 +16,8 @@
 //! - `#+ room_cells CLASS TEST...`: a class of cells, those for which every
 //!   test holds: `tile=N` or `tile=LO-HI` (the cell's tile code, decimal or
 //!   `0x` hex; several are any one), `bank=N` and `prio=N` (its colour bank
-//!   and priority, 0 to 3; several are any one), `!CLASS` (not in a class
+//!   and priority, 0 to 3; several are any one), `col=LO-HI` and
+//!   `row=LO-HI` (its place in the grid), `!CLASS` (not in a class
 //!   given before), and colour tests as a stage's `floor` takes them
 //!   (`r>g+40`), which hold for a cell when at least `share=P` percent
 //!   (50 when not given) of its pixels pass all of them.
@@ -135,6 +136,10 @@ pub struct CellClass {
     pub tiles: Vec<[u16; 2]>,
     pub banks: Vec<u8>,
     pub prios: Vec<u8>,
+    /// `col=LO-HI` and `row=LO-HI`: the cell's place in the grid, each
+    /// range inclusive; several of one are any one.
+    pub cols: Vec<[usize; 2]>,
+    pub rows: Vec<[usize; 2]>,
     pub colors: Vec<Test>,
     /// Percent of a cell's pixels that pass `colors`.
     pub share: u32,
@@ -463,6 +468,20 @@ impl RoomRules {
                         }
                         Some(("bank", v)) => c.banks.push(small(v)?),
                         Some(("prio", v)) => c.prios.push(small(v)?),
+                        Some((k @ ("col" | "row"), v)) => {
+                            let (lo, hi) = v.split_once('-').unwrap_or((v, v));
+                            let n =
+                                |s: &str| s.parse::<usize>().ok().filter(|n| *n <= 63).ok_or(());
+                            let (lo, hi) = (n(lo)?, n(hi)?);
+                            if lo > hi {
+                                return Err(());
+                            }
+                            if k == "col" {
+                                c.cols.push([lo, hi])
+                            } else {
+                                c.rows.push([lo, hi])
+                            }
+                        }
                         Some(("share", v)) => {
                             c.share = v.parse().ok().filter(|p| (1..=100).contains(p)).ok_or(())?;
                         }
@@ -627,6 +646,13 @@ impl RoomRules {
 }
 
 impl CellClass {
+    fn at(&self, col: usize, row: usize) -> bool {
+        let any = |rs: &[[usize; 2]], v: usize| {
+            rs.is_empty() || rs.iter().any(|[a, b]| (*a..=*b).contains(&v))
+        };
+        any(&self.cols, col) && any(&self.rows, row)
+    }
+
     fn holds(&self, c: &Cell) -> bool {
         if !self.tiles.is_empty() && !self.tiles.iter().any(|[a, b]| (*a..=*b).contains(&c.tile)) {
             return false;
@@ -740,7 +766,10 @@ pub fn classify(r: &RoomRules, cells: &Cells) -> Vec<Vec<bool>> {
             .cells
             .iter()
             .enumerate()
-            .map(|(i, cell)| c.holds(cell) && !not.iter().any(|&k| out[k][i]))
+            .map(|(i, cell)| {
+                let cols = cells.cols.max(1);
+                c.at(i % cols, i / cols) && c.holds(cell) && !not.iter().any(|&k| out[k][i])
+            })
             .collect();
         out.push(grid);
     }
