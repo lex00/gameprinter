@@ -58,6 +58,7 @@ These six were not in the landing table. Each fits the shape: a decision is a ve
 | A script step in a record (`2ec4cd61`) and the kept proof of a run of it | `gp theme element check --run-scripts` | `909940fc` | [formats/element.md](formats/element.md#a-script-records-proof) |
 | A `cut` of every object, `objects = "all"` | a field of the record's cut step | `11784806` | [formats/element.md](formats/element.md), "A `cut` of every object" |
 | An item made on a model from its record and approved into the theme | `gp theme element generate`, `candidates`, `approve` | `05e44815` | [formats/element.md](formats/element.md), "Generating and approving" |
+| A run's sheets get a cell for each colour bank of a figure's codes, the cells that are there keeping their names and work | `gp theme pose banks` | the commit that added this row | [theme-kit.md](theme-kit.md#a-cell-for-each-colour-bank) |
 | A new character's poses made by one command, each call sending the original, its outline and a look, and a sheet for the owner's picks | `gp theme pose make`, `gp theme pose sheet` | the commit that added this row | [theme-kit.md](theme-kit.md#a-new-characters-poses) |
 | Element records in the pose editor's page, and a record's `[[shown_with]]` pictures for the view of an output in place (issue 139) | the page's `api/elements` routes; `gp theme element candidates --in-place`, `new --shown-with` | issue 139's commit | [mechanic-page.md](mechanic-page.md#room-pieces-and-other-pictures); [formats/element.md](formats/element.md), "`[[shown_with]]`" |
 

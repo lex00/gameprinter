@@ -483,6 +483,36 @@ pub enum PoseCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Give a run's sheets a cell for each colour bank the board draws a
+    /// figure's sprite codes in, so every character the game draws with
+    /// one set of codes can be worked on. Without --write it lists what it
+    /// would do and writes nothing. A cell that is there keeps its name,
+    /// its record, its candidates and its kept pictures, and its parts
+    /// take its bank (sprite-NAME is sprite-NAME@K): the bank its
+    /// character or its fit says, else the bank the game shows it in most,
+    /// which its original was cut in. Each other bank gets a new cell in a
+    /// new sheet, a copy with its parts in that bank and the bank in its
+    /// name, so the pose editor lists it as its own character. A pose
+    /// approved and fitted with no bank is left as it is. gp theme fit
+    /// --large then writes each cell's picture under its own pic NAME@K
+    /// line. The list names every cell and part it renames. A second run
+    /// finds nothing to do. It changes sheets/sheets.json in the run
+    /// folder, which gp theme pose drift names and gp theme pose land
+    /// carries. No call is made.
+    Banks {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// Write the sheets; without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// A copy of the theme's run folder to work on in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
     /// Draw one picture of poses for a person's picks: for each CELL a
     /// column with its original on top, its newest candidate under it,
     /// both large, and under those the candidate at the game's size,
@@ -1235,6 +1265,18 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let run = run_of(paths, game, theme, run.as_ref())?;
             let ctx = crate::mechanic::server::bank_ctx(paths, game, theme, &run);
             crate::theme_pose_sheet::run(&run, cells, character.as_deref(), *all, &ctx, *banks, out)
+        }
+        PoseCmd::Banks {
+            game,
+            theme,
+            write,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            let ctx = crate::mechanic::server::bank_ctx(paths, game, theme, &run);
+            let most =
+                crate::theme_board::read_banks(&crate::theme_board::sheet_dir(&paths.home, game));
+            crate::theme_pose_banks::run(&run, &ctx, &most, *write)
         }
         PoseCmd::Drift {
             game,

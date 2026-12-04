@@ -2719,6 +2719,23 @@ pub(crate) fn pose_bank_for(
     let Some(n) = pose_pictures(run, cell).into_iter().next() else {
         return Ok(None);
     };
+    // A cell of one colour bank (its figure's picture is `NAME@K`, a cell
+    // of the sheets for each bank the board shows the code in) says its
+    // bank itself: its fit writes `pic NAME@K` with no bank given, and a
+    // character's other bank contradicts it.
+    if let Some((base, own)) = gp_look::board::split_banked(&n) {
+        return match said {
+            Some(k) if k != own => Err(format!(
+                "{cell} is the figure the game draws with {base} in colour bank {own}, and {}'s colour bank is {k}: a character is one bank's cells. `gp theme pose banks GAME THEME` lists each bank's cells",
+                if character.is_empty() {
+                    "the character"
+                } else {
+                    character
+                }
+            )),
+            _ => Ok(None),
+        };
+    }
     let shown = banks.and_then(|b| b.get(&n));
     if shown.is_some_and(|k| k.len() <= 1) {
         return Ok(None);
@@ -3530,6 +3547,7 @@ pub(crate) fn piece_bank(run: &Path, ctx: &BankCtx, cell: &str) -> Result<Option
 pub(crate) fn pose_banks_shown(run: &Path, ctx: &BankCtx, cell: &str) -> Vec<u8> {
     pose_pictures(run, cell)
         .first()
+        .map(|n| gp_look::board::split_banked(n).map_or(n.as_str(), |(base, _)| base))
         .and_then(|n| ctx.banks.as_ref()?.get(n))
         .map(|k| k.iter().copied().collect())
         .unwrap_or_default()

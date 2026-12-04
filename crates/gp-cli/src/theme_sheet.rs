@@ -871,6 +871,35 @@ fn figure_pose(f: &FigureOf, words: &BTreeMap<String, String>) -> String {
     s
 }
 
+/// The letters of the cells of the sheet at `si`, counted from 0: A, B,
+/// ... Z, then AA, AB, so a cell's id is unique past 26 sheets.
+pub(crate) fn sheet_letter(si: usize) -> String {
+    let mut n = si;
+    let mut l = String::new();
+    loop {
+        l.insert(0, char::from(b'A' + (n % 26) as u8));
+        if n < 26 {
+            break;
+        }
+        n = n / 26 - 1;
+    }
+    l
+}
+
+/// A pose's words with its colour bank said in its name, the words before
+/// the first colon (`first guest: waiting` is `first guest, bank 1:
+/// waiting`), which is what the pose editor groups a character's poses
+/// by. None for words with no name.
+pub(crate) fn bank_named(pose: &str, bank: u8) -> Option<String> {
+    let i = pose.find(':').filter(|i| (1..90).contains(i))?;
+    let mark = format!(", bank {bank}");
+    Some(if pose[..i].ends_with(&mark) {
+        pose.to_owned()
+    } else {
+        format!("{}{mark}{}", &pose[..i], &pose[i..])
+    })
+}
+
 /// Each cell's pose words as the kit has them now (`[art.frames]` of its
 /// pictures, a figure's body first and then its other parts), by cell id:
 /// a words file changed since the sheets were made reaches the next call
@@ -892,10 +921,26 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
     let words = picture_words(&m, &kit);
     for s in &man.sheets {
         for c in &s.cells {
+            // A cell of one colour bank (`gp theme pose banks`): a picture
+            // with no words of its own has its code's, a frame is found
+            // by its name in the bank too, and the cell's name keeps the
+            // bank the sheets gave it.
+            let bank = c
+                .parts
+                .first()
+                .map(|p| &p.picture)
+                .or_else(|| c.pictures.first().and_then(|row| row.first()))
+                .and_then(|n| gp_look::board::split_banked(n))
+                .map(|(_, b)| b);
             let pose = if let Some(first) = c.parts.first() {
-                let mut p = words.get(&first.picture).cloned().unwrap_or_default();
+                let of = |n: &String| {
+                    words.get(n).or_else(|| {
+                        gp_look::board::split_banked(n).and_then(|(base, _)| words.get(base))
+                    })
+                };
+                let mut p = of(&first.picture).cloned().unwrap_or_default();
                 for part in c.parts.iter().skip(1) {
-                    if let Some(w) = words.get(&part.picture)
+                    if let Some(w) = of(&part.picture)
                         && !p.contains(w.as_str())
                     {
                         p.push_str(&format!("; with {w}"));
@@ -908,7 +953,11 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
                 };
                 let mut said: Vec<String> = Vec::new();
                 for n in &c.frame_names {
-                    if let Some(k) = a.frame_names.iter().position(|x| x == n)
+                    let k = a.frame_names.iter().position(|x| x == n).or_else(|| {
+                        let banked = format!("{n}@{}", bank?);
+                        a.frame_names.iter().position(|x| *x == banked)
+                    });
+                    if let Some(k) = k
                         && let Some(w) = a.poses.get(k).filter(|w| !w.trim().is_empty())
                         && !said.contains(w)
                     {
@@ -916,6 +965,12 @@ pub(crate) fn fresh_poses(tdir: &Path, paths: &Paths, man: &Manifest) -> BTreeMa
                     }
                 }
                 said.join("; ")
+            };
+            let pose = match bank {
+                Some(b) if bank_named(&c.pose, b).as_deref() == Some(c.pose.as_str()) => {
+                    bank_named(&pose, b).unwrap_or(pose)
+                }
+                _ => pose,
             };
             if !pose.trim().is_empty() {
                 out.insert(c.cell.clone(), pose);
@@ -1518,19 +1573,7 @@ pub fn sheet_cmd(
     // The sheets.
     let mut sheets = Vec::new();
     for (si, (_, cells)) in groups.iter().enumerate() {
-        // A, B, ... Z, then AA, AB: a cell's id is unique past 26 sheets.
-        let letter = {
-            let mut n = si;
-            let mut l = String::new();
-            loop {
-                l.insert(0, char::from(b'A' + (n % 26) as u8));
-                if n < 26 {
-                    break;
-                }
-                n = n / 26 - 1;
-            }
-            l
-        };
+        let letter = sheet_letter(si);
         let sid = format!("sheet-{:02}", si + 1);
         let sizes: Vec<[u32; 2]> = cells.iter().map(Planned::size).collect();
         let lay = layout(&sizes, cells.len());
@@ -1964,6 +2007,25 @@ pub fn crop(img: &Rgba, r: [u32; 4]) -> Rgba {
 
 #[cfg(test)]
 mod tests {
+    /// A pose's name takes its colour bank once, before the colon; words
+    /// with no name take none.
+    #[test]
+    fn a_poses_name_says_its_colour_bank() {
+        use super::bank_named;
+        assert_eq!(
+            bank_named("first guest: waiting: arms down", 1).as_deref(),
+            Some("first guest, bank 1: waiting: arms down")
+        );
+        assert_eq!(
+            bank_named("first guest, bank 1: waiting", 1).as_deref(),
+            Some("first guest, bank 1: waiting")
+        );
+        assert_eq!(bank_named("a guest of the last room", 1), None);
+        assert_eq!(super::sheet_letter(0), "A");
+        assert_eq!(super::sheet_letter(26), "AA");
+        assert_eq!(super::sheet_letter(107), "DD");
+    }
+
     use super::*;
 
     #[test]

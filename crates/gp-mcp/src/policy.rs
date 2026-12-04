@@ -297,6 +297,9 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     // Without --write it reads both run folders and lists what it would
     // carry.
     ("theme pose land", &["write"]),
+    // Without --write it reads the run's sheets and the board's banks and
+    // lists the cells it would rename and add.
+    ("theme pose banks", &["write"]),
 ];
 
 /// Whether a call of `path` writes nothing by its flags: it gives a flag
@@ -579,6 +582,10 @@ pub const TABLE: &[Row] = &[
     r("theme picture propose", J, Read),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // With --write gives the sheets of the home's theme run, outside any
+    // repo, a cell for each colour bank of a figure's codes; without it, a
+    // list only (WRITES_WITH). No call.
+    r("theme pose banks", J, Write),
     // Reads the poses' records, the names of the kept pictures, the
     // ledger and the plan in the home's theme run and in the copy in the
     // theme's source folder, and lists what differs; writes nothing.

@@ -73,16 +73,43 @@ pub(crate) fn kit(
     }))
 }
 
-/// The names a sheet recorded and their frames, when there is one.
+/// The names a sheet recorded and their frames, when there is one. A
+/// names.toml written before `[seen]` counted a sprite in each colour
+/// bank (`NAME@BANK`) has the banks in `[banks]` alone: each of those is
+/// read as seen too, with its code's frames, so the kit makes a frame and
+/// a figure for each bank from either file.
 pub(crate) fn read_seen(dir: &Path) -> Option<BTreeMap<String, u64>> {
-    let t: toml::Table = fs::read_to_string(dir.join(SEEN_FILE)).ok()?.parse().ok()?;
-    Some(
-        t.get("seen")?
-            .as_table()?
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?)))
-            .collect(),
-    )
+    seen_of(&fs::read_to_string(dir.join(SEEN_FILE)).ok()?)
+}
+
+/// [`read_seen`] of a names.toml's text.
+pub(crate) fn seen_of(text: &str) -> Option<BTreeMap<String, u64>> {
+    let t: toml::Table = text.parse().ok()?;
+    let mut seen: BTreeMap<String, u64> = t
+        .get("seen")?
+        .as_table()?
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?)))
+        .collect();
+    for (name, banks) in t
+        .get("banks")
+        .and_then(|b| b.as_table())
+        .into_iter()
+        .flatten()
+    {
+        if gp_look::board::split_banked(name).is_some() {
+            continue;
+        }
+        let Some(frames) = seen.get(name).copied() else {
+            continue;
+        };
+        for b in banks.as_array().into_iter().flatten() {
+            if let Some(b) = b.as_integer().and_then(|b| u8::try_from(b).ok()) {
+                seen.entry(format!("{name}@{}", b & 3)).or_insert(frames);
+            }
+        }
+    }
+    Some(seen)
 }
 
 /// Each sprite's colour bank (`gp_look::board::bank_of`) in the frames it
@@ -1400,6 +1427,27 @@ high = { slot = "codes", column = 1 }
         assert_eq!(s["sprite-player-4d"], 3);
         assert_eq!(s.len(), 2);
         assert!(read_seen(&d.path().join("none")).is_none());
+        // A names.toml written before `[seen]` counted banks: `[banks]`
+        // gives the banked names, and one that counts them keeps its own.
+        let old = seen_of(
+            "[seen]\n\"sprite-guest-1a\" = 40\n\"sprite-guest-1b\" = 7\n\"sprite-guest-1b@2\" = 3\n\"stage\" = 9\n[banks]\n\"sprite-guest-1a\" = [0, 3]\n\"sprite-guest-1b\" = [2]\n\"sprite-guest-1b@2\" = [2]\n\"sprite-gone-01\" = [1]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            old.iter()
+                .map(|(k, v)| (k.as_str(), *v))
+                .collect::<Vec<_>>(),
+            [
+                ("sprite-guest-1a", 40),
+                ("sprite-guest-1a@0", 40),
+                ("sprite-guest-1a@3", 40),
+                ("sprite-guest-1b", 7),
+                ("sprite-guest-1b@2", 3),
+                ("stage", 9),
+            ]
+        );
+        let names: Vec<String> = old.keys().cloned().collect();
+        assert_eq!(banks_seen(&names, "sprite-guest-1a"), [0, 3]);
         fs::create_dir_all(d.path().join("repo/.git")).unwrap();
         let inside = d.path().join("repo/sheets/new");
         assert_eq!(

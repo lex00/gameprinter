@@ -727,6 +727,12 @@ pub const ROWS: &[Row] = &[
         "the first pose alone after the person's yes (step 5), the rest with --look FIRSTCELL (step 6), then gp theme pose sheet (step 7)",
     ),
     r(
+        "theme pose banks",
+        &POSES,
+        1,
+        "gp theme pose sheet GAME THEME CELL... --banks of a bank's cells, then the character's words (step 2)",
+    ),
+    r(
         "theme pose sheet",
         &POSES,
         7,

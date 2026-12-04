@@ -583,7 +583,7 @@ pub(crate) fn cut_in_bank(
         return Err(format!("{cell}: it has no board sprite to show"));
     }
     if let Some(k) = bank {
-        parts = banked_parts(parts, k);
+        parts = banked_parts(plain_parts(parts), k);
     }
     let view = match a.theme.as_deref() {
         Some(t) => Some(cut_rules_only(t, run).map_err(|e| format!("{cell}: {e:#}"))?),
@@ -625,6 +625,26 @@ pub(crate) fn banked_parts(parts: Vec<String>, bank: u8) -> Vec<String> {
             match at {
                 Some(at) => format!("{name}@{bank}@{at}"),
                 None => format!("{name}@{bank}"),
+            }
+        })
+        .collect()
+}
+
+/// A piece's parts with no colour bank: each board sprite's name in a
+/// bank loses it (`sprite-NAME@BANK@X,Y` is `sprite-NAME@X,Y`), so a cell
+/// of one bank can be shown in another.
+pub(crate) fn plain_parts(parts: Vec<String>) -> Vec<String> {
+    parts
+        .into_iter()
+        .map(|p| {
+            let (name, at) = match p.rsplit_once('@') {
+                Some((n, at)) if at.contains(',') => (n.to_owned(), Some(at.to_owned())),
+                _ => (p.clone(), None),
+            };
+            match (gp_look::board::split_banked(&name), at) {
+                (Some((base, _)), Some(at)) => format!("{base}@{at}"),
+                (Some((base, _)), None) => base.to_owned(),
+                (None, _) => p,
             }
         })
         .collect()
@@ -4910,6 +4930,37 @@ pub(crate) fn paid_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cell of one colour bank is shown in another (`gp theme pose sheet
+    /// --banks`) by its parts with no bank, then in that one.
+    #[test]
+    fn a_piece_shown_in_another_bank_loses_its_own_first() {
+        let parts = vec![
+            "sprite-guest-1a@3@0,0".to_owned(),
+            "sprite-guest-2b@32,0,flipped".to_owned(),
+            "frame-82-0.png@0,0".to_owned(),
+            "sprite-guest-1c@1".to_owned(),
+        ];
+        let plain = plain_parts(parts);
+        assert_eq!(
+            plain,
+            [
+                "sprite-guest-1a@0,0",
+                "sprite-guest-2b@32,0,flipped",
+                "frame-82-0.png@0,0",
+                "sprite-guest-1c",
+            ]
+        );
+        assert_eq!(
+            banked_parts(plain, 0),
+            [
+                "sprite-guest-1a@0@0,0",
+                "sprite-guest-2b@0@32,0,flipped",
+                "frame-82-0.png@0,0",
+                "sprite-guest-1c@0",
+            ]
+        );
+    }
 
     /// GitHub issue 137: a pose's piece in a colour bank names each board
     /// sprite in that bank, as `gp theme look piece` takes it. A part

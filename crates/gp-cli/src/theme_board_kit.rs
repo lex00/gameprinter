@@ -2734,6 +2734,152 @@ screen = "stage"
         }
     }
 
+    /// Two characters the game draws with one code, each in its own colour
+    /// bank, each with a cell of the sheets (`gp theme pose banks`): one
+    /// whole `gp theme fit --large`, with no bank and no cell named, writes
+    /// each cell's picture under its own `pic NAME@K` line, and the two are
+    /// no shared picture that only the first cell's fit writes.
+    #[test]
+    fn two_cells_of_one_code_in_two_banks_are_each_fitted_under_its_own_name() {
+        use crate::theme_board_kit::FigurePart;
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let (green, blue) = ([0, 200, 0, 255], [0, 0, 200, 255]);
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+            board_frames: [(
+                "entity.player".to_owned(),
+                vec!["02@1".to_owned(), "02@3".to_owned()],
+            )]
+            .into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(&art_path, "gp-art 1\n").unwrap();
+        let sheets = d.path().join("run/sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut grid = gp_theme::pix::Rgba::new(64, 32);
+        for y in 0..32 {
+            for x in 0..64 {
+                let c = match x {
+                    4..28 if (4..28).contains(&y) => green,
+                    36..60 if (4..28).contains(&y) => blue,
+                    _ => [255, 0, 255, 255],
+                };
+                grid.set(x, y, c);
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+        let cell = |id: &str, x: u32, bank: u8| SheetCell {
+            cell: id.into(),
+            slot: "entity.player".into(),
+            label: "a pose".into(),
+            frames: Vec::new(),
+            frame_names: Vec::new(),
+            rect: [x, 0, 32, 32],
+            body: [x, 0, 32, 32],
+            size: [32, 32],
+            anchor: String::new(),
+            baseline: 32,
+            pose: String::new(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: vec![FigurePart {
+                picture: format!("sprite-player-02@{bank}"),
+                at: [0, 0],
+                flip: false,
+            }],
+            mirrored: Vec::new(),
+            member: None,
+            unworded: false,
+        };
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [64, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![cell("A01", 0, 1), cell("A02", 32, 3)],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            &out,
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            None,
+            &[],
+            None,
+            None,
+            None,
+            &paths,
+        )
+        .unwrap_or_else(|e| panic!("the whole fit: {e:#}"));
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        assert_eq!(
+            banked_pic(&art, &out, "sprite-player-02@1").get(16, 16),
+            green,
+            "bank 1's picture isn't A01's:\n{art}"
+        );
+        assert_eq!(
+            banked_pic(&art, &out, "sprite-player-02@3").get(16, 16),
+            blue,
+            "bank 3's picture isn't A02's:\n{art}"
+        );
+        assert!(
+            !art.lines().any(|l| l.starts_with("pic sprite-player-02 ")),
+            "a picture for every bank was written:\n{art}"
+        );
+        assert!(
+            crate::theme_fit_large::picture_owners(
+                &manifest.sheets[0].cells.iter().collect::<Vec<_>>()
+            )
+            .is_empty()
+        );
+        let made =
+            std::fs::read_to_string(out.join("theme").join(crate::theme_fit_large::MADE_FROM))
+                .unwrap();
+        for line in [
+            "cell sheet-01 A01 sprite-player-02@1",
+            "cell sheet-01 A02 sprite-player-02@3",
+        ] {
+            assert!(made.lines().any(|l| l == line), "{line}:\n{made}");
+        }
+    }
+
     /// A banked fit's picture of `name`, by its `pic` line in `art`.
     fn banked_pic(art: &str, out: &Path, name: &str) -> gp_theme::pix::Rgba {
         let file = art
