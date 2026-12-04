@@ -1091,15 +1091,14 @@ The tests of the recipe are `pose::tests::an_approved_pose_keeps_the_whole_recip
 
 The rule for the references:
 
-- Every pose sends the original and its outline, `@orig` and `@outline`.
-- With `--look CELL` every pose of the spec also sends that pose's picture as `@look`: its picked picture, else its newest candidate. The look pose need not be approved. It may not be a cell of the spec, and it must have a candidate.
+- Every pose sends the original and its outline, `@orig` and `@outline`, and nothing else. The original and its silhouette do the work. The character's words (his layer, `--describe`) keep his poses one character: when his poses drift apart, fix the words.
+- A reference picture is only for a pose that needs one, and only when the owner asks for it. Then `--look CELL` sends that pose's picture as `@look` with every pose of the spec: its picked picture, else its newest candidate. It may not be a cell of the spec, and it must have a candidate. It is never the default, and no step of the command or the skill suggests it.
 - Nothing is approved by either command.
 
-The intended use is two runs. The first run makes the character's first pose alone, with no `--look`. Once that pose is settled, the second run makes the rest with `--look FIRSTCELL`, so each copies its finish. The rule was proved both ways on one character of seven poses on 2026-12-03. With the original alone all seven came back usable, but each in its own finish, and the poses whose original is in another palette of the game's took the wrong clothes. With the outline and the look all seven read as one character.
+All of a character's poses go in one run. The owner said so on 2026-12-03 and again on 2026-12-04, after a look picture was sent on six poses of a guest: "references are only when required, otherwise we let the model do the work".
 
 ```sh
-gp theme pose make GAME THEME --character NAME --describe "He is ..." --look-features "hat, face, colours" --spec first.json --dry-run
-gp theme pose make GAME THEME --character NAME --spec rest.json --look Y01 --dry-run
+gp theme pose make GAME THEME --character NAME --describe "He is ..." --spec poses.json --dry-run
 gp theme pose sheet GAME THEME Y01 Y02 Y03 -o poses.png
 ```
 
@@ -1178,7 +1177,7 @@ A game may draw two things in one sprite: a figure's arm and the lever it holds.
 
 The cell's original is the sprite with everything outside the boxes cleared. It is cut from the game by the code that cuts any cell's original, through a view of the theme that leaves out the theme's own cut rules for that sprite and adds a `#+ recolor NAME box=... 1=- ... 15=-` line for each rectangle of the rest (`theme_generate::part_rules`, `cut_rules_for`). The line of what made the original (`poses/CELL.origs.jsonl`) keeps those rules, so `gp theme pose refs` makes it again and proves it by hash from the line alone; a theme's rules would not make it. A run that cuts its pieces through no theme has no art.txt to give the rules a format and a scale, and the cell is refused there with that sentence.
 
-The cell opens in the pose editor and takes `gp theme pose make`, with `--look CELL` when it is to match another pose. Two things differ from any other cell:
+The cell opens in the pose editor and takes `gp theme pose make`. Two things differ from any other cell:
 
 - APPROVE keeps the pick in the pose's record and fits nothing into the theme: a fit would write the part as the whole sprite's picture. The reply's `repo_card` is `{part: true, note}`, and no card is raised.
 - `gp theme fit --large` leaves the cell, with a `left CELL` line in its record.

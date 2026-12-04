@@ -330,7 +330,7 @@ pub(crate) fn words(run: &Path, plan: &Plan, wrote: bool) -> String {
     if wrote {
         let _ = writeln!(
             t,
-            "Written. Look at it before any call (gp theme pose sheet GAME THEME {} -o FILE.png), then gp theme pose make with --look CELL for a part that is to match another pose.",
+            "Written. Look at it before any call (gp theme pose sheet GAME THEME {} -o FILE.png), then gp theme pose make.",
             plan.cell
         );
     } else {

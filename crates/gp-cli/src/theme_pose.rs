@@ -398,11 +398,12 @@ pub enum PoseCmd {
     },
     /// Make every pose of one new character of a theme, one paid call a
     /// pose. The rule: every pose sends the original and its outline
-    /// (`@orig`, `@outline`), and with --look CELL every pose of the spec
-    /// sends that pose's picture as `@look` too: its picked picture, else
-    /// its newest candidate. The intended use is two runs: the
-    /// character's first pose alone with no --look, and once that pose is
-    /// settled, the rest with --look FIRSTCELL, so each copies its finish.
+    /// (`@orig`, `@outline`) and nothing else, and the character's words
+    /// keep his poses one character. A reference picture is only for a
+    /// pose that needs one: --look CELL, given when the owner asks for it,
+    /// sends that pose's picture as `@look` with every pose of the spec
+    /// (its picked picture, else its newest candidate). It is never the
+    /// default.
     /// SPEC is a JSON file, one object of cells: {"CELL": {"pose": "Pose
     /// and expression, as in @orig: ...", "extra": "...", "game_draws":
     /// "...", "off": ["..."], "scene": "..."}}. Only `pose` is required,

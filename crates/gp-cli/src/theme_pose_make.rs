@@ -2,14 +2,14 @@
 //! one paid call (docs/theme-kit.md, "A new character's poses").
 //!
 //! The rule. Every pose sends the original and its outline (`@orig`,
-//! `@outline`). With `--look CELL` every pose of the spec sends that
-//! pose's picture as `@look` too. The intended use is two runs: the
-//! character's first pose alone with no look, then the rest with the
-//! first pose as their look. With the original alone, seven poses of one
-//! character came back usable but each in its own finish, and the ones
-//! whose original is in another palette took the wrong clothes. With the
-//! outline and the look all seven read as one character. Nothing is
-//! approved here.
+//! `@outline`) and nothing else: the original and its silhouette do the
+//! work, and the character's words (his layer) keep his poses one
+//! character. A reference picture goes only where a pose needs one, when
+//! the owner asks: `--look CELL` then sends that pose's picture as
+//! `@look` with every pose of the spec. It is never the default and
+//! nothing here suggests it (the owner, 2026-12-03 and 2026-12-04:
+//! "references are only when required, otherwise we let the model do the
+//! work"). Nothing is approved here.
 //!
 //! The colour bank. A character whose sprite codes the board shows in
 //! several colour banks shares them with other things, and a plain fit
@@ -776,9 +776,6 @@ fn plan_text(m: &Make, plan: &Plan) -> String {
                 .map_or_else(String::new, |k| format!("  fitted under colour bank {k}"))
         ));
     }
-    if m.look.is_none() && plan.cells.len() > 1 {
-        t.push_str("no --look: each pose sends the original and its outline alone. The intended use is the first pose in a run of its own, then the rest with --look FIRSTCELL\n");
-    }
     let total = plan.credits();
     t.push_str(&format!(
         "{} call{}, {total} credits ({}) by gp's estimate\n",
@@ -839,9 +836,8 @@ fn fit_steps(run: &Path, plan: &Plan) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// The steps after a run, as the command prints them: the sheet, the
-/// rest of the character's poses when this run had no look, each cell
-/// fitted into the theme's working copy, then the landing.
+/// The steps after a run, as the command prints them: the sheet, each
+/// cell fitted into the theme's working copy, then the landing.
 pub(crate) fn next_steps(run: &Path, m: &Make, plan: &Plan) -> String {
     let cells: Vec<String> = plan.cells.iter().map(|c| c.cell.clone()).collect();
     let cells = cells.as_slice();
@@ -851,12 +847,6 @@ pub(crate) fn next_steps(run: &Path, m: &Make, plan: &Plan) -> String {
         m.theme,
         cells.join(" ")
     );
-    if m.look.is_none() {
-        t.push_str(&format!(
-            "  This run sent no look. Settle the character's first pose, then make his other poses with --look {}, so each copies its finish.\n",
-            if let [one] = cells { one } else { "FIRSTCELL" }
-        ));
-    }
     for (fit, of) in fit_steps(run, plan) {
         t.push_str(&format!(
             "  {fit} for each of {}, so the game page shows it.\n",
@@ -867,7 +857,7 @@ pub(crate) fn next_steps(run: &Path, m: &Make, plan: &Plan) -> String {
         t.push_str("  The board shows the character's sprite codes in several colour banks, so each fit names his: a fit with no --bank would put the new picture in every bank.\n");
     }
     t.push_str(&format!(
-        "  Work in the theme itself, with no preview theme.\n  gp theme pose land {} {} --write, then its patch through the model gate.\nNothing is approved: the owner picks.\n",
+        "  Work in the theme itself, with no preview theme.\n  gp theme pose land {} {} --write, then apply its patch in the games checkout and commit it.\nNothing is approved: the owner picks.\n",
         m.game, m.theme
     ));
     t

@@ -346,13 +346,14 @@ fn a_dry_run_lists_the_calls_and_writes_nothing() {
         "agame alook, character aguest: 2 poses on seedream5.5",
         "  Y01  one picture  sends orig, outline  prompt ",
         "  Y02  2 parts  sends orig, outline  prompt ",
-        "no --look: each pose sends the original and its outline alone. The intended use is the first pose in a run of its own, then the rest with --look FIRSTCELL",
         "2 calls, 4 credits ($0.04) by gp's estimate",
         "would save the character's layer, character:aguest",
         "dry run: nothing sent, nothing written",
     ] {
         assert!(o.text.contains(line), "{line}\n{}", o.text);
     }
+    // Nothing suggests a look: a pose sends @orig and @outline alone.
+    assert!(!o.text.contains("--look"), "{}", o.text);
 
     // With --look: both poses send R01's newest candidate as @look, R01
     // being neither approved nor picked, and each prompt has the look
@@ -696,8 +697,9 @@ fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)
     );
 }
 
-/// The intended use, two runs for a character the theme does not keep
-/// yet. The first run makes his first pose alone: it saves his layer
+/// Two runs for a character the theme does not keep yet: his poses
+/// with no look, then one the owner asked to make with a look. The
+/// first run makes his first pose alone: it saves his layer
 /// and his look features, writes the pose's own parts, turns its outline
 /// on, reads the pose back from the editor, and makes it through the
 /// editor's GENERATE on the stand-in service. Its candidate's recorded
@@ -709,7 +711,7 @@ fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)
 /// service's reason. Nothing is approved, and each run ends with the
 /// next steps.
 #[test]
-fn two_runs_make_the_first_pose_and_then_the_rest_with_it_as_their_look() {
+fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     let d = tempfile::tempdir().unwrap();
     let (paths, run) = made_up(d.path(), false);
     let (api, said) = stand_in_service();
@@ -763,7 +765,7 @@ fn two_runs_make_the_first_pose_and_then_the_rest_with_it_as_their_look() {
     let sheets = run.join("sheets");
     assert!(
         o.text.ends_with(&format!(
-            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and look at each pose beside its original.\n  This run sent no look. Settle the character's first pose, then make his other poses with --look Y01, so each copies its finish.\n  gp theme fit agame --sheets {} --large -o THEMECOPY --only CELL for each of Y01, so the game page shows it.\n  Work in the theme itself, with no preview theme.\n  gp theme pose land agame alook --write, then its patch through the model gate.\nNothing is approved: the owner picks.\n",
+            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and look at each pose beside its original.\n  gp theme fit agame --sheets {} --large -o THEMECOPY --only CELL for each of Y01, so the game page shows it.\n  Work in the theme itself, with no preview theme.\n  gp theme pose land agame alook --write, then apply its patch in the games checkout and commit it.\nNothing is approved: the owner picks.\n",
             sheets.display()
         )),
         "{}",
@@ -840,7 +842,7 @@ fn two_runs_make_the_first_pose_and_then_the_rest_with_it_as_their_look() {
     assert!(!o.text.contains("This run sent no look"), "{}", o.text);
     assert!(
         o.text
-            .contains("  gp theme pose land agame alook --write, then its patch"),
+            .contains("  gp theme pose land agame alook --write, then apply its patch"),
         "{}",
         o.text
     );
