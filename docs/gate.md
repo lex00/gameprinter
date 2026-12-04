@@ -1,6 +1,6 @@
 # The gates
 
-Nothing lands on `main` in `gameprinter` or `games` except through a gate. A gate takes a patch, tests it in a worktree in the gate's own home (`$GP_GATE_HOME`, default `~/.gameprinter/gate`), and moves the branch only when it passes. Run the gate from your worktree and pass `--onto main`: without it the gate lands on the branch checked out where it runs, which in a worktree is your task branch. It tests the tip of that branch, not your tree, and a failed gate leaves the branch and your tree alone.
+A change lands on `main` in `gameprinter` or `games` as a commit and a push. The gates below are tools someone may run to test a patch first; nothing requires one, and no agent is told to. A gate takes a patch, tests it in a worktree in the gate's own home (`$GP_GATE_HOME`, default `~/.gameprinter/gate`), and moves the branch only when it passes.
 
 Every commit a gate lands passed the ROM-blocking hook. A patch with a ROM's bytes, a game image, or anything else the hook refuses stops the gate with nothing landed. A patch can't change the hook: the tool gate refuses a patch to `.githooks/` or `scripts/romguard/`, and only the person edits those.
 
@@ -8,7 +8,7 @@ One exception: `site/` in `games`, the list of games, holds no game code, and th
 
 ## A commit lands it
 
-A change to gameprinter reaches the person and `main` this way:
+A change to gameprinter or to a game reaches the person and `main` this way (a game's change needs no build or publish):
 
 1. Commit it, on `main` or on a branch that is pushed to `main` when it is ready.
 2. Run the tests of the code it touches, and for a page script `node --test mechanic/*.test.mjs`.
@@ -21,6 +21,8 @@ A red check is fixed by the next commit, or the commit is reverted. Git keeps ev
 `gp tool gate` is still there for someone who wants the whole check run on this machine before a push. Nothing requires it. Until 2026-12-03 every change waited about twenty minutes on it before reaching `main`, and the owner waited with it; the owner had not asked for that.
 
 ## The game gate: a patch to a game
+
+Optional, like the tool gate: a game's change is a commit pushed to `main`, by hand or through gp, and `gp loop health` names uncommitted changes in the games checkout on an OK line, never as a problem.
 
 ```text
 gp model gate GAME --patch "$GP_WORKER_OUT/fix.patch" --onto main -m "GAME: ..."
