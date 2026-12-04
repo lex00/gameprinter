@@ -351,11 +351,19 @@ pub struct WithFigure {
     pub rule: OnRule,
 }
 
+/// An `#+ on` rule as the look holds it: its level pictures, its `x=`
+/// range, and the rule.
+type OnHeld = (Vec<u32>, Option<[i32; 2]>, InRegion);
+
 /// `#+ on SCREEN... RULE`: a `pic`, `timed` or `also` rule that holds only
 /// while the level picture is one of `screens`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnScreen {
     pub screens: Vec<String>,
+    /// `x=LO-HI` among the screens: the rule holds only while the body's
+    /// left edge is at board x LO to HI (a room with the same figure at
+    /// both ends, drawn facing each way). `pic` and `timed` rules only.
+    pub xs: Option<[i32; 2]>,
     pub rule: OnRule,
 }
 
@@ -639,7 +647,31 @@ impl ArtRules {
                     .filter(|k| *k > 0)
                     .ok_or(())?;
                 let (screens, rule) = rest.split_at(k);
+                let mut xs = None;
+                let screens: Vec<&str> = screens
+                    .iter()
+                    .copied()
+                    .filter(|t| {
+                        let Some(r) = t.strip_prefix("x=") else {
+                            return true;
+                        };
+                        xs = r.split_once('-').and_then(|(a, b)| {
+                            Some([a.parse::<i32>().ok()?, b.parse::<i32>().ok()?])
+                        });
+                        if xs.is_none() {
+                            xs = Some([1, 0]);
+                        }
+                        false
+                    })
+                    .collect();
+                if xs.is_some_and(|[a, b]| a > b) || screens.is_empty() {
+                    return Err(());
+                }
+                let screens = &screens[..];
                 if rule[0] == "under" {
+                    if xs.is_some() {
+                        return Err(());
+                    }
                     let u = self.under_line(screens, rule, line)?;
                     self.under.push(u);
                     return Ok(());
@@ -650,10 +682,12 @@ impl ArtRules {
                 let rule = match line[0] {
                     "pic" => OnRule::Pic(one.pics.pop().ok_or(())?),
                     "timed" => OnRule::Timed(one.timed.pop().ok_or(())?),
+                    _ if xs.is_some() => return Err(()),
                     _ => OnRule::Also(one.also.pop().ok_or(())?),
                 };
                 self.on_screen.push(OnScreen {
                     screens: names(screens),
+                    xs,
                     rule,
                 });
             }
@@ -1079,7 +1113,7 @@ pub struct Art {
     /// By the build's picture: its `#+ on` `pic` and `timed` rules, each
     /// with the level pictures (the screens and their stages) it holds on,
     /// in the order given.
-    on_screen: Vec<Vec<(Vec<u32>, InRegion)>>,
+    on_screen: Vec<Vec<OnHeld>>,
     /// By the build's picture: its `#+ on` `also` pictures, likewise.
     on_also: Vec<Vec<(Vec<u32>, AlsoAt)>>,
     /// By the build's picture: its `#+ with` `pic` and `timed` rules, each
@@ -1287,7 +1321,7 @@ impl Art {
             let on = screens_of(&o.screens);
             match (&o.rule, held(&o.rule)) {
                 (OnRule::Also(a), _) => on_also[i as usize].push((on, also_at(a))),
-                (_, Some(r)) => on_screen[i as usize].push((on, r)),
+                (_, Some(r)) => on_screen[i as usize].push((on, o.xs, r)),
                 (_, None) => {}
             }
         }
@@ -2010,8 +2044,11 @@ impl Painter {
                 InRegion::Timed(_) => {}
             }
         }
-        for (at, rule) in on.into_iter().flatten() {
+        for (at, xs, rule) in on.into_iter().flatten() {
             if !level.is_some_and(|l| at.contains(&l)) {
+                continue;
+            }
+            if xs.is_some_and(|[a, b]| !(i64::from(a)..=i64::from(b)).contains(&d.x)) {
                 continue;
             }
             match rule {

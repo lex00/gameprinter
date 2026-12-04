@@ -701,6 +701,51 @@ fn a_rule_on_a_screen_holds_there_and_the_plain_one_elsewhere() {
     }
 }
 
+/// `#+ on SCREEN... x=LO-HI pic ...` holds only while the body's left edge
+/// is at board x LO to HI: a room with kegs at both ends, where the
+/// bartender drinks facing each way. An `also` or `under` line with `x=`,
+/// or a backwards range, is passed over.
+#[test]
+fn an_on_rule_with_x_holds_only_in_that_part_of_the_screen() {
+    let p = Present {
+        pictures: vec![
+            pic_of("screen_club", 512, 480),
+            pic_of("sprite-beer-15", 32, 32),
+        ],
+        ..Present::default()
+    };
+    let text = "gp-art 1\nscale 2\n\
+        pic sprite-beer-15 a/beer.png 32 32 0 0\n\
+        #+ on screen_club x=0-255 pic sprite-beer-15 a/beer-left.png 32 32 0 0\n\
+        #+ on screen_club x=0-9 also sprite-beer-15 a/y.png 8 8 0 0\n\
+        #+ on screen_club x=9-0 pic sprite-beer-15 a/z.png 8 8 0 0\n";
+    let r = ArtRules::read(text).unwrap();
+    assert_eq!(r.on_screen.len(), 1);
+    assert_eq!(r.on_screen[0].xs, Some([0, 255]));
+    assert_eq!(r.on_screen[0].screens, ["screen_club"]);
+    assert_eq!(r.skipped.iter().map(|x| x.0).collect::<Vec<_>>(), [5, 6]);
+    let a = Art::new(r, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let at = |x: i64| {
+        let f = framed(Scene {
+            level: Some(0),
+            bodies: vec![draw(1, x, 100)],
+            ..Scene::default()
+        });
+        arts(&Painter::new().frame(&a, &p, &f, 224))[0].0
+    };
+    assert_eq!(at(126), file("a/beer-left.png"));
+    assert_eq!(at(255), file("a/beer-left.png"));
+    assert_eq!(at(328), file("a/beer.png"));
+}
+
+fn pic_of(f: &str, w: u32, h: u32) -> Picture {
+    Picture {
+        file: f.into(),
+        size: [w, h],
+    }
+}
+
 /// `#+ with PICTURE... pic|also ...`: a part two figures share (ball.png
 /// beside hero.png in one, beside foe.png in the other) is the look's
 /// picture, with its `also`, only in the figure that shows hero.png; the
