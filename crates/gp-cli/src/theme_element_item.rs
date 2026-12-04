@@ -33,6 +33,7 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::theme_element::{Folders, diff_words, from_file, plural, short};
+use crate::theme_element_original::{self as original, ORIG_FROM};
 use crate::theme_fit::opaque_box;
 use crate::theme_generate::{Call, ItemRun, Source as RefSource, enlarge, item_run, outline_of};
 use crate::theme_ops::{self, Pictures};
@@ -51,8 +52,12 @@ const STUB: &str = "THE THING, in the theme's style, whole and alone, seen from 
 /// What comes before a reference's `from` when the picture sent is the
 /// silhouette gp draws of that file ([`item_outline`]), and the tag
 /// `gp theme element new --outline` gives such a reference.
-const OUTLINE_FROM: &str = "outline:";
-const OUTLINE_TAG: &str = "outline";
+pub(crate) const OUTLINE_FROM: &str = "outline:";
+pub(crate) const OUTLINE_TAG: &str = "outline";
+/// The tag of a reference that sends the game's own picture of a file of
+/// the theme (`from = "orig:FILE"`), as a pose's `@orig` is its
+/// original's frame.
+pub(crate) const ORIG_TAG: &str = "orig";
 
 /// The silhouette of a picture's object for a model to fill, as a pose's
 /// `@outline` is drawn and by the same code
@@ -568,6 +573,22 @@ struct Found {
     file: PathBuf,
     sha256: String,
     outline: Option<Outline>,
+    orig: Option<SentOrig>,
+}
+
+/// What an `orig:FILE` reference sends: the game's own picture of a file
+/// of the theme ([`original`]), enlarged by a whole number for a model to
+/// read, as a pose's `@orig` is.
+struct SentOrig {
+    /// The theme's file it is the original of.
+    of: String,
+    /// The original's bytes' sha256, at the game's own size.
+    source_sha256: String,
+    /// The original's size, and how many times larger it is sent.
+    size: [u32; 2],
+    scale: u32,
+    /// Where it was cut, in words.
+    says: String,
 }
 
 /// What an outline reference's silhouette was drawn from.
@@ -666,7 +687,26 @@ pub(crate) fn generate(
     let canvas_ratio = ratio_for(g.models.first().unwrap_or(&p.model), &p.ratio);
     for x in &p.references {
         let of = x.from.strip_prefix(OUTLINE_FROM);
-        let file = match from_file(f, of.unwrap_or(&x.from)) {
+        // The game's own picture of a file of the theme (`orig:FILE`): cut
+        // from the game and kept in the run folder alone.
+        let cut = match of.unwrap_or(&x.from).strip_prefix(ORIG_FROM) {
+            None => None,
+            Some(piece) => match original::find_for(paths, f, g.game, &run, piece, None) {
+                Ok(k) => Some((piece, k)),
+                Err(why) => {
+                    problems.push(format!(
+                        "@{} ({}): gp has no original of {piece}: {why}",
+                        x.tag, x.from
+                    ));
+                    continue;
+                }
+            },
+        };
+        let found_file = match &cut {
+            Some((_, k)) => Ok(k.file.clone()),
+            None => from_file(f, of.unwrap_or(&x.from)),
+        };
+        let file = match found_file {
             Ok(file) if file.is_file() => file,
             Ok(file) => {
                 problems.push(format!(
@@ -683,8 +723,50 @@ pub(crate) fn generate(
             }
         };
         let sha256 = element::sha_of(&fs::read(&file).with_context(|| file.display().to_string())?);
-        let original = original_art(&runs, &file, &sha256);
+        let original = match &cut {
+            Some((_, k)) => Some(format!("gp cut it from the game: {}", k.made.says)),
+            None => original_art(&runs, &file, &sha256),
+        };
         let Some(of) = of else {
+            if let Some((piece, k)) = &cut {
+                // Sent as a pose's @orig is: the game's pixels, each a
+                // block of whole pixels, at most a small piece a side.
+                let small = crate::theme_generate::SMALL_PIECE;
+                let [w, h] = k.made.size;
+                let sent = (|| -> Result<(PathBuf, Vec<u8>, u32), String> {
+                    if w.max(h) > small {
+                        return Err(format!(
+                            "its original is {w} by {h} pixels, and a piece of the game that goes to a model is at most {small} a side, never a screen"
+                        ));
+                    }
+                    let img = Rgba::load(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                    let scale = (small / w.max(h).max(1)).max(1);
+                    let png = enlarge(&img, scale).png();
+                    let dir = run.join("elements").join(id);
+                    let to = dir.join(format!("orig-{}.png", x.tag));
+                    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                    fs::write(&to, &png).map_err(|e| format!("{}: {e}", to.display()))?;
+                    Ok((to, png, scale))
+                })();
+                match sent {
+                    Ok((to, png, scale)) => found.push(Found {
+                        tag: x.tag.clone(),
+                        from: x.from.clone(),
+                        file: to,
+                        sha256: element::sha_of(&png),
+                        outline: None,
+                        orig: Some(SentOrig {
+                            of: (*piece).to_owned(),
+                            source_sha256: sha256,
+                            size: [w, h],
+                            scale,
+                            says: k.made.says.clone(),
+                        }),
+                    }),
+                    Err(e) => problems.push(format!("@{} ({}): {e}", x.tag, x.from)),
+                }
+                continue;
+            }
             if let Some(why) = original {
                 problems.push(format!(
                     "won't send @{} ({}): it is the original game's own art ({why}), and such a picture is named by its hash only: it goes into no element's call and no repo",
@@ -698,12 +780,15 @@ pub(crate) fn generate(
                 file,
                 sha256,
                 outline: None,
+                orig: None,
             });
             continue;
         };
         // The silhouette, drawn now from the file as it is and written to
         // the run folder, where a person can look at it and the call
         // sends it from. A dry run writes it too.
+        // Said under an original's silhouette that is its whole box.
+        let mut whole: Option<String> = None;
         let drawn = (|| -> Result<(PathBuf, Vec<u8>, [u32; 2]), String> {
             if !rw::valid_tag(&x.tag) {
                 return Err("its tag isn't one the API takes (a letter, then letters, digits or _, 3 to 16)".to_owned());
@@ -718,6 +803,19 @@ pub(crate) fn generate(
                 ));
             };
             let img = Rgba::load(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            // An original has its ground round it: the silhouette is of
+            // what a flood from its edge leaves.
+            let img = if cut.is_some() {
+                let ground = cut.as_ref().map_or("", |(_, k)| k.made.ground.as_str());
+                let (keyed, none) = original::keyed(&img, ground);
+                // With no solid pixel the outline's own words refuse it.
+                if let Some(why) = none.filter(|_| ground.is_empty()) {
+                    whole = Some(why);
+                }
+                keyed
+            } else {
+                img
+            };
             let png = item_outline(&img, [w, h])?.png();
             let dir = run.join("elements").join(id);
             let to = dir.join(format!("outline-{}.png", x.tag));
@@ -735,8 +833,12 @@ pub(crate) fn generate(
                     of: of.to_owned(),
                     source_sha256: sha256,
                     size,
-                    original,
+                    original: original.map(|why| match &whole {
+                        Some(w) => format!("{why}; {w}"),
+                        None => why,
+                    }),
                 }),
+                orig: None,
             }),
             Err(e) => problems.push(format!("@{} ({}): {e}", x.tag, x.from)),
         }
@@ -763,6 +865,24 @@ pub(crate) fn generate(
             "element {id} has no words to send: write what the thing is under [source.own] as `element`"
         ),
     };
+    // A reference the words name and the call does not send: a sentence
+    // left behind when its reference was taken off asks the model for a
+    // picture it never gets (as `gp theme pose make` refuses a pose's).
+    let dangling = gp_mcp::pose::dangling(&prompt, &sent);
+    if !dangling.is_empty() {
+        let one = dangling.len() == 1;
+        problems.push(format!(
+            "its prompt names {} and the call does not send {}: take {} out of the record's words, or send {}",
+            dangling
+                .iter()
+                .map(|t| format!("@{t}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if one { "it" } else { "them" },
+            if one { "its sentence" } else { "their sentences" },
+            if one { "it" } else { "them" },
+        ));
+    }
     let models: Vec<String> = if g.models.is_empty() {
         if p.model == UNKNOWN {
             bail!("element {id}'s record names no model: give --models MODEL");
@@ -866,6 +986,14 @@ pub(crate) fn generate(
                     ));
                 }
             }
+            for x in found.iter().filter(|x| x.orig.is_some()) {
+                if !c.parts.iter().any(|p| p.slot == format!("ref.{}", x.tag)) {
+                    head.push_str(&format!(
+                        "  (@{0} is sent with no words about it: the theme keeps no text for that tag here, and the record's own go under [source.own] as `ref.{0}`)\n",
+                        x.tag
+                    ));
+                }
+            }
             if !r.scene.is_empty() && layers_from.is_none() {
                 head.push_str(
                     "  (the theme keeps no prompt layers, so its own words are all it sends)\n",
@@ -889,6 +1017,33 @@ pub(crate) fn generate(
         head.push_str("references:\n");
         for x in &found {
             let was = p.references.iter().find(|y| y.tag == x.tag);
+            if let Some(o) = &x.orig {
+                head.push_str(&format!(
+                    "  @{}  {}  sha256 {}  the game's own picture of {} (sha256 {}), {} its {}x{}: {}{}\n    {}: it is sent as a pose's @orig is, and is kept in the run folder alone, named by its hash and never written to elements/kept or the theme\n",
+                    x.tag,
+                    x.from,
+                    short(&x.sha256),
+                    o.of,
+                    short(&o.source_sha256),
+                    if o.scale == 1 {
+                        "at".to_owned()
+                    } else {
+                        format!("{} times", o.scale)
+                    },
+                    o.size[0],
+                    o.size[1],
+                    x.file.display(),
+                    match was {
+                        Some(y) if y.sha256 != UNKNOWN && y.sha256 != x.sha256 => format!(
+                            "  (the record has {}: the original or the size it is sent at changed since)",
+                            short(&y.sha256)
+                        ),
+                        _ => String::new(),
+                    },
+                    o.says
+                ));
+                continue;
+            }
             let Some(o) = &x.outline else {
                 head.push_str(&format!(
                     "  @{}  {}  sha256 {}{}\n",
@@ -1003,6 +1158,18 @@ pub(crate) fn generate(
             }))
         })
         .collect();
+    let originals: Vec<serde_json::Value> = found
+        .iter()
+        .filter_map(|x| {
+            let o = x.orig.as_ref()?;
+            Some(json!({
+                "tag": x.tag, "from": x.from, "of": o.of,
+                "source_sha256": o.source_sha256, "sha256": x.sha256,
+                "size": o.size, "scale": o.scale, "picture": x.file,
+                "cut": o.says, "kept_in": "run",
+            }))
+        })
+        .collect();
     let plan = json!({
         "element": id,
         "src": f.src,
@@ -1012,6 +1179,8 @@ pub(crate) fn generate(
         "layers": versions,
         "references": references,
         "outlines": drawn,
+        "originals": originals,
+        "dangling": dangling,
         "calls": ran.calls,
         "credits": ran.credits,
         "cap": ran.cap,
@@ -3523,5 +3692,240 @@ pub(crate) mod tests {
             at.display()
         );
         assert!(o.text.contains(&want), "{want}\nin\n{}", o.text);
+    }
+
+    /// The made-up theme's barrel as a room piece, 32 by 16 of the
+    /// screen's pixels where a room rule places it, its record sending
+    /// the game's own picture of it as `@orig` and that picture's
+    /// silhouette as `@outline`.
+    fn with_orig_references(f: &Folders) {
+        let art = crate::theme_element_original::tests::ART
+            .replace("pieces/barrel.png", "art/barrel.png");
+        fs::write(f.theme.join("art.txt"), art).unwrap();
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(s) = &mut r.source else {
+            panic!("a prompt source")
+        };
+        for (tag, from) in [
+            (ORIG_TAG, "orig:art/barrel.png"),
+            (OUTLINE_TAG, "outline:orig:art/barrel.png"),
+        ] {
+            s.references.push(element::Reference {
+                tag: tag.into(),
+                sha256: UNKNOWN.into(),
+                from: from.into(),
+                source_sha256: String::new(),
+            });
+        }
+        assert_eq!(element::problems(&r), Vec::<String>::new());
+        element::write(&f.src, &r).unwrap();
+    }
+
+    /// A reference from `orig:FILE` sends the game's own picture of a
+    /// room piece as a pose's `@orig` is sent, and one from
+    /// `outline:orig:FILE` its silhouette. Both are kept in the run
+    /// folder alone and named by hash: no file of the source folder or
+    /// the theme holds them, through a paid call and an approval. With
+    /// no original the dry run says why and nothing is sent.
+    #[test]
+    fn an_orig_reference_sends_the_games_own_picture_and_its_silhouette_from_the_run_folder_alone()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        with_orig_references(&f);
+        let (client, said) = service(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+        // No original in the run folder, and no such game to lift: the
+        // dry run names each reference with why, and exits 1.
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        for tag in [
+            "@orig (orig:art/barrel.png)",
+            "@outline (outline:orig:art/barrel.png)",
+        ] {
+            let want = format!(
+                "{tag}: gp has no original of art/barrel.png: the game's screens can't be read from a lift of mosshop: "
+            );
+            assert!(o.text.contains(&want), "{want}\nin\n{}", o.text);
+        }
+        let none = generate(&f, &ask(&run, 1, false), &p, Some(&client));
+        assert!(none.is_err());
+        assert_eq!(posts(&said), 0);
+
+        // The original as a lift of a made-up screen gives it, kept in
+        // the run folder.
+        let asked = std::cell::Cell::new(0);
+        let kept = original::find(
+            &run,
+            &f.theme,
+            "art/barrel.png",
+            &mut crate::theme_element_original::tests::game(
+                crate::theme_element_original::tests::screen(false),
+                &asked,
+            ),
+        )
+        .unwrap();
+        let cut_sha = kept.made.sha256.clone();
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let sent_at = run.join("elements/barrel/orig-orig.png");
+        let sent = fs::read(&sent_at).unwrap();
+        let sent_sha = element::sha_of(&sent);
+        // 32 by 16 of the game's pixels, eight times as large: 256 wide.
+        let big = Rgba::from_png(&sent).unwrap();
+        assert_eq!([big.width, big.height], [256, 128]);
+        let small = Rgba::load(&kept.file).unwrap();
+        assert_eq!(big.get(8 * 9 + 3, 8 * 2 + 5), small.get(9, 2));
+        let outline_at = run.join("elements/barrel/outline-outline.png");
+        let outline_sha = element::sha_of(&fs::read(&outline_at).unwrap());
+        for want in [
+            format!(
+                "  @orig  orig:art/barrel.png  sha256 {}  the game's own picture of art/barrel.png (sha256 {}), 8 times its 32x16: {}\n    32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel: it is sent as a pose's @orig is, and is kept in the run folder alone, named by its hash and never written to elements/kept or the theme\n",
+                short(&sent_sha),
+                short(&cut_sha),
+                sent_at.display()
+            ),
+            format!(
+                "  @outline  outline:orig:art/barrel.png  sha256 {}  the silhouette gp drew of orig:art/barrel.png (sha256 {}), 832x1248: {}\n",
+                short(&outline_sha),
+                short(&cut_sha),
+                outline_at.display()
+            ),
+            "    orig:art/barrel.png is the original game's own art (gp cut it from the game: 32 by 16 pixels of room at 16,16".to_owned(),
+            // The theme keeps no text for @orig, and the dry run says so;
+            // the outline has gp's own sentence.
+            "  (@orig is sent with no words about it: the theme keeps no text for that tag here, and the record's own go under [source.own] as `ref.orig`)\n".to_owned(),
+            format!("  [gp:outline] {}\n", layers::item_outline_text("outline")),
+        ] {
+            assert!(o.text.contains(&want), "{want}\nin\n{}", o.text);
+        }
+        assert_eq!(
+            o.json["originals"],
+            json!([{
+                "tag": "orig", "from": "orig:art/barrel.png", "of": "art/barrel.png",
+                "source_sha256": cut_sha, "sha256": sent_sha, "size": [32, 16], "scale": 8,
+                "picture": sent_at, "kept_in": "run",
+                "cut": "32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel",
+            }])
+        );
+        assert_eq!(o.json["outlines"][0]["kept_in"], "run");
+        assert_eq!(o.json["outlines"][0]["source_sha256"], json!(cut_sha));
+        // The silhouette is the barrel's, not its whole box: the wall's
+        // corner of the cut is white, the wood black.
+        let sil = Rgba::load(&outline_at).unwrap();
+        assert_eq!([sil.width, sil.height], [832, 1248]);
+        assert_eq!(sil.get(416, 624), [0, 0, 0, 255]);
+        assert_eq!(sil.get(2, 2), [255, 255, 255, 255]);
+
+        // With the theme's own words for @orig, the prompt has them, as
+        // a pose's has.
+        layers::save(&run, "ref:orig", "Redraw the thing in @orig.", "person").unwrap();
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert!(
+            o.text.contains("  [ref:orig] Redraw the thing in @orig.\n")
+                && !o.text.contains("is sent with no words about it"),
+            "{}",
+            o.text
+        );
+
+        // A paid call sends both; the candidate and then the approved
+        // record name them by hash, and no copy leaves the run folder.
+        let o = generate(&f, &ask(&run, 1, false), &p, Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(posts(&said), 1);
+        let cand = element::candidates(&f.src, "barrel").remove(0);
+        let named: Vec<(&str, &str, &str, &str)> = cand
+            .references
+            .iter()
+            .map(|x| {
+                (
+                    x.tag.as_str(),
+                    x.from.as_str(),
+                    x.sha256.as_str(),
+                    x.source_sha256.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named[1..],
+            [
+                ("orig", "orig:art/barrel.png", sent_sha.as_str(), ""),
+                (
+                    "outline",
+                    "outline:orig:art/barrel.png",
+                    outline_sha.as_str(),
+                    cut_sha.as_str()
+                ),
+            ]
+        );
+        approve(&f, "barrel", None, true).unwrap();
+        let text = fs::read_to_string(element::record_path(&f.src, "barrel")).unwrap();
+        for want in [
+            format!(
+                "[[source.reference]]\ntag = \"orig\"\nsha256 = \"{sent_sha}\"\nfrom = \"orig:art/barrel.png\"\n"
+            ),
+            format!(
+                "[[source.reference]]\ntag = \"outline\"\nsha256 = \"{outline_sha}\"\nfrom = \"outline:orig:art/barrel.png\"\nsource_sha256 = \"{cut_sha}\"\n"
+            ),
+        ] {
+            assert!(text.contains(&want), "{want}\nin\n{text}");
+        }
+        for dir in [&f.src, &f.theme] {
+            for (file, h) in snapshot(dir) {
+                assert!(
+                    ![&cut_sha, &sent_sha, &outline_sha].contains(&&h),
+                    "{file} holds a picture of the original"
+                );
+            }
+        }
+        assert!(kept.file.starts_with(&run));
+    }
+
+    /// Words that name a reference the call does not send are refused by
+    /// the dry run and by a paid run, with nothing sent: the sentence
+    /// left behind when its reference was taken off.
+    #[test]
+    fn a_prompt_that_names_a_reference_the_call_does_not_send_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let (client, said) = service(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(s) = &mut r.source else {
+            panic!("a prompt source")
+        };
+        s.own.insert(
+            layers::ELEMENT.into(),
+            format!("{WORDS} Its hoops as @style and @plate have them."),
+        );
+        element::write(&f.src, &r).unwrap();
+        // @style is sent: only @plate is named and not sent.
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert_eq!(o.json["dangling"], json!(["plate"]));
+        assert!(
+            o.json["problems"].as_array().unwrap().contains(&json!(
+                "its prompt names @plate and the call does not send it: take its sentence out of the record's words, or send it"
+            )),
+            "{}",
+            o.json["problems"]
+        );
+        // With @style's reference taken off, both.
+        let Source::Prompt(s) = &mut r.source else {
+            panic!("a prompt source")
+        };
+        s.references.clear();
+        element::write(&f.src, &r).unwrap();
+        let o = generate(&f, &ask(&run, 1, true), &p, Some(&client)).unwrap();
+        assert_eq!(o.json["dangling"], json!(["style", "plate"]));
+        assert!(
+            o.text.contains(
+                "its prompt names @style, @plate and the call does not send them: take their sentences out of the record's words, or send them"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(generate(&f, &ask(&run, 1, false), &p, Some(&client)).is_err());
+        assert_eq!(posts(&said), 0);
     }
 }

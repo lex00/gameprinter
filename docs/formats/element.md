@@ -2,7 +2,7 @@
 
 An element is one picture of a theme that is not a pose's, or one group of pictures made together: a wall, a lamp, a row of floor tiles, a flat swatch. Its record says where its pixels came from, the steps that turn them into the theme's files, and each file's sha256, so the picture can be made again later or, where it can't, so the record says that plainly ([the theme kit](../theme-kit.md#elements), GitHub issue 101). A pose's picture has the pose's own record and recipe instead ([An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)).
 
-The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `keep`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
+The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `keep`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`), and `original` cuts the game's own picture of an output (`crates/gp-cli/src/theme_element_original.rs`; "An output's original", below). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
 
 ## Where it lives
 
@@ -34,7 +34,7 @@ The first line is `format = "gp-element 1"`. Then the record's own fields, `[sou
 
 | `kind` | Fields | Meaning |
 |---|---|---|
-| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`, and for an outline reference `source_sha256`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `theme:FILE`, `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH` or `unknown`, or `outline:` before one of the first four: the picture sent is then the silhouette gp draws of that file ("An outline reference", below), `sha256` is that silhouette's, and `source_sha256` the file's. A reference that is no outline has no `source_sha256`, and its record is the bytes it was before the field. Before an approval the record says what to ask for (`model`, `ratio`, `[source.own]`, the references by tag and `from`) and `prompt`, `call` and `result` are `unknown`; `gp theme element approve` fills every field from the candidate it takes ("Generating and approving", below) |
+| `prompt` | `model`, `ratio`, `quality`, `prompt` (the composed prompt, whole), `call` (the call's key in the run's ledger), `result` (the result's sha256), `[source.own]` (the element's own layer parts by name), `[[source.layers]]` (`layer`, `sha256`: each shared layer the prompt held, by that version's hash in the layers' history), `[[source.reference]]` (`tag`, `sha256`, `from`, and for an outline reference `source_sha256`) | A paid call to an image model. Every one of the six plain fields is written; one nothing recorded is the string `unknown`, never left out. A reference's `from` is `theme:FILE`, `element:ID#FILE`, `pose:CELL@SHA`, `file:PATH`, `orig:FILE` or `unknown`, or `outline:` before one of the first five: the picture sent is then the silhouette gp draws of that file ("An outline reference", below), `sha256` is that silhouette's, and `source_sha256` the file's. `orig:FILE` is the game's own picture of the theme's file FILE ("An output's original", below). A reference that is no outline has no `source_sha256`, and its record is the bytes it was before the field. Before an approval the record says what to ask for (`model`, `ratio`, `[source.own]`, the references by tag and `from`) and `prompt`, `call` and `result` are `unknown`; `gp theme element approve` fills every field from the candidate it takes ("Generating and approving", below) |
 | `drawn` | `canvas = [W, H]`, `[[source.draw]]` | Drawn by gp from a closed list of shapes, in order. A flat swatch is one `fill` |
 | `derived` | `[[source.input]]` (`name`, `sha256`, `from`) | Made from other pictures by the steps alone. `from` says where an input is read ("Where an input is read", below). `sha256` is the input's hash when the element was built, or `unknown`: it is what lets a check say an input changed since. A record with no input is one whose script step makes its picture from nothing |
 | `adopted` | `why` (`hand`, `script` or `lost`), `made_by`, `script_sha256`, `[source.near]` | A file kept as the theme ships it. gp cannot make it again. `made_by` is a script's path in the source folder or words, and `script_sha256` that script's hash when the file is kept; gp never runs an adopted record's script (a script gp runs is a `script` step of a record that is not adopted). An adopted record has no `[[step]]` |
@@ -596,6 +596,83 @@ The silhouette is drawn again at each `generate`, dry or paid, and written to th
 
 The item's own output is often the file the silhouette is drawn from. An approval then writes that file, so a later `generate` draws the silhouette of the approved picture, and the dry run says the file changed. To hold a shape through approvals, keep a copy of the picture in the source folder and name it with `outline:file:PATH`.
 
+### An output's original
+
+A pose is made from its original, the game's own frame, sent as `@orig` with its silhouette as `@outline`. An element's output had neither: its references were files of the theme or its source folder, and its outline could only be drawn from one of those. The owner opened a room piece's record on 2026-12-03 and said it has no original art nor silhouette. An output now has an original where gp can find one, and a record can send it.
+
+gp finds the original of a room piece, a file a `stage_piece NAME FILE W H` line of art.txt names (`theme_element_original::cut`). It reads art.txt's rules as the page does, takes the room rules that name the piece in art.txt's order, and for each screen of their `#+ room` line reads the screen's cells from your own lift of the game (`BoardArt::screen_cells`, the cells the page sorts into `#+ room_cells` classes). It builds the room of that one rule over those cells with the code the page builds it with (`gp_present::art::room::build`) and takes the rule's first draw of the piece that shows whole, else its first. The original is that draw's box in the screen's pixels, painted from the cells' own colours, each cell mirrored as the board mirrors its tile. Where the board draws the piece mirrored, the picture is turned back. A piece placed several times gives its first place. A name with alternatives (`a|b`) counts for each of them.
+
+The pixels come from the lift's cells and not from the kit's picture of the screen (`board/SCREEN.png`). The cells are what the rules are read against, so the box and the pixels come from one reading; the kit's picture is one frame of a recorded play, with the counters of that moment on it, and is only there once `gp theme look sheet` has run.
+
+When gp finds no original it says why:
+
+| Why | The words begin |
+|---|---|
+| The file is no room piece | `FILE is no room piece`, then that no `stage_piece` line of art.txt names it and that gp finds the original of a room piece alone |
+| No room rule names the piece | `no room rule of art.txt places the piece NAME, so gp does not know which of the game's cells it covers`, with each line of art.txt that names it and is not read |
+| The rules draw it on no screen | `the room rules that name the piece NAME draw it on no screen of the game:` and for each rule why (its class holds no cell there, the game shows no such screen, the room is for other romsets) |
+| The game can't be lifted | `the game's screens can't be read from a lift of GAME:` and the lift's own words (no romset the game accepts, a game with no rooms) |
+| The theme has no art.txt, or it does not read | `the theme has no art.txt`, `art.txt can't be read:` |
+
+The original is the original game's art, so it goes by the rule a pose's original goes by (`gp_mcp::pose::SentRef::of_the_original`): it is kept in the theme's run folder alone and named in a record by its hash. It is never written to the theme, its source folder or a repository, and a run folder inside a repository keeps none.
+
+| What | Where |
+|---|---|
+| The original, at the screen's own size | `RUN/element-originals/DIR/orig-NAME.png` for the theme's file `DIR/NAME.png` |
+| What cut it (`gp-element-original 1`) | `orig-NAME.json` beside it: `file`, `sha256`, `size`, `screen`, `box` (`[x, y, w, h]` in the screen's pixels), `mirrored`, `rule`, `places`, `says`, `ground` and `rules_sha256` |
+
+`rules_sha256` is the hash of art.txt's `scale`, `stage...` and `#+ room...` lines. The kept original is read while those lines are the same, with no lift. When they change it is cut again. When it then can't be cut (no romset on the machine), the kept one is given with a line that says so.
+
+`gp theme element original GAME THEME ID [--output FILE] [-o FILE [--outline]] [--rom ROM] [--run DIR]` cuts and keeps it and prints where it was cut:
+
+```
+barrel: the original of pieces/barrel.png, 32 by 16, sha256 0f3a9c1d22b7
+  32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel
+  kept at RUN/element-originals/pieces/orig-barrel.png (the game's own art: in the run folder alone, never in the theme, its source folder or a repository)
+```
+
+With `-o FILE` it also writes the picture to FILE, or with `--outline` its silhouette, and refuses a FILE inside a repository. With no original it prints why and exits 1. `--json` has `original`, `sha256`, `size`, `screen`, `box`, `mirrored`, `rule`, `places`, `says`, `ground`, `stale`, `no_silhouette` and `wrote`, or `original: null` and `why`.
+
+#### Sending it
+
+Two forms of `from` send it:
+
+| `from` | The picture sent |
+|---|---|
+| `orig:FILE` | The original of the theme's file FILE, each pixel a block of whole pixels, by the largest whole number that keeps it within 256 pixels a side (`theme_generate::SMALL_PIECE`, the size of a pose's piece). An original larger than that a side is refused: a piece of the game that goes to a model is never a screen |
+| `outline:orig:FILE` | The silhouette of that original, drawn as every outline reference's is ("An outline reference", below) |
+
+```toml
+[[source.reference]]
+tag = "orig"
+sha256 = "unknown"
+from = "orig:pieces/barrel.png"
+
+[[source.reference]]
+tag = "outline"
+sha256 = "unknown"
+from = "outline:orig:pieces/barrel.png"
+```
+
+The original has the room's ground round it, so its silhouette leaves the ground out (`theme_element_original::keyed`). The ground is the commonest colour of the screen's cells whose tile draws one colour only, which is how the kit tells a room's ground from its pieces. The pixels of exactly that colour that a flood from the picture's edge reaches are left out; ground the object encloses stays. On a screen with no cell of one colour gp knows no ground: the silhouette is the whole box and the dry run says so. A box that holds ground alone has no silhouette and is refused.
+
+`generate`, dry or paid, writes the picture sent to `RUN/elements/ID/orig-TAG.png` and the silhouette to `RUN/elements/ID/outline-TAG.png`. Neither is copied to `elements/kept`. The candidate and the approved record name the picture sent by `sha256`, and for the outline the original by `source_sha256`. The dry run lists them:
+
+```
+  @orig  orig:pieces/barrel.png  sha256 7c1e55aa90d3  the game's own picture of pieces/barrel.png (sha256 0f3a9c1d22b7), 8 times its 32x16: RUN/elements/barrel/orig-orig.png
+    32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel: it is sent as a pose's @orig is, and is kept in the run folder alone, named by its hash and never written to elements/kept or the theme
+  @outline  outline:orig:pieces/barrel.png  sha256 5d0c7a1be2f4  the silhouette gp drew of orig:pieces/barrel.png (sha256 0f3a9c1d22b7), 832x1248: RUN/elements/barrel/outline-outline.png
+    orig:pieces/barrel.png is the original game's own art (gp cut it from the game: ...): its silhouette is sent, as a pose's @outline is, and is kept in the run folder alone, named by its hash and never written to elements/kept
+```
+
+`--json` has each original sent under `originals`: `tag`, `from`, `of`, `source_sha256`, `sha256`, `size`, `scale`, `picture`, `cut` and `kept_in`. `generate` reads the kept original, and cuts it from the romset in `$GP_ROM_DIR` when the run folder keeps none; with neither it names the reference with why and sends nothing.
+
+The words for the two tags are the words a pose's get, where the theme keeps them: with a scene, the layers' `[refs]` text for `orig` and for `outline` ("The prompt", below). The record's own `ref.orig` and `ref.outline` take their place. With neither, `@outline` has gp's sentence and `@orig` is sent with no words about it, which the dry run says.
+
+The format is still `gp-element 1`. `from` was always a string, so a record without these forms reads and writes back byte for byte, and a gp from before them refuses a call for a record that has one, naming the `from`.
+
+Tests: `theme_element_original::tests` (`a_room_pieces_original_is_the_screens_pixels_where_its_rule_first_draws_it`, `a_picture_with_no_original_says_why`, `an_original_is_kept_in_the_run_folder_and_cut_again_when_the_rules_change`, `an_originals_silhouette_leaves_out_the_rooms_ground_round_it`), on a made-up screen of 4 by 3 cells, and `theme_element_item::tests::an_orig_reference_sends_the_games_own_picture_and_its_silhouette_from_the_run_folder_alone`.
+
 ### The prompt
 
 A record with words under `[source.own]` as `element` composes its prompt from parts, in this order, each a line:
@@ -671,6 +748,8 @@ A reference the record has hashes for, an approved record's, is held against the
 | `(the record has the file HASH: the file changed since, and its silhouette is the same)` | The file is other bytes of the same shape, as after an approval that wrote it |
 | `(the record has the silhouette HASH of the same file: the picture's size or gp's drawing changed since)` | The same file gives another silhouette: another ratio, or a gp that draws it otherwise |
 
+A prompt that names a reference the call does not send is refused: `its prompt names @style and the call does not send it: take its sentence out of the record's words, or send it`. It is the sentence left behind when its reference was taken off, which asks the model for a picture it never gets, and `gp theme pose make` refuses a pose's the same way. The names are read from the whole composed prompt (`gp_mcp::pose::dangling`), a shared layer's words among them, and `--json` has them under `dangling`. The test is `theme_element_item::tests::a_prompt_that_names_a_reference_the_call_does_not_send_is_refused`.
+
 A reference that is the original game's own art is refused, by the rule that keeps such a picture out of every repo and names it by hash only: a file whose bytes a pose's call sent as its original's frame, the outline cut from it or another pose's original (read from the candidates and approved recipes of the theme's pose run and of the source folder's copy), or a pose's `original.png`. The dry run names it and exits 1, and a paid run sends nothing. `gp theme generate`'s own checks of a reference's path hold too.
 
 The silhouette of such a file goes by the rule a pose's `@outline` goes by. A pose's outline is cut from the original's frame, sent, named in the pose's recipe by its hash and never brought into a repo (`gp_mcp::pose::SentRef::of_the_original`; [An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)). So `outline:` of a file a pose's run marks as the original's own art is sent, and its silhouette is kept in the run folder alone: the candidate and the approved record name it by `sha256` and its file by `source_sha256`, and no copy is written to `elements/kept`. The dry run says so under the reference, and a paid run under its candidates:
@@ -680,7 +759,7 @@ The silhouette of such a file goes by the rule a pose's `@outline` goes by. A po
     theme:art/barrel.png is the original game's own art (pose R01 sent these bytes as @orig (the original's frame)): its silhouette is sent, as a pose's @outline is, and is kept in the run folder alone, named by its hash and never written to elements/kept
 ```
 
-The same file as a plain `theme:` reference is refused as before.
+The same file as a plain `theme:` reference is refused as before. The way to send the game's own picture of an output is `orig:FILE` ("An output's original", above), which gp cuts itself and keeps in the run folder.
 
 Each result is kept as a candidate, built by the record's steps and measured. Neither the record nor the theme is written, so an approved record is as it was after any number of new candidates. A record with a script step keeps its candidates unbuilt: generate runs no script.
 

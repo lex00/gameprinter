@@ -530,6 +530,14 @@ pub const TABLE: &[Row] = &[
     // With --write adds one new record to the theme's source folder,
     // never over one that is there; without it, prints it.
     r("theme element new", J, Write),
+    // Reads the theme's art.txt and one record, lifts the person's own
+    // romset when the run folder keeps no original cut by the room rules
+    // as they are, and writes the game's own picture of one output into
+    // the home's theme run (element-originals), outside any repo; with
+    // -o also one picture to the file named, refused inside a
+    // repository. It writes nothing to the theme or its source folder,
+    // makes no call and runs no script.
+    r("theme element original", J, Write),
     // With --write puts the hash of a pose's picked picture in place of
     // an earlier one in the `from` of records' pose inputs
     // (GAME/themes/NAME-src/elements, in the games checkout) and changes

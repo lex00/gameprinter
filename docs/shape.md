@@ -49,7 +49,7 @@ The ladder's twelve stages are Catalogue, Look, Characters, Recipes, Items, Buil
 
 ## Built since, outside the plan
 
-These six were not in the landing table. Each fits the shape: a decision is a verdict kept as data, a proof is a kept check result, and a recipe's steps must run on any sample. Each commit was read with `git log`, each command was found in its group's help, and each heading was found in its page.
+These rows were not in the landing table. Each fits the shape: a decision is a verdict kept as data, a proof is a kept check result, and a recipe's steps must run on any sample. Each commit was read with `git log`, each command was found in its group's help, and each heading was found in its page.
 
 | What | Command | Commit | Described in |
 |---|---|---|---|
@@ -60,6 +60,7 @@ These six were not in the landing table. Each fits the shape: a decision is a ve
 | An item made on a model from its record and approved into the theme | `gp theme element generate`, `candidates`, `approve` | `05e44815` | [formats/element.md](formats/element.md), "Generating and approving" |
 | A run's sheets get a cell for each colour bank of a figure's codes, the cells that are there keeping their names and work | `gp theme pose banks` | the commit that added this row | [theme-kit.md](theme-kit.md#a-cell-for-each-colour-bank) |
 | A new character's poses made by one command, each call sending the original, its outline and a look, and a sheet for the owner's picks | `gp theme pose make`, `gp theme pose sheet` | the commit that added this row | [theme-kit.md](theme-kit.md#a-new-characters-poses) |
+| An element output's original, the game's own picture of a room piece cut from the lift's cells and kept in the run folder alone, sent as `@orig` and `@outline` (`orig:FILE`, `outline:orig:FILE`), with a REMOVE for every reference of a record on the page | `gp theme element original`; the page's `api/elements/ID/original.png`, `original-outline.png` and `references` | the commit that added this row | [formats/element.md](formats/element.md#an-outputs-original); [mechanic-page.md](mechanic-page.md#room-pieces-and-other-pictures) |
 | Element records in the pose editor's page, and a record's `[[shown_with]]` pictures for the view of an output in place (issue 139) | the page's `api/elements` routes; `gp theme element candidates --in-place`, `new --shown-with` | issue 139's commit | [mechanic-page.md](mechanic-page.md#room-pieces-and-other-pictures); [formats/element.md](formats/element.md), "`[[shown_with]]`" |
 
 Commit `2c7da3ef` (issue 124) made the check name a record whose pose picked another picture. It is the input rule of the shape, applied to one edge.

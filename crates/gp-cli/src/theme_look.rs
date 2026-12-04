@@ -1095,6 +1095,33 @@ pub(crate) fn screen_cells(
     Ok((cells, a.set().map(str::to_owned)))
 }
 
+/// The cells of each of `screens` the game shows, from one lift of the
+/// player's own romset, and the lift's romset: [`screen_cells`] for
+/// several screens. A screen no look of the game shows is left out.
+pub(crate) fn screens_cells(
+    game_arg: &Path,
+    screens: &[String],
+    rom: Option<&Path>,
+    paths: &Paths,
+) -> Result<(
+    BTreeMap<String, gp_present::art::room::Cells>,
+    Option<String>,
+)> {
+    let game = game_of(game_arg)?;
+    let built = build(&game, rom, paths).map_err(|e| anyhow!(e))?;
+    let a = built.board_art.as_ref().ok_or_else(|| {
+        anyhow!(
+            "{} isn't drawn by an arcade board's art, so it has no rooms",
+            game.title
+        )
+    })?;
+    let cells = screens
+        .iter()
+        .filter_map(|s| Some((s.clone(), a.screen_cells(s)?)))
+        .collect();
+    Ok((cells, a.set().map(str::to_owned)))
+}
+
 /// `gp theme look cells`: a screen's cells and the classes the theme's
 /// room rules put them in.
 fn cells(

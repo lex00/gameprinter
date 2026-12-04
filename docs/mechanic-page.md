@@ -1079,6 +1079,20 @@ An element opened shows:
 - THE THEME'S PICTURE (`#element-shipped`), the output as the theme
   ships it, and OUTPUT (`#element-output`) to choose among a record's
   several files;
+- THE ORIGINAL (`#element-original`, `GET api/elements/ID/original.png`)
+  and ITS SILHOUETTE (`#element-outline`, `GET
+  api/elements/ID/original-outline.png`): the game's own picture of the
+  output and that picture's silhouette, black on white
+  ([formats/element.md](formats/element.md#an-outputs-original)). For a
+  room piece it is the screen's own pixels where its room rule first
+  draws it, and the caption says where (`originalCaption`). Where gp
+  finds none the frame says why in words (`#element-original-why`): the
+  file is no room piece, no rule places it, or the game can't be lifted
+  on this machine. The server reads the one the run folder keeps and
+  cuts it when there is none or art.txt's room rules changed, which
+  lifts the game once; one that could not be cut is tried again after
+  30 seconds. The picture is served from the run folder and written
+  nowhere else;
 - the picture in place (`#element-place`, `GET
   api/elements/ID/in-place.png`): the theme's file with the pictures its
   record's `[[shown_with]]` tables name, and beside it the picked
@@ -1095,7 +1109,42 @@ An element opened shows:
 - for a prompt record, its words in a box (`#element-prompt`), the
   model, ratio, quality and credits of its next call (`sendsWords`), the
   whole composed prompt where it differs from the words, and each
-  reference with its picture (`#element-refs`).
+  reference with its picture (`#element-refs`);
+- REFERENCES SENT (`#element-sent`, `sentLine`): each reference the
+  record's next call sends by its tag, and what it is (the original,
+  the original's silhouette, a silhouette of another picture, or the
+  file its `from` names). With none it says the call sends the words
+  alone;
+- REMOVE under each reference (`.element-ref-remove`, `removeControl`),
+  whatever the reference is. It posts `{"remove": TAG}` to `POST
+  api/elements/ID/references`, which takes that reference out of the
+  record and writes the record. The picture itself stays where it is;
+- SEND THE ORIGINAL (`#element-send-orig`) and SEND ITS OUTLINE
+  (`#element-send-outline`), each pressed while the record sends it
+  (`sendControl`). A press posts `{"output": FILE, "orig": true}` or
+  `{"output": FILE, "outline": true}` to the same route, or `false` to
+  stop. On, the record gets a reference from `orig:FILE` tagged `orig`,
+  or from `outline:orig:FILE` tagged `outline`. A silhouette of another
+  picture under the tag `outline` gives way to the original's, and the
+  reply says so; any other picture under either tag is refused with a
+  line that says to REMOVE it first. Neither takes a press to turn on
+  while there is no original, and the title says why;
+- a flag over the references (`#element-dangling`, `wordsDangling`,
+  `danglingSays`) when the words name a reference the call does not
+  send, as the pose panel flags a prompt that names one: the sentence
+  left behind when its reference was removed. It reads the words in the
+  box as they are typed, and the server's reading of the whole composed
+  prompt while the box holds the record's words. Unlike a pose's, the
+  element's GENERATE is refused until the sentence is taken out or the
+  reference is sent, since `gp theme element generate` refuses it.
+
+Each of those controls is one change, written to the record with the
+record's writer, and the reply is the element read again with what was
+done in `references_now`. A record that gets a reference and loses it
+again is the bytes it was. On an approved record `[source]` also says
+what the approved picture's call sent, and a change here changes that
+list; the approved candidate's line in `ID.candidates.jsonl` still has
+what was sent. No control here sends anything or spends money.
 
 A record no model made shows its picture, its kind and one line
 (`#element-why`): no model made it, and it cannot be made again from

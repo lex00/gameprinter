@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { RAIL_HEAD, ONLY_NO_MODEL, elementAddress, elementRoute, railHead, kindTag, inRail, candidateLine, pickable, pickDefault, candidatePicture, approveWhy, generateBody, placeWords, placeCaption, sendsWords } from "./pose-elements.js";
+import { RAIL_HEAD, ONLY_NO_MODEL, elementAddress, elementRoute, railHead, kindTag, inRail, candidateLine, pickable, pickDefault, candidatePicture, approveWhy, generateBody, placeWords, placeCaption, sendsWords, originalCaption, referenceWhat, sentLine, removeControl, sendControl, wordsDangling, danglingSays } from "./pose-elements.js";
 import { poseAddress, poseRoute } from "./pose-refs.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
@@ -111,9 +111,69 @@ test("the line under the words says the model, the ratio, the quality, the credi
   assert.equal(sendsWords(null), "");
 });
 
+// A made-up output with the game's own picture of it, and one with none.
+const cut = { there: true, size: [32, 16], sha256: sha("e"), says: "32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel", stale: null, sent_as: null, outline_sent_as: null };
+const withOriginal = { file: "pieces/wall-barrel.png", original: cut };
+const noOriginal = { file: "art/sign.png", original: { there: false, why: "art/sign.png is no room piece", sent_as: null, outline_sent_as: null } };
+const style = { tag: "style", from: "theme:pieces/handle.png", sha256: "unknown", outline: false, original: false, there: true };
+const orig = { tag: "orig", from: "orig:pieces/wall-barrel.png", sha256: "unknown", outline: false, original: true, there: true };
+const outline = { tag: "outline", from: "outline:orig:pieces/wall-barrel.png", sha256: "unknown", outline: true, original: true, there: true };
+
+test("the original's caption says its size and where it was cut, or that there is none", () => {
+  assert.equal(originalCaption(withOriginal), "THE ORIGINAL · 32 by 16 · the game's own pixels: 32 by 16 pixels of room at 16,16, where `#+ room_at tap barrel 0 0` first draws the piece barrel");
+  assert.match(originalCaption({ original: { ...cut, stale: "art.txt's room rules changed since this was cut" } }), / · art\.txt's room rules changed since this was cut$/);
+  assert.equal(originalCaption(noOriginal), "NO ORIGINAL");
+  assert.equal(originalCaption({ file: "a.png" }), "THE ORIGINAL", "left out of the reply while it is being made");
+});
+
+test("REFERENCES SENT names each reference the next call sends, and each has a REMOVE that posts its tag alone", () => {
+  assert.equal(sentLine({ references: [] }), "REFERENCES SENT: none. The call sends the words alone.");
+  assert.equal(sentLine({ references: [orig, outline, style] }), "REFERENCES SENT: @orig (the original) · @outline (the original's silhouette) · @style (theme:pieces/handle.png)");
+  assert.equal(sentLine({ references: [{ ...style, there: false }] }), "REFERENCES SENT: @style (theme:pieces/handle.png, NOT THERE)");
+  assert.equal(referenceWhat({ tag: "outline", from: "outline:theme:art/barrel.png", outline: true, original: false }), "the silhouette of theme:art/barrel.png");
+  for (const r of [orig, outline, style]) {
+    const c = removeControl(r);
+    assert.equal(c.label, "REMOVE");
+    assert.deepEqual(c.body, { remove: r.tag });
+    assert.ok(c.title.includes(`@${r.tag}`) && c.title.includes("Nothing is sent now"));
+  }
+});
+
+test("SEND THE ORIGINAL and SEND ITS OUTLINE are on while the record sends them, and take no press to turn on with no original", () => {
+  const v = { kind: "prompt", making: null };
+  const off = sendControl(v, withOriginal, "orig");
+  assert.deepEqual([off.pressed, off.disabled, off.body], [false, false, { output: "pieces/wall-barrel.png", orig: true }]);
+  assert.match(off.title, /as @orig, saved to the record/);
+  const on = sendControl(v, { ...withOriginal, original: { ...cut, sent_as: "orig" } }, "orig");
+  assert.deepEqual([on.pressed, on.disabled, on.body], [true, false, { output: "pieces/wall-barrel.png", orig: false }]);
+  const line = sendControl(v, { ...withOriginal, original: { ...cut, outline_sent_as: "outline" } }, "outline");
+  assert.deepEqual([line.pressed, line.body], [true, { output: "pieces/wall-barrel.png", outline: false }]);
+  assert.deepEqual(sendControl(v, withOriginal, "outline").body, { output: "pieces/wall-barrel.png", outline: true });
+  const none = sendControl(v, noOriginal, "orig");
+  assert.deepEqual([none.pressed, none.disabled], [false, true]);
+  assert.equal(none.title, "There is no original to send: art/sign.png is no room piece");
+  // One the record sends can be turned off though its original is gone.
+  assert.equal(sendControl(v, { ...noOriginal, original: { ...noOriginal.original, sent_as: "orig" } }, "orig").disabled, false);
+  assert.equal(sendControl({ kind: "prompt", making: { state: "making" } }, withOriginal, "orig").disabled, true);
+  assert.equal(sendControl({ kind: "adopted" }, withOriginal, "orig").disabled, true);
+});
+
+test("words that name a reference the call does not send are flagged, and GENERATE is said to be refused", () => {
+  const p = { references: [orig], dangling: [] };
+  assert.deepEqual(wordsDangling("Draw it like @orig.", p), []);
+  assert.deepEqual(wordsDangling("Match @style's planks, as @orig.", p), ["style"]);
+  // What the server found in the whole prompt counts while the box holds
+  // the record's words.
+  assert.deepEqual(wordsDangling("A barrel.", { references: [], dangling: ["look"] }), ["look"]);
+  assert.deepEqual(wordsDangling("A barrel.", { references: [], dangling: ["look"] }, false), []);
+  assert.equal(danglingSays([]), "");
+  assert.equal(danglingSays(["style"]), "THE WORDS NAME @style, WHICH IS NOT SENT: take its sentence out of the words, or send it. GENERATE is refused until then.");
+  assert.equal(danglingSays(["style", "look"]), "THE WORDS NAME @style, @look, WHICH ARE NOT SENT: take their sentences out of the words, or send them. GENERATE is refused until then.");
+});
+
 test("the page has the panel's parts, the editor hooks the module in, and the server serves it", () => {
   const html = read("screen.html");
-  for (const id of ["pose-element", "element-head", "element-kind", "element-why", "element-output", "element-shipped", "element-place", "element-place-says", "element-placed", "element-candidates", "element-none", "element-words", "element-prompt", "element-sends", "element-composed", "element-refs", "element-model", "element-generate", "element-approve", "element-close", "element-says"]) {
+  for (const id of ["pose-element", "element-head", "element-kind", "element-why", "element-output", "element-shipped", "element-place", "element-place-says", "element-placed", "element-candidates", "element-none", "element-words", "element-prompt", "element-sends", "element-composed", "element-refs", "element-original", "element-original-why", "element-outline", "element-sent", "element-dangling", "element-send-orig", "element-send-outline", "element-model", "element-generate", "element-approve", "element-close", "element-says"]) {
     assert.ok(html.includes(`id="${id}"`), `screen.html has #${id}`);
   }
   // The panel is in the pose workspace's section, after the remake panel.

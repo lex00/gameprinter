@@ -581,6 +581,55 @@ pub enum ElementCmd {
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
+    /// The game's own picture of one output of an element, as a pose has
+    /// its original: for a room piece (a `stage_piece` line of art.txt),
+    /// the screen's own pixels where the first room rule that names the
+    /// piece first draws it, painted from the screen's cells in your own
+    /// lift of the game (the romset --rom names, else the one in
+    /// $GP_ROM_DIR), at the screen's size and the piece's own way round.
+    /// It is kept in the theme's run folder alone
+    /// (RUN/element-originals, with what cut it beside it), never in the
+    /// theme or its source folder, and is read from there while art.txt's
+    /// room rules are the same. A record sends it with a reference from
+    /// `orig:FILE` (as @orig) and its silhouette with one from
+    /// `outline:orig:FILE`. With -o it also writes the picture, or with
+    /// --outline its silhouette in black on white, to FILE, which must be
+    /// outside every repository. When gp finds no original it says why
+    /// and exits 1.
+    Original {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// The element, by its record's name.
+        id: String,
+        /// Also write the picture to this file, outside every repository.
+        #[arg(short = 'o', long = "out", value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// With -o: write the original's silhouette, black on white at
+        /// its own size, in place of the original.
+        #[arg(long, requires = "out")]
+        outline: bool,
+        /// The output whose original it is, as the record names its file
+        /// (default: the record's first).
+        #[arg(long, value_name = "FILE")]
+        output: Option<String>,
+        /// The romset to lift (default: the one in $GP_ROM_DIR the game
+        /// accepts).
+        #[arg(long, value_name = "ROM")]
+        rom: Option<PathBuf>,
+        /// The theme's run folder, where the original is kept, in place
+        /// of $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder (art.txt, whose room rules place the
+        /// piece), in place of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
 }
 
 /// What a new record starts as, as `--kind` takes it.
@@ -3380,6 +3429,101 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
         } => {
             let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
             crate::theme_element_item::approve(&f, id, candidate.as_deref(), *write)
+        }
+        ElementCmd::Original {
+            game,
+            theme,
+            id,
+            out,
+            outline,
+            output,
+            rom,
+            run,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
+            let file = match output {
+                Some(o) if r.outputs.iter().any(|x| &x.file == o) => o.clone(),
+                Some(o) => bail!("element {id} writes no output {o}"),
+                None => r
+                    .outputs
+                    .first()
+                    .map(|o| o.file.clone())
+                    .ok_or_else(|| anyhow!("element {id} has no output"))?,
+            };
+            let run = run
+                .clone()
+                .unwrap_or_else(|| gp_mcp::pose::run_dir(&paths.home, game, theme));
+            let k = match crate::theme_element_original::find_for(
+                paths,
+                &f,
+                game,
+                &run,
+                &file,
+                rom.as_deref(),
+            ) {
+                Ok(k) => k,
+                Err(why) => {
+                    return Ok(Outcome {
+                        json: json!({"element": id, "output": file, "original": null, "why": why}),
+                        text: format!("{id}: gp has no original of {file}: {why}\n"),
+                        exit: 1,
+                    });
+                }
+            };
+            let m = &k.made;
+            let mut text = format!(
+                "{id}: the original of {file}, {} by {}, sha256 {}\n  {}\n  kept at {} (the game's own art: in the run folder alone, never in the theme, its source folder or a repository)\n",
+                m.size[0],
+                m.size[1],
+                short(&m.sha256),
+                m.says,
+                k.file.display()
+            );
+            if let Some(why) = &k.stale {
+                text.push_str(&format!("  {why}\n"));
+            }
+            let img = Rgba::load(&k.file).map_err(|e| anyhow!("{e}"))?;
+            let (sil, no_silhouette) = crate::theme_element_original::silhouette(&img, &m.ground);
+            if let Some(why) = &no_silhouette {
+                text.push_str(&format!("  its silhouette: {why}\n"));
+            }
+            let mut json = json!({
+                "element": id, "output": file, "original": k.file, "sha256": m.sha256,
+                "size": m.size, "screen": m.screen, "box": m.at, "mirrored": m.mirrored,
+                "rule": m.rule, "places": m.places, "says": m.says, "stale": k.stale,
+                "ground": m.ground,
+                "no_silhouette": no_silhouette,
+            });
+            if let Some(to) = out {
+                let dir = to.parent().filter(|d| !d.as_os_str().is_empty());
+                let at = crate::theme_board::existing(dir.unwrap_or(std::path::Path::new(".")));
+                if let Some(repo) = crate::theme_board::in_repo(&at) {
+                    bail!(
+                        "{} is inside the repository {}: the original is the game's own art, which never goes in a repository",
+                        to.display(),
+                        repo.display()
+                    );
+                }
+                if let Some(d) = dir {
+                    fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+                }
+                let png = if *outline { sil.png() } else { img.png() };
+                fs::write(to, png).with_context(|| format!("writing {}", to.display()))?;
+                json["wrote"] = json!(to);
+                text.push_str(&format!(
+                    "wrote {} ({}; a picture of your ROM's game, never to commit)\n",
+                    to.display(),
+                    if *outline {
+                        "its silhouette"
+                    } else {
+                        "the original"
+                    }
+                ));
+            }
+            Ok(Outcome::ok(json, text))
         }
     }
 }

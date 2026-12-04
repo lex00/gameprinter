@@ -14,6 +14,9 @@
 //! | `GET api/elements/ID/built/SHA.png` | A candidate's output as the record's steps built it (`&output=FILE`) |
 //! | `GET api/elements/ID/ref/TAG` | A reference the record's call sends |
 //! | `GET api/elements/ID/in-place.png` | An output in place, old beside new (`&candidate=SHA`, `&output=FILE`) |
+//! | `GET api/elements/ID/original.png` | The game's own picture of an output (`&output=FILE`), from the run folder |
+//! | `GET api/elements/ID/original-outline.png` | That picture's silhouette, black on white |
+//! | `POST api/elements/ID/references` | One change to what the record's call sends: `{"remove": TAG}`, or `{"output", "orig": BOOL}` or `{"output", "outline": BOOL}` |
 //! | `POST api/elements/ID/generate` | `{"words", "models", "count"}`: `gp theme element generate --yes` |
 //! | `POST api/elements/ID/approve` | `{"sha256"}`: `gp theme element approve --candidate SHA --write` |
 //!
@@ -35,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 use gp_mcp::element::{self, Record, Source, Step};
 use gp_mcp::layers;
+use gp_theme::pix::Rgba;
 use serde_json::{Value, json};
 
 use super::http::{Request, Response};
@@ -130,6 +134,178 @@ fn ask<'a>(
     }
 }
 
+/// How long an original that could not be cut is not tried again: each
+/// try may lift the game.
+const ORIGINAL_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The originals that could not be cut, by run folder and file, with why
+/// and when. The lock is held while one is cut, so one lift runs at a
+/// time.
+#[allow(clippy::type_complexity)]
+static NO_ORIGINAL: std::sync::Mutex<Vec<(PathBuf, String, String, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// An output's original for the page: the one the run folder keeps, cut
+/// now when it keeps none or the room rules changed
+/// ([`crate::theme_element_original::find_for`]), or why there is none.
+/// A failure is remembered for [`ORIGINAL_RETRY`].
+fn original_of(
+    paths: &Paths,
+    f: &Folders,
+    game: &str,
+    run: &Path,
+    file: &str,
+) -> Result<crate::theme_element_original::Kept, String> {
+    let mut failed = NO_ORIGINAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    failed.retain(|(.., at)| at.elapsed() < ORIGINAL_RETRY);
+    if let Some((_, _, why, _)) = failed.iter().find(|(r, x, ..)| r == run && x == file) {
+        // One kept since (by `gp theme element original`) is read; no
+        // lift is tried.
+        let why = why.clone();
+        return crate::theme_element_original::find(run, &f.theme, file, &mut |_: &[String]| {
+            Err(why.clone())
+        });
+    }
+    let found = crate::theme_element_original::find_for(paths, f, game, run, file, None);
+    if let Err(why) = &found {
+        failed.push((
+            run.to_owned(),
+            file.to_owned(),
+            why.clone(),
+            std::time::Instant::now(),
+        ));
+    }
+    found
+}
+
+/// The tags of the record's references that send the original of `file`
+/// and its silhouette: (`orig:FILE`, `outline:orig:FILE`).
+fn original_refs(p: &element::Prompt, file: &str) -> (Option<String>, Option<String>) {
+    let tag_of = |from: String| {
+        p.references
+            .iter()
+            .find(|x| x.from == from)
+            .map(|x| x.tag.clone())
+    };
+    (
+        tag_of(format!("orig:{file}")),
+        tag_of(format!("outline:orig:{file}")),
+    )
+}
+
+/// One change to what a prompt record's call sends, written to the
+/// record: `{"remove": TAG}` takes that reference off;
+/// `{"output": FILE, "orig": BOOL}` sends or stops sending the game's own
+/// picture of the output as `@orig` (`from = "orig:FILE"`); and
+/// `{"output": FILE, "outline": BOOL}` its silhouette as `@outline`
+/// (`from = "outline:orig:FILE"`), in place of a silhouette of another
+/// picture under that tag. What it did, in words.
+fn change_references(f: &Folders, id: &str, body: &Value) -> Result<String, String> {
+    let mut r = element::read(&f.src, id)?;
+    let outputs: Vec<String> = r.outputs.iter().map(|o| o.file.clone()).collect();
+    let Source::Prompt(p) = &mut r.source else {
+        return Err(format!(
+            "{id} is a {} record: only a prompt record's call sends references",
+            kind(&r)
+        ));
+    };
+    let said = if let Some(tag) = body["remove"].as_str() {
+        let Some(i) = p.references.iter().position(|x| x.tag == tag) else {
+            return Err(format!("{id} sends no reference @{tag}"));
+        };
+        let gone = p.references.remove(i);
+        let named = gp_mcp::pose::dangling(&words_of(p).0, &[]).contains(&gone.tag);
+        format!(
+            "@{} ({}) is not sent any more{}",
+            gone.tag,
+            gone.from,
+            if named {
+                format!(
+                    ". The words still name @{}: take its sentence out, or GENERATE is refused",
+                    gone.tag
+                )
+            } else {
+                String::new()
+            }
+        )
+    } else {
+        let (what, on) = match (body["orig"].as_bool(), body["outline"].as_bool()) {
+            (Some(on), None) => ("orig", on),
+            (None, Some(on)) => ("outline", on),
+            _ => {
+                return Err(
+                    "say one change: {\"remove\": TAG}, {\"output\": FILE, \"orig\": true or false} or {\"output\": FILE, \"outline\": true or false}"
+                        .to_owned(),
+                );
+            }
+        };
+        let file = match body["output"].as_str() {
+            Some(o) if outputs.iter().any(|x| x == o) => o.to_owned(),
+            Some(o) => return Err(format!("{id} writes no output {o}")),
+            None => outputs
+                .first()
+                .cloned()
+                .ok_or_else(|| format!("{id} has no output"))?,
+        };
+        let (tag, from) = if what == "orig" {
+            (item::ORIG_TAG, format!("orig:{file}"))
+        } else {
+            (item::OUTLINE_TAG, format!("outline:orig:{file}"))
+        };
+        let at = p.references.iter().position(|x| x.from == from);
+        match (on, at) {
+            (true, Some(_)) => format!("@{tag} ({from}) is sent already"),
+            (false, None) => format!("{from} is not sent"),
+            (false, Some(i)) => {
+                let gone = p.references.remove(i);
+                format!("@{} ({from}) is not sent any more", gone.tag)
+            }
+            (true, None) => {
+                let new = element::Reference {
+                    tag: tag.to_owned(),
+                    sha256: element::UNKNOWN.to_owned(),
+                    from: from.clone(),
+                    source_sha256: String::new(),
+                };
+                match p.references.iter().position(|x| x.tag == tag) {
+                    // A silhouette of another picture under the same tag
+                    // gives way to the original's.
+                    Some(i)
+                        if what == "outline" && p.references[i].from.starts_with("outline:") =>
+                    {
+                        let was = std::mem::replace(&mut p.references[i], new);
+                        format!(
+                            "@{tag} is now the silhouette of the original ({from}), in place of {}",
+                            was.from
+                        )
+                    }
+                    Some(i) => {
+                        return Err(format!(
+                            "{id} sends another picture as @{tag} already ({}): REMOVE it first",
+                            p.references[i].from
+                        ));
+                    }
+                    None => {
+                        p.references.push(new);
+                        format!("@{tag} ({from}) is sent from the next call on")
+                    }
+                }
+            }
+        }
+    };
+    let wrong = element::problems(&r);
+    if !wrong.is_empty() {
+        return Err(format!(
+            "{id}'s record would have something wrong: {}",
+            wrong.join("; ")
+        ));
+    }
+    element::write(&f.src, &r)?;
+    Ok(said)
+}
+
 /// The element's line in the list.
 fn line(f: &Folders, run: &Path, r: &Record) -> Value {
     json!({
@@ -168,6 +344,34 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
         .map(|o| {
             let (with, missing) = crate::theme_element_place::companions(&f.theme, r, &o.file);
             let placed = crate::theme_element_place::placed(&f.theme, &o.file);
+            // The game's own picture of it and its silhouette, or why gp
+            // finds none: never asked for while the element is being
+            // made, when the page reads this every second.
+            let original = if super::server::making_now(&run, &making_key(&r.id)) {
+                Value::Null
+            } else {
+                let (orig_tag, outline_tag) = match &r.source {
+                    Source::Prompt(p) => original_refs(p, &o.file),
+                    _ => (None, None),
+                };
+                match original_of(paths, f, game, &run, &o.file) {
+                    Ok(k) => json!({
+                        "there": true,
+                        "size": k.made.size,
+                        "sha256": k.made.sha256,
+                        "says": k.made.says,
+                        "stale": k.stale,
+                        "sent_as": orig_tag,
+                        "outline_sent_as": outline_tag,
+                    }),
+                    Err(why) => json!({
+                        "there": false,
+                        "why": why,
+                        "sent_as": orig_tag,
+                        "outline_sent_as": outline_tag,
+                    }),
+                }
+            };
             json!({
                 "file": o.file,
                 "size": o.size,
@@ -177,6 +381,7 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
                 "shown_with": with.iter().map(|c| json!({"picture": c.picture, "at": c.at, "over": c.over})).collect::<Vec<_>>(),
                 "missing": missing,
                 "placed": placed.map(|p| json!({"piece": p.piece, "size": p.size, "rules": p.rules})),
+                "original": original,
             })
         })
         .collect();
@@ -206,14 +411,27 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
         "quality": p.quality,
         "references": p.references.iter().map(|x| {
             let of = x.from.strip_prefix("outline:");
+            let plain = of.unwrap_or(&x.from);
+            let orig = plain.strip_prefix(crate::theme_element_original::ORIG_FROM);
             json!({
                 "tag": x.tag,
                 "from": x.from,
                 "sha256": x.sha256,
                 "outline": of.is_some(),
-                "there": crate::theme_element::from_file(f, of.unwrap_or(&x.from)).is_ok_and(|p| p.is_file()),
+                "original": orig.is_some(),
+                "there": match orig {
+                    Some(file) => crate::theme_element_original::kept_path(&run, file).is_file(),
+                    None => crate::theme_element::from_file(f, plain).is_ok_and(|p| p.is_file()),
+                },
             })
         }).collect::<Vec<_>>(),
+        // The references the words name and the call does not send, by
+        // the words as the record keeps them; the dry run below says it
+        // of the whole composed prompt.
+        "dangling": gp_mcp::pose::dangling(
+            &words,
+            &p.references.iter().map(|x| x.tag.clone()).collect::<Vec<_>>(),
+        ),
     });
     // What its next call would send, by the command's own dry run: the
     // composed prompt, its parts, the calls and their credits. Left out
@@ -225,6 +443,7 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
                 v["prompt"]["parts"] = o.json["parts"].clone();
                 v["prompt"]["credits"] = o.json["credits"].clone();
                 v["prompt"]["plan_problems"] = o.json["problems"].clone();
+                v["prompt"]["dangling"] = o.json["dangling"].clone();
             }
             Err(e) => v["prompt"]["plan_problems"] = json!([format!("{e:#}")]),
         }
@@ -470,13 +689,53 @@ pub(crate) fn route_in(
                 Err(e) => Response::error(404, &format!("{e:#}")),
             }
         }
+        ["original.png" | "original-outline.png"] if get => {
+            let o = match output() {
+                Ok(o) => o,
+                Err(e) => return e,
+            };
+            let run = gp_mcp::pose::run_dir(&paths.home, game, theme);
+            let k = match original_of(paths, f, game, &run, &o) {
+                Ok(k) => k,
+                Err(why) => return Response::error(404, &format!("{o} has no original: {why}")),
+            };
+            if parts[1] == "original.png" {
+                return png(&k.file, &format!("{o}'s original is gone"));
+            }
+            match Rgba::load(&k.file) {
+                Ok(img) => Response::bytes(
+                    "image/png",
+                    crate::theme_element_original::silhouette(&img, &k.made.ground)
+                        .0
+                        .png(),
+                ),
+                Err(e) => Response::error(404, &e),
+            }
+        }
+        ["references"] if post => match change_references(f, id, &body()) {
+            Ok(said) => match element::read(&f.src, id) {
+                Ok(r) => {
+                    let mut v = show(paths, f, game, theme, &r);
+                    v["references_now"] = json!(said);
+                    Response::json(&v)
+                }
+                Err(e) => Response::error(409, &e),
+            },
+            Err(e) => Response::error(409, &e),
+        },
         ["ref", tag] if get => {
             let Source::Prompt(p) = &r.source else {
                 return Response::error(404, &format!("{id} sends no picture @{tag}"));
             };
             let file = p.references.iter().find(|x| x.tag == tag).and_then(|x| {
                 let from = x.from.strip_prefix("outline:").unwrap_or(&x.from);
-                crate::theme_element::from_file(f, from).ok()
+                match from.strip_prefix(crate::theme_element_original::ORIG_FROM) {
+                    Some(file) => Some(crate::theme_element_original::kept_path(
+                        &gp_mcp::pose::run_dir(&paths.home, game, theme),
+                        file,
+                    )),
+                    None => crate::theme_element::from_file(f, from).ok(),
+                }
             });
             match file {
                 Some(file) => png(&file, &format!("{id}'s @{tag} is not there")),
@@ -568,7 +827,6 @@ pub(crate) fn route(paths: &Paths, game: &str, req: &Request) -> Response {
 mod tests {
     use super::*;
     use crate::theme_element::{ElementCmd, KindArg};
-    use gp_theme::pix::Rgba;
 
     const MAGENTA: [u8; 4] = [255, 0, 255, 255];
     const BROWN: [u8; 4] = [120, 70, 30, 255];
@@ -819,7 +1077,7 @@ mod tests {
         assert_eq!(p["plan_problems"], json!([]));
         assert_eq!(
             p["references"],
-            json!([{"tag": "style", "from": "theme:pieces/handle.png", "sha256": "unknown", "outline": false, "there": true}])
+            json!([{"tag": "style", "from": "theme:pieces/handle.png", "sha256": "unknown", "outline": false, "original": false, "there": true}])
         );
         assert_eq!(v["candidates"], json!([]));
         assert_eq!(v["steps"], json!(["key", "cut", "fit_box", "pad"]));
@@ -1093,6 +1351,353 @@ mod tests {
             .filter(|p| !before.contains(p) && !p.starts_with("home/"))
             .collect();
         assert_eq!(after, Vec::<String>::new());
+    }
+
+    /// The made-up theme with a room rule that reads: the barrel, 16 by
+    /// 16 of the screen's pixels, at each cell of tile 3 of the screen
+    /// `0`, and its original kept in the home's run folder as a lift of
+    /// a made-up screen gives it. The kept picture's bytes.
+    fn with_original(d: &Path, f: &Folders) -> Vec<u8> {
+        let art = fs::read_to_string(f.theme.join("art.txt")).unwrap();
+        fs::write(
+            f.theme.join("art.txt"),
+            art.replace("#+ room 0\n", "#+ room 0\n#+ room_cells tap tile=3\n"),
+        )
+        .unwrap();
+        let run = gp_mcp::pose::run_dir(&paths(d).home, "agame", "alook");
+        let k = crate::theme_element_original::find(
+            &run,
+            &f.theme,
+            "pieces/wall-barrel.png",
+            &mut |screens: &[String]| {
+                assert_eq!(screens, ["0"]);
+                Ok((
+                    [(
+                        "0".to_owned(),
+                        crate::theme_element_original::tests::screen(false),
+                    )]
+                    .into(),
+                    None,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(k.made.at, [10, 18, 16, 16]);
+        fs::read(&k.file).unwrap()
+    }
+
+    /// An element's panel has the game's own picture of its output and
+    /// that picture's silhouette, each with a route, or why gp finds
+    /// none; and each control that changes what the record's call sends
+    /// is one change saved to the record: the original and its outline
+    /// on and off, and REMOVE for any reference. Words that still name a
+    /// removed reference are said, and GENERATE is refused for them.
+    #[test]
+    fn the_original_its_silhouette_and_each_references_control() {
+        let d = tempfile::tempdir().unwrap();
+        let f = made_up(d.path());
+        // No original yet: the game is not on this machine, and the reply
+        // says why in words.
+        let (st, v) = get(d.path(), &f, "/wall-barrel");
+        assert_eq!(st, 200, "{v}");
+        let o = &v["outputs"][0]["original"];
+        assert_eq!(o["there"], false, "{o}");
+        assert!(!o["why"].as_str().unwrap().is_empty(), "{o}");
+        let (st, e) = get(d.path(), &f, "/wall-barrel/original.png");
+        assert_eq!(st, 404);
+        assert!(
+            e["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("pieces/wall-barrel.png has no original: "),
+            "{e}"
+        );
+        // A picture that is no room piece says so.
+        let (_, v) = get(d.path(), &f, "/plaque");
+        assert!(
+            v["outputs"][0]["original"]["why"]
+                .as_str()
+                .unwrap()
+                .starts_with("art/plaque.png is no room piece"),
+            "{v}"
+        );
+
+        // With the original kept in the run folder, the reply has it.
+        let record = fs::read(element::record_path(&f.src, "wall-barrel")).unwrap();
+        let kept = with_original(d.path(), &f);
+        let (_, v) = get(d.path(), &f, "/wall-barrel");
+        let o = &v["outputs"][0]["original"];
+        assert_eq!(o["there"], true, "{o}");
+        assert_eq!(o["size"], json!([16, 16]));
+        assert_eq!(o["sha256"], json!(element::sha_of(&kept)));
+        assert_eq!(
+            o["says"],
+            "16 by 16 pixels of 0 at 10,18, where `#+ room_at tap barrel -6 2` first draws the piece barrel"
+        );
+        assert_eq!(o["sent_as"], Value::Null);
+        assert_eq!(o["outline_sent_as"], Value::Null);
+        let pic = call(d.path(), &f, "GET", "/wall-barrel/original.png", None);
+        assert_eq!((pic.status, pic.content_type), (200, "image/png"));
+        assert_eq!(pic.body, kept);
+        let sil = call(
+            d.path(),
+            &f,
+            "GET",
+            "/wall-barrel/original-outline.png",
+            None,
+        );
+        assert_eq!(sil.status, 200);
+        let sil = Rgba::from_png(&sil.body).unwrap();
+        assert_eq!([sil.width, sil.height], [16, 16]);
+        assert!(
+            sil.pixels
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255] || *p == [255, 255, 255, 255])
+        );
+        assert!(sil.pixels.contains(&[0, 0, 0, 255]) && sil.pixels.contains(&[255; 4]));
+
+        // SEND THE ORIGINAL and SEND ITS OUTLINE, each saved to the record.
+        let refs = |d: &Path| {
+            let r = element::read(&f.src, "wall-barrel").unwrap();
+            let Source::Prompt(p) = r.source else {
+                panic!("a prompt record")
+            };
+            let _ = d;
+            p.references
+                .iter()
+                .map(|x| format!("{}={}", x.tag, x.from))
+                .collect::<Vec<_>>()
+        };
+        let change = |body: Value| post(d.path(), &f, "/wall-barrel/references", body);
+        let (st, v) = change(json!({"orig": true}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(
+            v["references_now"],
+            "@orig (orig:pieces/wall-barrel.png) is sent from the next call on"
+        );
+        assert_eq!(v["outputs"][0]["original"]["sent_as"], "orig");
+        assert_eq!(
+            v["prompt"]["references"][1],
+            json!({"tag": "orig", "from": "orig:pieces/wall-barrel.png", "sha256": "unknown", "outline": false, "original": true, "there": true})
+        );
+        assert_eq!(v["prompt"]["plan_problems"], json!([]), "{v}");
+        let (st, v) = change(json!({"output": "pieces/wall-barrel.png", "outline": true}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["outputs"][0]["original"]["outline_sent_as"], "outline");
+        assert_eq!(
+            refs(d.path()),
+            [
+                "style=theme:pieces/handle.png",
+                "orig=orig:pieces/wall-barrel.png",
+                "outline=outline:orig:pieces/wall-barrel.png"
+            ]
+        );
+        assert_eq!(v["prompt"]["plan_problems"], json!([]), "{v}");
+        // The reference's picture is the kept original.
+        assert_eq!(
+            call(d.path(), &f, "GET", "/wall-barrel/ref/orig", None).body,
+            kept
+        );
+        let (_, v) = change(json!({"orig": true}));
+        assert_eq!(
+            v["references_now"],
+            "@orig (orig:pieces/wall-barrel.png) is sent already"
+        );
+        // Off again, and the record is the bytes it was.
+        let (st, _) = change(json!({"outline": false}));
+        assert_eq!(st, 200);
+        let (st, v) = change(json!({"orig": false}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["outputs"][0]["original"]["sent_as"], Value::Null);
+        assert_eq!(
+            fs::read(element::record_path(&f.src, "wall-barrel")).unwrap(),
+            record,
+            "a record without them writes back byte for byte"
+        );
+        // The original is in no file of the games checkout.
+        for p in crate::theme_look::files_under(&d.path().join("games")) {
+            assert_ne!(
+                fs::read(d.path().join("games").join(&p)).unwrap(),
+                kept,
+                "{p}"
+            );
+        }
+
+        // REMOVE takes any reference off. Words that still name it are
+        // said, flagged in the reply, and GENERATE is refused for them.
+        let mut r = element::read(&f.src, "wall-barrel").unwrap();
+        let Source::Prompt(p) = &mut r.source else {
+            panic!("a prompt record")
+        };
+        p.own.insert(
+            layers::ELEMENT.into(),
+            format!("{WORDS} Its wood as @style has it."),
+        );
+        element::write(&f.src, &r).unwrap();
+        let (_, v) = get(d.path(), &f, "/wall-barrel");
+        assert_eq!(v["prompt"]["dangling"], json!([]));
+        let (st, v) = change(json!({"remove": "style"}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(
+            v["references_now"],
+            "@style (theme:pieces/handle.png) is not sent any more. The words still name @style: take its sentence out, or GENERATE is refused"
+        );
+        assert_eq!(refs(d.path()), Vec::<String>::new());
+        assert_eq!(v["prompt"]["references"], json!([]));
+        assert_eq!(v["prompt"]["dangling"], json!(["style"]));
+        let problem = "its prompt names @style and the call does not send it: take its sentence out of the record's words, or send it";
+        assert_eq!(v["prompt"]["plan_problems"], json!([problem]));
+        let (st, e) = post(d.path(), &f, "/wall-barrel/generate", json!({}));
+        assert_eq!(st, 409, "{e}");
+        assert_eq!(
+            e["error"],
+            json!(format!("wall-barrel: nothing was sent: {problem}"))
+        );
+
+        // What is refused, with the record as it is.
+        let before = fs::read(element::record_path(&f.src, "wall-barrel")).unwrap();
+        for (id, body, word) in [
+            (
+                "wall-barrel",
+                json!({"remove": "style"}),
+                "wall-barrel sends no reference @style",
+            ),
+            ("wall-barrel", json!({}), "say one change: "),
+            (
+                "wall-barrel",
+                json!({"orig": true, "outline": true}),
+                "say one change: ",
+            ),
+            (
+                "wall-barrel",
+                json!({"output": "art/none.png", "orig": true}),
+                "wall-barrel writes no output art/none.png",
+            ),
+            (
+                "sign",
+                json!({"orig": true}),
+                "sign is a derived record: only a prompt record's call sends references",
+            ),
+        ] {
+            let (st, e) = post(d.path(), &f, &format!("/{id}/references"), body);
+            assert_eq!(st, 409, "{e}");
+            assert!(e["error"].as_str().unwrap().starts_with(word), "{e}");
+        }
+        assert_eq!(get(d.path(), &f, "/wall-barrel/references").0, 404);
+        // A picture sent under the tag already is not replaced by the
+        // original; a silhouette of another picture is.
+        let mut r = element::read(&f.src, "wall-barrel").unwrap();
+        let Source::Prompt(p) = &mut r.source else {
+            panic!("a prompt record")
+        };
+        for (tag, from) in [
+            ("orig", "theme:pieces/handle.png"),
+            ("outline", "outline:theme:pieces/wall-barrel.png"),
+        ] {
+            p.references.push(element::Reference {
+                tag: tag.into(),
+                sha256: element::UNKNOWN.into(),
+                from: from.into(),
+                source_sha256: String::new(),
+            });
+        }
+        element::write(&f.src, &r).unwrap();
+        let (st, e) = change(json!({"orig": true}));
+        assert_eq!(st, 409);
+        assert_eq!(
+            e["error"],
+            "wall-barrel sends another picture as @orig already (theme:pieces/handle.png): REMOVE it first"
+        );
+        let (st, v) = change(json!({"outline": true}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(
+            v["references_now"],
+            "@outline is now the silhouette of the original (outline:orig:pieces/wall-barrel.png), in place of outline:theme:pieces/wall-barrel.png"
+        );
+        assert_ne!(
+            fs::read(element::record_path(&f.src, "wall-barrel")).unwrap(),
+            before
+        );
+    }
+
+    /// `gp theme element original` gives the picture the page shows: it
+    /// says where the original was cut and where it is kept, writes it or
+    /// its silhouette to a file outside every repository, and exits 1
+    /// with why for an output that has none.
+    #[test]
+    fn the_command_writes_the_original_the_page_shows() {
+        let d = tempfile::tempdir().unwrap();
+        let f = made_up(d.path());
+        let kept = with_original(d.path(), &f);
+        let p = paths(d.path());
+        let run = gp_mcp::pose::run_dir(&p.home, "agame", "alook");
+        let cmd = |id: &str, out: Option<PathBuf>, outline: bool| {
+            crate::theme_element::run(
+                &ElementCmd::Original {
+                    game: "agame".into(),
+                    theme: "alook".into(),
+                    id: id.into(),
+                    out,
+                    outline,
+                    output: None,
+                    rom: None,
+                    run: Some(run.clone()),
+                    src: Some(f.src.clone()),
+                    theme_dir: Some(f.theme.clone()),
+                },
+                &p,
+            )
+        };
+        let o = cmd("wall-barrel", None, false).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(
+            o.text.starts_with(&format!(
+                "wall-barrel: the original of pieces/wall-barrel.png, 16 by 16, sha256 {}\n  16 by 16 pixels of 0 at 10,18, where `#+ room_at tap barrel -6 2` first draws the piece barrel\n  kept at {} (the game's own art: in the run folder alone, never in the theme, its source folder or a repository)\n",
+                &element::sha_of(&kept)[..12],
+                run.join("element-originals/pieces/orig-wall-barrel.png").display()
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["sha256"], json!(element::sha_of(&kept)));
+        assert_eq!(o.json["box"], json!([10, 18, 16, 16]));
+        assert!(o.json.get("wrote").is_none());
+        let to = d.path().join("out/original.png");
+        let o = cmd("wall-barrel", Some(to.clone()), false).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), kept);
+        assert_eq!(o.json["wrote"], json!(to));
+        let line = d.path().join("out/outline.png");
+        cmd("wall-barrel", Some(line.clone()), true).unwrap();
+        let page = call(
+            d.path(),
+            &f,
+            "GET",
+            "/wall-barrel/original-outline.png",
+            None,
+        );
+        assert_eq!(fs::read(&line).unwrap(), page.body);
+        // Never into a repository.
+        let repo = d.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let e = cmd("wall-barrel", Some(repo.join("art/original.png")), false)
+            .err()
+            .unwrap();
+        assert!(
+            format!("{e:#}").contains("which never goes in a repository"),
+            "{e:#}"
+        );
+        assert!(!repo.join("art").exists());
+        // An output with no original: why, and exit 1.
+        let o = cmd("plaque", None, false).unwrap();
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.starts_with(
+                "plaque: gp has no original of art/plaque.png: art/plaque.png is no room piece"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["original"], Value::Null);
     }
 
     /// The route asks for a theme by name and reads no path from it.

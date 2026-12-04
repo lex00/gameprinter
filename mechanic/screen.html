@@ -165,9 +165,11 @@
       </div>
       <!-- Room pieces and other pictures (pose-elements.js), at
            &element=ID: one element record of the theme. The picture the
-           theme ships, the same picture in place beside the picked
+           theme ships, the game's own picture of it and that picture's
+           silhouette, the same picture in place beside the picked
            candidate, its candidates, and for a picture a model made its
-           words with GENERATE and APPROVE. -->
+           words, the references its call sends, each with its REMOVE,
+           and GENERATE and APPROVE. -->
       <div id="pose-element" class="panel" hidden>
         <div id="element-work" class="panel-body">
           <h3 id="element-head"></h3>
@@ -178,6 +180,8 @@
           </label>
           <div id="element-stage">
             <figure id="element-shipped"><figcaption></figcaption><img alt="the picture the theme ships" class="px on-key"></figure>
+            <figure id="element-original"><figcaption></figcaption><img alt="the game's own picture of it" class="px"><p id="element-original-why" hidden></p></figure>
+            <figure id="element-outline"><figcaption>ITS SILHOUETTE</figcaption><img alt="the silhouette of the game's own picture" class="px"></figure>
             <figure id="element-place"><figcaption id="element-place-says"></figcaption><img alt="the picture in place, the theme's beside the picked candidate" class="px"></figure>
           </div>
           <p id="element-placed"></p>
@@ -187,7 +191,13 @@
             <textarea id="element-prompt" class="field prose" wrap="soft" spellcheck="false" aria-label="The words that say what the picture is"></textarea>
             <p id="element-sends"></p>
             <p id="element-composed" hidden></p>
+            <p id="element-dangling" class="ask line strong" aria-live="polite" hidden></p>
+            <p id="element-sent"></p>
             <ul id="element-refs"></ul>
+            <div id="element-send">
+              <button type="button" id="element-send-orig" class="btn s quiet" aria-pressed="false" title="Has this picture's calls send the game's own picture of it as @orig, or stops that, saved to the record. Nothing is sent now">SEND THE ORIGINAL</button>
+              <button type="button" id="element-send-outline" class="btn s quiet" aria-pressed="false" title="Has this picture's calls send the silhouette of the game's own picture of it as @outline, or stops that, saved to the record. Nothing is sent now">SEND ITS OUTLINE</button>
+            </div>
           </div>
         </div>
         <div id="element-bar">

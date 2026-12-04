@@ -8,6 +8,15 @@
 // size and enlarged), its candidates, and for a prompt record its words
 // in a box with GENERATE and APPROVE. A record no model made shows its
 // kind and a line that says it cannot be made again from words.
+// Beside the theme's picture it shows THE ORIGINAL, the game's own picture
+// of the output (for a room piece, the screen's pixels where its room
+// rule first draws it), and that picture's silhouette, or why gp finds
+// none. REFERENCES SENT says what the record's next call sends, each
+// reference has its own REMOVE, and SEND THE ORIGINAL and SEND ITS
+// OUTLINE turn the original and its silhouette on or off; each is one
+// change saved to the record (POST api/elements/ID/references). Words
+// that name a reference the call does not send are flagged, and GENERATE
+// is refused for them.
 // GENERATE keeps the words as the record's own and makes it again through
 // gp theme element generate (paid, the run's ledger); APPROVE is gp theme
 // element approve --write, which writes into the games checkout.
@@ -15,7 +24,7 @@
 // decides is in the exported functions, tested by pose-elements.test.mjs;
 // the editor's pieces come through init.
 
-import { paidLabel, labelInto, MODELS } from "./pose-refs.js";
+import { paidLabel, labelInto, MODELS, dangling } from "./pose-refs.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -146,6 +155,80 @@ export function sendsWords(p) {
   return parts.join(" · ");
 }
 
+/** The caption over an output's original, from its entry of the reply
+ *  (`o.original`): its size and where it was cut, or that there is none. */
+export function originalCaption(o) {
+  const g = o?.original;
+  if (!g) return "THE ORIGINAL";
+  if (!g.there) return "NO ORIGINAL";
+  return `THE ORIGINAL · ${g.size[0]} by ${g.size[1]} · the game's own pixels: ${g.says}${g.stale ? ` · ${g.stale}` : ""}`;
+}
+
+/** What a reference is, in the words REFERENCES SENT and its own line
+ *  use: the original, its silhouette, a silhouette of another picture, or
+ *  the picture its `from` names. */
+export function referenceWhat(r) {
+  if (r?.original) return r.outline ? "the original's silhouette" : "the original";
+  return r?.outline ? `the silhouette of ${String(r.from).replace(/^outline:/, "")}` : String(r?.from ?? "");
+}
+
+/** The line that says which references the record's next call sends. */
+export function sentLine(p) {
+  const refs = p?.references ?? [];
+  if (!refs.length) return "REFERENCES SENT: none. The call sends the words alone.";
+  return `REFERENCES SENT: ${refs.map((r) => `@${r.tag} (${referenceWhat(r)}${r.there ? "" : ", NOT THERE"})`).join(" · ")}`;
+}
+
+/** What a reference's REMOVE posts, and its title. */
+export function removeControl(r) {
+  return {
+    label: "REMOVE",
+    body: { remove: r.tag },
+    title: `Stops sending @${r.tag} with this picture's calls and takes it out of the record. The picture itself stays where it is. Nothing is sent now`,
+  };
+}
+
+/** SEND THE ORIGINAL (`what` "orig") or SEND ITS OUTLINE ("outline") for
+ *  the output `o` of the reply `v`: whether it is on, whether it takes a
+ *  press, what a press posts and its title. It is on when the record has
+ *  the reference, and takes no press to turn on with no original. */
+export function sendControl(v, o, what) {
+  const g = o?.original ?? {};
+  const tag = what === "orig" ? g.sent_as : g.outline_sent_as;
+  const on = Boolean(tag);
+  const thing = what === "orig" ? "the game's own picture of it" : "the silhouette of the game's own picture of it";
+  const making = v?.making?.state === "making";
+  let why = "";
+  if (v?.kind !== "prompt") why = "Only a picture a model made sends references.";
+  else if (making) why = "It is being made: wait for the call to end.";
+  else if (!on && !g.there) why = `There is no original to send: ${g.why ?? "gp found none"}`;
+  return {
+    pressed: on,
+    disabled: Boolean(why),
+    body: { output: o?.file, [what]: !on },
+    title: why || (on
+      ? `Its calls send ${thing} as @${tag}. A press stops that and takes the reference out of the record. Nothing is sent now`
+      : `A press has its calls send ${thing} as @${what === "orig" ? "orig" : "outline"}, saved to the record. The picture stays in the run folder and is named in the record by its hash. Nothing is sent now`),
+  };
+}
+
+/** The references the words name that the call does not send: those of
+ *  the words in the box, and, while the box holds the record's words,
+ *  those the server found in the whole composed prompt. */
+export function wordsDangling(words, p, unchanged = true) {
+  const sent = (p?.references ?? []).map((r) => r.tag);
+  const out = dangling(words, sent);
+  if (unchanged) for (const t of p?.dangling ?? []) if (!out.includes(t)) out.push(t);
+  return out;
+}
+
+/** The words that flag them, or "" with none. */
+export function danglingSays(tags) {
+  if (!tags.length) return "";
+  const one = tags.length === 1;
+  return `THE WORDS NAME ${tags.map((t) => `@${t}`).join(", ")}, WHICH ${one ? "IS" : "ARE"} NOT SENT: take ${one ? "its sentence" : "their sentences"} out of the words, or send ${one ? "it" : "them"}. GENERATE is refused until then.`;
+}
+
 // The editor's pieces: theme(), route() (the workspace drawn as its
 // address says) and relist() (the rail read again).
 let ed = null;
@@ -254,6 +337,52 @@ function drawPlace(v) {
   $("element-placed").textContent = placeWords(o);
 }
 
+/** The flag over the references: what the words name and the call does
+ *  not send. */
+function flagDangling() {
+  const box = $("element-prompt");
+  const text = shown?.kind === "prompt" ? danglingSays(wordsDangling(box.value, shown.prompt, box.dataset.server === box.value)) : "";
+  const d = $("element-dangling");
+  d.textContent = text;
+  d.hidden = !text;
+}
+
+/** One change to the record's references, the element drawn again from
+ *  the reply. */
+async function changeReferences(body) {
+  says("saving...");
+  const v = await post("references", body);
+  if (v) { render(v); says(`${v.references_now}.`); }
+}
+
+/** THE ORIGINAL and its silhouette for the output shown, and the two
+ *  controls that send them. */
+function drawOriginal(v, o) {
+  const g = o?.original;
+  const fig = $("element-original");
+  fig.querySelector("figcaption").textContent = originalCaption(o);
+  const img = fig.querySelector("img");
+  const why = $("element-original-why");
+  img.hidden = !g?.there;
+  why.hidden = !g || Boolean(g.there);
+  why.textContent = g && !g.there ? `gp finds no original of ${o.file}: ${g.why}` : "";
+  const sil = $("element-outline");
+  sil.hidden = !g?.there;
+  if (g?.there) {
+    const more = `&output=${encodeURIComponent(o.file)}&t=${encodeURIComponent(g.sha256)}`;
+    img.src = api(`/${encodeURIComponent(v.id)}/original.png`, more);
+    sil.querySelector("img").src = api(`/${encodeURIComponent(v.id)}/original-outline.png`, more);
+  }
+  for (const [id, what] of [["element-send-orig", "orig"], ["element-send-outline", "outline"]]) {
+    const b = $(id);
+    const c = sendControl(v, o, what);
+    b.setAttribute("aria-pressed", String(c.pressed));
+    b.disabled = c.disabled;
+    b.title = c.title;
+    b.dataset.body = JSON.stringify(c.body);
+  }
+}
+
 /** GENERATE and APPROVE as they stand for the reply and the pick. */
 function drawBar(v) {
   const prompt = v.kind === "prompt";
@@ -297,6 +426,9 @@ function render(v) {
   const img = shipped.querySelector("img");
   img.hidden = !o?.there;
   if (o?.there) img.src = api(`/${encodeURIComponent(v.id)}/shipped.png`, `&output=${encodeURIComponent(o.file)}&t=${Date.now()}`);
+  // While it is being made the reply leaves the original out: what is
+  // drawn stays.
+  if (o?.original || first) drawOriginal(v, o);
   drawPlace(v);
   // The candidates, oldest first; a click picks one.
   const ol = $("element-candidates");
@@ -343,23 +475,38 @@ function render(v) {
     const composed = v.prompt?.composed;
     $("element-composed").hidden = !composed || composed === v.prompt?.words;
     $("element-composed").textContent = composed ? `The whole prompt its call sends: ${composed}` : "";
+    $("element-sent").textContent = sentLine(v.prompt);
+    const making = v.making?.state === "making";
     const refs = $("element-refs");
     refs.replaceChildren();
     for (const r of v.prompt?.references ?? []) {
       const li = document.createElement("li");
+      li.dataset.ref = r.tag;
       if (r.there) {
         const pic = new Image();
-        pic.src = api(`/${encodeURIComponent(v.id)}/ref/${encodeURIComponent(r.tag)}`);
+        pic.src = api(`/${encodeURIComponent(v.id)}/ref/${encodeURIComponent(r.tag)}`, `&t=${encodeURIComponent(r.sha256)}`);
         pic.alt = `@${r.tag}`;
         pic.loading = "lazy";
         pic.className = "px on-key pose-thumb t96";
         li.append(pic);
       }
       const t = document.createElement("span");
-      t.textContent = `@${r.tag} · ${r.from}${r.outline ? " · sent as its outline" : ""}${r.there ? "" : " · NOT THERE"}`;
+      t.textContent = `@${r.tag} · ${referenceWhat(r)}${r.original ? ` · ${r.from}` : ""}${r.there ? "" : " · NOT THERE"}`;
       li.append(t);
+      // Each reference has its own REMOVE: one change, saved to the
+      // record.
+      const c = removeControl(r);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn s quiet element-ref-remove";
+      b.textContent = c.label;
+      b.title = making ? "It is being made: wait for the call to end" : c.title;
+      b.disabled = making;
+      b.addEventListener("click", () => void changeReferences(c.body));
+      li.append(b);
       refs.append(li);
     }
+    flagDangling();
     const model = $("element-model");
     if (!model.options.length) for (const m of MODELS) model.append(new Option(m, m));
     if (first) model.value = MODELS.includes(v.prompt?.model) ? v.prompt.model : MODELS[0];
@@ -431,6 +578,14 @@ export function init(editor) {
   // Keys typed in the words are the words', not the game's controls.
   for (const k of ["keydown", "keyup", "keypress"]) $("element-prompt").addEventListener(k, (ev) => ev.stopPropagation());
   $("element-output").addEventListener("change", (ev) => { output = ev.target.value; if (shown) render(shown); });
+  $("element-prompt").addEventListener("input", flagDangling);
+  for (const id of ["element-send-orig", "element-send-outline"]) {
+    $(id).addEventListener("click", (ev) => {
+      const b = ev.currentTarget;
+      if (!open || b.disabled || !b.dataset.body) return;
+      void changeReferences(JSON.parse(b.dataset.body));
+    });
+  }
   $("element-close").addEventListener("click", () => void visit(null));
   $("element-generate").addEventListener("click", async () => {
     if (!open || shown?.kind !== "prompt") return;
