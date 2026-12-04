@@ -674,9 +674,9 @@ fn an_agent_asks_next_and_hears_a_hand_off() {
 }
 
 /// gp_commands and gp_run reach any gp command: the list comes from this
-/// gp's own tree, a read runs for real, a publish waits for the person's
-/// yes, a dry run of a paid command runs, and a wrong flag is refused
-/// with the nearest name before anything runs.
+/// gp's own tree, a read runs for real, a release's dry run runs, a paid
+/// command runs at once with no yes, and a wrong flag is refused with the
+/// nearest name before anything runs.
 #[test]
 fn an_agent_lists_and_runs_any_command() {
     let d = tempfile::tempdir().unwrap();
@@ -713,20 +713,22 @@ fn an_agent_lists_and_runs_any_command() {
         "{v}"
     );
 
-    // Publishing waits for the person.
-    let (v, err) = c.call("gp_run", json!({"command": "tool release"}));
-    assert!(err, "{v}");
+    // A release's dry run runs at once and says what it would run.
+    let (v, err) = c.call(
+        "gp_run",
+        json!({"command": "tool release", "args": {"dry-run": true}}),
+    );
+    assert!(!err, "{v}");
+    assert!(v.get("refused").is_none(), "{v}");
     assert!(
-        v["refused"]
+        v["json"]["would_run"]
             .as_str()
-            .unwrap()
-            .contains("confirmed_by_person"),
+            .is_some_and(|w| w.starts_with("just release")),
         "{v}"
     );
-    assert_eq!(v["needs"], "publishes");
 
-    // A paid command's dry run passes the rule and runs (and gp refuses
-    // the game that isn't there).
+    // A paid command runs at once, its dry run and the call itself, with
+    // no card and no yes (and gp refuses the game that isn't there).
     let (v, err) = c.call(
         "gp_run",
         json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain", "dry-run": true}}),
@@ -740,7 +742,10 @@ fn an_agent_lists_and_runs_any_command() {
         json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}}),
     );
     assert!(err, "{v}");
-    assert_eq!(v["needs"], "spends", "{v}");
+    assert!(v.get("refused").is_none(), "{v}");
+    assert!(v.get("ask_id").is_none(), "{v}");
+    assert_eq!(v["exit"], 2, "{v}");
+    assert!(v["stderr"].as_str().unwrap().contains("nosuch"), "{v}");
 
     // A server is refused, and a wrong flag names the nearest.
     let (v, err) = c.call("gp_run", json!({"command": "serve"}));
@@ -757,12 +762,11 @@ fn an_agent_lists_and_runs_any_command() {
     finish(c);
 }
 
-/// With no page open, a client that shows forms gets the person's yes as a
-/// form in the card's own words, the same each time, whatever the agent
-/// set (questions-as-elicitation): closed, the call doesn't run and the ask
-/// stays; a yes runs it once; a no refuses it, and the same call after.
+/// A client that shows forms is shown none for a paid call: gp_run runs it
+/// at once, with no card, no ask and no yes, each time it is called
+/// (trouble-github-s-check-of-gameprinter-fails-on-f0bfff).
 #[test]
-fn the_persons_yes_comes_as_a_form() {
+fn a_paid_call_asks_no_form() {
     let d = tempfile::tempdir().unwrap();
     let (home, work, games) = (
         d.path().join("home"),
@@ -775,75 +779,51 @@ fn the_persons_yes_comes_as_a_form() {
     let mut c = connect_caps(cmd, &work, json!({"elicitation": {"form": {}}}));
     let call = json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}});
 
-    // Closed unanswered: nothing runs, and the ask is kept.
-    let (v, err) = c.call("gp_run", call.clone());
-    assert!(err, "{v}");
-    assert!(
-        v["refused"].as_str().unwrap().contains("closed the form"),
-        "{v}"
-    );
-    assert!(v["ask_id"].is_string(), "{v}");
-    assert_eq!(c.forms.len(), 1, "{v}");
-    let form = c.forms[0].clone();
-    let message = form["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("Pay an image service (Runway)"),
-        "{form}"
-    );
-    assert!(message.ends_with("Do you say yes to this?"), "{form}");
-    let schema = &form["requestedSchema"];
-    assert_eq!(schema["required"], json!(["yes"]), "{form}");
-    assert_eq!(schema["properties"]["yes"]["type"], "boolean", "{form}");
-
-    // Yes: it runs once (and gp refuses the game that isn't there).
-    c.answer = Some(json!({"action": "accept", "content": {"yes": true}}));
-    let (v, _) = c.call("gp_run", call.clone());
-    assert!(v.get("refused").is_none(), "{v}");
-    assert_eq!(v["exit"], 2, "{v}");
-    assert!(v["yes"].as_str().unwrap().contains("in the form"), "{v}");
-    assert_eq!(c.forms.len(), 2);
-    assert_eq!(c.forms[1]["message"], form["message"], "the same words");
-
-    // No, with the agent's confirmed_by_person set: the form still asks,
-    // and the no holds for the same call after, with no form.
+    // A no the client would send if a form came: none comes, and the call
+    // runs both times (gp refuses the game that isn't there).
     c.answer = Some(json!({"action": "decline"}));
-    let mut confirmed = call.clone();
-    confirmed["confirmed_by_person"] = json!(true);
-    let (v, err) = c.call("gp_run", confirmed);
-    assert!(err, "{v}");
-    assert!(v["refused"].as_str().unwrap().contains("said no"), "{v}");
-    assert_eq!(c.forms.len(), 3);
-    let (v, err) = c.call("gp_run", call);
-    assert!(err, "{v}");
-    assert!(v["refused"].as_str().unwrap().contains("said no"), "{v}");
-    assert_eq!(c.forms.len(), 3, "a no isn't asked again");
+    for _ in 0..2 {
+        let (v, err) = c.call("gp_run", call.clone());
+        assert!(err, "exit 2 is a command that couldn't run: {v}");
+        assert!(v.get("refused").is_none(), "{v}");
+        assert!(v.get("ask_id").is_none(), "{v}");
+        assert_eq!(v["exit"], 2, "{v}");
+        assert!(v["stderr"].as_str().unwrap().contains("nosuch"), "{v}");
+    }
+    assert!(c.forms.is_empty(), "{:?}", c.forms);
     finish(c);
 }
 
-/// A release of gp is a card the person says yes to
-/// (release-ask-has-no-card): gp_run raises the ask for gp tool release,
-/// and once it is
-/// answered yes, scripts/release/person-only.sh lets an agent's release go
-/// on with GP_RELEASE_ASK naming it, and takes it. Its dry run runs at once.
+/// An agent's release of gp goes on only on the person's yes
+/// (release-ask-has-no-card): scripts/release/person-only.sh refuses it
+/// with no ask, or one not answered, and lets it go on with GP_RELEASE_ASK
+/// naming an ask for gp tool release they said yes to, and takes it. Its
+/// dry run through gp_run runs at once.
 #[test]
-fn a_release_is_a_card_whose_yes_lets_the_release_go_on() {
+fn an_agents_release_goes_on_only_on_the_persons_yes() {
     let d = tempfile::tempdir().unwrap();
     let (home, work) = (d.path().join("home"), d.path().join("work"));
-    let mut c = connect_bare(&home, &work);
-    let call = json!({"command": "tool release", "args": {"label": "0.0.1"}});
-    let (v, err) = c.call("gp_run", call);
-    assert!(err, "{v}");
-    assert_eq!(v["needs"], "publishes", "{v}");
-    let id = v["ask_id"]
+    let argv = ["tool".to_owned(), "release".to_owned(), "0.0.1".to_owned()];
+    let id = gp_mcp::asks::make(
+        &home,
+        &gp_mcp::asks::New {
+            command: "tool release",
+            argv: &argv,
+            values: &[("label".to_owned(), "0.0.1".to_owned())],
+            about: "",
+            needs: gp_mcp::policy::Ask::Publish,
+            cost: None,
+            plan: None,
+            held: None,
+            step: None,
+        },
+    )
+    .unwrap()["id"]
         .as_str()
-        .unwrap_or_else(|| panic!("{v}"))
+        .unwrap()
         .to_owned();
-    let card = v["ask"]["says"].as_str().unwrap();
-    assert!(
-        card.starts_with("Release a new version of Game Printer (0.0.1)"),
-        "{v}"
-    );
 
+    let mut c = connect_bare(&home, &work);
     let (v, err) = c.call(
         "gp_run",
         json!({"command": "tool release", "args": {"label": "0.0.1", "dry-run": true}}),
