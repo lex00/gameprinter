@@ -87,6 +87,9 @@
 //!   the `in`, `on` and plain ones, and its `with` `also` pictures that hold
 //!   are drawn in place of its others. A figure showing none of them draws
 //!   the part by its other rules, the game's own picture where it has none.
+//!   A picture written `NAME*N` holds while at least N of the figure's
+//!   bodies show it (a drink's bands, one sprite a band), and its sprite is
+//!   a part of the figure beside it.
 //! - `#+ under ENTITY DX DY PIECE:FRAMES...`, after the `stage` line: a
 //!   stage piece drawn under every body of that entity (a board's body
 //!   whose picture is named `sprite-ENTITY-CODE`), whatever its pose: a
@@ -348,6 +351,11 @@ pub struct ShowThrough {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithFigure {
     pub pictures: Vec<String>,
+    /// By picture: how many of the figure's bodies must show it when it is
+    /// written `NAME*N` (a drink's bands: the board draws one sprite a band,
+    /// and a picture holds while at least N of them show); 0 for a plain
+    /// name, which one body showing it is enough for.
+    pub counts: Vec<u32>,
     pub rule: OnRule,
 }
 
@@ -705,8 +713,27 @@ impl ArtRules {
                     "timed" => OnRule::Timed(one.timed.pop().ok_or(())?),
                     _ => OnRule::Also(one.also.pop().ok_or(())?),
                 };
+                let mut counts = Vec::new();
+                let mut plain = Vec::new();
+                for p in pictures {
+                    match p.rsplit_once('*') {
+                        Some((name, n)) => {
+                            let n: u32 = n.parse().map_err(|_| ())?;
+                            if n == 0 || name.is_empty() {
+                                return Err(());
+                            }
+                            plain.push(name);
+                            counts.push(n);
+                        }
+                        None => {
+                            plain.push(*p);
+                            counts.push(0);
+                        }
+                    }
+                }
                 self.with_figure.push(WithFigure {
-                    pictures: names(pictures),
+                    pictures: names(&plain),
+                    counts,
                     rule,
                 });
             }
@@ -1119,9 +1146,9 @@ pub struct Art {
     /// By the build's picture: its `#+ with` `pic` and `timed` rules, each
     /// with the pictures (by number) one of which its figure must show, in
     /// the order given.
-    with_figure: Vec<Vec<(Vec<u32>, InRegion)>>,
+    with_figure: Vec<Vec<(Vec<(u32, u32)>, InRegion)>>,
     /// By the build's picture: its `#+ with` `also` pictures, likewise.
-    with_also: Vec<Vec<(Vec<u32>, AlsoAt)>>,
+    with_also: Vec<Vec<(Vec<(u32, u32)>, AlsoAt)>>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
 }
@@ -1333,7 +1360,12 @@ impl Art {
             let Some(i) = pic(o.rule.build()) else {
                 continue;
             };
-            let with: Vec<u32> = o.pictures.iter().filter_map(|b| pic(b)).collect();
+            let with: Vec<(u32, u32)> = o
+                .pictures
+                .iter()
+                .zip(&o.counts)
+                .filter_map(|(b, n)| Some((pic(b)?, *n)))
+                .collect();
             match (&o.rule, held(&o.rule)) {
                 (OnRule::Also(a), _) => with_also[i as usize].push((with, also_at(a))),
                 (_, Some(r)) => with_figure[i as usize].push((with, r)),
@@ -1446,7 +1478,12 @@ impl Art {
     /// `#+ with` ones whose figure shows one of their pictures (`shows`)
     /// when any does, else its `#+ on` ones for that screen when it has
     /// any, else its plain ones, whatever frames each is drawn on.
-    fn also_on(&self, pic: u32, level: Option<u32>, shows: &dyn Fn(&[u32]) -> bool) -> Vec<AlsoAt> {
+    fn also_on(
+        &self,
+        pic: u32,
+        level: Option<u32>,
+        shows: &dyn Fn(&[(u32, u32)]) -> bool,
+    ) -> Vec<AlsoAt> {
         let with: Vec<AlsoAt> = self
             .with_also
             .get(pic as usize)
@@ -1504,11 +1541,20 @@ impl Art {
 
     /// Whether the figure body `i` of scene `s` is part of shows one of
     /// the pictures `pics` this frame: on that body or on another of the
-    /// figure's ([`Scene::figure`]).
-    fn figure_shows(s: &Scene, i: usize, pics: &[u32]) -> bool {
+    /// figure's ([`Scene::figure`]), on at least as many of its bodies as
+    /// the picture's count (`NAME*N`; one for a plain name).
+    fn figure_shows(s: &Scene, i: usize, pics: &[(u32, u32)]) -> bool {
         let f = s.figure_of(i);
-        s.bodies.iter().enumerate().any(|(j, b)| {
-            b.is_some_and(|d| pics.contains(&d.pic)) && (j == i || s.figure_of(j) == f)
+        pics.iter().any(|&(p, n)| {
+            let on = s
+                .bodies
+                .iter()
+                .enumerate()
+                .filter(|(j, b)| {
+                    b.is_some_and(|d| d.pic == p) && (*j == i || s.figure_of(*j) == f)
+                })
+                .count();
+            on >= n.max(1) as usize
         })
     }
 
@@ -2184,7 +2230,7 @@ impl Painter {
             let (ax, ay, alpha) = (d.x + ox, d.y + oy, a.alpha);
             out.draws.push(a);
             let age = self.age(i, d.pic);
-            let shows = |pics: &[u32]| Art::figure_shows(s, i, pics);
+            let shows = |pics: &[(u32, u32)]| Art::figure_shows(s, i, pics);
             for r in &art.also_on(d.pic, s.level, &shows) {
                 // Its frames, counted as a `timed` rule counts its own.
                 let g = if r.every > 0 {

@@ -2386,12 +2386,22 @@ impl BoardArt {
             .and_then(pic);
         // Each of a body's other sprites is a figure with the body, so a
         // `#+ with` rule of a part every guest shares holds by the guest.
+        // A picture a `with` line counts (`NAME*N`, a drink's bands) is a
+        // part of the figure beside it too, so the line counts it there.
         let with_rules: std::collections::BTreeSet<&str> = theme
             .art
             .rules
             .with_figure
             .iter()
-            .map(|o| o.rule.build())
+            .flat_map(|o| {
+                std::iter::once(o.rule.build()).chain(
+                    o.pictures
+                        .iter()
+                        .zip(&o.counts)
+                        .filter(|(_, n)| **n > 0)
+                        .map(|(p, _)| p.as_str()),
+                )
+            })
             .collect();
         let mut figure = part_figures(&names_of, &boxes, &|name| with_rules.contains(name));
         for (b, _, d, o) in &more {

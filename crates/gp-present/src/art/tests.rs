@@ -809,6 +809,48 @@ fn a_with_rule_holds_only_while_its_figure_draws_one_of_its_pictures() {
     assert_eq!(arts(&alone), [(file("a/hero.png"), 40, 92)]);
 }
 
+/// A `#+ with` picture written `NAME*N` holds while at least N of the
+/// figure's bodies show it: a drink's beer follows the count of bands the
+/// board draws, however fast the guest drinks (the owner, 2026-12-04: 'on a
+/// quick drink it looks wrong', with lines timed at one pace).
+#[test]
+fn a_counted_with_picture_holds_while_that_many_show() {
+    let p = present();
+    let text = "gp-art 1\nscale 2\n\
+        #+ with ball.png*2 also hero.png a/two.png 8 8 0 0\n\
+        #+ with ball.png*1 also hero.png a/one.png 8 8 0 0\n";
+    let r = ArtRules::read(text).unwrap();
+    assert_eq!(r.with_figure[0].pictures, ["ball.png"]);
+    assert_eq!(r.with_figure[0].counts, [2]);
+    assert!(ArtRules::read("gp-art 1\n#+ with ball.png*0 also hero.png a/x.png 8 8 0 0\n")
+        .unwrap()
+        .skipped
+        .len()
+        == 1);
+    let a = Art::new(r, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let shown = |balls: usize| {
+        let mut bodies = vec![draw(1, 40, 100)];
+        bodies.extend((0..balls).map(|k| draw(5, 52, 100 - 2 * k as i64)));
+        let scene = Scene {
+            level: Some(0),
+            figure: vec![0; bodies.len()],
+            bodies,
+            ..Scene::default()
+        };
+        let out = Painter::new().frame(&a, &p, &framed(scene), 224);
+        let mut got: Vec<u32> = arts(&out).into_iter().map(|x| x.0).collect();
+        got.sort_unstable();
+        got
+    };
+    assert_eq!(shown(0), Vec::<u32>::new());
+    assert_eq!(shown(1), [file("a/one.png")]);
+    let mut both = vec![file("a/one.png"), file("a/two.png")];
+    both.sort_unstable();
+    assert_eq!(shown(2), both);
+    assert_eq!(shown(3), both);
+}
+
 /// An `also` picture is drawn with a body while it shows its build, over
 /// the body and turned with it; another pose draws none. It is a file of
 /// its own: a `pic` before it doesn't take its place.
