@@ -1386,17 +1386,53 @@ pub(crate) fn patch_files(repo: &Path, diff: &Path) -> Vec<String> {
         .collect()
 }
 
+/// What patch files write, file by file: each file's blob id after the
+/// patch, as its `index OLD..NEW` line gives it (often abbreviated). A file
+/// the patch takes away has none.
+pub(crate) fn patch_blobs<'a>(
+    diffs: impl IntoIterator<Item = &'a Path>,
+) -> BTreeMap<String, String> {
+    let mut made = BTreeMap::new();
+    for diff in diffs {
+        let text = fs::read(diff).unwrap_or_default();
+        let mut cur: Option<String> = None;
+        for l in String::from_utf8_lossy(&text).lines() {
+            if let Some(rest) = l.strip_prefix("diff --git a/") {
+                cur = rest.split_once(" b/").map(|(_, b)| b.to_owned());
+            } else if let Some(ids) = l.strip_prefix("index ")
+                && let Some(f) = cur.take()
+            {
+                let new = ids
+                    .split_whitespace()
+                    .next()
+                    .and_then(|r| r.split_once(".."))
+                    .map(|(_, n)| n);
+                match new.filter(|n| !n.is_empty() && n.bytes().any(|b| b != b'0')) {
+                    Some(n) => made.insert(f, n.to_owned()),
+                    None => made.remove(&f),
+                };
+            }
+        }
+    }
+    made
+}
+
 /// Whether the gate can use a yes now, before it touches its tree: Err
 /// with why when git's `index.lock` is in the gate's `tree` (another git,
 /// or a gate of another gp, works there), or, for a run that lands, when
 /// the checkout where `onto` is checked out has uncommitted changes to
 /// one of `files`, which its `git merge --ff-only` would refuse (issue
-/// 45). A patch that doesn't apply is the gate's own check, after this.
+/// 45). An uncommitted file that is already what the patch writes
+/// (`made`, [`patch_blobs`]) is not in the way: [`land`] takes it out just
+/// before the merge writes the same bytes (row
+/// trouble-card-failed-in-the-last-hour-users-alex-dbc1fc). A patch that
+/// doesn't apply is the gate's own check, after this.
 pub(crate) fn can_land(
     repo: &Path,
     tree: &Path,
     onto: &str,
     files: &[String],
+    made: &BTreeMap<String, String>,
     lands: bool,
 ) -> std::result::Result<(), NotThePatch> {
     let ready = |why: String| NotThePatch {
@@ -1425,7 +1461,7 @@ pub(crate) fn can_land(
         }
     }
     match lands
-        .then(|| checkout_in_the_way(repo, onto, files))
+        .then(|| checkout_in_the_way(repo, onto, files, made))
         .flatten()
     {
         Some(why) => Err(ready(why)),
@@ -1435,32 +1471,35 @@ pub(crate) fn can_land(
 
 /// What a dry run says first when its landing would stop at `ready` on
 /// the checkout as it is now: the checkout where `onto` is checked out
-/// has uncommitted changes to one of `files`. The dry run goes on (they
-/// may be gone by the YES), and the worker hears of it before the scoring.
-pub(crate) fn landing_note(repo: &Path, onto: &str, files: &[String]) -> Option<String> {
-    checkout_in_the_way(repo, onto, files).map(|why| {
+/// has uncommitted changes to one of `files` that aren't what the patch
+/// writes (`made`). The dry run goes on (they may be gone by the YES), and
+/// the worker hears of it before the scoring.
+pub(crate) fn landing_note(
+    repo: &Path,
+    onto: &str,
+    files: &[String],
+    made: &BTreeMap<String, String>,
+) -> Option<String> {
+    checkout_in_the_way(repo, onto, files, made).map(|why| {
         format!("note: {why}; its landing waits, keeping the YES and this dry run's pass, until they are committed or taken out of that checkout")
     })
 }
 
-/// Why the checkout where `onto` is checked out can't take a landing that
-/// changes `files`: its uncommitted changes to them, which `git merge
-/// --ff-only` would refuse (issue 45).
-fn checkout_in_the_way(repo: &Path, onto: &str, files: &[String]) -> Option<String> {
+/// The files of `files` the checkout `at` has uncommitted: changed against
+/// HEAD, staged or not, and those there untracked, which a merge would
+/// refuse to overwrite.
+fn uncommitted(at: &Path, files: &[String]) -> Vec<String> {
     if files.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let at = checked_out_at(repo, onto).ok()??;
-    // Changed against HEAD, staged or not; and a file the patch adds that
-    // is there untracked, which the merge would refuse to overwrite.
-    let mut changed = vec!["diff", "HEAD", "--name-only", "--"];
+    let mut changed = vec!["diff", "HEAD", "--name-only", "--no-renames", "--"];
     changed.extend(files.iter().map(String::as_str));
     let mut untracked = vec!["ls-files", "--others", "--exclude-standard", "--"];
     untracked.extend(files.iter().map(String::as_str));
     let mut dirty: Vec<String> = [changed, untracked]
         .iter()
         .flat_map(|args| {
-            git(&at, args)
+            git(at, args)
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
@@ -1470,6 +1509,40 @@ fn checkout_in_the_way(repo: &Path, onto: &str, files: &[String]) -> Option<Stri
         .collect();
     dirty.sort();
     dirty.dedup();
+    dirty
+}
+
+/// The blob id git would store for the checkout `at`'s file `f` as it is
+/// there, through the repo's filters (a Git LFS picture is its pointer).
+/// None when it isn't a file there.
+fn worktree_blob(at: &Path, f: &str) -> Option<String> {
+    at.join(f).is_file().then_some(())?;
+    git(at, &["hash-object", &format!("--path={f}"), "--", f]).ok()
+}
+
+/// Why the checkout where `onto` is checked out can't take a landing that
+/// changes `files`: its uncommitted changes to them, which `git merge
+/// --ff-only` would refuse (issue 45). A file whose uncommitted copy is
+/// already the blob the patch writes (`made`) is left out: [`land`] takes
+/// it out of the way.
+fn checkout_in_the_way(
+    repo: &Path,
+    onto: &str,
+    files: &[String],
+    made: &BTreeMap<String, String>,
+) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let at = checked_out_at(repo, onto).ok()??;
+    let dirty: Vec<String> = uncommitted(&at, files)
+        .into_iter()
+        .filter(|f| {
+            !made.get(f).is_some_and(|want| {
+                worktree_blob(&at, f).is_some_and(|have| have.starts_with(want.as_str()))
+            })
+        })
+        .collect();
     if dirty.is_empty() {
         return None;
     }
@@ -2974,13 +3047,14 @@ fn gate_batch(c: &Ctx, a: &GateArgs, items: &[Item], rom: &[u8]) -> Result<Vec<O
         // pass's merge (which forgets the pass when it fails). A dry run
         // says first that its landing would wait on that checkout.
         let files: Vec<String> = items.iter().flat_map(|i| i.files.clone()).collect();
+        let made = patch_blobs(items.iter().map(|i| i.patch.diff.as_path()));
         crate::gate_hold::timed("ready", || {
-            can_land(&c.repo, &c.tree, &c.onto, &files, !a.dry_run)
+            can_land(&c.repo, &c.tree, &c.onto, &files, &made, !a.dry_run)
         })?;
         if attempt == 1
             && a.dry_run
             && c.copy.is_none()
-            && let Some(note) = landing_note(&c.repo, &c.onto, &files)
+            && let Some(note) = landing_note(&c.repo, &c.onto, &files, &made)
         {
             eprintln!("gp model gate: {note}");
             lines.push(note);
@@ -4409,8 +4483,62 @@ pub(crate) fn unnamed_removals(
     ))
 }
 
+/// The checkout `at`'s uncommitted files that are already what `commit`
+/// has for them, of those `tip..commit` changes: taken out of the way, so
+/// `git merge --ff-only` writes the same bytes back (row
+/// trouble-card-failed-in-the-last-hour-users-alex-dbc1fc). Each comes back
+/// with the bytes it had, for [`put_back`] when the merge fails.
+fn take_out_identical(at: &Path, tip: &str, commit: &str) -> Vec<(String, Vec<u8>)> {
+    let changes: Vec<String> = git(at, &["diff", "--name-only", "--no-renames", tip, commit])
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut taken = Vec::new();
+    for f in uncommitted(at, &changes) {
+        let want = git(
+            at,
+            &["rev-parse", "--verify", "-q", &format!("{commit}:{f}")],
+        )
+        .ok();
+        let have = worktree_blob(at, &f);
+        if want.is_none() || want != have {
+            continue;
+        }
+        let Ok(bytes) = fs::read(at.join(&f)) else {
+            continue;
+        };
+        let in_head = git(at, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok();
+        let out = if in_head {
+            git(at, &["checkout", "-q", "HEAD", "--", &f]).map(|_| ())
+        } else {
+            git(at, &["rm", "-q", "--cached", "--ignore-unmatch", "--", &f])
+                .map(|_| ())
+                .and_then(|()| fs::remove_file(at.join(&f)).map_err(Into::into))
+        };
+        if out.is_ok() {
+            taken.push((f, bytes));
+        }
+    }
+    taken
+}
+
+/// Writes back what [`take_out_identical`] took, after a merge that failed.
+fn put_back(at: &Path, taken: &[(String, Vec<u8>)]) {
+    for (f, bytes) in taken {
+        let p = at.join(f);
+        if let Some(d) = p.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        let _ = fs::write(&p, bytes);
+    }
+}
+
 /// Moves the branch from `tip` to `commit`: a fast-forward where it is
 /// checked out, so that checkout follows; else the ref, if still at `tip`.
+/// An uncommitted file of that checkout that is already what `commit` has
+/// is taken out of the way first ([`take_out_identical`]).
 pub(crate) fn land(
     repo: &Path,
     onto: &str,
@@ -4419,7 +4547,14 @@ pub(crate) fn land(
 ) -> std::result::Result<(), (String, bool)> {
     let at = checked_out_at(repo, onto).map_err(|e| (format!("{e:#}"), false))?;
     let landed = match &at {
-        Some(w) => git(w, &["merge", "--ff-only", "-q", commit]),
+        Some(w) => {
+            let taken = take_out_identical(w, tip, commit);
+            let r = git(w, &["merge", "--ff-only", "-q", commit]);
+            if r.is_err() {
+                put_back(w, &taken);
+            }
+            r
+        }
         None => git(
             repo,
             &["update-ref", &format!("refs/heads/{onto}"), commit, tip],
@@ -6934,7 +7069,17 @@ mod kept_yes_tests {
         assert!(other.is_err());
         // A tree that isn't a checkout yet can always be used.
         let d = tempfile::tempdir().unwrap();
-        assert!(can_land(d.path(), &d.path().join("tree"), "main", &[], true).is_ok());
+        assert!(
+            can_land(
+                d.path(),
+                &d.path().join("tree"),
+                "main",
+                &[],
+                &BTreeMap::new(),
+                true
+            )
+            .is_ok()
+        );
     }
 
     /// A checkout where the branch is checked out, with an uncommitted
@@ -6960,15 +7105,16 @@ mod kept_yes_tests {
         g(&["add", "."]);
         g(&["commit", "-q", "-m", "one"]);
         let tree = repo.join("tree");
+        let none = BTreeMap::new();
         let both = [
             "rooftop/model.toml".to_owned(),
             "rooftop/triage.toml".to_owned(),
         ];
         let model = ["rooftop/model.toml".to_owned()];
-        assert!(can_land(repo, &tree, "main", &both, true).is_ok());
-        assert!(landing_note(repo, "main", &both).is_none());
+        assert!(can_land(repo, &tree, "main", &both, &none, true).is_ok());
+        assert!(landing_note(repo, "main", &both, &none).is_none());
         fs::write(repo.join("rooftop/triage.toml"), "[[item]]\n").unwrap();
-        let stop = can_land(repo, &tree, "main", &both, true).unwrap_err();
+        let stop = can_land(repo, &tree, "main", &both, &none, true).unwrap_err();
         assert_eq!(stop.phase, "ready");
         assert!(
             stop.why
@@ -6977,22 +7123,110 @@ mod kept_yes_tests {
             stop.why
         );
         // A dry run isn't stopped; it hears of it.
-        assert!(can_land(repo, &tree, "main", &both, false).is_ok());
-        let note = landing_note(repo, "main", &both).unwrap();
+        assert!(can_land(repo, &tree, "main", &both, &none, false).is_ok());
+        let note = landing_note(repo, "main", &both, &none).unwrap();
         assert!(
             note.starts_with("note: ") && note.contains("rooftop/triage.toml"),
             "{note}"
         );
         // A patch that leaves the changed file alone lands.
-        assert!(can_land(repo, &tree, "main", &model, true).is_ok());
-        assert!(landing_note(repo, "main", &model).is_none());
+        assert!(can_land(repo, &tree, "main", &model, &none, true).is_ok());
+        assert!(landing_note(repo, "main", &model, &none).is_none());
         // A file the patch adds, there untracked, is in the way too.
         fs::write(repo.join("rooftop/new.toml"), "").unwrap();
         let added = ["rooftop/new.toml".to_owned()];
         assert!(
-            landing_note(repo, "main", &added)
+            landing_note(repo, "main", &added, &none)
                 .unwrap()
                 .contains("rooftop/new.toml")
+        );
+    }
+
+    /// A checkout holding uncommitted copies that are already what the
+    /// patch writes, a tracked file changed and an added file untracked:
+    /// they aren't in the way, and the landing fast-forwards over them,
+    /// leaving the checkout clean on the landed commit. A copy that
+    /// differs still stops it (row
+    /// trouble-card-failed-in-the-last-hour-users-alex-dbc1fc).
+    #[test]
+    fn a_checkout_holding_what_the_patch_writes_lands() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let side = d.path().join("side");
+        fs::create_dir_all(repo.join("rooftop")).unwrap();
+        let g = |dir: &Path, args: &[&str]| -> String {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        g(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("rooftop/model.toml"), "").unwrap();
+        fs::write(repo.join("rooftop/triage.toml"), "").unwrap();
+        g(&repo, &["add", "."]);
+        g(&repo, &["commit", "-q", "-m", "one"]);
+        let tip = g(&repo, &["rev-parse", "HEAD"]);
+        // The landing's commit, made beside the checkout.
+        g(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &side.to_string_lossy(),
+                "HEAD",
+            ],
+        );
+        fs::write(side.join("rooftop/model.toml"), "speed = 2\n").unwrap();
+        fs::write(side.join("rooftop/new.toml"), "hop = 1\n").unwrap();
+        fs::write(side.join("rooftop/triage.toml"), "[[item]]\n").unwrap();
+        g(&side, &["add", "."]);
+        g(&side, &["commit", "-q", "-m", "two"]);
+        let commit = g(&side, &["rev-parse", "HEAD"]);
+        let patch = d.path().join("two.patch");
+        fs::write(
+            &patch,
+            g(&side, &["diff", "--binary", &tip, &commit]) + "\n",
+        )
+        .unwrap();
+        let made = patch_blobs([patch.as_path()]);
+        assert_eq!(made.len(), 3, "{made:?}");
+        let files: Vec<String> = made.keys().cloned().collect();
+        let tree = d.path().join("tree");
+
+        // The checkout already has two of them as the patch writes them,
+        // and a third its own way.
+        fs::write(repo.join("rooftop/model.toml"), "speed = 2\n").unwrap();
+        fs::write(repo.join("rooftop/new.toml"), "hop = 1\n").unwrap();
+        fs::write(repo.join("rooftop/triage.toml"), "[[other]]\n").unwrap();
+        let stop = can_land(&repo, &tree, "main", &files, &made, true).unwrap_err();
+        assert_eq!(stop.phase, "ready");
+        assert!(
+            stop.why.contains("rooftop/triage.toml")
+                && !stop.why.contains("model.toml")
+                && !stop.why.contains("new.toml"),
+            "{}",
+            stop.why
+        );
+        // Without what the patch writes, every copy is in the way.
+        let all = can_land(&repo, &tree, "main", &files, &BTreeMap::new(), true).unwrap_err();
+        assert!(all.why.contains("rooftop/new.toml"), "{}", all.why);
+
+        // All three as the patch writes them: nothing in the way, and it lands.
+        fs::write(repo.join("rooftop/triage.toml"), "[[item]]\n").unwrap();
+        assert!(can_land(&repo, &tree, "main", &files, &made, true).is_ok());
+        assert!(landing_note(&repo, "main", &files, &made).is_none());
+        land(&repo, "main", &tip, &commit).unwrap();
+        assert_eq!(g(&repo, &["rev-parse", "HEAD"]), commit);
+        assert_eq!(g(&repo, &["status", "--porcelain"]), "");
+        assert_eq!(
+            fs::read_to_string(repo.join("rooftop/new.toml")).unwrap(),
+            "hop = 1\n"
         );
     }
 }

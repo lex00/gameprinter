@@ -2265,14 +2265,15 @@ fn tries_in(
         .iter()
         .flat_map(|i| gate::patch_files(&c.repo, &i.patch.diff))
         .collect();
-    if let Err(n) = gate::can_land(&c.repo, &c.tree, &c.onto, &files, !dry_run) {
+    let made = gate::patch_blobs(items.iter().map(|i| i.patch.diff.as_path()));
+    if let Err(n) = gate::can_land(&c.repo, &c.tree, &c.onto, &files, &made, !dry_run) {
         let f = Failed {
             why: n.why,
             phase: n.phase,
         };
         return Ok(fail(f, lines));
     }
-    if dry_run && let Some(note) = gate::landing_note(&c.repo, &c.onto, &files) {
+    if dry_run && let Some(note) = gate::landing_note(&c.repo, &c.onto, &files, &made) {
         eprintln!("gp tool gate: {note}");
         lines.push(note);
     }
