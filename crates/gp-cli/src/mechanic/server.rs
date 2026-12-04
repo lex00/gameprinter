@@ -6604,15 +6604,21 @@ pub(crate) mod tests {
     fn every_script_of_the_mechanic_page_parses() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic");
         let mut checked = 0;
+        let tmp = tempfile::tempdir().unwrap();
         for e in fs::read_dir(&dir).unwrap() {
             let f = e.unwrap().path();
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
             if !(name.ends_with(".js") || name.ends_with(".mjs")) {
                 continue;
             }
+            // Checked as a module, which is how the page loads them: under
+            // its .js name node let a name declared twice in one function
+            // pass (the second fault of 2026-12-03).
+            let as_module = tmp.path().join(format!("{name}.mjs"));
+            fs::copy(&f, &as_module).unwrap();
             match std::process::Command::new("node")
                 .arg("--check")
-                .arg(&f)
+                .arg(&as_module)
                 .output()
             {
                 Ok(o) => {

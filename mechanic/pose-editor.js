@@ -534,9 +534,9 @@ function render(v) {
   } else o.hidden = true;
   // Why there is no original, in words (GitHub issue 140).
   const origBox = $("pose-original");
-  const why = origBox.querySelector(".pose-original-why") ?? origBox.appendChild(Object.assign(document.createElement("p"), { className: "pose-original-why" }));
-  why.textContent = v.original ? "" : (v.original_why ?? "");
-  why.hidden = !!v.original || !v.original_why;
+  const origWhy = origBox.querySelector(".pose-original-why") ?? origBox.appendChild(Object.assign(document.createElement("p"), { className: "pose-original-why" }));
+  origWhy.textContent = v.original ? "" : (v.original_why ?? "");
+  origWhy.hidden = !!v.original || !v.original_why;
   drawFigureBox(v);
   const p = $("pose-prompt");
   // A character's pose (character-description-in-every-pose): its shared
