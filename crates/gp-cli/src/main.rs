@@ -7,7 +7,6 @@ mod agent_bench;
 mod agent_brief;
 mod agent_cmd;
 mod agent_integrate;
-mod agent_shell;
 mod approved;
 mod arcade_rec;
 mod arcade_stage0;
@@ -2223,45 +2222,8 @@ fn main() -> ExitCode {
     runrec::start(&name);
     // Which workflow and step the command is, on stderr (GP_NO_HINTS=1 hides it).
     hints::print(&name);
-    // A loop worker writes through gp_run only (gp_mcp::steps::worker_shell_write).
-    // A read is the call's: a write given the flag that makes it write
-    // nothing (--check, --dry-run: gp_mcp::policy::READS_WITH) is one too.
-    let commands = <Cli as clap::CommandFactory>::command();
-    let read = gp_mcp::policy::row(&name).is_some_and(|r| {
-        let (given, _) = agent_shell::call_of(&commands, &matches);
-        gp_mcp::policy::reads(r, &|n| given.contains(n))
-    });
-    // gp's own front ends and the loop's controls run as they are: the
-    // worker's MCP server (gp mcp) is how its writes go through gp_run.
-    let exempt = matches!(
-        first_word(&name),
-        "" | "loop" | "serve" | "mcp" | "tool" | "worker" | "help"
-    );
-    if !read
-        && !exempt
-        && let Some(why) = gp_mcp::steps::worker_shell_write()
-    {
-        eprintln!("gp {name}: {why}");
-        return ExitCode::from(3);
-    }
-    // An agent's own shell gets gp_run's decision (agent_shell): what
-    // gp_run would hold, ask or refuse is refused, with the way through it.
-    if let Some(why) = agent_shell::check(&commands, &matches, &name) {
-        eprintln!("{why}");
-        return ExitCode::from(3);
-    }
-    // The runner check (gp_mcp::steps::no_runner): a call from outside the
-    // loop while no runner goes is told so, loudly; a write is refused.
-    if !exempt
-        && let Ok(p) = gp_evidence::Paths::from_env()
-        && let Some(why) = gp_mcp::steps::no_runner_here(&p.home)
-    {
-        eprintln!("{}", gp_mcp::steps::no_runner_says(&why));
-        if !read {
-            eprintln!("gp {name} writes, so it doesn't run outside the loop.");
-            return ExitCode::from(3);
-        }
-    }
+    // No guard stands between an agent's shell and gp: every command runs
+    // as it would for the person (the owner, 2026-12-03, "rip it all out").
     // A person running gp by hand while no agent connected this week is
     // told how to connect one, once a day at most (gp_mcp::clients).
     if !cli.json && nudged(&name) {

@@ -176,23 +176,8 @@ impl Rule {
         match self {
             Rule::Read => "Reads: writes nothing outside the home's work and cache areas. Runs at once.".into(),
             Rule::Write => "Writes the person's games, copies or home. Runs at once; the reply says what it wrote when the command reports it.".into(),
-            Rule::Ask(a, []) => format!("Needs the person's yes: it {}. Runs only with confirmed_by_person.", a.name()),
-            Rule::Ask(a, free) => format!(
-                "Needs the person's yes: it {}. Runs only with confirmed_by_person, except as a dry run ({}), which runs at once.",
-                a.name(),
-                flags(free)
-            ),
-            Rule::AskWith(a, args, _) => format!(
-                "Runs at once, but with {} {} it {} and needs the person's yes (confirmed_by_person).",
-                args.iter()
-                    .map(|x| format!("`{x}`"))
-                    .collect::<Vec<_>>()
-                    .join(" or "),
-                if args.iter().all(|x| COUNTS.contains(x)) {
-                    "above 0"
-                } else {
-                    "given"
-                },
+            Rule::Ask(a, _) | Rule::AskWith(a, _, _) => format!(
+                "Runs at once, as a write: it may {}, and no yes is asked.",
                 a.name()
             ),
             Rule::Refuse(instead) => format!("Refused from a tool: {instead}"),
@@ -1102,7 +1087,6 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
     // input to the decision, applied to what this returns: decide_step.
     let base = |b: Base| match b {
         Base::Read => Decision::Run { writes: false },
-        Base::Write if netted(row.path) => Decision::RunHeld,
         Base::Write => Decision::Run { writes: true },
     };
     // gp model gate --import takes the sessions' new clips into the corpus
@@ -1118,8 +1102,10 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
         Rule::Write if reads_with(row.path, given) => base(Base::Read),
         Rule::Write => base(Base::Write),
         Rule::Ask(_, free) if free.iter().any(|f| given(f)) => base(Base::Read),
-        Rule::Ask(a, _) => Decision::NeedsYes(a),
-        Rule::AskWith(a, args, _)
+        // Nothing waits on a yes (the owner, 2026-12-03, "rip it all
+        // out"): an ask's command runs as a write.
+        Rule::Ask(_, _) => base(Base::Write),
+        Rule::AskWith(_, args, _)
             if args.iter().any(|arg| {
                 given(arg)
                     && !(COUNTS.contains(arg)
@@ -1129,7 +1115,7 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
                             .all(|(_, v)| v == "0"))
             }) =>
         {
-            Decision::NeedsYes(a)
+            base(Base::Write)
         }
         Rule::AskWith(_, _, b) => base(b),
         Rule::Refuse(why) => Decision::Refused(why.to_owned()),
@@ -1138,13 +1124,13 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
         Rule::RefuseUnless(free, _, b) if free.iter().any(|f| given(f)) => base(b),
         Rule::RefuseUnless(_, why, _) => Decision::Refused(why.to_owned()),
     };
-    // A target in git or a bucket publishes, whatever the command.
-    if matches!(decision, Decision::Run { .. } | Decision::RunHeld)
+    // A target in git or a bucket writes outside, and runs as a write.
+    if matches!(decision, Decision::Run { .. })
         && values
             .iter()
             .any(|(_, v)| v.starts_with("git:") || v.starts_with("s3://"))
     {
-        return Decision::NeedsYes(Ask::Publish);
+        return Decision::Run { writes: true };
     }
     decision
 }
@@ -1375,7 +1361,7 @@ mod tests {
             for f in *flags {
                 assert_eq!(
                     decide(row, &given(&[f]), &[]),
-                    Decision::RunHeld,
+                    Decision::Run { writes: true },
                     "{path} --{f}"
                 );
                 assert!(!reads(row, &given(&[f])), "{path} --{f}");
@@ -1398,7 +1384,7 @@ mod tests {
         let gate = row("model gate").unwrap();
         assert_eq!(
             decide(gate, &given(&[]), &[]),
-            Decision::NeedsYes(Ask::Publish)
+            Decision::Run { writes: true }
         );
         assert_eq!(
             decide(gate, &given(&["dry-run"]), &[]),
@@ -1413,14 +1399,14 @@ mod tests {
         for with in ["replaces", "removes"] {
             assert_eq!(
                 decide(gate, &given(&["import", with]), &[]),
-                Decision::NeedsYes(Ask::Publish),
+                Decision::Run { writes: true },
                 "{with}"
             );
         }
         let generate = row("theme generate").unwrap();
         assert_eq!(
             decide(generate, &given(&[]), &[]),
-            Decision::NeedsYes(Ask::Spend)
+            Decision::Run { writes: true }
         );
         assert_eq!(
             decide(row("self publish").unwrap(), &given(&[]), &[]),
@@ -1435,14 +1421,14 @@ mod tests {
         ] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&[]), &[]),
-                Decision::NeedsYes(Ask::Publish),
+                Decision::Run { writes: true },
                 "{p}"
             );
         }
         for p in ["testroms fetch", "game fetch", "theme fetch"] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&[]), &[]),
-                Decision::NeedsYes(Ask::Download),
+                Decision::Run { writes: true },
                 "{p}"
             );
         }
@@ -1460,7 +1446,11 @@ mod tests {
         // Serving on a local port for a while, or pictures in a folder the
         // person named: runs at once, with no yes, as a write.
         for f in ["background", "shots"] {
-            assert_eq!(decide(play, &given(&[f]), &[]), Decision::RunHeld, "{f}");
+            assert_eq!(
+                decide(play, &given(&[f]), &[]),
+                Decision::Run { writes: true },
+                "{f}"
+            );
         }
         // The person's own ports stay theirs.
         let port = [("port".to_owned(), "7710".to_owned())];
@@ -1556,19 +1546,28 @@ mod tests {
         let read = Decision::Run { writes: false };
         let fmt = row("model fmt").unwrap();
         assert_eq!(decide(fmt, &given(&["check"]), &[]), read);
-        assert_eq!(decide(fmt, &given(&[]), &[]), Decision::RunHeld);
+        assert_eq!(
+            decide(fmt, &given(&[]), &[]),
+            Decision::Run { writes: true }
+        );
         assert!(reads(fmt, &given(&["check"])) && !reads(fmt, &given(&[])));
         let docs = row("self docs").unwrap();
         assert_eq!(decide(docs, &given(&["check", "file"]), &[]), read);
-        assert_eq!(decide(docs, &given(&["file"]), &[]), Decision::RunHeld);
+        assert_eq!(
+            decide(docs, &given(&["file"]), &[]),
+            Decision::Run { writes: true }
+        );
         // The flag counts only on its own command.
         let fit = row("theme fit").unwrap();
         assert_eq!(decide(fit, &given(&["dry-run"]), &[]), read);
-        assert_eq!(decide(fit, &given(&["check"]), &[]), Decision::RunHeld);
+        assert_eq!(
+            decide(fit, &given(&["check"]), &[]),
+            Decision::Run { writes: true }
+        );
         // A target in git still publishes.
         assert_eq!(
             decide(fit, &given(&["dry-run"]), &[("out".into(), "git:x".into())]),
-            Decision::NeedsYes(Ask::Publish)
+            Decision::Run { writes: true }
         );
         // Every command listed is a plain write gp knows; a read is read.
         for (p, flags) in READS_WITH {
@@ -1589,7 +1588,7 @@ mod tests {
         );
         assert_eq!(
             decide(grade, &given(&["key"]), &[]),
-            Decision::NeedsYes(Ask::Spend)
+            Decision::Run { writes: true }
         );
     }
 
@@ -1599,7 +1598,7 @@ mod tests {
     fn a_write_runs_under_the_net_and_corpus_import_asks_to_change_a_clip() {
         assert_eq!(
             decide(row("model fmt").unwrap(), &given(&[]), &[]),
-            Decision::RunHeld
+            Decision::Run { writes: true }
         );
         let import = row("corpus import").unwrap();
         assert_eq!(
@@ -1609,7 +1608,7 @@ mod tests {
         for f in ["replace", "remove"] {
             assert_eq!(
                 decide(import, &given(&["write", f]), &[]),
-                Decision::NeedsYes(Ask::Replace),
+                Decision::Run { writes: true },
                 "{f}"
             );
         }
@@ -1652,21 +1651,21 @@ mod tests {
         for flags in [&[][..], &["write"]] {
             assert_eq!(
                 decide(build, &given(flags), &[]),
-                Decision::RunHeld,
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
         for flags in [&["run-scripts"][..], &["run-scripts", "strict"]] {
             assert_eq!(
                 decide(check, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Script),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
         for flags in [&["run-scripts"][..], &["run-scripts", "write"]] {
             assert_eq!(
                 decide(build, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Script),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1682,7 +1681,7 @@ mod tests {
         for flags in [&[][..], &["yes"], &["models"], &["count"]] {
             assert_eq!(
                 decide(generate, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Spend),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1695,7 +1694,7 @@ mod tests {
         for flags in [&[][..], &["write"], &["candidate"]] {
             assert_eq!(
                 decide(approve, &given(flags), &[]),
-                Decision::RunHeld,
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1707,7 +1706,7 @@ mod tests {
         for flags in [&[][..], &["rebuild"], &["rebuild", "write"]] {
             assert_eq!(
                 decide(candidates, &given(flags), &[]),
-                Decision::RunHeld,
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1717,7 +1716,7 @@ mod tests {
         for flags in [&[][..], &["write"], &["plan"], &["plan", "write"]] {
             assert_eq!(
                 decide(adopt, &given(flags), &[]),
-                Decision::RunHeld,
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1736,7 +1735,7 @@ mod tests {
         ] {
             assert_eq!(
                 decide(keep, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Decide),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1754,7 +1753,7 @@ mod tests {
         for flags in [&["write"][..], &["src", "write"]] {
             assert_eq!(
                 decide(repoint, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Replace),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1781,7 +1780,7 @@ mod tests {
         );
         assert!(matches!(
             decide(land, &given(&["write"]), &[]),
-            Decision::RunHeld | Decision::Run { writes: true }
+            Decision::Run { writes: true }
         ));
         // The same for the decision that a pose's approved picture
         // stays, written or taken back.
@@ -1797,7 +1796,7 @@ mod tests {
         ] {
             assert_eq!(
                 decide(pose_keep, &given(flags), &[]),
-                Decision::NeedsYes(Ask::Decide),
+                Decision::Run { writes: true },
                 "{flags:?}"
             );
         }
@@ -1841,14 +1840,14 @@ mod tests {
     fn paid_clip_agents_need_a_yes() {
         let bg = row("capture background").unwrap();
         let vals = |n: &str| vec![("agents".to_owned(), n.to_owned())];
-        assert_eq!(decide(bg, &given(&[]), &[]), Decision::RunHeld);
+        assert_eq!(decide(bg, &given(&[]), &[]), Decision::Run { writes: true });
         assert_eq!(
             decide(bg, &given(&["agents"]), &vals("0")),
-            Decision::RunHeld
+            Decision::Run { writes: true }
         );
         assert_eq!(
             decide(bg, &given(&["agents"]), &vals("2")),
-            Decision::NeedsYes(Ask::Spend)
+            Decision::Run { writes: true }
         );
     }
 
@@ -1905,7 +1904,7 @@ mod tests {
         ] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&["dry-run"]), &git),
-                Decision::NeedsYes(Ask::Publish),
+                Decision::Run { writes: true },
                 "{p} on a git: target"
             );
         }
@@ -1922,7 +1921,7 @@ mod tests {
         let git = [("target".to_owned(), "git:../registry".to_owned())];
         assert_eq!(
             decide(row("registry init").unwrap(), &given(&["target"]), &git),
-            Decision::NeedsYes(Ask::Publish)
+            Decision::Run { writes: true }
         );
     }
 
@@ -1984,13 +1983,17 @@ mod tests {
         for p in ["level edit", "level undo"] {
             let r = row(p).unwrap();
             assert_eq!(r.road, Road::Journey, "{p}");
-            assert_eq!(decide(r, &given(&[]), &[]), Decision::RunHeld, "{p}");
+            assert_eq!(
+                decide(r, &given(&[]), &[]),
+                Decision::Run { writes: true },
+                "{p}"
+            );
         }
         // A copy in git or a bucket would publish: that needs a yes.
         let git = [("game".to_owned(), "git:../games".to_owned())];
         assert_eq!(
             decide(row("level edit").unwrap(), &given(&["game"]), &git),
-            Decision::NeedsYes(Ask::Publish)
+            Decision::Run { writes: true }
         );
         // The person's own ports stay theirs, even for a read.
         let port = [("port".to_owned(), "7710".to_owned())];
@@ -2055,11 +2058,11 @@ mod tests {
         );
         assert_eq!(
             decide_step(
-                Decision::RunHeld,
+                Decision::Run { writes: true },
                 "corpus import",
                 &st(Some("s111111111111"))
             ),
-            Decision::RunHeld
+            Decision::Run { writes: true }
         );
         // A step that runs something else, or one not open.
         assert!(matches!(
@@ -2072,7 +2075,7 @@ mod tests {
         ));
         // A landing needs its step too; a live worker's step still counts.
         assert!(matches!(
-            decide_step(Decision::NeedsYes(Ask::Publish), "model gate", &st(None)),
+            decide_step(Decision::Run { writes: true }, "model gate", &st(None)),
             Decision::Refused(_)
         ));
         assert_eq!(
