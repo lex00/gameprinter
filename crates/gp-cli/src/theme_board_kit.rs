@@ -2143,6 +2143,7 @@ screen = "stage"
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let manifest = Manifest {
             format: SHEETS_FORMAT.into(),
@@ -2313,6 +2314,7 @@ screen = "stage"
                     mirrored: Vec::new(),
                     member: None,
                     unworded: false,
+                    only: Vec::new(),
                 }],
             }],
             pictures: Vec::new(),
@@ -2462,6 +2464,7 @@ screen = "stage"
                     mirrored: Vec::new(),
                     member: None,
                     unworded: false,
+                    only: Vec::new(),
                 }],
             }],
             pictures: Vec::new(),
@@ -2665,6 +2668,7 @@ screen = "stage"
                 mirrored: Vec::new(),
                 member: None,
                 unworded: false,
+                only: Vec::new(),
             };
             let manifest = Manifest {
                 format: SHEETS_FORMAT.into(),
@@ -2807,6 +2811,7 @@ screen = "stage"
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let manifest = Manifest {
             format: SHEETS_FORMAT.into(),
@@ -3019,6 +3024,7 @@ screen = "stage"
                     mirrored: Vec::new(),
                     member: None,
                     unworded: false,
+                    only: Vec::new(),
                 }],
             }],
             pictures: Vec::new(),
@@ -3218,6 +3224,7 @@ screen = "stage"
                     mirrored: Vec::new(),
                     member: None,
                     unworded: false,
+                    only: Vec::new(),
                 }],
             }],
             pictures: Vec::new(),
@@ -3452,6 +3459,7 @@ screen = "stage"
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let manifest = Manifest {
             format: SHEETS_FORMAT.into(),

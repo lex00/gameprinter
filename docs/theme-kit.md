@@ -1166,6 +1166,27 @@ A pose's original is made when it is first asked for (GitHub issue 140). Before,
 
 The tests are in `theme_pose_make::tests` and `theme_pose_sheet::tests`, the original's is `mechanic::server::tests::a_pose_never_made_answers_its_original_made_on_the_first_get`, and the bank's are `mechanic::server::tests::approve_bank_*`, `a_pose_is_cut_in_its_characters_colour_bank` and `generate_refuses_a_pose_of_several_banks_with_none_said` there, and `theme_pose_sheet::tests::the_banks_sheet_shows_a_pose_in_every_bank_the_board_draws_it_in`. No test cuts a piece from a ROM: the tests put a stand-in where `gp theme look piece` is run. The image service in them is a stand-in on this machine, and the editor is its own routes called in the test's process.
 
+#### A cell for a part of a sprite
+
+A game may draw two things in one sprite: a figure's arm and the lever it holds. A theme that draws the lever apart hides its boxes of the sprite with cut rules (`# fit-cut recolor NAME box=X0,Y0,X1,Y1 1=- ... 15=-`) and lays its own picture there (`also NAME FILE`). The figure's pose then has no lever, and no cell of the sheets is the lever alone.
+
+`gp theme pose part GAME THEME --sprite sprite-NAME-CODE --like CELL [--box X0,Y0,X1,Y1]... [--label WORDS] [--pose WORDS]` gives a run that has work in it one cell for those boxes. Without `--write` it says what it would add and writes nothing. With `--write` it changes `sheets/sheets.json` in the run folder:
+
+- The new cell is a copy of `--like`, a cell of one picture of the sprite's size, in a new sheet of its own (the next sheet number and letter no sheet or cell has). It takes that cell's slot and its box in the grid, so name a cell of the slot the part belongs to. Its `pictures` is the sprite, its `frames` is empty, and its `only` holds the boxes, each `[x0, y0, x1, y1]` with both corners inside the picture.
+- The boxes are each `--box`, else the boxes of the theme's own `# fit-cut recolor` lines for the sprite. The theme read is the one the run cuts its pieces through (`theme` in `poses/enhance.json`).
+- Every other cell stays as it is, with its name, its record, its candidates and its kept pictures. A second run finds the cell and changes nothing.
+
+The cell's original is the sprite with everything outside the boxes cleared. It is cut from the game by the code that cuts any cell's original, through a view of the theme that leaves out the theme's own cut rules for that sprite and adds a `#+ recolor NAME box=... 1=- ... 15=-` line for each rectangle of the rest (`theme_generate::part_rules`, `cut_rules_for`). The line of what made the original (`poses/CELL.origs.jsonl`) keeps those rules, so `gp theme pose refs` makes it again and proves it by hash from the line alone; a theme's rules would not make it. A run that cuts its pieces through no theme has no art.txt to give the rules a format and a scale, and the cell is refused there with that sentence.
+
+The cell opens in the pose editor and takes `gp theme pose make`, with `--look CELL` when it is to match another pose. Two things differ from any other cell:
+
+- APPROVE keeps the pick in the pose's record and fits nothing into the theme: a fit would write the part as the whole sprite's picture. The reply's `repo_card` is `{part: true, note}`, and no card is raised.
+- `gp theme fit --large` leaves the cell, with a `left CELL` line in its record.
+
+An element record takes the pick as `pose:CELL@SHA` and builds the file the theme lays over the sprite ([formats/element.md](formats/element.md)).
+
+Tests: `theme_pose_part::tests` (the cell added and the others kept, the boxes' pixels only, the original proved by hash from its line) and `mechanic::server::tests::approve_of_a_part_of_a_picture_keeps_the_pick_and_fits_nothing`.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).

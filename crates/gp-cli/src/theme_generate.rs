@@ -589,9 +589,10 @@ pub(crate) fn cut_in_bank(
     if let Some(k) = bank {
         parts = banked_parts(plain_parts(parts), k);
     }
-    let view = match a.theme.as_deref() {
-        Some(t) => Some(cut_rules_only(t, run).map_err(|e| format!("{cell}: {e:#}"))?),
-        None => None,
+    let view = match (a.theme.as_deref(), part_of(c)) {
+        (Some(t), part) => Some(cut_rules_for(t, run, part).map_err(|e| format!("{cell}: {e:#}"))?),
+        (None, Some(_)) => return Err(format!("{cell}: {NO_THEME_FOR_A_PART}")),
+        (None, None) => None,
     };
     let o = look_piece(
         &tdir,
@@ -1033,6 +1034,12 @@ pub struct Cell {
     /// written: `pose` is only its frame's name or code.
     #[serde(default)]
     pub unworded: bool,
+    /// For a cell that is a part of its picture (`gp theme pose part`):
+    /// the boxes of the picture that are the cell's, each `[x0, y0, x1,
+    /// y1]` in the game's pixels with both corners inside, as a cut
+    /// rule's `box=`. Its piece is the picture with all else cleared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<[u32; 4]>,
 }
 
 /// The manifest format this reads (docs/theme-kit.md, "sheets.json").
@@ -2711,6 +2718,7 @@ fn enhance_calls(
         Some(t) => Some(cut_rules_only(t, run)?),
         None => None,
     };
+    let theme_folder = theme;
     let theme = piece_theme.as_ref().map(|t| t.0.as_path());
     let mut calls = Vec::new();
     let mut said = Vec::new();
@@ -2780,6 +2788,18 @@ fn enhance_calls(
             && crate::theme_pose_refs::read_made(run, &id)
                 .last()
                 .is_none_or(|m| m.parts != parts);
+        // A cell that is a part of its picture is cut through a view of
+        // its own: the theme's rules for that picture left out, and the
+        // rest of the picture hidden.
+        let part_view = match (part_of(c), theme_folder) {
+            (None, _) => None,
+            (Some(part), Some(t)) => Some(cut_rules_for(t, run, Some(part))?),
+            (Some(_), None) => {
+                said.push(format!("{id}: {NO_THEME_FOR_A_PART}. No call for it"));
+                continue;
+            }
+        };
+        let theme = part_view.as_ref().map(|t| t.0.as_path()).or(theme);
         let piece = pieces.join(format!("{}.png", safe(&tag)));
         let o = look_piece(
             game,
@@ -3098,20 +3118,80 @@ impl Drop for PieceTheme {
 }
 
 pub(crate) fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
+    cut_rules_for(theme, run, None)
+}
+
+/// A part of a picture: the picture's name, the boxes of it that are the
+/// part (`[x0, y0, x1, y1]`, both corners inside) and the picture's size.
+pub(crate) type PartOf<'a> = (&'a str, &'a [[u32; 4]], [u32; 2]);
+
+/// The cut rules that leave only `boxes` of the picture `name`, `size`
+/// game pixels: a `#+ recolor NAME box=... 1=- ... 15=-` line for each
+/// rectangle of the rest, rows of equal gaps joined. They hide every pen
+/// outside the boxes, as a theme's own cut rule hides a prop.
+pub(crate) fn part_rules(name: &str, boxes: &[[u32; 4]], size: [u32; 2]) -> Vec<String> {
+    let size = if size == [0, 0] { [32, 32] } else { size };
+    let inside = |x: u32, y: u32| {
+        boxes
+            .iter()
+            .any(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
+    };
+    // Each row's runs of pixels outside every box.
+    let runs = |y: u32| -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let mut from: Option<u32> = None;
+        for x in 0..size[0] {
+            match (inside(x, y), from) {
+                (false, None) => from = Some(x),
+                (true, Some(a)) => {
+                    out.push((a, x - 1));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(a) = from {
+            out.push((a, size[0] - 1));
+        }
+        out
+    };
+    let pens: String = (1..16).map(|p| format!(" {p}=-")).collect();
+    let mut lines = Vec::new();
+    let mut y = 0;
+    while y < size[1] {
+        let here = runs(y);
+        let mut end = y;
+        while end + 1 < size[1] && runs(end + 1) == here {
+            end += 1;
+        }
+        for (a, b) in here {
+            lines.push(format!("#+ recolor {name} box={a},{y},{b},{end}{pens}"));
+        }
+        y = end + 1;
+    }
+    lines
+}
+
+/// [`cut_rules_only`], and with `part` the view a part of a picture is
+/// cut through: the theme's own cut rules for that picture are left out
+/// (they hide the part, which the theme draws apart), and
+/// [`part_rules`] hide the rest of it.
+pub(crate) fn cut_rules_for(theme: &Path, run: &Path, part: Option<PartOf>) -> Result<PieceTheme> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let src = theme.join("theme");
     let art = fs::read_to_string(src.join("art.txt"))
         .with_context(|| format!("reading {}", src.join("art.txt").display()))?;
-    let kept: Vec<String> = art
+    let of_part =
+        |rule: &str| part.is_some_and(|(name, ..)| rule.split_whitespace().next() == Some(name));
+    let mut kept: Vec<String> = art
         .lines()
         .filter_map(|l| {
             let t = l.trim_start();
             if let Some(r) = t.strip_prefix("# fit-cut recolor ") {
-                Some(format!("#+ recolor {r}"))
-            } else if t.starts_with("#+ recolor ")
-                || t.starts_with("gp-art ")
-                || t.starts_with("scale ")
-                || t.starts_with("limit ")
+                (!of_part(r)).then(|| format!("#+ recolor {r}"))
+            } else if let Some(r) = t.strip_prefix("#+ recolor ") {
+                (!of_part(r)).then(|| t.to_owned())
+            } else if t.starts_with("gp-art ") || t.starts_with("scale ") || t.starts_with("limit ")
             {
                 Some(t.to_owned())
             } else {
@@ -3119,6 +3199,9 @@ pub(crate) fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
             }
         })
         .collect();
+    if let Some((name, boxes, size)) = part {
+        kept.extend(part_rules(name, boxes, size));
+    }
     // A folder no other call has: this process's id and a count of its
     // own, so two threads of gp serve and two gp processes never share one.
     let out = run.join("piece-themes").join(format!(
@@ -3156,6 +3239,21 @@ pub(crate) fn cut_rules_only(theme: &Path, run: &Path) -> Result<PieceTheme> {
     fs::write(&art, kept.join("\n") + "\n")
         .with_context(|| format!("writing {}", art.display()))?;
     Ok(view)
+}
+
+/// Said of a cell that is a part of its picture when the run cuts its
+/// pieces through no theme.
+pub(crate) const NO_THEME_FOR_A_PART: &str = "it is a part of its picture, which is cut out by cut rules, and the run cuts its pieces through no theme (its enhance options name none), so there is no art.txt to give the rules a format and a scale";
+
+/// What a cell is a part of, when it is one ([`Cell::only`]): its one
+/// picture, its boxes and its size.
+pub(crate) fn part_of(c: &Cell) -> Option<PartOf<'_>> {
+    if c.only.is_empty() {
+        return None;
+    }
+    let name = c.pictures.first()?.first()?;
+    let name = gp_look::board::split_banked(name).map_or(name.as_str(), |(base, _)| base);
+    Some((name, &c.only, c.size))
 }
 
 /// A cell's pictures as `gp theme look piece` takes them: each part of its

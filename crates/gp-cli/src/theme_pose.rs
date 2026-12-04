@@ -513,6 +513,55 @@ pub enum PoseCmd {
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
     },
+    /// Give a run's sheets one cell for a part of a sprite: the boxes of
+    /// a sprite the game draws a second thing in (a figure's arm and the
+    /// lever it holds), which a theme hides with cut rules and draws
+    /// apart. Without --write it says what it would add and writes
+    /// nothing. The new cell is a copy of --like, a cell of one picture
+    /// of the same size, in a new sheet of its own, with that cell's slot
+    /// and box; every other cell keeps its name, its record and its
+    /// pictures. Its original is the sprite with all outside the boxes
+    /// cleared, cut from the game through cut rules that hide the rest,
+    /// which the line of what made it keeps, so gp theme pose refs makes
+    /// it again and proves it by hash. It opens in the pose editor and
+    /// takes gp theme pose make as any cell. APPROVE of it keeps the pick
+    /// in the pose's record and fits nothing into the theme, and gp theme
+    /// fit --large leaves it: an element record takes the pick as
+    /// pose:CELL@SHA and builds the file the theme lays over the sprite.
+    /// A second run finds nothing to do. No call is made.
+    Part {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The sprite's picture, sprite-NAME-CODE, with no colour bank.
+        #[arg(long, value_name = "NAME")]
+        sprite: String,
+        /// A cell of one picture of the sprite's size the new cell is a
+        /// copy of: it gives the slot and the box in the grid.
+        #[arg(long, value_name = "CELL")]
+        like: String,
+        /// A box of the sprite that is the part's, X0,Y0,X1,Y1 in the
+        /// game's pixels with both corners inside, as a cut rule's box=.
+        /// Repeat it for each. Without one, the boxes of the theme's own
+        /// cut rules for the sprite (# fit-cut recolor NAME box=...).
+        #[arg(long = "box", value_name = "X0,Y0,X1,Y1")]
+        boxes: Vec<String>,
+        /// The cell's label, what it is in plain words.
+        #[arg(long, value_name = "WORDS")]
+        label: Option<String>,
+        /// The cell's pose words.
+        #[arg(long, value_name = "WORDS")]
+        pose: Option<String>,
+        /// Write the sheets; without it, words only.
+        #[arg(long)]
+        write: bool,
+        /// A copy of the theme's run folder to work on in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
     /// Draw one picture of poses for a person's picks: for each CELL a
     /// column with its original on top, its newest candidate under it,
     /// both large, and under those the candidate at the game's size,
@@ -1285,6 +1334,43 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let most =
                 crate::theme_board::read_banks(&crate::theme_board::sheet_dir(&paths.home, game));
             crate::theme_pose_banks::run(&run, &ctx, &most, *write)
+        }
+        PoseCmd::Part {
+            game,
+            theme,
+            sprite,
+            like,
+            boxes,
+            label,
+            pose,
+            write,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            // The theme the run cuts its pieces through, whose cut rules
+            // hide the part.
+            let cut = crate::mechanic::server::enhance_args(&run)
+                .ok()
+                .and_then(|a| a.theme)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: {}",
+                        run.display(),
+                        crate::theme_generate::NO_THEME_FOR_A_PART
+                    )
+                })?;
+            crate::theme_pose_part::run(
+                &run,
+                &cut,
+                &crate::theme_pose_part::Ask {
+                    sprite,
+                    like,
+                    boxes,
+                    label: label.as_deref(),
+                    pose: pose.as_deref(),
+                },
+                *write,
+            )
         }
         PoseCmd::Drift {
             game,

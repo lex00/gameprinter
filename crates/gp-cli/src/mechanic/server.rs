@@ -2834,6 +2834,25 @@ fn art_dir(theme: &Path) -> PathBuf {
     }
 }
 
+/// Whether a cell of the run's sheets is a part of its picture (its
+/// `only` boxes, written by `gp theme pose part`).
+pub(crate) fn is_part(run: &Path, cell: &str) -> bool {
+    fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| {
+            v["sheets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+                .any(|c| {
+                    c["cell"].as_str() == Some(cell)
+                        && c["only"].as_array().is_some_and(|b| !b.is_empty())
+                })
+        })
+}
+
 /// A pose's game pictures, as the run's sheets name them: its figure's
 /// parts (the first its body), then its grid's pictures.
 fn pose_pictures(run: &Path, cell: &str) -> Vec<String> {
@@ -4602,6 +4621,20 @@ fn pose_approve(
             "{cell}: candidate {} was pruned, so its picture is gone and it can't be approved",
             c.sha256
         ));
+    }
+    // A cell that is a part of its picture (`gp theme pose part`) is
+    // approved in its record alone: pasted and fitted, it would be written
+    // as the whole picture. An element record takes the pick by its hash
+    // and builds the file the theme lays over the picture.
+    if is_part(run, cell) {
+        pose::approve_placed(run, cell, Some(&c.sha256), None)?;
+        return Ok(json!({
+            "part": true,
+            "note": format!(
+                "{cell} is a part of its picture, so its pick is kept in its record and nothing was fitted into the theme: the game draws what it drew. An element record that takes pose:{cell}@{} builds the file the theme lays over the picture.",
+                c.sha256
+            ),
+        }));
     }
     let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
     // Where the frame's result goes, with the pose's figure box when its
@@ -6518,6 +6551,45 @@ pub(crate) mod tests {
 
     /// GitHub issue 113: APPROVE refuses a candidate whose picture a prune
     /// took, the pose stays open, and its reply marks the candidate.
+    /// A cell that is a part of its picture is approved in its record
+    /// alone: nothing is pasted into its sheet or fitted into the theme,
+    /// and the reply says so.
+    #[test]
+    fn approve_of_a_part_of_a_picture_keeps_the_pick_and_fits_nothing() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose_run(&srv, d.path(), true);
+        let f = run.join("sheets/sheets.json");
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        v["sheets"][0]["cells"][0]["pictures"] = json!([["sprite-baker-01"]]);
+        v["sheets"][0]["cells"][0]["only"] = json!([[0, 13, 7, 20]]);
+        fs::write(&f, v.to_string()).unwrap();
+        assert!(is_part(&run, "R01"));
+        assert!(!is_part(&run, "R02"));
+        let c = pose::candidates(&run, "R01").remove(0);
+        let into = d.path().join("into");
+        fs::create_dir_all(into.join("theme")).unwrap();
+        fs::write(into.join("theme/art.txt"), "gp-art 1\n").unwrap();
+        let sheets_before = fs::read_dir(run.join("sheets")).unwrap().count();
+        let got = pose_approve(&run, "R01", Some(&c.sha256), Some(&into), None, None).unwrap();
+        assert_eq!(got["part"], true);
+        let note = got["note"].as_str().unwrap();
+        assert!(note.contains("nothing was fitted into the theme"), "{note}");
+        assert!(note.contains(&format!("pose:R01@{}", c.sha256)), "{note}");
+        assert!(pose::approved(&run, "R01"));
+        assert_eq!(pose::read(&run, "R01").unwrap().picked, c.sha256);
+        assert_eq!(
+            fs::read_to_string(into.join("theme/art.txt")).unwrap(),
+            "gp-art 1\n"
+        );
+        assert_eq!(fs::read_dir(into.join("theme")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(run.join("sheets")).unwrap().count(),
+            sheets_before
+        );
+    }
+
     #[test]
     fn approve_refuses_a_candidate_whose_picture_was_pruned() {
         use gp_mcp::pose;

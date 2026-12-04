@@ -300,6 +300,9 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     // Without --write it reads the run's sheets and the board's banks and
     // lists the cells it would rename and add.
     ("theme pose banks", &["write"]),
+    // Without --write it reads the run's sheets and the theme's cut rules
+    // and says the cell it would add.
+    ("theme pose part", &["write"]),
 ];
 
 /// Whether a call of `path` writes nothing by its flags: it gives a flag
@@ -594,6 +597,10 @@ pub const TABLE: &[Row] = &[
     // repo, a cell for each colour bank of a figure's codes; without it, a
     // list only (WRITES_WITH). No call.
     r("theme pose banks", J, Write),
+    // With --write gives the sheets of the home's theme run, outside any
+    // repo, one cell for a part of a sprite; without it, words only
+    // (WRITES_WITH). No call.
+    r("theme pose part", J, Write),
     // Reads the poses' records, the names of the kept pictures, the
     // ledger and the plan in the home's theme run and in the copy in the
     // theme's source folder, and lists what differs; writes nothing.

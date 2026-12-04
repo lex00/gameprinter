@@ -271,6 +271,11 @@ pub struct SheetCell {
     /// that would draw it (an image model given `code 4d` draws anything).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unworded: bool,
+    /// For a cell that is a part of its picture (`gp theme pose part`):
+    /// the boxes of the picture that are its own, `[x0, y0, x1, y1]`.
+    /// No fit writes such a cell's picture as the picture's whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<[u32; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1673,6 +1678,7 @@ pub fn sheet_cmd(
                 member: p.member.and_then(|m| a.cast.get(m)).map(|c| c.name.clone()),
                 // A figure's pose has the model's name for it at least.
                 unworded: p.figure.is_none() && words_of(a, p.frames[0]).is_none(),
+                only: Vec::new(),
             });
         }
         let image = format!("{sid}.png");
@@ -2094,6 +2100,7 @@ mod tests {
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let face = vec![
             part("sprite-miner-10", 0, false),

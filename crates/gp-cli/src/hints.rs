@@ -733,6 +733,12 @@ pub const ROWS: &[Row] = &[
         "gp theme pose sheet GAME THEME CELL... --banks of a bank's cells, then the character's words (step 2)",
     ),
     r(
+        "theme pose part",
+        &POSES,
+        1,
+        "gp theme pose sheet GAME THEME CELL of the new cell to see its original, then gp theme pose make (step 4), with --look CELL when it is to match another pose",
+    ),
+    r(
         "theme pose sheet",
         &POSES,
         7,

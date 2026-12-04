@@ -2086,6 +2086,15 @@ pub(crate) fn fit_large(
                 others += 1;
                 continue;
             }
+            // A part of a picture (`gp theme pose part`) is fitted by no
+            // fit: its pic line would draw the part as the whole picture.
+            if !c.only.is_empty() {
+                record.push(format!(
+                    "left {} (a part of its picture: an element record builds the file the theme lays there)",
+                    c.cell
+                ));
+                continue;
+            }
             cells_now.insert(c.cell.clone());
             // A pose approved in the pose editor (its record in the run
             // folder the sheets are in, gp_mcp::pose) is locked: its
@@ -3083,6 +3092,7 @@ mod tests {
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let cells = [
             cell("A01", "rider standing", &["1a", "22", "23"]),
@@ -3150,6 +3160,7 @@ mod tests {
             mirrored: Vec::new(),
             member: None,
             unworded: false,
+            only: Vec::new(),
         };
         let cells = [
             cell(

@@ -1281,7 +1281,10 @@ time, opened from the rail of [the pose workspace](#the-pose-workspace):
   (`approve_card::tests::an_approvals_patch_brings_the_layers_its_prompt_composes_from`;
   GitHub issue 112). The patch is kept in
   `$GP_HOME/work/theme-approvals/GAME/NAME/`; the approve's reply names
-  the card as `repo_card` (`{error}` when none could be made). The card
+  the card as `repo_card` (`{error}` when none could be made; `{part:
+  true, note}` for a cell that is a part of its picture, which is
+  approved in its record alone with nothing pasted or fitted,
+  [theme-kit.md](theme-kit.md#a-cell-for-a-part-of-a-sprite)). The card
   asks the person nothing: they approved the picture in the editor and it
   changes no play, so it is raised holding the loop's own yes
   (`answered_by` the loop, `waits_for_person` false) and shows with what

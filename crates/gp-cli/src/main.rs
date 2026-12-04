@@ -240,6 +240,7 @@ mod theme_pose_banks;
 mod theme_pose_carry;
 mod theme_pose_drift;
 mod theme_pose_make;
+mod theme_pose_part;
 mod theme_pose_refs;
 mod theme_pose_sheet;
 mod theme_prompts;
