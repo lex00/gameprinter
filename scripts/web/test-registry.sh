@@ -194,11 +194,11 @@ added=(test/made-up@0.1.0 test/made-up-look@0.1.0)
 # Two made-up large-art themes offered for the page's own game, one in a
 # namespace before most and one after, so the page offers the game more
 # than its own theme whatever the real registry holds.
-python3 -I "$real/scripts/web/test-themes.py" "$stage/themes" "$game_dir" >/dev/null
+python3 -I "$real/scripts/web/test-themes.py" "$stage/made-up-themes" "$game_dir" >/dev/null
 "$gp" registry grant "$out" acme >/dev/null
 for t in acme/harbor-lights:"Harbor Lights" test/paper-moon:"Paper Moon"; do
   name="${t%%:*}"
-  "$gp" registry publish "$out" "$stage/themes/${name#*/}" --name "$name" --version 0.1.0 --kind content --title "${t#*:}" --for "$game_name" >/dev/null
+  "$gp" registry publish "$out" "$stage/made-up-themes/${name#*/}" --name "$name" --version 0.1.0 --kind content --title "${t#*:}" --for "$game_name" >/dev/null
   added+=("$name@0.1.0")
 done
 # The game with its own pictures, made from Moss Hop's template and the
