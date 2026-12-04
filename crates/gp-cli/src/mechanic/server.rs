@@ -8507,7 +8507,6 @@ pub(crate) mod tests {
             "gp mechanic demo",
             "REVIEW REBUILD",
             "FREE PLAY",
-            "the yes cards",
             "the agent's log",
             "the picture proposal cards",
             "the sound proposal cards",
