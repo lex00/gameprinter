@@ -282,6 +282,100 @@ pub(crate) fn runner_dir(home: &Path) -> PathBuf {
     home.join("runner-games")
 }
 
+/// How long after gp started the games runner it waits before starting it
+/// again, while a job still waits for it.
+const RUNNER_AGAIN_MS: u64 = 60 * 60 * 1000;
+
+/// When gp last started the games runner (`{"started_ms": MS}`).
+fn runner_started_file(home: &Path) -> PathBuf {
+    home.join("work")
+        .join("loop")
+        .join("runner-games-start.json")
+}
+
+/// The output of a games runner gp started.
+pub(crate) fn runner_log(home: &Path) -> PathBuf {
+    home.join("work").join("loop").join("runner-games.log")
+}
+
+/// Whether a listener of the runner in `dir` is running: the runner's
+/// run.sh, and its service, run `DIR/bin/Runner.Listener`.
+fn runner_running(dir: &Path) -> bool {
+    Command::new("pgrep")
+        .arg("-f")
+        .arg(format!("{}/bin/Runner.Listener", dir.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// gp serve's start of the games repo's self-hosted runner, for a job that
+/// has waited over an hour for it: its run.sh in `dir`, in a process group
+/// of its own so it outlives gp serve, its output appended to
+/// [`runner_log`]. Started at most once an hour, and not while a listener
+/// of it runs. Until this, health only said to start it, and the runner
+/// stayed off until the person read that (trouble-github-s-check-of-games-has-a-run-on-e236a8;
+/// before it, 2026-11-19 to 2026-11-28). The line under the PROBLEM's words
+/// saying what gp did, so the words, and the trouble row, stay the same.
+pub(crate) fn start_runner(home: &Path, dir: &Path, now: u64) -> String {
+    if runner_running(dir) {
+        return format!(
+            "           a listener of the runner in {} is running, so it is on: it may be busy with a long job or not reach GitHub; its _diag folder says which",
+            dir.display()
+        );
+    }
+    let kept = runner_started_file(home);
+    let last = std::fs::read(&kept)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["started_ms"].as_u64());
+    let log = runner_log(home);
+    if let Some(t) = last.filter(|t| now.saturating_sub(*t) < RUNNER_AGAIN_MS) {
+        return format!(
+            "           gp started it {} min ago and it isn't running now: its output is in {}",
+            now.saturating_sub(t) / 60_000,
+            log.display()
+        );
+    }
+    let started = (|| -> std::io::Result<std::process::Child> {
+        std::fs::create_dir_all(log.parent().unwrap_or(home))?;
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)?;
+        let err = out.try_clone()?;
+        use std::os::unix::process::CommandExt;
+        Command::new(dir.join("run.sh"))
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .process_group(0)
+            .spawn()
+    })();
+    match started {
+        Ok(mut child) => {
+            let _ = std::fs::write(&kept, json!({"started_ms": now}).to_string());
+            let pid = child.id();
+            // Reaped when it ends, so it leaves no zombie under gp serve.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            format!(
+                "           gp started it: ./run.sh in {} (pid {pid}), its output in {}",
+                dir.display(),
+                log.display()
+            )
+        }
+        Err(e) => format!(
+            "           gp couldn't start ./run.sh in {}: {e}",
+            dir.display()
+        ),
+    }
+}
+
 /// A long run as health's PROBLEM (its words and the lines under it), or
 /// None when it is going with no job waiting (a long check, not a missing
 /// runner). `jobs` are its [`waiting_jobs`]. The words name no commit or
@@ -872,8 +966,10 @@ fn gh_out(repo: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Reads `which`'s checks on GitHub now, `gh` run in its checkout `repo`:
 /// the read as kept in [`file`], with each failed run's log kept at
-/// [`log_file`].
-pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64) -> Value {
+/// [`log_file`]. With `start` (gp serve's runner, not `gp loop health` by
+/// hand), a games job waiting over an hour for the self-hosted runner
+/// starts it ([`start_runner`]).
+pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64, start: bool) -> Value {
     let runs = gh_out(
         repo,
         &[
@@ -938,7 +1034,17 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64) -> Value
         .and_then(|o| serde_json::from_str::<Value>(&o).ok())
         .map(|j| waiting_jobs(&j))
         .unwrap_or_default();
-        if let Some((p, under)) = long_line(&l, &jobs, runner.as_deref()) {
+        if let Some((p, mut under)) = long_line(&l, &jobs, runner.as_deref()) {
+            let self_hosted = jobs
+                .iter()
+                .any(|(_, labels)| labels.iter().any(|x| x == "self-hosted"));
+            if let (true, true, Some(dir)) = (
+                start && which == Repo::Games,
+                self_hosted,
+                runner.as_deref(),
+            ) {
+                under.push(start_runner(home, dir, now));
+            }
             lines.push(json!({"problem": p, "under": under}));
         }
     }
@@ -1003,7 +1109,7 @@ pub(crate) fn refresh(home: &Path, repos: &[(Repo, PathBuf)]) {
     }
     for (which, dir) in repos {
         if !fresh(home, *which, now) {
-            keep(home, *which, &read_now(home, *which, dir, now));
+            keep(home, *which, &read_now(home, *which, dir, now, false));
         }
     }
 }
@@ -1028,7 +1134,7 @@ pub(crate) fn refresh_behind(home: &Path, repos: Vec<(Repo, PathBuf)>) {
             keep(
                 &home,
                 which,
-                &read_now(&home, which, &dir, gp_mcp::asks::now_ms()),
+                &read_now(&home, which, &dir, gp_mcp::asks::now_ms(), true),
             );
         }
         READING.store(false, Ordering::SeqCst);
@@ -1733,5 +1839,69 @@ mod tests {
             ),
             Ok("GitHub's check of games passes on main at dddd4444".to_owned())
         );
+    }
+
+    /// The games repo's self-hosted runner off again, with a job waiting
+    /// on it (trouble-github-s-check-of-games-has-a-run-on-e236a8): gp
+    /// serve starts the runner's run.sh itself, once, says so under the
+    /// PROBLEM, starts no second one while its listener runs, and starts
+    /// it again only an hour after.
+    #[test]
+    fn gp_serve_starts_the_games_runner_a_job_waits_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = runner_dir(home.path());
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = |p: &Path, text: &str| {
+            std::fs::write(p, text).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // A runner's run.sh: counts its starts and runs its listener, which
+        // stays up for two seconds.
+        exe(
+            &dir.join("run.sh"),
+            "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\nexec \"$(dirname \"$0\")/bin/Runner.Listener\" run\n",
+        );
+        exe(
+            &dir.join("bin").join("Runner.Listener"),
+            "#!/bin/sh\necho listening\nsleep 2\n",
+        );
+        let starts = || {
+            std::fs::read_to_string(dir.join("starts"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let until = |what: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !what() && t.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let now = 10 * RUNNER_AGAIN_MS;
+
+        let first = start_runner(home.path(), &dir, now);
+        assert!(first.contains("gp started it: ./run.sh in"), "{first}");
+        until(&|| runner_running(&dir));
+        assert_eq!(starts(), 1);
+
+        // Its listener running: on, and no second start.
+        let on = start_runner(home.path(), &dir, now + 1000);
+        assert!(on.contains("is running, so it is on"), "{on}");
+
+        // The listener ended, under an hour later: not started again.
+        until(&|| !runner_running(&dir));
+        let soon = start_runner(home.path(), &dir, now + 5 * 60_000);
+        assert!(soon.contains("gp started it 5 min ago"), "{soon}");
+        assert_eq!(starts(), 1);
+        let log = std::fs::read_to_string(runner_log(home.path())).unwrap();
+        assert!(log.contains("listening"), "{log}");
+
+        // An hour on and still waiting: started again.
+        let again = start_runner(home.path(), &dir, now + RUNNER_AGAIN_MS);
+        assert!(again.contains("gp started it: "), "{again}");
+        until(&|| starts() == 2);
+        assert_eq!(starts(), 2);
+        until(&|| !runner_running(&dir));
     }
 }
