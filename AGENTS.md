@@ -14,7 +14,7 @@ gp's MCP server starts as a local command: the full path to `gp` (agent apps don
 |---|---|
 | `next` | Where the porting stands and the next step; call it at the start and after each step |
 | `gp_commands` | Every gp command, with its arguments |
-| `gp_run` | Runs one gp command; writes, landings and publishes go through it only |
+| `gp_run` | Runs one gp command at once; gp from your own shell does the same |
 
 ## The prompts and skills
 
@@ -29,12 +29,12 @@ The server gives every agent the plugin's words as MCP prompts, also served as r
 
 ## The rules
 
-The server's instructions say these to every agent, and the gates hold the ones about landing whatever the agent. The Claude Code plugin adds hooks (`gp loop hook`) that hold the rest; elsewhere you keep them yourself.
+The server's instructions say these to every agent. Nothing in gp refuses or holds an agent's call, and nothing waits on a gate or a yes (the owner, 2026-12-03).
 
 1. At the start, call `next`, and when the loop's runner is on, run `gp loop health` through `gp_run`: its workers do the rows, and your job is the setup. Fix each PROBLEM it lists, a failing GitHub check of main among them. What the person reports goes into the quest log as a row (`gp mechanic queue GAME ROW --status next`, with `--repo tools` for gp's own work), and you tell them in one line what is on their page; never do a row's work or raise a row's card yourself. `gp loop hook session-start < /dev/null` prints the same state.
-2. Never edit a file in a game's folder of the games checkout by hand: a hand edit lands nowhere, and blocks every landing there until it is set aside (`gp loop health` says PROBLEM while it is there, and `gp loop set-aside GAME` puts it in a stash, with the person's yes). A game changes through `model_edit`, `contract_edit` and `assets_place` on a copy, or a patch made in a worktree of the games repo and landed with `gp model gate GAME --patch FILE -m MSG` through `gp_run`.
+2. A change to a game in the games checkout is a commit pushed to `main`, made by hand or through gp's tools. Nothing waits on `gp model gate`.
 3. A change to gameprinter itself is a commit. Commit it, run the tests of the code it touches, publish the build so the person uses it within minutes, and push it to `main` (docs/gate.md, "A commit lands it"). GitHub runs the full checks on the push and reports; a red check is fixed with the next commit or the commit is reverted. Nothing waits on `gp tool gate` before it lands. The owner, 2026-12-03: "I never asked for the gate."
-4. A landing, a publish or a paid call waits for the person's YES on their page. The refusal gives an `ask_id`: wait with `next` (`wait_s`), then call again with it. With no page open, a client that shows forms asks them there, and one that shows none needs `confirmed_by_person`, set only after they said yes to that exact action in the conversation. Don't stop while a yes waits to be used.
+4. A landing, a publish or a paid call runs at once: no card and no yes. Tell the person what it cost or what it made public.
 5. Ask the person only what they judge by watching, with the clip that shows it.
 6. No ROM bytes, lifted art or built game in a commit, and nothing made from a ROM leaves the machine.
 
