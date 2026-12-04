@@ -307,7 +307,7 @@ pub struct CodeSlot {
 
 impl Manifest {
     pub fn load(dir: &Path) -> Result<Self> {
-        let f = dir.join(SHEETS_FILE);
+        let f = gp_mcp::pose::real(&dir.join(SHEETS_FILE));
         let m: Self = serde_json::from_str(
             &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
         )
@@ -1055,7 +1055,7 @@ pub(crate) fn refresh_parts(
         return Ok(names);
     }
     // The file as it is, but for the changed cells' parts and keep boxes.
-    let f = sheets.join(SHEETS_FILE);
+    let f = gp_mcp::pose::real(&sheets.join(SHEETS_FILE));
     let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f)?)?;
     for (si, ci, fig, keep) in &changed {
         let Some(cell) = v["sheets"][*si]["cells"][*ci].as_object_mut() else {
@@ -1308,7 +1308,7 @@ pub fn sheet_cmd(
             list
         }
     };
-    if out.join(SHEETS_FILE).exists() && !force {
+    if gp_mcp::pose::real(&out.join(SHEETS_FILE)).exists() && !force {
         bail!(
             "{} has sheets; pass --force to write them again",
             out.display()
@@ -1908,7 +1908,7 @@ pub fn sheet_cmd(
         );
     }
     fs::write(
-        out.join(SHEETS_FILE),
+        gp_mcp::pose::real(&out.join(SHEETS_FILE)),
         serde_json::to_string_pretty(&manifest)?,
     )?;
     let n_cells: usize = manifest.sheets.iter().map(|s| s.cells.len()).sum();
@@ -1973,7 +1973,7 @@ pub fn sheet_cmd(
             "cells": n_cells,
             "refs": manifest.refs.len(),
             "pictures": manifest.pictures.len(),
-            "manifest": out.join(SHEETS_FILE),
+            "manifest": gp_mcp::pose::real(&out.join(SHEETS_FILE)),
         }),
         text,
     ))

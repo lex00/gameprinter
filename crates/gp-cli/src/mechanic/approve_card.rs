@@ -467,13 +467,14 @@ pub(crate) fn layer_files(run: &Path) -> Vec<String> {
         "prompts/history.jsonl".to_owned(),
     ];
     for sub in ["scenes", "characters"] {
-        let mut names: Vec<String> = fs::read_dir(run.join("prompts").join(sub))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".toml"))
-            .collect();
+        let mut names: Vec<String> =
+            fs::read_dir(gp_mcp::pose::real_dir(&run.join("prompts").join(sub)))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.ends_with(".toml"))
+                .collect();
         names.sort();
         out.extend(names.into_iter().map(|n| format!("prompts/{sub}/{n}")));
     }
@@ -485,7 +486,7 @@ const ORIG: &str = "orig";
 
 /// Every record of the run folder `run`, by its file's name.
 pub(crate) fn records(run: &Path) -> Vec<gp_mcp::pose::Record> {
-    let mut names: Vec<String> = fs::read_dir(run.join("poses"))
+    let mut names: Vec<String> = fs::read_dir(gp_mcp::pose::real_dir(&run.join("poses")))
         .into_iter()
         .flatten()
         .flatten()

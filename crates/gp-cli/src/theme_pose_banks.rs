@@ -126,7 +126,7 @@ fn name_of(pose: &str) -> Option<(&str, &str)> {
 /// in most (`theme_board::read_banks`). It writes nothing.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn plan(run: &Path, ctx: &BankCtx, most: &BTreeMap<String, u8>) -> Result<Plan> {
-    let file = run.join("sheets").join(SHEETS_FILE);
+    let file = gp_mcp::pose::real(&run.join("sheets").join(SHEETS_FILE));
     let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
     let mut v: Value =
         serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
@@ -443,7 +443,7 @@ pub(crate) fn write(run: &Path, plan: &Plan) -> Result<()> {
             fs::copy(&from, &to).with_context(|| format!("writing {}", to.display()))?;
         }
     }
-    let f = sheets.join(SHEETS_FILE);
+    let f = gp_mcp::pose::real(&sheets.join(SHEETS_FILE));
     fs::write(&f, text).with_context(|| format!("writing {}", f.display()))?;
     for m in plan.moved.iter().filter(|m| m.recut) {
         let safe = gp_mcp::pose::safe(&m.cell);
@@ -462,7 +462,7 @@ pub(crate) fn write(run: &Path, plan: &Plan) -> Result<()> {
 
 /// The plan in words, as the command prints it.
 pub(crate) fn words(run: &Path, plan: &Plan, wrote: bool) -> String {
-    let file = run.join("sheets").join(SHEETS_FILE);
+    let file = gp_mcp::pose::real(&run.join("sheets").join(SHEETS_FILE));
     let mut t = String::new();
     if plan.text.is_none() {
         let _ = writeln!(

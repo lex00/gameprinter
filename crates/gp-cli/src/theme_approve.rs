@@ -113,7 +113,7 @@ pub fn approve(sheets: &Path, run: Option<&Path>, name: &str, what: &str) -> Res
         if !members.is_empty() && !members.contains(name) {
             bail!(
                 "no cell of {} shows a cast member `{name}`; its cast: {}",
-                sheets.join("sheets.json").display(),
+                gp_mcp::pose::real(&sheets.join("sheets.json")).display(),
                 members.into_iter().collect::<Vec<_>>().join(", ")
             );
         }
@@ -138,7 +138,7 @@ pub fn approve(sheets: &Path, run: Option<&Path>, name: &str, what: &str) -> Res
             if !f.is_file() {
                 bail!(
                     "`{what}` is no cell of {} and no file",
-                    sheets.join("sheets.json").display()
+                    gp_mcp::pose::real(&sheets.join("sheets.json")).display()
                 );
             }
             (f, None)

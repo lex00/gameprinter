@@ -319,7 +319,7 @@ fn wanted(run: &Path, cell: &str) -> Wanted {
 
 /// The poses of a run with a record, in order of their names.
 fn cells_of(run: &Path) -> Vec<String> {
-    let mut cells: Vec<String> = fs::read_dir(run.join("poses"))
+    let mut cells: Vec<String> = fs::read_dir(pose::real_dir(&run.join("poses")))
         .into_iter()
         .flatten()
         .flatten()
@@ -335,7 +335,7 @@ fn cells_of(run: &Path) -> Vec<String> {
 
 /// The cells of the run's sheets, by name.
 fn sheet_cells(run: &Path) -> Result<BTreeMap<String, Cell>, String> {
-    let f = run.join("sheets").join("sheets.json");
+    let f = gp_mcp::pose::real(&run.join("sheets").join("sheets.json"));
     let v: Value = serde_json::from_str(
         &fs::read_to_string(&f).map_err(|_| format!("{} is not there", f.display()))?,
     )

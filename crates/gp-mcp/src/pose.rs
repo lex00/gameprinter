@@ -1335,9 +1335,11 @@ impl Character {
 }
 
 fn character_path(run: &Path, name: &str) -> PathBuf {
-    poses(run)
-        .join("characters")
-        .join(format!("{}.toml", safe(name)))
+    real(
+        &poses(run)
+            .join("characters")
+            .join(format!("{}.toml", safe(name))),
+    )
 }
 
 /// The character's record, when it has one.
@@ -1367,7 +1369,7 @@ pub fn write_character(run: &Path, c: &Character) -> Result<(), String> {
 
 /// The characters kept for the run, by name.
 pub fn characters(run: &Path) -> Vec<Character> {
-    let mut out: Vec<Character> = fs::read_dir(poses(run).join("characters"))
+    let mut out: Vec<Character> = fs::read_dir(real_dir(&poses(run).join("characters")))
         .into_iter()
         .flatten()
         .flatten()
@@ -1388,7 +1390,7 @@ pub fn character_of(run: &Path, cell: &str) -> Option<Character> {
 /// `poses/CELL.refs.json`: the pose's own references as the pose editor
 /// keeps them (its look, its face, its outline, the other poses it sends).
 pub fn refs_path(run: &Path, cell: &str) -> PathBuf {
-    poses(run).join(format!("{}.refs.json", safe(cell)))
+    real(&poses(run).join(format!("{}.refs.json", safe(cell))))
 }
 
 /// The pose whose picked result `cell`'s calls send as `@look`: the one
@@ -1452,7 +1454,7 @@ fn cells_of(run: &Path) -> Vec<String> {
         .filter_map(|c| c["cell"].as_str().map(str::to_owned))
         .collect();
     // A pose with a record and no cell in the sheets as they are now.
-    let mut kept: Vec<String> = fs::read_dir(poses(run))
+    let mut kept: Vec<String> = fs::read_dir(real_dir(&poses(run)))
         .into_iter()
         .flatten()
         .flatten()
@@ -1598,6 +1600,274 @@ pub fn run_dir(home: &Path, game: &str, theme: &str) -> PathBuf {
 /// and work that is not approved.
 pub fn source_run(src: &Path) -> PathBuf {
     src.join("pose-run")
+}
+
+/// The file of a home's run folder that names the pose run its theme's
+/// source keeps: one line, that folder's path. A run folder with this
+/// file is linked (GitHub issue 141).
+pub const SOURCE_LINK: &str = "source-run.txt";
+
+/// Links a home's run folder to the pose run its theme's source keeps:
+/// from then on the run's text that is committed ([`committed`]) is read
+/// and written in `source_run`, and the home keeps the rest, pictures and
+/// scratch. Refused when one folder is inside the other.
+pub fn link_source(home_run: &Path, source_run: &Path) -> Result<(), String> {
+    if home_run.starts_with(source_run) || source_run.starts_with(home_run) {
+        return Err(format!(
+            "{} and {} are one inside the other, so the run is not linked",
+            home_run.display(),
+            source_run.display()
+        ));
+    }
+    fs::create_dir_all(home_run).map_err(|e| format!("{}: {e}", home_run.display()))?;
+    // The folders a writer of one file expects to be there.
+    for d in ["poses", "prompts", "sheets"] {
+        let d = source_run.join(d);
+        fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let f = home_run.join(SOURCE_LINK);
+    fs::write(&f, format!("{}\n", source_run.display()))
+        .map_err(|e| format!("writing {}: {e}", f.display()))
+}
+
+/// The source's pose run a home's run folder is linked to, when it is.
+pub fn linked_source(home_run: &Path) -> Option<PathBuf> {
+    let t = fs::read_to_string(home_run.join(SOURCE_LINK)).ok()?;
+    let t = t.trim();
+    (!t.is_empty()).then(|| PathBuf::from(t))
+}
+
+/// Whether the file at `rel`, a path below a run folder with `/`, is text
+/// of the run that the theme's source keeps and a commit lands: a pose's
+/// record, its candidates' lines, its references and its frame, a
+/// character's words, the ledger's parts, the plan and its estimate, the
+/// prompt layers, the style, and the sheets' manifest. Never a picture,
+/// whatever folder it is in, never a GENERATE's state, a lock or a hidden
+/// file, and nothing under the folders that hold what is cut from a ROM
+/// or sent to a service (`pieces/`, `requests/`, `elements/`,
+/// `element-originals/`, `remakes/`). The originals a pose was cut from
+/// (`poses/CELL.origs.jsonl`) name the game's own sprite codes and stay
+/// in the home with the pictures they describe.
+pub fn committed(rel: &str) -> bool {
+    let rel = rel.trim_start_matches('/');
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if name.is_empty()
+        || name.starts_with('.')
+        || name == SOURCE_LINK
+        || name.ends_with(".making.json")
+        || name.ends_with(".origs.jsonl")
+        || name.ends_with(".lock")
+        || matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "wav" | "tmp"
+        )
+    {
+        return false;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    match parts.as_slice() {
+        [f] => {
+            *f == "plan.json"
+                || *f == "estimate.txt"
+                || *f == "ledger.jsonl"
+                || (f.starts_with("ledger-") && f.ends_with(".jsonl"))
+        }
+        // Words being tried on one pose, not saved yet.
+        ["prompts", "drafts.json"] => false,
+        ["prompts" | "style", ..] => true,
+        ["sheets", f] => *f == "sheets.json" || *f == "make-again.json",
+        ["poses", f] => {
+            f.ends_with(".toml")
+                || f.ends_with(".candidates.jsonl")
+                || f.ends_with(".refs.json")
+                || *f == "enhance.json"
+        }
+        ["poses", "characters", f] => f.ends_with(".toml"),
+        ["poses", _, f] => *f == "frame.json",
+        _ => false,
+    }
+}
+
+/// Whether the folder at `rel` below a run folder is one whose files are
+/// listed from the source in a linked run: the pose records' folder, the
+/// characters', the prompt layers' and the style's. A pose's own folder
+/// (`poses/CELL`) holds its pictures and is the home's.
+fn committed_dir(rel: &str) -> bool {
+    let rel = rel.trim_matches('/');
+    rel == "poses"
+        || rel == "poses/characters"
+        || rel == "prompts"
+        || rel.starts_with("prompts/")
+        || rel == "style"
+        || rel.starts_with("style/")
+}
+
+/// The linked run folder `path` is in, with the path below it: the
+/// nearest of its parent folders, at most five up, that holds
+/// [`SOURCE_LINK`].
+fn linked_above(path: &Path) -> Option<(PathBuf, String)> {
+    for a in path.ancestors().skip(1).take(5) {
+        if let Some(source) = linked_source(a) {
+            let rel = path.strip_prefix(a).ok()?;
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            return Some((source, rel));
+        }
+    }
+    None
+}
+
+/// Where the file `path` of a run folder really is: in the source's pose
+/// run when the run is linked and the file is committed text
+/// ([`committed`]), else `path` itself. Every reader and writer of such a
+/// file goes through this, so a linked run has one copy of it. A path in
+/// no linked run folder is returned as it is.
+pub fn real(path: &Path) -> PathBuf {
+    match linked_above(path) {
+        Some((source, rel)) if committed(&rel) => source.join(rel),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// [`real`] for a folder whose committed files are listed
+/// (`RUN/poses` for the records, `RUN/prompts`): the source's folder in a
+/// linked run, else `dir` itself. A linked run folder itself is not
+/// turned: its own files are asked for one by one.
+pub fn real_dir(dir: &Path) -> PathBuf {
+    match linked_above(dir) {
+        Some((source, rel)) if committed_dir(&rel) => source.join(rel),
+        _ => dir.to_path_buf(),
+    }
+}
+
+/// What [`move_to_source`] did, or would.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Moved {
+    pub home: PathBuf,
+    pub source: PathBuf,
+    /// Files the source lacked, by their paths below the run folder.
+    pub moved: Vec<String>,
+    /// Files of lines that only grow (`.jsonl`) where the source's is the
+    /// start of the home's: the home's replaced it.
+    pub grown: Vec<String>,
+    /// Files the same in both, and those of lines where the home's is the
+    /// start of the source's: the home's copy was taken away.
+    pub dropped: Vec<String>,
+    /// Files that differ with neither side the other's start, each with
+    /// why. With any of these nothing is written.
+    pub differs: Vec<String>,
+    /// Whether anything was written (the files moved and the run linked).
+    pub written: bool,
+}
+
+impl Moved {
+    /// What was done, in a few sentences a command says once.
+    pub fn words(&self) -> String {
+        let n = |v: &[String]| v.len();
+        let mut t = format!(
+            "{} of the home's run folder {} into the theme's source {}: {} file(s) the source lacked, {} file(s) of lines the home had more of, and {} the same in both (the home's copy {}).",
+            if self.written {
+                "Moved the text"
+            } else {
+                "It would move the text"
+            },
+            self.home.display(),
+            self.source.display(),
+            n(&self.moved),
+            n(&self.grown),
+            n(&self.dropped),
+            if self.written {
+                "taken away"
+            } else {
+                "to be taken away"
+            },
+        );
+        if !self.differs.is_empty() {
+            t.push_str(&format!(
+                " Nothing was written: {} file(s) differ and neither is the other's start, for a person to join: {}.",
+                n(&self.differs),
+                self.differs.join("; ")
+            ));
+        } else if self.written {
+            t.push_str(" The run is linked: its text is read and written in the source from now on, and the pictures stay in the home.");
+        }
+        t
+    }
+}
+
+/// Makes a home's run folder a linked one (GitHub issue 141): every file
+/// of it that is text the source keeps ([`committed`]) is moved into the
+/// source's pose run, and the run is linked ([`link_source`]). Pictures
+/// and scratch stay where they are. A file the source lacks is moved; one
+/// the same in both leaves only the source's; a file of lines that only
+/// grow (`.jsonl`) is the longer of the two when one is the start of the
+/// other. Any other file that differs, and a file of lines where each
+/// side has lines the other lacks, is listed in `differs`, and then
+/// nothing at all is written: a person joins them first. With `write`
+/// false it only says what it would do. A run already linked is left.
+pub fn move_to_source(home_run: &Path, source_run: &Path, write: bool) -> Result<Moved, String> {
+    let mut m = Moved {
+        home: home_run.to_path_buf(),
+        source: source_run.to_path_buf(),
+        ..Moved::default()
+    };
+    if home_run.starts_with(source_run) || source_run.starts_with(home_run) {
+        return Err(format!(
+            "{} and {} are one inside the other",
+            home_run.display(),
+            source_run.display()
+        ));
+    }
+    if linked_source(home_run).is_some() {
+        return Ok(m);
+    }
+    for rel in files_below(home_run) {
+        if !committed(&rel) {
+            continue;
+        }
+        let (h, s) = (home_run.join(&rel), source_run.join(&rel));
+        let mine = fs::read(&h).map_err(|e| format!("{}: {e}", h.display()))?;
+        let Ok(theirs) = fs::read(&s) else {
+            m.moved.push(rel);
+            continue;
+        };
+        if mine == theirs {
+            m.dropped.push(rel);
+        } else if rel.ends_with(".jsonl") && mine.starts_with(&theirs) {
+            m.grown.push(rel);
+        } else if rel.ends_with(".jsonl") && theirs.starts_with(&mine) {
+            m.dropped.push(rel);
+        } else if rel.ends_with(".jsonl") {
+            m.differs.push(format!(
+                "{rel}: the home's and the source's each have lines the other lacks"
+            ));
+        } else {
+            m.differs
+                .push(format!("{rel}: the home's and the source's differ"));
+        }
+    }
+    if !write || !m.differs.is_empty() {
+        return Ok(m);
+    }
+    for rel in m.moved.iter().chain(&m.grown) {
+        let (h, s) = (home_run.join(rel), source_run.join(rel));
+        if let Some(d) = s.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        fs::copy(&h, &s).map_err(|e| format!("copying {} to {}: {e}", h.display(), s.display()))?;
+    }
+    // Only once every file is in the source is the home's taken away.
+    for rel in m.moved.iter().chain(&m.grown).chain(&m.dropped) {
+        let h = home_run.join(rel);
+        fs::remove_file(&h).map_err(|e| format!("{}: {e}", h.display()))?;
+    }
+    link_source(home_run, source_run)?;
+    m.written = true;
+    Ok(m)
 }
 
 /// Whether the theme's source folder keeps a pose run: a pose of the
@@ -1843,11 +2113,11 @@ fn poses(run: &Path) -> PathBuf {
 }
 
 pub fn record_path(run: &Path, cell: &str) -> PathBuf {
-    poses(run).join(format!("{}.toml", safe(cell)))
+    real(&poses(run).join(format!("{}.toml", safe(cell))))
 }
 
 fn candidates_path(run: &Path, cell: &str) -> PathBuf {
-    poses(run).join(format!("{}.candidates.jsonl", safe(cell)))
+    real(&poses(run).join(format!("{}.candidates.jsonl", safe(cell))))
 }
 
 /// A candidate's picture.
@@ -1864,7 +2134,9 @@ pub fn read(run: &Path, cell: &str) -> Option<Record> {
 
 pub fn write(run: &Path, r: &Record) -> Result<(), String> {
     let f = record_path(run, &r.cell);
-    fs::create_dir_all(poses(run)).map_err(|e| format!("{}: {e}", poses(run).display()))?;
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
     let text = toml::to_string(r).map_err(|e| e.to_string())?;
     fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))
 }
@@ -1981,6 +2253,9 @@ pub fn add_candidate_sent(
         gp: sent.map(|_| GP_VERSION.to_owned()).unwrap_or_default(),
     };
     let f = candidates_path(run, cell);
+    if let Some(d) = f.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
     let mut out = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2162,7 +2437,7 @@ pub fn set_figure_box(run: &Path, cell: &str, to: Option<[u32; 4]>) -> Result<Re
 /// `poses/CELL/frame.json`: the frame's size in game pixels and where its
 /// result is pasted in the sheet, as `gp theme generate --enhance` wrote.
 pub fn frame_path(run: &Path, cell: &str) -> PathBuf {
-    poses(run).join(safe(cell)).join("frame.json")
+    real(&poses(run).join(safe(cell)).join("frame.json"))
 }
 
 /// `poses/CELL/original.png`: the original frame at 4 pixels a game pixel.
@@ -2401,16 +2676,23 @@ pub fn ledger_text_of(file: &Path) -> String {
     text
 }
 
+/// A run folder's ledger file, the one that is written (`ledger.jsonl`):
+/// the source's in a linked run ([`real`]). Its earlier parts are beside
+/// it ([`ledger_parts`]).
+pub fn ledger_file(run: &Path) -> PathBuf {
+    real(&run.join("ledger.jsonl"))
+}
+
 /// The whole text of a run folder's ledger ([`ledger_text_of`] of its
 /// `ledger.jsonl`).
 pub fn ledger_text(run: &Path) -> String {
-    ledger_text_of(&run.join("ledger.jsonl"))
+    ledger_text_of(&ledger_file(run))
 }
 
 /// The files of a run folder's ledger by their names below the folder,
 /// in the order their lines were written.
 pub fn ledger_names(run: &Path) -> Vec<String> {
-    ledger_parts(&run.join("ledger.jsonl"))
+    ledger_parts(&ledger_file(run))
         .iter()
         .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
         .collect()
@@ -3067,7 +3349,7 @@ pub fn prune(run: &Path, keep: usize, write: bool) -> Result<Prune, String> {
 
 /// The cells of a sheets folder's `sheets.json`, as JSON.
 fn sheet_cells(sheets: &Path) -> Vec<Value> {
-    let v: Value = fs::read_to_string(sheets.join("sheets.json"))
+    let v: Value = fs::read_to_string(real(&sheets.join("sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -3406,7 +3688,7 @@ pub fn sentence_marks(run: &Path, cell: &str) -> Vec<Mark> {
 /// its slot and label, whether it is approved and how many candidates it
 /// has.
 pub fn list(run: &Path) -> Value {
-    let sheets: Value = fs::read_to_string(run.join("sheets").join("sheets.json"))
+    let sheets: Value = fs::read_to_string(real(&run.join("sheets").join("sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -3489,6 +3771,303 @@ mod tests {
             prompt,
             refs: vec!["orig".into(), "outline".into()],
         }
+    }
+
+    /// GitHub issue 141: which files of a run are text the theme's source
+    /// keeps. No picture is, in any folder, and nothing that is cut from
+    /// a ROM or sent to a service: such a path is the home's whatever a
+    /// writer asks, so no writer can put one under the source folder.
+    #[test]
+    fn only_text_of_a_run_is_the_sources_and_never_a_picture_or_what_a_rom_gives() {
+        for rel in [
+            "ledger.jsonl",
+            "ledger-2026-11.jsonl",
+            "ledger-2026-11-b.jsonl",
+            "plan.json",
+            "estimate.txt",
+            "prompts/theme.toml",
+            "prompts/history.jsonl",
+            "prompts/scenes/yard.toml",
+            "prompts/characters/baker.toml",
+            "style/chalk.toml",
+            "sheets/sheets.json",
+            "sheets/make-again.json",
+            "poses/R01.toml",
+            "poses/R01.candidates.jsonl",
+            "poses/R01.refs.json",
+            "poses/enhance.json",
+            "poses/characters/baker.toml",
+            "poses/R01/frame.json",
+        ] {
+            assert!(committed(rel), "{rel} is the source's");
+        }
+        let sha = "ab".repeat(32);
+        for rel in [
+            // What a ROM gives: the original's frame, its outline, the
+            // pieces and sheets cut from it, the originals of room pieces.
+            "poses/R01/original.png".to_owned(),
+            "poses/R01/outline.png".to_owned(),
+            "poses/R01.origs.jsonl".to_owned(),
+            format!("kept/{sha}.png"),
+            "pieces/R01.png".to_owned(),
+            "pieces/R01.outline.png".to_owned(),
+            "pieces/R01.bank0.png".to_owned(),
+            "sheets/sheet-01.png".to_owned(),
+            "sheets/cells/R01.png".to_owned(),
+            "element-originals/pieces/yard/crate.png".to_owned(),
+            "element-originals/pieces/yard/orig-crate.json".to_owned(),
+            "elements/crate/orig-orig.png".to_owned(),
+            "elements/crate/outline-outline.png".to_owned(),
+            // What is sent to a service and what it answers.
+            "requests/enhance_R01-a0.json".to_owned(),
+            "sheets/sheet-01.gen4_image.txt".to_owned(),
+            // A candidate's picture, a reference's, a look's.
+            format!("poses/R01/{sha}.png"),
+            "poses/R01/ref-R03.png".to_owned(),
+            "refs/face.png".to_owned(),
+            "free/break.png".to_owned(),
+            // Scratch.
+            "poses/R01.making.json".to_owned(),
+            "prompts/drafts.json".to_owned(),
+            "run.lock".to_owned(),
+            "remakes/1.lock".to_owned(),
+            SOURCE_LINK.to_owned(),
+            ".DS_Store".to_owned(),
+            "poses/.hidden.toml".to_owned(),
+            "new.json".to_owned(),
+        ] {
+            assert!(!committed(&rel), "{rel} is the home's");
+        }
+        // No picture, whatever folder a writer names: the folders the
+        // source's text is in included.
+        for dir in [
+            "",
+            "poses/",
+            "poses/R01/",
+            "prompts/",
+            "style/",
+            "sheets/",
+            "prompts/scenes/",
+        ] {
+            for ext in ["png", "PNG", "jpg", "jpeg", "gif", "webp", "bmp"] {
+                assert!(!committed(&format!("{dir}x.{ext}")), "{dir}x.{ext}");
+            }
+        }
+        // So a linked run turns no such path to the source.
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(&d.path().join("home"), "hilltop", "chalk");
+        let source = source_run(&d.path().join("games/hilltop/themes/chalk-src"));
+        link_source(&run, &source).unwrap();
+        for p in [
+            original_path(&run, "R01"),
+            picture(&run, "R01", &sha),
+            run.join("kept").join(format!("{sha}.png")),
+            run.join("pieces/R01.png"),
+            run.join("sheets/sheet-01.png"),
+            run.join("element-originals/pieces/yard/crate.png"),
+            run.join("requests/enhance_R01-a0.json"),
+        ] {
+            assert!(real(&p).starts_with(&run), "{}", p.display());
+            assert!(!real(&p).starts_with(&source), "{}", p.display());
+        }
+        assert!(real_dir(&run.join("pieces")).starts_with(&run));
+        assert!(real_dir(&run.join("poses/R01")).starts_with(&run));
+        assert!(real_dir(&run).starts_with(&run));
+    }
+
+    /// GitHub issue 141: a home's run folder linked to the pose run its
+    /// theme's source keeps has one copy of the run's text, in the
+    /// source, and the pictures in the home. A record, a candidate's
+    /// line, a pose's references, a character's words, a prompt layer and
+    /// its history, the ledger and a frame are written and read there;
+    /// the candidate's picture and the original's are the home's. After
+    /// it all the home holds no file that is the source's, and the source
+    /// none that is the home's. A run that is not linked keeps all of it
+    /// in its own folder, as before.
+    #[test]
+    fn a_linked_run_keeps_its_text_in_the_source_and_its_pictures_in_the_home() {
+        fn below(dir: &Path) -> Vec<String> {
+            files_below(dir)
+        }
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(&d.path().join("home"), "hilltop", "chalk");
+        let source = source_run(&d.path().join("games/hilltop/themes/chalk-src"));
+        assert_eq!(linked_source(&run), None);
+        link_source(&run, &source).unwrap();
+        assert_eq!(linked_source(&run), Some(source.clone()));
+        // One inside the other is refused.
+        assert!(link_source(&run, &run.join("pose-run")).is_err());
+
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let c = add_candidate(&run, "R01", &pic, &made("draw him")).unwrap();
+        let mut r = read(&run, "R01").unwrap_or_else(|| Record {
+            cell: "R01".into(),
+            ..Record::default()
+        });
+        r.cell = "R01".into();
+        r.prompt = "draw him".into();
+        write(&run, &r).unwrap();
+        fs::write(refs_path(&run, "R01"), r#"{"look": "R03"}"#).unwrap();
+        write_character(
+            &run,
+            &Character {
+                name: "baker".into(),
+                description: "A baker in a white hat.".into(),
+                ..Character::default()
+            },
+        )
+        .unwrap();
+        crate::layers::save(&run, "global", "Chalk on slate.", "person").unwrap();
+        let ledger = ledger_file(&run);
+        fs::write(&ledger, "{\"event\":\"submitting\"}\n").unwrap();
+        let frame = frame_path(&run, "R01");
+        fs::create_dir_all(frame.parent().unwrap()).unwrap();
+        fs::write(&frame, "{}").unwrap();
+        let orig = original_path(&run, "R01");
+        fs::create_dir_all(orig.parent().unwrap()).unwrap();
+        fs::write(&orig, b"the game's own").unwrap();
+
+        // Read back through the run folder's name.
+        assert_eq!(read(&run, "R01").unwrap().prompt, "draw him");
+        assert_eq!(candidates(&run, "R01").len(), 1);
+        assert_eq!(look_of(&run, "R01").as_deref(), Some("R03"));
+        assert_eq!(characters(&run).len(), 1);
+        assert_eq!(
+            crate::layers::read(&run).unwrap().theme.global,
+            "Chalk on slate."
+        );
+        assert_eq!(crate::layers::history(&run, None).len(), 1);
+        assert_eq!(ledger_names(&run), ["ledger.jsonl"]);
+        assert!(ledger_text(&run).contains("submitting"));
+        assert!(cells_of(&run).contains(&"R01".to_owned()));
+        assert!(picture(&run, "R01", &c.sha256).is_file());
+
+        // Where each file is.
+        for rel in [
+            "poses/R01.toml",
+            "poses/R01.candidates.jsonl",
+            "poses/R01.refs.json",
+            "poses/characters/baker.toml",
+            "poses/R01/frame.json",
+            "prompts/theme.toml",
+            "prompts/history.jsonl",
+            "ledger.jsonl",
+        ] {
+            assert!(source.join(rel).is_file(), "{rel} is in the source");
+            assert!(!run.join(rel).exists(), "{rel} is not in the home");
+        }
+        assert!(run.join("poses/R01/original.png").is_file());
+        assert!(run.join(format!("poses/R01/{}.png", c.sha256)).is_file());
+        // Nothing of the one kind in the other's place.
+        for rel in below(&run) {
+            assert!(
+                !committed(&rel),
+                "the home holds {rel}, which is the source's"
+            );
+        }
+        for rel in below(&source) {
+            assert!(
+                committed(&rel),
+                "the source holds {rel}, which is the home's"
+            );
+        }
+
+        // A run that is not linked keeps all of it in its own folder.
+        let plain = run_dir(&d.path().join("other"), "hilltop", "chalk");
+        add_candidate(&plain, "R01", &pic, &made("draw him")).unwrap();
+        crate::layers::save(&plain, "global", "Chalk on slate.", "person").unwrap();
+        assert!(plain.join("poses/R01.candidates.jsonl").is_file());
+        assert!(plain.join("prompts/theme.toml").is_file());
+        assert_eq!(
+            real(&plain.join("poses/R01.toml")),
+            plain.join("poses/R01.toml")
+        );
+    }
+
+    /// GitHub issue 141: a run made before runs were linked is moved once.
+    /// Its text goes into the source and its pictures stay; a file of
+    /// lines the home has more of replaces the source's shorter one; a
+    /// file the same in both leaves the source's alone. With a file that
+    /// differs any other way nothing at all is written, and it is named.
+    /// A dry run writes nothing, and a second move does nothing.
+    #[test]
+    fn an_older_runs_text_is_moved_into_the_source_once_and_a_file_that_differs_stops_it() {
+        let d = tempfile::tempdir().unwrap();
+        let run = run_dir(&d.path().join("home"), "hilltop", "chalk");
+        let source = source_run(&d.path().join("games/hilltop/themes/chalk-src"));
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let c = add_candidate(&run, "R01", &pic, &made("draw him")).unwrap();
+        write(
+            &run,
+            &Record {
+                cell: "R01".into(),
+                prompt: "draw him".into(),
+                ..Record::default()
+            },
+        )
+        .unwrap();
+        fs::write(run.join("ledger.jsonl"), "{\"call\":1}\n{\"call\":2}\n").unwrap();
+        fs::write(run.join("plan.json"), "{}").unwrap();
+        fs::create_dir_all(source.join("poses")).unwrap();
+        fs::write(source.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
+        fs::write(source.join("plan.json"), "{}").unwrap();
+        // A record that differs stops everything.
+        fs::write(
+            source.join("poses/R01.toml"),
+            "cell = \"R01\"\nprompt = \"other\"\n",
+        )
+        .unwrap();
+        let m = move_to_source(&run, &source, true).unwrap();
+        assert!(!m.written && m.differs.len() == 1, "{m:?}");
+        assert!(m.differs[0].starts_with("poses/R01.toml: "), "{m:?}");
+        assert!(m.words().contains("Nothing was written"), "{}", m.words());
+        assert!(run.join("poses/R01.toml").is_file() && linked_source(&run).is_none());
+        assert_eq!(
+            fs::read_to_string(source.join("ledger.jsonl")).unwrap(),
+            "{\"call\":1}\n"
+        );
+        // Lines each side has that the other lacks stop it too.
+        fs::remove_file(source.join("poses/R01.toml")).unwrap();
+        fs::write(source.join("ledger.jsonl"), "{\"call\":9}\n").unwrap();
+        let m = move_to_source(&run, &source, true).unwrap();
+        assert!(
+            !m.written && m.differs[0].contains("each have lines"),
+            "{m:?}"
+        );
+        fs::write(source.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
+        // A dry run says what it would do and writes nothing.
+        let dry = move_to_source(&run, &source, false).unwrap();
+        assert!(!dry.written && dry.differs.is_empty());
+        assert_eq!(dry.moved, ["poses/R01.candidates.jsonl", "poses/R01.toml"]);
+        assert_eq!(dry.grown, ["ledger.jsonl"]);
+        assert_eq!(dry.dropped, ["plan.json"]);
+        assert!(run.join("plan.json").is_file() && linked_source(&run).is_none());
+        // The move.
+        let m = move_to_source(&run, &source, true).unwrap();
+        assert!(m.written, "{m:?}");
+        assert_eq!(
+            (&m.moved, &m.grown, &m.dropped),
+            (&dry.moved, &dry.grown, &dry.dropped)
+        );
+        assert_eq!(linked_source(&run), Some(source.clone()));
+        assert_eq!(
+            fs::read_to_string(source.join("ledger.jsonl")).unwrap(),
+            "{\"call\":1}\n{\"call\":2}\n"
+        );
+        assert_eq!(read(&run, "R01").unwrap().prompt, "draw him");
+        assert_eq!(candidates(&run, "R01").len(), 1);
+        assert!(picture(&run, "R01", &c.sha256).is_file());
+        for rel in files_below(&run) {
+            assert!(!committed(&rel), "the home still holds {rel}");
+        }
+        for rel in files_below(&source) {
+            assert!(committed(&rel), "the source holds {rel}");
+        }
+        // Once.
+        let again = move_to_source(&run, &source, true).unwrap();
+        assert!(!again.written && again.moved.is_empty());
     }
 
     /// GitHub issue 101: the decision that an approved pose's picture

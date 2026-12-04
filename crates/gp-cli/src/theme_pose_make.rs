@@ -200,7 +200,7 @@ fn wanted(look: Option<&str>) -> Vec<String> {
 
 /// Whether the run's sheets list `cell`.
 fn in_sheets(run: &Path, cell: &str) -> bool {
-    std::fs::read_to_string(run.join("sheets/sheets.json"))
+    std::fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .is_some_and(|v| {

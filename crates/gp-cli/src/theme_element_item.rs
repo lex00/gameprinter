@@ -563,7 +563,7 @@ fn prompt_record(f: &Folders, id: &str) -> Result<(Record, Prompt)> {
 /// The cells of a pose run that keep candidates or a record.
 fn pose_cells(run: &Path) -> Vec<String> {
     let mut out: BTreeSet<String> = BTreeSet::new();
-    for e in fs::read_dir(run.join("poses"))
+    for e in fs::read_dir(gp_mcp::pose::real_dir(&run.join("poses")))
         .into_iter()
         .flatten()
         .flatten()
@@ -1385,7 +1385,7 @@ pub(crate) fn generate(
                 element::candidates_path(&f.src, id).display(),
                 element::kept(&f.src).display(),
                 element::dir(&f.src).join("built").join(id).display(),
-                run.join("ledger.jsonl").display()
+                gp_mcp::pose::real(&run.join("ledger.jsonl")).display()
             )
         }
     ));

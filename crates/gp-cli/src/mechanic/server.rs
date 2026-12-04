@@ -2686,7 +2686,7 @@ fn pose_character(run: &Path, cell: &str) -> String {
 
 /// The cells of the run's sheets, in their order.
 fn sheet_cells(run: &Path) -> Vec<String> {
-    fs::read_to_string(run.join("sheets/sheets.json"))
+    fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .map(|v| {
@@ -2837,7 +2837,7 @@ fn art_dir(theme: &Path) -> PathBuf {
 /// A pose's game pictures, as the run's sheets name them: its figure's
 /// parts (the first its body), then its grid's pictures.
 fn pose_pictures(run: &Path, cell: &str) -> Vec<String> {
-    let Some(sheets) = fs::read_to_string(run.join("sheets/sheets.json"))
+    let Some(sheets) = fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     else {
@@ -3207,7 +3207,7 @@ fn ref_files(run: &Path) -> Vec<String> {
 /// it flipped) and a part's size, the board's sprite. Null parts for a
 /// pose of one picture or none.
 pub(crate) fn pose_parts(run: &Path, cell: &str) -> (Value, Value) {
-    let parts = fs::read_to_string(run.join("sheets/sheets.json"))
+    let parts = fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|sheets| {
@@ -3359,8 +3359,10 @@ fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
             _ => {}
         }
     }
-    let sheets: Value =
-        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
+    let sheets: Value = serde_json::from_str(
+        &fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json"))).ok()?,
+    )
+    .ok()?;
     let c = sheets["sheets"]
         .as_array()?
         .iter()
@@ -3448,8 +3450,10 @@ pub(crate) fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
             return Some(b);
         }
     }
-    let sheets: Value =
-        serde_json::from_str(&fs::read_to_string(run.join("sheets/sheets.json")).ok()?).ok()?;
+    let sheets: Value = serde_json::from_str(
+        &fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json"))).ok()?,
+    )
+    .ok()?;
     for s in sheets["sheets"].as_array()? {
         for c in s["cells"].as_array().into_iter().flatten() {
             if c["cell"].as_str() != Some(cell) {
@@ -6410,6 +6414,106 @@ pub(crate) mod tests {
             .unwrap();
         }
         run
+    }
+
+    /// GitHub issue 141: the pose editor on a linked run. The run's text
+    /// is in the theme's source and its pictures in the home, before and
+    /// after the page shows a pose, sets its words and approves it: the
+    /// home holds no file that is the source's and the source none that
+    /// is the home's.
+    #[test]
+    fn the_pose_editor_on_a_linked_run_writes_its_text_in_the_source() {
+        use gp_mcp::pose;
+        fn below(dir: &Path, rel: &str, out: &mut Vec<String>) {
+            for e in fs::read_dir(dir.join(rel)).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let r = if rel.is_empty() {
+                    n
+                } else {
+                    format!("{rel}/{n}")
+                };
+                if e.path().is_dir() {
+                    below(dir, &r, out);
+                } else {
+                    out.push(r);
+                }
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        let source = d.path().join("source/pose-run");
+        pose::link_source(&run, &source).unwrap();
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        let sheets = json!({"sheets": [{"id": "sheet-01", "cells": [
+            {"cell": "R01", "slot": "entity.baker", "label": "baker", "pose": "stands, arms down"},
+            {"cell": "R02", "slot": "entity.baker", "label": "baker", "pose": "kneads the dough"},
+        ]}]});
+        fs::write(
+            pose::real(&run.join("sheets/sheets.json")),
+            sheets.to_string(),
+        )
+        .unwrap();
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Redraw @orig in chalk. Pose and expression, as in @orig: stands, arms down.",
+            refs: vec!["orig".into()],
+        };
+        let c = pose::add_candidate(&run, "R01", &pic, &made).unwrap();
+        fs::write(pose::original_path(&run, "R01"), b"png").unwrap();
+        let check = |when: &str| {
+            let (mut home, mut src) = (Vec::new(), Vec::new());
+            below(&run, "", &mut home);
+            below(&source, "", &mut src);
+            for rel in &home {
+                assert!(
+                    !pose::committed(rel),
+                    "{when}: the home holds {rel}, which is the source's"
+                );
+            }
+            for rel in &src {
+                assert!(
+                    pose::committed(rel),
+                    "{when}: the source holds {rel}, which is the home's"
+                );
+            }
+        };
+        check("made");
+        // The page lists the poses and shows one.
+        let (st, text) = get(&srv, "/api/poses?look=chalk");
+        assert_eq!(st, 200, "{text}");
+        assert!(text.contains("R01") && text.contains("R02"), "{text}");
+        let (st, text) = get(&srv, "/api/poses/R01?look=chalk");
+        assert_eq!(st, 200, "{text}");
+        assert!(text.contains(&c.sha256), "{text}");
+        assert_eq!(
+            get(&srv, "/api/poses/R01/original.png?look=chalk"),
+            (200, "png".into())
+        );
+        check("shown");
+        // Its words are set, and it is approved.
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R02/prompt?look=chalk",
+            json!({"prompt": "Redraw @orig in chalk. Kneads the dough."}),
+        );
+        assert!(st == 200 || st == 404 || st == 409, "{st} {v}");
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R01/approve?look=chalk",
+            json!({"sha256": c.sha256}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["approved"], true);
+        check("approved");
+        assert!(source.join("poses/R01.toml").is_file());
+        assert!(source.join("poses/R01.candidates.jsonl").is_file());
+        assert!(pose::read(&run, "R01").unwrap().approved);
+        assert!(run.join(format!("poses/R01/{}.png", c.sha256)).is_file());
     }
 
     /// GitHub issue 113: APPROVE refuses a candidate whose picture a prune

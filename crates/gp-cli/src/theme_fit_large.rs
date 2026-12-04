@@ -967,7 +967,7 @@ pub(crate) struct Again {
 
 /// The make-again list in a sheets folder; empty when there is none.
 pub(crate) fn read_make_again(sheets: &Path) -> Result<Vec<Again>> {
-    let f = sheets.join(MAKE_AGAIN);
+    let f = gp_mcp::pose::real(&sheets.join(MAKE_AGAIN));
     let Ok(t) = fs::read_to_string(&f) else {
         return Ok(Vec::new());
     };
@@ -1003,7 +1003,7 @@ fn merge_again(old: Vec<Again>, measured: &BTreeSet<String>, now: &[Again]) -> V
 /// Writes the list into the sheets folder, or removes the file when the
 /// list is empty.
 fn write_make_again(sheets: &Path, least: f64, list: &[Again]) -> Result<()> {
-    let f = sheets.join(MAKE_AGAIN);
+    let f = gp_mcp::pose::real(&sheets.join(MAKE_AGAIN));
     if list.is_empty() {
         if f.is_file() {
             fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))?;
@@ -2787,8 +2787,10 @@ pub(crate) fn fit_large(
             }
         }
     }
-    let sheets_abs = fs::canonicalize(sheets.join(crate::theme_sheet::SHEETS_FILE))
-        .unwrap_or_else(|_| sheets.join(crate::theme_sheet::SHEETS_FILE));
+    let sheets_abs = fs::canonicalize(gp_mcp::pose::real(
+        &sheets.join(crate::theme_sheet::SHEETS_FILE),
+    ))
+    .unwrap_or_else(|_| gp_mcp::pose::real(&sheets.join(crate::theme_sheet::SHEETS_FILE)));
     // How each picture drawn now was fitted (the way chosen per pose, with
     // --only for some cells).
     // A fit that drew no game picture (every part the theme's own, or
@@ -2938,7 +2940,7 @@ pub(crate) fn fit_large(
             list.len(),
             cells.len(),
             cells.join(", "),
-            sheets.join(MAKE_AGAIN).display(),
+            gp_mcp::pose::real(&sheets.join(MAKE_AGAIN)).display(),
             tdir.display(),
             sheets.display()
         );

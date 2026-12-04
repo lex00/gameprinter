@@ -339,19 +339,23 @@ fn dir(run: &Path) -> PathBuf {
 }
 
 fn theme_path(run: &Path) -> PathBuf {
-    dir(run).join("theme.toml")
+    pose::real(&dir(run).join("theme.toml"))
 }
 
 fn scene_path(run: &Path, name: &str) -> PathBuf {
-    dir(run)
-        .join("scenes")
-        .join(format!("{}.toml", pose::safe(name)))
+    pose::real(
+        &dir(run)
+            .join("scenes")
+            .join(format!("{}.toml", pose::safe(name))),
+    )
 }
 
 fn character_path(run: &Path, name: &str) -> PathBuf {
-    dir(run)
-        .join("characters")
-        .join(format!("{}.toml", pose::safe(name)))
+    pose::real(
+        &dir(run)
+            .join("characters")
+            .join(format!("{}.toml", pose::safe(name))),
+    )
 }
 
 fn read_all<T: for<'a> Deserialize<'a>>(d: &Path) -> Vec<T> {
@@ -372,8 +376,8 @@ fn read_all<T: for<'a> Deserialize<'a>>(d: &Path) -> Vec<T> {
 /// The run's layers, when it has any (`prompts/theme.toml` is there).
 pub fn read(run: &Path) -> Option<Layers> {
     let theme: Theme = toml::from_str(&fs::read_to_string(theme_path(run)).ok()?).ok()?;
-    let scenes: Vec<Scene> = read_all(&dir(run).join("scenes"));
-    let characters: Vec<Words> = read_all(&dir(run).join("characters"));
+    let scenes: Vec<Scene> = read_all(&pose::real_dir(&dir(run).join("scenes")));
+    let characters: Vec<Words> = read_all(&pose::real_dir(&dir(run).join("characters")));
     Some(Layers {
         theme,
         scenes: scenes.into_iter().map(|s| (s.name.clone(), s)).collect(),
@@ -412,7 +416,7 @@ pub struct Version {
 }
 
 fn history_path(run: &Path) -> PathBuf {
-    dir(run).join("history.jsonl")
+    pose::real(&dir(run).join("history.jsonl"))
 }
 
 /// Every save of the run's layers, oldest first; `layer` narrows it to one.

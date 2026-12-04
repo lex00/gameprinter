@@ -414,7 +414,7 @@ pub(crate) fn hold_anchors(
 
 /// Where an enhance run keeps its options for the pose editor.
 pub fn enhance_args_path(run: &Path) -> PathBuf {
-    run.join("poses").join("enhance.json")
+    gp_mcp::pose::real(&run.join("poses").join("enhance.json"))
 }
 
 /// The options the run folder's last enhance run was made with, its
@@ -465,8 +465,12 @@ pub(crate) fn keep_frame(
     let d = run.join("poses").join(gp_mcp::pose::safe(cell));
     fs::create_dir_all(&d)?;
     fs::write(d.join("original.png"), big.png())?;
+    let frame = gp_mcp::pose::frame_path(run, cell);
+    if let Some(fd) = frame.parent() {
+        fs::create_dir_all(fd)?;
+    }
     fs::write(
-        d.join("frame.json"),
+        frame,
         serde_json::to_string_pretty(&json!({"size": [gw, gh], "paste": paste}))?,
     )?;
     Ok(())
@@ -504,7 +508,7 @@ fn original_setup(run: &Path, cell: &str) -> Result<(GenerateArgs, PathBuf, Mani
     if !manifest.cells.contains_key(cell) {
         return Err(format!(
             "{cell}: its original can't be cut. The run's sheets ({}) have no cell of that name",
-            sheets.join("sheets.json").display()
+            gp_mcp::pose::real(&sheets.join("sheets.json")).display()
         ));
     }
     Ok((a, tdir, manifest))
@@ -1109,7 +1113,7 @@ pub(crate) fn png_size(f: &Path) -> Option<(u32, u32)> {
 
 impl Manifest {
     pub fn read(dir: &Path, quality: &str) -> Result<Self> {
-        let file = dir.join("sheets.json");
+        let file = gp_mcp::pose::real(&dir.join("sheets.json"));
         let v: Value = serde_json::from_str(
             &fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?,
         )
@@ -2590,7 +2594,7 @@ fn again_cells(sheets: &Path) -> Result<Vec<String>> {
     if cells.is_empty() {
         bail!(
             "--enhance --again with no --only makes the cells `gp theme fit --large` listed in {}, and there is nothing on it: every picture fitted matched its outline, or no fit ran on these sheets. Name the cells with --only",
-            sheets.join(crate::theme_fit_large::MAKE_AGAIN).display()
+            gp_mcp::pose::real(&sheets.join(crate::theme_fit_large::MAKE_AGAIN)).display()
         );
     }
     Ok(cells)
@@ -3779,7 +3783,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         (None, None) if free.is_some() => run.clone(),
         (None, None) => {
             let d = run.join("sheets");
-            if !d.join("sheets.json").is_file() {
+            if !gp_mcp::pose::real(&d.join("sheets.json")).is_file() {
                 let o = gp()?
                     .args(["theme", "sheet"])
                     .arg(&tdir)
@@ -3800,7 +3804,9 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     };
     // A guide made from the ROM goes to a service only when asked for.
     if !a.rom_guides && free.is_none() && pieces.is_none() {
-        let v: Value = serde_json::from_str(&fs::read_to_string(sheets.join("sheets.json"))?)?;
+        let v: Value = serde_json::from_str(&fs::read_to_string(gp_mcp::pose::real(
+            &sheets.join("sheets.json"),
+        ))?)?;
         let rom: Vec<String> = v["pictures"]
             .as_array()
             .into_iter()
@@ -3883,7 +3889,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             eprintln!(
                 "making again the {} cells {} lists: {}",
                 cells.len(),
-                sheets.join(crate::theme_fit_large::MAKE_AGAIN).display(),
+                gp_mcp::pose::real(&sheets.join(crate::theme_fit_large::MAKE_AGAIN)).display(),
                 cells.join(", ")
             );
             cells
@@ -4232,7 +4238,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             ),
         ));
     }
-    let ledger = Ledger::open(&run.join("ledger.jsonl"))?;
+    let ledger = Ledger::open(&gp_mcp::pose::ledger_file(&run))?;
     // --again makes a finished or failed call again. One whose task was
     // submitted and never ended or downloaded (the run was cut off under
     // it: gp serve moved onto a new build mid-call) is not made again: its
@@ -4304,14 +4310,20 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
         "problems": errs,
         "anchors_left_out": anchors_out,
     });
-    fs::write(run.join("plan.json"), serde_json::to_string_pretty(&plan)?)?;
-    fs::write(run.join("estimate.txt"), format!("{text}\n"))?;
+    fs::write(
+        gp_mcp::pose::real(&run.join("plan.json")),
+        serde_json::to_string_pretty(&plan)?,
+    )?;
+    fs::write(
+        gp_mcp::pose::real(&run.join("estimate.txt")),
+        format!("{text}\n"),
+    )?;
     if a.dry_run {
         return Ok(Outcome {
             json: plan,
             text: format!(
                 "{text}\ndry run: no call made. The plan is in {}",
-                run.join("plan.json").display()
+                gp_mcp::pose::real(&run.join("plan.json")).display()
             ),
             exit: u8::from(!errs.is_empty()),
         });
@@ -4436,7 +4448,7 @@ pub(crate) fn item_run(r: ItemRun, paths: &Paths, service: Option<&Client>) -> R
         }
     }
     fs::create_dir_all(r.run)?;
-    let ledger = Ledger::open(&r.run.join("ledger.jsonl"))?;
+    let ledger = Ledger::open(&gp_mcp::pose::ledger_file(r.run))?;
     let none = BTreeMap::new();
     let mut marked = Vec::new();
     for c in &r.calls {
@@ -4983,7 +4995,7 @@ pub(crate) fn paid_run(
             .as_ref()
             .map(|s| format!("\nstopped: {s}; run the same command again to continue"))
             .unwrap_or_default(),
-        run.join("ledger.jsonl").display()
+        gp_mcp::pose::real(&run.join("ledger.jsonl")).display()
     );
     let exit = u8::from(first.stopped.is_some() || !first.failed.is_empty());
     Ok(Outcome {

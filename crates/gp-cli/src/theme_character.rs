@@ -122,7 +122,7 @@ pub(crate) struct Places {
 
 /// The cells of the sheets folder, in the sheets' order.
 pub(crate) fn sheet_cells(sheets: &Path) -> Result<Vec<Cell>> {
-    let f = sheets.join("sheets.json");
+    let f = gp_mcp::pose::real(&sheets.join("sheets.json"));
     let v: Value = serde_json::from_str(
         &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
     )
@@ -201,7 +201,7 @@ impl Flow<'_> {
             let cast = members(&all);
             bail!(
                 "no cell of {} shows `{}`{}",
-                self.places.sheets.join("sheets.json").display(),
+                gp_mcp::pose::real(&self.places.sheets.join("sheets.json")).display(),
                 self.name,
                 if cast.is_empty() {
                     String::new()
@@ -271,7 +271,7 @@ impl Flow<'_> {
             self.name,
             cells.join(", "),
             credits as f64 * crate::theme_runway::DOLLARS_PER_CREDIT,
-            self.places.run.join("estimate.txt").display()
+            gp_mcp::pose::real(&self.places.run.join("estimate.txt")).display()
         );
         if !self.pass.yes || self.pass.dry_run {
             return Ok(Some(format!(
@@ -585,7 +585,8 @@ fn quest_row(
     let name = &flow.name;
     let row = row_name(style, name);
     let state_file = flow.places.work.join("state.json");
-    let again_file = flow.places.sheets.join(crate::theme_fit_large::MAKE_AGAIN);
+    let again_file =
+        gp_mcp::pose::real(&flow.places.sheets.join(crate::theme_fit_large::MAKE_AGAIN));
     let what =
         format!("the {style} theme's {name}, made from the original's frames by gp theme cast");
     let from = format!("gp theme cast {game} --style {style}");
@@ -757,7 +758,7 @@ pub(crate) fn run(
         if cast.is_empty() {
             bail!(
                 "the cells of {} name no cast member: write the sheets again with gp theme sheet, or name each character with gp theme character",
-                sheets.join("sheets.json").display()
+                gp_mcp::pose::real(&sheets.join("sheets.json")).display()
             );
         }
         cast

@@ -110,7 +110,7 @@ fn at_game_size(original: &Rgba, candidate: &Rgba) -> Rgba {
 
 /// The poses whose record names `character`, in the order of their names.
 fn cells_of(run: &Path, character: &str) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(run.join("poses"))
+    let mut out: Vec<String> = std::fs::read_dir(pose::real_dir(&run.join("poses")))
         .into_iter()
         .flatten()
         .flatten()
