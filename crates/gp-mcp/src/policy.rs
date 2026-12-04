@@ -880,7 +880,9 @@ pub const TABLE: &[Row] = &[
     r("self docs", D, Write),
     r("self features", D, Read),
     r("self path", D, Read),
-    r("self publish", D, PUBLISH),
+    // Installs this build in the person's own home (bin/gp); nothing
+    // leaves the machine. The owner, 2026-12-03: never asked for a yes on it.
+    r("self publish", D, Write),
     r("self schemas", D, Write),
     r("self shell", D, Write),
     r("solve", S, Read),
@@ -1055,8 +1057,13 @@ pub const SELF_GUARDED: &[&str] = &["corpus import"];
 
 /// Whether gp_run's net over the games checkout watches a call of `path`.
 pub fn netted(path: &str) -> bool {
-    !SELF_GUARDED.contains(&path)
+    !SELF_GUARDED.contains(&path) && !HOME_ONLY.contains(&path)
 }
+
+/// Writes that never touch the games checkout, so the net has nothing to
+/// hold and an agent's shell runs them at once: `self publish` installs
+/// this build in the home's bin/gp.
+pub const HOME_ONLY: &[&str] = &["self publish"];
 
 /// What gp_run does with a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1415,10 +1422,13 @@ mod tests {
             decide(generate, &given(&[]), &[]),
             Decision::NeedsYes(Ask::Spend)
         );
+        assert_eq!(
+            decide(row("self publish").unwrap(), &given(&[]), &[]),
+            Decision::Run { writes: true }
+        );
         for p in [
             "registry publish",
             "registry submit",
-            "self publish",
             "tool gate",
             "tool release",
             "game attest",

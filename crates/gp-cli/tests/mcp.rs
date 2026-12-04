@@ -714,7 +714,7 @@ fn an_agent_lists_and_runs_any_command() {
     );
 
     // Publishing waits for the person.
-    let (v, err) = c.call("gp_run", json!({"command": "self publish"}));
+    let (v, err) = c.call("gp_run", json!({"command": "tool release"}));
     assert!(err, "{v}");
     assert!(
         v["refused"]
