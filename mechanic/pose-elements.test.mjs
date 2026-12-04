@@ -101,7 +101,7 @@ test("the line under the picture in place says the room piece, its rules and wha
   assert.equal(placeWords(o), "Room piece barrel, 32 by 32, placed by #+ room_at tap barrel -6 2. Shown with pieces/handle.png at -6, 10 and pieces/plate.png at 4, 0 (under it).");
   assert.equal(placeWords({ file: "art/sign.png", placed: null, shown_with: [], missing: [] }), "Its record names nothing it is shown with ([[shown_with]]), so it is drawn alone.");
   assert.match(placeWords({ ...o, shown_with: [], missing: ["pieces/handle.png is not in the theme, so pieces/wall-barrel.png is shown without it"] }), /handle\.png is not in the theme/);
-  assert.equal(placeCaption(one, sha("d")), "IN PLACE: THE THEME'S ON THE LEFT, r4 ON THE RIGHT, AT THE GAME'S SIZE AND ENLARGED");
+  assert.equal(placeCaption(one, sha("d")), "IN PLACE, LEFT TO RIGHT: THE GAME'S OWN WHERE GP HAS IT, THE THEME'S, r4; AT THE GAME'S SIZE AND ENLARGED");
   assert.equal(placeCaption(one, null), "IN PLACE, AT THE GAME'S SIZE AND ENLARGED");
 });
 

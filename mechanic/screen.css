@@ -429,6 +429,11 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #element-stage img { display: block; max-width: 100%; }
 #element-stage img[hidden] { display: none; }
 #element-shipped img, #element-original img, #element-outline img { height: 192px; }
+/* A silhouette is black on white and the page is black: a frame shows
+   where the picture ends, and the caption of the original is kept narrow
+   so the silhouette sits beside it, not at the far edge. */
+#element-outline img, #element-original img, img.element-sil { outline: 2px solid var(--muted); outline-offset: 2px; }
+#element-original figcaption, #element-outline figcaption { max-width: 34ch; }
 #element-original-why { max-width: 36ch; margin: 4px 0; font-size: 12px; color: var(--gold); }
 #element-refs li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 32ch; }
 #element-send { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

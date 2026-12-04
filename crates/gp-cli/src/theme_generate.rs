@@ -2082,11 +2082,17 @@ impl Runner<'_> {
         if !refs.is_empty() {
             b["referenceImages"] = Value::Array(refs);
         }
-        if let Some(q) = &c.quality {
-            b["quality"] = json!(q);
-        }
-        if let Some(bg) = &c.background {
-            b["background"] = json!(bg);
+        // Quality and background are gpt_image's own settings: any other
+        // model answers 400 "Unrecognized key" to them, which a record
+        // written for gpt_image and sent to another model from the page
+        // did on 2026-12-03.
+        if c.model.starts_with("gpt_image") {
+            if let Some(q) = &c.quality {
+                b["quality"] = json!(q);
+            }
+            if let Some(bg) = &c.background {
+                b["background"] = json!(bg);
+            }
         }
         Ok(b)
     }

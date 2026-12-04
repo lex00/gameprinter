@@ -59,6 +59,53 @@ pub(crate) const OUTLINE_TAG: &str = "outline";
 /// original's frame.
 pub(crate) const ORIG_TAG: &str = "orig";
 
+/// Rounds a black-on-white mask's stairs: three box blurs of half a
+/// block each way, then black where the blur is half black or more.
+fn smooth(img: &mut Rgba, block: usize) {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let r = (block / 2).max(1);
+    let mut v: Vec<f32> = img
+        .pixels
+        .iter()
+        .map(|p| if p[0] < 128 { 1.0 } else { 0.0 })
+        .collect();
+    let pass = |v: &mut Vec<f32>, n: usize, stride: usize, lines: usize, step: usize| {
+        let mut row = vec![0f32; n];
+        for l in 0..lines {
+            let at = |i: usize| l * step + i * stride;
+            let mut sum = 0f32;
+            for i in 0..n.min(r + 1) {
+                sum += v[at(i)];
+            }
+            for i in 0..n {
+                let lo = i.saturating_sub(r);
+                let hi = (i + r).min(n - 1);
+                row[i] = sum / (hi - lo + 1) as f32;
+                if i + r + 1 < n {
+                    sum += v[at(i + r + 1)];
+                }
+                if i >= r {
+                    sum -= v[at(i - r)];
+                }
+            }
+            for i in 0..n {
+                v[at(i)] = row[i];
+            }
+        }
+    };
+    for _ in 0..3 {
+        pass(&mut v, w, 1, h, w);
+        pass(&mut v, h, w, w, 1);
+    }
+    for (p, m) in img.pixels.iter_mut().zip(&v) {
+        *p = if *m >= 0.5 {
+            [0, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
+    }
+}
+
 /// The silhouette of a picture's object for a model to fill, as a pose's
 /// `@outline` is drawn and by the same code
 /// ([`crate::theme_generate::outline_of`], [`enlarge`]): the solid pixels
@@ -97,6 +144,14 @@ pub(crate) fn item_outline(img: &Rgba, canvas: [u32; 2]) -> Result<Rgba, String>
         for x in 0..big.width {
             out.set(ox + x, oy + y, big.get(x, y));
         }
+    }
+    // A small picture enlarged many times has stairs a pixel block high,
+    // and a model told to fill the shape exactly draws the stairs (a
+    // round plate came back notched, 2026-12-03). From eight times up the
+    // edge is rounded: the mask is blurred by about a block and cut at
+    // half, which keeps the size and place and takes off the corners.
+    if k >= 8 {
+        smooth(&mut out, k as usize);
     }
     Ok(out)
 }
@@ -740,6 +795,18 @@ pub(crate) fn generate(
                         ));
                     }
                     let img = Rgba::load(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                    // On flat magenta where the room's ground was, as a
+                    // pose's @orig is on its key colour: the theme's
+                    // global words speak of @orig's flat magenta
+                    // background, and a wall is no part of the piece.
+                    let (mut img, _) = crate::theme_element_original::keyed(&img, &k.made.ground);
+                    for y in 0..img.height {
+                        for x in 0..img.width {
+                            if img.get(x, y)[3] < 128 {
+                                img.set(x, y, [255, 0, 255, 255]);
+                            }
+                        }
+                    }
                     let scale = (small / w.max(h).max(1)).max(1);
                     let png = enlarge(&img, scale).png();
                     let dir = run.join("elements").join(id);
@@ -3429,12 +3496,18 @@ pub(crate) mod tests {
         let pic = Rgba::load(&at).unwrap();
         assert_eq!((pic.width, pic.height), (832, 1248));
         for (x, y, black) in [
-            (104, 156, true),
-            (103, 156, false),
-            (104, 155, false),
-            (727, 1091, true),
-            (728, 1091, false),
-            (727, 1092, false),
+            // The box's edges are where they were, and its corners are
+            // rounded: at 39 times the stairs are taken off.
+            (104, 624, true),
+            (103, 624, false),
+            (416, 156, true),
+            (416, 155, false),
+            (727, 624, true),
+            (728, 624, false),
+            (416, 1091, true),
+            (416, 1092, false),
+            (104, 156, false),
+            (727, 1091, false),
         ] {
             assert_eq!(pic.get(x, y) == [0, 0, 0, 255], black, "{x},{y}");
         }

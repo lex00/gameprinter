@@ -684,7 +684,21 @@ pub(crate) fn route_in(
                 Ok(o) => o,
                 Err(e) => return e,
             };
-            match crate::theme_element_place::in_place(f, id, Some(&o), req.param("candidate")) {
+            // The game's own picture first, its ground cleared, when gp
+            // has one: kept in the run folder alone.
+            let run = gp_mcp::pose::run_dir(&paths.home, game, theme);
+            let original = original_of(paths, f, game, &run, &o).ok().and_then(|k| {
+                Rgba::load(&k.file)
+                    .ok()
+                    .map(|img| crate::theme_element_original::keyed(&img, &k.made.ground).0)
+            });
+            match crate::theme_element_place::in_place_with(
+                f,
+                id,
+                Some(&o),
+                req.param("candidate"),
+                original,
+            ) {
                 Ok(v) => Response::bytes("image/png", v.picture.png()),
                 Err(e) => Response::error(404, &format!("{e:#}")),
             }

@@ -142,7 +142,7 @@ export function placeWords(o) {
 /** The caption of the picture in place. */
 export function placeCaption(v, picked) {
   const c = (v?.candidates ?? []).find((x) => x.sha256 === picked);
-  return c ? `IN PLACE: THE THEME'S ON THE LEFT, r${c.round} ON THE RIGHT, AT THE GAME'S SIZE AND ENLARGED` : "IN PLACE, AT THE GAME'S SIZE AND ENLARGED";
+  return c ? `IN PLACE, LEFT TO RIGHT: THE GAME'S OWN WHERE GP HAS IT, THE THEME'S, r${c.round}; AT THE GAME'S SIZE AND ENLARGED` : "IN PLACE, AT THE GAME'S SIZE AND ENLARGED";
 }
 
 /** The line under the words box: what the next call sends. */
@@ -339,6 +339,21 @@ function drawPlace(v) {
 
 /** The flag over the references: what the words name and the call does
  *  not send. */
+// The whole prompt the next call sends, with the words in the box as
+// they are typed in place of the record's saved ones: the server's
+// composed text holds the saved words, and showed them until the next
+// GENERATE saved the box (the owner, 2026-12-03: "still has old shit").
+function showComposed(v) {
+  const p = (v?.prompt ? v : shown)?.prompt;
+  const el = $("element-composed");
+  const typed = $("element-prompt").value;
+  const own = (p?.parts ?? []).find((x) => x.own && x.slot === "element");
+  let composed = p?.composed;
+  if (composed && own) composed = composed.slice(0, own.start) + typed.trim() + composed.slice(own.end);
+  el.hidden = !composed || composed === typed;
+  el.textContent = composed ? `The whole prompt its call sends: ${composed}` : "";
+}
+
 function flagDangling() {
   const box = $("element-prompt");
   const text = shown?.kind === "prompt" ? danglingSays(wordsDangling(box.value, shown.prompt, box.dataset.server === box.value)) : "";
@@ -472,9 +487,7 @@ function render(v) {
     if (first || box.dataset.server === box.value) box.value = v.prompt?.words ?? "";
     box.dataset.server = v.prompt?.words ?? "";
     $("element-sends").textContent = sendsWords(v.prompt);
-    const composed = v.prompt?.composed;
-    $("element-composed").hidden = !composed || composed === v.prompt?.words;
-    $("element-composed").textContent = composed ? `The whole prompt its call sends: ${composed}` : "";
+    showComposed(v);
     $("element-sent").textContent = sentLine(v.prompt);
     const making = v.making?.state === "making";
     const refs = $("element-refs");
@@ -484,10 +497,15 @@ function render(v) {
       li.dataset.ref = r.tag;
       if (r.there) {
         const pic = new Image();
-        pic.src = api(`/${encodeURIComponent(v.id)}/ref/${encodeURIComponent(r.tag)}`, `&t=${encodeURIComponent(r.sha256)}`);
+        // The silhouette of the game's own picture is drawn by gp, not a
+        // file: show the shape that is sent, not the picture it is of.
+        const ofOriginal = r.outline && String(r.from).startsWith("outline:orig:");
+        pic.src = ofOriginal
+          ? api(`/${encodeURIComponent(v.id)}/original-outline.png`, `&t=${encodeURIComponent(r.sha256)}`)
+          : api(`/${encodeURIComponent(v.id)}/ref/${encodeURIComponent(r.tag)}`, `&t=${encodeURIComponent(r.sha256)}`);
         pic.alt = `@${r.tag}`;
         pic.loading = "lazy";
-        pic.className = "px on-key pose-thumb t96";
+        pic.className = ofOriginal ? "px pose-thumb t96 element-sil" : "px on-key pose-thumb t96";
         li.append(pic);
       }
       const t = document.createElement("span");
@@ -579,6 +597,7 @@ export function init(editor) {
   for (const k of ["keydown", "keyup", "keypress"]) $("element-prompt").addEventListener(k, (ev) => ev.stopPropagation());
   $("element-output").addEventListener("change", (ev) => { output = ev.target.value; if (shown) render(shown); });
   $("element-prompt").addEventListener("input", flagDangling);
+  $("element-prompt").addEventListener("input", () => showComposed());
   for (const id of ["element-send-orig", "element-send-outline"]) {
     $(id).addEventListener("click", (ev) => {
       const b = ev.currentTarget;

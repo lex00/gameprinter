@@ -839,6 +839,17 @@ pub fn compose_element_outlined(
 ) -> Composed {
     let shared = !scene.is_empty();
     let mut parts: Vec<(String, String, bool, String)> = Vec::new();
+    // A call that sends the game's own picture as @orig is what the
+    // theme's global words are about (what to make of @orig), with a
+    // scene or without.
+    if sent.iter().any(|t| t == "orig") {
+        parts.push((
+            "global".into(),
+            "global".into(),
+            false,
+            l.theme.global.clone(),
+        ));
+    }
     if shared {
         parts.push(("look".into(), "look".into(), false, l.theme.look.clone()));
         parts.push((

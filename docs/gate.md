@@ -6,6 +6,19 @@ Every commit a gate lands passed the ROM-blocking hook. A patch with a ROM's byt
 
 One exception: `site/` in `games`, the list of games, holds no game code, and the game gate only takes a game's folder. It lands directly, through the ROM-blocking hook.
 
+## Work on a branch, gate the batch
+
+The gate is the door to `main`. It is not how a person gets to use a change. A change to gameprinter reaches the person this way:
+
+1. Commit it on the branch `work` in the tools checkout. An agent's patch from a worktree is applied there.
+2. Run the tests of the code it touches, and for a page script `node --test mechanic/*.test.mjs`.
+3. Publish the build: `cargo build --profile fastdev -p gp-cli`, then `gp self publish` from that build. From an agent it goes through `gp_run` of that build's own `gp mcp`, which raises one card; `gp_run` runs it in the tools checkout. The running `gp serve` moves to the new build by itself once no request is running.
+4. Open the page and look before saying it is there.
+
+That takes the time of a compile. The tool gate takes about twenty minutes, so it is run once on the whole branch when a batch is done, in the background, and its PASS moves `main`. What a batch's gate finds is fixed on `work` and gated again; the person is told, and does not wait.
+
+On 2026-12-03 five small changes were gated one at a time while the person waited on each. That is the case this section is for.
+
 ## The game gate: a patch to a game
 
 ```text

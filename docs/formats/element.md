@@ -619,7 +619,7 @@ The original is the original game's art, so it goes by the rule a pose's origina
 | What | Where |
 |---|---|
 | The original, at the screen's own size | `RUN/element-originals/DIR/orig-NAME.png` for the theme's file `DIR/NAME.png` |
-| What cut it (`gp-element-original 1`) | `orig-NAME.json` beside it: `file`, `sha256`, `size`, `screen`, `box` (`[x, y, w, h]` in the screen's pixels), `mirrored`, `rule`, `places`, `says`, `ground` and `rules_sha256` |
+| What cut it (`gp-element-original 2`) | `orig-NAME.json` beside it: `file`, `sha256`, `size`, `screen`, `box` (`[x, y, w, h]` in the screen's pixels), `mirrored`, `rule`, `places`, `says`, `ground` and `rules_sha256` |
 
 `rules_sha256` is the hash of art.txt's `scale`, `stage...` and `#+ room...` lines. The kept original is read while those lines are the same, with no lift. When they change it is cut again. When it then can't be cut (no romset on the machine), the kept one is given with a line that says so.
 

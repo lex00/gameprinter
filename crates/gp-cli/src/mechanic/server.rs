@@ -5399,7 +5399,7 @@ pub(crate) mod tests {
                 log.lock().unwrap().push((cell.to_owned(), bank));
                 let mut p = Rgba::new(32, 32);
                 p.pixels
-                    .fill([40 + 60 * bank.map_or(0, |k| k + 1), 90, 30, 255]);
+                    .fill([40 + 50 * bank.map_or(0, |k| k + 1), 90, 30, 255]);
                 let f = tmp.join(format!("{cell}.piece.png"));
                 fs::write(&f, p.png()).unwrap();
                 crate::theme_generate::keep_frame(run, cell, &f, 2, None).unwrap();

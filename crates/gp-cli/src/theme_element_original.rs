@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme_element::{Folders, inside};
 
 /// The first line's word of what is kept beside an original.
-pub(crate) const FORMAT: &str = "gp-element-original 1";
+pub(crate) const FORMAT: &str = "gp-element-original 2";
 
 /// What a reference's `from` begins with when the picture is the game's
 /// own for a file of the theme (`orig:FILE`).
@@ -308,7 +308,7 @@ pub(crate) fn cut(theme: &Path, file: &str, cells_of: &mut CellsOf) -> Result<Cu
                     rule,
                     places: draws.len(),
                     piece: piece.clone(),
-                    ground: ground_of(grid).map(hex).unwrap_or_default(),
+                    ground: ground_of(grid).unwrap_or_default(),
                 });
             }
         }
@@ -484,11 +484,14 @@ pub(crate) fn find_for(
     find(run, &f.theme, file, &mut cells)
 }
 
-/// The room's ground on a screen: the commonest colour of the cells
-/// whose tile draws one colour only, which is how the kit tells a room's
-/// ground from its pieces ([`crate::theme_board_kit::pieces_in`]). None
-/// for a screen with no such cell.
-fn ground_of(cells: &Cells) -> Option<[u8; 3]> {
+/// The room's ground on a screen: the colours of the cells whose tile
+/// draws one colour only, which is how the kit tells a room's ground from
+/// its pieces ([`crate::theme_board_kit::pieces_in`]). A room has a wall
+/// and a floor, so every such colour with at least a tenth of the
+/// commonest one's cells is ground, the commonest first; a colour of a
+/// few flat cells inside a piece is not. Joined with `+` as `rrggbb`s.
+/// None for a screen with no such cell.
+fn ground_of(cells: &Cells) -> Option<String> {
     let mut count: BTreeMap<[u8; 3], usize> = BTreeMap::new();
     for c in &cells.cells {
         if let Some(first) = c.colors.first()
@@ -497,7 +500,16 @@ fn ground_of(cells: &Cells) -> Option<[u8; 3]> {
             *count.entry(*first).or_default() += 1;
         }
     }
-    count.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
+    let mut by: Vec<([u8; 3], usize)> = count.into_iter().collect();
+    by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let most = by.first()?.1;
+    Some(
+        by.iter()
+            .filter(|(_, n)| n * 10 >= most)
+            .map(|(c, _)| hex(*c))
+            .collect::<Vec<_>>()
+            .join("+"),
+    )
 }
 
 /// A colour as `rrggbb`.
@@ -513,7 +525,12 @@ fn hex(c: [u8; 3]) -> String {
 /// ground, so it is the whole box, or the box holds ground alone.
 pub(crate) fn keyed(img: &Rgba, ground: &str) -> (Rgba, Option<String>) {
     let mut out = img.clone();
-    let Ok([r, g, b, _]) = crate::theme_ops::color(ground) else {
+    let grounds: Vec<[u8; 3]> = ground
+        .split('+')
+        .filter_map(|c| crate::theme_ops::color(c).ok())
+        .map(|[r, g, b, _]| [r, g, b])
+        .collect();
+    if grounds.is_empty() {
         return (
             out,
             Some(
@@ -521,11 +538,34 @@ pub(crate) fn keyed(img: &Rgba, ground: &str) -> (Rgba, Option<String>) {
                     .to_owned(),
             ),
         );
-    };
+    }
     let (w, h) = (img.width, img.height);
+    // A piece's own flat colour may be among the screen's (a counter's
+    // top and a barrel's end are one brown), so only the ground colours
+    // at a corner of the box are cleared; with none there, the commonest.
+    let corners = [
+        (0, 0),
+        (w.saturating_sub(1), 0),
+        (0, h.saturating_sub(1)),
+        (w.saturating_sub(1), h.saturating_sub(1)),
+    ];
+    let at_corner: Vec<[u8; 3]> = grounds
+        .iter()
+        .copied()
+        .filter(|g| {
+            corners
+                .iter()
+                .any(|&(x, y)| w > 0 && h > 0 && img.get(x, y)[..3] == *g)
+        })
+        .collect();
+    let grounds = if at_corner.is_empty() {
+        grounds[..1].to_vec()
+    } else {
+        at_corner
+    };
     let is_ground = |x: u32, y: u32| {
         let p = img.get(x, y);
-        p[3] >= 128 && p[..3] == [r, g, b]
+        p[3] >= 128 && grounds.iter().any(|g| p[..3] == *g)
     };
     let mut todo: Vec<(u32, u32)> = Vec::new();
     let mut seen = vec![false; (w * h) as usize];

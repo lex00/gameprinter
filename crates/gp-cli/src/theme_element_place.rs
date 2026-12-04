@@ -216,6 +216,21 @@ pub(crate) fn in_place(
     output: Option<&str>,
     candidate: Option<&str>,
 ) -> Result<InPlace> {
+    in_place_with(f, id, output, candidate, None)
+}
+
+/// [`in_place`] with the game's own picture of the output drawn first,
+/// at the piece's size and with the same companions: where the game's
+/// art has the thing a companion meets (a tap's mark on a barrel's end)
+/// is seen against the theme's and the candidate's. The page gives it
+/// from the run folder; it is never read from or written to a repo.
+pub(crate) fn in_place_with(
+    f: &Folders,
+    id: &str,
+    output: Option<&str>,
+    candidate: Option<&str>,
+    original: Option<Rgba>,
+) -> Result<InPlace> {
     let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
     let file = match output {
         Some(o) if r.outputs.iter().any(|x| x.file == o) => o.to_owned(),
@@ -266,8 +281,10 @@ pub(crate) fn in_place(
             .ok_or_else(|| anyhow!("candidate r{}: its steps made no {file}", c.round))?;
         new = Some((c.sha256.clone(), c.round, pic));
     }
-    let pieces: Vec<&Rgba> = shipped
+    let original = original.map(sized);
+    let pieces: Vec<&Rgba> = original
         .iter()
+        .chain(shipped.iter())
         .chain(new.as_ref().map(|(_, _, p)| p))
         .collect();
     if pieces.is_empty() {
