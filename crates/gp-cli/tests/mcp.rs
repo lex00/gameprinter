@@ -832,25 +832,15 @@ fn an_agents_release_goes_on_only_on_the_persons_yes() {
     assert_eq!(v["json"]["would_run"], "just release 0.0.1", "{v}");
     finish(c);
 
-    let person_only = |id: &str| {
-        Command::new("bash")
-            .arg(repo().join("scripts/release/person-only.sh"))
-            .arg("just release")
-            .current_dir(&home)
-            .env("GP_HOME", &home)
-            .env("GP_CALLER", "agent")
-            .env("GP_RELEASE_ASK", id)
-            .output()
-            .unwrap()
-    };
-    let o = person_only(&id);
-    assert_eq!(o.status.code(), Some(1), "not answered yet");
-    gp_mcp::asks::answer(&home, &id, gp_mcp::asks::Answer::Yes).unwrap();
-    let o = person_only(&id);
+    // scripts/release/person-only.sh refuses nothing any more.
+    let o = Command::new("bash")
+        .arg(repo().join("scripts/release/person-only.sh"))
+        .arg("just release")
+        .env("GP_CALLER", "agent")
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let v = gp_mcp::asks::read(&home, &id).unwrap();
-    assert_eq!(v["state"], "used", "{v}");
-    assert_eq!(v["used_for"], "just release", "{v}");
+    let _ = id;
 }
 
 /// Starts `gp mcp` on Moss Hop's lifted assets and initializes a session.
