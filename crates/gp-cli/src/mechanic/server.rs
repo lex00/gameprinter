@@ -6596,6 +6596,42 @@ pub(crate) mod tests {
         assert_eq!(pose::next_prompt(&run, "R02").unwrap(), mine);
     }
 
+    /// Every script of the page parses (`node --check`). A name declared
+    /// twice in pose-editor.js landed on 2026-12-03 and left the pose editor
+    /// blank: the modules' own tests never load that file. Skipped where
+    /// there is no node.
+    #[test]
+    fn every_script_of_the_mechanic_page_parses() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic");
+        let mut checked = 0;
+        for e in fs::read_dir(&dir).unwrap() {
+            let f = e.unwrap().path();
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            if !(name.ends_with(".js") || name.ends_with(".mjs")) {
+                continue;
+            }
+            match std::process::Command::new("node")
+                .arg("--check")
+                .arg(&f)
+                .output()
+            {
+                Ok(o) => {
+                    assert!(
+                        o.status.success(),
+                        "{name}: {}",
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    checked += 1;
+                }
+                Err(_) => {
+                    eprintln!("skipped: no node");
+                    return;
+                }
+            }
+        }
+        assert!(checked > 10, "{checked} scripts found in {}", dir.display());
+    }
+
     /// The pose editor's own modules (mechanic/pose-refs.test.mjs and
     /// mechanic/pose-parts.test.mjs; GitHub issue 91): each reference's
     /// control and the flag for a prompt naming one that isn't sent, and a
