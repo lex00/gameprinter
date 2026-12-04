@@ -803,6 +803,7 @@ pub(crate) fn route_in(
                     });
                     v["landed"] = json!(LANDED);
                     v["card"] = Value::Null;
+                    v["page_copy"] = json!(to_page_copy(paths, f, game, theme, &o.json["outputs"]));
                     Response::json(&v)
                 }
                 Err(e) => Response::error(409, &format!("{e:#}")),
@@ -810,6 +811,51 @@ pub(crate) fn route_in(
         }
         _ => Response::error(404, "no such element route"),
     }
+}
+
+/// The files an approval wrote, copied into the theme the game page plays
+/// when that is another folder than the games checkout's (the staged copy
+/// under `$GP_HOME/work/themes`), so the game shows the approved picture
+/// on its next load. Returns the files copied.
+fn to_page_copy(
+    paths: &Paths,
+    f: &Folders,
+    game: &str,
+    theme: &str,
+    outputs: &Value,
+) -> Vec<String> {
+    let Some(page) = super::live::own_themes(paths, game)
+        .into_iter()
+        .find(|(id, _)| id == theme)
+        .map(|(_, dir)| dir)
+    else {
+        return Vec::new();
+    };
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a.canonicalize()
+            .ok()
+            .is_some_and(|x| b.canonicalize().ok() == Some(x))
+    };
+    if same(&page, &f.theme) {
+        return Vec::new();
+    }
+    let mut copied = Vec::new();
+    for o in outputs.as_array().into_iter().flatten() {
+        let Some(file) = o["file"].as_str() else {
+            continue;
+        };
+        if !crate::theme_element::inside(file) {
+            continue;
+        }
+        let to = page.join(file);
+        if let Some(dir) = to.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::copy(f.theme.join(file), &to).is_ok() {
+            copied.push(file.to_owned());
+        }
+    }
+    copied
 }
 
 /// The routes under `/api/elements` (`?look=THEME`), on the folders the
