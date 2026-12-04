@@ -1645,6 +1645,7 @@ mod tests {
             }],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         let src = gdir.join("themes/neon-src");

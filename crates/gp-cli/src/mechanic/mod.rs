@@ -52,6 +52,7 @@ mod autoplay;
 pub(crate) mod blocker;
 mod demo;
 pub(crate) mod detect;
+pub(crate) mod elements;
 mod evidence;
 pub(crate) mod http;
 mod import;

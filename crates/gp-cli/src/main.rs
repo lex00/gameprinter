@@ -213,6 +213,7 @@ mod theme_character;
 mod theme_coverage;
 mod theme_element;
 mod theme_element_item;
+mod theme_element_place;
 mod theme_element_repoint;
 mod theme_fit;
 mod theme_fit_dry;

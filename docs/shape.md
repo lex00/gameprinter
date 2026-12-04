@@ -59,6 +59,7 @@ These six were not in the landing table. Each fits the shape: a decision is a ve
 | A `cut` of every object, `objects = "all"` | a field of the record's cut step | `11784806` | [formats/element.md](formats/element.md), "A `cut` of every object" |
 | An item made on a model from its record and approved into the theme | `gp theme element generate`, `candidates`, `approve` | `05e44815` | [formats/element.md](formats/element.md), "Generating and approving" |
 | A new character's poses made by one command, each call sending the original, its outline and a look, and a sheet for the owner's picks | `gp theme pose make`, `gp theme pose sheet` | the commit that added this row | [theme-kit.md](theme-kit.md#a-new-characters-poses) |
+| Element records in the pose editor's page, and a record's `[[shown_with]]` pictures for the view of an output in place (issue 139) | the page's `api/elements` routes; `gp theme element candidates --in-place`, `new --shown-with` | issue 139's commit | [mechanic-page.md](mechanic-page.md#room-pieces-and-other-pictures); [formats/element.md](formats/element.md), "`[[shown_with]]`" |
 
 Commit `2c7da3ef` (issue 124) made the check name a record whose pose picked another picture. It is the input rule of the shape, applied to one edge.
 

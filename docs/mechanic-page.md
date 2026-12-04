@@ -1047,6 +1047,87 @@ a restart of gp serve cut off reads as the route says, its unfinished
 poses FAILED with the reason. CLOSE leaves the panel for the pose or
 the list it was opened from.
 
+### Room pieces and other pictures
+
+A theme's pictures that are no pose's have element records
+([formats/element.md](formats/element.md)): room pieces, objects,
+pictures cut from others or drawn by a script. The workspace lists them
+and opens one in place of a pose's two panels (GitHub issue 139;
+`#pose-element`, `mechanic/pose-elements.js`, tested in
+`pose-elements.test.mjs`; the routes are
+`crates/gp-cli/src/mechanic/elements.rs`).
+
+| Address | What it shows |
+|---|---|
+| `?page=poses&look=THEME&element=ID` | That element, in place of a pose's panels |
+
+The rail has one more shut head under OTHER SPRITES, ROOM PIECES AND
+OTHER PICTURES with its count (`#element-rail`, `li.rail-elements`). Open,
+it lists one entry for each record (`li.rail-element`): the picture the
+theme ships, the id and the kind (`kindTag`). The kinds are PROMPT (an
+image model made it), DERIVED (gp makes it from other pictures by
+steps), DRAWN (gp draws it from shapes), SCRIPT (a kept script draws it)
+and ADOPTED (the theme ships it and gp cannot make it). ONLY THOSE NO
+MODEL MADE leaves the last four (`li.rail-element-filter`, `inRail`). The
+poses' filter and count leave these entries be. A press goes to the
+element's address, so back, forward and reload work as they do for a
+pose (`elementAddress`, `elementRoute`).
+
+An element opened shows:
+
+- its id, its kind and class, and its record's note;
+- THE THEME'S PICTURE (`#element-shipped`), the output as the theme
+  ships it, and OUTPUT (`#element-output`) to choose among a record's
+  several files;
+- the picture in place (`#element-place`, `GET
+  api/elements/ID/in-place.png`): the theme's file with the pictures its
+  record's `[[shown_with]]` tables name, and beside it the picked
+  candidate with the same pictures, at the game's size and four times
+  larger on a flat backdrop. The line under it says the room piece's
+  `stage_piece` size, the room rules that name it and what it is shown
+  with (`placeWords`). The room and the sprites of a real frame are not
+  drawn;
+- its candidates, oldest first (`#element-candidates`), each with its
+  round, model, credits and fit (`candidateLine`). A press picks one. A
+  candidate whose picture is gone or that the steps did not build takes
+  no press. The one picked when the element opens is the approved one,
+  else the newest (`pickDefault`);
+- for a prompt record, its words in a box (`#element-prompt`), the
+  model, ratio, quality and credits of its next call (`sendsWords`), the
+  whole composed prompt where it differs from the words, and each
+  reference with its picture (`#element-refs`).
+
+A record no model made shows its picture, its kind and one line
+(`#element-why`): no model made it, and it cannot be made again from
+words. It has no words box, no GENERATE and no APPROVE.
+
+GENERATE (`#element-generate`, "GENERATE · 1 CALL · PAID") posts the
+words, the model chosen in MODEL (`#element-model`, starting on the
+record's) and a count of 1 to `POST api/elements/ID/generate`. The
+server writes the words to the record's own words (`[source.own]`,
+`element`) with the record's writer when they differ, runs the dry run
+of `gp theme element generate` and refuses with its problems before
+anything is paid, then runs the command's paid path with `--yes` in a
+thread of its own: the same estimate, checks and ledger. It is the
+person's press: a POST from another origin is refused before the route
+is reached, as for a pose's GENERATE. The page reads the element each
+second until the call ends, and the new candidate is then the one
+picked. gp serve does not move onto a newly published gp while the call
+runs.
+
+APPROVE (`#element-approve`) posts the picked candidate to
+`POST api/elements/ID/approve`, which is `gp theme element approve
+--candidate SHA --write`: the output and the record are written into
+the games checkout, and the reply says so (`landed`). It raises no
+card. A pose's approval card brings a fit of the page's copy of a theme
+and the pose's run folder, and an element has neither, so the change
+waits in the checkout to be committed. The button says why it cannot be
+pressed (`approveWhy`).
+
+The routes read and write the folders the `gp theme element` commands
+do, `GAME/themes/THEME/theme` and `GAME/themes/THEME-src` in the games
+checkout. A theme with no source folder has an empty list.
+
 ### The pose editor
 
 For a theme whose figures are made by `gp theme generate --enhance` from
@@ -1729,6 +1810,11 @@ page's do not yet.
 | `GET /api/poses/recipe-check?look=THEME` | Each approved pose's recipe: complete, its unknown fields, or the pictures the run no longer has, with counts ([above](#the-runs-recipe-check-prune-and-remake)) |
 | `GET /api/poses/prune?look=THEME&keep=N`, `POST /api/poses/prune?look=THEME` | The old candidates a prune would take, and `{keep, expect_bytes}` to take them, refused with 409 when the list no longer sums to `expect_bytes` |
 | `POST /api/poses/remake?look=THEME`, `GET /api/poses/remake/ID?look=THEME` | `{character}` or `{cells}`, `models`, `each`: makes each pose again beside its approved or picked picture (paid), and the remake's state for each pose |
+| `GET /api/elements?look=THEME` | The theme's element records for the rail ([above](#room-pieces-and-other-pictures)): each with its `id`, `class`, `kind` (`prompt`, `derived`, `drawn`, `script`, `adopted`), `regenerable`, `outputs` (each `file`, `size`, `there` and `room_piece`), `approved`, `kept`, `candidates` (how many) and `making`; `unread` names each record that can't be read |
+| `GET /api/elements/ID?look=THEME` | One element: the list's fields, `note`, `why_not` (the line for a record no model made), `steps`, `problems`, each output with `sha256`, `feeds`, `shown_with`, `missing` and `placed` (its `stage_piece` name and size and the room rules that name it), `making`, and for a prompt record `prompt` (`words` and where they are kept, `own`, `whole`, `composed`, `parts`, `model`, `ratio`, `quality`, `credits`, `plan_problems`, `references` each with `tag`, `from`, `sha256` and `there`) and `candidates` oldest first (`round`, `model`, `credits`, `sha256`, `kept`: its picture is still there, `approved`, `outputs`, `not_built`, `fit`) |
+| `GET /api/elements/ID/shipped.png`, `/SHA.png`, `/built/SHA.png`, `/ref/TAG`, `/in-place.png` (`?look=THEME`) | An output as the theme ships it (`&output=FILE`, default the first); a candidate as the model made it; a candidate's output as the record's steps built it; a reference's picture; and an output in place, the theme's beside `&candidate=SHA` |
+| `POST /api/elements/ID/generate?look=THEME` | `{words, models, count}`: keeps the words as the record's own and runs `gp theme element generate --yes` (paid) in the background. 404 for an unknown id; 409 for a record no model made, empty words, an element being made, or a plan with problems |
+| `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 

@@ -163,6 +163,43 @@
           <button type="button" id="remake-close" class="btn quiet" title="Leaves this panel for the pose or the list it was opened from. Nothing is sent; a remake that runs goes on, and its address shows it again">CLOSE</button>
         </div>
       </div>
+      <!-- Room pieces and other pictures (pose-elements.js), at
+           &element=ID: one element record of the theme. The picture the
+           theme ships, the same picture in place beside the picked
+           candidate, its candidates, and for a picture a model made its
+           words with GENERATE and APPROVE. -->
+      <div id="pose-element" class="panel" hidden>
+        <div id="element-work" class="panel-body">
+          <h3 id="element-head"></h3>
+          <p id="element-kind"></p>
+          <p id="element-why" hidden></p>
+          <label class="pick" title="Which of the record's files is shown. It changes only what is shown">OUTPUT
+            <select id="element-output" class="field" aria-label="Which of the record's files is shown"></select>
+          </label>
+          <div id="element-stage">
+            <figure id="element-shipped"><figcaption></figcaption><img alt="the picture the theme ships" class="px on-key"></figure>
+            <figure id="element-place"><figcaption id="element-place-says"></figcaption><img alt="the picture in place, the theme's beside the picked candidate" class="px"></figure>
+          </div>
+          <p id="element-placed"></p>
+          <ol id="element-candidates"></ol>
+          <p id="element-none" hidden>No candidate yet. GENERATE makes one from the words below.</p>
+          <div id="element-words" hidden>
+            <textarea id="element-prompt" class="field prose" wrap="soft" spellcheck="false" aria-label="The words that say what the picture is"></textarea>
+            <p id="element-sends"></p>
+            <p id="element-composed" hidden></p>
+            <ul id="element-refs"></ul>
+          </div>
+        </div>
+        <div id="element-bar">
+          <label class="pick" title="The model the picture is sent to. It starts on the one the record names">MODEL
+            <select id="element-model" class="field" aria-label="The model the picture is sent to"></select>
+          </label>
+          <button type="button" id="element-generate" class="btn paid" title="Keeps these words as the record's own and makes the picture again through gp theme element generate: one paid call, in the run's ledger. Its result is a new candidate; neither the record's approval nor the theme changes"><span class="what">GENERATE · 1 CALL</span><span class="sep"> · </span><span class="paid-tab">PAID</span></button>
+          <button type="button" id="element-approve" class="btn primary" title="Takes the picked candidate into the theme, as gp theme element approve --write does: its output and the record are written into the games checkout. No card is raised and no call is made">APPROVE</button>
+          <button type="button" id="element-close" class="btn quiet" title="Leaves this picture for the list. Nothing is sent; a GENERATE that runs goes on, and its address shows it again">CLOSE</button>
+          <span id="element-says" aria-live="polite"></span>
+        </div>
+      </div>
     </section>
     <!-- The theme's prompt layers (pose-layers.js): every layer with the
          poses that use it, and the layer editor. -->

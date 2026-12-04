@@ -19,7 +19,7 @@ The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme e
 
 ## The file
 
-The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]`, `[fit]` and `[approved]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
+The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]`, each `[[shown_with]]`, `[fit]` and `[approved]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
 
 | Field | Meaning |
 |---|---|
@@ -314,6 +314,32 @@ Lines are only added. An equal run adds one unless the proof there already holds
 | `size` | `[W, H]` |
 | `sha256` | The file's hash when the record was written |
 | `feeds` | The art.txt lines it feeds, each by the line's words before the file's name (`pic frame-0-0.png`, `stage_piece wall`) |
+
+### `[[shown_with]]`
+
+Optional and repeatable: a picture an output is shown with when a person judges it (GitHub issue 139). A barrel is judged with its handle on it, and a room piece with the sprite that sits on it. The table changes nothing a build or an approval writes.
+
+| Field | Meaning |
+|---|---|
+| `output` | The output it is shown with, by its `file`. Left out, the record's first output |
+| `picture` | A PNG of the theme's `theme/` folder (`pieces/room/handle.png`). Another element's output is such a file |
+| `at` | `[DX, DY]`: the picture's top left against the output's top left, in the theme's pixels. Either may be negative |
+| `over` | Left out, the picture is drawn over the output. `over = false` draws it under |
+
+```toml
+[[shown_with]]
+picture = "pieces/room/handle.png"
+at = [-42, 15]
+
+[[shown_with]]
+picture = "pieces/room/plate.png"
+at = [4, 0]
+over = false
+```
+
+The offsets are the record's own, so a person can correct them: they are measured from a frame of the game, and no rule of art.txt is read for them. `gp theme element new --shown-with PICTURE@DX,DY` writes one table for the first output, and the rest is written by hand. The format is still `gp-element 1`: a record without the table reads and writes as before, byte for byte, and a gp from before the table refuses a record that has one, by the table's name.
+
+`gp theme element candidates GAME THEME ID --in-place FILE [--candidate SHA] [--output FILE]` draws the view and writes it to FILE (`crates/gp-cli/src/theme_element_place.rs`, `in_place`). On a flat grey backdrop it draws the theme's file with its pictures, and beside it the candidate, built by the record's steps as they are, with the same pictures. Both are drawn once at the game's size and once four times larger. A room piece is drawn at the size its `stage_piece` line gives. A picture that is not in the theme is named and the rest is drawn. The pose editor's page shows the same picture ([the mechanic page](../mechanic-page.md#room-pieces-and-other-pictures)). No script is run, and neither the room nor a frame of the game is drawn.
 
 ### `[fit]`
 
@@ -874,6 +900,7 @@ feeds = ["stage_piece lamp-left"]
 | An adopted record with steps, or a script's hash with no script named | |
 | An approval that names a file the record doesn't write | |
 | A `[fit]` in a record that is not a prompt's, or a `min_iou` over 1000 | |
+| A `[[shown_with]]` whose `picture` is no PNG inside the theme's folder, whose `output` the record does not write, or whose place is past 16384 pixels | `shown_with 2 names the output pieces/none.png, which is no output of this record` |
 | A `[kept]` table in a record that is not adopted, or one whose `by` or `why` is empty or whose `at` is no day ("Kept as shipped") | `[kept] is for an adopted record, a picture kept as it ships by decision: this record's source is drawn, which gp makes again` |
 | A drawing's shape with a box of no size, a width out of its range, an outline's width with no outline, under three points, or a number too large ("A drawing's shapes") | `source.draw 2: its width is 9, not from 1 to 8` |
 

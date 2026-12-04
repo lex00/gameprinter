@@ -48,7 +48,7 @@ impl ClassOf {
     ];
 
     /// The word `--class` and the JSON use.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             ClassOf::Pose => "pose",
             ClassOf::Item => "item",
@@ -631,7 +631,7 @@ fn element_source(r: &Record) -> (Source, Vec<String>) {
 }
 
 /// An element's class: what its record says, else what its source is.
-fn element_class(r: &Record) -> (ClassOf, String) {
+pub(crate) fn element_class(r: &Record) -> (ClassOf, String) {
     let said = |c: element::Class| match c {
         element::Class::Item => ClassOf::Item,
         element::Class::Block => ClassOf::Block,
@@ -1501,6 +1501,7 @@ pub(crate) mod tests {
             outputs: vec![out(id, from)],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         fs::create_dir_all(element::kept(&src)).unwrap();
@@ -1655,6 +1656,7 @@ pub(crate) mod tests {
                 out: Vec::new(),
                 like: Some("art/wall.png".into()),
                 outline: false,
+                shown_with: Vec::new(),
                 write: true,
                 src: Some(src.clone()),
                 theme_dir: Some(theme.clone()),

@@ -53,6 +53,9 @@ pub struct Record {
     pub steps: Vec<Step>,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    /// What an output is shown with when a person judges it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown_with: Vec<ShownWith>,
     /// How near the picture it replaces a new candidate has to land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<FitRule>,
@@ -62,6 +65,38 @@ pub struct Record {
     /// the theme ships them and counted, not made again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Kept>,
+}
+
+/// A picture an output is shown with when a person judges it
+/// (`[[shown_with]]`; GitHub issue 139): a handle on a barrel, a sprite
+/// that sits on a room piece. It changes nothing a build or an approval
+/// writes. The view that draws it is gp-cli's `theme_element_place`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownWith {
+    /// The output it is shown with, by its file. Left out, the record's
+    /// first output.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    /// The picture, a file of the theme's `theme/` folder
+    /// (`pieces/room/handle.png`). Another element's output is such a file.
+    pub picture: String,
+    /// Its top left against the output's top left, in the theme's pixels.
+    /// Either may be negative.
+    pub at: [i32; 2],
+    /// Whether it is drawn over the output. Left out, it is. `false`
+    /// draws it under.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub over: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 /// The decision that an adopted record's pictures are kept as shipped:
@@ -1412,6 +1447,36 @@ pub fn problems(r: &Record) -> Vec<String> {
             out.push("fit.min_iou is 0 to 1000 thousandths".to_owned());
         }
     }
+    for (i, w) in r.shown_with.iter().enumerate() {
+        let n = i + 1;
+        let p = &w.picture;
+        if p.is_empty()
+            || p.starts_with('/')
+            || p.contains('\\')
+            || p.split('/').any(|x| x == ".." || x.is_empty())
+            || !p.ends_with(".png")
+        {
+            out.push(format!(
+                "shown_with {n}: its picture {p:?} is not a PNG of the theme's folder, such as pieces/NAME.png"
+            ));
+        }
+        if !w.output.is_empty() && !files.contains(w.output.as_str()) {
+            out.push(format!(
+                "shown_with {n} names the output {}, which is no output of this record",
+                w.output
+            ));
+        }
+        if w.output.is_empty() && r.outputs.is_empty() {
+            out.push(format!(
+                "shown_with {n}: the record has no output to show it with"
+            ));
+        }
+        if w.at.iter().any(|v| v.abs() > DRAW_COORD_MAX) {
+            out.push(format!(
+                "shown_with {n}: its place is past {DRAW_COORD_MAX} pixels from the output"
+            ));
+        }
+    }
     if let Some(k) = &r.kept {
         if !adopted {
             out.push(format!(
@@ -1740,6 +1805,7 @@ fn samples() -> Vec<Record> {
                     sha256: sha('4'),
                 }],
             }),
+            shown_with: Vec::new(),
             kept: None,
         },
         Record {
@@ -1810,6 +1876,7 @@ fn samples() -> Vec<Record> {
             ],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         },
         Record {
@@ -1887,6 +1954,7 @@ fn samples() -> Vec<Record> {
             outputs: vec![out("pieces/floor.png", "edge", 'a')],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         },
         Record {
@@ -1933,6 +2001,7 @@ fn samples() -> Vec<Record> {
             outputs: vec![out("pieces/door.png", SHIPPED, 'd')],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         },
     ]
@@ -1993,6 +2062,65 @@ mod tests {
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["door", "floor", "lamp", "sign"]);
         assert_eq!(problems_across(&records), Vec::<String>::new());
+    }
+
+    /// GitHub issue 139: a record says what an output is shown with when
+    /// a person judges it. The table is written after the outputs, `over`
+    /// is left out when it is so, the text reads back to the same record
+    /// and the same bytes, a record without the table writes none, and
+    /// `problems` names a picture outside the theme and an output the
+    /// record does not have.
+    #[test]
+    fn a_shown_with_table_round_trips_and_a_record_without_one_writes_none() {
+        let mut r = samples().remove(0);
+        let plain = to_text(&r).unwrap();
+        assert!(!plain.contains("shown_with"), "{plain}");
+        assert_eq!(to_text(&from_text(&plain).unwrap()).unwrap(), plain);
+        let file = r.outputs[0].file.clone();
+        r.shown_with = vec![
+            ShownWith {
+                output: String::new(),
+                picture: "pieces/handle.png".into(),
+                at: [-42, 15],
+                over: true,
+            },
+            ShownWith {
+                output: file.clone(),
+                picture: "pieces/plate.png".into(),
+                at: [4, 0],
+                over: false,
+            },
+        ];
+        assert_eq!(problems(&r), Vec::<String>::new());
+        let text = to_text(&r).unwrap();
+        assert!(
+            text.contains(&format!(
+                "\n[[shown_with]]\npicture = \"pieces/handle.png\"\nat = [-42, 15]\n\n[[shown_with]]\noutput = \"{file}\"\npicture = \"pieces/plate.png\"\nat = [4, 0]\nover = false\n"
+            )),
+            "{text}"
+        );
+        let at = |w: &str| text.find(w).unwrap_or_else(|| panic!("{w} in {text}"));
+        assert!(at("\n[[output]]") < at("\n[[shown_with]]"), "{text}");
+        assert!(at("\n[[shown_with]]") < at("\n[approved]"), "{text}");
+        let back = from_text(&text).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(to_text(&back).unwrap(), text);
+        // A field the table does not have is refused by name.
+        let e = from_text(&text.replace("over = false", "above = false")).unwrap_err();
+        assert!(e.contains("above"), "{e}");
+        r.shown_with[0].picture = "../handle.png".into();
+        r.shown_with[1].output = "pieces/none.png".into();
+        let wrong = problems(&r);
+        assert!(
+            wrong.iter().any(|w| w.starts_with(
+                "shown_with 1: its picture \"../handle.png\" is not a PNG of the theme's folder"
+            )),
+            "{wrong:?}"
+        );
+        assert!(
+            wrong.iter().any(|w| w == "shown_with 2 names the output pieces/none.png, which is no output of this record"),
+            "{wrong:?}"
+        );
     }
 
     /// GitHub issue 101, the drawn shapes: a drawing with every shape of

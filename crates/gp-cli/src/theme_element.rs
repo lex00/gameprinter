@@ -383,9 +383,11 @@ pub enum ElementCmd {
     /// sends that picture's silhouette for the model to fill), with an
     /// output for each
     /// --out, its sha256 all zeros until `gp theme element build --write`
-    /// or `gp theme element approve --write` sets it. Refused for an id
-    /// that has a record. Without --write it prints the record and writes
-    /// nothing.
+    /// or `gp theme element approve --write` sets it. Each --shown-with
+    /// PICTURE@DX,DY adds a `[[shown_with]]` table: a picture of the theme
+    /// the first output is shown with when a person judges it, placed
+    /// from the output's top left. Refused for an id that has a record.
+    /// Without --write it prints the record and writes nothing.
     New {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -411,6 +413,13 @@ pub enum ElementCmd {
         /// shape the theme's picture has.
         #[arg(long)]
         outline: bool,
+        /// A picture of the theme the record's first output is shown with
+        /// when a person judges it, as PICTURE@DX,DY: the picture's top
+        /// left against the output's, in the theme's pixels
+        /// (pieces/handle.png@-42,15). Written as a `[[shown_with]]`
+        /// table. Repeatable.
+        #[arg(long, value_name = "PICTURE@DX,DY", allow_hyphen_values = true)]
+        shown_with: Vec<String>,
         /// Write the record. Without it, the record is only printed.
         #[arg(long)]
         write: bool,
@@ -498,7 +507,14 @@ pub enum ElementCmd {
     /// fit of its line, and nothing else: not the line's picture, model,
     /// prompt or call, no kept picture, the record or the theme. A
     /// candidate whose picture is not kept is left as it is and named.
-    /// Without --write it writes nothing.
+    /// With --in-place FILE it draws one output in place and writes that
+    /// one picture to FILE, a PNG: the theme's file with the pictures the
+    /// record's `[[shown_with]]` tables name, and beside it --candidate
+    /// built by the record's steps with the same pictures, at the game's
+    /// size and four times larger on a flat backdrop, which is the
+    /// picture the pose editor's page shows; a picture that is not there
+    /// is named and the rest is drawn. It runs no script and writes
+    /// nothing else. Without --write and --in-place it writes nothing.
     Candidates {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -514,11 +530,24 @@ pub enum ElementCmd {
         /// candidate and the fit on its line.
         #[arg(long, requires = "rebuild")]
         write: bool,
+        /// Draw one output in place, old beside new, and write the
+        /// picture to this file.
+        #[arg(long, value_name = "FILE", conflicts_with = "rebuild")]
+        in_place: Option<PathBuf>,
+        /// With --in-place: the candidate drawn beside the theme's file,
+        /// by its sha256 or the start of it, or `rN` for its round.
+        /// Without it the theme's file is drawn alone.
+        #[arg(long, value_name = "SHA", requires = "in_place")]
+        candidate: Option<String>,
+        /// With --in-place: the output drawn, as the record names its
+        /// file (default: the record's first).
+        #[arg(long, value_name = "FILE", requires = "in_place")]
+        output: Option<String>,
         /// The theme's source folder, in place of GAME/themes/THEME-src.
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
-        /// With --rebuild: the theme's theme/ folder, whose pictures the
-        /// fit is measured against, in place of GAME/themes/THEME/theme.
+        /// With --rebuild or --in-place: the theme's theme/ folder, whose
+        /// pictures are read, in place of GAME/themes/THEME/theme.
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
@@ -1705,6 +1734,7 @@ fn adopted_record(f: &Folders, inv: &Inventory, a: &Adoption) -> Result<Record> 
         outputs: a.files.iter().map(output).collect::<Result<_>>()?,
         fit: None,
         approved: None,
+        shown_with: Vec::new(),
         kept: None,
     };
     let wrong = element::problems(&r);
@@ -2687,6 +2717,27 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
 }
 
 /// `gp theme element new`: a record of one kind for a person to fill in.
+/// One `--shown-with PICTURE@DX,DY` as the record's table.
+fn shown_with_arg(arg: &str) -> Result<element::ShownWith> {
+    let bad = || {
+        anyhow!(
+            "--shown-with {arg:?} is not PICTURE@DX,DY, such as pieces/handle.png@-42,15: a picture of the theme and where its top left is from the output's"
+        )
+    };
+    let (picture, at) = arg.rsplit_once('@').ok_or_else(bad)?;
+    let (x, y) = at.split_once(',').ok_or_else(bad)?;
+    Ok(element::ShownWith {
+        output: String::new(),
+        picture: as_art_names(picture),
+        at: [
+            x.trim().parse().map_err(|_| bad())?,
+            y.trim().parse().map_err(|_| bad())?,
+        ],
+        over: true,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn new(
     f: &Folders,
     id: &str,
@@ -2694,6 +2745,7 @@ fn new(
     out: &[String],
     like: Option<&str>,
     outline: bool,
+    shown_with: &[String],
     write: bool,
 ) -> Result<Outcome> {
     if like.is_some() && kind != KindArg::Prompt {
@@ -2795,6 +2847,10 @@ fn new(
             .collect(),
         fit: None,
         approved: None,
+        shown_with: shown_with
+            .iter()
+            .map(|a| shown_with_arg(a))
+            .collect::<Result<_>>()?,
         kept: None,
     };
     let wrong = element::problems(&r);
@@ -3214,6 +3270,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             out,
             like,
             outline,
+            shown_with,
             write,
             src,
             theme_dir,
@@ -3226,7 +3283,16 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                 theme_dir.as_ref().or(src.as_ref()),
                 src.as_ref(),
             )?;
-            new(&f, id, *kind, out, like.as_deref(), *outline, *write)
+            new(
+                &f,
+                id,
+                *kind,
+                out,
+                like.as_deref(),
+                *outline,
+                shown_with,
+                *write,
+            )
         }
         ElementCmd::Generate {
             game,
@@ -3269,14 +3335,38 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             id,
             rebuild,
             write,
+            in_place,
+            candidate,
+            output,
             src,
             theme_dir,
         } => {
             // The list reads no picture of the theme, so with --src alone
             // that folder stands in; a rebuild measures against the
-            // theme's pictures and takes the theme's own folder.
-            let stand_in = if *rebuild { None } else { src.as_ref() };
+            // theme's pictures and takes the theme's own folder, and so
+            // does the picture of an output in place.
+            let stand_in = if *rebuild || in_place.is_some() {
+                None
+            } else {
+                src.as_ref()
+            };
             let f = folders(game, theme, theme_dir.as_ref().or(stand_in), src.as_ref())?;
+            if let Some(to) = in_place {
+                let v = crate::theme_element_place::in_place(
+                    &f,
+                    id,
+                    output.as_deref(),
+                    candidate.as_deref(),
+                )?;
+                fs::write(to, v.picture.png())
+                    .with_context(|| format!("writing {}", to.display()))?;
+                let mut json = v.json;
+                json["wrote"] = json!(to);
+                return Ok(Outcome::ok(
+                    json,
+                    format!("{}wrote {}\n", v.text, to.display()),
+                ));
+            }
             crate::theme_element_item::candidates(&f, id, *rebuild, *write)
         }
         ElementCmd::Approve {
@@ -3375,6 +3465,7 @@ mod tests {
             outputs: vec![out("lamp", element::SOURCE, 1, sha("lamp"))],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         let door = Record {
@@ -3398,6 +3489,7 @@ mod tests {
             outputs: vec![out("door", "door", 2, "0".repeat(64))],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         let adopted = |name: &str, n: u32| Record {
@@ -3415,6 +3507,7 @@ mod tests {
             outputs: vec![out(name, element::SHIPPED, n, sha(name))],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         for r in [lamp, door, adopted("wall", 3), adopted("rug", 4)] {
@@ -4844,6 +4937,7 @@ mod tests {
             outputs,
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         }
     }
@@ -6216,6 +6310,7 @@ mod tests {
             out: out.iter().map(|o| (*o).to_owned()).collect(),
             like: None,
             outline: false,
+            shown_with: Vec::new(),
             write,
             src: Some(src.clone()),
             theme_dir: Some(theme.clone()),

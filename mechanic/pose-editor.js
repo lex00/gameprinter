@@ -43,6 +43,7 @@ import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchor
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 import * as remake from "./pose-remake.js";
+import * as elements from "./pose-elements.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -209,6 +210,8 @@ function drawRail() {
     ul.append(li);
     for (const [label, ps] of rail.others) group(label, ps, true);
   }
+  // Room pieces and other pictures, under OTHER SPRITES (pose-elements.js).
+  elements.rail(ul);
   markRail();
 }
 
@@ -1254,6 +1257,11 @@ async function route() {
   $("poses-open").setAttribute("aria-current", at.prompts ? "false" : "page");
   if (at.prompts) { document.title = `${theme() || "No theme"} prompts`; await layers.listPrompts(); return; }
   if (!allPoses.length && !(await list())) { remake.hide(); closePose(); return; }
+  // A room piece or another picture (pose-elements.js), in place of a
+  // pose's panels; the rail stays.
+  const element = elements.elementRoute(location.search);
+  if (!element) elements.hide();
+  else { remake.hide(); closePose(); await elements.show(element); return; }
   // The remake panel, in place of a pose's panels; the rail stays.
   if (at.remake) { closePose(); remake.show(at); return; }
   if (at.pose && allPoses.some((p) => p.cell === at.pose)) await openPose(at.pose, at.pick);
@@ -1410,3 +1418,7 @@ remake.init({
   relist: () => list(),
 });
 $("pose-remake-open").addEventListener("click", () => { if (open) void visit(open, false, { remake: "new" }); });
+
+// Room pieces and other pictures (pose-elements.js): the theme's element
+// records, in the rail and in a panel of their own.
+elements.init({ theme, route: () => route(), relist: () => list() });

@@ -1134,6 +1134,14 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/pose-editor.js") => {
             page("pose-editor.js", "text/javascript; charset=utf-8")
         }
+        // The theme's element records in the pose editor: room pieces and
+        // other pictures (super::elements; GitHub issue 139).
+        (_, p) if p == "/api/elements" || p.starts_with("/api/elements/") => {
+            Ok(super::elements::route(&s.paths, &s.game, req))
+        }
+        ("GET" | "HEAD", "/pose-elements.js") => {
+            page("pose-elements.js", "text/javascript; charset=utf-8")
+        }
         // The pose editor's own modules: each reference's control and the
         // prompt's left-behind tags, and a pose cut into its parts.
         ("GET" | "HEAD", "/pose-refs.js") => page("pose-refs.js", "text/javascript; charset=utf-8"),
@@ -2621,7 +2629,7 @@ pub(crate) fn making_set(run: &Path, cell: &str, on: bool) {
     }
 }
 
-fn making_now(run: &Path, cell: &str) -> bool {
+pub(super) fn making_now(run: &Path, cell: &str) -> bool {
     MAKING
         .lock()
         .is_ok_and(|m| m.iter().any(|(r, c)| r == run && c == cell))
@@ -7719,6 +7727,42 @@ pub(crate) mod tests {
         assert_eq!(srv.open_session().unwrap().turns().unwrap().len(), 1);
     }
 
+    /// GitHub issue 139: an element's GENERATE and APPROVE are the page's
+    /// own writes. A POST from another origin is refused before the
+    /// elements' routes are reached, and one from the page reaches them,
+    /// where it is asked for its theme.
+    #[test]
+    fn an_elements_generate_and_approve_come_from_the_servers_own_page_only() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let req = |what: &str, origin: Option<&str>| Request {
+            method: "POST".into(),
+            path: format!("/api/elements/wall-barrel/{what}"),
+            headers: [("host".to_owned(), "127.0.0.1:7710".to_owned())]
+                .into_iter()
+                .chain(origin.map(|o| ("origin".to_owned(), o.to_owned())))
+                .collect(),
+            body: br#"{"words": "A barrel."}"#.to_vec(),
+            ..Default::default()
+        };
+        for what in ["generate", "approve"] {
+            let r = handle(&srv, &req(what, Some("http://evil.example"))).unwrap();
+            assert_eq!(r.status, 403, "{what}");
+            assert_eq!(
+                String::from_utf8_lossy(&r.body),
+                r#"{"error":"only this server's own page writes"}"#
+            );
+            let r = handle(&srv, &req(what, Some("http://127.0.0.1:7710"))).unwrap();
+            assert_eq!(r.status, 400, "{what}");
+            assert_eq!(
+                String::from_utf8_lossy(&r.body),
+                r#"{"error":"say which theme's elements (?look=THEME)"}"#
+            );
+        }
+        let (st, b) = get(&srv, "/api/elements");
+        assert_eq!(st, 400, "{b}");
+    }
+
     /// The watch panel's data and a pinned file, from the session the page
     /// names; nothing else in the session folder is served.
     #[test]
@@ -8508,6 +8552,7 @@ pub(crate) mod tests {
             }],
             fit: None,
             approved: None,
+            shown_with: Vec::new(),
             kept: None,
         };
         let part = element::sha_of(b"sprite-baker-03");

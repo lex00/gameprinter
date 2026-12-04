@@ -490,6 +490,8 @@ pub const TABLE: &[Row] = &[
     // theme element approve has, under gp_run's net, which holds a change
     // to a file that is there for the person's yes. It makes no call,
     // runs no script and writes neither the record nor the theme.
+    // With --in-place FILE it writes one picture to FILE, an output drawn
+    // in place, and nothing else: a write under the same net.
     r("theme element candidates", J, Write),
     // Reads the theme's art.txt, made-from.txt, pictures and element
     // records, and runs each record's closed steps again to hold its

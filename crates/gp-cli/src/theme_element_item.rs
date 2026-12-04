@@ -445,7 +445,7 @@ fn hint_of(src: &Path, r: &Record, c: &Candidate) -> Option<String> {
 
 /// The record's steps run on one result: each output's picture by file,
 /// in the outputs' order. A script step is not run here.
-fn build_from(r: &Record, result: &Rgba) -> Result<Vec<(String, Rgba)>, String> {
+pub(crate) fn build_from(r: &Record, result: &Rgba) -> Result<Vec<(String, Rgba)>, String> {
     if r.steps.iter().any(|s| matches!(s, Step::Script { .. })) {
         return Err(
             "it has a script step, and a candidate is built by the closed steps only".to_owned(),
@@ -1442,6 +1442,29 @@ pub(crate) fn candidates(
     ))
 }
 
+/// The candidate of element `id` that `want` names: its sha256 or the
+/// start of it, or `rN` for its round.
+pub(crate) fn candidate_named<'a>(
+    all: &'a [Candidate],
+    id: &str,
+    want: &str,
+) -> Result<&'a Candidate> {
+    let hits: Vec<&Candidate> = all
+        .iter()
+        .filter(|c| c.sha256.starts_with(want) || format!("r{}", c.round) == want)
+        .collect();
+    match hits[..] {
+        [one] => Ok(one),
+        [] => {
+            bail!("element {id} has no candidate {want} (gp theme element candidates lists them)")
+        }
+        _ => bail!(
+            "{want} is the start of {} candidates' sha256: give more of it",
+            hits.len()
+        ),
+    }
+}
+
 /// `gp theme element approve`: one candidate's outputs into the theme and
 /// its call into the record's source. The outputs are built now, from the
 /// kept picture by the record's steps as they are, so what is written is
@@ -1458,17 +1481,7 @@ pub(crate) fn approve(
         bail!("element {id} has no candidate: `gp theme element generate` makes them");
     }
     let c = match candidate {
-        Some(want) => {
-            let hits: Vec<&Candidate> = all
-                .iter()
-                .filter(|c| c.sha256.starts_with(want) || format!("r{}", c.round) == want)
-                .collect();
-            match hits[..] {
-                [one] => one,
-                [] => bail!("element {id} has no candidate {want} (gp theme element candidates lists them)"),
-                _ => bail!("{want} is the start of {} candidates' sha256: give more of it", hits.len()),
-            }
-        }
+        Some(want) => candidate_named(&all, id, want)?,
         None => all
             .iter()
             .rev()
@@ -1638,7 +1651,7 @@ pub(crate) fn approve(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read as _, Write as _};
     use std::sync::mpsc::Receiver;
 
@@ -1684,7 +1697,7 @@ mod tests {
     /// text_to_image is a task that has succeeded at once, task N's output
     /// the N-th of `pictures` (round again past the last). Every request
     /// is said on the channel as `METHOD PATH`.
-    fn service(pictures: Vec<Vec<u8>>) -> (Client, Receiver<String>) {
+    pub(crate) fn service(pictures: Vec<Vec<u8>>) -> (Client, Receiver<String>) {
         let (client, said, _) = service_heard(pictures);
         (client, said)
     }
@@ -1817,6 +1830,7 @@ mod tests {
                 out: Vec::new(),
                 like: Some("art/barrel.png".into()),
                 outline: false,
+                shown_with: Vec::new(),
                 write: true,
                 src: Some(f.src.clone()),
                 theme_dir: Some(f.theme.clone()),
@@ -1928,6 +1942,7 @@ mod tests {
                 out: Vec::new(),
                 like: Some("art/barrel.png".into()),
                 outline: false,
+                shown_with: Vec::new(),
                 write: false,
                 src: Some(f.src.clone()),
                 theme_dir: Some(f.theme.clone()),
@@ -3162,6 +3177,7 @@ mod tests {
                     out: Vec::new(),
                     like: like.map(str::to_owned),
                     outline,
+                    shown_with: Vec::new(),
                     write: false,
                     src: Some(f.src.clone()),
                     theme_dir: Some(f.theme.clone()),
