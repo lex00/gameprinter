@@ -749,6 +749,16 @@ impl<O: Shows> Screens<O, Model> for Probe {
         );
     }
 
+    fn wants_frame_before_start(&self) -> bool {
+        self.art.board_art.is_some()
+    }
+
+    fn before_start(&mut self, before: &gp_sim::World) {
+        // The board's sprites on the start frame are the frame before's.
+        self.sprite_lag
+            .before_start(before.bodies.clone(), Vec::new());
+    }
+
     fn original_stepping(&mut self, original: &mut O) {
         // The frame about to be stepped is the next one.
         if gp_runtime::Runtime::frame(original) + 2 >= self.video_from {

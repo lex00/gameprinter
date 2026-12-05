@@ -3449,6 +3449,89 @@ fn a_present_path_loads_the_animation_not_the_world() {
     assert_eq!(seen.0[0].len(), 2);
 }
 
+/// A screen measure that asks for the original's frame before the start
+/// (`Screens::wants_frame_before_start`), and keeps what it is given.
+struct BeforeSeen {
+    wants: bool,
+    got: Vec<gp_sim::World>,
+}
+
+impl crate::lockstep::Screens<AsRam, Interp> for BeforeSeen {
+    fn model_changed(&mut self, _: &Interp, _: bool) {}
+    fn shots(
+        &mut self,
+        _: &AsRam,
+        _: &Interp,
+    ) -> Result<Option<(gp_present::raster::Frame, gp_present::raster::Frame)>, String> {
+        Ok(None)
+    }
+    fn options(&self) -> crate::screen::Options {
+        crate::screen::Options::default()
+    }
+    fn wants_frame_before_start(&self) -> bool {
+        self.wants
+    }
+    fn before_start(&mut self, before: &gp_sim::World) {
+        self.got.push(before.clone());
+    }
+}
+
+/// A run from a frame of the original (`from`) gives a screen measure
+/// that asks for it the original's frame just before, translated, once,
+/// at the start: a board whose sprites are a frame late draws the start's
+/// from it (row clip-frame-0-sprites-a-frame-ahead-at-a-loaded-start).
+/// One that doesn't ask gets nothing.
+#[test]
+fn a_run_from_a_frame_gives_the_screens_the_original_frame_before_it() {
+    let mapping = crate::mapping::Mapping::parse(RAM_MAPPING).unwrap();
+    let opts = crate::lockstep::Options {
+        mode: crate::lockstep::Mode::Free,
+        from: Some(10),
+        ..Default::default()
+    };
+    let translated = |frames: usize| {
+        let mut rt = load();
+        rt.step(&lockstep_input()[..frames]).unwrap();
+        // Over the power-on world, as a start's load translates it.
+        let base = gp_sim::World::power_on(rt.spec());
+        crate::translate::from_original(&AsRam(rt.clone()), rt.spec(), &base, &mapping)
+            .unwrap()
+            .world
+    };
+    for wants in [true, false] {
+        let mut model = load();
+        let spec = model.spec().clone();
+        let mut seen = BeforeSeen {
+            wants,
+            got: Vec::new(),
+        };
+        let out = crate::lockstep::lockstep_with(
+            &mut AsRam(load()),
+            &mut model,
+            &spec,
+            &mapping,
+            &lockstep_input(),
+            &opts,
+            Some(&mut seen),
+        )
+        .unwrap();
+        if !wants {
+            assert!(seen.got.is_empty());
+            continue;
+        }
+        let start = out.start.unwrap().original_frame;
+        assert_eq!(start, 10);
+        assert_eq!(seen.got.len(), 1, "once, at the start");
+        let before = translated(9);
+        assert_eq!(seen.got[0].bodies, before.bodies);
+        assert_ne!(
+            before.bodies,
+            translated(10).bodies,
+            "the hero moves on the start frame"
+        );
+    }
+}
+
 #[test]
 fn slots_with_a_stride_and_no_id_or_clock_read_each_slot_a_record_apart() {
     let text = SLOT_MAPPING
