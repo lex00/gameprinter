@@ -1216,10 +1216,20 @@ pub(crate) fn health_in(paths: &gp_evidence::Paths, games_dir: Option<&std::path
     let Some(game) = crate::trouble::loop_game(home, games_dir) else {
         return v;
     };
-    if crate::trouble::live_home(home) {
+    // Only the published gp files what it sees: a checkout's build behind
+    // main filed with its older rules (crate::trouble::health_files).
+    let exe = std::env::current_exe().unwrap_or_default();
+    let files = crate::trouble::health_files(home, &exe);
+    if crate::trouble::live_home(home) && files {
         let held = crate::github_checks::held(home);
         let now = gp_mcp::asks::now_ms();
         crate::trouble::health_seen(paths, &game, &problems, held.as_deref(), now);
+    }
+    if !files && let Some(l) = v["lines"].as_array_mut() {
+        l.push(json!(format!(
+            "OK       This gp ({}) is not the published one, so its check files no trouble: the published gp's checks do (gp serve's runner's, a gp_run's)",
+            exe.display()
+        )));
     }
     if let Ok(f) = crate::mechanic::session::queue_file(paths, &game) {
         let q = crate::mechanic::session::read_queue(&f);

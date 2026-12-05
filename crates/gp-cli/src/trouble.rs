@@ -8,7 +8,8 @@
 //! - health: a PROBLEM `gp loop health` prints in two checks a minute or
 //!   more apart (a card that failed, a row marked working with no worker, a
 //!   server on an old build). gp serve's runner runs the check every few
-//!   minutes, so a problem files itself even when no one runs it.
+//!   minutes, so a problem files itself even when no one runs it. Only the
+//!   published gp's check files (health_files).
 //! - hand: a fix made by hand while the runner goes: gp serve started again
 //!   after the one before it stopped, a row's status set from outside a
 //!   step.
@@ -529,6 +530,20 @@ pub(crate) fn live_home(home: &Path) -> bool {
     let h = canon(home);
     let tmp = canon(&std::env::temp_dir());
     !(h.starts_with(&tmp) || h.starts_with("/tmp") || h.starts_with("/private/tmp"))
+}
+
+/// Whether a health check run by the gp at `exe` files what it sees on
+/// `home`: when it is the published gp (`bin/gp`, its link followed), or
+/// none is published. A checkout's build (target/fastdev/gp, which a
+/// worker's shell runs its reads with) can be behind main, and its checks
+/// filed with its own older rules: one without trouble.cards sent a done
+/// row back to next for a card the row had already
+/// (trouble-card-failed-in-the-last-hour-fail-hook-86ec94).
+pub(crate) fn health_files(home: &Path, exe: &Path) -> bool {
+    let Ok(published) = fs::canonicalize(home.join("bin").join("gp")) else {
+        return true;
+    };
+    !published.is_file() || fs::canonicalize(exe).is_ok_and(|e| e == published)
 }
 
 /// The game the loop's own trouble is filed under when nothing names one:
@@ -1350,6 +1365,30 @@ mod tests {
         );
         assert_eq!(failed_card("gate.lock is held by process 12"), None);
         assert_eq!(failed_card(&failed("1-base")), Some("1-base".to_owned()));
+    }
+
+    /// A health check files trouble only when it is run by the published gp
+    /// (bin/gp, its link followed) or none is published: a checkout's build
+    /// behind main filed with its older rules and sent a done row back to
+    /// next for a card it had (trouble-card-failed-in-the-last-hour-fail-hook-86ec94).
+    #[test]
+    fn a_health_check_by_a_build_not_published_files_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let checkout = d.path().join("checkout/target/fastdev/gp");
+        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        fs::write(&checkout, "old build").unwrap();
+        assert!(health_files(&home, &checkout), "none is published");
+
+        let published = bin.join("gp-ab12cd34ef56");
+        fs::write(&published, "main's build").unwrap();
+        std::os::unix::fs::symlink("gp-ab12cd34ef56", bin.join("gp")).unwrap();
+        assert!(health_files(&home, &bin.join("gp")));
+        assert!(health_files(&home, &published));
+        assert!(!health_files(&home, &checkout), "a checkout's build");
+        assert!(!health_files(&home, &d.path().join("gone/gp")));
     }
 
     /// A done row that kept a card stays done when an older card's line,
