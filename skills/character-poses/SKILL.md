@@ -76,19 +76,19 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
    gp theme pose sheet agame alook Y01 Y02 Y03 Y04 Y05 Y06 Y07 -o poses.png
    ```
 
-   Each column has the original on top, the newest candidate under it, and the candidate at the game's size under both. Check each pose against its original for the same pose and limbs, his colours, his features, and nothing drawn that the game draws. `--all` gives a column for every candidate. A pose that is wrong (a blob on his face, another finish): make that cell again with words that name what went wrong, in a spec of that cell alone. It gets round 2 beside round 1.
+   Each column has the original on top, the newest candidate under it, and the candidate at the game's size under both. Check each pose against its original for the same pose and limbs, his colours, his features, and nothing drawn that the game draws. `--all` gives a column for every candidate. A pose that is wrong (a blob on his face, another finish): make that cell again once, with words that name what went wrong, in a spec of that cell alone. It gets round 2 beside round 1. Show the owner both rounds (`--all`) and let them pick: a round that fixes one thing and drifts in another is theirs to weigh (Last Call's dark-skinned old man: round 1's nose was pink, round 2's the right brown and a darker finish; the owner took round 2).
 
-7. Fit his newest candidates into COPY, so the game page shows them, with the command `gp theme pose make` printed last (`gp theme fit GAMEPATH --sheets RUN/sheets --large -o COPY --only CELL,CELL,...`). It says `--bank K` when the cells don't say their bank; a cell named `@K` fits under its own bank with no `--bank`. Work in COPY: no preview theme.
+7. Fit his newest candidates into COPY, so the game page shows them, with the command `gp theme pose make` printed last, every cell in one `--only` as a comma list (`gp theme fit GAMEPATH --sheets RUN/sheets --large -o COPY --only CELL,CELL,...`). It says `--bank K` when the cells don't say their bank; a cell named `@K` fits under its own bank with no `--bank`. Work in COPY: no preview theme.
 
-   Read the fit's lines for `kept PICTURE (CELL's; YOURCELL shares it)`: a part his pose shares with another character in the same bank (a drinking arm) keeps the other's picture. Tell the owner. The `pictures to make again` list and `make-again.json` are the theme's older cells, not his: leave them.
+   Then `grep -n 'shares it' COPY/theme/made-from.txt`: a line `kept PICTURE (CELL's; YOURCELL shares it)` is a part his pose shares with another pose, and the game draws the other's picture for it. Another character's (a drinking arm in the scowler's orange sleeve) is for the owner to know; one of his own (two poses with one body) is how the game draws him. The `pictures to make again` list and `make-again.json` are the theme's older cells, not his: leave them.
 
-8. Show the owner the sheet and the game page. They pick in the pose editor, or tell you which, or say to put them all in. To approve a picture they named, take its sha256 from the make's output (or `gp theme pose show`) and:
+8. Show the owner the sheet and the game page (`http://127.0.0.1:PORT/mechanic/GAME/?look=THEME`). They pick in the pose editor, or tell you which, or say to put them all in. To approve a picture they named you need its whole sha256; the make prints only its first 12 characters, and each candidate is `RUN/poses/CELL/SHA.png` (`ls -t RUN/poses/CELL/` lists the newest first; `original.png` is not one):
 
    ```sh
    curl -s -X POST "http://127.0.0.1:PORT/mechanic/GAME/api/poses/CELL/approve?look=THEME" -H 'content-type: application/json' -d '{"sha256":"SHA"}'
    ```
 
-   The reply has `"approved":true`. An approval fits the picked picture into COPY again and writes the record in RUN. Each approval also raises a card that runs on its own; it may fail at `ready` while your checkout has changes, and that is fine: step 9 lands it.
+   The reply has `"approved":true`; `{"error":"CELL has no such candidate"}` means the sha256 is not whole or not that cell's. An approval fits the picked picture into COPY again and writes the record in RUN. Each approval also raises a card that runs on its own; it may fail at `ready` while your checkout has changes, and that is fine: step 9 lands it.
 
 9. Land him in the games repo with a commit:
 
@@ -108,7 +108,7 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 - Seven poses were fitted with no `--bank` while their cells named no bank. The plain fit replaced the picture in every bank, and a later room's barrels and tap, drawn with the same codes, came out wrong. The command and APPROVE now refuse such a pose until a bank is said (GitHub issue 137).
 - The seven originals of one character were three different people, cut each in the bank the game showed its code in most. A pose is now cut in its character's bank, and `gp theme pose banks GAME THEME --write` gives each bank its own cells. Never make a second character on the first one's cells.
 - A burp pose came back in a flatter finish with a black blob on his nose (the owner: 'a strange object sticking out of his face'). Made again with words that said his nose is skin-coloured with nothing on it, it matched the rest.
-- An old man's drinking arm (customer 23 and 24 in bank 0) is also the curly-haired woman's: the fit kept hers, so he drinks with her arm. Say so to the owner (step 7).
+- An old man's drinking arm (customer 23 and 24) is another character's in its bank: the curly-haired woman's in bank 0, the scowler's in bank 1. The fit keeps theirs, so he drinks with their arm. Say so to the owner (step 7).
 - A thing the game draws inside a figure's sprite (a lever in the hand's picture) has no cell of its own. `gp theme pose part GAME THEME --sprite sprite-NAME-CODE --like CELL` says the cell it would add, and with `--write` adds it. APPROVE of it fits nothing into the theme: an element record takes the pick as `pose:CELL@SHA`.
 - `gp theme pose drift` reads a difference after any paid call until step 9 is done. That is expected.
 
