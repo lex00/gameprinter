@@ -489,10 +489,23 @@ export function renderPose(v) {
     const wordingIt = wording?.cell === v.cell && wording.slot === p.slot && !locked;
     bands.append(band(v, p, locked, wordingIt || bandOpen(slot, mem), keep(slot)));
   }
+  // A part the person left out for this pose stays a band of its own, its
+  // PUT BACK and EDIT FOR ALL in sight (owner 2026-12-04: a character left
+  // out went into the shut list below, and could be neither put back nor
+  // edited).
+  for (const x of (L.left_out ?? []).filter((x) => x.why === "off")) {
+    const name = layerName(x.key ?? x.slot);
+    const li = el("li", { className: "band left-out", data: { slot: x.slot, key: x.key ?? "", why: "off" } });
+    li.append(el("span", { className: "label", textContent: `${name} · LEFT OUT FOR THIS POSE` }), " ",
+      button("PUT BACK", () => void own(offChange(L, x.slot, false)), { className: "band-back", disabled: locked, title: locked ? "UNLOCK the pose to change its prompt" : `This pose sends ${name}'s words again. No call is made` }, "", "s"));
+    if (x.key) li.append(" ", button("EDIT FOR ALL", () => void openEditor(x.key, v.cell), { className: "band-edit", data: { key: x.key }, title: "Change this layer's words for every pose that uses it. Saving makes no call." }, "", "s"));
+    if (x.text) li.append(el("div", { className: "left-text", textContent: x.text }));
+    bands.append(li);
+  }
   root.append(bands);
 
-  // The shared parts this pose doesn't send.
-  const out = (L.left_out ?? []).filter((x) => x.why !== "empty");
+  // The shared parts this pose doesn't send for another reason.
+  const out = (L.left_out ?? []).filter((x) => x.why !== "empty" && x.why !== "off");
   if (out.length) {
     const ul = el("ul", { id: "pose-left-out" });
     for (const x of out) {
