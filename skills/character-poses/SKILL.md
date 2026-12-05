@@ -21,7 +21,7 @@ The approved recipes of older poses (the bartender's, the cowboy's) name look pi
 
 ## What you need
 
-- gp serve running for the home. The paid calls are made by that gp serve through the pose editor's GENERATE. With none running, `gp theme pose make` stops before it writes. Never start a second one.
+- gp serve running for the home, started with `GP_GAMES_DIR` set as below (it moves itself onto each newly published gp, and its own environment goes with it). The paid calls are made by that gp serve through the pose editor's GENERATE. With none running, `gp theme pose make` stops before it writes. Never start a second one.
 - The games checkout, named for every gp command: `export GP_GAMES_DIR=/path/to/games` (the folder gp serve was given as `--games`). Without it gp can't tell your ROM is the game's: `--banks` says there is no ROM, and a plain sheet draws stick figures for the originals and exits as if all were well.
 - Run gp itself (`gp ...`, or `./target/fastdev/gp` in a gameprinter checkout). There is no other way in.
 - The owner's yes for the cost: tell them the dry run's credits. A dry run needs none.
@@ -34,13 +34,15 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
    `gp theme pose banks GAME THEME` lists the cells that would take a colour bank and the new cells each other bank would get, and writes nothing. When it has something to do, show the list to the owner and run it again with `--write` after their yes. A cell that is there keeps its name and its work.
 
-   Every cell is in `RUN/sheets/sheets.json` with its `cell`, `label`, `pose` and `pictures`. A bank's cells carry it twice: their pictures are named `sprite-NAME@K`, and their `pose` ends in `, bank K` after the kit's name for the figure. So one figure's cells in bank 0 are the cells whose pose is that name with `, bank 0`:
+   Every cell is in `RUN/sheets/sheets.json` with its `cell`, `label`, `pose` and its sprites, under `pictures` (one sprite) or `parts` (a pose drawn with several: a drink). A bank's cells carry it twice: their sprites are named `sprite-NAME@K`, and their `pose` reads `KIT NAME FOR THE FIGURE, bank K: what the pose is`. Find the figure you were asked for by words of that kit name ("old long-nosed man"), then keep his bank's:
 
    ```sh
-   python3 -c "import json,sys; [print(c['cell'], c['pose'], c.get('pictures',[])[:1]) for s in json.load(open(sys.argv[1]))['sheets'] for c in s['cells'] if c['pose'].endswith(', bank 0')]" RUN/sheets/sheets.json
+   python3 -c "import json,sys; [print(c['cell'], c['pose'][:90], (c.get('pictures') or c.get('parts') or [])[:1]) for s in json.load(open(sys.argv[1]))['sheets'] for c in s['cells'] if sys.argv[2] in c['pose'] and ', bank '+sys.argv[3]+':' in c['pose']]" RUN/sheets/sheets.json "old long-nosed" 1
    ```
 
-   A cell's `pose` there is the kit's name, and may be another bank's character's words copied over: write his own (steps 2 and 3).
+   The words after the colon may be another bank's character's, copied over. Leave sheets.json as it is: his own words go in the spec (steps 2 and 3).
+
+   Name him by what tells him from the figure's other banks, as the theme does (Last Call names its guests by their hat: greyhat, bluehat, rusthat).
 
    Look at the originals in every bank before you write a word: `gp theme pose sheet GAME THEME CELL... --banks -o FILE.png` draws each cell once for each bank the board shows it in, under `BANK K`. A cell named `@K` is drawn in its own bank only. Pick the bank you were asked for and check that every cell of his is in it. `gp theme pose sheet GAME THEME CELL... -o FILE.png` shows each cell's original as the pose editor does. The grid image `sheets/sheet-NN.png` is a stick figure and tells you nothing; so is a sheet made without GP_GAMES_DIR.
 
@@ -62,11 +64,11 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
    gp theme pose make agame alook --character aguest --describe "He is ..." --spec poses.json --bank K --scene SCENE --dry-run
    ```
 
-   SCENE is where the game shows him: one of `RUN/prompts/scenes/*.toml`, the one the theme's finished poses of the same room name (`gp theme pose show GAME THEME CELL` of one prints its scene). A theme of one scene needs no `--scene`.
+   SCENE is where the game shows him: one of `RUN/prompts/scenes/*.toml`, the one the theme's finished poses of the same room name (`gp theme pose show GAME THEME CELL` of one of them prints its scene; a cell with no record yet has none to show). A theme of one scene needs no `--scene`.
 
    The dry run prints each cell's references, its prompt's length against the model's limit and its credits, then the first cell's whole prompt. It writes nothing and sends nothing. Read the prompt in full: it is what the call sends. Check that every cell says `sends orig, outline` and nothing more. It prints `would keep colour bank K for NAME` when it saves his bank. A `--bank` that differs from a cell's own `@K` is refused.
 
-5. Make the poses: the same command without `--dry-run`, with `--yes`, after the owner's yes for the cost. Four are made at a time. For each cell the command prints its state, the new candidate's sha256, its round and its outline score. The whole run is refused before anything is paid when a cell is approved, is being made, names a reference it does not send, has a prompt over the limit, or would send references that are not exactly the rule's.
+5. Make the poses: the same command without `--dry-run`, with `--yes`, after the owner's yes for the cost. Four are made at a time. For each cell the command prints its state, the new candidate's sha256, its round and its outline score. A cell `failed` with no reason ("the call ended and added no candidate") failed in gp serve: its reason is in gp serve's own output, the terminal or log it was started in. A failed call costs nothing (the ledger has no `ended` line for it), and the same command runs again as it is once the cause is fixed. `no lifted files` there means gp serve can't find the games checkout: it needs `GP_GAMES_DIR` in its own environment, set when it was started. The whole run is refused before anything is paid when a cell is approved, is being made, names a reference it does not send, has a prompt over the limit, or would send references that are not exactly the rule's.
 
 6. Build the sheet and look at it:
 
