@@ -94,6 +94,8 @@ pub(crate) fn whole_files(home: &Path, src: &Path) -> Vec<String> {
 pub(crate) struct Carried {
     /// The poses whose records come, by cell.
     pub(crate) records: Vec<String>,
+    /// Those of them the source has no record of yet: new approvals.
+    pub(crate) new: Vec<String>,
     /// The whole files that come, by their paths below the run folder.
     pub(crate) files: Vec<String>,
     /// The pictures that come into `kept/`, by sha256.
@@ -285,8 +287,12 @@ pub(crate) fn carry(home: &Path, src: &Path, skip: Option<&str>, new: bool, writ
         out.pictures.push(sha);
     }
     for r in records(home, src, skip, new) {
+        let fresh = pose::read(src, &r.cell).is_none();
+        if fresh {
+            out.new.push(r.cell.clone());
+        }
         if write {
-            if pose::read(src, &r.cell).is_none() {
+            if fresh {
                 // A new approval: the pose's own files beside its record.
                 let c = pose::safe(&r.cell);
                 for f in [
@@ -351,13 +357,18 @@ pub(crate) fn carry_whole(
 
 /// What [`land`] says of what comes: a line for each kind.
 fn land_lines(c: &Carried, would: bool) -> String {
-    let short = |s: &str| s.chars().take(12).collect::<String>();
     let verb = if would { "would carry" } else { "carries" };
     let mut t = String::new();
     for cell in &c.records {
-        t.push_str(&format!(
-            "{verb} the record of {cell}: approved with the same picture in both places, and the two records differ\n"
-        ));
+        if c.new.contains(cell) {
+            t.push_str(&format!(
+                "{verb} the record of {cell}: approved in the home, and new to the source\n"
+            ));
+        } else {
+            t.push_str(&format!(
+                "{verb} the record of {cell}: approved with the same picture in both places, and the two records differ\n"
+            ));
+        }
     }
     for f in &c.files {
         t.push_str(&format!(
@@ -366,8 +377,7 @@ fn land_lines(c: &Carried, would: bool) -> String {
     }
     for s in &c.pictures {
         t.push_str(&format!(
-            "{verb} kept/{}.png: a record of a pose approved in both places names it and the source lacks it\n",
-            short(s)
+            "{verb} kept/{s}.png: a record the landing carries names it and the source lacks it\n"
         ));
     }
     for l in &c.left {
@@ -527,6 +537,8 @@ mod tests {
 
         let c = carry(&home, &src, None, true, true).unwrap();
         assert_eq!(c.records, vec!["R09".to_owned()]);
+        assert_eq!(c.new, vec!["R09".to_owned()]);
+        assert!(land_lines(&c, false).contains("carries the record of R09: approved in the home, and new to the source\n"));
         assert_eq!(c.pictures, vec![sha.clone()]);
         assert!(pose::read(&src, "R09").is_some_and(|t| t.approved && t.picked == sha));
         assert_eq!(fs::read_to_string(src.join("poses/R09.candidates.jsonl")).unwrap(), "{\"round\":1}\n");
