@@ -210,6 +210,27 @@ pub const KEPT_TRIES: u64 = 3;
 /// How long after such a failure the runner runs the yes again.
 pub const KEPT_WAIT_MS: u64 = 60 * 1000;
 
+/// The words that end a gate's FAIL (ready) when the checkout it lands in
+/// holds uncommitted changes to files its patch changes too (gp-cli's
+/// gate::checkout_in_the_way says them).
+pub const CHECKOUT_IN_THE_WAY: &str =
+    "which the patch changes too: git merge --ff-only would refuse to land it there";
+
+/// How many times a yes that couldn't land is put back, by why it couldn't
+/// ([`not_the_patch`]): [`KEPT_TRIES`], or a day of minutes when the
+/// checkout holds uncommitted changes to the patch's files. Those are the
+/// person's work in progress, which they commit or set aside when they are
+/// done, and the gate's dry run promised the landing waits for them (row
+/// trouble-card-failed-in-the-last-hour-users-alex-981dc2: a pose
+/// approval's yes was used up four minutes into an edit of a theme file).
+pub fn kept_tries(why: &str) -> u64 {
+    if why.contains(CHECKOUT_IN_THE_WAY) {
+        24 * 60
+    } else {
+        KEPT_TRIES
+    }
+}
+
 /// Whether a yes put back after a failure outside its patch ([`keep_yes`])
 /// still waits its minute before the runner runs it again.
 pub fn kept_waits(v: &Value, now: u64) -> bool {
@@ -233,12 +254,12 @@ pub fn not_the_patch(out: &[u8]) -> Option<String> {
 /// Puts a yes back after its run failed for a cause outside its patch
 /// (`why`): state `yes` again, its count in `kept`, why in `kept_why`, and
 /// the runner runs it again from `kept_until_ms`, [`KEPT_WAIT_MS`] on. Ok
-/// (false), writing nothing, once it was put back [`KEPT_TRIES`] times: the
+/// (false), writing nothing, once it was put back [`kept_tries`] times: the
 /// failure then uses it, as any other does.
 pub fn keep_yes(home: &Path, id: &str, why: &str) -> Result<bool, String> {
     update(home, id, |v| {
         let n = v["kept"].as_u64().unwrap_or(0);
-        if n >= KEPT_TRIES {
+        if n >= kept_tries(why) {
             return Ok(false);
         }
         v["state"] = json!("yes");
@@ -898,7 +919,7 @@ pub fn end_dead_runs(home: &Path, live: impl Fn(&str) -> bool) -> Vec<String> {
             let err = std::fs::read(&err_f).unwrap_or_default();
             let (state, mut lines) = outcome(None, &said, &err);
             lines.push("(it ended while gp serve was stopped)".into());
-            set_ran(home, &id, state, &lines)
+            end_run(home, &id, state, &lines, &said).map(|_| ())
         } else {
             // Read again under the card's lock: a run that ended since it
             // was listed is left as it ended.
@@ -945,6 +966,58 @@ pub fn set_ran(home: &Path, id: &str, state: &str, lines: &[String]) -> Result<(
         v["ran"]["lines"] = json!(lines);
         Ok(())
     })
+}
+
+/// A gate's FAIL (phase `patch`) when its patch, applied or merged onto the
+/// tip, changes nothing there: the tip has its change already.
+pub const THERE_ALREADY: &str = "the patch changes nothing on the tip: it is there already";
+
+/// Why a card closes as landed when its gate found the patch on the tip
+/// already ([`THERE_ALREADY`]), the last of its `ran.lines`.
+pub const LANDED_BEFORE: &str =
+    "its change is on main already: the gate found its patch on the tip, changing nothing there";
+
+/// Whether a gate's output (`out`, its JSON) is the FAIL of a patch whose
+/// change is on the tip already ([`THERE_ALREADY`]).
+pub fn there_already(out: &[u8]) -> bool {
+    let v: Value = serde_json::from_slice(out).unwrap_or(Value::Null);
+    v["verdict"] == json!("FAIL")
+        && v["phase"] == json!("patch")
+        && v["why"] == json!(THERE_ALREADY)
+}
+
+/// Ends the runner's run of a yes as [`set_ran`] does, but a gate that
+/// failed only because its patch is on the tip already ([`there_already`])
+/// ends its card as landed by main, as [`settle_on_main`] does, with
+/// [`LANDED_BEFORE`] as its last line: the change the person said yes to is
+/// on main, and its row follows it as done (row
+/// trouble-card-failed-in-the-last-hour-fail-patch-076528: a pose approval
+/// card waited on uncommitted edits to its files in the games checkout,
+/// they were committed by hand, and its gate then failed, filed as
+/// trouble). Returns the state written.
+pub fn end_run(
+    home: &Path,
+    id: &str,
+    state: &'static str,
+    lines: &[String],
+    out: &[u8],
+) -> Result<&'static str, String> {
+    if state != "failed" || !there_already(out) {
+        return set_ran(home, id, state, lines).map(|()| state);
+    }
+    update(home, id, |v| {
+        let now = now_ms();
+        v["state"] = json!("used");
+        v["used_ms"] = json!(now);
+        v["ran"]["by"] = json!("main");
+        v["ran"]["state"] = json!("landed");
+        v["ran"]["done_ms"] = json!(now);
+        let mut all = lines.to_vec();
+        all.push(LANDED_BEFORE.to_owned());
+        v["ran"]["lines"] = json!(all);
+        Ok(())
+    })
+    .map(|()| "landed")
 }
 
 /// Why a card's run came to what it did: the last line of its `ran.lines`
@@ -2056,6 +2129,51 @@ mod tests {
         ));
     }
 
+    /// A gate card's run that failed only because its patch is on the tip
+    /// already ends landed by main, its row's why the last line, and not
+    /// failed; any other failure ends as it said (row
+    /// trouble-card-failed-in-the-last-hour-fail-patch-076528).
+    #[test]
+    fn a_gate_that_finds_its_patch_there_already_lands_its_card() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let now = now_ms();
+        for id in ["a-1", "b-2"] {
+            let ran = json!({"by": "runner", "state": "running", "at_ms": now - 1000});
+            let v = json!({"id": id, "made_ms": 1, "state": "running", "ran": ran});
+            write(home, &v).unwrap();
+        }
+        let line = format!("FAIL (patch): {THERE_ALREADY}");
+        let there = json!({"verdict": "FAIL", "phase": "patch", "why": THERE_ALREADY,
+            "lines": [line]})
+        .to_string();
+        let (state, mut lines) = outcome(Some(false), there.as_bytes(), b"");
+        assert_eq!(state, "failed");
+        lines.push("(ran in /games)".into());
+        assert_eq!(
+            end_run(home, "a-1", state, &lines, there.as_bytes()),
+            Ok("landed")
+        );
+        let a = read(home, "a-1").unwrap();
+        assert_eq!(a["state"], "used");
+        assert_eq!(a["ran"]["state"], "landed");
+        assert_eq!(a["ran"]["by"], "main");
+        assert_eq!(ran_why(&a).as_deref(), Some(LANDED_BEFORE));
+
+        let conflict = json!({"verdict": "FAIL", "phase": "patch",
+            "why": "a three-way merge conflicts in art.txt"})
+        .to_string();
+        assert!(!there_already(conflict.as_bytes()));
+        assert_eq!(
+            end_run(home, "b-2", "failed", &lines, conflict.as_bytes()),
+            Ok("failed")
+        );
+        let b = read(home, "b-2").unwrap();
+        assert_eq!(b["ran"]["state"], "failed");
+        assert_eq!(b["ran"]["by"], "runner");
+        assert!(!there_already(br#"{"verdict": "PASS", "commit": "abc"}"#));
+    }
+
     /// A yes left running by a server that is gone (or by this one, after
     /// it moved onto a new build) is a yes again, or ends as the JSON its
     /// command left says; one whose command still runs, one this server
@@ -2373,6 +2491,44 @@ mod tests {
         claim_for_runner(home, "k-1").unwrap();
         assert_eq!(keep_yes(home, "k-1", "still locked"), Ok(false));
         assert_eq!(read(home, "k-1").unwrap()["state"], "running");
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-users-alex-981dc2: a yes
+    /// whose gate couldn't land because the games checkout held uncommitted
+    /// changes to a file of its patch was used up after KEPT_TRIES minutes,
+    /// while the person was still at that file. It waits for them past
+    /// that, a minute at a time, up to a day; any other cause still stops
+    /// at KEPT_TRIES.
+    #[test]
+    fn a_yes_waits_on_a_checkout_with_the_patchs_files_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let v = json!({"id": "k-2", "made_ms": 1, "state": "yes",
+            "answered_ms": now_ms(), "command": "model gate"});
+        write(home, &v).unwrap();
+        let why = format!(
+            "/g has uncommitted changes to hilltop/themes/dusk/theme/made-from.txt, {CHECKOUT_IN_THE_WAY}"
+        );
+        let out = json!({"verdict": "FAIL", "phase": "ready", "not_the_patch": true, "why": why});
+        let why = not_the_patch(out.to_string().as_bytes()).unwrap();
+        for n in 1..=KEPT_TRIES * 10 {
+            claim_for_runner(home, "k-2").unwrap();
+            assert_eq!(keep_yes(home, "k-2", &why), Ok(true), "try {n}");
+            let a = read(home, "k-2").unwrap();
+            assert_eq!((&a["state"], &a["kept"]), (&json!("yes"), &json!(n)));
+            assert!(kept_waits(&a, now_ms()), "it waits its minute");
+        }
+        assert_eq!(kept_tries(&why), 24 * 60);
+        assert_eq!(kept_tries("git's index.lock is there"), KEPT_TRIES);
+        // A day of minutes on, the failure uses it.
+        update(home, "k-2", |v| {
+            v["kept"] = json!(kept_tries(&why));
+            Ok(())
+        })
+        .unwrap();
+        claim_for_runner(home, "k-2").unwrap();
+        assert_eq!(keep_yes(home, "k-2", &why), Ok(false));
+        assert_eq!(read(home, "k-2").unwrap()["state"], "running");
     }
 
     /// A run no one saw exit is judged by its JSON alone.

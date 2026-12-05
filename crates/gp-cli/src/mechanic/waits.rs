@@ -99,8 +99,8 @@ pub(crate) struct Cards {
     pub gp: Option<LoopGp>,
 }
 
-/// The gp the loop starts its workers on (gp serve's own build, which
-/// moves onto a newly published one only once nothing is at work), with
+/// The gp the loop starts its workers on (the published one,
+/// serve::runner::loop_gp), with
 /// gameprinter's checkout to tell which commits it holds
 /// (loop-gp-lags-tool-landings: a row woke on a tool landing while its
 /// worker's gp was built before it, so the work it waited for wasn't there).

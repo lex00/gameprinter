@@ -739,6 +739,14 @@ impl Screens<OriginalRuntime, Model> for Watch {
         self.probe.original_stepping(original);
     }
 
+    fn wants_frame_before_start(&self) -> bool {
+        Screens::<OriginalRuntime, Model>::wants_frame_before_start(&self.probe)
+    }
+
+    fn before_start(&mut self, before: &gp_sim::World) {
+        Screens::<OriginalRuntime, Model>::before_start(&mut self.probe, before);
+    }
+
     fn animation(&mut self, model: &Model, values: &[(String, i64)]) {
         Screens::<OriginalRuntime, Model>::animation(&mut self.probe, model, values);
     }

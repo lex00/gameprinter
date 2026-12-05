@@ -1608,7 +1608,10 @@ pub struct Companion {
 /// `board_sprite.gone_next` cleared ([`BoardArt::own_frame`]): so a hook
 /// that sets it on a loaded state shows the objects on that frame and
 /// hides them on the next, as the board does when the game empties them
-/// as the loaded frame ends.
+/// as the loaded frame ends. A loaded state whose frame before is known
+/// (a clip's start, the original's frame before it translated) is told it
+/// first ([`SpriteLag::before_start`]) and draws its sprites from it as
+/// the next frame does from its frame before.
 #[derive(Debug, Default)]
 pub struct SpriteLag {
     /// The last frame seen, its bodies and which of them it showed.
@@ -1621,9 +1624,23 @@ pub struct SpriteLag {
     /// them), so the lagged bodies keep the indices of the frame's own; a
     /// painter kept by the lagged bodies drops the same ([`Self::dropped`]).
     dropped: Vec<usize>,
+    /// The frame before a loaded start, given by [`Self::before_start`]:
+    /// its bodies and which it showed, the frame before of the next frame
+    /// seen that isn't the last one's next.
+    start: Option<(Vec<gp_sim::world::Body>, Vec<bool>)>,
 }
 
 impl SpriteLag {
+    /// The frame before a loaded state's, its bodies and which of them it
+    /// showed (the original's frame before a clip's start, translated): the
+    /// next frame seen that doesn't follow the last one draws its sprites
+    /// from these, as the board draws the loaded frame's from the objects
+    /// its sprite RAM was given a frame before, in place of the frame's own
+    /// (row clip-frame-0-sprites-a-frame-ahead-at-a-loaded-start).
+    pub fn before_start(&mut self, bodies: Vec<gp_sim::world::Body>, shown: Vec<bool>) {
+        self.start = Some((bodies, shown));
+    }
+
     /// The bodies the last frame seen dropped as it started ([`SpriteLag`]),
     /// by their index in the frame before; empty on most frames.
     #[must_use]
@@ -1643,10 +1660,11 @@ impl SpriteLag {
     ) -> Option<(World, Vec<bool>)> {
         let seen = self.now.as_ref().map(|n| n.0);
         if seen != Some(w.frame) {
+            let start = self.start.take();
             self.before = if seen.is_some_and(|f| f + 1 == w.frame) {
                 self.now.take()
             } else {
-                None
+                start.map(|(bodies, shown)| (w.frame.wrapping_sub(1), bodies, shown))
             };
             self.dropped.clear();
             if let (Some((_, bodies, shown)), Some(&(spawns, at_least))) =
@@ -2999,6 +3017,54 @@ y = 191
         assert!(lag.lagged(&art, &f10, &[false]).is_none());
         let (lw, shown) = lag.lagged(&art, &f11, &[true]).unwrap();
         assert_eq!((lw.bodies[0].x, shown), (f10.bodies[0].x, vec![false]));
+    }
+
+    /// A loaded start told its frame before (row
+    /// clip-frame-0-sprites-a-frame-ahead-at-a-loaded-start) draws its
+    /// sprites from it, as the board's sprite RAM holds them on the loaded
+    /// frame, and goes on a frame late from there; told nothing, it draws
+    /// its own. The frame before is used once: a later jump draws its own.
+    #[test]
+    fn a_loaded_start_told_its_frame_before_draws_that_frames_sprites() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let model = Model::parse(MODEL).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        let mut w = World::power_on(&spec);
+        w.bodies.push(gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(53),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            ext: [0, 0x0203, 0, 0],
+            ..Default::default()
+        });
+        let at = |x: i64, frame: u64| {
+            let mut w = w.clone();
+            w.frame = frame;
+            w.bodies[0].x = gp_sim::Fx::from_int(x);
+            w
+        };
+        let (f9, f10, f11, f40) = (at(53, 9), at(93, 10), at(133, 11), at(173, 40));
+        let mut lag = SpriteLag::default();
+        lag.before_start(f9.bodies.clone(), vec![true]);
+        let (lw, shown) = lag.lagged(&art, &f10, &[true]).unwrap();
+        assert_eq!((lw.bodies[0].x, shown), (f9.bodies[0].x, vec![true]));
+        // The same frame again draws the same; the next, the start's own.
+        let (lw, _) = lag.lagged(&art, &f10, &[true]).unwrap();
+        assert_eq!(lw.bodies[0].x, f9.bodies[0].x);
+        let (lw, _) = lag.lagged(&art, &f11, &[true]).unwrap();
+        assert_eq!(lw.bodies[0].x, f10.bodies[0].x);
+        // Drawn: the lagged world, or None for the frame's own.
+        let drawn = |lag: &mut SpriteLag, w: &World| {
+            lag.lagged(&art, w, &[true])
+                .map_or(w.bodies[0].x, |(l, _)| l.bodies[0].x)
+        };
+        // A jump with nothing told: its own bodies.
+        assert_eq!(drawn(&mut lag, &f40), f40.bodies[0].x);
+        // Told nothing at a start: its own, as before.
+        assert_eq!(drawn(&mut SpriteLag::default(), &f10), f10.bodies[0].x);
     }
 
     /// The same made-up scene drawn twice: once with its positions the

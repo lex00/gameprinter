@@ -693,7 +693,50 @@ fn a_theme_scan_compares_with_the_game_s_roms_only_when_asked() {
     assert_eq!(o.exit, 0, "{}", o.text);
     let o = super::run(&theme, &[], &[], &paths).unwrap();
     assert_eq!(o.exit, 0, "{}", o.text);
-    assert!(!o.text.contains("no longer matches"), "{}", o.text);
+    assert!(!o.text.contains("matches nothing now"), "{}", o.text);
+}
+
+/// A reviewed match that the theme no longer holds (the numbers taken out,
+/// or a match near ALPHA faded as the file grew) excuses nothing: the scan
+/// with the game's ROMs passes and says the entry matches nothing
+/// (trouble-card-failed-in-the-last-hour-fail-hook-b956da).
+#[test]
+fn a_reviewed_match_that_fades_away_does_not_fail_the_scan() {
+    let d = tempfile::tempdir().unwrap();
+    made_up_package(d.path(), None, false);
+    let theme = d.path().join("dusk");
+    write(
+        &theme.join("package.toml"),
+        "[package]\nname = \"test/dusk\"\nversion = \"0.1.0\"\nkind = \"content\"\nfor_games = [\"test/made-up\"]\n",
+    );
+    let vals: Vec<String> = TABLE.iter().map(u8::to_string).collect();
+    write(
+        &theme.join("look.toml"),
+        &format!("t = [{}]\n", vals.join(", ")),
+    );
+    let paths = gp_evidence::Paths {
+        home: d.path().join("home"),
+        store: d.path().join("home/store"),
+        roms: d.path().join("roms"),
+    };
+    let o = super::run_with(&theme, &[], &[], &paths, true).unwrap();
+    assert_eq!(o.exit, 1, "{}", o.text);
+    let entries: Vec<String> = o.json["parts"][0]["rewrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["key"].as_str())
+        .map(|k| format!("[[reviewed]]\nkey = {k:?}\nwhy = \"a room's tile numbers\"\n"))
+        .collect();
+    assert!(!entries.is_empty(), "{}", o.text);
+    write(&theme.join("scan-reviewed.toml"), &entries.join("\n"));
+
+    // The numbers are gone; the entry stays.
+    write(&theme.join("look.toml"), "t = [7]\n");
+    let o = super::run_with(&theme, &[], &[], &paths, true).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert!(o.text.contains("complete: yes"), "{}", o.text);
+    assert!(o.text.contains("matches nothing now"), "{}", o.text);
 }
 
 #[test]

@@ -8,7 +8,8 @@
 //! - health: a PROBLEM `gp loop health` prints in two checks a minute or
 //!   more apart (a card that failed, a row marked working with no worker, a
 //!   server on an old build). gp serve's runner runs the check every few
-//!   minutes, so a problem files itself even when no one runs it.
+//!   minutes, so a problem files itself even when no one runs it. Only the
+//!   published gp's check files (health_files).
 //! - hand: a fix made by hand while the runner goes: gp serve started again
 //!   after the one before it stopped, a row's status set from outside a
 //!   step.
@@ -21,7 +22,8 @@
 //! count (`trouble.count`, `trouble.last_ms`) and leaves the note as it is
 //! (the note is in the row's step key: crate::steps). A row the trouble
 //! comes back to after it was done goes back to next; one put out of scope
-//! stays so. A row parked in line goes back to next when the commits its
+//! stays so, and so does one whose trouble names a failed card it has had
+//! already (that line prints for an hour, fixed or not). A row parked in line goes back to next when the commits its
 //! trouble names change (a newer push failing the same way), and a health
 //! row whose problem two checks a minute apart no longer print is set done.
 //! A row whose patch is handed in to the train stays in line through both,
@@ -212,6 +214,7 @@ fn file_rows(
     );
     let k = key_named(what, &names);
     let at = commits(what);
+    let card = failed_card(what);
     // Trouble that comes back to an archived row brings the row back.
     if !q.iter().any(|r| of_cause(r, &k, &names))
         && let Some(r) =
@@ -230,7 +233,14 @@ fn file_rows(
             // Its patch is on the train: it waits there, not for a worker.
             r["status"] = json!("in line");
         }
-        let back = done && !waits;
+        // A card's failure the row has had already is still printed for its
+        // hour, fixed or not, and so is an older card's that failed the same
+        // way: only a newer card's failure brings a done row back.
+        let old = card.as_ref().is_some_and(|c| !newer_card(r, c));
+        if let Some(c) = &card {
+            add_card(r, c);
+        }
+        let back = done && !waits && !old;
         if back {
             r["status"] = json!("next");
             r["trouble"]["came_back"] = json!(now);
@@ -272,9 +282,83 @@ fn file_rows(
             "commits": at,
         },
     });
+    if let Some(c) = &card {
+        add_card(&mut r, c);
+    }
     mark_for_train(&mut r, train.as_deref());
     q.push(r);
     Ok(json!({"row": row, "added": true, "count": 1, "came_back": false}))
+}
+
+/// How many of the cards a row's trouble named it keeps (`trouble.cards`),
+/// newest last.
+const CARDS_KEPT: usize = 20;
+
+/// The card a "Card ID failed in the last hour: ..." line of gp loop
+/// health names (crate::loop_cmd's failed_card_problem). The key leaves the
+/// id out, so this is how a row tells the failure it has had from a newer
+/// one (row trouble-done-card-failure-row-reopened-by-its-last-hour-line: a
+/// row set done once its card's fix landed went back to next while the
+/// line still printed, and took a worker run for nothing).
+fn failed_card(what: &str) -> Option<String> {
+    let id = what
+        .trim_start()
+        .strip_prefix("Card ")?
+        .split_once(" failed in the last hour")?
+        .0
+        .trim();
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_owned())
+}
+
+/// Whether the row's trouble has named card `id` before.
+fn had_card(r: &Value, id: &str) -> bool {
+    r["trouble"]["cards"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|c| c == id))
+}
+
+/// When card `id` was made, in ms: a card's id is its made-at ms, `-` and
+/// eight hex digits of its key (gp_mcp::asks::make).
+fn card_made_ms(id: &str) -> Option<u64> {
+    id.split_once('-')?.0.parse().ok()
+}
+
+/// Whether card `id` is newer than every card the row's trouble named: not
+/// one of them, and made after the newest of them. An older card failing
+/// the same way is not, for its line prints for its hour as the newer one's
+/// does (row trouble-done-row-reopened-by-an-older-cards-last-hour-line: a
+/// done row that kept a card came back for the line of a card made before
+/// it). With no made-at time to go by, any card it hasn't had is newer.
+fn newer_card(r: &Value, id: &str) -> bool {
+    if had_card(r, id) {
+        return false;
+    }
+    let newest = r["trouble"]["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str().and_then(card_made_ms))
+        .max();
+    match (card_made_ms(id), newest) {
+        (Some(made), Some(newest)) => made > newest,
+        _ => true,
+    }
+}
+
+/// Card `id` added to the row's `trouble.cards`, once, the oldest dropped
+/// past [`CARDS_KEPT`].
+fn add_card(r: &mut Value, id: &str) {
+    if had_card(r, id) {
+        return;
+    }
+    let mut cards: Vec<Value> = r["trouble"]["cards"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    cards.push(json!(id));
+    let over = cards.len().saturating_sub(CARDS_KEPT);
+    cards.drain(..over);
+    r["trouble"]["cards"] = json!(cards);
 }
 
 /// What would measure a trouble row of kind `kind`, written on it as it is
@@ -446,6 +530,20 @@ pub(crate) fn live_home(home: &Path) -> bool {
     let h = canon(home);
     let tmp = canon(&std::env::temp_dir());
     !(h.starts_with(&tmp) || h.starts_with("/tmp") || h.starts_with("/private/tmp"))
+}
+
+/// Whether a health check run by the gp at `exe` files what it sees on
+/// `home`: when it is the published gp (`bin/gp`, its link followed), or
+/// none is published. A checkout's build (target/fastdev/gp, which a
+/// worker's shell runs its reads with) can be behind main, and its checks
+/// filed with its own older rules: one without trouble.cards sent a done
+/// row back to next for a card the row had already
+/// (trouble-card-failed-in-the-last-hour-fail-hook-86ec94).
+pub(crate) fn health_files(home: &Path, exe: &Path) -> bool {
+    let Ok(published) = fs::canonicalize(home.join("bin").join("gp")) else {
+        return true;
+    };
+    !published.is_file() || fs::canonicalize(exe).is_ok_and(|e| e == published)
 }
 
 /// The game the loop's own trouble is filed under when nothing names one:
@@ -1201,6 +1299,146 @@ mod tests {
         let back = file_it("the page polled a row that wasn't there", Kind::Page, 8000);
         assert_eq!(back["came_back"], json!(true));
         assert_eq!(row_of(&back)["iterating"], "the owner tries it by hand");
+    }
+
+    /// A health row for a card that failed, set done once its fix landed,
+    /// stays done while the same card's line goes on printing for its hour;
+    /// a newer card failing the same way brings it back, and that card's
+    /// line again after it is done again doesn't (row
+    /// trouble-done-card-failure-row-reopened-by-its-last-hour-line).
+    #[test]
+    fn a_done_card_failure_stays_done_through_its_hour() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = "hilltop";
+        let f = queue_file(&p, g).unwrap();
+        let failed = |card: &str| {
+            format!("Card {card} failed in the last hour: FAIL (patch): a conflict in art.txt")
+        };
+        let file_it = |what: &str, now: u64| {
+            file(
+                &p,
+                &Trouble {
+                    game: g,
+                    kind: Kind::Health,
+                    what,
+                    from: "gp loop health, in two checks in a row",
+                },
+                now,
+            )
+            .unwrap()
+        };
+        let set_done = || {
+            let mut q = read_queue(&f);
+            q[0]["status"] = json!("done");
+            write_queue(&f, &q).unwrap();
+        };
+        assert_eq!(file_it(&failed("ab12cd"), 1000)["added"], json!(true));
+        set_done();
+        let again = file_it(&failed("ab12cd"), 200_000);
+        assert_eq!(again["came_back"], json!(false));
+        assert_eq!(again["count"], json!(2));
+        assert_eq!(read_queue(&f)[0]["status"], "done", "the same card's line");
+
+        let newer = file_it(&failed("ef34ab"), 300_000);
+        assert_eq!(newer["came_back"], json!(true), "a newer card's failure");
+        assert_eq!(read_queue(&f)[0]["status"], "next");
+        assert_eq!(
+            read_queue(&f)[0]["trouble"]["cards"],
+            json!(["ab12cd", "ef34ab"])
+        );
+
+        set_done();
+        for card in ["ab12cd", "ef34ab"] {
+            assert_eq!(file_it(&failed(card), 400_000)["came_back"], json!(false));
+        }
+        assert_eq!(read_queue(&f)[0]["status"], "done");
+
+        // A row filed with no cards kept, or trouble that names no card,
+        // comes back as before.
+        let mut q = read_queue(&f);
+        q[0]["trouble"].as_object_mut().unwrap().remove("cards");
+        write_queue(&f, &q).unwrap();
+        assert_eq!(
+            file_it(&failed("ab12cd"), 500_000)["came_back"],
+            json!(true)
+        );
+        assert_eq!(failed_card("gate.lock is held by process 12"), None);
+        assert_eq!(failed_card(&failed("1-base")), Some("1-base".to_owned()));
+    }
+
+    /// A health check files trouble only when it is run by the published gp
+    /// (bin/gp, its link followed) or none is published: a checkout's build
+    /// behind main filed with its older rules and sent a done row back to
+    /// next for a card it had (trouble-card-failed-in-the-last-hour-fail-hook-86ec94).
+    #[test]
+    fn a_health_check_by_a_build_not_published_files_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let checkout = d.path().join("checkout/target/fastdev/gp");
+        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        fs::write(&checkout, "old build").unwrap();
+        assert!(health_files(&home, &checkout), "none is published");
+
+        let published = bin.join("gp-ab12cd34ef56");
+        fs::write(&published, "main's build").unwrap();
+        std::os::unix::fs::symlink("gp-ab12cd34ef56", bin.join("gp")).unwrap();
+        assert!(health_files(&home, &bin.join("gp")));
+        assert!(health_files(&home, &published));
+        assert!(!health_files(&home, &checkout), "a checkout's build");
+        assert!(!health_files(&home, &d.path().join("gone/gp")));
+    }
+
+    /// A done row that kept a card stays done when an older card's line,
+    /// failed the same way, is filed; a card made after the newest it kept
+    /// still brings it back (row
+    /// trouble-done-row-reopened-by-an-older-cards-last-hour-line).
+    #[test]
+    fn an_older_cards_failure_leaves_a_done_row_done() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = "rooftop";
+        let f = queue_file(&p, g).unwrap();
+        let failed = |card: &str| {
+            format!("Card {card} failed in the last hour: FAIL (hook): the commit hook refused it")
+        };
+        let file_it = |what: &str, now: u64| {
+            file(
+                &p,
+                &Trouble {
+                    game: g,
+                    kind: Kind::Health,
+                    what,
+                    from: "gp loop health, in two checks in a row",
+                },
+                now,
+            )
+            .unwrap()
+        };
+        let set_done = || {
+            let mut q = read_queue(&f);
+            q[0]["status"] = json!("done");
+            write_queue(&f, &q).unwrap();
+        };
+        assert_eq!(
+            file_it(&failed("1796452153189-46ec31c4"), 1000)["added"],
+            json!(true)
+        );
+        set_done();
+        let older = file_it(&failed("1796451227036-d5eb7366"), 2000);
+        assert_eq!(older["came_back"], json!(false), "an older card's line");
+        assert_eq!(read_queue(&f)[0]["status"], "done");
+        assert_eq!(
+            read_queue(&f)[0]["trouble"]["cards"],
+            json!(["1796452153189-46ec31c4", "1796451227036-d5eb7366"])
+        );
+
+        let newer = file_it(&failed("1796452999000-0a1b2c3d"), 3000);
+        assert_eq!(newer["came_back"], json!(true), "a newer card's line");
+        assert_eq!(read_queue(&f)[0]["status"], "next");
+        assert_eq!(card_made_ms("ab12cd"), None);
     }
 
     /// A start after a server that stopped within the hour is a restart; a

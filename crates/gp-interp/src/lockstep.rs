@@ -116,6 +116,20 @@ pub trait Screens<O, M> {
     /// path, in whole numbers), for the model's presentation to start
     /// where the original's is. Nothing by default.
     fn animation(&mut self, _model: &M, _values: &[(String, i64)]) {}
+    /// Whether [`Screens::before_start`] is wanted: translating the
+    /// original's frame before the start costs a translation, and a
+    /// picture with no sprite lag has no use for it. No by default.
+    fn wants_frame_before_start(&self) -> bool {
+        false
+    }
+    /// At a start from the original's state (`Options::from`), after its
+    /// load and before its pictures: the original's frame just before the
+    /// start, translated into the model's world as the start's is. A board
+    /// whose sprites are a frame late draws the start's sprites from it,
+    /// as the original's own sprite RAM holds them (row
+    /// clip-frame-0-sprites-a-frame-ahead-at-a-loaded-start). Not given
+    /// when the frame before wasn't a compared frame's or didn't translate.
+    fn before_start(&mut self, _before: &World) {}
 }
 
 /// The original's values of the mapping's `present.` fields, by path.
@@ -887,6 +901,10 @@ fn run<O: Runtime, M: QueryValues>(
     let mut apart = vec![false; mapping.fields.len()];
     let mut body_apart: Vec<bool> = Vec::new();
     let mut measure = Measure::new(out.screen.take());
+    // The original's frame just before `opts.from`, translated, with its
+    // frame: for the screens' sprite lag at the start
+    // ([`Screens::before_start`]).
+    let mut before_start: Option<(u64, World)> = None;
     let mut check = |out: &mut Lockstep,
                      original: &O,
                      model: &mut M,
@@ -897,6 +915,19 @@ fn run<O: Runtime, M: QueryValues>(
         let of = original.frame();
         if let Some(from) = opts.from {
             if of < from {
+                if of + 1 == from
+                    && out.start.is_none()
+                    && screens
+                        .as_deref()
+                        .is_some_and(|sc| sc.wants_frame_before_start())
+                {
+                    let mut base = World::power_on(spec);
+                    base.frame = model.frame();
+                    // A frame the mapping can't translate gives none.
+                    before_start = translate::from_original(original, spec, &base, full)
+                        .ok()
+                        .map(|t| (of, t.world));
+                }
                 return Ok(());
             }
             if out.start.is_none() {
@@ -915,6 +946,11 @@ fn run<O: Runtime, M: QueryValues>(
                 if let Some(sc) = screens.as_deref_mut() {
                     sc.model_changed(model, true);
                     sc.animation(model, &animation_of(original, full)?);
+                    // Only the frame right before this one: a start that
+                    // came later (`from` not a compared frame) has none.
+                    if let Some((_, w)) = before_start.take().filter(|(f, _)| f + 1 == of) {
+                        sc.before_start(&w);
+                    }
                 }
                 out.start = Some(Start {
                     frame: model.frame(),

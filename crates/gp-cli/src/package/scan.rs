@@ -716,12 +716,17 @@ impl Report {
         }
         why.extend(problems.iter().cloned());
         // A reviewed match can only be seen missing when every ROM was read,
-        // and some was: a theme scanned without --game-roms names none.
+        // and some was: a theme scanned without --game-roms names none. One
+        // that matches nothing excuses nothing, so it is said and doesn't
+        // fail the scan: a match near ALPHA fades as the file around it
+        // grows, and a commit that only adds to the file was refused for it
+        // (trouble-card-failed-in-the-last-hour-fail-hook-b956da).
         if not.is_empty() && !self.entries.is_empty() {
             for k in self.parts.iter().flat_map(|p| &p.stale) {
-                why.push(format!(
-                    "{REVIEWED_FILE} lists {k}, which no longer matches"
-                ));
+                let _ = write!(
+                    text,
+                    "\n{REVIEWED_FILE} lists {k}, which matches nothing now: it excuses nothing, and its owner may take it out"
+                );
             }
         }
         let failed = !why.is_empty();

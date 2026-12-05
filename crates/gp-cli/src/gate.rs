@@ -1547,9 +1547,10 @@ fn checkout_in_the_way(
         return None;
     }
     Some(format!(
-        "{} has uncommitted changes to {}, which the patch changes too: git merge --ff-only would refuse to land it there",
+        "{} has uncommitted changes to {}, {}",
         at.display(),
-        dirty.join(", ")
+        dirty.join(", "),
+        gp_mcp::asks::CHECKOUT_IN_THE_WAY
     ))
 }
 
@@ -1631,9 +1632,10 @@ pub(crate) fn apply(tree: &Path, diff: &Path) -> std::result::Result<(), String>
 /// apply as it is. A merge's conflicts are resolved where a file has a rule
 /// (docs/gate.md, "Patch"): a generated file takes the tip's side, to be
 /// written again; an append-only file keeps both sides' added rows; a
-/// game's model.toml or fidelity.toml merges through its canonical text.
-/// A conflict anywhere else fails, naming the files, with the tree left
-/// clean.
+/// game's model.toml or fidelity.toml merges through its canonical text;
+/// any file whose tip side holds the patch's change already takes the
+/// tip's side ([`resolve_held`]). A conflict anywhere else fails, naming
+/// the files, with the tree left clean.
 ///
 /// A picture kept in Git LFS comes in a patch as its pointer (gate_lfs.rs,
 /// GitHub issue 127). A patch whose pointer names a picture the LFS store
@@ -1714,6 +1716,10 @@ fn merged_how(unmerged: &str) -> String {
             how.push(format!("{f} written again"));
         } else if canonical_file(f) {
             how.push(format!("{f} through its canonical form"));
+        } else {
+            how.push(format!(
+                "{f} as the tip has it, which holds the patch's lines already"
+            ));
         }
     }
     how.join(", ")
@@ -1770,7 +1776,64 @@ fn resolve_conflicts(tree: &Path) -> Vec<String> {
         !(crate::gate_append::APPEND_ONLY.contains(&f.as_str()) && resolve_append_only(tree, f))
     });
     left.retain(|f| !(canonical_file(f) && resolve_canonical(tree, f)));
+    left.retain(|f| !resolve_held(tree, f));
     left
+}
+
+/// Takes the tip's side of conflicted file `f` when it holds the patch's
+/// change already: every line the patch adds to it, and none it takes
+/// out. The same change landed on the tip another way, laid out otherwise
+/// (row trouble-card-failed-in-the-last-hour-fail-patch-cfbfe0: a card's
+/// picture lines were committed by hand, each under a comment, before the
+/// card ran, and its merge failed on them while the records it brought
+/// beside them were lost). False when a side can't be read or the tip
+/// lacks a line of the patch's.
+///
+/// In a theme's made-from.txt a `placed NAME with FIGURE...` line counts
+/// by its name alone ([`held_line`]): the figures a copy is held to are
+/// the fit's to write again, and the tip's later ones stand (row
+/// trouble-card-failed-in-the-last-hour-fail-patch-b33db4).
+fn resolve_held(tree: &Path, f: &str) -> bool {
+    let stage = |n: u8| git(tree, &["show", &format!(":{n}:{f}")]).ok();
+    // A file both sides added has no base.
+    let base = stage(1).unwrap_or_default();
+    let (Some(ours), Some(theirs)) = (stage(2), stage(3)) else {
+        return false;
+    };
+    // Lines are counted, so a line the patch adds that the file has
+    // elsewhere already (a closing brace) must be there once more.
+    let count = |t: &str| {
+        let mut n: std::collections::BTreeMap<String, usize> = Default::default();
+        for l in t.lines() {
+            *n.entry(held_line(f, l)).or_default() += 1;
+        }
+        n
+    };
+    let (base, ours, theirs) = (count(&base), count(&ours), count(&theirs));
+    let n = |m: &std::collections::BTreeMap<String, usize>, l: &str| m.get(l).copied().unwrap_or(0);
+    let added = theirs
+        .iter()
+        .filter(|(l, k)| **k > n(&base, l))
+        .all(|(l, k)| n(&ours, l) >= *k);
+    let removed = base
+        .iter()
+        .filter(|(l, k)| n(&theirs, l) < **k)
+        .all(|(l, _)| n(&ours, l) <= n(&theirs, l));
+    added
+        && removed
+        && git(tree, &["checkout", "--ours", "--", f]).is_ok()
+        && git(tree, &["add", "--", f]).is_ok()
+}
+
+/// Line `l` of conflicted file `f` as [`resolve_held`] counts it: in a
+/// made-from.txt, a `placed NAME with FIGURE...` line is `placed NAME
+/// with`, whatever figures it names; any other line is itself.
+fn held_line(f: &str, l: &str) -> String {
+    let made_from = f == "made-from.txt" || f.ends_with("/made-from.txt");
+    match l.split_whitespace().collect::<Vec<_>>()[..] {
+        ["placed", name, "with", ..] if made_from => format!("placed {name} with"),
+        _ => l.to_owned(),
+    }
 }
 
 /// Whether `f` is a game's model.toml or fidelity.toml (`GAME/model.toml`
@@ -2165,10 +2228,9 @@ fn stage_item(
         .map(str::to_owned)
         .collect();
     if files.is_empty() {
-        return Ok(Err((
-            "the patch changes nothing on the tip: it is there already".into(),
-            "patch",
-        )));
+        // gp serve's runner ends a card on this FAIL as landed by main
+        // (gp_mcp::asks::end_run).
+        return Ok(Err((gp_mcp::asks::THERE_ALREADY.into(), "patch")));
     }
     if let Some(f) = files.iter().find(|f| !f.starts_with(&format!("{rel}/"))) {
         return Ok(Err((
@@ -5875,6 +5937,138 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("CLI.md")).unwrap(), "a\nb\n");
     }
 
+    /// Row trouble-card-failed-in-the-last-hour-fail-patch-cfbfe0: a patch
+    /// adds picture lines to a theme's list and a record beside it, and the
+    /// same lines land on the tip first, laid out with a comment over each.
+    /// The list conflicts, but the tip holds the patch's lines: it keeps the
+    /// tip's side and the record comes in. A line the tip lacks, or one it
+    /// has only as often as before the patch, is still a conflict.
+    #[test]
+    fn a_conflict_the_tip_holds_already_is_no_conflict() {
+        let setup = |landed: &str| {
+            let (t, _) = repo_with_patch();
+            let d = t.path().to_path_buf();
+            let g = |args: &[&str]| git(&d, args).unwrap();
+            fs::create_dir_all(d.join("rooftop/theme")).unwrap();
+            let list = d.join("rooftop/theme/art.txt");
+            fs::write(&list, "pic a a.png\npic z z.png\n").unwrap();
+            g(&["add", "-A"]);
+            g(&["commit", "-q", "-m", "list"]);
+            fs::write(
+                &list,
+                "pic a a.png\npic z z.png\npic b b.png\npic c c.png\n",
+            )
+            .unwrap();
+            fs::write(d.join("rooftop/theme/b.json"), "{}\n").unwrap();
+            g(&["add", "-A"]);
+            let diff = g(&["diff", "--cached"]) + "\n";
+            g(&["reset", "-q", "--hard"]);
+            let patch = d.join("card.patch");
+            fs::write(&patch, diff).unwrap();
+            fs::write(&list, landed).unwrap();
+            g(&["commit", "-q", "-am", "landed another way"]);
+            (t, patch)
+        };
+        let both = "pic a a.png\npic z z.png\n\n# fitted\npic b b.png\n\n# fitted\npic c c.png\n";
+        let (t, patch) = setup(both);
+        let d = t.path();
+        let note = apply_how(d, &patch, true).unwrap().unwrap();
+        assert!(
+            note.contains("rooftop/theme/art.txt as the tip has it"),
+            "{note}"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("rooftop/theme/art.txt")).unwrap(),
+            both
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("rooftop/theme/b.json")).unwrap(),
+            "{}\n"
+        );
+        // The tip has one of the two lines: a conflict, as before.
+        let (t, patch) = setup("pic a a.png\npic z z.png\n\n# fitted\npic b b.png\n");
+        let e = apply_how(t.path(), &patch, true).unwrap_err();
+        assert!(e.contains("conflicts in rooftop/theme/art.txt"), "{e}");
+        assert!(!t.path().join("rooftop/theme/b.json").exists());
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-fail-patch-b33db4: a card
+    /// adds a pose's lines to a theme's made-from.txt, where its fit wrote
+    /// a `placed NAME with` line again at the end with the figures it held
+    /// to then, one of them changed. The same pose landed on the tip by hand first, with that
+    /// line kept where it was and a figure taken off it. The tip holds the
+    /// card's change: it keeps the tip's side and the card's record comes
+    /// in. A tip that lacks the pose's own line is still a conflict.
+    #[test]
+    fn a_made_from_placed_with_line_the_tip_holds_otherwise_is_no_conflict() {
+        let base = "gp-made-from 1\ncell sheet-01 A01 sprite-guest-01\n\
+                    placed sprite-hand-24 with sprite-guest-01 sprite-guest-b1@3\n\
+                    kept sprite-guest-24@3 (B01's; A02 shares it)\n";
+        let card = "gp-made-from 1\ncell sheet-01 A01 sprite-guest-01\n\
+                    kept sprite-guest-24@3 (B01's; A02 shares it)\n\
+                    cell sheet-09 I01 sprite-guest-b1@3\nfit model sprite-guest-b1@3\n\
+                    placed sprite-hand-24 with sprite-guest-01 sprite-guest-c1@3\n";
+        let setup = |landed: &str| {
+            let (t, _) = repo_with_patch();
+            let d = t.path().to_path_buf();
+            let g = |args: &[&str]| git(&d, args).unwrap();
+            fs::create_dir_all(d.join("rooftop/theme")).unwrap();
+            let made = d.join("rooftop/theme/made-from.txt");
+            fs::write(&made, base).unwrap();
+            g(&["add", "-A"]);
+            g(&["commit", "-q", "-m", "record"]);
+            fs::write(&made, card).unwrap();
+            fs::write(d.join("rooftop/theme/I01.json"), "{}\n").unwrap();
+            g(&["add", "-A"]);
+            let diff = g(&["diff", "--cached"]) + "\n";
+            g(&["reset", "-q", "--hard"]);
+            let patch = d.join("card.patch");
+            fs::write(&patch, diff).unwrap();
+            fs::write(&made, landed).unwrap();
+            g(&["commit", "-q", "-am", "landed by hand"]);
+            (t, patch)
+        };
+        let by_hand = "gp-made-from 1\ncell sheet-01 A01 sprite-guest-01\n\
+                       placed sprite-hand-24 with sprite-guest-01\n\
+                       kept sprite-guest-24@3 (B01's; A02 shares it)\n\
+                       cell sheet-09 I01 sprite-guest-b1@3\nfit model sprite-guest-b1@3\n";
+        let (t, patch) = setup(by_hand);
+        let d = t.path();
+        let note = apply_how(d, &patch, true).unwrap().unwrap();
+        assert!(
+            note.contains("rooftop/theme/made-from.txt as the tip has it"),
+            "{note}"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("rooftop/theme/made-from.txt")).unwrap(),
+            by_hand
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("rooftop/theme/I01.json")).unwrap(),
+            "{}\n"
+        );
+        // The tip took the figure off but has no line of the pose: a
+        // conflict, as before.
+        let (t, patch) = setup(
+            "gp-made-from 1\ncell sheet-01 A01 sprite-guest-01\n\
+             placed sprite-hand-24 with sprite-guest-01\n\
+             kept sprite-guest-24@3 (B01's; A02 shares it)\nfit model sprite-guest-b1@3\n",
+        );
+        let e = apply_how(t.path(), &patch, true).unwrap_err();
+        assert!(
+            e.contains("conflicts in rooftop/theme/made-from.txt"),
+            "{e}"
+        );
+        assert!(!t.path().join("rooftop/theme/I01.json").exists());
+        // Only made-from.txt reads such a line by its name.
+        assert_eq!(held_line("a/art.txt", "placed x with y"), "placed x with y");
+        assert_eq!(
+            held_line("a/made-from.txt", "placed x with y z"),
+            "placed x with"
+        );
+        assert_eq!(held_line("a/made-from.txt", "placed x y"), "placed x y");
+    }
+
     /// CLI.md is written again with the tree's gp and staged; a second
     /// time there is nothing to write.
     #[test]
@@ -7122,6 +7316,9 @@ mod kept_yes_tests {
             "{}",
             stop.why
         );
+        // The runner keeps the yes waiting on it for a day, not three
+        // minutes (row trouble-card-failed-in-the-last-hour-users-alex-981dc2).
+        assert!(gp_mcp::asks::kept_tries(&stop.why) > gp_mcp::asks::KEPT_TRIES);
         // A dry run isn't stopped; it hears of it.
         assert!(can_land(repo, &tree, "main", &both, &none, false).is_ok());
         let note = landing_note(repo, "main", &both, &none).unwrap();
