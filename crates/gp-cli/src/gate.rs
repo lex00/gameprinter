@@ -2139,10 +2139,9 @@ fn stage_item(
         .map(str::to_owned)
         .collect();
     if files.is_empty() {
-        return Ok(Err((
-            "the patch changes nothing on the tip: it is there already".into(),
-            "patch",
-        )));
+        // gp serve's runner ends a card on this FAIL as landed by main
+        // (gp_mcp::asks::end_run).
+        return Ok(Err((gp_mcp::asks::THERE_ALREADY.into(), "patch")));
     }
     if let Some(f) = files.iter().find(|f| !f.starts_with(&format!("{rel}/"))) {
         return Ok(Err((

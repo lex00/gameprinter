@@ -731,7 +731,7 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                     .stderr(e)
                     .spawn()
             });
-            let (state, lines, outside) = match child {
+            let (state, lines, outside, out) = match child {
                 Ok(mut c) => {
                     let _ = gp_mcp::asks::set_child(&home, &id, c.id());
                     let ok = c.wait().map(|s| s.success()).unwrap_or(false);
@@ -739,9 +739,15 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                     let err = fs::read(&err_f).unwrap_or_default();
                     let (state, mut lines) = gp_mcp::asks::outcome(Some(ok), &out, &err);
                     lines.push(format!("(ran in {})", dir.display()));
-                    (state, lines, gp_mcp::asks::not_the_patch(&out))
+                    let outside = gp_mcp::asks::not_the_patch(&out);
+                    (state, lines, outside, out)
                 }
-                Err(e) => ("failed", vec![format!("it couldn't start: {e}")], None),
+                Err(e) => (
+                    "failed",
+                    vec![format!("it couldn't start: {e}")],
+                    None,
+                    Vec::new(),
+                ),
             };
             // A gate that couldn't land for a cause outside its patch keeps
             // the person's yes and runs again; only a failed check, or a
@@ -761,7 +767,9 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                     gp_mcp::asks::kept_tries(&why) + 1
                 ));
             }
-            let _ = gp_mcp::asks::set_ran(&home, &id, state, &lines);
+            // A gate whose patch is on the tip already closes its card as
+            // landed by main: what the yes asked for is there.
+            let _ = gp_mcp::asks::end_run(&home, &id, state, &lines, &out);
             let _ = fs::remove_file(&out_f);
             let _ = fs::remove_file(&err_f);
         });

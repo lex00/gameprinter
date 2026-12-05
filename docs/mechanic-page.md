@@ -603,7 +603,11 @@ card closes as landed (`ran.by` is `main`, `landed` the commit), leaves
 the page, and its row follows it ("Its card closed with nothing to land:
 its change is on main already, as COMMIT"). An answer to such a card does
 the same at once, whatever the answer, and the reply's `on_main` says why;
-the page says "Nothing to land".
+the page says "Nothing to land". So does a card whose yes the runner ran
+when the gate fails only because the patch changes nothing on the tip (its
+change came onto main while the card waited, committed by hand, say): the
+card closes as landed by main, not failed, and its row follows it as done
+(`gp_mcp::asks::end_run`), so gp loop health names no failed card for it.
 
 An answer the server doesn't take (it refused it, or didn't answer while
 it restarted) stays written on the card in red, "Your answer didn't save:

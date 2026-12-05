@@ -919,7 +919,7 @@ pub fn end_dead_runs(home: &Path, live: impl Fn(&str) -> bool) -> Vec<String> {
             let err = std::fs::read(&err_f).unwrap_or_default();
             let (state, mut lines) = outcome(None, &said, &err);
             lines.push("(it ended while gp serve was stopped)".into());
-            set_ran(home, &id, state, &lines)
+            end_run(home, &id, state, &lines, &said).map(|_| ())
         } else {
             // Read again under the card's lock: a run that ended since it
             // was listed is left as it ended.
@@ -966,6 +966,58 @@ pub fn set_ran(home: &Path, id: &str, state: &str, lines: &[String]) -> Result<(
         v["ran"]["lines"] = json!(lines);
         Ok(())
     })
+}
+
+/// A gate's FAIL (phase `patch`) when its patch, applied or merged onto the
+/// tip, changes nothing there: the tip has its change already.
+pub const THERE_ALREADY: &str = "the patch changes nothing on the tip: it is there already";
+
+/// Why a card closes as landed when its gate found the patch on the tip
+/// already ([`THERE_ALREADY`]), the last of its `ran.lines`.
+pub const LANDED_BEFORE: &str =
+    "its change is on main already: the gate found its patch on the tip, changing nothing there";
+
+/// Whether a gate's output (`out`, its JSON) is the FAIL of a patch whose
+/// change is on the tip already ([`THERE_ALREADY`]).
+pub fn there_already(out: &[u8]) -> bool {
+    let v: Value = serde_json::from_slice(out).unwrap_or(Value::Null);
+    v["verdict"] == json!("FAIL")
+        && v["phase"] == json!("patch")
+        && v["why"] == json!(THERE_ALREADY)
+}
+
+/// Ends the runner's run of a yes as [`set_ran`] does, but a gate that
+/// failed only because its patch is on the tip already ([`there_already`])
+/// ends its card as landed by main, as [`settle_on_main`] does, with
+/// [`LANDED_BEFORE`] as its last line: the change the person said yes to is
+/// on main, and its row follows it as done (row
+/// trouble-card-failed-in-the-last-hour-fail-patch-076528: a pose approval
+/// card waited on uncommitted edits to its files in the games checkout,
+/// they were committed by hand, and its gate then failed, filed as
+/// trouble). Returns the state written.
+pub fn end_run(
+    home: &Path,
+    id: &str,
+    state: &'static str,
+    lines: &[String],
+    out: &[u8],
+) -> Result<&'static str, String> {
+    if state != "failed" || !there_already(out) {
+        return set_ran(home, id, state, lines).map(|()| state);
+    }
+    update(home, id, |v| {
+        let now = now_ms();
+        v["state"] = json!("used");
+        v["used_ms"] = json!(now);
+        v["ran"]["by"] = json!("main");
+        v["ran"]["state"] = json!("landed");
+        v["ran"]["done_ms"] = json!(now);
+        let mut all = lines.to_vec();
+        all.push(LANDED_BEFORE.to_owned());
+        v["ran"]["lines"] = json!(all);
+        Ok(())
+    })
+    .map(|()| "landed")
 }
 
 /// Why a card's run came to what it did: the last line of its `ran.lines`
@@ -2075,6 +2127,51 @@ mod tests {
         assert!(!shows(
             json!({"state": "landed", "at_ms": long, "done_ms": long})
         ));
+    }
+
+    /// A gate card's run that failed only because its patch is on the tip
+    /// already ends landed by main, its row's why the last line, and not
+    /// failed; any other failure ends as it said (row
+    /// trouble-card-failed-in-the-last-hour-fail-patch-076528).
+    #[test]
+    fn a_gate_that_finds_its_patch_there_already_lands_its_card() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let now = now_ms();
+        for id in ["a-1", "b-2"] {
+            let ran = json!({"by": "runner", "state": "running", "at_ms": now - 1000});
+            let v = json!({"id": id, "made_ms": 1, "state": "running", "ran": ran});
+            write(home, &v).unwrap();
+        }
+        let line = format!("FAIL (patch): {THERE_ALREADY}");
+        let there = json!({"verdict": "FAIL", "phase": "patch", "why": THERE_ALREADY,
+            "lines": [line]})
+        .to_string();
+        let (state, mut lines) = outcome(Some(false), there.as_bytes(), b"");
+        assert_eq!(state, "failed");
+        lines.push("(ran in /games)".into());
+        assert_eq!(
+            end_run(home, "a-1", state, &lines, there.as_bytes()),
+            Ok("landed")
+        );
+        let a = read(home, "a-1").unwrap();
+        assert_eq!(a["state"], "used");
+        assert_eq!(a["ran"]["state"], "landed");
+        assert_eq!(a["ran"]["by"], "main");
+        assert_eq!(ran_why(&a).as_deref(), Some(LANDED_BEFORE));
+
+        let conflict = json!({"verdict": "FAIL", "phase": "patch",
+            "why": "a three-way merge conflicts in art.txt"})
+        .to_string();
+        assert!(!there_already(conflict.as_bytes()));
+        assert_eq!(
+            end_run(home, "b-2", "failed", &lines, conflict.as_bytes()),
+            Ok("failed")
+        );
+        let b = read(home, "b-2").unwrap();
+        assert_eq!(b["ran"]["state"], "failed");
+        assert_eq!(b["ran"]["by"], "runner");
+        assert!(!there_already(br#"{"verdict": "PASS", "commit": "abc"}"#));
     }
 
     /// A yes left running by a server that is gone (or by this one, after
