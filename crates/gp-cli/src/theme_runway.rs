@@ -156,6 +156,20 @@ pub fn secrets_file(home: &Path) -> PathBuf {
     home.join("secrets").join("runway")
 }
 
+/// What the reference pictures a call sends add to its credits:
+/// seedream5.5 charges one more a picture (the last-call ledger,
+/// 2026-12-04: 178 enhance calls at 1K were charged 3, 4, 5 and 6 credits
+/// for 1, 2, 3 and 4 references, where [`credits`] says 2). Nothing for
+/// the other models.
+#[must_use]
+pub fn reference_credits(model: &str, refs: usize) -> u32 {
+    if model == "seedream5.5" {
+        u32::try_from(refs).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
+}
+
 /// What a call costs in credits, from the pricing guide
 /// (https://docs.dev.runwayml.com/guides/pricing/, 2026-11-03).
 /// `gen4_image` is 5 at its 720p ratios and 8 at the others;

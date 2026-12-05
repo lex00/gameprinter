@@ -423,6 +423,7 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         };
         let want = wanted(p.look.as_deref());
         p.refs = editor::pose_sent_set(run, cell, Some((true, p.look.as_deref())));
+        p.credits = credits + rw::reference_credits(&model, p.refs.len());
         if p.refs != want {
             p.problems.push(format!(
                 "its call would send {}, and the rule gives it {}: set its references in the pose editor",

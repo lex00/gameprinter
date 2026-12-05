@@ -3027,6 +3027,10 @@ fn enhance_calls(
             calls.push(call);
         }
     }
+    // Each reference picture a call sends is charged too (seedream5.5).
+    for c in &mut calls {
+        c.credits += rw::reference_credits(&c.model, c.refs.len());
+    }
     Ok((calls, said))
 }
 

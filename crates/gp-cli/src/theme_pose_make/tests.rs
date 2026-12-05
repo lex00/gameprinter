@@ -324,7 +324,7 @@ fn a_dry_run_lists_the_calls_and_writes_nothing() {
     assert_eq!(cells[0]["limit"], 4000);
     assert_eq!(
         (&o.json["to_make"], &o.json["credits"], &o.json["dollars"]),
-        (&json!(2), &json!(4), &json!(0.04))
+        (&json!(2), &json!(8), &json!(0.08))
     );
     assert_eq!(
         (
@@ -346,7 +346,7 @@ fn a_dry_run_lists_the_calls_and_writes_nothing() {
         "agame alook, character aguest: 2 poses on seedream5.5",
         "  Y01  one picture  sends orig, outline  prompt ",
         "  Y02  2 parts  sends orig, outline  prompt ",
-        "2 calls, 4 credits ($0.04) by gp's estimate",
+        "2 calls, 8 credits ($0.08) by gp's estimate",
         "would save the character's layer, character:aguest",
         "dry run: nothing sent, nothing written",
     ] {

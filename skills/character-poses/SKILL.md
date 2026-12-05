@@ -24,7 +24,7 @@ The approved recipes of older poses (the bartender's, the cowboy's) name look pi
 - gp serve running for the home, started with `GP_GAMES_DIR` set as below (it moves itself onto each newly published gp, and its own environment goes with it). The paid calls are made by that gp serve through the pose editor's GENERATE. With none running, `gp theme pose make` stops before it writes. Never start a second one.
 - The games checkout, named for every gp command: `export GP_GAMES_DIR=/path/to/games` (the folder gp serve was given as `--games`). Without it gp can't tell your ROM is the game's: `--banks` says there is no ROM, and a plain sheet draws stick figures for the originals and exits as if all were well.
 - Run gp itself (`gp ...`, or `./target/fastdev/gp` in a gameprinter checkout). There is no other way in.
-- The owner's yes for the cost: tell them the dry run's credits. On 2026-12-04 seedream5.5 calls were charged 4 credits each against the dry run's 2 (the ledger's `ended` lines), so say both. A dry run needs none.
+- The owner's yes for the cost: tell them the dry run's credits. seedream5.5 charges a credit for each reference picture on top of its 2, so a pose with @orig and @outline is 4; the dry run counts them. A dry run needs none.
 
 Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME` (`~/.gameprinter` when GP_HOME is unset). COPY is the page's copy of the theme, `$GP_HOME/work/themes/THEME`. SRC is the theme's source in the games repo, `GAMES/GAME/themes/THEME-src`, and THEMEDIR the theme itself, `GAMES/GAME/themes/THEME/theme`.
 
