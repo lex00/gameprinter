@@ -1636,7 +1636,10 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 &mut lines,
                 format!(
                     "gp serve {pid}: answering, on {on}{}",
-                    if b["agent"] == json!(true) {
+                    if b["agent"] == json!(true) && b["command"].is_null() {
+                        // A server from before 2026-12-05 doesn't say which.
+                        ", worker command set".to_owned()
+                    } else if b["agent"] == json!(true) {
                         format!(
                             ", workers start with `{}`{}, signed in as {}",
                             b["command"].as_str().unwrap_or("?"),
