@@ -591,8 +591,7 @@ pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -
         )?;
         let log_path = run_dir.join("1.log");
         let log = fs::File::create(&log_path)?;
-        let claude =
-            crate::serve::clip_agent::is_claude(rig.argv.first().map(String::as_str).unwrap_or(""));
+        let claude = crate::serve::clip_agent::runs_claude(&rig.argv);
         let mut argv: Vec<String> = rig.argv[1..].to_vec();
         if claude {
             argv.extend(runner::claude_args(&setup, &tree, &mcp));

@@ -276,6 +276,12 @@ pub enum LoopCmd {
         /// worker; 0 for the machine's cores (the default).
         #[arg(long, value_name = "N")]
         max_load: Option<f64>,
+        /// The command a worker starts with, as words ("cauth -account NAME
+        /// claude"): a launcher that names claude gets the runner's flags
+        /// after its own words. "" goes back to gp serve's agent command,
+        /// whose workers keep the CLAUDE_CONFIG_DIR gp serve started with.
+        #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+        worker_command: Option<String>,
         /// The games whose quest-log items the loop works on, by name,
         /// comma-separated ("rooftop"); "all" for every game's.
         #[arg(long)]
@@ -466,6 +472,16 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
         }
     );
     let limits = format!("{limits}\n{}", limits_text(&s.runner));
+    let limits = if s.runner.command.is_empty() {
+        format!(
+            "{limits}\nworkers start with gp serve's agent command, signed in as gp serve's CLAUDE_CONFIG_DIR"
+        )
+    } else {
+        format!(
+            "{limits}\nworkers start with: {}",
+            s.runner.command.join(" ")
+        )
+    };
     let limits = if s.in_progress.trim().is_empty() {
         format!("{limits}\nin progress: no branch; the tool gate lands on main")
     } else {
@@ -658,8 +674,23 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             // Read by hand only (it starts the agent's program once): does
             // the installed agent take the flags the runner gives a worker?
             // An agent that dropped one fails every worker at its start.
-            let agent = std::env::var("GP_CLIP_AGENT").unwrap_or_else(|_| "claude".to_owned());
-            let agent = agent.split_whitespace().next().unwrap_or("").to_owned();
+            let command = gp_mcp::steps::settings(&paths.home).runner.command;
+            let words: Vec<String> = if command.is_empty() {
+                std::env::var("GP_CLIP_AGENT")
+                    .unwrap_or_else(|_| "claude".to_owned())
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                command
+            };
+            // A launcher (cauth -account NAME claude) is checked by the
+            // claude it runs, the one on PATH.
+            let agent = words
+                .iter()
+                .find(|w| crate::serve::clip_agent::is_claude(w))
+                .cloned()
+                .unwrap_or_default();
             if crate::serve::clip_agent::is_claude(&agent)
                 && let Some(program) = crate::serve::clip_agent::find_program(&agent)
             {
@@ -892,6 +923,7 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             fail_tries,
             day_spend,
             max_load,
+            worker_command,
             games,
             hold,
             go_on,
@@ -969,6 +1001,15 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                     *to = *d;
                 }
             }
+            if let Some(c) = worker_command {
+                let words: Vec<String> = c.split_whitespace().map(str::to_owned).collect();
+                if let Some(first) = words.first()
+                    && crate::serve::clip_agent::find_program(first).is_none()
+                {
+                    anyhow::bail!("--worker-command: {first} isn't on PATH or a file");
+                }
+                s.runner.command = words;
+            }
             if let Some(g) = games {
                 s.games = if g.trim() == "all" {
                     Vec::new()
@@ -997,7 +1038,8 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 || measure_required.is_some()
                 || fail_tries.is_some()
                 || day_spend.is_some()
-                || max_load.is_some();
+                || max_load.is_some()
+                || worker_command.is_some();
             if changed {
                 gp_mcp::steps::save(home, &s).map_err(anyhow::Error::msg)?;
             }
@@ -1595,10 +1637,35 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 format!(
                     "gp serve {pid}: answering, on {on}{}",
                     if b["agent"] == json!(true) {
-                        ", worker command set"
+                        format!(
+                            ", workers start with `{}`{}, signed in as {}",
+                            b["command"].as_str().unwrap_or("?"),
+                            if b["from_loop_toml"] == json!(true) {
+                                " (loop.toml)"
+                            } else {
+                                ""
+                            },
+                            b["account"].as_str().map_or_else(
+                                || "claude's default account".to_owned(),
+                                |a| format!("CLAUDE_CONFIG_DIR={a}")
+                            )
+                        )
                     } else {
-                        ", no worker command"
+                        ", no worker command".to_owned()
                     }
+                ),
+            );
+        }
+        // A worker couldn't sign in: one line saying to sign in, in place
+        // of a trouble row a step (issue 135).
+        if let Some(f) = crate::serve::runner_limits::sign_in_failure(home) {
+            bad(
+                &mut lines,
+                &mut problems,
+                format!(
+                    "{}. Its last words: {}",
+                    crate::serve::runner_limits::sign_in_words(&f),
+                    f["said"].as_str().unwrap_or("none")
                 ),
             );
         }

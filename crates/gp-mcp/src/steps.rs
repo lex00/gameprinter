@@ -106,6 +106,15 @@ pub struct Runner {
     /// The machine's 1-minute load over which the runner starts no new
     /// worker (`gp loop set --max-load`); 0 for the machine's cores.
     pub max_load: f64,
+    /// The command a worker starts with, as words (`gp loop set
+    /// --worker-command "cauth -account NAME claude"`). A launcher whose
+    /// words name `claude` is taken as claude, and the runner's flags go
+    /// after its own words. Empty uses gp serve's agent command
+    /// (--clip-agent, else GP_CLIP_AGENT), and a worker keeps the
+    /// CLAUDE_CONFIG_DIR gp serve was started with: the account of the
+    /// session that started it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
 }
 
 /// How many failed tries of a step make it a trouble row when loop.toml
@@ -138,6 +147,7 @@ impl Default for Runner {
             fail_tries: WORKER_FAIL_TRIES,
             day_spend_usd: 0.0,
             max_load: 0.0,
+            command: Vec::new(),
         }
     }
 }
@@ -779,6 +789,12 @@ mod tests {
                 fail_tries: 4,
                 day_spend_usd: 20.0,
                 max_load: 12.0,
+                command: vec![
+                    "cauth".into(),
+                    "-account".into(),
+                    "a".into(),
+                    "claude".into(),
+                ],
             },
             games: vec!["rooftop".into()],
             hold: vec!["hilltop".into()],

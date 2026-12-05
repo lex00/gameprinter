@@ -37,7 +37,81 @@ fn failed(l: &Value) -> bool {
     l["state"].is_string()
         && l["state"] != json!("done")
         && l["stopped_by"] != json!("person")
+        && l["stopped_by"] != json!(SIGN_IN)
         && l["why"] != json!("you stopped it")
+}
+
+/// A worker's `stopped_by` when its agent couldn't sign in.
+pub(crate) const SIGN_IN: &str = "sign-in";
+/// Its `why`.
+pub(crate) const SIGN_IN_WHY: &str =
+    "its agent couldn't sign in; the runner holds until a sign-in works";
+/// How long the runner holds after a failed sign-in before it lets a
+/// worker try again: the person may have signed in since, and gp can't
+/// tell from outside (a launcher's own status can say signed out while
+/// its claude starts).
+pub(crate) const SIGN_IN_RETRY_MS: u64 = 15 * 60 * 1000;
+
+/// `work/loop/sign-in.json`: the last failed sign-in, until a worker
+/// signs in.
+pub(crate) fn sign_in_file(home: &Path) -> std::path::PathBuf {
+    home.join("work").join("loop").join("sign-in.json")
+}
+
+/// Records that a worker started with `argv` couldn't sign in.
+pub(crate) fn hold_for_sign_in(home: &Path, argv: &[String], said: &str, now_ms: u64) {
+    let v = json!({
+        "at_ms": now_ms,
+        "command": argv.join(" "),
+        "account": super::runner::worker_account(),
+        "said": said,
+    });
+    let f = sign_in_file(home);
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = f.with_extension("json.tmp");
+    if std::fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &f);
+    }
+}
+
+/// A worker signed in: the hold, if any, ends.
+pub(crate) fn signed_in(home: &Path) {
+    let _ = std::fs::remove_file(sign_in_file(home));
+}
+
+/// The last failed sign-in, while it stands.
+pub(crate) fn sign_in_failure(home: &Path) -> Option<Value> {
+    std::fs::read(sign_in_file(home))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// The failed sign-in in words, for the person and for health.
+pub(crate) fn sign_in_words(v: &Value) -> String {
+    let account = v["account"].as_str().map_or_else(
+        || "claude's own default account".to_owned(),
+        |a| format!("the account in {a}"),
+    );
+    format!(
+        "the workers' agent (`{}`, {account}) couldn't sign in: sign in to that account again (or set another with gp loop set --worker-command)",
+        v["command"].as_str().unwrap_or("?")
+    )
+}
+
+/// Why the runner holds for a sign-in at `now_ms`, or None: for
+/// [`SIGN_IN_RETRY_MS`] after a failed sign-in, then one try is let through.
+fn sign_in_hold(home: &Path, now_ms: u64) -> Option<String> {
+    let v = sign_in_failure(home)?;
+    let at = v["at_ms"].as_u64().unwrap_or(0);
+    (now_ms.saturating_sub(at) < SIGN_IN_RETRY_MS).then(|| {
+        format!(
+            "{}; a worker tries again {} minutes after the last failure",
+            sign_in_words(&v),
+            SIGN_IN_RETRY_MS / 60_000
+        )
+    })
 }
 
 /// The failed tries of step `id` in ledger `lines`, after its last give-up
@@ -223,6 +297,9 @@ pub(crate) fn health_line(why: &str) -> String {
 /// folder reads no disk, as it has no checkout of its own, so a test's
 /// runner is never held by the machine's own disk.
 pub(crate) fn held_now(home: &Path) -> Option<String> {
+    if let Some(why) = sign_in_hold(home, gp_mcp::asks::now_ms()) {
+        return Some(why);
+    }
     let r = gp_mcp::steps::settings(home).runner;
     let lines = if r.day_spend_usd > 0.0 {
         crate::worker_runs::lines_of(&crate::worker_runs::ledger(home))

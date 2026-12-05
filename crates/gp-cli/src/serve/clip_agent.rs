@@ -136,6 +136,13 @@ pub(crate) fn is_claude(program: &str) -> bool {
         .is_some_and(|n| n == "claude")
 }
 
+/// Whether command `argv` runs claude: its program is claude, or a
+/// launcher whose words name claude (`cauth -account NAME claude`), which
+/// takes claude's flags after its own words.
+pub(crate) fn runs_claude(argv: &[String]) -> bool {
+    argv.iter().any(|a| is_claude(a))
+}
+
 /// Everything a clip agent needs besides the clip.
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -1362,6 +1369,21 @@ fn stop(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {
         }
     }
     Ok(Response::json(&work::state_json(&run)))
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    #[test]
+    fn a_launcher_that_names_claude_runs_claude() {
+        let w = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert!(runs_claude(&w("claude --model sonnet")));
+        assert!(runs_claude(&w("cauth -account claude2 claude")));
+        assert!(runs_claude(&w("/usr/local/bin/claude")));
+        assert!(!runs_claude(&w("codex exec")));
+        assert!(!runs_claude(&w("cauth -account claude2")));
+    }
 }
 
 #[cfg(test)]

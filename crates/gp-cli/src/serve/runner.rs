@@ -334,7 +334,7 @@ pub(crate) fn plan(
 /// The runner in words, for the page.
 pub(crate) fn status(ctx: &Ctx) -> Value {
     let s = loop_state::settings(&ctx.paths.home);
-    let mode = clip_agent::Settings::current(ctx).mode;
+    let mode = worker_mode(ctx);
     let live = loop_state::workers(&ctx.paths.home)
         .iter()
         .filter(|w| loop_state::holds(w))
@@ -361,11 +361,18 @@ pub(crate) fn status(ctx: &Ctx) -> Value {
             s.runner.max_workers
         )
     };
+    let command = match &mode {
+        Mode::Command(argv) => argv.join(" "),
+        Mode::Off => String::new(),
+    };
     json!({
         "on": s.runner.on,
         "max_workers": s.runner.max_workers,
         "spending": s.runner.spending,
         "agent": matches!(mode, Mode::Command(_)),
+        "command": command,
+        "from_loop_toml": !s.runner.command.is_empty(),
+        "account": worker_account(),
         "says": says,
         "kept": kept_says(&ctx.paths.home),
     })
@@ -2967,10 +2974,29 @@ pub(crate) fn loop_gp(home: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("gp"))
 }
 
+/// The command workers start with: loop.toml's `runner.command` when set,
+/// else gp serve's agent command ([`clip_agent::Settings`]).
+pub(crate) fn worker_mode(ctx: &Ctx) -> Mode {
+    let c = loop_state::settings(&ctx.paths.home).runner.command;
+    if c.is_empty() {
+        clip_agent::Settings::current(ctx).mode
+    } else {
+        Mode::Command(c)
+    }
+}
+
+/// The Claude account workers sign in with: the CLAUDE_CONFIG_DIR they
+/// keep from gp serve's environment, or None for claude's own default.
+pub(crate) fn worker_account() -> Option<String> {
+    std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+}
+
 /// What a worker is started with, when an agent command is set and found.
 fn setup_of(ctx: &Ctx) -> Option<Setup> {
     let cs = clip_agent::Settings::current(ctx);
-    let Mode::Command(argv) = cs.mode.clone() else {
+    let Mode::Command(argv) = worker_mode(ctx) else {
         return None;
     };
     let program = argv.first().and_then(|p| clip_agent::find_program(p))?;
@@ -3059,8 +3085,12 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
             park_stopped_row(&setup.home, &rec);
         }
         write(&setup.home, &rec);
-        report_on_row(&setup, &rec);
-        give_up_if_failing(&setup.home, &mut rec);
+        // A worker held for a sign-in did nothing on its row: no report,
+        // and no try counted against it.
+        if rec["stopped_by"] != json!(super::runner_limits::SIGN_IN) {
+            report_on_row(&setup, &rec);
+            give_up_if_failing(&setup.home, &mut rec);
+        }
         RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -4712,7 +4742,7 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     let flag = &live.stop;
     // A `claude` worker's log is stream-json: its result line says how the
     // run ended, and its tool calls can be read as it runs (issue 49).
-    let claude = clip_agent::is_claude(setup.argv.first().map(String::as_str).unwrap_or(""));
+    let claude = clip_agent::runs_claude(&setup.argv);
     let mut before = String::new();
     let first = if resume {
         rec["tries"].as_u64().unwrap_or(1).max(1) as u32
@@ -4871,13 +4901,32 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
         // alone: a run cut off by a cap, one whose result is an error and
         // one with no result line each end in a state of their own, and
         // each is a failed try (issue 49).
-        let ending = claude.then(|| {
-            crate::worker_runs::ending(crate::worker_runs::result_line(&log_path).as_ref())
-        });
+        let result = claude
+            .then(|| crate::worker_runs::result_line(&log_path))
+            .flatten();
+        // A worker that can't sign in is no failed try of its step: no
+        // worker can mend it and only the person can (issue 135). The
+        // runner holds until a try after a wait signs in, and its row is
+        // left as it was, with no trouble filed about it.
+        if crate::worker_runs::sign_in_failed(result.as_ref()) {
+            super::runner_limits::hold_for_sign_in(
+                &setup.home,
+                &setup.argv,
+                &last_line(&log_path).unwrap_or_default(),
+                gp_mcp::asks::now_ms(),
+            );
+            rec["state"] = json!("stopped");
+            rec["why"] = json!(super::runner_limits::SIGN_IN_WHY);
+            rec["stopped_by"] = json!(super::runner_limits::SIGN_IN);
+            rec["last"] = json!(last_line(&log_path));
+            return Ok(());
+        }
+        let ending = claude.then(|| crate::worker_runs::ending(result.as_ref()));
         let unfinished = ending
             .as_ref()
             .filter(|e| **e != crate::worker_runs::Ending::Finished);
         if code == Some(0) && unfinished.is_none() {
+            super::runner_limits::signed_in(&setup.home);
             rec["state"] = json!("done");
             rec["why"] = json!("it ended its step");
             return Ok(());
@@ -7200,6 +7249,47 @@ mod tests {
         let r = record(&ok.home, id);
         assert_eq!(r["state"], "done", "{r}");
         assert_eq!(r["tries"], 1);
+    }
+
+    /// Issue 135: a worker whose agent can't sign in is no failed try. Its
+    /// record says sign-in, it gets one try, no try counts against its
+    /// step, and the runner holds until a worker signs in.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_cant_sign_in_holds_the_runner_and_files_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let setup = as_claude(rig(
+            t.path(),
+            "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"error\":\"authentication_failed\",\"result\":\"Failed to authenticate: this login reached its time limit\"}'\nexit 1\n",
+        ));
+        let id = "s0000000000f9";
+        spawn(setup.clone(), s(id, "agent", &["game:g"]))
+            .join()
+            .unwrap();
+        let r = record(&setup.home, id);
+        assert_eq!(r["state"], "stopped", "{r}");
+        assert_eq!(r["stopped_by"], super::super::runner_limits::SIGN_IN, "{r}");
+        assert_eq!(r["tries"], 1, "{r}");
+        let lines = crate::worker_runs::lines_of(&crate::worker_runs::ledger(&setup.home));
+        assert!(super::super::runner_limits::failed_tries(&lines, id).is_empty());
+        let now = gp_mcp::asks::now_ms();
+        let held = super::super::runner_limits::held_now(&setup.home).expect("held");
+        assert!(held.contains("couldn't sign in"), "{held}");
+        let f = super::super::runner_limits::sign_in_failure(&setup.home).unwrap();
+        assert!(f["at_ms"].as_u64().unwrap() <= now);
+        // A worker that signs in ends the hold.
+        let ok = as_claude(rig(
+            &t.path().join("b"),
+            "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}'\n",
+        ));
+        let ok = Setup {
+            home: setup.home.clone(),
+            ..ok
+        };
+        spawn(ok.clone(), s("s0000000000fa", "agent", &["game:g"]))
+            .join()
+            .unwrap();
+        assert!(super::super::runner_limits::sign_in_failure(&setup.home).is_none());
     }
 
     /// Issue 49: a working worker with no output past the minutes, and no

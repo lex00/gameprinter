@@ -173,6 +173,18 @@ impl Ending {
     }
 }
 
+/// Whether a run's result line says its agent couldn't sign in: claude's
+/// `"error": "authentication_failed"`, or its words "Failed to
+/// authenticate" (an expired login, issue 135).
+pub(crate) fn sign_in_failed(result: Option<&Value>) -> bool {
+    result.is_some_and(|r| {
+        r["error"] == json!("authentication_failed")
+            || r["result"]
+                .as_str()
+                .is_some_and(|t| t.contains("Failed to authenticate"))
+    })
+}
+
 /// How the run whose result line is `result` ended. A subtype naming a
 /// cap (`error_max_turns`, `error_max_budget_usd`, any `error_max_...`) is
 /// a cut-off; any other error subtype, or `is_error`, an error.
