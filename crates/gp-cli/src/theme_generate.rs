@@ -1385,6 +1385,24 @@ fn unpasted(c: &Call, p: &Paste) -> Option<String> {
 }
 
 pub fn paste(cell: &Path, p: &Paste) -> Result<()> {
+    // Calls made side by side (gp theme pose make runs four at a time)
+    // paste into the same sheet: each loads it, sets its cell and saves it,
+    // so without a lock one's save drops another's cell, and fit later
+    // takes the empty grid for that pose (2026-12-04: ES03 fitted as the
+    // grid's grey disc). One lock file a sheet, beside it, held to the save.
+    let lock_path = p.sheet.with_extension("png.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("locking {}", lock_path.display()))?;
+    paste_locked(cell, p)
+}
+
+fn paste_locked(cell: &Path, p: &Paste) -> Result<()> {
     // A sheet no grid call filled yet starts from its empty grid
     // (`sheet-01.png` beside `sheet-01.out.png`).
     if !p.sheet.is_file() {
@@ -5444,6 +5462,46 @@ mod tests {
         assert_eq!(s.get(118, 93), [1, 2, 3, 255]);
         assert_eq!(s.get(126, 99), [255, 0, 255, 255]);
         assert_eq!(s.get(10, 10), [0, 0, 0, 0]);
+    }
+
+    /// Calls side by side paste into one sheet; each cell is kept (ES03's
+    /// paste was lost to another's save, 2026-12-04).
+    #[test]
+    fn cells_pasted_at_once_all_stay() {
+        let t = tempfile::tempdir().unwrap();
+        let sheet = t.path().join("s.png");
+        fs::write(&sheet, Rgba::new(512, 512).png()).unwrap();
+        let mut cell = Rgba::new(10, 10);
+        cell.pixels.fill([240, 240, 240, 255]);
+        for y in 1..9 {
+            for x in 1..9 {
+                cell.set(x, y, [1, 2, 3, 255]);
+            }
+        }
+        fs::write(t.path().join("c.png"), cell.png()).unwrap();
+        std::thread::scope(|sc| {
+            for k in 0..8u32 {
+                let (sheet, c) = (sheet.clone(), t.path().join("c.png"));
+                sc.spawn(move || {
+                    paste(
+                        &c,
+                        &Paste {
+                            sheet,
+                            rect: [k * 128, 0, 100, 100],
+                            grid: [1024, 1024],
+                            clear: None,
+                            fit_to: None,
+                            figure: false,
+                        },
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        let s = Rgba::load(&sheet).unwrap();
+        for k in 0..8u32 {
+            assert_eq!(s.get(k * 64 + 25, 25), [1, 2, 3, 255], "cell {k}");
+        }
     }
 
     /// A made-up pose three tiles tall, 16 by 48 game pixels: the top tile
