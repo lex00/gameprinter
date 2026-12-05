@@ -3577,7 +3577,10 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                 &f,
                 id,
                 candidate,
-                element::Nudge { by: *by, scale: *scale },
+                element::Nudge {
+                    by: *by,
+                    scale: *scale,
+                },
                 *write,
             )?;
             // Past the edge, the border grows to keep it.
@@ -3686,7 +3689,6 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
         }
     }
 }
-
 
 /// `--by DX,DY`: two whole numbers, either may be negative.
 fn parse_by(s: &str) -> Result<[i32; 2], String> {

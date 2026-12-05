@@ -272,7 +272,13 @@ fn pictures(home: &Path, src: &Path, skip: Option<&str>, new: bool) -> Vec<(Stri
 /// `src`, leaving the pose `skip` to its own approval, and with `new` the
 /// poses approved in the home that the source has no record of. With `write` it is
 /// written into `src`; without, nothing is written anywhere.
-pub(crate) fn carry(home: &Path, src: &Path, skip: Option<&str>, new: bool, write: bool) -> Result<Carried> {
+pub(crate) fn carry(
+    home: &Path,
+    src: &Path,
+    skip: Option<&str>,
+    new: bool,
+    write: bool,
+) -> Result<Carried> {
     let mut out = Carried::default();
     // The pictures first: they are found by the home's records, which the
     // records below make the source's.
@@ -495,7 +501,11 @@ pub(crate) fn land(
     let q = |p: &Path| crate::theme_pose::quoted(&p.to_string_lossy());
     let next = vec![
         format!("git -C {} apply --index {}", q(&root), q(&patch)),
-        format!("git -C {} commit -m {}", q(&root), crate::theme_pose::quoted(&message)),
+        format!(
+            "git -C {} commit -m {}",
+            q(&root),
+            crate::theme_pose::quoted(&message)
+        ),
     ];
     t.push_str(&format!(
         "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, in this order:\n  {}\n  {}\nThe checkout itself was not changed: the patch was made in a worktree of its HEAD. Until it lands, the theme's source says what it said before.\n",
@@ -538,12 +548,22 @@ mod tests {
         let c = carry(&home, &src, None, true, true).unwrap();
         assert_eq!(c.records, vec!["R09".to_owned()]);
         assert_eq!(c.new, vec!["R09".to_owned()]);
-        assert!(land_lines(&c, false).contains("carries the record of R09: approved in the home, and new to the source\n"));
+        assert!(
+            land_lines(&c, false).contains(
+                "carries the record of R09: approved in the home, and new to the source\n"
+            )
+        );
         assert_eq!(c.pictures, vec![sha.clone()]);
         assert!(pose::read(&src, "R09").is_some_and(|t| t.approved && t.picked == sha));
-        assert_eq!(fs::read_to_string(src.join("poses/R09.candidates.jsonl")).unwrap(), "{\"round\":1}\n");
+        assert_eq!(
+            fs::read_to_string(src.join("poses/R09.candidates.jsonl")).unwrap(),
+            "{\"round\":1}\n"
+        );
         assert!(src.join("poses/R09/frame.json").is_file());
-        assert_eq!(fs::read(src.join(format!("kept/{sha}.png"))).unwrap(), b"picked");
+        assert_eq!(
+            fs::read(src.join(format!("kept/{sha}.png"))).unwrap(),
+            b"picked"
+        );
         // Landed, nothing is left to carry.
         let c = carry(&home, &src, None, true, false).unwrap();
         assert!(c.records.is_empty() && c.pictures.is_empty());

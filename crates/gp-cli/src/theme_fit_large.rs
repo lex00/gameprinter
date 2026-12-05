@@ -1782,7 +1782,11 @@ fn fitted_rules(
                             o.trim_start()
                                 .strip_prefix("also ")
                                 .and_then(|r| r.split_once(char::is_whitespace))
-                                .is_some_and(|(n, m)| n == plain && m.split_whitespace().collect::<Vec<_>>().join(" ") == more)
+                                .is_some_and(|(n, m)| {
+                                    n == plain
+                                        && m.split_whitespace().collect::<Vec<_>>().join(" ")
+                                            == more
+                                })
                         })
                     })
             };
@@ -1907,7 +1911,18 @@ pub(crate) fn fit_large(
     // to the fit's end.
     let _lock = lock_theme(out)?;
     fit_large_locked(
-        game, sheets, out, scale_arg, rom, by, bank, only, colors_from, character, letters, paths,
+        game,
+        sheets,
+        out,
+        scale_arg,
+        rom,
+        by,
+        bank,
+        only,
+        colors_from,
+        character,
+        letters,
+        paths,
     )
 }
 
@@ -1917,7 +1932,10 @@ fn lock_theme(out: &Path) -> Result<fs::File> {
     let name = out
         .file_name()
         .map_or_else(|| "theme".into(), |n| n.to_string_lossy().into_owned());
-    let dir = out.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = out
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(format!(".{name}.fit.lock"));
     let f = fs::OpenOptions::new()
@@ -1926,7 +1944,8 @@ fn lock_theme(out: &Path) -> Result<fs::File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    f.lock().with_context(|| format!("locking {}", path.display()))?;
+    f.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
     Ok(f)
 }
 
@@ -4017,7 +4036,9 @@ mod tests {
         assert!(fitted.lines().any(|l| l == clear), "{fitted}");
         assert!(!fitted.contains(FIT_CUT), "{fitted}");
         assert!(
-            fitted.lines().any(|l| l.starts_with("#+ with sprite-guest-3d@1 pic sprite-guest-24@1 ")),
+            fitted
+                .lines()
+                .any(|l| l.starts_with("#+ with sprite-guest-3d@1 pic sprite-guest-24@1 ")),
             "{fitted}"
         );
     }
@@ -4043,7 +4064,10 @@ mod tests {
             .collect();
         let with_of: BTreeMap<String, Vec<String>> = [(
             "sprite-guest-24@0".to_owned(),
-            vec!["sprite-guest-31@0".to_owned(), "sprite-guest-7e@0".to_owned()],
+            vec![
+                "sprite-guest-31@0".to_owned(),
+                "sprite-guest-7e@0".to_owned(),
+            ],
         )]
         .into_iter()
         .collect();
@@ -4051,7 +4075,11 @@ mod tests {
         assert!(fitted.lines().any(|l| l == beer), "{fitted}");
         let count = |needle: &str| fitted.lines().filter(|l| l.contains(needle)).count();
         assert_eq!(count("pic sprite-guest-24@0 "), 1, "{fitted}");
-        assert_eq!(count("also sprite-guest-24@0 art/drink/glass.png"), 1, "{fitted}");
+        assert_eq!(
+            count("also sprite-guest-24@0 art/drink/glass.png"),
+            1,
+            "{fitted}"
+        );
     }
 
     /// GitHub issue 137: a fit under a colour bank leaves the code's own

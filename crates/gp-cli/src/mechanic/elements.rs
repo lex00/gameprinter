@@ -791,11 +791,25 @@ pub(crate) fn route_in(
         ["nudge"] if post => {
             let b = body();
             let Some(sha) = b["sha256"].as_str() else {
-                return Response::error(400, "a nudge names its candidate: {\"sha256\", \"by\": [DX, DY], \"scale\": PERCENT}");
+                return Response::error(
+                    400,
+                    "a nudge names its candidate: {\"sha256\", \"by\": [DX, DY], \"scale\": PERCENT}",
+                );
             };
-            let by = |i: usize| b["by"][i].as_i64().and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-            let scale = b["scale"].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(100);
-            let n = element::Nudge { by: [by(0), by(1)], scale };
+            let by = |i: usize| {
+                b["by"][i]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(0)
+            };
+            let scale = b["scale"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(100);
+            let n = element::Nudge {
+                by: [by(0), by(1)],
+                scale,
+            };
             // A nudge past the edge grows the border to keep it.
             let copies: Vec<PathBuf> = page_theme(paths, f, game, theme).into_iter().collect();
             let done = item::nudge(f, id, sha, n, true).and_then(|o| {
@@ -821,7 +835,10 @@ pub(crate) fn route_in(
         ["grow"] if post => {
             let b = body();
             let Some(sha) = b["sha256"].as_str() else {
-                return Response::error(400, "EXTEND THE BORDER names the nudged candidate: {\"sha256\"}");
+                return Response::error(
+                    400,
+                    "EXTEND THE BORDER names the nudged candidate: {\"sha256\"}",
+                );
             };
             let copies: Vec<PathBuf> = page_theme(paths, f, game, theme).into_iter().collect();
             let grown = crate::theme_element_grow::fit_sides(f, id, sha, None)
@@ -830,7 +847,8 @@ pub(crate) fn route_in(
                 Ok(o) => match element::read(&f.src, id) {
                     Ok(r) => {
                         let mut v = show(paths, f, game, theme, &r);
-                        v["grown_now"] = json!({"grow": o.json["grow"], "size": o.json["size"], "says": o.text});
+                        v["grown_now"] =
+                            json!({"grow": o.json["grow"], "size": o.json["size"], "says": o.text});
                         Response::json(&v)
                     }
                     Err(e) => Response::error(409, &e),
@@ -1406,14 +1424,20 @@ mod tests {
             .lock()
             .unwrap()
             .push((f.src.clone(), client.api.clone()));
-        let (st, v) = post(d.path(), &f, "/wall-barrel/generate", json!({"words": WORDS}));
+        let (st, v) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/generate",
+            json!({"words": WORDS}),
+        );
         assert_eq!(st, 200, "{v}");
         let v = made(d.path(), &f, "wall-barrel");
         let sha = v["candidates"][0]["sha256"].as_str().unwrap().to_owned();
         let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
         assert_eq!(posts(), 1);
         let built = |d: &Path| {
-            Rgba::from_png(&call(d, &f, "GET", &format!("/wall-barrel/built/{sha}.png"), None).body).unwrap()
+            Rgba::from_png(&call(d, &f, "GET", &format!("/wall-barrel/built/{sha}.png"), None).body)
+                .unwrap()
         };
         let was = built(d.path());
 
@@ -1424,9 +1448,17 @@ mod tests {
             json!({"sha256": sha, "by": [-3, 2], "scale": 100}),
         );
         assert_eq!(st, 200, "{v}");
-        assert_eq!(v["candidates"][0]["nudge"], json!({"by": [-3, 2], "scale": 100}));
+        assert_eq!(
+            v["candidates"][0]["nudge"],
+            json!({"by": [-3, 2], "scale": 100})
+        );
         let now = built(d.path());
-        let solid = |p: &Rgba| (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))).filter(|&(x, y)| p.get(x, y)[3] >= 128).count();
+        let solid = |p: &Rgba| {
+            (0..p.height)
+                .flat_map(|y| (0..p.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| p.get(x, y)[3] >= 128)
+                .count()
+        };
         // Past the edge, the border grows to keep it: nothing is cut.
         if v["nudged_now"]["grown"].is_null() {
             assert_eq!(now, crate::theme_ops::nudge(&was, [-3, 2], 100));
@@ -1435,10 +1467,20 @@ mod tests {
             let r = element::read(&f.src, "wall-barrel").unwrap();
             assert_eq!(r.outputs[0].size, [now.width, now.height]);
         }
-        assert_eq!(solid(&now), solid(&was), "the nudged picture keeps every pixel");
+        assert_eq!(
+            solid(&now),
+            solid(&was),
+            "the nudged picture keeps every pixel"
+        );
         assert_ne!(now, was);
         // In place, the candidate is drawn as nudged.
-        let place = call(d.path(), &f, "GET", &format!("/wall-barrel/in-place.png?candidate={sha}"), None);
+        let place = call(
+            d.path(),
+            &f,
+            "GET",
+            &format!("/wall-barrel/in-place.png?candidate={sha}"),
+            None,
+        );
         assert_eq!(place.status, 200);
 
         let (st, v) = post(d.path(), &f, "/wall-barrel/approve", json!({"sha256": sha}));
@@ -1448,8 +1490,17 @@ mod tests {
         let Source::Prompt(p) = &r.source else {
             panic!("a prompt record")
         };
-        assert_eq!(p.nudge, Some(element::Nudge { by: [-3, 2], scale: 100 }));
-        assert_eq!(Rgba::load(&f.theme.join("pieces/wall-barrel.png")).unwrap(), now);
+        assert_eq!(
+            p.nudge,
+            Some(element::Nudge {
+                by: [-3, 2],
+                scale: 100
+            })
+        );
+        assert_eq!(
+            Rgba::load(&f.theme.join("pieces/wall-barrel.png")).unwrap(),
+            now
+        );
         // The record's own build gives the approved file again.
         let b = crate::theme_element::run(
             &crate::theme_element::ElementCmd::Build {
@@ -1487,7 +1538,12 @@ mod tests {
         assert_eq!(v["candidates"][0]["nudge"], Value::Null);
         assert_eq!(solid(&built(d.path())), solid(&was));
         // Out of range, and no candidate named: refused.
-        let (st, _) = post(d.path(), &f, "/wall-barrel/nudge", json!({"sha256": sha, "scale": 1000}));
+        let (st, _) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/nudge",
+            json!({"sha256": sha, "scale": 1000}),
+        );
         assert_eq!(st, 409);
         let (st, _) = post(d.path(), &f, "/wall-barrel/nudge", json!({"by": [1, 0]}));
         assert_eq!(st, 400);

@@ -2950,7 +2950,10 @@ mod tests {
         );
         let next = o.json["next"].clone();
         assert!(
-            next[0].as_str().unwrap().ends_with(&format!(" apply --index {}", patch.display()))
+            next[0]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(" apply --index {}", patch.display()))
                 && next[1].as_str().unwrap().contains(" commit -m '"),
             "{next}"
         );

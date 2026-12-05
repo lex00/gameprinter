@@ -2055,13 +2055,23 @@ mod tests {
         // Moved one left and one down: the column that goes past the edge is cut off.
         assert_eq!(
             rows(&nudge(&img, [-2, 1], 100)),
-            [vec![O, O, O, O], vec![O, O, O, O], vec![R, O, O, O], vec![R, O, O, O]]
+            [
+                vec![O, O, O, O],
+                vec![O, O, O, O],
+                vec![R, O, O, O],
+                vec![R, O, O, O]
+            ]
         );
         // Twice the size about its middle fills the canvas; half is one pixel at its top left of the middle.
         assert_eq!(rows(&nudge(&img, [0, 0], 200)), vec![vec![R, R, R, R]; 4]);
         assert_eq!(
             rows(&nudge(&img, [0, 0], 50)),
-            [vec![O, O, O, O], vec![O, R, O, O], vec![O, O, O, O], vec![O, O, O, O]]
+            [
+                vec![O, O, O, O],
+                vec![O, R, O, O],
+                vec![O, O, O, O],
+                vec![O, O, O, O]
+            ]
         );
         assert_eq!(nudge(&img, [0, 0], 100), img);
     }

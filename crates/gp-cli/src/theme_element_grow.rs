@@ -55,7 +55,9 @@ fn stage_scale(art: &str) -> Result<u32> {
             (w.first() == Some(&"stage")).then(|| w.get(1)?.parse::<u32>().ok())?
         })
         .filter(|s| *s > 0)
-        .ok_or_else(|| anyhow!("art.txt has no `stage` line with a scale: only a room piece's border can grow"))
+        .ok_or_else(|| {
+            anyhow!("art.txt has no `stage` line with a scale: only a room piece's border can grow")
+        })
 }
 
 /// The piece's name and its `stage_piece` line's place, for an output file.
@@ -68,10 +70,15 @@ fn piece_of(art: &str, file: &str) -> Result<(String, usize, [u32; 2])> {
         .collect();
     match found.as_slice() {
         [(i, w)] => {
-            let n = |s: &str| s.parse::<u32>().map_err(|_| anyhow!("art.txt line {}: {s:?} is not a size", i + 1));
+            let n = |s: &str| {
+                s.parse::<u32>()
+                    .map_err(|_| anyhow!("art.txt line {}: {s:?} is not a size", i + 1))
+            };
             Ok((w[1].to_owned(), *i, [n(w[3])?, n(w[4])?]))
         }
-        [] => bail!("art.txt has no `stage_piece` line for {file}: only a room piece's border can grow"),
+        [] => bail!(
+            "art.txt has no `stage_piece` line for {file}: only a room piece's border can grow"
+        ),
         _ => bail!("art.txt has {} `stage_piece` lines for {file}", found.len()),
     }
 }
@@ -84,7 +91,9 @@ fn rule_words(line: &str) -> Option<Vec<&str>> {
     }
     let mut w = &w[1..];
     if w.first() == Some(&"on") {
-        let at = w.iter().position(|x| x.starts_with("room_") || *x == "under")?;
+        let at = w
+            .iter()
+            .position(|x| x.starts_with("room_") || *x == "under")?;
         w = &w[at..];
     }
     Some(w.to_vec())
@@ -111,7 +120,10 @@ fn pieces_of<'a>(rule: &str, rest: &'a [&'a str]) -> &'a [&'a str] {
 pub(crate) fn grown_art(art: &str, file: &str, g: Sides) -> Result<(String, usize)> {
     let s = stage_scale(art)?;
     let (name, at, size) = piece_of(art, file)?;
-    let names = |p: &str| p.split('|').any(|x| x.split(':').next() == Some(name.as_str()));
+    let names = |p: &str| {
+        p.split('|')
+            .any(|x| x.split(':').next() == Some(name.as_str()))
+    };
     let mut moved = 0;
     let mut out = Vec::new();
     for (i, line) in art.lines().enumerate() {
@@ -128,10 +140,16 @@ pub(crate) fn grown_art(art: &str, file: &str, g: Sides) -> Result<(String, usiz
         };
         match w.as_slice() {
             ["room_at", _, p, dx, dy, ..] if *p == name => {
-                let n = |v: &str| v.parse::<i64>().map_err(|_| anyhow!("art.txt line {}: {v:?} is not an offset", i + 1));
+                let n = |v: &str| {
+                    v.parse::<i64>()
+                        .map_err(|_| anyhow!("art.txt line {}: {v:?} is not an offset", i + 1))
+                };
                 let (nx, ny) = (n(dx)? - i64::from(g[0]), n(dy)? - i64::from(g[1]));
                 // The two numbers after the piece's name, changed in place.
-                let head = line.find(&format!(" {p} ")).map(|k| k + p.len() + 2).unwrap_or(0);
+                let head = line
+                    .find(&format!(" {p} "))
+                    .map(|k| k + p.len() + 2)
+                    .unwrap_or(0);
                 let rest = &line[head..];
                 let mut parts = rest.splitn(3, ' ');
                 let (_, _, tail) = (parts.next(), parts.next(), parts.next());
@@ -147,16 +165,22 @@ pub(crate) fn grown_art(art: &str, file: &str, g: Sides) -> Result<(String, usiz
                 i + 1,
                 line.trim()
             ),
-            [rule, rest @ ..] if OTHER_RULES.contains(rule) && pieces_of(rule, rest).iter().any(|p| names(p)) => bail!(
-                "art.txt line {}: `{}` draws {name} by its size or with other pieces: grow its border by hand",
-                i + 1,
-                line.trim()
-            ),
+            [rule, rest @ ..]
+                if OTHER_RULES.contains(rule) && pieces_of(rule, rest).iter().any(|p| names(p)) =>
+            {
+                bail!(
+                    "art.txt line {}: `{}` draws {name} by its size or with other pieces: grow its border by hand",
+                    i + 1,
+                    line.trim()
+                )
+            }
             _ => out.push(line.to_owned()),
         }
     }
     if moved == 0 {
-        bail!("art.txt has no `#+ room_at` line that places {name}: only a room piece's border can grow");
+        bail!(
+            "art.txt has no `#+ room_at` line that places {name}: only a room piece's border can grow"
+        );
     }
     let mut text = out.join("\n");
     if art.ends_with('\n') {
@@ -206,7 +230,10 @@ fn grown_file(theme: &Path, file: &str, g: Sides, s: u32) -> Result<Option<Rgba>
     let img = Rgba::load(&p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
     Ok(Some(crate::theme_ops::pad(
         &img,
-        [img.width + (g[0] + g[2]) * s, img.height + (g[1] + g[3]) * s],
+        [
+            img.width + (g[0] + g[2]) * s,
+            img.height + (g[1] + g[3]) * s,
+        ],
         [(g[0] * s) as i32, (g[1] * s) as i32],
     )))
 }
@@ -255,10 +282,17 @@ pub(crate) fn fit_sides(f: &Folders, id: &str, want: &str, output: Option<&str>)
     let c = crate::theme_element_item::candidate_named(&all, id, want)?;
     let file = match output {
         Some(o) => o.to_owned(),
-        None => r.outputs.first().map(|o| o.file.clone()).unwrap_or_default(),
+        None => r
+            .outputs
+            .first()
+            .map(|o| o.file.clone())
+            .unwrap_or_default(),
     };
     cut_of(f, &r, c, &file).ok_or_else(|| {
-        anyhow!("candidate r{}'s nudge cuts nothing off {file}: there is no border to grow", c.round)
+        anyhow!(
+            "candidate r{}'s nudge cuts nothing off {file}: there is no border to grow",
+            c.round
+        )
     })
 }
 
@@ -267,7 +301,12 @@ pub(crate) fn fit_sides(f: &Folders, id: &str, want: &str, output: Option<&str>)
 /// so a picture nudged past its edge keeps every pixel (the owner,
 /// 2026-12-04: "extending the border was the entire point"). None when
 /// nothing is cut.
-pub(crate) fn grow_to_keep(f: &Folders, id: &str, sha: &str, copies: &[PathBuf]) -> Result<Option<Outcome>> {
+pub(crate) fn grow_to_keep(
+    f: &Folders,
+    id: &str,
+    sha: &str,
+    copies: &[PathBuf],
+) -> Result<Option<Outcome>> {
     let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
     let all = element::candidates(&f.src, id);
     let c = crate::theme_element_item::candidate_named(&all, id, sha)?;
@@ -308,7 +347,11 @@ pub(crate) fn grow(
     let art = fs::read_to_string(&art_path).with_context(|| art_path.display().to_string())?;
     let s = stage_scale(&art)?;
     let (_, _, size) = piece_of(&art, &file)?;
-    let o = r.outputs.iter().find(|o| o.file == file).ok_or_else(|| anyhow!("element {id} writes no {file}"))?;
+    let o = r
+        .outputs
+        .iter()
+        .find(|o| o.file == file)
+        .ok_or_else(|| anyhow!("element {id} writes no {file}"))?;
     if size != o.size {
         bail!(
             "art.txt's stage_piece for {file} is {} by {} and the record's output is {} by {}: grow it by hand",
@@ -337,16 +380,24 @@ pub(crate) fn grow(
     }
     let wrong = element::problems(&new);
     if !wrong.is_empty() {
-        bail!("{id}: the grown record would have something wrong: {}", wrong.join("; "));
+        bail!(
+            "{id}: the grown record would have something wrong: {}",
+            wrong.join("; ")
+        );
     }
     let mut copy_arts = Vec::new();
     for c in copies {
         let p = c.join("art.txt");
         let text = fs::read_to_string(&p).with_context(|| p.display().to_string())?;
-        let (t, _) = grown_art(&text, &file, g).with_context(|| format!("the copy {}", c.display()))?;
+        let (t, _) =
+            grown_art(&text, &file, g).with_context(|| format!("the copy {}", c.display()))?;
         copy_arts.push((c.clone(), t, grown_file(c, &file, g, s)?));
     }
-    let o_new = new.outputs.iter().find(|x| x.file == file).expect("the output");
+    let o_new = new
+        .outputs
+        .iter()
+        .find(|x| x.file == file)
+        .expect("the output");
     let mut text = format!(
         "{id}: {file} grown {} left, {} up, {} right, {} down (screen pixels, {} of the output's each at the stage's scale): {} by {} to {} by {}\n  art.txt: its stage_piece, and {moved} room_at {} moved\n  record: its pad, its output's size{}\n",
         g[0],
@@ -359,13 +410,20 @@ pub(crate) fn grow(
         o_new.size[0],
         o_new.size[1],
         if moved == 1 { "line" } else { "lines" },
-        if new.shown_with.is_empty() { "" } else { " and its shown-with pictures" },
+        if new.shown_with.is_empty() {
+            ""
+        } else {
+            " and its shown-with pictures"
+        },
     );
     if png.is_some() {
         text.push_str("  the theme's file: padded, its pixels where they were\n");
     }
     for (c, _, _) in &copy_arts {
-        text.push_str(&format!("  the copy {}: its art.txt and its file the same\n", c.display()));
+        text.push_str(&format!(
+            "  the copy {}: its art.txt and its file the same\n",
+            c.display()
+        ));
     }
     if write {
         fs::write(&art_path, &new_art).with_context(|| art_path.display().to_string())?;
@@ -430,7 +488,8 @@ mod tests {
         let fill = format!("{ART}#+ room_fill top cask\n");
         let e = grown_art(&fill, "pieces/cask.png", [1, 0, 0, 0]).unwrap_err();
         assert!(e.to_string().contains("by its size"), "{e}");
-        let list = "stage 2\nstage_piece cask pieces/cask.png 96 128\n#+ room_at top cask|keg 0 0\n";
+        let list =
+            "stage 2\nstage_piece cask pieces/cask.png 96 128\n#+ room_at top cask|keg 0 0\n";
         let e = grown_art(list, "pieces/cask.png", [1, 0, 0, 0]).unwrap_err();
         assert!(e.to_string().contains("list of pieces"), "{e}");
         let e = grown_art("stage 2\n", "pieces/cask.png", [1, 0, 0, 0]).unwrap_err();
