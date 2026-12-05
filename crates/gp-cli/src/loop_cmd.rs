@@ -1244,6 +1244,30 @@ pub(crate) fn health_in(paths: &gp_evidence::Paths, games_dir: Option<&std::path
     v
 }
 
+/// The build a gp serve answers on (`build`, from its own file), in words,
+/// against the published gp (`link`): "the published build" when it is that
+/// file or none is published, else its path, and that its runner's work
+/// runs on the published one all the same (serve::runner::loop_gp). A serve
+/// started from a checkout's build was read as on the published build for
+/// starting after the publish, while its yeses' gates ran it
+/// (card-gate-runs-a-gp-older-than-main).
+fn serve_build_words(build: &std::path::Path, link: &std::path::Path) -> String {
+    let Ok(published) = std::fs::canonicalize(link) else {
+        return "the published build".to_owned();
+    };
+    let build = std::fs::canonicalize(build).unwrap_or_else(|_| build.to_path_buf());
+    if build == published {
+        return "the published build".to_owned();
+    }
+    let name = published
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    format!(
+        "its own build {}, not the published {name}: its page is that build's, and its runner starts its workers and runs each YES on {name}",
+        build.display()
+    )
+}
+
 /// What the published gp (`link`, $GP_HOME/bin/gp) lacks of the page's
 /// files that go beside it (crate::publish::PAGES, in bin/gp-COMMIT.pages),
 /// as a problem's words; None when it has them all, or no gp is published
@@ -1552,10 +1576,14 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 ),
             );
         } else {
+            let on = own["build"].as_str().map_or_else(
+                || "the published build".to_owned(),
+                |b| serve_build_words(std::path::Path::new(b), &home.join("bin").join("gp")),
+            );
             ok(
                 &mut lines,
                 format!(
-                    "gp serve {pid}: answering, on the published build{}",
+                    "gp serve {pid}: answering, on {on}{}",
                     if b["agent"] == json!(true) {
                         ", worker command set"
                     } else {
@@ -2623,6 +2651,35 @@ mod tests {
         std::fs::create_dir_all(pages.join("editor/dist")).unwrap();
         std::fs::write(pages.join("editor/dist/index.html"), "editor").unwrap();
         assert_eq!(published_pages_problem(&link), None);
+    }
+
+    /// A gp serve on a checkout's build, not the published one, is said
+    /// so with the build its runner's work runs on
+    /// (card-gate-runs-a-gp-older-than-main).
+    #[cfg(unix)]
+    #[test]
+    fn a_serve_on_a_checkouts_build_says_its_yeses_run_on_the_published_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let link = bin.join("gp");
+        let checkout = tmp.path().join("target/fastdev/gp");
+        std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        std::fs::write(&checkout, "gp").unwrap();
+        // Nothing published.
+        assert_eq!(serve_build_words(&checkout, &link), "the published build");
+        std::fs::write(bin.join("gp-abc123def456"), "gp").unwrap();
+        std::os::unix::fs::symlink("gp-abc123def456", &link).unwrap();
+        assert_eq!(
+            serve_build_words(&bin.join("gp-abc123def456"), &link),
+            "the published build"
+        );
+        let said = serve_build_words(&checkout, &link);
+        assert!(
+            said.contains("target/fastdev/gp, not the published gp-abc123def456"),
+            "{said}"
+        );
+        assert!(said.contains("runs each YES on gp-abc123def456"), "{said}");
     }
 
     /// The published gp at main's tip is said so; behind it by words or by

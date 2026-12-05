@@ -631,8 +631,8 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             continue;
         };
         // A yes runs on the newest gp, whatever gp the worker that raised
-        // its card ran (the owner, 2026-11-22).
-        let gp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gp"));
+        // its card ran (the owner, 2026-11-22): the published one.
+        let gp = loop_gp(&home);
         let games = ctx.games.clone();
         let tools = tools_checkout(&ctx.repo);
         let home = home.clone();
@@ -1902,9 +1902,7 @@ fn wake_waiting(
 ) -> Vec<(String, String)> {
     let recent = gp_mcp::asks::OPEN_FOR_MS + CARD_SETTLES_FOR_MS;
     let mut cards = crate::mechanic::waits::Cards::default();
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|e| fs::canonicalize(e).ok());
+    let exe = fs::canonicalize(loop_gp(home)).ok();
     cards.gp = tools
         .zip(exe.as_deref())
         .and_then(|(t, e)| crate::mechanic::waits::LoopGp::of(t, e));
@@ -2145,7 +2143,7 @@ fn gate_import(
     remove: &[String],
 ) -> (&'static str, Vec<String>, Vec<Value>) {
     let home = &ctx.paths.home;
-    let gp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gp"));
+    let gp = loop_gp(home);
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut cmd = Command::new(&gp);
     cmd.args(["--json", "model", "gate"])
@@ -2340,7 +2338,7 @@ fn lock_look(ctx: &Ctx, game: &str, row: &str) -> Locked {
 /// One try of [`lock_look`].
 fn lock_look_once(ctx: &Ctx, game: &str, row: &str) -> Locked {
     let home = &ctx.paths.home;
-    let gp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gp"));
+    let gp = loop_gp(home);
     let locks = loop_state::loop_dir(home).join("locks");
     let wt = locks.join(format!("{game}-{row}"));
     let patch = locks.join(format!("{game}-{row}.patch"));
@@ -2953,6 +2951,22 @@ pub(crate) fn idle() -> bool {
     at > 0 && gp_mcp::asks::now_ms().saturating_sub(at) < 30_000
 }
 
+/// The gp the runner's work runs on: the workers it starts (their gp mcp),
+/// the gates a YES runs, the import gates and the look locks. The build
+/// published at `home`'s `bin/gp`, its link followed, when there is one;
+/// else this server's own. gp serve moves onto a build published after it
+/// started (reload.rs), but one started from any other build (a checkout's
+/// target/fastdev/gp, built on a branch behind main) after the last publish
+/// never moves, and its yeses' gates ran the games repo's commit hook with
+/// that build, without main's fixes (card-gate-runs-a-gp-older-than-main).
+pub(crate) fn loop_gp(home: &Path) -> PathBuf {
+    fs::canonicalize(home.join("bin").join("gp"))
+        .ok()
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("gp"))
+}
+
 /// What a worker is started with, when an agent command is set and found.
 fn setup_of(ctx: &Ctx) -> Option<Setup> {
     let cs = clip_agent::Settings::current(ctx);
@@ -2965,7 +2979,7 @@ fn setup_of(ctx: &Ctx) -> Option<Setup> {
         games: ctx.games.clone(),
         repo: cs.repo.clone(),
         tools: ctx.repo.clone(),
-        gp: cs.gp.clone(),
+        gp: loop_gp(&ctx.paths.home),
         argv,
         program,
         timeout: cs.timeout,
@@ -7601,6 +7615,29 @@ mod tests {
             r["tries"], 1,
             "a stop by the runner is not tried again here"
         );
+    }
+
+    // card-gate-runs-a-gp-older-than-main: gp serve was started from a
+    // checkout's build after the last publish, and gave that build to its
+    // workers and its yeses' gates.
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_and_a_worker_run_on_the_published_gp_not_on_serves_own_build() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let own = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        // Nothing published: this server's own build.
+        assert_eq!(fs::canonicalize(loop_gp(home)).unwrap(), own);
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let build = bin.join("gp-bbbbbbbbbbbb");
+        fs::write(&build, "").unwrap();
+        // A link to a build that is gone is no gp to run.
+        std::os::unix::fs::symlink(bin.join("gp-gone"), bin.join("gp")).unwrap();
+        assert_eq!(fs::canonicalize(loop_gp(home)).unwrap(), own);
+        fs::remove_file(bin.join("gp")).unwrap();
+        std::os::unix::fs::symlink("gp-bbbbbbbbbbbb", bin.join("gp")).unwrap();
+        assert_eq!(loop_gp(home), fs::canonicalize(&build).unwrap());
     }
 
     #[test]
