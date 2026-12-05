@@ -2737,10 +2737,30 @@ pub(crate) fn pose_bank_for(
         };
     }
     let shown = banks.and_then(|b| b.get(&n));
+    let list = |k: &BTreeSet<u8>| k.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    // A bank the board never shows the figure in is no bank of his: a fit
+    // under it is drawn nowhere, and the next plain fit puts the picture
+    // where the game does draw it (GitHub issue 145: AD05's c2, drawn in
+    // bank 1 only, made as a bank-3 character's).
+    if let (Some(k), Some(s)) = (said, shown)
+        && !s.is_empty()
+        && !s.contains(&k)
+    {
+        return Err(format!(
+            "{}'s colour bank is {k}, and the board shows {n} in bank{} {} only: this pose is not his. Make it as the character of bank {}",
+            if character.is_empty() {
+                "the character"
+            } else {
+                character
+            },
+            if s.len() == 1 { "" } else { "s" },
+            list(s),
+            list(s)
+        ));
+    }
     if shown.is_some_and(|k| k.len() <= 1) {
         return Ok(None);
     }
-    let list = |k: &BTreeSet<u8>| k.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
     if let Some(k) = said {
         return match shown {
             Some(s) if !s.contains(&k) => Err(format!(
@@ -4636,6 +4656,9 @@ fn pose_approve(
             ),
         }));
     }
+    // The pose is its candidate's character's before the bank is decided
+    // by him (GitHub issue 144).
+    pose::take_character_of(run, cell, &c.sha256)?;
     let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
     // Where the frame's result goes, with the pose's figure box when its
     // record has one: the record's box wins over the kept paste, so a
@@ -5104,6 +5127,31 @@ pub(crate) mod tests {
         .into_iter()
         .map(|(n, k)| (n.to_owned(), k.into_iter().collect()))
         .collect()
+    }
+
+    /// GitHub issue 145: a character's bank that the board never shows
+    /// the pose's figure in is refused, for a figure shown in one bank and
+    /// in several; a bank it is shown in is taken.
+    #[test]
+    fn a_bank_the_board_never_shows_the_figure_in_is_refused() {
+        let (_d, run, theme) = banked_run_and_theme();
+        let banks = rooftop_banks();
+        let e =
+            super::pose_bank_for(&run, &theme, "R15", Some(&banks), "aguest", Some(1)).unwrap_err();
+        assert!(
+            e.contains(
+                "aguest's colour bank is 1, and the board shows sprite-hero-42 in bank 3 only"
+            ),
+            "{e}"
+        );
+        assert_eq!(
+            super::pose_bank_for(&run, &theme, "R15", Some(&banks), "aguest", Some(3)),
+            Ok(None)
+        );
+        assert_eq!(
+            super::pose_bank_for(&run, &theme, "R15", None, "aguest", Some(1)),
+            Ok(Some(1))
+        );
     }
 
     /// The row approve-bank-from-the-board's measure: approving a pose

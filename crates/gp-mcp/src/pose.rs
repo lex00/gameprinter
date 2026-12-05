@@ -2537,6 +2537,7 @@ pub fn approve_placed(
     if r.refs.is_empty() {
         r.refs.clone_from(&c.refs);
     }
+    take_candidates_character(&mut r, c);
     r.picked.clone_from(&c.sha256);
     r.approved = true;
     r.approved_ms = now_ms();
@@ -2545,6 +2546,42 @@ pub fn approve_placed(
     r.approved_recipe = Some(recipe_of(run, &r, Some(c), placed));
     write(run, &r)?;
     Ok(r)
+}
+
+/// The record's character becomes the one candidate `c` was made as, when
+/// it says one: an approved picture is shown and fitted as its own
+/// character's (GitHub issue 144: AD05's round 1, made as bluehoop, was
+/// approved while the record said redhoop, from a later call).
+fn take_candidates_character(r: &mut Record, c: &Candidate) {
+    let Some(who) = c
+        .own
+        .as_ref()
+        .map(|o| o.character.as_str())
+        .filter(|w| !w.is_empty())
+    else {
+        return;
+    };
+    let l = r.layers.get_or_insert_with(Default::default);
+    if l.character != who {
+        who.clone_into(&mut l.character);
+    }
+}
+
+/// The record with its character taken from candidate `sha`, written
+/// (APPROVE, before it decides the fit's colour bank by the character).
+pub fn take_character_of(run: &Path, cell: &str, sha: &str) -> Result<(), String> {
+    let Some(c) = candidates(run, cell).into_iter().find(|c| c.sha256 == sha) else {
+        return Ok(());
+    };
+    let Some(mut r) = read(run, cell) else {
+        return Ok(());
+    };
+    let was = r.layers.as_ref().map(|l| l.character.clone());
+    take_candidates_character(&mut r, &c);
+    if r.layers.as_ref().map(|l| l.character.clone()) == was {
+        return Ok(());
+    }
+    write(run, &r)
 }
 
 /// The paste the run's last call kept for the pose

@@ -507,6 +507,7 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
         json!({"poses": ["Y04"]}).to_string(),
     )
     .unwrap();
+    a_pose(&run, d.path(), "Y06", "ahost", false);
     let before = walk(d.path());
     let routes = Routes {
         paths: paths.clone(),
@@ -543,6 +544,10 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
 
     let s = spec(&["Y01", "R02"]);
     refused(&make(&s), "R02: R02 is approved, so locked");
+
+    // GitHub issue 144: another character's pose is not moved to this one.
+    let s = spec(&["Y01", "Y06"]);
+    refused(&make(&s), "Y06: Y06 is ahost's pose, not aguest's");
 
     let s = spec(&["Y01", "Z09"]);
     refused(&make(&s), "Z09: the run's sheets have no cell of that name");
@@ -858,4 +863,50 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     assert_eq!(o.exit, 0, "{}", o.text);
     assert_eq!(o.json["made"][0]["round"], 2);
     assert_eq!(pose::candidates(&run, "Y02").len(), 2);
+}
+
+/// GitHub issue 144: approving a candidate makes the pose its candidate's
+/// character's again, though a later call said another.
+#[test]
+fn an_approval_takes_its_candidates_character() {
+    let d = tempfile::tempdir().unwrap();
+    let (_paths, run) = made_up(d.path(), true);
+    let made_as = |who: &str, colour: [u8; 4]| {
+        layers::set_own(
+            &run,
+            "Y06",
+            &layers::Own {
+                character: Some(who.to_owned()),
+                ..layers::Own::default()
+            },
+        )
+        .unwrap();
+        let f = d.path().join(format!("Y06-{who}.png"));
+        std::fs::write(&f, figure(colour).png()).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 4,
+            outline: Some(0.9),
+            prompt: "Draw him.",
+            refs: vec!["orig".into()],
+        };
+        let sent = pose::Sent {
+            own: pose::read(&run, "Y06").and_then(|r| r.layers),
+            ..pose::Sent::default()
+        };
+        pose::add_candidate_sent(&run, "Y06", &f, &made, Some(&sent))
+            .unwrap()
+            .sha256
+    };
+    let first = made_as("ahost", [10, 200, 10, 255]);
+    made_as(WHO, [200, 10, 10, 255]);
+    let who = || {
+        pose::read(&run, "Y06")
+            .and_then(|r| r.layers)
+            .map(|l| l.character)
+            .unwrap_or_default()
+    };
+    assert_eq!(who(), WHO);
+    pose::approve(&run, "Y06", Some(&first)).unwrap();
+    assert_eq!(who(), "ahost");
 }

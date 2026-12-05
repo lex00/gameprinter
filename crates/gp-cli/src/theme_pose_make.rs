@@ -389,6 +389,21 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             }
         }
         let rec = pose::read(run, cell);
+        // A cell that is another character's pose stays his: making it as
+        // this one would move its record over (GitHub issue 144: AD05,
+        // bluehoop's, made again as redhoop by mistake, was then shown and
+        // fitted as redhoop's). The pose editor's CHARACTER moves a pose.
+        if let Some(other) = rec
+            .as_ref()
+            .and_then(|r| r.layers.as_ref())
+            .map(|p| p.character.as_str())
+            .filter(|c| !c.is_empty() && *c != m.character)
+        {
+            p.problems.push(format!(
+                "{cell} is {other}'s pose, not {}'s: making it as {} would move it to him. If it is his, choose {} as its CHARACTER in the pose editor first",
+                m.character, m.character, m.character
+            ));
+        }
         p.parts = editor::pose_parts(run, cell)
             .0
             .as_array()
