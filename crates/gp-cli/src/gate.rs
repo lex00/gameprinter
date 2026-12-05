@@ -1474,9 +1474,10 @@ fn checkout_in_the_way(repo: &Path, onto: &str, files: &[String]) -> Option<Stri
         return None;
     }
     Some(format!(
-        "{} has uncommitted changes to {}, which the patch changes too: git merge --ff-only would refuse to land it there",
+        "{} has uncommitted changes to {}, {}",
         at.display(),
-        dirty.join(", ")
+        dirty.join(", "),
+        gp_mcp::asks::CHECKOUT_IN_THE_WAY
     ))
 }
 
@@ -7077,6 +7078,9 @@ mod kept_yes_tests {
             "{}",
             stop.why
         );
+        // The runner keeps the yes waiting on it for a day, not three
+        // minutes (row trouble-card-failed-in-the-last-hour-users-alex-981dc2).
+        assert!(gp_mcp::asks::kept_tries(&stop.why) > gp_mcp::asks::KEPT_TRIES);
         // A dry run isn't stopped; it hears of it.
         assert!(can_land(repo, &tree, "main", &both, false).is_ok());
         let note = landing_note(repo, "main", &both).unwrap();

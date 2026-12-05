@@ -210,6 +210,27 @@ pub const KEPT_TRIES: u64 = 3;
 /// How long after such a failure the runner runs the yes again.
 pub const KEPT_WAIT_MS: u64 = 60 * 1000;
 
+/// The words that end a gate's FAIL (ready) when the checkout it lands in
+/// holds uncommitted changes to files its patch changes too (gp-cli's
+/// gate::checkout_in_the_way says them).
+pub const CHECKOUT_IN_THE_WAY: &str =
+    "which the patch changes too: git merge --ff-only would refuse to land it there";
+
+/// How many times a yes that couldn't land is put back, by why it couldn't
+/// ([`not_the_patch`]): [`KEPT_TRIES`], or a day of minutes when the
+/// checkout holds uncommitted changes to the patch's files. Those are the
+/// person's work in progress, which they commit or set aside when they are
+/// done, and the gate's dry run promised the landing waits for them (row
+/// trouble-card-failed-in-the-last-hour-users-alex-981dc2: a pose
+/// approval's yes was used up four minutes into an edit of a theme file).
+pub fn kept_tries(why: &str) -> u64 {
+    if why.contains(CHECKOUT_IN_THE_WAY) {
+        24 * 60
+    } else {
+        KEPT_TRIES
+    }
+}
+
 /// Whether a yes put back after a failure outside its patch ([`keep_yes`])
 /// still waits its minute before the runner runs it again.
 pub fn kept_waits(v: &Value, now: u64) -> bool {
@@ -233,12 +254,12 @@ pub fn not_the_patch(out: &[u8]) -> Option<String> {
 /// Puts a yes back after its run failed for a cause outside its patch
 /// (`why`): state `yes` again, its count in `kept`, why in `kept_why`, and
 /// the runner runs it again from `kept_until_ms`, [`KEPT_WAIT_MS`] on. Ok
-/// (false), writing nothing, once it was put back [`KEPT_TRIES`] times: the
+/// (false), writing nothing, once it was put back [`kept_tries`] times: the
 /// failure then uses it, as any other does.
 pub fn keep_yes(home: &Path, id: &str, why: &str) -> Result<bool, String> {
     update(home, id, |v| {
         let n = v["kept"].as_u64().unwrap_or(0);
-        if n >= KEPT_TRIES {
+        if n >= kept_tries(why) {
             return Ok(false);
         }
         v["state"] = json!("yes");
@@ -2373,6 +2394,44 @@ mod tests {
         claim_for_runner(home, "k-1").unwrap();
         assert_eq!(keep_yes(home, "k-1", "still locked"), Ok(false));
         assert_eq!(read(home, "k-1").unwrap()["state"], "running");
+    }
+
+    /// Row trouble-card-failed-in-the-last-hour-users-alex-981dc2: a yes
+    /// whose gate couldn't land because the games checkout held uncommitted
+    /// changes to a file of its patch was used up after KEPT_TRIES minutes,
+    /// while the person was still at that file. It waits for them past
+    /// that, a minute at a time, up to a day; any other cause still stops
+    /// at KEPT_TRIES.
+    #[test]
+    fn a_yes_waits_on_a_checkout_with_the_patchs_files_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let v = json!({"id": "k-2", "made_ms": 1, "state": "yes",
+            "answered_ms": now_ms(), "command": "model gate"});
+        write(home, &v).unwrap();
+        let why = format!(
+            "/g has uncommitted changes to hilltop/themes/dusk/theme/made-from.txt, {CHECKOUT_IN_THE_WAY}"
+        );
+        let out = json!({"verdict": "FAIL", "phase": "ready", "not_the_patch": true, "why": why});
+        let why = not_the_patch(out.to_string().as_bytes()).unwrap();
+        for n in 1..=KEPT_TRIES * 10 {
+            claim_for_runner(home, "k-2").unwrap();
+            assert_eq!(keep_yes(home, "k-2", &why), Ok(true), "try {n}");
+            let a = read(home, "k-2").unwrap();
+            assert_eq!((&a["state"], &a["kept"]), (&json!("yes"), &json!(n)));
+            assert!(kept_waits(&a, now_ms()), "it waits its minute");
+        }
+        assert_eq!(kept_tries(&why), 24 * 60);
+        assert_eq!(kept_tries("git's index.lock is there"), KEPT_TRIES);
+        // A day of minutes on, the failure uses it.
+        update(home, "k-2", |v| {
+            v["kept"] = json!(kept_tries(&why));
+            Ok(())
+        })
+        .unwrap();
+        claim_for_runner(home, "k-2").unwrap();
+        assert_eq!(keep_yes(home, "k-2", &why), Ok(false));
+        assert_eq!(read(home, "k-2").unwrap()["state"], "running");
     }
 
     /// A run no one saw exit is judged by its JSON alone.

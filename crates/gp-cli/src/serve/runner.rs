@@ -758,7 +758,7 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 lines.push(format!(
                     "{} (it couldn't land {} times, a minute apart)",
                     why.trim_end_matches('.'),
-                    gp_mcp::asks::KEPT_TRIES + 1
+                    gp_mcp::asks::kept_tries(&why) + 1
                 ));
             }
             let _ = gp_mcp::asks::set_ran(&home, &id, state, &lines);

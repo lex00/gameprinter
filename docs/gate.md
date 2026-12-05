@@ -229,7 +229,7 @@ The person's yes to a gate card is used only by the patch's own failure: a check
 | `land` | The checks passed and git refused the landing |
 | `tip` | The tip moved on every try |
 
-gp serve's runner reads that and puts the yes back: the card is a yes again, with `kept` (how many times), `kept_why` and `kept_until_ms`, and the runner runs it again a minute later, up to 3 times. A fourth such failure uses the yes like any other, its last line saying it couldn't land 4 times, and the card's row goes back to next with why in its note. Both gates do this; in a batch of model gates, each patch's gate is told.
+gp serve's runner reads that and puts the yes back: the card is a yes again, with `kept` (how many times), `kept_why` and `kept_until_ms`, and the runner runs it again a minute later, up to 3 times. A fourth such failure uses the yes like any other, its last line saying it couldn't land 4 times, and the card's row goes back to next with why in its note. A yes stopped at `ready` by the checkout's uncommitted changes to the patch's files waits longer, a minute at a time for up to a day: those changes are someone's work in progress, which they commit or set aside (`gp loop set-aside`) when they are done, and gp loop health names them meanwhile. Both gates do this; in a batch of model gates, each patch's gate is told.
 
 ### The tool cards the person answers
 
