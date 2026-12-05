@@ -3448,7 +3448,7 @@ fn restage_for_card(
         .iter()
         .map(
             |id| match restage::restage_copy(paths, &dir, id, &carry, &checked) {
-                Ok(o) => json!({"id": id, "ok": o.exit == 0, "carried": o.json["carried"]}),
+                Ok(o) => json!({"id": id, "ok": o.exit == 0, "carried": o.json["carried"], "own": o.json["own"], "own_lost": o.json["own_lost"]}),
                 Err(e) => json!({"id": id, "error": format!("{e:#}")}),
             },
         )

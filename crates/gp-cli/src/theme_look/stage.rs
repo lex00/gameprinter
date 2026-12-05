@@ -224,6 +224,18 @@ fn reid(text: &str, id: &str) -> String {
         + "\n"
 }
 
+/// The commit `dir`'s git repo is at, when it is in one.
+pub(super) fn head_of(dir: &Path) -> Option<String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .ok()?;
+    let c = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    (o.status.success() && !c.is_empty()).then_some(c)
+}
+
 pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<usize> {
     let files = files_under(from);
     for f in &files {
@@ -366,8 +378,13 @@ pub(super) fn stage(
     let set_aside = aside.exists();
     move_dir(&tmp, &target)?;
     let now = journeys::now_ms();
-    let mark = json!({"from": src.root, "game": game_name(game), "package": to_be.name,
+    // The commit the folder's repo was at, so a restage can tell the copy's
+    // own changes from the repo's (restage.rs, carry_own).
+    let mut mark = json!({"from": src.root, "game": game_name(game), "package": to_be.name,
         "as_shipped": as_shipped, "set_aside": set_aside, "at_ms": now});
+    if let Some(c) = head_of(&src.root) {
+        mark["commit"] = json!(c);
+    }
     fs::write(target.join(MARK), serde_json::to_vec_pretty(&mark)?)?;
     let title = look_of(&target.join("theme")).map_or_else(|_| id.clone(), |l| l.title);
     journeys::write(

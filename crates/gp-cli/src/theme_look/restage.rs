@@ -13,6 +13,11 @@
 //!   set aside as `gp theme look stage` sets it aside, for `--off`;
 //! - the repo's theme is staged under the shipped theme's package name,
 //!   with no check of its own: the gate checked it as it landed;
+//! - the copy's own work since it was staged (a stage keeps the repo's
+//!   commit in `.staged.json`) stays: a file the repo didn't change since
+//!   is the copy's, and art.txt's and made-from.txt's lines the copy added
+//!   or took out are put into the repo's ([`carry_own`]). Before this a
+//!   landing threw away whatever no waiting card named (owner 2026-12-04);
 //! - each approval card still waiting (a model gate card whose patch the
 //!   pose editor's APPROVE wrote, under `$GP_HOME/work/theme-approvals/`)
 //!   names the files under `theme/` it brings: each picture is carried over
@@ -175,6 +180,152 @@ pub(crate) fn carry_lines(new: &str, old: &str, t: &Touch) -> String {
     text
 }
 
+/// What [`carry_own`] kept of the copy's own work, and what it couldn't.
+#[derive(Debug, Default)]
+pub(crate) struct Own {
+    /// Files below `theme/` with the copy's own change kept.
+    pub kept: Vec<String>,
+    /// Pictures the copy and the repo both changed: the repo's stay.
+    pub lost: Vec<String>,
+}
+
+/// A file's sha256 in hex.
+fn sha(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// `git -C dir ARGS`'s output, when it succeeds.
+fn git_out(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
+    o.status.success().then_some(o.stdout)
+}
+
+/// The sha256 of a blob as the repo holds it: an LFS pointer's oid, or
+/// the bytes'.
+fn blob_sha(blob: &[u8]) -> String {
+    let t = String::from_utf8_lossy(blob);
+    if t.starts_with("version https://git-lfs")
+        && let Some(oid) = t
+            .lines()
+            .find_map(|l| l.strip_prefix("oid sha256:"))
+            .map(str::trim)
+    {
+        return oid.to_owned();
+    }
+    sha(blob)
+}
+
+/// `new` (the repo's text) with the copy's own line changes since `base`
+/// (what the repo had when the copy was staged) put in: each line the copy
+/// added comes after the line before it in the copy, and each line it took
+/// out goes.
+pub(crate) fn merge_own_lines(base: &str, old: &str, new: &str) -> String {
+    let b: BTreeSet<&str> = base.lines().collect();
+    let o: BTreeSet<&str> = old.lines().collect();
+    let mut out: Vec<&str> = new
+        .lines()
+        .filter(|l| !(b.contains(l) && !o.contains(l)))
+        .collect();
+    let mut prev: Option<&str> = None;
+    for l in old.lines() {
+        if !b.contains(l) && !out.contains(&l) {
+            let at = prev
+                .and_then(|p| out.iter().rposition(|x| *x == p))
+                .map_or(0, |i| i + 1);
+            out.insert(at, l);
+        }
+        prev = Some(l);
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
+/// Keeps in the copy just staged (`new`, `theme/` of the repo's `src`) the
+/// changes the copy as it was (`old`) made since it was staged from commit
+/// `base`: a file the repo didn't change since is the old copy's (or gone,
+/// when the copy took it away); of art.txt and made-from.txt, changed on
+/// both sides, the copy's added and taken-out lines come into the repo's;
+/// a picture changed on both sides stays the repo's and is named in
+/// `lost`. With no base (a stage made before stages kept their commit) or
+/// a base the repo doesn't have, only the files the repo has none of are
+/// kept.
+pub(crate) fn carry_own(src: &Path, base: Option<&str>, old: &Path, new: &Path) -> Result<Own> {
+    let mut own = Own::default();
+    let base =
+        base.filter(|c| git_out(src, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_some());
+    let in_base: BTreeSet<String> = base
+        .and_then(|c| git_out(src, &["ls-tree", "-r", "--name-only", c, "--", "theme"]))
+        .map(|o| {
+            String::from_utf8_lossy(&o)
+                .lines()
+                .filter_map(|l| l.strip_prefix("theme/").map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let base_blob = |f: &str| -> Option<Vec<u8>> {
+        in_base
+            .contains(f)
+            .then(|| git_out(src, &["show", &format!("{}:./theme/{f}", base?)]))
+            .flatten()
+    };
+    let old_files: BTreeSet<String> = super::files_under(old).into_iter().collect();
+    let all: BTreeSet<&String> = old_files.iter().chain(&in_base).collect();
+    for f in all {
+        if f == gp_present::looks::LOOK_FILE {
+            continue;
+        }
+        let (from, to) = (old.join(f), new.join(f));
+        let o = fs::read(&from).ok();
+        let n = fs::read(&to).ok();
+        if base.is_none() {
+            if let (Some(o), None) = (&o, &n) {
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                fs::write(&to, o)?;
+                own.kept.push(f.clone());
+            }
+            continue;
+        }
+        let b = base_blob(f);
+        let b_sha = b.as_deref().map(blob_sha);
+        if o.as_deref().map(sha) == b_sha {
+            continue; // the copy didn't change it
+        }
+        let n_sha = n.as_deref().map(sha);
+        if n_sha == b_sha || n_sha == o.as_deref().map(sha) {
+            match &o {
+                Some(o) => {
+                    if let Some(d) = to.parent() {
+                        fs::create_dir_all(d)?;
+                    }
+                    fs::write(&to, o)?;
+                }
+                None if to.is_file() => fs::remove_file(&to)?,
+                None => {}
+            }
+            own.kept.push(f.clone());
+        } else if BY_LINE.contains(&f.as_str()) {
+            let text = |x: &Option<Vec<u8>>| {
+                String::from_utf8_lossy(x.as_deref().unwrap_or_default()).into_owned()
+            };
+            fs::write(&to, merge_own_lines(&text(&b), &text(&o), &text(&n)))
+                .with_context(|| format!("writing {}", to.display()))?;
+            own.kept.push(f.clone());
+        } else {
+            own.lost.push(f.clone());
+        }
+    }
+    Ok(own)
+}
+
 /// Stages the games repo's theme `id` of the game in `game_dir` on the page
 /// again, carrying over from the copy there what each approval card in
 /// `carry` (its id and patch text) brings, as the module says. `check` is
@@ -199,6 +350,12 @@ pub(crate) fn restage_copy(
             copy.display()
         );
     }
+    // The repo's commit the copy was staged from (copy_tree leaves the
+    // marker out of the kept folder).
+    let base: Option<String> = fs::read(copy.join(MARK))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|m| m["commit"].as_str().map(str::to_owned));
     // The copy as it was, kept whole.
     let kept = root.join(KEPT).join(id);
     if kept.exists() {
@@ -211,8 +368,13 @@ pub(crate) fn restage_copy(
         return Ok(staged);
     }
 
-    // The approvals whose cards wait, from the copy as it was.
     let (old, new) = (kept.join("theme"), copy.join("theme"));
+    // The copy's own work since it was staged (owner 2026-12-04: an
+    // approval's landing took the pour, the cheerleader and six guests'
+    // arms out of the page's copy, none of them in a card).
+    let own = carry_own(&src, base.as_deref(), &old, &new)?;
+
+    // The approvals whose cards wait, from the copy as it was.
     let mut carried = Vec::new();
     let mut files = BTreeSet::new();
     for (card, patch) in carry {
@@ -255,10 +417,22 @@ pub(crate) fn restage_copy(
     let mut json = staged.json;
     json["carried"] = json!(carried);
     json["carried_files"] = json!(files);
+    json["own"] = json!(own.kept);
+    json["own_lost"] = json!(own.lost);
     json["kept"] = json!(kept);
+    let lost = if own.lost.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " The repo changed these as well, so they are the repo's now and the copy's are only in the kept folder: {}.",
+            own.lost.join(", ")
+        )
+    };
     let text = format!(
-        "{}Carried over from the copy as it was, for the {} approval card{} still waiting: {} file{}. The copy as it was is kept in {}.\n",
+        "{}Kept the copy's own work since it was staged: {} file{}.{lost} Carried over from the copy as it was, for the {} approval card{} still waiting: {} file{}. The copy as it was is kept in {}.\n",
         staged.text,
+        own.kept.len(),
+        if own.kept.len() == 1 { "" } else { "s" },
         carried.len(),
         if carried.len() == 1 { "" } else { "s" },
         files.len(),
@@ -443,6 +617,109 @@ mod tests {
                 .join(".restaged/neon/theme/art/cook.png")
                 .is_file()
         );
+    }
+
+    /// A landing keeps the copy's own work that no card names (owner
+    /// 2026-12-04: ET04's landing took the pour, the cheerleader and the
+    /// guests' arms out of last-call's copy): a new picture, a picture the
+    /// repo didn't change, the lines it added and took out, all beside the
+    /// landing's own change; a picture both changed is the repo's, named.
+    #[test]
+    fn a_landing_keeps_the_copys_own_work() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let paths = crate::test_paths(&home);
+        let gdir = games.join("rooftop");
+        let repo = gdir.join("themes/neon");
+        fs::create_dir_all(repo.join("theme/art")).unwrap();
+        fs::write(gdir.join(gp_model::MODEL_FILE), "").unwrap();
+        fs::write(
+            repo.join("package.toml"),
+            "[package]\nname = \"shop/neon\"\nversion = \"0.1.0\"\nkind = \"content\"\ntitle = \"Neon\"\nlicense = \"CC0-1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("theme/look.txt"),
+            "gp-look 1\nid neon\ntitle Neon\nart art.txt\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("theme/art.txt"),
+            "gp-art 1\npic hero art/hero.png 16 16 0 0\npic tap art/stream.png 16 16 0 0\npic cook art/cook.png 16 16 0 0\n",
+        )
+        .unwrap();
+        for (f, b) in [
+            ("hero", "hero one"),
+            ("stream", "stream"),
+            ("cook", "cook one"),
+            ("sign", "sign one"),
+        ] {
+            fs::write(repo.join(format!("theme/art/{f}.png")), b).unwrap();
+        }
+        git(&games, &["init", "-q", "-b", "main"]);
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "tip"]);
+        let game = super::super::game_of(&gdir).unwrap();
+        let ok = |_: &Path| Ok(Outcome::ok(json!({"findings": []}), "fine".into()));
+        assert_eq!(
+            stage(&paths, &repo, &game, true, false, &ok).unwrap().exit,
+            0
+        );
+        let copy = journeys::themes_root(&home).join("neon");
+        let now = gp_mcp::asks::now_ms();
+
+        // The copy's own work: a new picture with its line, the tap's line
+        // swapped for another, the sign repainted, the cook repainted.
+        fs::write(copy.join("theme/art/pour.png"), b"the pour").unwrap();
+        fs::write(copy.join("theme/art/sign.png"), b"sign two").unwrap();
+        fs::write(copy.join("theme/art/cook.png"), b"cook mine").unwrap();
+        fs::write(
+            copy.join("theme/art.txt"),
+            "gp-art 1\npic hero art/hero.png 16 16 0 0\npic tap art/pour.png 16 16 0 0\npic cook art/cook.png 16 16 0 0\n",
+        )
+        .unwrap();
+
+        // A landing: the hero and the cook repainted, a room line added.
+        fs::write(repo.join("theme/art/hero.png"), b"hero two").unwrap();
+        fs::write(repo.join("theme/art/cook.png"), b"cook theirs").unwrap();
+        fs::write(
+            repo.join("theme/art.txt"),
+            "gp-art 1\npic hero art/hero.png 16 16 0 0\npic tap art/stream.png 16 16 0 0\npic cook art/cook.png 16 16 0 0\nroom sign\n",
+        )
+        .unwrap();
+        land(&home, &games, "ask-1", now);
+        let done = crate::serve::runner::restage_after_landings(&paths, &games, now);
+        assert_eq!(done[0]["restaged"][0]["ok"], true, "{done:?}");
+
+        let read = |f: &str| fs::read(copy.join("theme").join(f)).unwrap();
+        assert_eq!(read("art/hero.png"), b"hero two");
+        assert_eq!(read("art/pour.png"), b"the pour");
+        assert_eq!(read("art/sign.png"), b"sign two");
+        assert_eq!(read("art/cook.png"), b"cook theirs");
+        assert_eq!(
+            String::from_utf8(read("art.txt")).unwrap(),
+            "gp-art 1\npic hero art/hero.png 16 16 0 0\npic tap art/pour.png 16 16 0 0\npic cook art/cook.png 16 16 0 0\nroom sign\n"
+        );
+        let said = done[0]["restaged"][0].to_string();
+        assert!(said.contains("art/cook.png"), "{said}");
+        // The next restage starts from the new tip, so the copy's work
+        // isn't taken for the repo's.
+        let mark: Value = serde_json::from_slice(&fs::read(copy.join(MARK)).unwrap()).unwrap();
+        assert_eq!(
+            mark["commit"].as_str().unwrap(),
+            git(&games, &["rev-parse", "HEAD"]).trim()
+        );
+    }
+
+    /// The copy's added lines come after the line before them in the copy,
+    /// its taken-out lines go, and the repo's own changes stay.
+    #[test]
+    fn own_lines_go_into_the_repos_text() {
+        let base = "a\nb\nc\n";
+        let old = "a\nx\nb\n";
+        let new = "a\nb\nc\nd\n";
+        assert_eq!(merge_own_lines(base, old, new), "a\nx\nb\nd\n");
     }
 
     /// A patch's files below a theme's `theme/` folder, by theme, with the
