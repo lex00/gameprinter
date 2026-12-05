@@ -2397,8 +2397,8 @@ impl BoardArt {
                 std::iter::once(o.rule.build()).chain(
                     o.pictures
                         .iter()
-                        .zip(&o.counts)
-                        .filter(|(_, n)| **n > 0)
+                        .zip(o.counts.iter().zip(&o.at))
+                        .filter(|(_, (n, at))| **n > 0 && at.is_none())
                         .map(|(p, _)| p.as_str()),
                 )
             })

@@ -89,7 +89,9 @@
 //!   the part by its other rules, the game's own picture where it has none.
 //!   A picture written `NAME*N` holds while at least N of the figure's
 //!   bodies show it (a drink's bands, one sprite a band), and its sprite is
-//!   a part of the figure beside it.
+//!   a part of the figure beside it. Written `NAME*N+DX` (or `-DX`), the
+//!   bodies are counted DX right of the body the rule draws on instead, of
+//!   any figure.
 //! - `#+ under ENTITY DX DY PIECE:FRAMES...`, after the `stage` line: a
 //!   stage piece drawn under every body of that entity (a board's body
 //!   whose picture is named `sprite-ENTITY-CODE`), whatever its pose: a
@@ -356,8 +358,29 @@ pub struct WithFigure {
     /// and a picture holds while at least N of them show); 0 for a plain
     /// name, which one body showing it is enough for.
     pub counts: Vec<u32>,
+    /// By picture: for one written `NAME*N+DX` (or `-DX`), the x its
+    /// bodies are counted at, DX right of the body the rule draws on, turned
+    /// or not, within 16 up or down, of any figure: a drink's bands stand 12
+    /// right of their own drinker, and on a crowded level another guest
+    /// stands nearer them (Tapper's level 6, two drinkers 2 apart). The
+    /// offset is the board's, not turned with the body: a guest facing left
+    /// has his bands 22 left of him, not 12 (Tapper's level 14), so each way
+    /// is a line of its own. None: the figure's bodies are counted.
+    pub at: Vec<Option<i64>>,
+    /// By picture: its group. Pictures written joined by `&` (one word)
+    /// are a group that holds only when every one of them does; the rule
+    /// holds when any group does. A drink's bands at a guest's right hold
+    /// only with his glass at his right too, so another guest facing left
+    /// whose bands stand there is not him (Tapper's level 14).
+    pub group: Vec<u32>,
     pub rule: OnRule,
 }
+
+/// A `#+ with` rule's picture as the look holds it: its number, the count
+/// of bodies that must show it (0 for a plain name, one is enough) and the
+/// x they are counted at ([`WithFigure::at`]), and its group
+/// ([`WithFigure::group`]).
+type Counted = (u32, u32, Option<i64>, u32);
 
 /// An `#+ on` rule as the look holds it: its level pictures, its `x=`
 /// range, and the rule.
@@ -714,26 +737,44 @@ impl ArtRules {
                     _ => OnRule::Also(one.also.pop().ok_or(())?),
                 };
                 let mut counts = Vec::new();
+                let mut at = Vec::new();
+                let mut group = Vec::new();
                 let mut plain = Vec::new();
-                for p in pictures {
+                for (g, p) in pictures
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(g, w)| w.split('&').map(move |p| (g as u32, p)))
+                {
+                    if p.is_empty() {
+                        return Err(());
+                    }
+                    group.push(g);
                     match p.rsplit_once('*') {
                         Some((name, n)) => {
+                            let (n, dx) = match n.find(['+', '-']) {
+                                Some(k) => (&n[..k], Some(n[k..].parse::<i64>().map_err(|_| ())?)),
+                                None => (n, None),
+                            };
                             let n: u32 = n.parse().map_err(|_| ())?;
                             if n == 0 || name.is_empty() {
                                 return Err(());
                             }
                             plain.push(name);
                             counts.push(n);
+                            at.push(dx);
                         }
                         None => {
-                            plain.push(*p);
+                            plain.push(p);
                             counts.push(0);
+                            at.push(None);
                         }
                     }
                 }
                 self.with_figure.push(WithFigure {
                     pictures: names(&plain),
                     counts,
+                    at,
+                    group,
                     rule,
                 });
             }
@@ -1146,9 +1187,9 @@ pub struct Art {
     /// By the build's picture: its `#+ with` `pic` and `timed` rules, each
     /// with the pictures (by number) one of which its figure must show, in
     /// the order given.
-    with_figure: Vec<Vec<(Vec<(u32, u32)>, InRegion)>>,
+    with_figure: Vec<Vec<(Vec<Counted>, InRegion)>>,
     /// By the build's picture: its `#+ with` `also` pictures, likewise.
-    with_also: Vec<Vec<(Vec<(u32, u32)>, AlsoAt)>>,
+    with_also: Vec<Vec<(Vec<Counted>, AlsoAt)>>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
 }
@@ -1360,11 +1401,15 @@ impl Art {
             let Some(i) = pic(o.rule.build()) else {
                 continue;
             };
-            let with: Vec<(u32, u32)> = o
+            let with: Vec<Counted> = o
                 .pictures
                 .iter()
                 .zip(&o.counts)
-                .filter_map(|(b, n)| Some((pic(b)?, *n)))
+                .zip(&o.at)
+                .zip(&o.group)
+                // One the build hasn't got shows on no body (u32::MAX): it
+                // never holds, and its group with it.
+                .map(|(((b, n), at), g)| (pic(b).unwrap_or(u32::MAX), *n, *at, *g))
                 .collect();
             match (&o.rule, held(&o.rule)) {
                 (OnRule::Also(a), _) => with_also[i as usize].push((with, also_at(a))),
@@ -1482,7 +1527,7 @@ impl Art {
         &self,
         pic: u32,
         level: Option<u32>,
-        shows: &dyn Fn(&[(u32, u32)]) -> bool,
+        shows: &dyn Fn(&[Counted]) -> bool,
     ) -> Vec<AlsoAt> {
         let with: Vec<AlsoAt> = self
             .with_also
@@ -1543,19 +1588,36 @@ impl Art {
     /// the pictures `pics` this frame: on that body or on another of the
     /// figure's ([`Scene::figure`]), on at least as many of its bodies as
     /// the picture's count (`NAME*N`; one for a plain name).
-    fn figure_shows(s: &Scene, i: usize, pics: &[(u32, u32)]) -> bool {
+    fn figure_shows(s: &Scene, i: usize, pics: &[Counted]) -> bool {
         let f = s.figure_of(i);
-        pics.iter().any(|&(p, n)| {
+        let me = s.bodies.get(i).copied().flatten();
+        let holds = |&(p, n, at, _): &Counted| {
             let on = s
                 .bodies
                 .iter()
                 .enumerate()
                 .filter(|(j, b)| {
-                    b.is_some_and(|d| d.pic == p) && (*j == i || s.figure_of(*j) == f)
+                    let Some(d) = b else { return false };
+                    if d.pic != p {
+                        return false;
+                    }
+                    match (at, me) {
+                        (Some(dx), Some(m)) => d.x == m.x + dx && (d.y - m.y).abs() <= 16,
+                        (Some(_), None) => false,
+                        (None, _) => *j == i || s.figure_of(*j) == f,
+                    }
                 })
                 .count();
             on >= n.max(1) as usize
-        })
+        };
+        // A group holds when each of its pictures does; the rule, when any
+        // group does. A picture the build hasn't got was left out, so a
+        // group missing one of its own is short and never holds.
+        let mut groups: Vec<u32> = pics.iter().map(|c| c.3).collect();
+        groups.dedup();
+        groups
+            .into_iter()
+            .any(|g| pics.iter().filter(|c| c.3 == g).all(holds))
     }
 
     /// The build's level pictures the look builds a stage over, by number:
@@ -2230,7 +2292,7 @@ impl Painter {
             let (ax, ay, alpha) = (d.x + ox, d.y + oy, a.alpha);
             out.draws.push(a);
             let age = self.age(i, d.pic);
-            let shows = |pics: &[(u32, u32)]| Art::figure_shows(s, i, pics);
+            let shows = |pics: &[Counted]| Art::figure_shows(s, i, pics);
             for r in &art.also_on(d.pic, s.level, &shows) {
                 // Its frames, counted as a `timed` rule counts its own.
                 let g = if r.every > 0 {

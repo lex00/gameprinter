@@ -849,6 +849,68 @@ fn a_counted_with_picture_holds_while_that_many_show() {
     both.sort_unstable();
     assert_eq!(shown(2), both);
     assert_eq!(shown(3), both);
+    // Counted at an offset (`+12`): only the balls 12 right of the body,
+    // of any figure, count; two drinkers 2 apart each keep their own
+    // (Tapper's level 6).
+    let r = ArtRules::read(
+        "gp-art 1\nscale 2\n#+ with ball.png*2+12 also hero.png a/two.png 8 8 0 0\n",
+    )
+    .unwrap();
+    assert_eq!(r.with_figure[0].at, [Some(12)]);
+    let a = Art::new(r, &p).unwrap();
+    let two = a.files.iter().position(|f| f == "a/two.png").unwrap() as u32;
+    let near = |xs: &[i64]| {
+        let mut bodies = vec![draw(1, 40, 100), draw(1, 42, 100)];
+        bodies.extend(xs.iter().enumerate().map(|(k, x)| draw(5, *x, 100 - 2 * (k as i64 % 2))));
+        let scene = Scene {
+            level: Some(0),
+            figure: (0..bodies.len()).collect(),
+            bodies,
+            ..Scene::default()
+        };
+        let out = Painter::new().frame(&a, &p, &framed(scene), 224);
+        arts(&out).into_iter().filter(|d| d.0 == two).map(|d| d.1).collect::<Vec<_>>()
+    };
+    assert_eq!(near(&[52, 52, 54, 54]), [40, 42]);
+    assert_eq!(near(&[54, 54]), [42]);
+    assert_eq!(near(&[52, 54]), Vec::<i64>::new());
+    // Joined by `&`: both must hold. Balls 12 right count only with a foe
+    // 20 right too (a drinker's bands with his glass on the same side).
+    let r = ArtRules::read(
+        "gp-art 1\nscale 2\n#+ with ball.png*1+12&foe.png*1+20 also hero.png a/two.png 8 8 0 0\n",
+    )
+    .unwrap();
+    assert_eq!(r.with_figure[0].group, [0, 0]);
+    let a = Art::new(r, &p).unwrap();
+    let two = a.files.iter().position(|f| f == "a/two.png").unwrap() as u32;
+    let with = |others: Vec<Option<Draw>>| {
+        let mut bodies = vec![draw(1, 40, 100)];
+        bodies.extend(others);
+        let scene = Scene {
+            level: Some(0),
+            figure: (0..bodies.len()).collect(),
+            bodies,
+            ..Scene::default()
+        };
+        let out = Painter::new().frame(&a, &p, &framed(scene), 224);
+        arts(&out).iter().any(|d| d.0 == two)
+    };
+    assert!(with(vec![draw(5, 52, 100), draw(2, 60, 100)]));
+    assert!(!with(vec![draw(5, 52, 100)]));
+    assert!(!with(vec![draw(2, 60, 100)]));
+    // A group naming a picture the build hasn't got never holds.
+    let r = ArtRules::read(
+        "gp-art 1\nscale 2\n#+ with ball.png*1+12&nope.png*1+20 also hero.png a/two.png 8 8 0 0\n",
+    )
+    .unwrap();
+    let a2 = Art::new(r, &p).unwrap();
+    let scene = Scene {
+        level: Some(0),
+        figure: vec![0, 1],
+        bodies: vec![draw(1, 40, 100), draw(5, 52, 100)],
+        ..Scene::default()
+    };
+    assert!(arts(&Painter::new().frame(&a2, &p, &framed(scene), 224)).is_empty());
 }
 
 /// An `also` picture is drawn with a body while it shows its build, over
