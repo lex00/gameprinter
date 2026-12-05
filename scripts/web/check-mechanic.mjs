@@ -2769,14 +2769,24 @@ async function posePromptLayers() {
   await page.click(`${band("scene.only")} button.band-shared`);
   await until("the shared words again", async () => (await bands()).find((b) => b.slot === "scene.only")?.text === words.only);
   if (!same(last().body, { replace: {} })) fail(`USE THE SHARED WORDS AGAIN sent ${JSON.stringify(last())}`);
+  // A part left out keeps its band in place, marked and with PUT BACK and
+  // EDIT FOR ALL in sight; it no longer goes into the shut list below
+  // (row trouble-github-s-check-web-of-gameprinter-fails-620fb4).
+  const editable = await page.isVisible(`${band("scene.proportions")} button.band-edit`);
   await page.click(`${band("scene.proportions")} button.band-off`);
-  await until("the proportions out of R02's bands", async () => !(await bands()).some((b) => b.slot === "scene.proportions"));
+  const leftOut = `${band("scene.proportions")}.left-out`;
+  await until("the proportions marked left out in R02's bands", () => page.isVisible(leftOut));
   if (!same(last().body, { off: ["scene.proportions"] })) fail(`LEAVE OUT FOR THIS POSE sent ${JSON.stringify(last())}`);
   if ((await read("R02")).prompt.includes(words.proportions)) fail("a part left out is still in R02's composed prompt");
-  await page.click('#pose-left-out li[data-slot="scene.proportions"] button.band-back');
-  await until("the proportions back", async () => (await bands()).some((b) => b.slot === "scene.proportions"));
+  const offBand = await page.evaluate((sel) => { const b = document.querySelector(sel); return {
+    label: b.querySelector(".label").textContent, back: !!b.querySelector("button.band-back:not([disabled])"), edit: !!b.querySelector("button.band-edit"),
+    listed: !!document.querySelector('#pose-left-out li[data-slot="scene.proportions"]'),
+  }; }, leftOut);
+  if (!offBand.label.endsWith(" · LEFT OUT FOR THIS POSE") || !offBand.back || (editable && !offBand.edit) || offBand.listed) fail(`the part left out shows as ${JSON.stringify(offBand)}`);
+  await page.click(`${leftOut} button.band-back`);
+  await until("the proportions back", async () => (await bands()).some((b) => b.slot === "scene.proportions") && !(await page.isVisible(leftOut)));
   if (!same(last().body, { off: [] })) fail(`PUT BACK sent ${JSON.stringify(last())}`);
-  ok("CHANGE FOR THIS POSE ONLY words the scene's part for R02 alone ({replace}) and USE THE SHARED WORDS AGAIN undoes it; LEAVE OUT FOR THIS POSE takes a part out of its prompt ({off}) and PUT BACK returns it");
+  ok(`CHANGE FOR THIS POSE ONLY words the scene's part for R02 alone ({replace}) and USE THE SHARED WORDS AGAIN undoes it; LEAVE OUT FOR THIS POSE takes a part out of its prompt ({off}), keeps its band marked "${offBand.label}" with PUT BACK${offBand.edit ? " and EDIT FOR ALL" : ""}, and PUT BACK returns it`);
 
   // an_approved_pose_made_with_older_words_is_marked_and_keeps_its_picture
   await openPose("R03");
