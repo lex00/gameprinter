@@ -1899,6 +1899,52 @@ pub(crate) fn fit_large(
     letters: Option<Letters>,
     paths: &Paths,
 ) -> Result<Outcome> {
+    // Fits into one theme run one at a time: each reads art.txt and
+    // made-from.txt, adds its cells and writes them back, so two at once
+    // (two agents' characters, approvals in the editor beside a fit) lost
+    // one's lines (2026-12-04: four approved poses of the second room in
+    // no line of the theme). One lock file a theme, beside its folder, held
+    // to the fit's end.
+    let _lock = lock_theme(out)?;
+    fit_large_locked(
+        game, sheets, out, scale_arg, rom, by, bank, only, colors_from, character, letters, paths,
+    )
+}
+
+/// The lock [`fit_large`] holds on the theme `out`: `.NAME.fit.lock` in
+/// its parent folder, so the theme's own folder gains no file.
+fn lock_theme(out: &Path) -> Result<fs::File> {
+    let name = out
+        .file_name()
+        .map_or_else(|| "theme".into(), |n| n.to_string_lossy().into_owned());
+    let dir = out.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(format!(".{name}.fit.lock"));
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    f.lock().with_context(|| format!("locking {}", path.display()))?;
+    Ok(f)
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn fit_large_locked(
+    game: &Path,
+    sheets: &Path,
+    out: &Path,
+    scale_arg: Option<u32>,
+    rom: Option<&Path>,
+    by: FitBy,
+    bank: Option<u8>,
+    only: &[String],
+    colors_from: Option<&Path>,
+    character: Option<&str>,
+    letters: Option<Letters>,
+    paths: &Paths,
+) -> Result<Outcome> {
     if let Some(b) = bank.filter(|b| *b > 3) {
         bail!(
             "--bank {b}: a colour bank is 0 to 3, the low two bits of the sprite's flags (names.toml's flags)"
@@ -3040,6 +3086,24 @@ fn write_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two fits into one theme take turns (2026-12-04: two agents' fits at
+    /// once lost one's lines); the lock is beside the theme's folder.
+    #[test]
+    fn fits_into_one_theme_take_turns() {
+        let t = tempfile::tempdir().unwrap();
+        let theme = t.path().join("look");
+        let held = lock_theme(&theme).unwrap();
+        assert!(t.path().join(".look.fit.lock").is_file());
+        assert!(!theme.exists());
+        let other = fs::OpenOptions::new()
+            .write(true)
+            .open(t.path().join(".look.fit.lock"))
+            .unwrap();
+        assert!(other.try_lock().is_err(), "a second fit must wait");
+        drop(held);
+        assert!(other.try_lock().is_ok());
+    }
 
     /// GitHub issue 124: a made-from.txt alone says whose a fit's copy
     /// under another entity's name is. A name on a `fit` line that no
