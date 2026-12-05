@@ -451,8 +451,16 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 let _ = crate::loop_cmd::health_in(&ctx.paths, Some(&ctx.games));
             }
             // The heartbeat the runner check reads (gp_mcp::steps::no_runner).
-            let agent = matches!(clip_agent::Settings::current(&ctx).mode, Mode::Command(_));
-            loop_state::beat(&ctx.paths.home, agent);
+            let mode = worker_mode(&ctx);
+            let about = match &mode {
+                Mode::Command(argv) => json!({
+                    "command": argv.join(" "),
+                    "from_loop_toml": !loop_state::settings(&ctx.paths.home).runner.command.is_empty(),
+                    "account": worker_account(),
+                }),
+                Mode::Off => Value::Null,
+            };
+            gp_mcp::steps::beat_with(&ctx.paths.home, matches!(mode, Mode::Command(_)), about);
             // A yes whose run a stopped gp serve cut off is a yes again (or
             // ends as the run's own output says), so it runs again instead
             // of waiting for a hand; cut off too often, it fails and its

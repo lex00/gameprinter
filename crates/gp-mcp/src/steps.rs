@@ -380,15 +380,26 @@ pub const BEAT_FOR_MS: u64 = 20_000;
 /// Writes the runner's heartbeat: its process, the time, and whether a
 /// worker command is set.
 pub fn beat(home: &Path, agent: bool) {
+    beat_with(home, agent, serde_json::Value::Null);
+}
+
+/// [`beat`] with what the workers start with: `about`'s keys (the
+/// command, and the account they sign in as) go into the heartbeat.
+pub fn beat_with(home: &Path, agent: bool, about: serde_json::Value) {
     let f = beat_file(home);
     let _ = std::fs::create_dir_all(loop_dir(home));
     static CLEARED: std::sync::Once = std::sync::Once::new();
     CLEARED.call_once(|| clear_ended_beats(home, crate::asks::now_ms(), crate::proc::alive_since));
-    let v = serde_json::json!({
+    let mut v = serde_json::json!({
         "pid": std::process::id(),
         "at_ms": crate::asks::now_ms(),
         "agent": agent,
     });
+    if let Some(m) = about.as_object() {
+        for (k, x) in m {
+            v[k] = x.clone();
+        }
+    }
     let tmp = f.with_extension("json.tmp");
     if std::fs::write(&tmp, serde_json::to_vec(&v).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(&tmp, &f);
