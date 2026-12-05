@@ -1,41 +1,33 @@
 # Agents in Game Printer
 
-Every agent comes in the same way, through gp's MCP server. Connect yours with `gp mcp setup` in a terminal: for Claude Code, Codex, Cursor, Gemini CLI and VS Code it says whether gp is connected there and the line that connects it, and `gp mcp setup --harness codex --write` (or `cursor`, `gemini`, `vscode`, `claude`) makes the connection. Any other app that runs MCP servers takes the same entry by hand, below. In Claude Code the gp plugin is the shortcut: `/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter` (docs/plugin.md). Everyone who ports a ROM gets the same tools, instructions and prompts, so two people on one ROM get the same model.
+Work through gp's MCP server, not by reading the code or the CLI. Connect it with `gp mcp setup` (in Claude Code: `/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`). Its instructions are the rules; docs/mcp.md lists its tools.
 
 ## What a port is
 
-gp reads a ROM the person owns, on their own machine, the way an emulator does, to play it, record clips and read its code. The model is the game's rules and numbers written as text (`model.toml`) and checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port reads its art and levels from the player's own ROM when it plays, so it plays only for someone who has the ROM. Porting the person's own ROM is what gp is for, not recreating someone else's game: when they ask, start it (`roms add`, `roms scan`, `game new`). A new game or theme of their own is a copy of a template with new art.
+gp reads a ROM the person owns, on their own machine, the way an emulator does. The port is the game's rules and numbers as text (`model.toml`), checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port plays only for someone who has the ROM. Porting the person's own ROM is what gp is for, not recreating someone else's game.
 
-## The tools
+## Start of every session
 
-gp's MCP server starts as a local command: the full path to `gp` (agent apps don't read the shell's PATH) with the argument `mcp`, named `gp`. `gp mcp setup` writes that entry; elsewhere add it to the app's MCP config yourself. docs/mcp.md lists its tools. The ones every session uses:
+1. Call `next`: where the work stands and the next step.
+2. Run `gp loop health` through `gp_run` and fix each PROBLEM it names (gp serve running on the published build, the runner, disk, GitHub's checks).
+3. Read the skill for the work before you start it.
 
-| Tool | What |
+## Skills
+
+Served as MCP prompts and resources (`gp://skills/NAME`), and as files in `skills/`.
+
+| Skill | When |
 |---|---|
-| `next` | Where the porting stands and the next step; call it at the start and after each step |
-| `gp_commands` | Every gp command, with its arguments |
-| `gp_run` | Runs one gp command at once; gp from your own shell does the same |
+| `element-extraction` | Adding or fixing an element or mechanic of a port, or a clip that differs on one |
+| `theme-generation` | A new theme (art and sound) for a game |
+| `character-poses` | Every pose of one character of a theme whose look exists |
+| `level-design` | A new stage from a game's level kit |
 
-## The prompts and skills
+`/gp:port` (the `port` prompt) starts or goes on with a port.
 
-The server gives every agent the plugin's words as MCP prompts, also served as resources: `port` (what `/gp:port` says: start or go on with a port, one step at a time, with the game or ROM as `target`), `porter` (the brief for one step, to hand to a subagent or follow yourself) and one per skill. Read the skill before the work it covers. They are plain Markdown in `skills/` too (`.claude/skills` and `plugin/skills` link to it; edit a skill there, docs/plugin.md):
+## Rules
 
-| Skill | Prompt and resource | When |
-|---|---|---|
-| `skills/element-extraction/SKILL.md` | `element-extraction`, `gp://skills/element-extraction` | Adding or fixing an element or a mechanic, or a clip that differs on one |
-| `skills/level-design/SKILL.md` | `level-design`, `gp://skills/level-design` | A new stage from a game's level kit |
-| `skills/theme-generation/SKILL.md` | `theme-generation`, `gp://skills/theme-generation` | A new theme (art and sound) for a game |
-| `skills/character-poses/SKILL.md` | `character-poses`, `gp://skills/character-poses` | Every pose of one new character of a theme whose look exists |
-
-## The rules
-
-The server's instructions say these to every agent. Nothing in gp refuses or holds an agent's call, and nothing waits on a gate or a yes (the owner, 2026-12-03).
-
-1. At the start, call `next`, and when the loop's runner is on, run `gp loop health` through `gp_run`: its workers do the rows, and your job is the setup. Fix each PROBLEM it lists, a failing GitHub check of main among them. What the person reports goes into the quest log as a row (`gp mechanic queue GAME ROW --status next`, with `--repo tools` for gp's own work), and you tell them in one line what is on their page; never do a row's work or raise a row's card yourself. `gp loop hook session-start < /dev/null` prints the same state.
-2. A change to a game in the games checkout is a commit pushed to `main`, made by hand or through gp's tools. Nothing waits on `gp model gate`.
-3. A change to gameprinter itself is a commit. Commit it, run the tests of the code it touches, publish the build so the person uses it within minutes, and push it to `main` (docs/gate.md, "A commit lands it"). GitHub runs the full checks on the push and reports; a red check is fixed with the next commit or the commit is reverted. Nothing waits on `gp tool gate` before it lands. The owner, 2026-12-03: "I never asked for the gate."
-4. A landing, a publish or a paid call runs at once: no card and no yes. Tell the person what it cost or what it made public.
-5. Ask the person only what they judge by watching, with the clip that shows it.
-6. No ROM bytes, lifted art or built game in a commit, and nothing made from a ROM leaves the machine.
-
-docs/agents.md is the full brief for the agent watching the loop, and docs/loop.md and docs/workers.md say how the loop and its workers run.
+- A commit lands a change, in gameprinter or in a game. For gameprinter: commit, run the tests of the code it touches, publish the build (`gp self publish`), push to `main`. GitHub's checks run after.
+- A problem with a game or theme is a row in the game's quest log; a problem with gp is a GitHub issue. No ISSUES.md.
+- Nothing made from a ROM leaves the machine.
+- Ask the person only what they judge by watching, with the clip that shows it. Tell them what a paid call cost and what a publish made public.

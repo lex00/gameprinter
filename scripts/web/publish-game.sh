@@ -8,8 +8,7 @@
 # needs, by hash: no ROM bytes), plus PLAY_DIR as play/. A folder
 # themes/NAME-src, how a theme was made (its scripts, prompts and the
 # images they cut from), is left out, and so is a theme published as a
-# package of its own (themes/NAME holding a package.toml, such as Tapper's
-# themes/last-call, lex00/last-call): the page takes a game's themes only
+# package of its own (themes/NAME holding a package.toml): the page takes a game's themes only
 # from their own packages on the registry's list for the game and reads
 # only the game package's play/, so a copy in the game's package was a
 # second, older download nothing used. themes/kit and a game of its own's
