@@ -2,6 +2,18 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.13
+
+Approving a pose no longer throws away work. After an approval lands, `gp serve` puts the repo's theme back on the game page, and it kept only what the waiting approval cards named, so other changes in the page's copy of the theme were lost. A copy now remembers the games commit it was made from, and keeps its own changes since: files the repo didn't touch, and its own lines in art.txt and made-from.txt. A picture changed on both sides stays the repo's, and the result names it.
+
+A pose stays its own character's. `gp theme pose make` refuses a cell that is another character's pose, and approving a candidate makes the pose the character that candidate was made as. A colour bank the game never draws a pose's figure in is refused, at make and at APPROVE (issues 144 and 145). Two fits into one theme, and two calls pasting into one sheet, now take turns, where one used to lose the other's work. `gp theme pose land` says when an approval is new to the theme's source.
+
+The pose editor keeps a shared part left out of one pose in its place, marked LEFT OUT FOR THIS POSE, with PUT BACK and EDIT FOR ALL. An element's candidate can be nudged on the page by game pixels, and scaled. Every pose of a character sends its original and the original's outline and nothing else. gp's estimate of a seedream5.5 call counts a credit for each reference picture, as the bill does.
+
+New theme rules: `#+ with NAME*N` holds while at least N of the figure's bodies show the picture (a drink's beer follows the bands the board draws), and `NAME*N+DX` counts bodies DX to the right.
+
+Also: a clip that starts from the original's state draws its first frame's sprites from the original; `gp serve`'s runner runs its workers and gates on the published gp; landings merge a conflicted file whose tip already holds the change; and `gp loop health` raises fewer stale trouble rows.
+
 ## gp 0.1.12
 
 Nothing stands between an agent and gp any more. An agent's shell runs every gp command as your own terminal does, `gp_run` runs paid calls and writes at once with no yes card, `gp self publish` is a plain write, and the release scripts refuse no one. `gp loop health` lists local changes in the games checkout on an OK line instead of as a problem, and AGENTS.md, the MCP instructions and the docs no longer put the tool gate before a commit.
