@@ -765,7 +765,7 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     let sheets = run.join("sheets");
     assert!(
         o.text.ends_with(&format!(
-            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and look at each pose beside its original.\n  gp theme fit agame --sheets {} --large -o THEMECOPY --only CELL for each of Y01, so the game page shows it.\n  Work in the theme itself, with no preview theme.\n  gp theme pose land agame alook --write, then apply its patch in the games checkout and commit it.\nNothing is approved: the owner picks.\n",
+            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and look at each pose beside its original.\n  gp theme fit agame --sheets {} --large -o THEMECOPY --only CELL for each of Y01, so the game page shows it.\n  Work in the theme itself, with no preview theme.\n  After the owner approves: gp theme pose land agame alook --write and the git commands it prints, then the theme's pictures into the games repo and a commit (skill character-poses, step 9).\nNothing is approved: the owner picks.\n",
             sheets.display()
         )),
         "{}",
@@ -842,7 +842,7 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     assert!(!o.text.contains("This run sent no look"), "{}", o.text);
     assert!(
         o.text
-            .contains("  gp theme pose land agame alook --write, then apply its patch"),
+            .contains("  After the owner approves: gp theme pose land agame alook --write and the git commands it prints"),
         "{}",
         o.text
     );

@@ -857,7 +857,7 @@ pub(crate) fn next_steps(run: &Path, m: &Make, plan: &Plan) -> String {
         t.push_str("  The board shows the character's sprite codes in several colour banks, so each fit names his: a fit with no --bank would put the new picture in every bank.\n");
     }
     t.push_str(&format!(
-        "  Work in the theme itself, with no preview theme.\n  gp theme pose land {} {} --write, then apply its patch in the games checkout and commit it.\nNothing is approved: the owner picks.\n",
+        "  Work in the theme itself, with no preview theme.\n  After the owner approves: gp theme pose land {} {} --write and the git commands it prints, then the theme's pictures into the games repo and a commit (skill character-poses, step 9).\nNothing is approved: the owner picks.\n",
         m.game, m.theme
     ));
     t

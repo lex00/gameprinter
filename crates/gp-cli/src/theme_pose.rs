@@ -317,15 +317,17 @@ pub enum PoseCmd {
     /// of the home's, and is left for a person when neither is the start
     /// of the other), and each picture those records name that the
     /// source lacks, as kept/SHA.png. Never a picture of the original's
-    /// shape (orig, outline). A pose approved in the home only, approved
-    /// with another picture or unlocked there is left: its next approval
-    /// in the pose editor carries it. Without --write it writes nothing
+    /// shape (orig, outline). A pose approved in the home that the
+    /// source has no record of is a new approval, carried whole: its
+    /// record, candidates, refs and frame, and its picked picture. A pose
+    /// the source has unapproved, approved with another picture, or
+    /// unlocked in the home is left. Without --write it writes nothing
     /// and lists what it would carry, which is what gp theme pose drift
     /// counts as carryable. With --write it writes the patch below the
     /// home, in work/theme-decisions/GAME/THEME, made against the games
     /// checkout's HEAD in a worktree of its own, so the checkout itself
-    /// is not changed, and prints the gp model gate command that lands
-    /// it. No call is made.
+    /// is not changed, and prints the git commands that land it (apply,
+    /// commit): a commit lands it. No call is made.
     Land {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -2934,8 +2936,8 @@ mod tests {
             assert_eq!(dr.json["carryable"][k], o.json[k], "{k}");
         }
 
-        // With --write: one patch, the gate's command, and a checkout
-        // that is as it was.
+        // With --write: one patch, the git commands that land it (no
+        // gate), and a checkout that is as it was.
         let o = land_in(&paths, &src, true);
         let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
         assert!(patch.starts_with(paths.home.join("work/theme-decisions/agame/alook")));
@@ -2946,13 +2948,10 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("land-")
         );
-        let next = o.json["next"][0].as_str().unwrap();
+        let next = o.json["next"].clone();
         assert!(
-            next.starts_with(&format!(
-                "gp model gate {} --patch {} -m '",
-                games.canonicalize().unwrap().join(G).display(),
-                patch.display()
-            )),
+            next[0].as_str().unwrap().ends_with(&format!(" apply --index {}", patch.display()))
+                && next[1].as_str().unwrap().contains(" commit -m '"),
             "{next}"
         );
         let status = std::process::Command::new("git")
@@ -3030,7 +3029,7 @@ mod tests {
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert!(pose::read(&home, "R02").unwrap().kept.is_some());
         // No landing carries it: not land, which is the approval's rule.
-        let c = crate::theme_pose_carry::carry(&home, &src_run, None, true).unwrap();
+        let c = crate::theme_pose_carry::carry(&home, &src_run, None, false, true).unwrap();
         assert_eq!(c.records, Vec::<String>::new());
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         // --remove clears the home's, though the source keeps none.

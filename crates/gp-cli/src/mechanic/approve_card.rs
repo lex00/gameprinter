@@ -1091,7 +1091,7 @@ fn bring(
     // The rest of what the two places keep apart (GitHub issue 129): the
     // other poses' records of the same approvals, the pictures they name
     // and the run's whole files.
-    let carried = crate::theme_pose_carry::carry(a.run, src, Some(a.cell), true)?;
+    let carried = crate::theme_pose_carry::carry(a.run, src, Some(a.cell), false, true)?;
     Ok((changed, carried))
 }
 

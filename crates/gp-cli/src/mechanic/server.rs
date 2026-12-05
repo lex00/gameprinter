@@ -5926,7 +5926,7 @@ pub(crate) mod tests {
             "{v}"
         );
         let before = json!(crate::theme_pose_drift::drift_of(&run, &src));
-        let carried = crate::theme_pose_carry::carry(&run, &src, None, false).unwrap();
+        let carried = crate::theme_pose_carry::carry(&run, &src, None, false, false).unwrap();
 
         // A keeper in place of the ROM: GENERATE's own keep of a piece.
         let piece = d.path().join("piece.png");
@@ -5996,7 +5996,7 @@ pub(crate) mod tests {
         assert!(!run.join("plan.json").exists());
         assert_eq!(json!(crate::theme_pose_drift::drift_of(&run, &src)), before);
         assert_eq!(
-            crate::theme_pose_carry::carry(&run, &src, None, false).unwrap(),
+            crate::theme_pose_carry::carry(&run, &src, None, false, false).unwrap(),
             carried
         );
     }

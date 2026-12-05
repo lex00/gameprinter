@@ -99,15 +99,16 @@ pub const POSES: Flow = Flow {
     mcp: &[],
     doc: None,
     steps: &[
-        "look at the originals",
+        "his cells, his bank and the originals",
         "the character's words",
         "a pose sentence for each cell",
         "the spec and a dry run",
         "the poses, each sending @orig and @outline only",
         "the sheet",
-        "fit each cell into the theme",
-        "carry the calls into the theme's source",
+        "fit each cell into the theme's copy",
         "the owner picks",
+        "land him with a commit",
+        "tell the owner",
     ],
 };
 
@@ -741,7 +742,7 @@ pub const ROWS: &[Row] = &[
         "theme pose sheet",
         &POSES,
         6,
-        "look at each pose beside its original, gp theme fit --large --only CELL for each (step 7), then gp theme pose land GAME THEME --write (step 8)",
+        "look at each pose beside its original, then the fit gp theme pose make printed (step 7) and the owner's picks (step 8)",
     ),
     r(
         "theme sound propose",

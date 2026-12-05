@@ -785,7 +785,7 @@ pub(crate) fn drift(home: &Path, repo: &Path) -> Drift {
     for u in &mut d.home_unnamed {
         u.named_else = other.get(&u.sha256).cloned().unwrap_or_default();
     }
-    d.carryable = crate::theme_pose_carry::carry(home, repo, None, false).unwrap_or_default();
+    d.carryable = crate::theme_pose_carry::carry(home, repo, None, true, false).unwrap_or_default();
     d
 }
 
@@ -1648,7 +1648,7 @@ mod tests {
         assert_eq!(d.carryable.left, Vec::<String>::new());
         // The sha256 a part's line names is read as the ledger's.
         assert_eq!(pose::ledger_text(&m.home).lines().count(), 3);
-        let c = carry::carry(&m.home, &m.repo, None, true).unwrap();
+        let c = carry::carry(&m.home, &m.repo, None, false, true).unwrap();
         assert_eq!(c.files, ["ledger-2026-01.jsonl", "ledger.jsonl"]);
         for f in ["ledger-2026-01.jsonl", "ledger.jsonl"] {
             assert_eq!(
@@ -1661,7 +1661,7 @@ mod tests {
         // over.
         fs::write(m.repo.join("ledger.jsonl"), "{\"call\":9}\n").unwrap();
         fs::write(m.home.join("ledger.jsonl"), "{\"call\":3}\n{\"call\":4}\n").unwrap();
-        let c = carry::carry(&m.home, &m.repo, None, true).unwrap();
+        let c = carry::carry(&m.home, &m.repo, None, false, true).unwrap();
         assert_eq!(c.files, Vec::<String>::new());
         assert_eq!(c.left.len(), 1, "{:?}", c.left);
         assert_eq!(

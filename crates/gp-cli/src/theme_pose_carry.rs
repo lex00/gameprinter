@@ -21,8 +21,14 @@
 //!   pose's own earlier picture, a file of `refs/`), as `kept/SHA.png`.
 //!   Never a picture of the original's shape (`orig`, `outline`).
 //!
-//! A pose approved in the home only, approved with another picture, or
-//! unlocked there is work the source does not have, and is left.
+//! - for `gp theme pose land` and what `gp theme pose drift` counts as
+//!   carryable (`new`), the record of each pose approved in the home that
+//!   the source has no record of: a new approval, landed by a commit as its
+//!   card would bring it, with its own files (candidates, refs, frame) and
+//!   its picked picture. An approval's card leaves those to their own cards.
+//!
+//! A pose the source has unapproved, approved with another picture, or
+//! unlocked is work the source decided otherwise on, and is left.
 //!
 //! One rule, three callers: an approval's card (`mechanic::approve_card`,
 //! beside the approved pose's own files), `gp theme pose keep` and
@@ -188,13 +194,18 @@ pub(crate) fn whole(home: &Path, src: &Path, file: &str) -> Whole {
 /// The records a landing carries: each pose but `skip` that both places
 /// have approved with the same picked picture and whose records differ,
 /// as the record the source gets.
-fn records(home: &Path, src: &Path, skip: Option<&str>) -> Vec<pose::Record> {
+fn records(home: &Path, src: &Path, skip: Option<&str>, new: bool) -> Vec<pose::Record> {
     let mut out = Vec::new();
     for mut mine in card::records(home) {
         if Some(mine.cell.as_str()) == skip || !mine.approved || mine.picked.is_empty() {
             continue;
         }
+        // A pose the source has no record of is a new approval: it comes
+        // whole, as its approval's card would bring it.
         let Some(there) = pose::read(src, &mine.cell) else {
+            if new {
+                out.push(mine);
+            }
             continue;
         };
         if !there.approved || there.picked != mine.picked {
@@ -218,14 +229,14 @@ fn records(home: &Path, src: &Path, skip: Option<&str>) -> Vec<pose::Record> {
 /// places have approved with the same picked picture, the picked picture
 /// and each picture its approved recipe names that a repo may keep, where
 /// the source lacks it, as (its path below the home's run, its sha256).
-fn pictures(home: &Path, src: &Path, skip: Option<&str>) -> Vec<(String, String)> {
+fn pictures(home: &Path, src: &Path, skip: Option<&str>, new: bool) -> Vec<(String, String)> {
     let originals = card::originals(home);
     let mut out: Vec<(String, String)> = Vec::new();
     for mine in card::records(home) {
         if Some(mine.cell.as_str()) == skip || !mine.approved || mine.picked.is_empty() {
             continue;
         }
-        if !pose::read(src, &mine.cell).is_some_and(|t| t.approved && t.picked == mine.picked) {
+        if !pose::read(src, &mine.cell).map_or(new, |t| t.approved && t.picked == mine.picked) {
             continue;
         }
         let (c, s) = (pose::safe(&mine.cell), pose::safe(&mine.picked));
@@ -256,13 +267,14 @@ fn pictures(home: &Path, src: &Path, skip: Option<&str>) -> Vec<(String, String)
 }
 
 /// What a landing carries from the home's run `home` into the pose run
-/// `src`, leaving the pose `skip` to its own approval. With `write` it is
+/// `src`, leaving the pose `skip` to its own approval, and with `new` the
+/// poses approved in the home that the source has no record of. With `write` it is
 /// written into `src`; without, nothing is written anywhere.
-pub(crate) fn carry(home: &Path, src: &Path, skip: Option<&str>, write: bool) -> Result<Carried> {
+pub(crate) fn carry(home: &Path, src: &Path, skip: Option<&str>, new: bool, write: bool) -> Result<Carried> {
     let mut out = Carried::default();
     // The pictures first: they are found by the home's records, which the
     // records below make the source's.
-    for (from, sha) in pictures(home, src, skip) {
+    for (from, sha) in pictures(home, src, skip, new) {
         if write {
             let to = src.join("kept").join(format!("{sha}.png"));
             if let Some(d) = to.parent() {
@@ -272,8 +284,24 @@ pub(crate) fn carry(home: &Path, src: &Path, skip: Option<&str>, write: bool) ->
         }
         out.pictures.push(sha);
     }
-    for r in records(home, src, skip) {
+    for r in records(home, src, skip, new) {
         if write {
+            if pose::read(src, &r.cell).is_none() {
+                // A new approval: the pose's own files beside its record.
+                let c = pose::safe(&r.cell);
+                for f in [
+                    format!("poses/{c}.candidates.jsonl"),
+                    format!("poses/{c}.refs.json"),
+                    format!("poses/{c}/frame.json"),
+                ] {
+                    if home.join(&f).is_file() {
+                        if let Some(d) = src.join(&f).parent() {
+                            fs::create_dir_all(d)?;
+                        }
+                        fs::copy(home.join(&f), src.join(&f))?;
+                    }
+                }
+            }
             pose::write(src, &r).map_err(anyhow::Error::msg)?;
         }
         out.records.push(r.cell);
@@ -350,7 +378,7 @@ fn land_lines(c: &Carried, would: bool) -> String {
 
 /// `gp theme pose land GAME THEME`: one patch for the games checkout of
 /// everything [`carry`] brings from the home's run into the theme's
-/// source, and the `gp model gate` command that lands it, as `gp theme
+/// source, and the git commands that land it (apply, commit), as `gp theme
 /// pose keep --write` prints it. Without `write` it lists what it would
 /// carry and writes nothing. The patch is made in a worktree of the
 /// checkout's HEAD, as an approval's is, so a picture comes as git keeps
@@ -377,7 +405,7 @@ pub(crate) fn land(
             repo.display()
         );
     }
-    let would = carry(&home, &repo, None, false)?;
+    let would = carry(&home, &repo, None, true, false)?;
     let reply = |c: &Carried, patch: Option<&Path>, next: &[String], text: String| {
         let mut v = serde_json::to_value(c).unwrap_or_default();
         v["home"] = json!(home);
@@ -430,7 +458,7 @@ pub(crate) fn land(
     let made = (|| -> Result<(Carried, Vec<u8>)> {
         crate::gate::git(&root, &["worktree", "add", "--detach", &w, "HEAD"])?;
         let base = crate::gate::git(&wt, &["write-tree"])?;
-        let c = carry(&home, &wt.join(&rel), None, true)?;
+        let c = carry(&home, &wt.join(&rel), None, true, true)?;
         crate::gate::git(&wt, &["add", "-A", "--", &rel])?;
         let top = crate::gate::git(&wt, &["write-tree"])?;
         let mut args: Vec<&str> = card::DIFF.to_vec();
@@ -453,15 +481,59 @@ pub(crate) fn land(
         "{game}: {theme}'s pose run, carried from the home's run folder by gp theme pose land: {} come into themes/{theme}-src/pose-run, and no file the game draws changes. Expect: {theme} in play draws what it drew before. Checked: the patch is git's diff of the pose run on the games tip, made in a worktree of it",
         c.words()
     );
-    let next = vec![crate::theme_pose::gate_line(
-        &crate::theme_pose::game_dir_of(&repo),
-        &patch,
-        &message,
-    )];
+    // A commit lands it: no gate (docs/gate.md, "A commit lands it").
+    let q = |p: &Path| crate::theme_pose::quoted(&p.to_string_lossy());
+    let next = vec![
+        format!("git -C {} apply --index {}", q(&root), q(&patch)),
+        format!("git -C {} commit -m {}", q(&root), crate::theme_pose::quoted(&message)),
+    ];
     t.push_str(&format!(
-        "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo:\n  {}\nThe checkout itself was not changed: the patch was made in a worktree of its HEAD. Until it lands, the theme's source says what it said before.\n",
+        "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, in this order:\n  {}\n  {}\nThe checkout itself was not changed: the patch was made in a worktree of its HEAD. Until it lands, the theme's source says what it said before.\n",
         patch.display(),
-        next[0]
+        next[0],
+        next[1]
     ));
     Ok(reply(&c, Some(&patch), &next, t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pose approved in the home that the source has no record of is a
+    /// new approval: `gp theme pose land` (`new`) brings its record, its
+    /// own files and its picked picture, so a commit lands it with no
+    /// card; an approval's card (not `new`) leaves it to its own card.
+    #[test]
+    fn land_brings_a_new_approval_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let (home, src) = (d.path().join("home"), d.path().join("src"));
+        let sha = "9".repeat(64);
+        let r = pose::Record {
+            cell: "R09".into(),
+            approved: true,
+            picked: sha.clone(),
+            ..pose::Record::default()
+        };
+        pose::write(&home, &r).unwrap();
+        fs::create_dir_all(home.join("poses/R09")).unwrap();
+        fs::write(home.join("poses/R09.candidates.jsonl"), "{\"round\":1}\n").unwrap();
+        fs::write(home.join("poses/R09/frame.json"), "{}").unwrap();
+        fs::write(home.join(format!("poses/R09/{sha}.png")), b"picked").unwrap();
+        fs::create_dir_all(&src).unwrap();
+
+        let c = carry(&home, &src, None, false, false).unwrap();
+        assert!(c.records.is_empty() && c.pictures.is_empty());
+
+        let c = carry(&home, &src, None, true, true).unwrap();
+        assert_eq!(c.records, vec!["R09".to_owned()]);
+        assert_eq!(c.pictures, vec![sha.clone()]);
+        assert!(pose::read(&src, "R09").is_some_and(|t| t.approved && t.picked == sha));
+        assert_eq!(fs::read_to_string(src.join("poses/R09.candidates.jsonl")).unwrap(), "{\"round\":1}\n");
+        assert!(src.join("poses/R09/frame.json").is_file());
+        assert_eq!(fs::read(src.join(format!("kept/{sha}.png"))).unwrap(), b"picked");
+        // Landed, nothing is left to carry.
+        let c = carry(&home, &src, None, true, false).unwrap();
+        assert!(c.records.is_empty() && c.pictures.is_empty());
+    }
 }
