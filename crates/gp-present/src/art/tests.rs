@@ -822,11 +822,13 @@ fn a_counted_with_picture_holds_while_that_many_show() {
     let r = ArtRules::read(text).unwrap();
     assert_eq!(r.with_figure[0].pictures, ["ball.png"]);
     assert_eq!(r.with_figure[0].counts, [2]);
-    assert!(ArtRules::read("gp-art 1\n#+ with ball.png*0 also hero.png a/x.png 8 8 0 0\n")
-        .unwrap()
-        .skipped
-        .len()
-        == 1);
+    assert!(
+        ArtRules::read("gp-art 1\n#+ with ball.png*0 also hero.png a/x.png 8 8 0 0\n")
+            .unwrap()
+            .skipped
+            .len()
+            == 1
+    );
     let a = Art::new(r, &p).unwrap();
     let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
     let shown = |balls: usize| {
@@ -850,8 +852,8 @@ fn a_counted_with_picture_holds_while_that_many_show() {
     assert_eq!(shown(2), both);
     assert_eq!(shown(3), both);
     // Counted at an offset (`+12`): only the balls 12 right of the body,
-    // of any figure, count; two drinkers 2 apart each keep their own
-    // (Tapper's level 6).
+    // of any figure, count; two drinkers 2 apart on a crowded level each
+    // keep their own.
     let r = ArtRules::read(
         "gp-art 1\nscale 2\n#+ with ball.png*2+12 also hero.png a/two.png 8 8 0 0\n",
     )
@@ -861,7 +863,11 @@ fn a_counted_with_picture_holds_while_that_many_show() {
     let two = a.files.iter().position(|f| f == "a/two.png").unwrap() as u32;
     let near = |xs: &[i64]| {
         let mut bodies = vec![draw(1, 40, 100), draw(1, 42, 100)];
-        bodies.extend(xs.iter().enumerate().map(|(k, x)| draw(5, *x, 100 - 2 * (k as i64 % 2))));
+        bodies.extend(
+            xs.iter()
+                .enumerate()
+                .map(|(k, x)| draw(5, *x, 100 - 2 * (k as i64 % 2))),
+        );
         let scene = Scene {
             level: Some(0),
             figure: (0..bodies.len()).collect(),
@@ -869,7 +875,11 @@ fn a_counted_with_picture_holds_while_that_many_show() {
             ..Scene::default()
         };
         let out = Painter::new().frame(&a, &p, &framed(scene), 224);
-        arts(&out).into_iter().filter(|d| d.0 == two).map(|d| d.1).collect::<Vec<_>>()
+        arts(&out)
+            .into_iter()
+            .filter(|d| d.0 == two)
+            .map(|d| d.1)
+            .collect::<Vec<_>>()
     };
     assert_eq!(near(&[52, 52, 54, 54]), [40, 42]);
     assert_eq!(near(&[54, 54]), [42]);

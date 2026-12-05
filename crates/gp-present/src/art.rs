@@ -362,16 +362,16 @@ pub struct WithFigure {
     /// bodies are counted at, DX right of the body the rule draws on, turned
     /// or not, within 16 up or down, of any figure: a drink's bands stand 12
     /// right of their own drinker, and on a crowded level another guest
-    /// stands nearer them (Tapper's level 6, two drinkers 2 apart). The
-    /// offset is the board's, not turned with the body: a guest facing left
-    /// has his bands 22 left of him, not 12 (Tapper's level 14), so each way
-    /// is a line of its own. None: the figure's bodies are counted.
+    /// stands nearer them (two drinkers 2 apart). The offset is the board's,
+    /// not turned with the body: a guest facing left has his bands 22 left
+    /// of him, not 12, so each way is a line of its own. None: the figure's
+    /// bodies are counted.
     pub at: Vec<Option<i64>>,
     /// By picture: its group. Pictures written joined by `&` (one word)
     /// are a group that holds only when every one of them does; the rule
     /// holds when any group does. A drink's bands at a guest's right hold
     /// only with his glass at his right too, so another guest facing left
-    /// whose bands stand there is not him (Tapper's level 14).
+    /// whose bands stand there is not him.
     pub group: Vec<u32>,
     pub rule: OnRule,
 }

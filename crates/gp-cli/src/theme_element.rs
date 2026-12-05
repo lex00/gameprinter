@@ -3584,11 +3584,11 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                 *write,
             )?;
             // Past the edge, the border grows to keep it.
-            if *write {
-                if let Some(g) = crate::theme_element_grow::grow_to_keep(&f, id, candidate, &[])? {
-                    o.text.push_str(&g.text);
-                    o.json["grown"] = g.json;
-                }
+            if *write
+                && let Some(g) = crate::theme_element_grow::grow_to_keep(&f, id, candidate, &[])?
+            {
+                o.text.push_str(&g.text);
+                o.json["grown"] = g.json;
             }
             Ok(o)
         }

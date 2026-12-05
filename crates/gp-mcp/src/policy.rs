@@ -501,6 +501,15 @@ pub const TABLE: &[Row] = &[
     // path, key and ledger: the rule theme generate has. --dry-run prints
     // the prompt, the references and the credits and makes no call.
     r("theme element generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // With --write pads the theme's file of a room piece
+    // (GAME/themes/NAME/theme), changes its record's pad step and output
+    // size (GAME/themes/NAME-src/elements) and its stage_piece size and
+    // room_at offsets in art.txt, in the games checkout, and builds each
+    // candidate again: the rule theme element approve has (whose --write
+    // grows a nudged candidate's border the same way), under gp_run's net,
+    // which holds a change to a file that is there for the person's yes.
+    // It makes no call and runs no script. Without --write, a list only.
+    r("theme element grow", J, Write),
     // With --write adds a [kept] table to adopted records that are there
     // (GAME/themes/NAME-src/elements, in the games checkout): the
     // decision that their pictures are kept as shipped, with who decided
@@ -518,6 +527,14 @@ pub const TABLE: &[Row] = &[
     // With --write adds one new record to the theme's source folder,
     // never over one that is there; without it, prints it.
     r("theme element new", J, Write),
+    // With --write keeps a move and scale on one candidate's line and
+    // writes its built pictures beside it (GAME/themes/NAME-src/elements,
+    // in the games checkout), and grows the piece's border as theme
+    // element grow does when the nudge cuts the picture at its edge: the
+    // rule theme element candidates has, under gp_run's net, which holds
+    // a change to a file that is there for the person's yes. It makes no
+    // call and runs no script. Without --write, a list only.
+    r("theme element nudge", J, Write),
     // Reads the theme's art.txt and one record, lifts the person's own
     // romset when the run folder keeps no original cut by the room rules
     // as they are, and writes the game's own picture of one output into
@@ -1815,6 +1832,8 @@ mod tests {
             ("theme element candidates", Rule::Write),
             ("theme element adopt", Rule::Write),
             ("theme element new", Rule::Write),
+            ("theme element grow", Rule::Write),
+            ("theme element nudge", Rule::Write),
             ("theme element show", Rule::Read),
         ] {
             assert_eq!(row(p).unwrap().rule, rule, "{p}");
