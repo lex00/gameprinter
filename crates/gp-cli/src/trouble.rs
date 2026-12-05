@@ -23,7 +23,10 @@
 //! (the note is in the row's step key: crate::steps). A row the trouble
 //! comes back to after it was done goes back to next; one put out of scope
 //! stays so, and so does one whose trouble names a failed card it has had
-//! already (that line prints for an hour, fixed or not). A row parked in line goes back to next when the commits its
+//! already (that line prints for an hour, fixed or not), and so does a
+//! GitHub check's row whose failure names only commits it has had (that
+//! run stays the newest until a newer push's run ends). A row parked in
+//! line goes back to next when the commits its
 //! trouble names change (a newer push failing the same way), and a health
 //! row whose problem two checks a minute apart no longer print is set done.
 //! A row whose patch is handed in to the train stays in line through both,
@@ -240,7 +243,7 @@ fn file_rows(
         if let Some(c) = &card {
             add_card(r, c);
         }
-        let back = done && !waits && !old;
+        let back = done && !waits && !old && !same_run(r, &k, &at);
         if back {
             r["status"] = json!("next");
             r["trouble"]["came_back"] = json!(now);
@@ -288,6 +291,24 @@ fn file_rows(
     mark_for_train(&mut r, train.as_deref());
     q.push(r);
     Ok(json!({"row": row, "added": true, "count": 1, "came_back": false}))
+}
+
+/// Whether trouble of cause `k` naming commits `at` is a GitHub check's
+/// failure the row has had already: its key is a GitHub check's
+/// (crate::github_checks) and each commit it names is one the row kept.
+/// GitHub's failed run on a commit stays the newest finished one until a
+/// run on a newer push ends, so health prints it again after the fix has
+/// landed; only a newer commit's failure brings a done row back (row
+/// trouble-done-github-row-reopened-on-the-same-commit). A row that kept
+/// no commits comes back as before.
+fn same_run(r: &Value, k: &str, at: &[String]) -> bool {
+    let had: Vec<&str> = r["trouble"]["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    k.starts_with("github s ") && !at.is_empty() && at.iter().all(|c| had.contains(&c.as_str()))
 }
 
 /// How many of the cards a row's trouble named it keeps (`trouble.cards`),
@@ -1439,6 +1460,62 @@ mod tests {
         assert_eq!(newer["came_back"], json!(true), "a newer card's line");
         assert_eq!(read_queue(&f)[0]["status"], "next");
         assert_eq!(card_made_ms("ab12cd"), None);
+    }
+
+    /// A GitHub check's row set done once its fix landed stays done while
+    /// health prints the same failure on the same commit (the run on the
+    /// fix not finished yet); a failure on a newer commit sends it back to
+    /// next. Other trouble naming the same commit comes back as before (row
+    /// trouble-done-github-row-reopened-on-the-same-commit).
+    #[test]
+    fn a_done_github_row_stays_done_on_the_same_commit() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = "rooftop";
+        let f = queue_file(&p, g).unwrap();
+        let red = |sha: &str| {
+            format!(
+                "GitHub's check of gameprinter fails on main at tests: its last 1 finished run(s) failed, the newest on {sha}. Fix it; `gh run view 47544163112 --log-failed` in the gameprinter checkout prints the whole failure."
+            )
+        };
+        let file_it = |what: &str, now: u64| {
+            file(
+                &p,
+                &Trouble {
+                    game: g,
+                    kind: Kind::Health,
+                    what,
+                    from: "gp loop health, in two checks in a row",
+                },
+                now,
+            )
+            .unwrap()
+        };
+        let set_done = || {
+            let mut q = read_queue(&f);
+            for r in q.iter_mut() {
+                r["status"] = json!("done");
+            }
+            write_queue(&f, &q).unwrap();
+        };
+        assert_eq!(file_it(&red("5b387f42"), 1000)["added"], json!(true));
+        set_done();
+        let again = file_it(&red("5b387f42"), 2000);
+        assert_eq!(again["came_back"], json!(false), "the same commit's run");
+        assert_eq!(again["count"], json!(2));
+        assert_eq!(read_queue(&f)[0]["status"], "done");
+
+        let newer = file_it(&red("cdacacf3"), 3000);
+        assert_eq!(newer["came_back"], json!(true), "a newer commit's run");
+        let q = read_queue(&f);
+        assert_eq!(q[0]["status"], "next");
+        assert_eq!(q[0]["trouble"]["commits"], json!(["cdacacf3"]));
+
+        // Trouble that isn't GitHub's, on the same commit, comes back.
+        let build = "gp serve runs build ab12cd34ef56, older than main";
+        assert_eq!(file_it(build, 4000)["added"], json!(true));
+        set_done();
+        assert_eq!(file_it(build, 5000)["came_back"], json!(true));
     }
 
     /// A start after a server that stopped within the hour is a restart; a
