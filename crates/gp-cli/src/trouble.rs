@@ -233,12 +233,13 @@ fn file_rows(
             r["status"] = json!("in line");
         }
         // A card's failure the row has had already is still printed for its
-        // hour, fixed or not: only a newer failure brings a done row back.
-        let seen = card.as_ref().is_some_and(|c| had_card(r, c));
+        // hour, fixed or not, and so is an older card's that failed the same
+        // way: only a newer card's failure brings a done row back.
+        let old = card.as_ref().is_some_and(|c| !newer_card(r, c));
         if let Some(c) = &card {
             add_card(r, c);
         }
-        let back = done && !waits && !seen;
+        let back = done && !waits && !old;
         if back {
             r["status"] = json!("next");
             r["trouble"]["came_back"] = json!(now);
@@ -313,6 +314,34 @@ fn had_card(r: &Value, id: &str) -> bool {
     r["trouble"]["cards"]
         .as_array()
         .is_some_and(|a| a.iter().any(|c| c == id))
+}
+
+/// When card `id` was made, in ms: a card's id is its made-at ms, `-` and
+/// eight hex digits of its key (gp_mcp::asks::make).
+fn card_made_ms(id: &str) -> Option<u64> {
+    id.split_once('-')?.0.parse().ok()
+}
+
+/// Whether card `id` is newer than every card the row's trouble named: not
+/// one of them, and made after the newest of them. An older card failing
+/// the same way is not, for its line prints for its hour as the newer one's
+/// does (row trouble-done-row-reopened-by-an-older-cards-last-hour-line: a
+/// done row that kept a card came back for the line of a card made before
+/// it). With no made-at time to go by, any card it hasn't had is newer.
+fn newer_card(r: &Value, id: &str) -> bool {
+    if had_card(r, id) {
+        return false;
+    }
+    let newest = r["trouble"]["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str().and_then(card_made_ms))
+        .max();
+    match (card_made_ms(id), newest) {
+        (Some(made), Some(newest)) => made > newest,
+        _ => true,
+    }
 }
 
 /// Card `id` added to the row's `trouble.cards`, once, the oldest dropped
@@ -1321,6 +1350,56 @@ mod tests {
         );
         assert_eq!(failed_card("gate.lock is held by process 12"), None);
         assert_eq!(failed_card(&failed("1-base")), Some("1-base".to_owned()));
+    }
+
+    /// A done row that kept a card stays done when an older card's line,
+    /// failed the same way, is filed; a card made after the newest it kept
+    /// still brings it back (row
+    /// trouble-done-row-reopened-by-an-older-cards-last-hour-line).
+    #[test]
+    fn an_older_cards_failure_leaves_a_done_row_done() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = "rooftop";
+        let f = queue_file(&p, g).unwrap();
+        let failed = |card: &str| {
+            format!("Card {card} failed in the last hour: FAIL (hook): the commit hook refused it")
+        };
+        let file_it = |what: &str, now: u64| {
+            file(
+                &p,
+                &Trouble {
+                    game: g,
+                    kind: Kind::Health,
+                    what,
+                    from: "gp loop health, in two checks in a row",
+                },
+                now,
+            )
+            .unwrap()
+        };
+        let set_done = || {
+            let mut q = read_queue(&f);
+            q[0]["status"] = json!("done");
+            write_queue(&f, &q).unwrap();
+        };
+        assert_eq!(
+            file_it(&failed("1796452153189-46ec31c4"), 1000)["added"],
+            json!(true)
+        );
+        set_done();
+        let older = file_it(&failed("1796451227036-d5eb7366"), 2000);
+        assert_eq!(older["came_back"], json!(false), "an older card's line");
+        assert_eq!(read_queue(&f)[0]["status"], "done");
+        assert_eq!(
+            read_queue(&f)[0]["trouble"]["cards"],
+            json!(["1796452153189-46ec31c4", "1796451227036-d5eb7366"])
+        );
+
+        let newer = file_it(&failed("1796452999000-0a1b2c3d"), 3000);
+        assert_eq!(newer["came_back"], json!(true), "a newer card's line");
+        assert_eq!(read_queue(&f)[0]["status"], "next");
+        assert_eq!(card_made_ms("ab12cd"), None);
     }
 
     /// A start after a server that stopped within the hour is a restart; a
