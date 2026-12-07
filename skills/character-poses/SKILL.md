@@ -13,7 +13,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 - The hint carries the character. The words of the other poses say only what the hint cannot: the eyes, the mouth, the hands, what the clothes are where the model gets them wrong. They do not describe him again.
 - A pose whose figure is small in a wide frame (a guest catching or sliding a glass) gets the colours-only hint and the one sentence, or the model draws him too large and cuts his head off. gp picks this itself: a cell the sheets list in two parts or more and wider than tall. The dry run prints each pose's hint form.
 - All of his poses go in one run after the owner's yes for the cost, and the owner looks once, at the whole character's sheet.
-- One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`.
+- One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`. A character the game draws in no bank (the player's figure) has no `bank` line in his file and takes no `--bank`.
 - Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said.
 - An approved pose is made again only on the owner's word, with `--redo`.
 - A commit lands it. No gate: never start one and never propose one.
@@ -23,7 +23,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 
 - gp serve running for the home, started with `GP_GAMES_DIR` set. The paid calls and the approvals go through it. With none running the commands stop before they write. Never start a second one.
 - The games checkout, named for every gp command: `export GP_GAMES_DIR=/path/to/games`. Without it gp can't tell your ROM is the game's, and a sheet draws stick figures for the originals.
-- The owner's yes for the cost. Tell them the dry run's credits. On seedream5.5 the first pose is 4 credits and every other pose 5, so a character of eight poses is about 40, and corrections come on top.
+- The owner's yes for the cost. Tell them the dry run's credits. On seedream5.5 the first pose is 4 credits and every other pose 5, so a character of eight poses is about 40, and corrections come on top. The dry run's own total is the figure to say.
 
 Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME` (`~/.gameprinter` when GP_HOME is unset). SRC is the theme's source in the games repo, `GAMES/GAME/themes/THEME-src`.
 
@@ -33,7 +33,7 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
    `gp theme pose banks GAME THEME` lists the cells that would take a colour bank and the new cells each other bank would get, and writes nothing. When it has something to do, show the list to the owner and run it again with `--write` after their yes. `gp theme pose codes` does the same for pictures a later recorded play first showed (a guest turned to watch a show).
 
-   Every cell is in `RUN/sheets/sheets.json` with its `cell`, `label`, `pose` and its sprites. A bank's cells carry it twice: their sprites are named `sprite-NAME@K`, and their `pose` reads `KIT NAME FOR THE FIGURE, bank K: what the pose is`. For a character the theme already has, `RUN/prompts/characters/NAME.toml` says his bank, and his cells are the ones whose records in `RUN/poses/CELL.toml` name him.
+   Every cell is in `RUN/sheets/sheets.json` with its `cell`, `label`, `pose` and its sprites. A bank's cells carry it twice: their sprites are named `sprite-NAME@K`, and their `pose` reads `KIT NAME FOR THE FIGURE, bank K: what the pose is`. For a character the theme already has, `RUN/prompts/characters/NAME.toml` says his bank, and his cells are the ones whose records name him: `grep -l 'character = "NAME"' RUN/poses/*.toml`. Count them yourself; a cell whose record swaps his words for its own (a close-up of him) is still his. `gp theme pose sheet GAME THEME --character NAME -o FILE.png`, with no cells named, draws them all.
 
    Name a new character by what tells him from the figure's other banks, as the theme does (Last Call names its guests by their hat). A name `RUN/prompts/characters/` already has is another character's.
 
@@ -43,7 +43,7 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
 3. Write the one sentence and pick the look pose.
 
-   The sentence says what he is, his colours and his main features, and nothing about a pose. It must contain the word "cartoon": without it the finish drifts to painted. Never write the word "magenta". One that worked: "It is a cartoon space alien with bright pink-red skin: a wide head that is mostly one huge mouth with thick lips, two big round white eyes on top of its head, blue overalls with one round grey badge on the chest and bare pink-red arms."
+   The sentence says what he is, his colours and his main features, and nothing about a pose. It must contain the word "cartoon": without it the finish drifts to painted. Never write the word "magenta" in your own words (the theme's layers say the background; yours say "plain background"). One that worked: "It is a cartoon space alien with bright pink-red skin: a wide head that is mostly one huge mouth with thick lips, two big round white eyes on top of its head, blue overalls with one round grey badge on the chest and bare pink-red arms."
 
    The look pose is a close pose, not a small wide one, with a calm face and a closed mouth where he has one.
 
@@ -76,11 +76,11 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
    gp theme pose make agame alook --character aguest --spec poses.json --describe "It is a cartoon ..." --bank K --look-first Y01 --dry-run
    ```
 
-   Add `--scene SCENE` for a theme of several scenes (`gp theme pose show GAME THEME CELL` of a finished pose of the same room prints its scene). The dry run prints each cell's references, its hint form, its prompt's length and its credits, then the first prompt whole. It writes and sends nothing. Read its notes under "To check against each original before paying": words that point out of the picture, and how many white patches each original has.
+   Add `--scene SCENE` for a theme of several scenes (`gp theme pose show GAME THEME CELL` of a finished pose of the same room prints its scene). A character shown in two scenes takes the scene of most of his cells on the command and `"scene": "OTHER"` in the spec entries of the rest. The dry run prints each cell's references, its hint form, its prompt's length and its credits, then the first prompt whole. It writes and sends nothing. Read its notes under "To check against each original before paying": words that point out of the picture, and how many white patches each original has (for a figure in a white shirt most patches are cloth, and the note matters only for the face). The dry run plans two parts, the look pose and the rest, and its last line says which part the problems are in. A problem in the rest does not stop the look pose, but fix it before step 7. With `--json` it gives every cell's whole prompt. Look at each pose's hint form: a figure that is small in a tall frame is not picked as small, so give it `"hint": "colours"` yourself when the full-figure hint would crowd it.
 
 6. Make the look pose, and look at it.
 
-   The same command with `--first-only --yes` in place of `--dry-run`. It makes the look pose alone, picks its picture and keeps it as his look. Build its sheet (`gp theme pose sheet GAME THEME Y01 -o first.png`) and check it against the sprite: his colours, the finish, nothing cut off. A wrong look pose spoils every pose after it, so make it again with better words before going on. Show it to the owner first when they asked to see it.
+   The same command with `--first-only --yes` in place of `--dry-run`. It makes the look pose alone, picks its picture and keeps it as his look. Build its sheet (`gp theme pose sheet GAME THEME Y01 -o first.png`) and check it against the sprite: his colours, the finish, nothing cut off. A wrong look pose spoils every pose after it, so make it again with better words before going on. `gp theme pose hint GAME THEME CELL -o hint.png` writes the hint sheet the other poses will be sent: check that its swatches hold his main colours. A colour missing there (a red bow tie on a figure that is mostly blue and brown) reaches the colours-only poses through their words alone, so name it in those poses. Show it to the owner first when they asked to see it.
 
 7. Make the rest.
 
@@ -111,7 +111,7 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
 ## Making a character again
 
-On the owner's word only. The same steps with `--redo` on the make commands. With it, `--look-first CELL` clears what a remake trips on: his kept look, his look features, and the look other poses' own references take from CELL. Without `--redo` an approved pose refuses the run. An approved pose that is made again keeps its history and the theme's picture until the owner approves another.
+On the owner's word only. The same steps with `--redo` on the make commands. With it, `--look-first CELL` clears what a remake trips on: his kept look, his look features, the look other poses' own references take from CELL, and any extra reference a pose kept from older work (`@face`, `@own`, `@pose_X`). The plan says under each cell what it takes off. A pose may also keep its own wording of one of the theme's layers from old hand work; the plan names those too, and `--drop-replaced` takes them off so the theme's own words apply. Leave them where the wording is the point (a close-up that says the character in its own sentence). Without `--redo` an approved pose refuses the run. An approved pose that is made again keeps its history and the theme's picture until the owner approves another.
 
 To change one detail on every pose (a collar, a tooth), fix the look pose first and get the owner's word on it, then make the others again from it. A remake of the look pose alone, after the others exist, is refused while they take their look from it; `--look-first CELL --first-only --redo` clears that.
 
