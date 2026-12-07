@@ -96,6 +96,7 @@ fn made_up(d: &Path, kept: bool) -> (Paths, PathBuf) {
                 look_features: features.to_owned(),
                 bank: None,
                 ground: String::new(),
+                look: String::new(),
             },
         );
     }

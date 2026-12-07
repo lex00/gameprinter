@@ -1782,6 +1782,7 @@ mod tests {
                 look_features: String::new(),
                 bank: None,
                 ground: String::new(),
+                look: String::new(),
             },
         );
         l.scenes.insert(

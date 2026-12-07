@@ -1411,6 +1411,7 @@ pub fn look_of(run: &Path, cell: &str) -> Option<String> {
     character_of(run, cell)
         .filter(|c| c.sends_look(cell))
         .and_then(|c| c.look)
+        .or_else(|| crate::layers::look_of(run, cell))
 }
 
 /// Whether the pose's own references say to send its own picked picture
@@ -1448,7 +1449,7 @@ pub fn followers(run: &Path, cell: &str) -> Vec<String> {
 
 /// Every pose of the run: the cells of its sheets in their order, then any
 /// pose with a record and no cell in the sheets as they are now.
-fn cells_of(run: &Path) -> Vec<String> {
+pub(crate) fn cells_of(run: &Path) -> Vec<String> {
     let mut cells: Vec<String> = sheet_cells(&run.join("sheets"))
         .iter()
         .filter_map(|c| c["cell"].as_str().map(str::to_owned))
@@ -5077,6 +5078,7 @@ mod tests {
                 look_features: "hat and apron".into(),
                 bank: None,
                 ground: String::new(),
+                look: String::new(),
             },
         );
         layers::write(&run, &l).unwrap();

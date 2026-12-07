@@ -597,6 +597,14 @@ pub enum PoseCmd {
         /// none, the theme's own (`look_sheet_form`), else figure.
         #[arg(long, value_name = "FORM")]
         form: Option<String>,
+        /// Keep this pose as its character's look: every other pose of the
+        /// character then sends it as `@look`, unless the pose names a
+        /// look of its own or has taken its look off. No call is made.
+        #[arg(long, conflicts_with = "drop")]
+        keep: bool,
+        /// Take the character's kept look off again.
+        #[arg(long)]
+        drop: bool,
         /// The run folder, when it is not the home's.
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
@@ -1356,6 +1364,8 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             cell,
             out,
             form,
+            keep,
+            drop,
             run,
         } => {
             let run = run_of(paths, game, theme, run.as_ref())?;
@@ -1381,10 +1391,20 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 .iter()
                 .find(|g| g.1 == ground)
                 .map_or("its ground", |g| g.0);
-            let text = format!(
+            let mut text = format!(
                 "{}: the hint sheet of {cell}'s picked picture, on {on}\n",
                 out.display()
             );
+            if *keep || *drop {
+                let who = gp_mcp::layers::set_look(&run, cell, *keep).map_err(|e| anyhow!(e))?;
+                text.push_str(&if *keep {
+                    format!(
+                        "kept {cell} as the look of {who}'s other poses: each sends it as @look\n"
+                    )
+                } else {
+                    format!("{who} keeps no look now\n")
+                });
+            }
             Ok(Outcome::ok(
                 serde_json::json!({"cell": cell, "ground": on, "out": out, "picture": picture}),
                 text,

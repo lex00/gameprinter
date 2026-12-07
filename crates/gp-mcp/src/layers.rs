@@ -190,6 +190,12 @@ pub struct Words {
     /// words say `{ground}`. GitHub issue 223.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ground: String,
+    /// The pose whose picked picture every other pose of the character
+    /// sends as `@look` (a hint sheet of it when the theme's `look_sheet`
+    /// is on), where the pose names no look of its own and has not taken
+    /// its look off. Empty for none. GitHub issue 222.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look: String,
 }
 
 /// A run's layers, read whole.
@@ -688,6 +694,51 @@ pub fn set_ground(run: &Path, character: &str, ground: &str) -> Result<(), Strin
         ground.to_owned()
     };
     write(run, &l)
+}
+
+/// Keeps `cell` as the look of its character's other poses, or none with
+/// an empty `cell`. The character's name comes back.
+pub fn set_look(run: &Path, cell: &str, on: bool) -> Result<String, String> {
+    let (mut l, _, p) = of(run, cell).ok_or_else(|| format!("{cell} has no prompt layers"))?;
+    let c = l
+        .characters
+        .get_mut(&p.character)
+        .ok_or_else(|| format!("{cell} names no character the theme keeps"))?;
+    c.look = if on { cell.to_owned() } else { String::new() };
+    write(run, &l)?;
+    // `gp theme pose make` writes "look": false on each pose it makes with
+    // no --look, so a kept look would reach none of them. Keeping one says
+    // every other pose sends it: those marks come off now. One taken off
+    // in the editor afterwards stays off.
+    if on {
+        for other in crate::pose::cells_of(run) {
+            if other == cell || of(run, &other).is_none_or(|x| x.2.character != p.character) {
+                continue;
+            }
+            let f = crate::pose::refs_path(run, &other);
+            let Some(mut v) = std::fs::read_to_string(&f)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            else {
+                continue;
+            };
+            if v["look"] == false
+                && let Some(o) = v.as_object_mut()
+            {
+                o.remove("look");
+                std::fs::write(&f, v.to_string()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(p.character)
+}
+
+/// The look a pose's character keeps for its poses, when it is another
+/// pose than `cell`.
+pub fn look_of(run: &Path, cell: &str) -> Option<String> {
+    let (l, _, p) = of(run, cell)?;
+    let look = l.characters.get(&p.character)?.look.trim().to_owned();
+    (!look.is_empty() && look != cell).then_some(look)
 }
 
 /// The colour of the ground a pose is sent on, when its character keeps
@@ -1403,6 +1454,7 @@ pub fn migrate(poses: &[PoseIn], global_add: Option<&str>) -> Migration {
                 look_features: features.get(c).cloned().unwrap_or_default(),
                 bank: None,
                 ground: String::new(),
+                look: String::new(),
             },
         );
     }
@@ -2238,6 +2290,7 @@ mod tests {
                     look_features: f.into(),
                     bank: None,
                     ground: String::new(),
+                    look: String::new(),
                 },
             );
         }
