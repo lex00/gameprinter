@@ -565,6 +565,7 @@ function render(v) {
   // every pose of the character.
   const ch = v.character_record;
   sharedBox(v);
+  castBox(v);
   const serverWords = (ch ? v.pose_line : v.prompt) ?? "";
   const edited = boxCell === v.cell && p.value !== boxServer && !v.approved;
   if (!edited) p.value = serverWords;
@@ -1149,6 +1150,92 @@ function marksSummary() {
   d.querySelector("summary").textContent = unsent
     ? "WHICH SENTENCES ARE SHARED (of the kept prompt; the words in the box haven't been sent)"
     : "WHICH SENTENCES ARE SHARED (of the kept prompt)";
+}
+
+/** The CHARACTER section: what the pose's character keeps for all its
+ *  poses. Its look is chosen by clicking one of its finished pictures;
+ *  every other pose of the character then sends it as @look (as the hint
+ *  sheet shown, when the theme sends sheets). Its ground is the flat
+ *  colour its poses are sent and drawn on. Each is kept as it is chosen
+ *  and no call is made. Hidden for a pose of no kept character. */
+function castBox(v) {
+  let box = $("pose-cast");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "pose-cast";
+    $("pose-box").before(box);
+  }
+  const c = v.cast;
+  box.hidden = !c;
+  box.replaceChildren();
+  if (!c) return;
+  const send = async (body, said) => {
+    const r = await fetch(api(`/${encodeURIComponent(v.cell)}/cast`), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const w = await r.json().catch(() => ({}));
+    $("pose-making").textContent = r.ok ? said : (w.error ?? `${r.status}`);
+    if (r.ok) render(w);
+  };
+  const NAME = c.name.toUpperCase();
+  const head = document.createElement("div");
+  head.className = "cast-head";
+  head.textContent = `${NAME}: ONE LOOK FOR ALL ${NAME}'S POSES`;
+  const says = document.createElement("div");
+  says.className = "cast-says";
+  const what = c.look_sheet ? `a hint sheet of it (${c.look_sheet_form})` : "its picture";
+  says.textContent = c.look
+    ? `Every other pose of ${c.name} sends ${what} as @look at its next call. Click another picture to change it.`
+    : `No look is kept. Click one of ${c.name}'s finished pictures: every other pose of ${c.name} then sends ${what} as @look.`;
+  const row = document.createElement("div");
+  row.className = "cast-row";
+  for (const p of c.poses.filter((x) => x.picture)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `cast-pick${p.cell === c.look ? " on" : ""}`;
+    b.title = p.cell === c.look ? `${p.cell} is ${c.name}'s look` : `Make ${p.cell} the look of ${c.name}'s other poses. Kept at once; no call is made`;
+    const i = document.createElement("img");
+    i.src = api(`/${encodeURIComponent(p.cell)}/picked.png`);
+    i.alt = p.cell;
+    const t = document.createElement("span");
+    t.textContent = `${p.cell}${p.approved ? " (approved)" : ""}${p.cell === c.look ? " LOOK" : ""}`;
+    b.append(i, t);
+    if (p.cell !== c.look) b.addEventListener("click", () => void send({ look: p.cell }, `${p.cell} is now the look of ${c.name}'s other poses`));
+    row.append(b);
+  }
+  if (!row.children.length) row.textContent = `${c.name} has no finished picture yet: make and pick one pose first.`;
+  box.append(head, says, row);
+  const foot = document.createElement("div");
+  foot.className = "cast-foot";
+  if (c.look) {
+    const off = document.createElement("button");
+    off.type = "button";
+    off.className = "btn";
+    off.textContent = "KEEP NO LOOK";
+    off.title = `${c.name}'s poses send no @look, except one that names a look of its own below`;
+    off.addEventListener("click", () => void send({ look: null }, `${c.name} keeps no look now`));
+    foot.append(off);
+    if (c.look_sheet) {
+      const h = document.createElement("img");
+      h.className = "cast-hint";
+      h.src = `${api(`/${encodeURIComponent(c.look)}/hint.png`)}&t=${Date.now()}`;
+      h.alt = `the hint sheet cut from ${c.look}`;
+      h.title = "What the model is shown as @look";
+      foot.append(h);
+    }
+  }
+  const gl = document.createElement("label");
+  gl.className = "opt-pick";
+  const g = document.createElement("select");
+  g.id = "pose-ground";
+  g.className = "field sends";
+  g.title = `The flat colour ${c.name}'s poses are sent and drawn on. Use one far from ${c.name}'s own colours: green for a purple or pink character`;
+  for (const n of c.grounds) g.append(new Option(n, n));
+  g.value = c.ground;
+  g.addEventListener("change", () => void send({ ground: g.value }, `${c.name}'s poses are sent on ${g.value} from the next call`));
+  gl.append("GROUND: ", g);
+  foot.append(gl);
+  box.append(foot);
 }
 
 /** A character's shared words for the pose shown: read-only, and its

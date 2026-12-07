@@ -1949,6 +1949,7 @@ fn poses_route(
         v["run_model"] = json!(run_model(&run));
         v["pose_refs"] = json!(pose_refs(&run, cell));
         v["shared_pictures"] = json!(pose_shared(&run, cell));
+        v["cast"] = cast_view(&run, cell);
         v["making"] = fs::read_to_string(making_path(&run, cell))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -2447,6 +2448,52 @@ fn poses_route(
                 None => Response::error(404, &format!("{cell} has no picture yet")),
             }
         }
+        // The character's own choices, one for all its poses: its look
+        // (`{"look": CELL}`, or null for none) and its ground
+        // (`{"ground": NAME}`). No call is made.
+        ("POST", [cell, "cast"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let Some((name, _, poses)) = gp_mcp::layers::cast_of(&run, cell) else {
+                return Response::error(409, &format!("{cell} is no kept character's pose"));
+            };
+            let mut done: Result<(), String> = Ok(());
+            if v.get("look").is_some() {
+                done = match v["look"].as_str() {
+                    Some(l) if !poses.iter().any(|p| p == l) => {
+                        Err(format!("{l} is not one of {name}'s poses"))
+                    }
+                    Some(l) if picked_picture(&run, l).is_none() => Err(format!(
+                        "{l} has no picture yet: a look is a pose that has one"
+                    )),
+                    Some(l) => gp_mcp::layers::set_look(&run, l, true).map(|_| ()),
+                    None => gp_mcp::layers::set_look(&run, cell, false).map(|_| ()),
+                };
+            }
+            if let (Ok(()), Some(g)) = (&done, v["ground"].as_str()) {
+                done = gp_mcp::layers::set_ground(&run, &name, g);
+            }
+            match done {
+                Ok(()) => Response::json(&show(cell)),
+                Err(e) => Response::error(409, &e),
+            }
+        }
+        // A pose's picked picture, and the hint sheet it makes on its
+        // character's ground (GitHub issue 222).
+        ("GET" | "HEAD", [cell, "picked.png"]) => {
+            match picked_picture(&run, cell).and_then(|f| fs::read(f).ok()) {
+                Some(b) => Response::bytes("image/png", b),
+                None => Response::error(404, &format!("{cell} has no picture yet")),
+            }
+        }
+        ("GET" | "HEAD", [cell, "hint.png"]) => {
+            match picked_picture(&run, cell)
+                .and_then(|f| crate::theme_hint::sheet_file(&run, cell, &f))
+                .and_then(|f| fs::read(f).ok())
+            {
+                Some(b) => Response::bytes("image/png", b),
+                None => Response::error(404, &format!("{cell} has no picture to cut a hint from")),
+            }
+        }
         ("GET" | "HEAD", [cell, "ref", tag]) => match pose_ref(&run, cell, tag) {
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} sends no picture @{tag}")),
@@ -2575,6 +2622,31 @@ pub(crate) fn pose_sent_set(
         refs.push(format!("pose_{p}"));
     }
     refs
+}
+
+/// The CHARACTER section of a pose: what its character keeps for all its
+/// poses (its look, its ground), its poses with whether each has a picture,
+/// and how the theme sends a look. Null for a pose of no kept character.
+fn cast_view(run: &Path, cell: &str) -> Value {
+    let Some((name, c, poses)) = gp_mcp::layers::cast_of(run, cell) else {
+        return Value::Null;
+    };
+    let theme = gp_mcp::layers::read(run)
+        .map(|l| l.theme)
+        .unwrap_or_default();
+    json!({
+        "name": name,
+        "look": (!c.look.trim().is_empty()).then(|| c.look.trim().to_owned()),
+        "ground": if c.ground.trim().is_empty() { gp_mcp::layers::GROUNDS[0].0 } else { c.ground.trim() },
+        "grounds": gp_mcp::layers::GROUNDS.map(|g| g.0),
+        "look_sheet": theme.look_sheet,
+        "look_sheet_form": if theme.look_sheet_form.is_empty() { "figure" } else { theme.look_sheet_form.as_str() },
+        "poses": poses.iter().map(|p| json!({
+            "cell": p,
+            "picture": picked_picture(run, p).is_some(),
+            "approved": gp_mcp::pose::read(run, p).is_some_and(|r| r.approved),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// A reference picture a pose's call sends, by its tag (owner

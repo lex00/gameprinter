@@ -55,6 +55,9 @@ pub const POSE_SLOTS: [&str; 2] = ["pose", "extra"];
 
 /// Where a character's look features go in the look text.
 pub const LOOK_FEATURES: &str = "{look_features}";
+/// What goes where a look sentence says `{look_features}` for a character
+/// that keeps none.
+pub const NO_LOOK_FEATURES: &str = "face, colours and markings";
 
 /// Where a pose's thing goes in the words for what the game draws itself.
 pub const THING: &str = "{thing}";
@@ -298,10 +301,13 @@ fn shared_words(l: &Layers, p: &PoseLayers, slot: &str) -> String {
         "game_draws" => l.theme.game_draws.replace(THING, p.game_draws.trim()),
         s if s.starts_with("ref.") => {
             let t = ref_text(l, &s[4..]);
-            t.replace(
-                LOOK_FEATURES,
-                ch.map(|c| c.look_features.trim()).unwrap_or(""),
-            )
+            // A character that names no features of its own takes these,
+            // so the sentence reads whole.
+            let features = ch
+                .map(|c| c.look_features.trim())
+                .filter(|f| !f.is_empty())
+                .unwrap_or(NO_LOOK_FEATURES);
+            t.replace(LOOK_FEATURES, features)
         }
         _ => String::new(),
     }
@@ -731,6 +737,18 @@ pub fn set_look(run: &Path, cell: &str, on: bool) -> Result<String, String> {
         }
     }
     Ok(p.character)
+}
+
+/// What the pose editor shows of a pose's character (its CHARACTER
+/// section): its name, the look and ground it keeps, and its poses.
+pub fn cast_of(run: &Path, cell: &str) -> Option<(String, Words, Vec<String>)> {
+    let (l, _, p) = of(run, cell)?;
+    let c = l.characters.get(&p.character)?.clone();
+    let poses = crate::pose::cells_of(run)
+        .into_iter()
+        .filter(|x| of(run, x).is_some_and(|y| y.2.character == p.character))
+        .collect();
+    Some((p.character, c, poses))
 }
 
 /// The look a pose's character keeps for its poses, when it is another

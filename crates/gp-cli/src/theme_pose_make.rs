@@ -444,7 +444,14 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             .0
             .as_array()
             .map_or(1, |a| a.len().max(1));
-        p.look = look.map(str::to_owned);
+        // His kept look, where the call names none (the owner's pick in
+        // the editor's CHARACTER section): never the pose itself.
+        p.look = look.map(str::to_owned).or_else(|| {
+            l.characters
+                .get(m.character)
+                .map(|c| c.look.trim().to_owned())
+                .filter(|k| !k.is_empty() && k != cell && editor::picked_picture(run, k).is_some())
+        });
         let scene = s
             .scene
             .clone()
