@@ -97,6 +97,7 @@ pub(crate) const PAGE_SCRIPTS: &[&str] = &[
     "storage-wit.js",
     "module-host.js",
     "module-worker.js",
+    "resample.js",
 ];
 
 /// The gameprinter checkout the preview is built from and its page

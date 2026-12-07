@@ -319,10 +319,10 @@ site-dev:
 site-prose:
     cd site && ([ -f node_modules/.package-lock.json ] || npm ci --silent --no-audit --no-fund) && npm run --silent lint:prose && npm run --silent test:prose > /dev/null
 
-# The public page's share and theme-line tests under node (no browser, no
-# game).
+# The public page's share and theme-line tests and the game page's scale
+# and lanczos filter under node (no browser, no game).
 page-tests:
-    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs
+    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs
 
 # The checks of a game against its ROM (its module's profiles and clips,
 # its corpus scored, its arcade player and web parity, its MAME captures)

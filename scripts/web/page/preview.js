@@ -79,6 +79,14 @@
 // (the public page's Settings button) can send {gp: "settings", key:
 // "open"} too, with the same effect as pressing Esc.
 //
+// `art-scale=N` draws a large-art theme N screen pixels to a game pixel,
+// a whole number no larger than the theme's own scale; its pictures are
+// shrunk once with a lanczos filter (resample.js). The page around this
+// one picks it with {gp: "art-scale", scale} and is told {gp: "art-scale",
+// own, drawn, choices}; a pick is kept per game in localStorage. A theme's
+// rooms are painted when a frame first draws them, and the last three
+// kept (docs/mechanic-page.md, "The scale", "Rooms painted when needed").
+//
 // `files=here` fetches the game's files from beside the page instead of
 // the browser's store: the mechanic page's playable rebuild, which `gp
 // mechanic start` builds and serves at /rebuild/ (module.wasm among them
@@ -1591,10 +1599,21 @@ async function main() {
   // A large-art look's rules text and its art files (gp_present::art),
   // or null: the module says what to paint, and the page only paints it.
   let lookArt = null;
+  // The art files by number: each picture read, or nothing yet for a
+  // room's piece, which is read when a room that draws it is first
+  // painted (`artLazy` holds where from).
   let artPics = [];
-  // By level picture: the look's built stage, painted, and the pixels it
-  // was built from (a restart builds it again in the new module).
+  let artLazy = [];
+  // Counts the looks drawn: what was asked for under an earlier look is
+  // dropped when it comes.
+  let artGen = 0;
+  // By level picture: the look's built stage (`st`), its painted canvas
+  // once it has been needed, and the pixels it was built from (a restart
+  // builds it again in the new module).
   let artStages = new Map();
+  // The scale and the filter (resample.js). A build made before the file
+  // has none: the theme is drawn at its own scale, as before.
+  const scaler = await import("./resample.js").catch(() => null);
   // The level picture's pixels, read once.
   const pixelsOf = (img) => {
     const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
@@ -1645,6 +1664,260 @@ async function main() {
       g.restore();
     }
     return c;
+  };
+  // Drawn again once a picture asked for has come: the game's loop draws
+  // every frame anyway, and a page held at a frame (control mode) would
+  // else show the frame without it.
+  let drawnLast = null;
+  let againAsked = false;
+  const again = () => {
+    if (againAsked || !q.has("control")) return;
+    againAsked = true;
+    requestAnimationFrame(() => {
+      againAsked = false;
+      if (!drawnLast) return;
+      draw(drawnLast);
+      if (drawnLast === p) st?.draw();
+    });
+  };
+  // A room's piece a frame draws by itself (over the room, under a body):
+  // read once, behind the game.
+  const artWait = new Set();
+  const needArt = (i) => {
+    if (artPics[i] || !artLazy[i] || artWait.has(i)) return;
+    artWait.add(i);
+    const gen = artGen;
+    image(artLazy[i]).then(
+      (img) => {
+        if (gen !== artGen) {
+          img.close?.();
+          return;
+        }
+        artPics[i] = img;
+        artWait.delete(i);
+        again();
+      },
+      (e) => console.warn(`art picture ${i} not read: ${e.message}`),
+    );
+  };
+  // Rooms are painted when first needed (GitHub issue 228): a room's
+  // pieces are decoded, painted into its canvas and let go again, and the
+  // canvases of the last ROOMS_KEPT rooms drawn are kept. Before, every
+  // piece of the theme was decoded and every room painted as the look
+  // loaded.
+  const ROOMS_KEPT = 3;
+  const ROOM_HOLD_MS = 500;
+  let roomHeld = null;
+  let roomTick = 0;
+  let roomNow = null;
+  // For the checks: each room painted, with the time its pieces took to
+  // decode and its canvas to paint, and the rooms let go.
+  const roomLog = [];
+  t.rooms = () => ({
+    kept: [...artStages].filter(([, s]) => s.canvas).map(([pic]) => pic),
+    making: [...artStages].filter(([, s]) => s.making).map(([pic]) => pic),
+    of: artStages.size,
+    log: roomLog.slice(),
+  });
+  const dropStage = (s) => {
+    if (!s.canvas) return;
+    s.canvas.width = 0;
+    s.canvas.height = 0;
+    s.canvas = null;
+  };
+  const makeStage = (pic, s) => {
+    if (s.canvas || s.making) return;
+    const gen = artGen;
+    const t0 = performance.now();
+    s.making = (async () => {
+      const want = new Set(s.st.draws.filter((d) => d[0][0] !== "backdrop").map((d) => d[0][1]));
+      const own = new Map();
+      await Promise.all(
+        [...want].map(async (i) => {
+          if (artPics[i] || !artLazy[i]) return;
+          try {
+            own.set(i, await image(artLazy[i]));
+          } catch (e) {
+            console.warn(`room piece ${i} not read: ${e.message}`);
+          }
+        }),
+      );
+      const t1 = performance.now();
+      if (gen === artGen) {
+        const art = [];
+        for (const i of want) art[i] = artPics[i] ?? own.get(i);
+        s.canvas = paintStage(s.st, art);
+        roomLog.push({ pic, pieces: own.size, decode_ms: Math.round(t1 - t0), paint_ms: Math.round(performance.now() - t1), at: Math.round(t1) });
+      }
+      for (const b of own.values()) b.close?.();
+      s.making = null;
+      if (gen !== artGen) return;
+      const kept = [...artStages.values()].filter((x) => x.canvas).sort((a, b) => b.used - a.used);
+      for (const x of kept.slice(ROOMS_KEPT)) dropStage(x);
+      again();
+    })();
+  };
+  // Which room followed which, as this browser saw the game go, by theme:
+  // the room likely next is painted ahead of the change. Until a room has
+  // been left once, the next the theme lists is taken.
+  const roomsStore = settingsStore(cfg.model ?? cfg.title, "rooms");
+  let roomsAfter = {};
+  try {
+    roomsAfter = JSON.parse(roomsStore.get() ?? "{}") ?? {};
+  } catch {
+    roomsAfter = {};
+  }
+  const roomAhead = (pic) => {
+    const pics = [...artStages.keys()];
+    const learned = roomsAfter[looks.current]?.[pic];
+    const next = artStages.has(learned) ? learned : pics[(pics.indexOf(pic) + 1) % pics.length];
+    const s = next === pic ? null : artStages.get(next);
+    if (!s) return;
+    s.used = Math.max(s.used ?? 0, roomTick - 0.5);
+    makeStage(next, s);
+  };
+  // A stage's canvas for a frame, null while it is being painted, or
+  // undefined for a picture the look has no stage of.
+  // `first`: the frame's first stage, the room the game is in.
+  const stageFor = (pic, first) => {
+    const s = artStages.get(pic);
+    if (!s) return undefined;
+    s.used = ++roomTick;
+    makeStage(pic, s);
+    if (first && pic !== roomNow) {
+      // A seek in control mode jumps from room to room: nothing learned.
+      if (roomNow !== null && !q.has("control") && (roomsAfter[looks.current] ??= {})[roomNow] !== pic) {
+        roomsAfter[looks.current][roomNow] = pic;
+        roomsStore.set(JSON.stringify(roomsAfter));
+      }
+      roomNow = pic;
+      roomAhead(pic);
+    }
+    return s.canvas;
+  };
+
+  // The scale a large-art look is drawn at (GitHub issue 228): the
+  // theme's own, or a smaller whole one, asked for with `art-scale=N` in
+  // the address, by the page around this one ({gp: "art-scale", scale})
+  // or kept from an earlier visit. The canvas is the board's size times
+  // it. Each picture is shrunk once to the size it is drawn at, with a
+  // lanczos filter in a Worker, and the copy is what is drawn after: the
+  // canvas never smooths a picture 4 or 8 to 1 on every draw. Until its
+  // copy has come a picture is drawn from the whole one.
+  const artScaleStore = settingsStore(cfg.model ?? cfg.title, "art-scale");
+  let artAsked = q.get("art-scale") ?? artScaleStore.get();
+  // The theme's own scale and the one drawn, as the last frame had them.
+  let artScale = null;
+  const tellScale = (own, drawn) => {
+    artScale = { own, drawn, choices: scaler ? scaler.scalesFor(own) : [own] };
+    t.artScale = artScale;
+    if (parent !== window) {
+      try {
+        parent.postMessage({ gp: "art-scale", ...artScale }, location.origin);
+      } catch {
+        // A page of another origin isn't told.
+      }
+    }
+  };
+  // Sets the scale asked for ("" or 0: the theme's own) and keeps it.
+  const setArtScale = (k) => {
+    artAsked = Number(k) >= 1 ? String(Number(k)) : "";
+    artScaleStore.set(artAsked);
+    again();
+  };
+  t.setArtScale = setArtScale;
+  // By picture, the copies shrunk from it, by size ("WxH"): the copy, or
+  // the picture itself while its copy is made or when it can't be.
+  const shrunk = new WeakMap();
+  let shrinker = null;
+  let shrinkId = 0;
+  const shrinking = new Map();
+  t.shrinks = { made: 0, ms: 0, waiting: () => shrinking.size };
+  const lanczosOff = (data, sw, sh, dw, dh) =>
+    new Promise((ok, no) => {
+      if (shrinker === null) {
+        try {
+          shrinker = new Worker(new URL("./resample.js", import.meta.url), { type: "module" });
+          shrinker.onmessage = (e) => {
+            const job = shrinking.get(e.data.id);
+            shrinking.delete(e.data.id);
+            if (e.data.error) job?.[1](new Error(e.data.error));
+            else job?.[0](e.data.data);
+          };
+          shrinker.onerror = () => {
+            // No Worker of a module here: what waits isn't shrunk, and
+            // the rest is filtered on this thread.
+            shrinker = false;
+            for (const [, [, fail]] of shrinking) fail(new Error("the filter's Worker didn't start"));
+            shrinking.clear();
+          };
+        } catch {
+          shrinker = false;
+        }
+      }
+      if (!shrinker) {
+        try {
+          ok(scaler.lanczos({ data, width: sw, height: sh }, dw, dh).data);
+        } catch (e) {
+          no(e);
+        }
+        return;
+      }
+      const id = ++shrinkId;
+      shrinking.set(id, [ok, no]);
+      shrinker.postMessage({ id, data, width: sw, height: sh, dw, dh }, [data.buffer]);
+    });
+  const small = (img, tw, th) => {
+    if (!scaler || tw < 1 || th < 1 || tw > img.width || th > img.height || (tw === img.width && th === img.height)) return img;
+    let by = shrunk.get(img);
+    if (!by) shrunk.set(img, (by = new Map()));
+    const key = `${tw}x${th}`;
+    const got = by.get(key);
+    if (got) return got;
+    by.set(key, img);
+    const t0 = performance.now();
+    lanczosOff(pixelsOf(img), img.width, img.height, tw, th)
+      .then((data) => {
+        const out = new ImageData(data, tw, th);
+        if (typeof createImageBitmap === "function") return createImageBitmap(out);
+        const c = document.createElement("canvas");
+        c.width = tw;
+        c.height = th;
+        c.getContext("2d").putImageData(out, 0, 0);
+        return c;
+      })
+      .then(
+        (copy) => {
+          by.set(key, copy);
+          t.shrinks.made += 1;
+          t.shrinks.ms += performance.now() - t0;
+          again();
+        },
+        (e) => console.warn(`a picture not shrunk to ${key}: ${e.message}`),
+      );
+    return img;
+  };
+  // Every sprite of the look shrunk ahead of its first draw, a few at a
+  // time, when the scale drawn is under the theme's: a picture made at
+  // the theme's scale is drawn at this share of its size.
+  let warmed = "";
+  const warm = (own, k) => {
+    const key = `${artGen}:${own}:${k}`;
+    if (warmed === key) return;
+    warmed = key;
+    if (k >= own) return;
+    const list = artPics.filter(Boolean);
+    let at = 0;
+    const some = () => {
+      if (warmed !== key) return;
+      const until = performance.now() + 4;
+      while (at < list.length && performance.now() < until) {
+        const img = list[at++];
+        if ((img.width * k) % own === 0 && (img.height * k) % own === 0) small(img, (img.width * k) / own, (img.height * k) / own);
+      }
+      if (at < list.length) setTimeout(some, 16);
+    };
+    some();
   };
   const tinted = new Map();
   // The look's sound per role, or the build's own role files: every file
@@ -1721,10 +1994,18 @@ async function main() {
     // (some names are the build's own pictures), read before the module
     // says which of them it numbers.
     const named = new Set(artText?.split(/\s+/).filter((w) => /\.(png|jpe?g|webp)$/i.test(w)));
-    const read = await Promise.all([...named].map((f) => image(look.src(f)).then((img) => [f, img], () => null)));
+    // A room's pieces (`stage_piece NAME FILE W H`) aren't read here: a
+    // room that draws one reads it when the room is first painted.
+    const pieces = new Set();
+    for (const l of artText?.split("\n") ?? []) {
+      const w = l.trim().split(/\s+/);
+      if (w[0] === "stage_piece" && named.has(w[2])) pieces.add(w[2]);
+    }
+    const read = await Promise.all([...named].filter((f) => !pieces.has(f)).map((f) => image(look.src(f)).then((img) => [f, img], () => null)));
     const art = new Map(read.filter(Boolean));
     if (ask !== lookAsked) return false;
     let nextArt = [];
+    let nextLazy = [];
     const nextStages = new Map();
     try {
       p.loadPresent(text);
@@ -1734,21 +2015,22 @@ async function main() {
       if (artText && boardDraw && !boardDraw.on) loadBoard(bundle);
       if (artText) {
         const { files, stages, rooms } = artHost(p).loadArt(artText);
-        const missing = files.find((f) => !art.has(f));
+        const missing = files.find((f) => !art.has(f) && !pieces.has(f));
         if (missing) throw new Error(`${missing}: not in the look`);
         nextArt = files.map((f) => art.get(f));
+        nextLazy = files.map((f) => (art.has(f) ? null : look.src(f)));
         // Built over the build's own level pictures (lifted from the
         // player's ROM for a ROM build): the look holds no layout.
         for (const pic of stages) {
           const img = ownPics[pic];
           const rgba = pixelsOf(img);
           const st = p.artStage(pic, img.width, img.height, rgba);
-          nextStages.set(pic, { canvas: paintStage(st, nextArt), rgba, w: img.width, h: img.height });
+          nextStages.set(pic, { st, canvas: null, rgba, w: img.width, h: img.height });
         }
         // An arcade game's rooms, built by gp_board.wasm from the
         // screens in the player's lift: painted the same way, and built
         // again by the board whenever it loads the rules.
-        for (const [pic, st] of rooms ?? []) nextStages.set(pic, { canvas: paintStage(st, nextArt) });
+        for (const [pic, st] of rooms ?? []) nextStages.set(pic, { st, canvas: null });
       } else if (lookArt) {
         artHost(p).loadArt("");
       }
@@ -1768,8 +2050,18 @@ async function main() {
     // (Normal back to Retro after choosing Paper in ROM mode, 2026-11-04).
     lookPresent = text;
     lookArt = artText;
+    for (const s of artStages.values()) dropStage(s);
+    artGen += 1;
+    artWait.clear();
     artPics = nextArt;
+    artLazy = nextLazy;
     artStages = nextStages;
+    roomNow = null;
+    // The pieces no room paints are a frame's own to draw (over a room,
+    // under a body): read now, behind the game.
+    const inRooms = new Set();
+    for (const s of nextStages.values()) for (const d of s.st.draws) if (d[0][0] !== "backdrop") inRooms.add(d[0][1]);
+    nextLazy.forEach((src, i) => src && !inRooms.has(i) && needArt(i));
     pics.splice(0, pics.length, ...next);
     looks.current = look ? look.id : looks.own[0];
     t.theme = looks.current;
@@ -1778,6 +2070,7 @@ async function main() {
     return true;
   };
   looks.apply = applyLook;
+  looks.scale = setArtScale;
   // The ids the settings screen's theme line offers, for the page check.
   t.looks = () => looks.choices().map(([id]) => id);
   await applyRoles(null);
@@ -1850,7 +2143,22 @@ async function main() {
   // the draws hold ["board"].
   const boardCanvas = document.createElement("canvas");
   const drawArt = (a, board = null) => {
-    const k = a.scale;
+    // The theme's own scale, or the smaller one asked for.
+    const k = scaler ? scaler.pickScale(a.scale, artAsked) : a.scale;
+    if (artScale?.own !== a.scale || artScale.drawn !== k) tellScale(a.scale, k);
+    warm(a.scale, k);
+    const less = k < a.scale;
+    // The frame's rooms. One still being painted (a room the page didn't
+    // paint ahead) holds the picture before for up to ROOM_HOLD_MS, so
+    // the bodies are never shown for a few frames with no room under them.
+    const rooms = new Map();
+    for (const [src] of a.draws) if (src[0] === "stage" && !rooms.has(src[1])) rooms.set(src[1], stageFor(src[1], rooms.size === 0));
+    if ([...rooms.values()].some((c) => c === null)) {
+      roomHeld ??= performance.now();
+      if (performance.now() - roomHeld < ROOM_HOLD_MS) return;
+    } else {
+      roomHeld = null;
+    }
     const [W, H] = [a.size[0] * k, a.size[1] * k];
     if (canvas.width !== W || canvas.height !== H) {
       canvas.width = W;
@@ -1883,8 +2191,8 @@ async function main() {
         continue;
       }
       if (src[0] === "stage") {
-        const st = artStages.get(src[1]);
-        if (st) {
+        const room = rooms.get(src[1]);
+        if (room) {
           ctx.imageSmoothingEnabled = true;
           // A room's front boxes draw it again, cut to each box.
           ctx.save();
@@ -1893,13 +2201,16 @@ async function main() {
             ctx.rect(clip[0] * u, clip[1] * u, clip[2] * u, clip[3] * u);
             ctx.clip();
           }
-          ctx.drawImage(st.canvas, x * u, y * u, w * u, h * u);
+          ctx.drawImage(less ? small(room, Math.round(w * u), Math.round(h * u)) : room, x * u, y * u, w * u, h * u);
           ctx.restore();
         }
         continue;
       }
       const img = src[0] === "art" ? artPics[src[1]] : src[0] === "tint" ? tint(src[1], src[2]) : pics[src[1]];
-      if (!img) continue;
+      if (!img) {
+        if (src[0] === "art") needArt(src[1]);
+        continue;
+      }
       // The build's own pictures stay sharp; art is smoothed.
       ctx.imageSmoothingEnabled = src[0] === "art";
       ctx.save();
@@ -1918,13 +2229,14 @@ async function main() {
       }
       ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
       ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-      ctx.drawImage(img, 0, 0, w * u, h * u);
+      ctx.drawImage(less && src[0] === "art" ? small(img, Math.round(w * u), Math.round(h * u)) : img, 0, 0, w * u, h * u);
       ctx.restore();
     }
     ctx.globalAlpha = 1;
   };
 
   const draw = (pl = p) => {
+    drawnLast = pl;
     const a = lookArt && pl === p ? pl.artFrame() : null;
     if (a) {
       drawArt(a);
@@ -3252,6 +3564,13 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           draw(watched.p);
           tell({ gp: "theme", id: st.looks.current });
         });
+        return;
+      } else if (m.gp === "art-scale") {
+        // The parent picks the scale a theme is drawn at: from the next
+        // frame, no restart. The frame answers with the scale drawn
+        // ({gp: "art-scale", own, drawn, choices}).
+        st?.looks?.scale?.(m.scale);
+        draw(watched.p);
         return;
       } else if (m.gp === "settings") {
         // The parent opens the screen and hands it keys; on a close it

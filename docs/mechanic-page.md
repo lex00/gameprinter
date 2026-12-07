@@ -168,7 +168,8 @@ fitted and reviewed; the theme journey reuses its picture cards
 The screen page, from the top:
 
 - The header: GAME PRINTER (to the first screen), the game's title,
-  PICTURES (the game's own or a theme), the view (SIDE BY SIDE, ON TOP,
+  PICTURES (the game's own or a theme), SCALE while a theme with more
+  than one scale shows, the view (SIDE BY SIDE, ON TOP,
   DIFFERENCE, MODEL ONLY), MODEL's transparency slider while ON TOP shows,
   SETTINGS (the model's own settings screen), RECORD, STOP AND SEAL while
   recording, the row a recording goes to, and FOLLOW THE WORK.
@@ -347,6 +348,100 @@ before the picker changes, and prints the picker's list as it now is. A
 copy of the person's at that id waits in `$GP_HOME/work/themes/.aside/ID/`
 until `gp theme look stage ID --game GAME --off` takes the staged one off
 and puts it back.
+
+### The scale
+
+Beside PICTURES, SCALE (`#art-scale`) picks how many screen pixels a theme
+draws to each of the game's (GitHub issue 228). A theme's rules say the
+scale its pictures were made at (`scale 8`: a 32 by 32 sprite is a 256 by
+256 picture). SCALE offers that one, marked AS MADE, and each power of two
+under it: 8X, 4X, 2X and 1X for a theme at 8, 2X and 1X for one at 2. It
+is hidden for the game's own pictures and for a theme with one scale.
+With no pick a theme is drawn at its own scale, as it was before the
+setting.
+
+The model's page (`scripts/web/page/preview.js`) does the work, so the
+public page's player can take the same pick:
+
+- The canvas is the board's size times the scale picked. Places and sizes
+  in a frame are sixteenths of a game pixel, so nothing else moves.
+- A picture drawn under its own size is shrunk once, to the size of its
+  box, with a lanczos filter of three lobes (`scripts/web/page/resample.js`),
+  and the copy is what every later frame draws. The colours are multiplied
+  by their alpha while they are filtered, so a see-through pixel's colour
+  doesn't show at an edge. The owner compared lanczos, box and nearest on
+  2026-12-07 and picked lanczos. The canvas is never left to smooth a
+  picture 4 or 8 to 1 on every draw.
+- The filter runs in a Worker (the same file opened as one), not on the
+  thread that draws. When the scale changes, every sprite of the theme is
+  queued, a few milliseconds' worth each 16 ms; a picture whose copy
+  hasn't come yet is drawn from the whole one. A painted room is shrunk
+  the same way when it is drawn under its own size.
+- The pick is kept in this browser for the game (`localStorage`,
+  `gp-art-scale:GAME`), by the model's page, so the screen page and the
+  model played alone show the same one.
+- `art-scale=N` in the address asks for a scale without keeping it:
+  `screen.html?pictures=THEME&art-scale=4` on the screen page, which opens
+  the model's page with it until the person picks from SCALE, and
+  `index.html?theme=THEME&art-scale=4` on the model's page. A number that
+  isn't whole, or is over the theme's own, draws the theme's own. (The
+  model's page's `scale=` is another thing: the size of the window, F8.)
+- The screen page sends a pick as `{gp: "art-scale", scale}` (0 for the
+  theme's own), and the model's page says `{gp: "art-scale", own, drawn,
+  choices}` whenever the theme's scale or the scale drawn changes, which
+  is what fills SCALE.
+
+A build of the game made before `resample.js` (the file isn't beside the
+page) draws every theme at its own scale and offers no other.
+
+### Rooms painted when needed
+
+A theme's rooms and stages are each one canvas, painted from the room's
+pieces. Until 2026-12-07 the page decoded every picture of the theme and
+painted every room as the theme loaded. Now (GitHub issue 228):
+
+- A room's pieces (the files of the rules' `stage_piece` lines) are not
+  read as the theme loads. A room is painted the first time a frame draws
+  it: its pieces are decoded, painted into its canvas and let go again.
+- The canvases of the last 3 rooms drawn are kept; an older one is let go
+  and painted again if the game goes back to it.
+- The room likely next is painted ahead of the change. The page keeps
+  which room followed which as the game was played in this browser
+  (`localStorage`, `gp-rooms:GAME`, by theme; a seek on the screen page
+  teaches it nothing); until a room has been left once, the next room the
+  theme lists is taken.
+- A frame whose room isn't painted yet is not drawn: the picture before
+  stays for up to half a second, so the bodies never show with no room
+  under them. The game and its sound go on meanwhile.
+- A piece no room paints (one a frame draws over the room or under a
+  body) is read right after the theme loads, behind the game.
+
+Measured on 2026-12-07 in headless Chrome on the owner's Mac, Tapper's
+attract mode, one run each, the working page served by a scratch static
+server that passed the game's files on from gp serve:
+
+- Last Call as it is (`scale 2`, `stage 2`, 14 rooms, 263 pieces, most
+  1024 by 960): the theme was drawn 2.5 s after the page opened where it
+  took 3.5 s before, and the browser's processes held about 1.2 GB where
+  they held 1.6 GB. A room of 30 pieces took 60 to 150 ms to fetch and
+  decode through that server (7 to 13 ms from files on disk) and under 2
+  ms to paint. No frame came later than 16.7 ms in 45 s across four room
+  changes.
+- A stand-in for 8x (a scratch copy of Last Call with its 545 sprite
+  pictures made 4 times the size and `scale 8`, the rooms left at `stage
+  2`): 60 frames a second on the 4096 by 3840 canvas, and at 4X and 2X
+  about 715 shrunk copies made in the first seconds with no frame later
+  than 16.7 ms in 30 s.
+- The filter under Node: 9 ms for a 256 by 256 picture to 128 by 128, 24
+  ms for 1024 by 960 to 512 by 480, 0.8 s for 4096 by 3840 to 2048 by
+  1920.
+
+Not measured: the real 8x theme, a theme with rooms at `stage 8`, Safari
+and Firefox, a phone.
+
+For a check, the model's page says what it holds: `__gp.rooms()` (the
+rooms kept, those being painted, and each painting's times), `__gp.artScale`
+and `__gp.shrinks`.
 
 When a model gate card lands a change to `GAME/themes/ID/theme/` and the
 picker shows ID from a copy of the game's, gp serve's runner stages the
