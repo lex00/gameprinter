@@ -642,6 +642,15 @@
       "description": "One pose of a board-drawn body (feature `sprite.board.poses`): its\ncodes are byte `column` of each row of the `rows` table `rows` (or of\nrow `row` alone), plus `plus`, and with `toggle` each code xor it too,\nas a program that flips a code's low bit for a two-picture walk.",
       "type": "object",
       "properties": {
+        "bank_column": {
+          "description": "The byte of each row that holds the colour bank the body is drawn\nin (its low two bits, the number a sprite's flags carry), for a\ntable whose rows each start one body with its own colours: one\narcade game's guests, each kind drawn in three banks by the slot.\nWith it a theme's tools know every code and bank the table gives,\nwhere the recorded plays showed only some. Without it, the banks\nare those the plays showed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "column": {
           "description": "The byte of each row that holds the code.",
           "type": "integer",

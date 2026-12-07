@@ -298,6 +298,8 @@ poses = [
 ]
 ```
 
+A table whose rows each start one body in its own colours can say so: `bank_column` on a pose is the byte of each row that holds the colour bank (its low two bits, the number a sprite's flags carry). One arcade game's guests are four kinds a room, each drawn in three banks by the slot it starts in. With it `gp theme look sheet` lists every code and bank the table gives for the pose, with no frames where no recorded play showed it (`[table]` in names.toml names those), so the kit, the sheets and `gp theme pose make` have a cell and an original for a pose a play never reached (a guest turned to watch a show, seen in one bank of three). Without it the banks are those the plays showed. It changes nothing the board draws.
+
 | Key | Meaning |
 |---|---|
 | `name` | Required: the pose, in words a theme maker reads |

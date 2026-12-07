@@ -253,6 +253,48 @@ pub(crate) fn new_lines(
     (out, slots)
 }
 
+/// Adds to a sheet's tallies each sprite code and colour bank the model's
+/// pose tables give (`theme_board_kit::table_banks`) that no play showed,
+/// with no frames: its plain name and its banked one, drawn at the level
+/// a play first showed a code of the same row (the same body in other
+/// poses or banks), else level 0. Returns the banked names it added.
+pub(crate) fn add_table_banks(
+    table: &[crate::theme_board_kit::TableRow],
+    seen: &mut BTreeMap<String, u64>,
+    first: &mut BTreeMap<String, (usize, u8)>,
+    often: &mut BTreeMap<String, BTreeMap<(usize, u8), u64>>,
+) -> Vec<String> {
+    let mut added = Vec::new();
+    for (entity, pairs) in table {
+        let level = pairs
+            .iter()
+            .find_map(|(c, b)| first.get(&gp_look::board::banked_name(entity, *c, *b)))
+            .or_else(|| {
+                pairs
+                    .iter()
+                    .find_map(|(c, _)| first.get(&gp_look::board::sprite_name(entity, *c)))
+            })
+            .map_or(0, |(level, _)| *level);
+        for (code, bank) in pairs {
+            let plain = gp_look::board::sprite_name(entity, *code);
+            let banked = gp_look::board::banked_name(entity, *code, *bank);
+            let at = (level, *bank);
+            if !seen.contains_key(&banked) {
+                seen.insert(banked.clone(), 0);
+                first.insert(banked.clone(), at);
+                often.entry(banked.clone()).or_default().entry(at).or_insert(0);
+                added.push(banked);
+            }
+            seen.entry(plain.clone()).or_insert(0);
+            first.entry(plain.clone()).or_insert(at);
+            often.entry(plain).or_default().entry(at).or_insert(0);
+        }
+    }
+    added.sort();
+    added.dedup();
+    added
+}
+
 /// The colour banks names.toml's `[seen]` (`names`, its keys) saw the
 /// sprite `name` (`sprite-ENTITY-CODE`) drawn in, by its banked names
 /// (`sprite-ENTITY-CODE@BANK`), in bank order: empty for a names.toml
@@ -507,6 +549,14 @@ pub(crate) fn sheet(
         }
     }
 
+    // The codes and colour banks the model's pose tables give that no
+    // play showed (`bank_column`): the game draws them, so a theme has a
+    // name, a cell and an original for each.
+    let from_table = match crate::theme_board_kit::table_banks(&model, lifted.path()) {
+        Ok(t) => add_table_banks(&t, &mut seen, &mut first, &mut often),
+        Err(_) => Vec::new(),
+    };
+
     fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let mut toml_text = format!(
         "# The board's pictures {} showed in its recorded plays ({} plays, {frames} frames),\n# played on your own lift by `gp theme look sheet`: names a theme may draw, each\n# with the frames it showed in. `gp theme look check` reads this file. Pictures of\n# your ROM's game are beside it: never commit this folder.\n[seen]\n",
@@ -540,6 +590,14 @@ pub(crate) fn sheet(
             .collect();
         let list: Vec<String> = banks.iter().map(u8::to_string).collect();
         let _ = writeln!(toml_text, "\"{n}\" = [{}]", list.join(", "));
+    }
+    // The names no play showed, which the model's pose tables give: in
+    // `[seen]` with no frames, here by name so a reader can tell them.
+    if !from_table.is_empty() {
+        toml_text.push_str("\n[table]\n");
+        for n in &from_table {
+            let _ = writeln!(toml_text, "\"{n}\" = true");
+        }
     }
     fs::write(out.join(SEEN_FILE), toml_text)?;
     let mut written = vec![SEEN_FILE.to_owned()];
@@ -1382,6 +1440,44 @@ high = { slot = "codes", column = 1 }
     /// contact sheet, labelled CODE@BANK and drawn in that bank's colours
     /// (its banked name's `[first]`); one seen in one bank is one cell, as
     /// before (row board-picture-by-colour-bank).
+    #[test]
+    fn a_code_and_bank_the_table_gives_and_no_play_showed_is_added_with_no_frames() {
+        let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+        let mut first: BTreeMap<String, (usize, u8)> = BTreeMap::new();
+        let mut often: BTreeMap<String, BTreeMap<(usize, u8), u64>> = BTreeMap::new();
+        // A play showed the guest walking (1a) in bank 3 on level 4.
+        for n in ["sprite-guest-1a", "sprite-guest-1a@3"] {
+            seen.insert(n.to_owned(), 40);
+            first.insert(n.to_owned(), (4, 3));
+            often.entry(n.to_owned()).or_default().insert((4, 3), 40);
+        }
+        // The table: one row in bank 3 and one in bank 1, each walking
+        // (1a) and turned away (6e).
+        let table = vec![
+            ("guest".to_owned(), vec![(0x1a, 3), (0x6e, 3)]),
+            ("guest".to_owned(), vec![(0x1a, 1), (0x6e, 1)]),
+        ];
+        let added = add_table_banks(&table, &mut seen, &mut first, &mut often);
+        assert_eq!(
+            added,
+            ["sprite-guest-1a@1", "sprite-guest-6e@1", "sprite-guest-6e@3"]
+        );
+        // What a play showed keeps its frames; the new names have none and
+        // the level of their row's seen code.
+        assert_eq!(seen["sprite-guest-1a@3"], 40);
+        assert_eq!(seen["sprite-guest-6e@3"], 0);
+        assert_eq!(first["sprite-guest-6e@3"], (4, 3));
+        assert_eq!(first["sprite-guest-6e@1"], (4, 1));
+        let names: Vec<String> = seen.keys().cloned().collect();
+        assert_eq!(banks_seen(&names, "sprite-guest-6e"), [1, 3]);
+        assert_eq!(banks_seen(&names, "sprite-guest-1a"), [1, 3]);
+        // The plain name's most-shown bank is still the one a play showed.
+        let most = often["sprite-guest-1a"].iter().max_by_key(|(_, c)| **c).unwrap();
+        assert_eq!(*most.0, (4, 3));
+        // A second pass adds nothing.
+        assert!(add_table_banks(&table, &mut seen, &mut first, &mut often).is_empty());
+    }
+
     #[test]
     fn a_code_seen_in_two_colour_banks_has_a_cell_a_bank() {
         let names: Vec<String> = [

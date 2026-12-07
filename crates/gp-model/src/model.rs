@@ -1091,6 +1091,15 @@ pub struct BoardPose {
     /// Without it, the body's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<u32>,
+    /// The byte of each row that holds the colour bank the body is drawn
+    /// in (its low two bits, the number a sprite's flags carry), for a
+    /// table whose rows each start one body with its own colours: one
+    /// arcade game's guests, each kind drawn in three banks by the slot.
+    /// With it a theme's tools know every code and bank the table gives,
+    /// where the recorded plays showed only some. Without it, the banks
+    /// are those the plays showed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_column: Option<u32>,
 }
 
 /// A way a pose's table's rows group (feature `sprite.board.poses`): each
@@ -1132,6 +1141,22 @@ impl BoardPose {
             out.extend(cs.into_iter().filter(|c| *c != 0).map(|c| (r, c as u16)));
         }
         out
+    }
+
+    /// Each code this pose names with the colour bank its row gives it
+    /// (`bank_column`), and the row: empty without a bank column, and a
+    /// row too short for it names none.
+    pub fn banked_codes(&self, rows: &[Vec<u32>]) -> Vec<(u32, u16, u8)> {
+        let Some(bc) = self.bank_column else {
+            return Vec::new();
+        };
+        self.codes(rows)
+            .into_iter()
+            .filter_map(|(r, c)| {
+                let b = rows.get(r as usize)?.get(bc as usize)?;
+                Some((r, c, (b & 3) as u8))
+            })
+            .collect()
     }
 
     /// The groups' words for row `r` (`room 2, kind 3`), empty with none.

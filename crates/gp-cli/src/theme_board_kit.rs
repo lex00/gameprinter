@@ -539,6 +539,44 @@ pub(crate) struct PoseOf {
     pub extra: Option<u32>,
 }
 
+/// A row of a pose table that says its colour bank: its entity and each
+/// code of the row with the bank.
+pub(crate) type TableRow = (String, Vec<(u16, u8)>);
+
+/// Each row of the model's pose tables that says its colour bank
+/// (`bank_column`, feature `sprite.board.poses`): the entity, and each
+/// code a pose of the entity names in that row with the row's bank. It is
+/// what the game's own table says it draws, whether or not a recorded
+/// play showed it.
+pub(crate) fn table_banks(m: &Model, lifted: &Path) -> Result<Vec<TableRow>> {
+    let mut tables: BTreeMap<&str, Vec<Vec<u32>>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (name, e) in &m.entities {
+        let Some(b) = &e.core.board_sprite else {
+            continue;
+        };
+        let mut by_row: BTreeMap<(String, u32), Vec<(u16, u8)>> = BTreeMap::new();
+        for (i, p) in b.poses.iter().enumerate() {
+            if p.bank_column.is_none() {
+                continue;
+            }
+            if !tables.contains_key(p.rows.as_str()) {
+                let r = crate::theme_kit::read_rows(lifted, m, &p.rows)
+                    .map_err(|e| anyhow!("entities.{name}.board_sprite.poses[{i}]: {e:#}"))?;
+                tables.insert(p.rows.as_str(), r);
+            }
+            for (r, c, bank) in p.banked_codes(&tables[p.rows.as_str()]) {
+                let v = by_row.entry((p.rows.clone(), r)).or_default();
+                if !v.contains(&(c, bank)) {
+                    v.push((c, bank));
+                }
+            }
+        }
+        out.extend(by_row.into_values().map(|v| (name.clone(), v)));
+    }
+    Ok(out)
+}
+
 /// Every code each board-drawn entity's poses name, read from the tables
 /// of the person's lift: by entity, by code, each pose once a group.
 pub(crate) fn poses_of(
