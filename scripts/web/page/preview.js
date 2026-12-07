@@ -84,7 +84,7 @@
 // shrunk once with a lanczos filter (resample.js). The settings screen's
 // Scale line picks it, and a pick is kept per game in localStorage as the
 // theme is (`gp-art-scale:MODEL`). A theme's
-// rooms are painted when a frame first draws them, and the last three
+// rooms are painted when a frame first draws them, and the last ones
 // kept (docs/mechanic-page.md, "The scale", "Rooms painted when needed").
 //
 // `files=here` fetches the game's files from beside the page instead of
@@ -1717,10 +1717,14 @@ async function main() {
   // piece of the theme was decoded and every room painted as the look
   // loaded.
   const ROOMS_KEPT = 3;
+  // 64 million pixels, 256 MB of canvases: every room of a theme at
+  // `stage 2` (1024 by 960 each), four at `stage 8` (4096 by 3840).
+  const ROOMS_PIXELS = 64e6;
   const ROOM_HOLD_MS = 500;
   let roomHeld = null;
   let roomTick = 0;
   let roomNow = null;
+  let aheadDue = false;
   // For the checks: each room painted, with the time its pieces took to
   // decode and its canvas to paint, and the rooms let go.
   const roomLog = [];
@@ -1763,8 +1767,14 @@ async function main() {
       for (const b of own.values()) b.close?.();
       s.making = null;
       if (gen !== artGen) return;
+      // The last ROOMS_KEPT rooms drawn stay, and older ones too while
+      // all the canvases together are under ROOMS_PIXELS.
       const kept = [...artStages.values()].filter((x) => x.canvas).sort((a, b) => b.used - a.used);
-      for (const x of kept.slice(ROOMS_KEPT)) dropStage(x);
+      let pixels = 0;
+      kept.forEach((x, i) => {
+        pixels += x.canvas.width * x.canvas.height;
+        if (i >= ROOMS_KEPT && pixels > ROOMS_PIXELS) dropStage(x);
+      });
       again();
     })();
   };
@@ -1802,6 +1812,14 @@ async function main() {
         roomsStore.set(JSON.stringify(roomsAfter));
       }
       roomNow = pic;
+      aheadDue = true;
+    }
+    // The room likely next only once this one is painted: asked for
+    // together, the two rooms' pieces were fetched side by side and the
+    // room on screen came later for it (0.9 s where alone it took 0.2 s
+    // on the screen page, 2026-12-07).
+    if (first && aheadDue && s.canvas) {
+      aheadDue = false;
       roomAhead(pic);
     }
     return s.canvas;

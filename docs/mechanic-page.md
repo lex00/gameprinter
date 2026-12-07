@@ -408,9 +408,13 @@ painted every room as the theme loaded. Now (GitHub issue 228):
 - A room's pieces (the files of the rules' `stage_piece` lines) are not
   read as the theme loads. A room is painted the first time a frame draws
   it: its pieces are decoded, painted into its canvas and let go again.
-- The canvases of the last 3 rooms drawn are kept; an older one is let go
-  and painted again if the game goes back to it.
-- The room likely next is painted ahead of the change. The page keeps
+- The canvases of the last 3 rooms drawn are kept, and older ones too
+  while all the kept canvases together are under 64 million pixels:
+  every room of a theme at `stage 2` (1024 by 960 each), four at `stage
+  8`. One let go is painted again if the game goes back to it.
+- The room likely next is painted ahead of the change, once the room on
+  screen is painted (asked for together, the room on screen came later
+  for it: 0.9 s where alone it took 0.2 s on the screen page). The page keeps
   which room followed which as the game was played in this browser
   (`localStorage`, `gp-rooms:GAME`, by theme; a seek on the screen page
   teaches it nothing); until a room has been left once, the next room the
