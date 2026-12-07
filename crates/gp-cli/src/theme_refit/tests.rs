@@ -1,0 +1,601 @@
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::theme_board_kit::FigurePart;
+use crate::theme_kit::Local;
+use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+
+const GAME: &str = "cab";
+const THEME: &str = "alook";
+const GREEN: [u8; 4] = [0, 200, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 200, 255];
+const RED: [u8; 4] = [200, 0, 0, 255];
+const KEY: [u8; 4] = [255, 0, 255, 255];
+
+/// A made-up game, run and theme in a temporary folder.
+struct World {
+    _d: tempfile::TempDir,
+    paths: Paths,
+    run: PathBuf,
+    theme: PathBuf,
+    src: PathBuf,
+    out: PathBuf,
+}
+
+/// A square figure of `colour` on the key colour, `side` pixels a side,
+/// with a red mark two game pixels wide at its middle when `side` is 128:
+/// a detail a sheet drawn at one pixel a game pixel can't hold.
+fn figure(side: u32, colour: [u8; 4]) -> Rgba {
+    let mut p = Rgba::new(side, side);
+    p.pixels.fill(KEY);
+    let (a, b) = (side / 8, side - side / 8);
+    for y in a..b {
+        for x in a..b {
+            p.set(x, y, colour);
+        }
+    }
+    if side == 128 {
+        for y in 60..68 {
+            for x in 60..68 {
+                p.set(x, y, RED);
+            }
+        }
+    }
+    p
+}
+
+/// Every file below `dir` with its sha256.
+fn snapshot(dir: &Path) -> BTreeMap<String, String> {
+    files_below(dir)
+        .into_iter()
+        .map(|f| {
+            let sha = element::sha_of(&fs::read(dir.join(&f)).unwrap());
+            (f, sha)
+        })
+        .collect()
+}
+
+/// An element record: a prompt's kept result keyed, its object cut and
+/// brought to 32 by 32, written as `file` for the line `feed`.
+fn record(src: &Path, id: &str, result: &Rgba, file: &str, feed: &str) {
+    let bytes = result.png();
+    let sha = element::sha_of(&bytes);
+    fs::create_dir_all(element::kept(src)).unwrap();
+    fs::write(element::kept_path(src, &sha), bytes).unwrap();
+    let text = format!(
+        r#"format = "gp-element 1"
+id = "{id}"
+
+[source]
+kind = "prompt"
+model = "amodel"
+ratio = "1:1"
+quality = "medium"
+prompt = "a thing on a flat magenta background"
+call = "unknown"
+result = "{sha}"
+
+[[step]]
+op = "key"
+as = "keyed"
+color = "ff00ff"
+
+[[step]]
+op = "cut"
+as = "object"
+object = 1
+
+[[step]]
+op = "scale"
+as = "small"
+size = [32, 32]
+filter = "area_hard"
+
+[[output]]
+file = "{file}"
+from = "small"
+size = [32, 32]
+sha256 = "{}"
+feeds = ["{feed}"]
+"#,
+        "0".repeat(64)
+    );
+    element::from_text(&text).unwrap_or_else(|e| panic!("the made-up record {id}: {e}"));
+    fs::write(element::record_path(src, id), text).unwrap();
+}
+
+/// The made-up world: a board-drawn game whose player shows code 02 in
+/// colour banks 1 and 3, a cell of the sheets for each (A01 and A02), a
+/// theme at scale 1 fitted from the sheet as it was first filled, and then
+/// each pose given a 128 by 128 candidate of another colour, picked and
+/// approved. The theme also has a picture placed by hand, a room's piece
+/// and two pictures of element records: one whose kept result is large
+/// and one whose kept result is small.
+fn world() -> World {
+    let d = tempfile::tempdir().unwrap();
+    let game = d.path().join("games").join(GAME);
+    fs::create_dir_all(&game).unwrap();
+    fs::write(
+        game.join(gp_model::MODEL_FILE),
+        crate::theme_board_kit::tests::board_model(""),
+    )
+    .unwrap();
+    let home = d.path().join("home");
+    let paths = crate::test_paths(&home);
+    let ldir = crate::theme_kit::local_dir(&paths, GAME);
+    fs::create_dir_all(&ldir).unwrap();
+    let local = Local {
+        board_bodies: [("sprite-player-02".to_owned(), [0, 0, 32, 32])].into(),
+        board_frames: [(
+            "entity.player".to_owned(),
+            vec!["02@1".to_owned(), "02@3".to_owned()],
+        )]
+        .into(),
+        ..Local::default()
+    };
+    fs::write(
+        ldir.join("local.json"),
+        serde_json::to_string(&local).unwrap(),
+    )
+    .unwrap();
+
+    // The run's sheet, filled once with a grey figure in each cell.
+    let run = pose::run_dir(&home, GAME, THEME);
+    let sheets = run.join("sheets");
+    fs::create_dir_all(&sheets).unwrap();
+    let grey = [90, 90, 90, 255];
+    let mut grid = Rgba::new(64, 32);
+    grid.pixels.fill(KEY);
+    for y in 4..28 {
+        for x in (4..28).chain(36..60) {
+            grid.set(x, y, grey);
+        }
+    }
+    fs::write(sheets.join("sheet-01.out.png"), grid.png()).unwrap();
+    let cell = |id: &str, x: u32, bank: u8| SheetCell {
+        cell: id.into(),
+        slot: "entity.player".into(),
+        label: "a pose".into(),
+        frames: Vec::new(),
+        frame_names: Vec::new(),
+        rect: [x, 0, 32, 32],
+        body: [x, 0, 32, 32],
+        size: [32, 32],
+        anchor: String::new(),
+        baseline: 32,
+        pose: String::new(),
+        keep: None,
+        pictures: Vec::new(),
+        parts: vec![FigurePart {
+            picture: format!("sprite-player-02@{bank}"),
+            at: [0, 0],
+            flip: false,
+        }],
+        mirrored: Vec::new(),
+        member: None,
+        unworded: false,
+        only: Vec::new(),
+    };
+    let manifest = Manifest {
+        format: SHEETS_FORMAT.into(),
+        game: GAME.into(),
+        style: None,
+        key: "#FF00FF".into(),
+        refs: Vec::new(),
+        sheets: vec![Sheet {
+            id: "sheet-01".into(),
+            image: "sheet-01.png".into(),
+            size: [64, 32],
+            scale: 1,
+            model: "gen4_image".into(),
+            prompts: BTreeMap::new(),
+            out: "sheet-01.out.png".into(),
+            refs: Vec::new(),
+            cells: vec![cell("A01", 0, 1), cell("A02", 32, 3)],
+        }],
+        pictures: Vec::new(),
+        code: Vec::new(),
+    };
+    fs::write(
+        sheets.join(SHEETS_FILE),
+        serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // The theme at scale 1, with pictures no pose gives.
+    let theme = crate::journeys::themes_root(&home).join(THEME);
+    let tdir = theme.join("theme");
+    fs::create_dir_all(tdir.join("art/obj")).unwrap();
+    fs::create_dir_all(tdir.join("pieces")).unwrap();
+    fs::write(
+        theme.join("package.toml"),
+        "# me/alook: A Look, a large-art theme for Cab.\n[package]\nname = \"me/alook\"\n",
+    )
+    .unwrap();
+    fs::write(
+        tdir.join(gp_present::looks::LOOK_FILE),
+        "gp-look 1\nid alook\ntitle A Look\nart art.txt\n",
+    )
+    .unwrap();
+    fs::write(
+        tdir.join("art.txt"),
+        "gp-art 1\nscale 1\nstage 2 40 30 60 20 16 30\n\
+         pic sprite-hand-07 art/obj/hand.png 32 32 0 0\n\
+         pic sprite-thing-08 art/obj/thing.png 32 32 0 0\n\
+         pic sprite-tiny-09 art/obj/tiny.png 32 32 0 0\n\
+         stage_piece wall pieces/wall.png 16 16\n",
+    )
+    .unwrap();
+    for (f, side) in [
+        ("art/obj/hand.png", 32),
+        ("art/obj/thing.png", 32),
+        ("art/obj/tiny.png", 32),
+        ("pieces/wall.png", 16),
+    ] {
+        fs::write(tdir.join(f), figure(side, grey).png()).unwrap();
+    }
+    crate::theme_fit_large::fit_large(
+        &game,
+        &sheets,
+        &theme,
+        Some(1),
+        None,
+        crate::theme_fit_large::FitBy::default(),
+        None,
+        &[],
+        None,
+        None,
+        None,
+        &paths,
+    )
+    .unwrap_or_else(|e| panic!("the theme's first fit: {e:#}"));
+    let rec = tdir.join(MADE_FROM);
+    let made = fs::read_to_string(&rec).unwrap();
+    fs::write(&rec, format!("{made}placed sprite-hand-07\n")).unwrap();
+
+    // Each pose's candidate, larger than its cell, picked and approved.
+    for (id, x, colour) in [("A01", 0u32, GREEN), ("A02", 32, BLUE)] {
+        let pic = d.path().join(format!("{id}.png"));
+        fs::write(&pic, figure(128, colour).png()).unwrap();
+        let c = pose::add_candidate(
+            &run,
+            id,
+            &pic,
+            &pose::Made {
+                model: "amodel",
+                credits: 2,
+                outline: None,
+                prompt: "Redraw @orig.",
+                refs: vec!["orig".into()],
+            },
+        )
+        .unwrap();
+        let frame = pose::frame_path(&run, id);
+        fs::create_dir_all(frame.parent().unwrap()).unwrap();
+        fs::write(
+            &frame,
+            json!({
+                "paste": {
+                    "sheet": sheets.join("sheet-01.out.png"),
+                    "rect": [x, 0, 32, 32],
+                    "grid": [64, 32],
+                },
+                "size": [32, 32],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pose::approve(&run, id, Some(&c.sha256)).unwrap();
+    }
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        a: crate::theme_generate::GenerateArgs,
+    }
+    let mut a = <Cli as clap::Parser>::parse_from([
+        "gp",
+        game.to_str().unwrap(),
+        "--style",
+        THEME,
+        "--enhance",
+        "--silhouette",
+    ])
+    .a;
+    a.theme = Some(theme.clone());
+    a.sheets = Some(sheets.clone());
+    fs::write(
+        crate::theme_generate::enhance_args_path(&run),
+        serde_json::to_string(&a).unwrap(),
+    )
+    .unwrap();
+
+    // The source folder's element records.
+    let src = game.join("themes").join(format!("{THEME}-src"));
+    fs::create_dir_all(element::dir(&src)).unwrap();
+    record(
+        &src,
+        "thing",
+        &figure(256, BLUE),
+        "art/obj/thing.png",
+        "pic sprite-thing-08",
+    );
+    record(
+        &src,
+        "tiny",
+        &figure(16, BLUE),
+        "art/obj/tiny.png",
+        "pic sprite-tiny-09",
+    );
+    record(
+        &src,
+        "wall",
+        &figure(256, BLUE),
+        "pieces/wall.png",
+        "stage_piece wall",
+    );
+    let out = d.path().join("refit-out");
+    World {
+        _d: d,
+        paths,
+        run,
+        theme,
+        src,
+        out,
+    }
+}
+
+fn asked<'a>(w: &'a World, out: &'a Path, scale: u32, dry_run: bool) -> Refit<'a> {
+    Refit {
+        game: GAME,
+        theme: THEME,
+        scale,
+        out,
+        run: None,
+        theme_dir: None,
+        src: Some(&w.src),
+        dry_run,
+    }
+}
+
+/// The `pic` line of `name` in a theme's art.txt.
+fn pic_line(theme: &Path, name: &str) -> String {
+    let art = fs::read_to_string(theme.join("theme/art.txt")).unwrap();
+    art.lines()
+        .find(|l| l.starts_with(&format!("pic {name} ")))
+        .unwrap_or_else(|| panic!("no pic line for {name}:\n{art}"))
+        .to_owned()
+}
+
+/// GitHub issue 228: each approved pose's picked picture is fitted into
+/// the new folder at the scale under its own colour bank, with the file
+/// names and `pic` lines the theme has; an element record whose kept
+/// result is large enough is built again at the scale; everything else
+/// is carried over; the list says which is which; and the run, the theme
+/// and its source folder are byte for byte as they were.
+#[test]
+fn approved_poses_are_fitted_at_the_scale_under_their_banks_and_nothing_read_changes() {
+    let w = world();
+    let before = (snapshot(&w.run), snapshot(&w.theme), snapshot(&w.src));
+    let o = run(&w.paths, &asked(&w, &w.out, 4, false)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(snapshot(&w.run), before.0, "the run changed");
+    assert_eq!(snapshot(&w.theme), before.1, "the theme changed");
+    assert_eq!(snapshot(&w.src), before.2, "the source folder changed");
+
+    let art = fs::read_to_string(w.out.join("theme/art.txt")).unwrap();
+    assert!(art.lines().any(|l| l == "scale 4"), "{art}");
+    assert!(
+        art.lines().any(|l| l == "stage 2 40 30 60 20 16 30"),
+        "{art}"
+    );
+    assert!(!art.lines().any(|l| l == "scale 1"), "{art}");
+    for (name, file, colour) in [
+        (
+            "sprite-player-02@1",
+            "art/sprite-player-02-bank1.png",
+            GREEN,
+        ),
+        ("sprite-player-02@3", "art/sprite-player-02-bank3.png", BLUE),
+    ] {
+        assert_eq!(
+            pic_line(&w.out, name),
+            pic_line(&w.theme, name),
+            "the line of {name} is not the theme's"
+        );
+        assert!(pic_line(&w.out, name).contains(file), "{art}");
+        let p = Rgba::load(&w.out.join("theme").join(file)).unwrap();
+        assert_eq!([p.width, p.height], [128, 128], "{name}");
+        assert_eq!(p.get(30, 30), colour, "{name} is not its pose's pick");
+        assert_eq!(
+            p.get(63, 63),
+            RED,
+            "{name} lost the detail its picked picture has"
+        );
+    }
+    assert!(
+        !art.lines().any(|l| l.starts_with("pic sprite-player-02 ")),
+        "a plain line was written:\n{art}"
+    );
+    let at = |f: &str| Rgba::load(&w.out.join("theme").join(f)).unwrap();
+    assert_eq!(at("art/obj/thing.png").width, 128);
+    assert_eq!(at("art/obj/thing.png").get(64, 64), BLUE);
+    for f in ["art/obj/tiny.png", "art/obj/hand.png", "pieces/wall.png"] {
+        assert_eq!(
+            fs::read(w.out.join("theme").join(f)).unwrap(),
+            fs::read(w.theme.join("theme").join(f)).unwrap(),
+            "{f} was not carried over as it was"
+        );
+    }
+    assert_eq!(
+        fs::read(w.out.join("package.toml")).unwrap(),
+        fs::read(w.theme.join("package.toml")).unwrap()
+    );
+    let sheets_line = |t: &Path| {
+        fs::read_to_string(t.join("theme").join(MADE_FROM))
+            .unwrap()
+            .lines()
+            .find(|l| l.starts_with("sheets "))
+            .map(str::to_owned)
+    };
+    assert_eq!(sheets_line(&w.out), sheets_line(&w.theme));
+
+    let list = fs::read_to_string(w.out.join(LIST_FILE)).unwrap();
+    for line in [
+        "fitted art/sprite-player-02-bank1.png 128x128",
+        "fitted art/sprite-player-02-bank3.png 128x128",
+        "built art/obj/thing.png 128x128 element thing",
+    ] {
+        assert!(list.lines().any(|l| l == line), "{line}:\n{list}");
+    }
+    for (start, has) in [
+        ("stayed art/obj/tiny.png 32x32 ", "not large enough"),
+        ("stayed art/obj/hand.png 32x32 ", "by hand"),
+        ("stayed pieces/wall.png 16x16 ", "a room's piece"),
+    ] {
+        assert!(
+            list.lines()
+                .any(|l| l.starts_with(start) && l.contains(has)),
+            "{start}... {has}:\n{list}"
+        );
+    }
+    assert_eq!(o.json["fitted"], 2, "{}", o.text);
+    assert_eq!(o.json["built"], 1, "{}", o.text);
+    assert_eq!(o.json["stayed"], 3, "{}", o.text);
+    assert_eq!(o.json["poses_fitted"], json!(["A01", "A02"]));
+    assert!(pose::approved(&w.run, "A01") && pose::approved(&w.run, "A02"));
+}
+
+/// A pose that is not approved has no picked picture to fit: its picture
+/// stays the theme's, and the list says why.
+#[test]
+fn a_pose_that_is_not_approved_keeps_the_themes_picture() {
+    let w = world();
+    let mut r = pose::read(&w.run, "A02").unwrap();
+    r.approved = false;
+    pose::write(&w.run, &r).unwrap();
+    let o = run(&w.paths, &asked(&w, &w.out, 4, false)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(o.json["poses_fitted"], json!(["A01"]));
+    let f = "art/sprite-player-02-bank3.png";
+    assert_eq!(
+        fs::read(w.out.join("theme").join(f)).unwrap(),
+        fs::read(w.theme.join("theme").join(f)).unwrap()
+    );
+    let list = fs::read_to_string(w.out.join(LIST_FILE)).unwrap();
+    assert!(
+        list.lines()
+            .any(|l| l.starts_with(&format!("stayed {f} 32x32 "))
+                && l.contains("pose A02: its pose is not approved")),
+        "{list}"
+    );
+    assert_eq!(
+        Rgba::load(&w.out.join("theme/art/sprite-player-02-bank1.png"))
+            .unwrap()
+            .width,
+        128
+    );
+}
+
+/// The folders the command reads are never the folder it writes, and a
+/// folder with files in it is not written over.
+#[test]
+fn the_folder_is_refused_when_it_is_one_the_command_reads_or_has_files() {
+    let w = world();
+    let before = (snapshot(&w.run), snapshot(&w.theme), snapshot(&w.src));
+    let full = w.out.join("full");
+    fs::create_dir_all(&full).unwrap();
+    fs::write(full.join("a.txt"), "x").unwrap();
+    for (out, scale, says) in [
+        (w.theme.clone(), 4, "approvals"),
+        (
+            w.theme.join("theme").join("big"),
+            4,
+            "inside the theme's folder",
+        ),
+        (w.run.join("big"), 4, "inside the run folder"),
+        (
+            w.run.parent().unwrap().to_owned(),
+            4,
+            "inside the run folder",
+        ),
+        (w.src.join("big"), 4, "inside the theme's source folder"),
+        (full.clone(), 4, "has files in it"),
+        (w.out.join("new"), 0, "a scale is 1 to"),
+        (w.out.join("new"), 17, "a scale is 1 to"),
+    ] {
+        let o = run(&w.paths, &asked(&w, &out, scale, false)).unwrap();
+        assert_eq!(o.exit, 1, "{}: {}", out.display(), o.text);
+        assert!(o.text.starts_with("Nothing was written"), "{}", o.text);
+        assert!(o.text.contains(says), "{says}: {}", o.text);
+        assert_eq!(o.json["written"], false);
+    }
+    assert!(!w.out.join("new").exists());
+    assert_eq!(snapshot(&full).len(), 1);
+    assert_eq!(snapshot(&w.run), before.0);
+    assert_eq!(snapshot(&w.theme), before.1);
+    assert_eq!(snapshot(&w.src), before.2);
+    // A run that is not there is an error, with nothing written.
+    let Err(e) = run(
+        &w.paths,
+        &Refit {
+            theme: "nolook",
+            ..asked(&w, &w.out.join("new"), 4, false)
+        },
+    ) else {
+        panic!("a theme with no run was taken");
+    };
+    assert!(format!("{e:#}").contains("no run of that theme"), "{e:#}");
+}
+
+/// --dry-run lists the poses with their banks and the records, and writes
+/// nothing anywhere.
+#[test]
+fn a_dry_run_lists_the_poses_and_records_and_writes_nothing() {
+    let w = world();
+    let home = w.paths.home.clone();
+    let before = (snapshot(&home), snapshot(&w.src));
+    let o = run(&w.paths, &asked(&w, &w.out, 4, true)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert!(!w.out.exists(), "the dry run made the folder");
+    assert_eq!(snapshot(&home), before.0, "the home changed");
+    assert_eq!(snapshot(&w.src), before.1);
+    for line in [
+        "2 approved poses to fit at scale 4",
+        "its cell is colour bank 1's",
+        "its cell is colour bank 3's",
+        "1 element record would be built again at scale 4 (thing)",
+        "dry run: nothing written",
+    ] {
+        assert!(o.text.contains(line), "{line}:\n{}", o.text);
+    }
+    assert_eq!(o.json["dry_run"], true);
+    assert_eq!(o.json["written"], false);
+    assert_eq!(o.json["poses"].as_array().unwrap().len(), 2);
+}
+
+/// A record's sizes grow by the scales' ratio, and a record gp can't make
+/// at another size says why.
+#[test]
+fn a_records_sizes_grow_by_the_ratio_or_it_says_why_not() {
+    let w = world();
+    let (records, problems) = element::read_all(&w.src);
+    assert!(problems.is_empty(), "{problems:?}");
+    let by = |id: &str| records.iter().find(|r| r.id == id).unwrap();
+    let big = scaled(by("thing"), 2, 8).unwrap();
+    assert_eq!(big.outputs[0].size, [128, 128]);
+    assert!(
+        big.steps
+            .iter()
+            .any(|s| matches!(s, Step::Scale { size, .. } if *size == [128, 128]))
+    );
+    let e = scaled(by("thing"), 3, 8).unwrap_err();
+    assert!(e.contains("no whole number"), "{e}");
+    let e = scaled(by("wall"), 1, 4).unwrap_err();
+    assert!(
+        e.contains("a room's pieces keep the rooms' own scale"),
+        "{e}"
+    );
+    assert!(sprite_line("#+ with sprite-a-01"));
+    assert!(sprite_line("timed sprite-a-01 0 2"));
+    assert!(!sprite_line("#+ room_fill 3"));
+}

@@ -1022,8 +1022,8 @@ fn pose_moved(f: &Folders, what: &str, from: &str) -> Option<String> {
 
 /// What running one record gave: its pictures by name, and what of its
 /// inputs is not as it was when the record was built.
-struct Built {
-    pictures: Pictures,
+pub(crate) struct Built {
+    pub(crate) pictures: Pictures,
     /// Each input or script whose bytes are not the record's.
     since: Vec<String>,
     /// A derived source's inputs' sha256 now, in their order.
@@ -1067,13 +1067,13 @@ impl ScriptToRun {
 
 /// A record with a script step, read and not run: what of its inputs and
 /// scripts is not as it was when the record was built, and its scripts.
-struct NotRun {
+pub(crate) struct NotRun {
     since: Vec<String>,
     scripts: Vec<ScriptToRun>,
 }
 
 /// One record's source and steps, run.
-enum Build {
+pub(crate) enum Build {
     /// Not run, and why: an adopted record.
     Skipped(String),
     /// Not run: it has a script step and no `--run-scripts` was given.
@@ -1171,7 +1171,7 @@ fn not_run(f: &Folders, r: &Record) -> NotRun {
 /// `run_scripts`: without it a record that has one is read and not run
 /// ([`not_run`]), so no process is started. No call to a model is made,
 /// and nothing of the theme or its source folder is written.
-fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
+pub(crate) fn build_record(f: &Folders, r: &Record, run_scripts: bool) -> Build {
     if matches!(r.source, Source::Adopted(_)) {
         return Build::Skipped("adopted: gp can't make it again".to_owned());
     }

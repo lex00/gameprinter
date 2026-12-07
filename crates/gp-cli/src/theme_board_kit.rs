@@ -1331,7 +1331,7 @@ fn cycles_of(m: &Model, lifted: &Path) -> Result<Vec<Cycle>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A made-up arcade model: a hero whose picture a word gives, a
@@ -1870,7 +1870,7 @@ high = { slot = "codes", column = 1 }
 
     /// The made-up board's model, its level's look naming the colour
     /// cycles (`cycles`) when `cycles` is given.
-    fn board_model(cycles: &str) -> String {
+    pub(crate) fn board_model(cycles: &str) -> String {
         format!(
             r#"
 [model]

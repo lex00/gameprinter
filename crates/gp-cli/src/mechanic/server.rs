@@ -3042,7 +3042,7 @@ fn board_banks(sheet: &Path) -> Option<BTreeMap<String, BTreeSet<u8>>> {
 /// `pic` and `also` lines in art.txt, its file where no other line names
 /// it, and its names in made-from.txt (row approve-bank-from-the-board).
 /// The names dropped.
-fn drop_stale_banks(
+pub(crate) fn drop_stale_banks(
     run: &Path,
     theme: &Path,
     cell: &str,

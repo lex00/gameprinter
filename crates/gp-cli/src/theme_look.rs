@@ -1066,6 +1066,15 @@ fn check_with(
     Ok(out)
 }
 
+/// [`check_with`] with nothing kept of it: the report alone, for a
+/// command that only reads the theme (`gp theme refit` checks the theme it
+/// reads and the folder it wrote).
+pub(crate) fn check_quiet(dir: &Path, game_arg: &Path, paths: &Paths) -> Result<Outcome> {
+    let game = game_of(game_arg)?;
+    let built = build(&game, None, paths);
+    report_with(dir, &game, built, Some((None, paths)), false)
+}
+
 /// What `gp theme look cells` was asked beside its grid.
 struct Asked<'a> {
     beside: Option<&'a str>,

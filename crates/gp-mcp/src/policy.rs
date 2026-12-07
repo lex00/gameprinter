@@ -269,6 +269,7 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("theme fit", DRY_RUN),
     ("theme look cut", DRY_RUN),
     ("theme look item", DRY_RUN),
+    ("theme refit", DRY_RUN),
 ];
 
 /// The writes that write only with a flag: without any of its flags the
@@ -682,6 +683,10 @@ pub const TABLE: &[Row] = &[
     r("theme prompts show", J, Read),
     r("theme publish", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("theme recheck", O, Rule::Ask(Ask::Publish, DRY_RUN)),
+    // Reads the run folder and the theme, and writes only the folder it
+    // is given: a copy of the theme with its approved poses fitted at
+    // another scale (GitHub issue 228).
+    r("theme refit", J, Write),
     r("theme room draft", J, Write),
     r("theme scenery", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme schema", D, Read),

@@ -172,6 +172,50 @@ pub enum ThemeCmd {
         #[arg(long, value_name = "DIR")]
         assets: Option<PathBuf>,
     },
+    /// Make a theme again at another scale into another folder, from what
+    /// its run keeps, with its approvals untouched (docs/theme-kit.md, "A
+    /// theme at another scale"). The theme's folder is copied whole into
+    /// FOLDER. Each approved pose's picked picture is then fitted there at
+    /// --scale as its approval fitted it, under its own colour bank, so
+    /// the file names and `pic` lines are the theme's. Each element record
+    /// that is a prompt's kept result brought to a size by gp's own steps,
+    /// and feeds a sprite's line, is built again at the scale when its
+    /// kept result is large enough. Every other picture stays as copied.
+    /// art.txt gets `scale N`; the rooms keep their own `stage` scale.
+    /// FOLDER/refit.txt lists each picture as fitted, built or stayed and
+    /// why, and `gp theme look check` is run on the theme as it was and on
+    /// FOLDER, with what FOLDER's says that the theme's does not. The run
+    /// folder, the theme's folder and its source folder are only read: no
+    /// pose record changes, no call to a model is made and no script is
+    /// run. Refused, with nothing written, when FOLDER is the folder
+    /// approvals write to, is inside the run, the theme or its source
+    /// folder (or holds one), or has files in it.
+    Refit {
+        /// The game, by its name in the games checkout.
+        game: String,
+        /// The theme, by its id.
+        theme: String,
+        /// Picture pixels to a game pixel, 1 to 16.
+        #[arg(long)]
+        scale: u32,
+        /// The folder to write: empty, or not there yet.
+        #[arg(short, long, value_name = "FOLDER")]
+        out: PathBuf,
+        /// The run folder (default: $GP_HOME/work/theme-runs/GAME/THEME).
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// The theme's folder, the one holding theme/ (default: the copy
+        /// approvals fit into, $GP_HOME/work/themes/THEME).
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+        /// The theme's source folder, for its element records (default:
+        /// GAME/themes/THEME-src in the games checkout).
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// List what would be fitted and built, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Fit art to a game's slots (docs/theme-kit.md, "Fitting"). Each sprite
     /// slot's frames come from `ART/<slot id>/<frame>.png` (any size, any
     /// colors) or from the filled grids of `gp theme sheet` (--sheets, read
@@ -742,6 +786,28 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             assets.as_deref(),
             paths,
             rec,
+        ),
+        ThemeCmd::Refit {
+            game,
+            theme,
+            scale,
+            out,
+            run,
+            theme_dir,
+            src,
+            dry_run,
+        } => crate::theme_refit::run(
+            paths,
+            &crate::theme_refit::Refit {
+                game,
+                theme,
+                scale: *scale,
+                out,
+                run: run.as_deref(),
+                theme_dir: theme_dir.as_deref(),
+                src: src.as_deref(),
+                dry_run: *dry_run,
+            },
         ),
         ThemeCmd::Fit {
             game,

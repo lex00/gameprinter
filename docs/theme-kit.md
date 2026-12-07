@@ -365,6 +365,34 @@ The owner's rule (2026-11-16): a theme is a frame-accurate skin of the game, mad
 
 `gp theme look check` refuses a theme whose `pic` lines aren't all in this record, and, where the sheets.json is on the machine, one whose cell doesn't stand for the game picture it is given (the paired-in-number-order mistake). It also refuses each sprite pose whose bottom stands off the original's by more than `[tolerance]` `feet` and `size` together (5 game pixels), and warns of one off by more than `feet` (1) or wider, taller or off its middle by more than `size` (4) or `edge` (2), since large art draws its own figure (the owner kept Turnips' figures, 2026-11-16); an original bigger than 64 game pixels on a side is a scene and isn't measured; and, for a game drawn by its board, each screen or seen name with no `pic` line (site docs, themes.md, "Check it"; tests `theme_look::tests::each_pic_line_says_which_cell_or_placing_it_came_from`, `a_pose_off_the_originals_bottom_is_refused_and_its_shape_warned`, `a_board_picture_the_game_shows_with_nothing_drawn_is_refused`). A fit again keeps the lines for game pictures it didn't draw this time. Tests: `theme_fit_large::tests` (a made-up figure filling a body at scale 2 with no key color at its edge, the half-area rule, the record's `$GP_HOME`).
 
+### A theme at another scale
+
+`gp theme refit GAME THEME --scale N -o FOLDER` makes a theme again at another scale into another folder, from what its run keeps (GitHub issue 228). `gp theme fit --large --scale N` fits at any scale, and it leaves every approved pose as it is, so on a theme whose poses are approved it has nothing to fit. An approval fits its pose before it marks it approved, and the refit does that fit again for each approved pose. The code is `crates/gp-cli/src/theme_refit.rs`.
+
+```sh
+gp theme refit tapper last-call --scale 8 -o ~/.gameprinter/work/themes/last-call-8x --dry-run
+gp theme refit tapper last-call --scale 8 -o ~/.gameprinter/work/themes/last-call-8x
+```
+
+| Step | What |
+|---|---|
+| Reads | The run folder (`$GP_HOME/work/theme-runs/GAME/THEME`, or `--run`), the theme's folder (the copy approvals fit into, `$GP_HOME/work/themes/THEME`, or `--theme-dir`) and the theme's source folder for its element records (`GAME/themes/THEME-src`, or `--src`). None of them is written: no pose record, sheet, picture or line of theirs changes |
+| Refuses | With nothing written: FOLDER is the folder approvals write to; FOLDER is inside the run, the theme or the source folder, or holds one of them; FOLDER has files in it; a scale that is not 1 to 16 |
+| Copy | The theme's folder is copied whole into FOLDER, and `theme/art.txt` gets `scale N`. The rooms keep their own `stage` scale: the page draws sprites at one scale over rooms at another, since sizes and places are in sixteenths of a game pixel |
+| Poses | Each approved pose's picked picture is pasted into its cell of a sheet in a temporary folder, as APPROVE pastes it into the run's, and fitted into FOLDER with `--only CELL` at the scale. The poses go in the order they were approved. A pose's colour bank is the one the theme's record (`made-from.txt`, the cell's last line) has its pictures under, so the file names and `pic` lines are the theme's; a pose the record says nothing of takes the bank APPROVE would give it |
+| Detail | A sheet drawn at fewer pixels a game pixel than N is made larger by a whole number in the temporary copy (its size, its scale and its cells' places), so a picked picture larger than its cell keeps its detail. The run's sheets are not changed |
+| Own files | A game picture the theme draws from a file of its own (placed by hand, or built by a record after its pose was approved) keeps that file and its line: the fit's line for it is put back as the theme's |
+| Elements | A record is built again at N over the theme's scale when its source is a prompt's kept result, it has no script step, every line it feeds is a sprite's (`pic`, `also`, `timed`, `#+ with`), its steps are `key`, `cut`, `scale`, `fit_box`, `pad`, `flip` and `recolor` with one that sets a size, each size times N over the scale is a whole number, and the picture each sizing step takes is not smaller both ways than what it makes. Its sizes, a pad's place and a nudge grow by that ratio. No script is run and no call to a model is made |
+| Stays | Every other picture is as the theme had it: a room's piece, a picture a script step makes, a picture of a pose that is not approved, a picture no line draws |
+| List | `FOLDER/refit.txt` (`gp-refit 1`): a line a picture, `fitted FILE WxH`, `built FILE WxH element ID`, `stayed FILE WxH WHY`, `removed FILE WHY`, and `pose CELL not fitted: WHY` for an approved pose that gave nothing. The command prints the counts and how many pictures stayed for each kind of reason |
+| Checks | The frame checks of the fits (`theme/frame-checks.txt`) counted against the theme's, with each picture that fails now and did not; `gp theme look check` on the theme as it was and on FOLDER, with the board pictures each draws, each finding of a kind the theme does not have, and each of the theme's own kinds said with other counts or names; and the `pic` lines FOLDER has that the theme has none for, and the other way round |
+
+`--dry-run` lists each approved pose with its picture's sha256 and its bank, the records that would be built again, and writes nothing.
+
+What it leaves for later: a picture a script step makes (the script counts in its own pixels), a room and its pieces, and a pose that is not approved. Each is in the list with its reason. A FOLDER under `$GP_HOME/work/themes/` is in the page's PICTURES picker by its folder's name on the next load, with no publish (`screen.html?pictures=NAME&view=solo`): the page finds the theme copies again on every request. A FOLDER anywhere else is staged with `gp theme look stage`, which puts it under its package's name, the theme's own, in place of the theme's copy until `--off`.
+
+The tests are `theme_refit::tests`: a made-up run whose two approved poses are fitted under their banks at scale 4 with the run, the theme and its source byte for byte as they were, a pose that is not approved, each refusal, the dry run, and a record's sizes.
+
 ### An item held in a figure
 
 A board often draws an item and the figure holding it as one sprite, and the same item in several (a mug in a hand and at a mouth, a lever in each pose of a pull). `gp theme look item THEME --game GAME --sprite NAME[:DX,DY]...` draws the theme's one approved picture of the item into each of them, where a theme would otherwise need a script of its own. The code is `crates/gp-cli/src/theme_look_item.rs`.
