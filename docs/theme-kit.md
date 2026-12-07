@@ -1214,6 +1214,26 @@ An element record takes the pick as `pose:CELL@SHA` and builds the file the them
 
 Tests: `theme_pose_part::tests` (the cell added and the others kept, the boxes' pixels only, the original proved by hash from its line) and `mechanic::server::tests::approve_of_a_part_of_a_picture_keeps_the_pick_and_fits_nothing`.
 
+### Approvals given in words
+
+An approval is the owner's pick of one candidate of a pose. They give it in the pose editor with APPROVE, or in words to whoever showed them the poses ("X01 and B02 are good, take the second X03"). `gp theme pose approve` enters the second kind. It decides nothing and needs the owner's word for every cell it is given.
+
+```sh
+gp theme pose approve GAME THEME X01 B02 X03=4c1f9a2e --dry-run
+gp theme pose approve GAME THEME X01 B02 X03=4c1f9a2e --land --commit "Last Call: the cowboy's first three poses"
+```
+
+- `CELL` is approved with its newest candidate whose picture is there. `CELL=SHAPREFIX` is approved with the one candidate whose sha256 starts so, 4 characters or more.
+- Every cell is resolved before anything is approved. A cell with no candidate, a prefix that names no candidate or several, a pruned candidate and a cell named twice refuse the call.
+- Each pose is then approved in the order given through the running gp serve's approve route, the one the editor's button posts to: the picture is pasted, fitted into the theme and recorded as the pick. The command needs a gp serve running for the home and stops before approving when none runs.
+- A pose approved with that picture already is left as it is. The first approval that fails stops the run, and the poses after it are not reached.
+- It prints each cell, its sha256 and what happened, then the patch for the games checkout. Each approval's card holds the theme's earlier cards, so the last patch carries them all. Where a card is not held by a later one, the command lists the patches in the order to apply.
+- `--land` applies the patch in the games checkout with `git apply --index`, after git's own `--check`. The checkout must have nothing staged, and the call is refused before any approval when it has. `--commit MESSAGE` commits there. Nothing is pushed: the push command is printed.
+- Without `--land` the games checkout is not touched and the git commands are printed.
+- `--dry-run` lists each pose with the candidate it would approve and writes nothing.
+
+The tests are in `theme_pose_approve::tests`.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).

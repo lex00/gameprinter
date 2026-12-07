@@ -107,7 +107,7 @@ impl Ask {
                 "it changes or removes data already in the person's games. Tell the person exactly what it changes (the plan in this reply lists it) and ask them"
             }
             Ask::Decide => {
-                "it writes a decision into the person's games as theirs, with who decided and why. Tell the person exactly what it records and for which pictures (the same call without --write writes nothing and lists them), and ask them"
+                "it writes a decision into the person's games as theirs, with who decided and why. Tell the person exactly what it records and for which pictures (the same call without --write, or with --dry-run where the command has one, writes nothing and lists them), and ask them"
             }
             Ask::Script => {
                 "it runs scripts kept in the theme's source folder, as programs on the person's machine with no sandbox. Tell the person which script of which element it runs, by path and sha256 (the plan in this reply lists them; the same call without --run-scripts runs nothing and lists them too), and ask them"
@@ -596,6 +596,14 @@ pub const TABLE: &[Row] = &[
     r("theme picture propose", J, Read),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // Enters approvals the owner gave for poses they were shown, each
+    // through the running gp serve's approve route: the pick is the
+    // owner's decision, so the rule is the one theme pose keep has, and
+    // its card says which poses of which theme. With --land it applies the
+    // approvals' patch in the games checkout and with --commit commits
+    // there; it never pushes. --dry-run lists the candidates it would
+    // approve and writes nothing.
+    r("theme pose approve", J, Rule::Ask(Ask::Decide, DRY_RUN)),
     // With --write gives the sheets of the home's theme run, outside any
     // repo, a cell for each colour bank of a figure's codes; without it, a
     // list only (WRITES_WITH). No call.
@@ -1830,6 +1838,23 @@ mod tests {
                 "{flags:?}"
             );
         }
+        // Entering the owner's approvals of poses is the same kind of
+        // decision, an ask by its rule, which runs as a write like every
+        // ask now, with --land and --commit or without; its dry run is
+        // a read.
+        let pose_approve = row("theme pose approve").unwrap();
+        assert_eq!(pose_approve.rule, Rule::Ask(Ask::Decide, DRY_RUN));
+        for flags in [&[][..], &["land"], &["land", "commit"]] {
+            assert_eq!(
+                decide(pose_approve, &given(flags), &[]),
+                Decision::Run { writes: true },
+                "{flags:?}"
+            );
+        }
+        assert_eq!(
+            decide(pose_approve, &given(&["land", "dry-run"]), &[]),
+            Decision::Run { writes: false }
+        );
         assert_eq!(Ask::Decide.name(), "records a decision");
         assert!(Ask::Decide.before().contains("without --write"));
         // The other element commands start no process.

@@ -237,6 +237,7 @@ mod theme_picture;
 mod theme_pieces;
 mod theme_play;
 mod theme_pose;
+mod theme_pose_approve;
 mod theme_pose_banks;
 mod theme_pose_carry;
 mod theme_pose_codes;

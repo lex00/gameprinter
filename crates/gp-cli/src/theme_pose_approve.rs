@@ -1,0 +1,1123 @@
+//! `gp theme pose approve`: enter the approvals the owner gave for poses
+//! they were shown, one after another, and land their patch.
+//!
+//! The command decides nothing. An approval is the owner's pick of one
+//! candidate of a pose; they give it in the pose editor with APPROVE, or
+//! in words to whoever showed them the poses. This command is for the
+//! second case: it takes the cells the owner named and enters each
+//! through the running gp serve's approve route, the one the editor's
+//! button posts to, so the picture is pasted, fitted into the theme and
+//! recorded exactly as the button does it.
+//!
+//! 1. Each `CELL` or `CELL=SHAPREFIX` is resolved in the run folder to
+//!    one candidate: the newest whose picture is there, or the one the
+//!    prefix names. A cell with no candidate, a prefix that names none or
+//!    several, and a cell named twice refuse the whole call before
+//!    anything is approved.
+//! 2. With `--land` the games checkout must have nothing staged, since
+//!    the patch is applied to its index.
+//! 3. Each pose is approved through gp serve. A pose already approved
+//!    with that picture is left as it is. The first approval that fails
+//!    stops the run.
+//! 4. Each approval's reply names a patch for the games checkout
+//!    (`repo_card.patch`). A later card holds the earlier ones of the
+//!    theme, so the last patch carries them; the command prints the
+//!    patches that together carry every approval of the call, in order.
+//! 5. `--land` applies them in the games checkout (`git apply --index`
+//!    after `--check`), and `--commit MESSAGE` commits there. Nothing is
+//!    pushed: the push command is printed.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow, bail};
+use gp_evidence::Paths;
+use gp_mcp::pose;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::Outcome;
+use crate::theme_pose_make::{Serve, serve_port};
+
+/// What the command was asked.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Approve<'a> {
+    pub game: &'a str,
+    pub theme: &'a str,
+    /// Each `CELL` or `CELL=SHAPREFIX`.
+    pub targets: &'a [String],
+    /// Apply the patch in the games checkout.
+    pub land: bool,
+    /// Commit it there with this message.
+    pub commit: Option<&'a str>,
+}
+
+/// Who enters an approval: the running gp serve, or a stand-in in a test.
+pub(crate) trait Approver {
+    /// Approves `sha` as `cell`'s picture. The reply is the pose as the
+    /// editor shows it, with `repo_card`.
+    fn approve(&self, cell: &str, sha: &str) -> Result<Value, String>;
+}
+
+impl Approver for Serve {
+    fn approve(&self, cell: &str, sha: &str) -> Result<Value, String> {
+        self.call(
+            "POST",
+            &format!("{cell}/approve"),
+            Some(&json!({"sha256": sha})),
+        )
+    }
+}
+
+/// One pose to approve, resolved to a candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Pick {
+    pub cell: String,
+    pub sha256: String,
+    pub round: u32,
+    /// How many candidates the pose has.
+    pub of: usize,
+    /// The prefix that named it; none for the newest.
+    pub named: Option<String>,
+    /// The pose is approved with this picture already.
+    pub already: bool,
+}
+
+/// The fewest characters of a sha256 a prefix may be.
+const PREFIX_MIN: usize = 4;
+
+/// Each target as a pose and one of its candidates, or every reason the
+/// call is refused.
+pub(crate) fn picks(run: &Path, targets: &[String]) -> Result<Vec<Pick>, Vec<String>> {
+    let mut out: Vec<Pick> = Vec::new();
+    let mut problems = Vec::new();
+    for t in targets {
+        let (cell, prefix) = match t.split_once('=') {
+            Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
+            None => (t.as_str(), None),
+        };
+        if cell.is_empty() || pose::safe(cell) != cell {
+            problems.push(format!("{t:?} names no cell"));
+            continue;
+        }
+        if out.iter().any(|p| p.cell == cell) {
+            problems.push(format!("{cell} is named twice"));
+            continue;
+        }
+        let all = pose::candidates(run, cell);
+        if all.is_empty() {
+            problems.push(format!(
+                "{cell} has no candidate in {}: there is nothing to approve",
+                run.display()
+            ));
+            continue;
+        }
+        let found = match &prefix {
+            None => match all.iter().rfind(|c| !c.pruned) {
+                Some(c) => c,
+                None => {
+                    problems.push(format!(
+                        "{cell}: every candidate was pruned, so no picture is left to approve"
+                    ));
+                    continue;
+                }
+            },
+            Some(p) => {
+                if p.len() < PREFIX_MIN || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    problems.push(format!(
+                        "{t}: {p:?} is no sha256 prefix: give its first {PREFIX_MIN} characters or more"
+                    ));
+                    continue;
+                }
+                let hits: Vec<_> = all.iter().filter(|c| c.sha256.starts_with(p)).collect();
+                match hits.as_slice() {
+                    [] => {
+                        problems.push(format!(
+                            "{cell} has no candidate whose sha256 starts with {p}: it has {}",
+                            all.iter()
+                                .map(|c| pose::sha12(&c.sha256))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        continue;
+                    }
+                    [one] if one.pruned => {
+                        problems.push(format!(
+                            "{cell}: candidate {} was pruned, so its picture is gone and it can't be approved",
+                            pose::sha12(&one.sha256)
+                        ));
+                        continue;
+                    }
+                    [one] => *one,
+                    many => {
+                        problems.push(format!(
+                            "{cell}: {p} names {} candidates ({}): give more of the sha256",
+                            many.len(),
+                            many.iter()
+                                .map(|c| pose::sha12(&c.sha256))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        continue;
+                    }
+                }
+            }
+        };
+        let already = pose::read(run, cell).is_some_and(|r| r.approved && r.picked == found.sha256);
+        out.push(Pick {
+            cell: cell.to_owned(),
+            sha256: found.sha256.clone(),
+            round: found.round,
+            of: all.len(),
+            named: prefix,
+            already,
+        });
+    }
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(problems)
+    }
+}
+
+/// Whether the checkout at `root` has changes staged.
+fn staged(root: &Path) -> Result<bool> {
+    Ok(!crate::gate::git(root, &["diff", "--cached", "--name-only"])?.is_empty())
+}
+
+/// An approval's card as the route replied it: its id, its patch and the
+/// cards it holds.
+struct Card {
+    ask: Option<String>,
+    patch: PathBuf,
+    holds: Vec<String>,
+}
+
+/// The patches that together carry every card, in the order to apply
+/// them: the last card's, and before it each earlier card's that no later
+/// one holds.
+fn carrying(cards: &[Card]) -> Vec<PathBuf> {
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
+    let mut keep = Vec::new();
+    for c in cards.iter().rev() {
+        if !c.ask.as_deref().is_some_and(|a| covered.contains(a)) {
+            keep.push(c.patch.clone());
+        }
+        covered.extend(c.holds.iter().map(String::as_str));
+    }
+    keep.reverse();
+    keep
+}
+
+fn list(picks: &[Pick]) -> String {
+    let mut t = String::new();
+    for p in picks {
+        t.push_str(&format!(
+            "  {}  {}  round {} of {}, {}{}\n",
+            p.cell,
+            pose::sha12(&p.sha256),
+            p.round,
+            p.of,
+            match &p.named {
+                Some(n) => format!("named by {n}"),
+                None => "the newest".to_owned(),
+            },
+            if p.already {
+                "; approved with this picture already, so left as it is"
+            } else {
+                ""
+            }
+        ));
+    }
+    t
+}
+
+/// The command on a run folder. With no `approver` it is a dry run: it
+/// lists what it would approve and writes nothing. `root` is the games
+/// checkout, needed with `--land`.
+pub(crate) fn run_on(
+    run: &Path,
+    a: &Approve,
+    approver: Option<&dyn Approver>,
+    root: Option<&Path>,
+) -> Outcome {
+    let refuse = |problems: Vec<String>| {
+        let mut text = String::from("Nothing was approved and nothing was written:\n");
+        for p in &problems {
+            text.push_str(&format!("  {p}\n"));
+        }
+        Outcome {
+            json: json!({"problems": problems, "approved": [], "written": false}),
+            text,
+            exit: 1,
+        }
+    };
+    let picks = match picks(run, a.targets) {
+        Ok(p) => p,
+        Err(problems) => return refuse(problems),
+    };
+    if a.land {
+        let Some(root) = root else {
+            return refuse(vec![
+                "--land: no games checkout was found to apply the patch in (GP_GAMES_DIR)"
+                    .to_owned(),
+            ]);
+        };
+        match staged(root) {
+            Ok(false) => {}
+            Ok(true) => {
+                return refuse(vec![format!(
+                    "--land: {} has staged changes, and the patch is applied to its index. Commit or unstage them first",
+                    root.display()
+                )]);
+            }
+            Err(e) => return refuse(vec![format!("--land: {}: {e:#}", root.display())]),
+        }
+    }
+    let todo = picks.iter().filter(|p| !p.already).count();
+    let mut text = format!(
+        "{} {}: {} to approve, on the owner's word\n",
+        a.game,
+        a.theme,
+        match todo {
+            1 => "1 pose".to_owned(),
+            n => format!("{n} poses"),
+        }
+    );
+    let Some(approver) = approver else {
+        text.push_str(&list(&picks));
+        if a.land {
+            text.push_str(&format!(
+                "would apply the patch in {}{}\n",
+                root.map(|r| r.display().to_string()).unwrap_or_default(),
+                if a.commit.is_some() {
+                    " and commit it there"
+                } else {
+                    ""
+                }
+            ));
+        }
+        text.push_str("dry run: nothing approved, nothing written\n");
+        return Outcome {
+            json: json!({
+                "game": a.game,
+                "theme": a.theme,
+                "picks": picks,
+                "dry_run": true,
+                "written": false,
+            }),
+            text,
+            exit: 0,
+        };
+    };
+    let mut rows = Vec::new();
+    let mut cards = Vec::new();
+    let mut failed = false;
+    for p in &picks {
+        let mut row = json!({"cell": p.cell, "sha256": p.sha256, "round": p.round});
+        let sha = pose::sha12(&p.sha256);
+        if failed {
+            row["state"] = json!("not reached");
+            text.push_str(&format!("  {}  {sha}  not reached\n", p.cell));
+        } else if p.already {
+            row["state"] = json!("already approved");
+            text.push_str(&format!(
+                "  {}  {sha}  approved with this picture already, left as it is\n",
+                p.cell
+            ));
+        } else {
+            match approver.approve(&p.cell, &p.sha256) {
+                Err(e) => {
+                    failed = true;
+                    row["state"] = json!("failed");
+                    row["why"] = json!(e);
+                    text.push_str(&format!("  {}  {sha}  not approved: {e}\n", p.cell));
+                }
+                Ok(v) => {
+                    row["state"] = json!("approved");
+                    let card = &v["repo_card"];
+                    let said = if let Some(patch) = card["patch"].as_str() {
+                        row["patch"] = json!(patch);
+                        cards.push(Card {
+                            ask: card["ask"].as_str().map(str::to_owned),
+                            patch: PathBuf::from(patch),
+                            holds: card["holds"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|h| h.as_str().map(str::to_owned))
+                                .collect(),
+                        });
+                        format!("patch {patch}")
+                    } else if let Some(e) = card["error"].as_str() {
+                        failed = true;
+                        row["card_error"] = json!(e);
+                        format!("and its patch for the games checkout was not made: {e}")
+                    } else if let Some(n) = card["note"].as_str() {
+                        n.to_owned()
+                    } else {
+                        "nothing for the games checkout".to_owned()
+                    };
+                    text.push_str(&format!("  {}  {sha}  approved  {said}\n", p.cell));
+                }
+            }
+        }
+        rows.push(row);
+    }
+    let patches = carrying(&cards);
+    let mut json = json!({
+        "game": a.game,
+        "theme": a.theme,
+        "approved": rows,
+        "patches": patches,
+        "landed": false,
+        "written": true,
+    });
+    match patches.as_slice() {
+        [] => text.push_str("No patch for the games checkout came back.\n"),
+        [one] => text.push_str(&format!(
+            "The patch for the games checkout, with every approval above: {}\n",
+            one.display()
+        )),
+        many => {
+            text.push_str(
+                "The patches for the games checkout, which carry every approval above when applied in this order:\n",
+            );
+            for p in many {
+                text.push_str(&format!("  {}\n", p.display()));
+            }
+        }
+    }
+    if failed {
+        text.push_str(
+            "Stopped at the first that failed. Nothing was applied in the games checkout.\n",
+        );
+        return Outcome {
+            json,
+            text,
+            exit: 1,
+        };
+    }
+    let Some(root) = root.filter(|_| !patches.is_empty()) else {
+        return Outcome {
+            json,
+            text,
+            exit: 0,
+        };
+    };
+    let at = root.display().to_string();
+    if !a.land {
+        text.push_str("To land it in the games checkout (nothing there was changed):\n");
+        for p in &patches {
+            text.push_str(&format!(
+                "  git -C {at} apply --index --binary {}\n",
+                p.display()
+            ));
+        }
+        text.push_str(&format!(
+            "  git -C {at} commit -m \"MESSAGE\"\n  git -C {at} push origin {}\n",
+            branch(root)
+        ));
+        return Outcome {
+            json,
+            text,
+            exit: 0,
+        };
+    }
+    match land(root, &patches, a.commit) {
+        Ok(l) => {
+            text.push_str(&l.text);
+            json["landed"] = json!(true);
+            json["files"] = json!(l.files);
+            json["commit"] = json!(l.commit);
+            json["push"] = json!(l.push);
+            Outcome {
+                json,
+                text,
+                exit: 0,
+            }
+        }
+        Err(e) => {
+            text.push_str(&format!(
+                "The poses are approved in the home. In the games checkout: {e:#}\n"
+            ));
+            json["land_error"] = json!(format!("{e:#}"));
+            Outcome {
+                json,
+                text,
+                exit: 1,
+            }
+        }
+    }
+}
+
+/// The branch the checkout is on, for the push command.
+fn branch(root: &Path) -> String {
+    crate::gate::git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|b| !b.is_empty() && b != "HEAD")
+        .unwrap_or_else(|| "BRANCH".to_owned())
+}
+
+/// What landing did.
+struct Landed {
+    text: String,
+    files: Vec<String>,
+    commit: Option<String>,
+    push: String,
+}
+
+/// Applies the patches to the checkout's index and files, each after
+/// git's own check of it, and commits with `message` when given. It
+/// never pushes.
+fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Landed> {
+    let at = root.display().to_string();
+    for p in patches {
+        let ps = p.to_string_lossy().into_owned();
+        crate::gate::git(root, &["apply", "--check", "--index", "--binary", &ps]).map_err(|e| {
+            anyhow!(
+                "{} does not apply to {at}, and nothing more was applied: {e:#}",
+                p.display()
+            )
+        })?;
+        crate::gate::git(root, &["apply", "--index", "--binary", &ps])?;
+    }
+    let files: Vec<String> = crate::gate::git(root, &["diff", "--cached", "--name-only"])?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut text = format!(
+        "Applied in {at}: {} staged\n",
+        match files.len() {
+            1 => "1 file".to_owned(),
+            n => format!("{n} files"),
+        }
+    );
+    let push = format!("git -C {at} push origin {}", branch(root));
+    let commit = match message {
+        Some(m) => {
+            crate::gate::git(root, &["commit", "-q", "-m", m]).map_err(|e| {
+                anyhow!("the patch is applied and staged, and the commit failed: {e:#}")
+            })?;
+            let sha = crate::gate::git(root, &["rev-parse", "--short", "HEAD"])?;
+            text.push_str(&format!(
+                "Committed {sha} there. Nothing was pushed. To push: {push}\n"
+            ));
+            Some(sha)
+        }
+        None => {
+            text.push_str(&format!(
+                "Not committed. Next: git -C {at} commit -m \"MESSAGE\", then {push}\n"
+            ));
+            None
+        }
+    };
+    Ok(Landed {
+        text,
+        files,
+        commit,
+        push,
+    })
+}
+
+/// `gp theme pose approve`.
+pub(crate) fn run(paths: &Paths, a: &Approve, dry_run: bool) -> Result<Outcome> {
+    for (what, name) in [("game", a.game), ("theme", a.theme)] {
+        if name.is_empty() || pose::safe(name) != name {
+            bail!("{name:?} is no {what}'s name");
+        }
+    }
+    let run = pose::run_dir(&paths.home, a.game, a.theme);
+    if !std::fs::exists(&run).unwrap_or(false) {
+        bail!(
+            "{} is not there: no run of that theme in this home",
+            run.display()
+        );
+    }
+    // The games checkout the game's folder is in, where the patch lands.
+    let root = crate::theme_template::games_root()
+        .map(|r| r.join(a.game))
+        .filter(|d| d.is_dir())
+        .and_then(|d| crate::gate::git(&d, &["rev-parse", "--show-toplevel"]).ok())
+        .map(PathBuf::from);
+    let port = serve_port(&paths.home);
+    if dry_run {
+        let mut o = run_on(&run, a, None, root.as_deref());
+        if port.is_none() {
+            o.text.push_str(&format!(
+                "No gp serve runs for this home ({}): the approvals need one.\n",
+                paths.home.display()
+            ));
+        }
+        return Ok(o);
+    }
+    let Some(port) = port else {
+        bail!(
+            "no gp serve runs for this home ({}), and an approval is entered by the running gp serve: it fits the picture into the theme and makes the patch for the games checkout. Start gp serve and run this again. Nothing was approved",
+            paths.home.display()
+        );
+    };
+    let serve = Serve {
+        port,
+        game: a.game.to_owned(),
+        theme: a.theme.to_owned(),
+    };
+    Ok(run_on(&run, a, Some(&serve), root.as_deref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::mechanic::server::tests::figure;
+
+    const GAME: &str = "agame";
+    const THEME: &str = "alook";
+
+    /// A made-up run under `d`: Y01 with three candidates (the second
+    /// pruned), Y02 with one, and Y03 with none. The candidates' sha256s
+    /// come back, Y01's then Y02's.
+    fn made_up(d: &Path) -> (PathBuf, Vec<String>) {
+        let run = pose::run_dir(&crate::test_paths(d).home, GAME, THEME);
+        std::fs::create_dir_all(run.join("poses")).unwrap();
+        let mut shas = Vec::new();
+        for (i, cell) in ["Y01", "Y01", "Y01", "Y02"].into_iter().enumerate() {
+            let f = d.join(format!("made-{i}.png"));
+            std::fs::write(&f, figure([10 + 40 * i as u8, 200, 10, 255]).png()).unwrap();
+            let made = pose::Made {
+                model: "seedream5.5",
+                credits: 4,
+                outline: Some(0.9),
+                prompt: "Draw him.",
+                refs: vec!["orig".into()],
+            };
+            shas.push(pose::add_candidate(&run, cell, &f, &made).unwrap().sha256);
+        }
+        (run, shas)
+    }
+
+    /// The file of a pose's candidates, one JSON line each.
+    fn lines_of(run: &Path, cell: &str) -> PathBuf {
+        run.join("poses").join(format!("{cell}.candidates.jsonl"))
+    }
+
+    /// The pose open again, as the editor's UNLOCK leaves it.
+    fn unlock(run: &Path, cell: &str) {
+        let mut r = pose::read(run, cell).unwrap();
+        r.approved = false;
+        pose::write(run, &r).unwrap();
+    }
+
+    fn targets(t: &[&str]) -> Vec<String> {
+        t.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn ask<'a>(targets: &'a [String]) -> Approve<'a> {
+        Approve {
+            game: GAME,
+            theme: THEME,
+            targets,
+            land: false,
+            commit: None,
+        }
+    }
+
+    /// Every file under `d` with its bytes, but git's own.
+    fn walk(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![d.to_owned()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n != ".git") {
+                        todo.push(p);
+                    }
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap_or_default()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A stand-in for gp serve: it approves in the run folder as the
+    /// route's last step does, says what it was asked, and replies each
+    /// cell's card from `cards`. A cell in `fails` is refused.
+    struct StandIn<'a> {
+        run: &'a Path,
+        asked: RefCell<Vec<(String, String)>>,
+        cards: Vec<(&'a str, Value)>,
+        fails: Vec<&'a str>,
+    }
+
+    impl<'a> StandIn<'a> {
+        fn new(run: &'a Path) -> Self {
+            StandIn {
+                run,
+                asked: RefCell::new(Vec::new()),
+                cards: Vec::new(),
+                fails: Vec::new(),
+            }
+        }
+    }
+
+    impl Approver for StandIn<'_> {
+        fn approve(&self, cell: &str, sha: &str) -> Result<Value, String> {
+            self.asked
+                .borrow_mut()
+                .push((cell.to_owned(), sha.to_owned()));
+            if self.fails.contains(&cell) {
+                return Err(format!(
+                    "{cell}: gp theme fit --large didn't fit it (HTTP 409)"
+                ));
+            }
+            pose::approve(self.run, cell, Some(sha))?;
+            let card = self
+                .cards
+                .iter()
+                .find(|(c, _)| *c == cell)
+                .map_or(Value::Null, |(_, v)| v.clone());
+            Ok(json!({"cell": cell, "repo_card": card}))
+        }
+    }
+
+    /// A target is a cell, for its newest candidate whose picture is
+    /// there, or CELL=PREFIX for the one candidate whose sha256 starts so.
+    /// Refused, each with its reason and all at once: a cell with no
+    /// candidate, a prefix no candidate has, one that several have, one
+    /// too short or not hex, a pruned candidate named, a cell named
+    /// twice, and a name that is no cell's.
+    #[test]
+    fn a_target_is_the_newest_candidate_or_the_one_its_prefix_names() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let p = picks(&run, &targets(&["Y01", "Y02"])).unwrap();
+        assert_eq!(
+            p.iter()
+                .map(|p| (p.cell.as_str(), p.sha256.as_str(), p.round, p.of))
+                .collect::<Vec<_>>(),
+            [
+                ("Y01", shas[2].as_str(), 3, 3),
+                ("Y02", shas[3].as_str(), 1, 1)
+            ]
+        );
+        assert!(p.iter().all(|p| p.named.is_none() && !p.already));
+
+        // By prefix, in either case: an older candidate.
+        let first = format!("Y01={}", shas[0][..12].to_ascii_uppercase());
+        let p = picks(&run, &targets(&[&first])).unwrap();
+        assert_eq!((p[0].sha256.as_str(), p[0].round), (shas[0].as_str(), 1));
+        assert_eq!(p[0].named.as_deref(), Some(&shas[0][..12]));
+
+        // The newest candidate pruned: the newest whose picture is there.
+        let mut all = pose::candidates(&run, "Y01");
+        all[2].pruned = true;
+        all[1].pruned = true;
+        let lines: Vec<String> = all
+            .iter()
+            .map(|c| serde_json::to_string(c).unwrap())
+            .collect();
+        std::fs::write(lines_of(&run, "Y01"), lines.join("\n") + "\n").unwrap();
+        assert_eq!(pose::candidates(&run, "Y01").len(), 3);
+        let p = picks(&run, &targets(&["Y01"])).unwrap();
+        assert_eq!(p[0].sha256, shas[0]);
+
+        let pruned = format!("Y01={}", &shas[1][..12]);
+        let problems = picks(
+            &run,
+            &targets(&[
+                "Y03",
+                "Y02=0000aaaa",
+                "Y02=abc",
+                "Y02=wxyz12",
+                &pruned,
+                "Y02",
+                "Y02",
+                "a/b",
+            ]),
+        )
+        .unwrap_err();
+        for (i, why) in [
+            "Y03 has no candidate in ",
+            "Y02 has no candidate whose sha256 starts with 0000aaaa: it has ",
+            "Y02=abc: \"abc\" is no sha256 prefix: give its first 4 characters or more",
+            "Y02=wxyz12: \"wxyz12\" is no sha256 prefix",
+            "was pruned, so its picture is gone and it can't be approved",
+            "Y02 is named twice",
+            "\"a/b\" names no cell",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(problems[i].contains(why), "{why}\n{problems:?}");
+        }
+        assert_eq!(problems.len(), 7, "{problems:?}");
+    }
+
+    /// A prefix that two candidates share is refused with both named.
+    #[test]
+    fn a_prefix_two_candidates_share_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, _) = made_up(d.path());
+        // Two candidates whose sha256s start alike, written by hand.
+        let mut all = pose::candidates(&run, "Y01");
+        all[0].sha256 = format!("abcd1{}", &all[0].sha256[5..]);
+        all[2].sha256 = format!("abcd2{}", &all[2].sha256[5..]);
+        let lines: Vec<String> = all
+            .iter()
+            .map(|c| serde_json::to_string(c).unwrap())
+            .collect();
+        std::fs::write(lines_of(&run, "Y01"), lines.join("\n") + "\n").unwrap();
+        let problems = picks(&run, &targets(&["Y01=abcd"])).unwrap_err();
+        assert!(
+            problems[0].contains("Y01: abcd names 2 candidates (abcd1")
+                && problems[0].ends_with("): give more of the sha256"),
+            "{problems:?}"
+        );
+        assert_eq!(
+            picks(&run, &targets(&["Y01=abcd2"])).unwrap()[0].sha256,
+            all[2].sha256
+        );
+    }
+
+    /// A dry run lists each pose with the candidate it would approve and
+    /// writes nothing. A refusal approves nothing: the stand-in is never
+    /// asked. The run approves each pose in the order given with its full
+    /// sha256, leaves a pose approved with that picture as it is, and
+    /// stops at the first approval that fails.
+    #[test]
+    fn approvals_are_entered_in_order_and_a_dry_run_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let before = walk(d.path());
+        let first = format!("Y01={}", &shas[0][..8]);
+        let t = targets(&["Y02", &first]);
+        let a = ask(&t);
+
+        let o = run_on(&run, &a, None, None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(
+            o.text,
+            format!(
+                "agame alook: 2 poses to approve, on the owner's word\n  Y02  {}  round 1 of 1, the newest\n  Y01  {}  round 1 of 3, named by {}\ndry run: nothing approved, nothing written\n",
+                pose::sha12(&shas[3]),
+                pose::sha12(&shas[0]),
+                &shas[0][..8]
+            )
+        );
+        assert_eq!(o.json["picks"][1]["sha256"], json!(shas[0]));
+        assert_eq!(walk(d.path()), before, "a dry run wrote something");
+
+        // A refusal: nothing is asked of gp serve.
+        let serve = StandIn::new(&run);
+        let bad = targets(&["Y02", "Y03"]);
+        let o = run_on(&run, &ask(&bad), Some(&serve), None);
+        assert_eq!(o.exit, 1);
+        assert!(
+            o.text.starts_with(
+                "Nothing was approved and nothing was written:\n  Y03 has no candidate"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(serve.asked.borrow().is_empty());
+        assert_eq!(walk(d.path()), before);
+
+        // The run.
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(
+            *serve.asked.borrow(),
+            [
+                ("Y02".to_owned(), shas[3].clone()),
+                ("Y01".to_owned(), shas[0].clone())
+            ]
+        );
+        for (cell, sha) in [("Y02", &shas[3]), ("Y01", &shas[0])] {
+            let r = pose::read(&run, cell).unwrap();
+            assert!(r.approved && r.picked == *sha, "{cell}");
+            assert!(
+                o.text.contains(&format!(
+                    "  {cell}  {}  approved  nothing for the games checkout\n",
+                    pose::sha12(sha)
+                )),
+                "{}",
+                o.text
+            );
+        }
+        assert!(
+            o.text
+                .ends_with("No patch for the games checkout came back.\n")
+        );
+
+        // Again: Y01's first candidate is approved already, and its
+        // newest is not.
+        let serve = StandIn::new(&run);
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(serve.asked.borrow().is_empty());
+        assert!(
+            o.text
+                .contains("approved with this picture already, left as it is"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["approved"][0]["state"], "already approved");
+
+        // The first failure stops the run.
+        let mut serve = StandIn::new(&run);
+        serve.fails = vec!["Y01"];
+        let t = targets(&["Y01", "Y02"]);
+        unlock(&run, "Y02");
+        let o = run_on(&run, &ask(&t), Some(&serve), None);
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert_eq!(serve.asked.borrow().len(), 1);
+        assert!(
+            o.text
+                .contains("not approved: Y01: gp theme fit --large didn't fit it (HTTP 409)"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("  Y02  "), "{}", o.text);
+        assert_eq!(o.json["approved"][1]["state"], "not reached");
+        assert!(!pose::read(&run, "Y02").unwrap().approved);
+    }
+
+    /// A games checkout in `root` with one commit, and a patch for it
+    /// that adds `name` with `text`.
+    fn checkout(root: &Path) {
+        std::fs::create_dir_all(root).unwrap();
+        let git = |args: &[&str]| crate::gate::git(root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("page.toml"), "game = \"agame\"\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+    }
+
+    /// A patch, kept at `at`, of the checkout's files as they are now
+    /// against its HEAD; the files are then put back.
+    fn patch_of(root: &Path, at: &Path) {
+        let git = |args: &[&str]| crate::gate::git(root, args).unwrap();
+        git(&["add", "-A"]);
+        let diff = crate::mechanic::approve_card::git_bytes(
+            root,
+            &["diff", "--cached", "--binary", "HEAD"],
+        )
+        .unwrap();
+        std::fs::write(at, diff).unwrap();
+        git(&["reset", "-q", "--hard", "HEAD"]);
+    }
+
+    /// The patches gp serve's cards name. The last card holds the first,
+    /// so its patch alone carries both and is the one printed. Without
+    /// --land the games checkout is not touched and the commands are
+    /// printed. With --land a checkout with staged changes refuses the
+    /// call before any approval; a clean one has the patch applied and
+    /// staged; with --commit it is committed there and the push command
+    /// is printed, with nothing pushed. A card no later one holds is
+    /// applied before it.
+    #[test]
+    fn the_patch_lands_in_a_clean_games_checkout_and_is_never_pushed() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let root = d.path().join("games");
+        checkout(&root);
+        let git = |args: &[&str]| crate::gate::git(&root, args).unwrap();
+        // Three patches: Y01's file, both files, and Y02's file alone.
+        let (one, both, two) = (
+            d.path().join("one.patch"),
+            d.path().join("both.patch"),
+            d.path().join("two.patch"),
+        );
+        std::fs::write(root.join("y01.txt"), "pic Y01\n").unwrap();
+        patch_of(&root, &one);
+        std::fs::write(root.join("y01.txt"), "pic Y01\n").unwrap();
+        std::fs::write(root.join("y02.txt"), "pic Y02\n").unwrap();
+        patch_of(&root, &both);
+        std::fs::write(root.join("y02.txt"), "pic Y02\n").unwrap();
+        patch_of(&root, &two);
+        let held = || {
+            let mut s = StandIn::new(&run);
+            s.cards = vec![
+                ("Y01", json!({"ask": "a1", "patch": one, "holds": []})),
+                ("Y02", json!({"ask": "a2", "patch": both, "holds": ["a1"]})),
+            ];
+            s
+        };
+        let t = targets(&["Y01", "Y02"]);
+        let mut a = ask(&t);
+
+        // No --land: the patch and the commands, and the checkout as it was.
+        let serve = held();
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["patches"], json!([both]));
+        for line in [
+            format!(
+                "The patch for the games checkout, with every approval above: {}\n",
+                both.display()
+            ),
+            format!(
+                "  git -C {} apply --index --binary {}\n",
+                root.display(),
+                both.display()
+            ),
+            format!("  git -C {} push origin main\n", root.display()),
+        ] {
+            assert!(o.text.contains(&line), "{line}\n{}", o.text);
+        }
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert_eq!(o.json["landed"], false);
+
+        // --land with something staged: refused before any approval.
+        for cell in ["Y01", "Y02"] {
+            unlock(&run, cell);
+        }
+        std::fs::write(root.join("mine.txt"), "mine\n").unwrap();
+        git(&["add", "mine.txt"]);
+        a.land = true;
+        let serve = held();
+        for approver in [None, Some(&serve as &dyn Approver)] {
+            let o = run_on(&run, &a, approver, Some(&root));
+            assert_eq!(o.exit, 1, "{}", o.text);
+            assert!(
+                o.text
+                    .contains("has staged changes, and the patch is applied to its index"),
+                "{}",
+                o.text
+            );
+        }
+        assert!(serve.asked.borrow().is_empty());
+        assert!(!pose::read(&run, "Y01").unwrap().approved);
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert!(o.text.contains("--land: no games checkout was found"));
+        git(&["reset", "-q", "HEAD", "mine.txt"]);
+        std::fs::remove_file(root.join("mine.txt")).unwrap();
+
+        // The dry run with --land says where, and changes nothing.
+        let o = run_on(&run, &a, None, Some(&root));
+        assert!(
+            o.text
+                .contains(&format!("would apply the patch in {}\n", root.display())),
+            "{}",
+            o.text
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
+
+        // --land: applied and staged, not committed.
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(git(&["status", "--porcelain"]), "A  y01.txt\nA  y02.txt");
+        assert!(
+            o.text.contains(&format!(
+                "Applied in {}: 2 files staged\nNot committed.",
+                root.display()
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["files"], json!(["y01.txt", "y02.txt"]));
+        assert!(o.json["commit"].is_null());
+        git(&["reset", "-q", "--hard", "HEAD"]);
+
+        // --land --commit, with cards of which the last holds no other:
+        // both patches, in order, in one commit; no push.
+        for cell in ["Y01", "Y02"] {
+            unlock(&run, cell);
+        }
+        let mut serve = StandIn::new(&run);
+        serve.cards = vec![
+            ("Y01", json!({"ask": "b1", "patch": one, "holds": []})),
+            ("Y02", json!({"ask": "b2", "patch": two, "holds": []})),
+        ];
+        a.commit = Some("Approve two poses of aguest");
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["patches"], json!([one, two]));
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert_eq!(
+            git(&["log", "-1", "--format=%s"]),
+            "Approve two poses of aguest"
+        );
+        assert_eq!(
+            git(&["show", "--name-only", "--format=", "HEAD"]),
+            "y01.txt\ny02.txt"
+        );
+        let sha = git(&["rev-parse", "--short", "HEAD"]);
+        assert!(
+            o.text.contains(&format!(
+                "Committed {sha} there. Nothing was pushed. To push: git -C {} push origin main\n",
+                root.display()
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(
+            o.json["push"],
+            json!(format!("git -C {} push origin main", root.display()))
+        );
+
+        // A patch that no longer applies: the approvals stand, the
+        // checkout is as it was, and the run says so.
+        for cell in ["Y01", "Y02"] {
+            unlock(&run, cell);
+        }
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text
+                .contains("The poses are approved in the home. In the games checkout: ")
+                && o.text.contains("does not apply to"),
+            "{}",
+            o.text
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert!(pose::read(&run, "Y01").unwrap().approved);
+        let _ = shas;
+    }
+
+    /// With no gp serve for the home the command refuses before it
+    /// approves, and its dry run still lists and says one is needed. A
+    /// home with no run of the theme is refused either way.
+    #[test]
+    fn the_command_needs_a_running_gp_serve() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, _) = made_up(d.path());
+        let paths = crate::test_paths(d.path());
+        let before = walk(d.path());
+        let t = targets(&["Y01"]);
+        let e = format!("{}", run_cmd(&paths, &ask(&t), false).err().unwrap());
+        assert!(
+            e.contains("no gp serve runs for this home")
+                && e.contains("Start gp serve and run this again. Nothing was approved"),
+            "{e}"
+        );
+        assert!(!pose::read(&run, "Y01").is_some_and(|r| r.approved));
+        let o = run_cmd(&paths, &ask(&t), true).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(o.text.contains("  Y01  "), "{}", o.text);
+        assert!(
+            o.text.contains("No gp serve runs for this home"),
+            "{}",
+            o.text
+        );
+        assert_eq!(walk(d.path()), before);
+
+        let other = tempfile::tempdir().unwrap();
+        let e = run_cmd(&crate::test_paths(other.path()), &ask(&t), true)
+            .err()
+            .unwrap();
+        assert!(
+            format!("{e}").contains("no run of that theme in this home"),
+            "{e}"
+        );
+    }
+
+    use super::run as run_cmd;
+}

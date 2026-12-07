@@ -660,6 +660,50 @@ pub enum PoseCmd {
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
     },
+    /// Enter the approvals the owner gave for poses they were shown. The
+    /// command decides nothing and needs the owner's word for every CELL:
+    /// it enters approvals, as the pose editor's APPROVE does when the
+    /// owner presses it. Each CELL is approved with its newest candidate
+    /// whose picture is there, and CELL=SHAPREFIX with the one candidate
+    /// whose sha256 starts so (4 characters or more). All are resolved
+    /// first: a cell with no candidate, a prefix that names none or
+    /// several, or a cell named twice refuses the call with nothing
+    /// approved. Then each is approved in the order given through the
+    /// running gp serve's approve route, which pastes the picture, fits
+    /// it into the theme, records the pick and makes a patch for the
+    /// games checkout. It needs a gp serve running for the home and stops
+    /// before approving when none runs. A pose approved with that picture
+    /// already is left as it is, and the first approval that fails stops
+    /// the run. It prints each cell, its sha256 and what happened, then
+    /// the patch that carries every approval of the call (a later
+    /// approval's patch holds the earlier ones; where one does not, the
+    /// patches in the order to apply). With --land the patch is applied
+    /// in the games checkout with git apply --index, after git's own
+    /// check of it; a checkout with staged changes refuses the call
+    /// before any approval. With --land --commit MESSAGE it is committed
+    /// there. Nothing is ever pushed: the push command is printed.
+    Approve {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
+        theme: String,
+        /// Each pose the owner approved: CELL for its newest candidate,
+        /// or CELL=SHAPREFIX for the candidate the owner named.
+        #[arg(required = true, value_name = "CELL[=SHAPREFIX]")]
+        cells: Vec<String>,
+        /// Apply the approvals' patch in the games checkout (git apply
+        /// --index). Refused when the checkout has staged changes.
+        #[arg(long)]
+        land: bool,
+        /// With --land: commit the applied patch in the games checkout
+        /// with this message. It does not push.
+        #[arg(long, value_name = "MESSAGE", requires = "land")]
+        commit: Option<String>,
+        /// List each pose with the candidate it would approve; approve
+        /// and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Write the hint sheet a pose's picked picture makes: its whole
     /// figure on the pose's own ground (magenta, or its character's
     /// `ground`), large, over eight swatches of its main colours. It is
@@ -1453,6 +1497,24 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             };
             crate::theme_pose_make::run(paths, &make, *dry_run, *yes)
         }
+        PoseCmd::Approve {
+            game,
+            theme,
+            cells,
+            land,
+            commit,
+            dry_run,
+        } => crate::theme_pose_approve::run(
+            paths,
+            &crate::theme_pose_approve::Approve {
+                game,
+                theme,
+                targets: cells,
+                land: *land,
+                commit: commit.as_deref(),
+            },
+            *dry_run,
+        ),
         PoseCmd::Hint {
             game,
             theme,

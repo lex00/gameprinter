@@ -880,14 +880,19 @@ pub(crate) trait Editor: Sync {
 }
 
 /// The running gp serve of the home, over HTTP on this machine.
-struct Serve {
-    port: u16,
-    game: String,
-    theme: String,
+pub(crate) struct Serve {
+    pub port: u16,
+    pub game: String,
+    pub theme: String,
 }
 
 impl Serve {
-    fn call(&self, method: &str, rest: &str, body: Option<&Value>) -> Result<Value, String> {
+    pub(crate) fn call(
+        &self,
+        method: &str,
+        rest: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
         let path = format!(
             "/mechanic/{}/api/poses/{rest}?look={}",
             self.game, self.theme
@@ -950,7 +955,7 @@ impl Editor for Serve {
 
 /// The port of the gp serve that runs for the home, when one does: the
 /// one whose heartbeat is fresh, by the file it keeps of itself.
-fn serve_port(home: &Path) -> Option<u16> {
+pub(crate) fn serve_port(home: &Path) -> Option<u16> {
     let pid = crate::serve::other_server(
         &crate::trouble::beats(home),
         u64::from(std::process::id()),
