@@ -171,6 +171,29 @@ fn a_short_run_counts_and_small_facts_do_not() {
     assert!(m.is_empty(), "{m:?}");
 }
 
+/// A record kept line by line says the same few counters on every line (a
+/// ledger of paid calls: the attempt, the credits, the sum spent). Where
+/// the ROM happens to hold that short unit over and over, the lines are
+/// no copy of it: the unit is as long as the shortest run that counts,
+/// and saying it again adds nothing (GitHub issue 227).
+#[test]
+fn one_short_unit_said_over_and_over_is_too_regular() {
+    let mut rom = made_up_rom();
+    for k in 0..4 {
+        rom[16 + 0x900 + 4 * k..16 + 0x900 + 4 * k + 4].copy_from_slice(&[0, 4, 0xF0, 0x18]);
+    }
+    let line = "{\"event\":\"submitting\",\"attempt\":0,\"credits_est\":4,\"spent\":6384}\n";
+    let m = matches(&line.repeat(4), &rom);
+    assert!(m.is_empty(), "{m:?}");
+    assert!(rom_match::regular(&[
+        0, 4, 0xF0, 0x18, 0, 4, 0xF0, 0x18, 0, 4, 0xF0, 0x18
+    ]));
+    assert!(
+        !rom_match::regular(&[11, 12, 13, 21, 22, 11, 12, 13, 21, 22]),
+        "a unit of five is long enough to count"
+    );
+}
+
 #[test]
 fn a_reordered_table_is_found() {
     let rom = made_up_rom();

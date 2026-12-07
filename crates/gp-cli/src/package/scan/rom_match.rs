@@ -315,9 +315,21 @@ pub fn block(w: &[u8]) -> bool {
     v.len() >= 2 && usize::from(v[v.len() - 1] - v[0]) < v.len() + 1
 }
 
+/// Whether a window is one unit of at most [`MIN_RUN`] values said over
+/// again, from any value of the unit on and not always to its end.
+pub fn repeated(w: &[u8]) -> bool {
+    (1..=MIN_RUN).any(|p| w.len() > p && w.iter().zip(&w[p..]).all(|(a, b)| a == b))
+}
+
 /// Whether a window is too regular to say where it came from: fewer than
-/// 3 distinct values, or one step repeated (a ramp).
+/// 3 distinct values, one step repeated (a ramp), or one short unit of at
+/// most [`MIN_RUN`] values said over and over (a record's counters, the
+/// same on every line: it says no more than the unit does, and the unit
+/// alone is too short to count).
 pub fn regular(w: &[u8]) -> bool {
+    if repeated(w) {
+        return true;
+    }
     let mut seen = [false; 256];
     let mut distinct = 0;
     for &b in w {
@@ -391,6 +403,22 @@ pub fn exact(stream: &Stream, how: &'static str, rom: &RomIndex, tries: f64, out
             // with gaps is still a ramp.
             let spanned: Vec<u8> = s[i..si].iter().filter_map(|x| x.map(|x| x.0)).collect();
             if len < MIN_RUN || regular(&matched) || regular(&spanned) || block(&matched) {
+                continue;
+            }
+            // The run is a short unit the text says again right before or
+            // right after it: one of the unit's turns, and no longer run.
+            let value = |x: &Option<(u8, usize)>| x.map(|x| x.0);
+            let mut before: Vec<u8> = s[..i]
+                .iter()
+                .rev()
+                .filter_map(value)
+                .take(MIN_RUN)
+                .collect();
+            before.reverse();
+            before.extend(&spanned);
+            let mut after = spanned.clone();
+            after.extend(s[si..].iter().filter_map(value).take(MIN_RUN));
+            if repeated(&before) || repeated(&after) {
                 continue;
             }
             let ln_e = rom.ln_r() + ln_p + tries.ln();
