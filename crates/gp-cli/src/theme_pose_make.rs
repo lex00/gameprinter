@@ -128,6 +128,10 @@ pub(crate) struct Make<'a> {
     /// The ground his poses are sent and drawn on, kept on his layer
     /// (`layers::GROUNDS`).
     pub ground: Option<&'a str>,
+    /// Make approved poses of the spec again: each is opened as the
+    /// editor's UNLOCK opens it (its history and the theme's picture stay
+    /// until another is approved). The owner's word only.
+    pub redo: bool,
     /// The theme folder APPROVE fits the poses into, when the screen
     /// offers the theme; else the theme the run names.
     pub copy: Option<&'a Path>,
@@ -424,7 +428,11 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
                 Err(e) => p.problems.push(e),
             }
         }
-        let rec = pose::read(run, cell);
+        // An approved pose is locked, unless the call says to redo it.
+        let rec = pose::read(run, cell).map(|mut r| {
+            r.approved &= !m.redo;
+            r
+        });
         // A cell that is another character's pose stays his: making it as
         // this one would move its record over (GitHub issue 144: AD05,
         // bluehoop's, made again as redhoop by mistake, was then shown and
@@ -571,6 +579,12 @@ fn write(run: &Path, m: &Make, plan: &Plan) -> Result<(), String> {
         layers::set_ground(run, m.character, g)?;
     }
     for c in &plan.cells {
+        if m.redo
+            && let Some(mut r) = pose::read(run, &c.cell).filter(|r| r.approved)
+        {
+            r.approved = false;
+            pose::write(run, &r)?;
+        }
         layers::set_own(run, &c.cell, &c.own)?;
         editor::pose_refs_change(run, &c.cell, &json!({"outline": true, "look": c.look}))?;
     }

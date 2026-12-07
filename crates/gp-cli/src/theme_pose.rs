@@ -38,6 +38,7 @@
 //! commands that land the change. `figure-box`, `prune` and `show` work
 //! in the home, on candidates and poses that are not approved.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
@@ -487,6 +488,21 @@ pub enum PoseCmd {
         /// `{ground}`. GitHub issue 223.
         #[arg(long, value_name = "NAME")]
         ground: Option<String>,
+        /// Make approved poses of the spec again. Each is opened as the
+        /// editor's UNLOCK opens it: its history and the theme's picture
+        /// stay until the owner approves another. Only on the owner's
+        /// word: an approved pose is their pick.
+        #[arg(long)]
+        redo: bool,
+        /// The whole character in one run: make CELL of the spec first,
+        /// keep its picture as the character's look, then make every
+        /// other pose of the spec with it as `@look` (its hint sheet when
+        /// the theme's `look_sheet` is on). The owner then looks once, at
+        /// the whole character's sheet. If CELL's call fails, nothing
+        /// else is made. Each later pose costs one more credit for the
+        /// reference than the plan's estimate says.
+        #[arg(long, value_name = "CELL", conflicts_with = "look")]
+        look_first: Option<String>,
         /// Print the plan and the first prompt; write and send nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1332,31 +1348,93 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             scene,
             bank,
             ground,
+            redo,
+            look_first,
             dry_run,
             yes,
         } => {
             let text = std::fs::read_to_string(spec)
                 .map_err(|e| anyhow!("reading the spec {}: {e}", spec.display()))?;
             let spec = crate::theme_pose_make::spec_of(&text)?;
-            crate::theme_pose_make::run(
+            let make = crate::theme_pose_make::Make {
+                game,
+                theme,
+                character,
+                describe: describe.as_deref(),
+                look_features: look_features.as_deref(),
+                spec: &spec,
+                look: look.as_deref(),
+                scene: scene.as_deref(),
+                bank: *bank,
+                ground: ground.as_deref(),
+                redo: *redo,
+                copy: None,
+                board: None,
+            };
+            let Some(first) = look_first else {
+                return crate::theme_pose_make::run(paths, &make, *dry_run, *yes);
+            };
+            if !spec.contains_key(first) {
+                bail!("--look-first {first}: the spec has no such cell");
+            }
+            if *dry_run {
+                let mut o = crate::theme_pose_make::run(paths, &make, true, *yes)?;
+                o.text.push_str(&format!(
+                    "--look-first: {first} is made first and kept as {character}'s look; the other {} then send it as @look, one credit more each than the estimate above\n",
+                    spec.len() - 1
+                ));
+                return Ok(o);
+            }
+            // The first pose alone, with no look; then its picture is the
+            // character's look and the rest send it.
+            let one: BTreeMap<_, _> = spec
+                .iter()
+                .filter(|(c, _)| *c == first)
+                .map(|(c, s)| (c.clone(), s.clone()))
+                .collect();
+            let rest: BTreeMap<_, _> = spec
+                .iter()
+                .filter(|(c, _)| *c != first)
+                .map(|(c, s)| (c.clone(), s.clone()))
+                .collect();
+            let run = run_of(paths, game, theme, None)?;
+            // A look kept from before would go with the first pose.
+            let _ = gp_mcp::layers::set_look(&run, first, false);
+            let mut o = crate::theme_pose_make::run(
+                paths,
+                &crate::theme_pose_make::Make { spec: &one, ..make },
+                false,
+                *yes,
+            )?;
+            if o.exit != 0 || rest.is_empty() {
+                return Ok(o);
+            }
+            if crate::mechanic::server::picked_picture(&run, first).is_none() {
+                o.text.push_str(&format!(
+                    "{first} has no picture, so no look: the rest was not made\n"
+                ));
+                o.exit = 1;
+                return Ok(o);
+            }
+            gp_mcp::layers::set_look(&run, first, true).map_err(|e| anyhow!(e))?;
+            o.text.push_str(&format!(
+                "kept {first} as {character}'s look: the other {} send it as @look\n",
+                rest.len()
+            ));
+            let more = crate::theme_pose_make::run(
                 paths,
                 &crate::theme_pose_make::Make {
-                    game,
-                    theme,
-                    character,
-                    describe: describe.as_deref(),
-                    look_features: look_features.as_deref(),
-                    spec: &spec,
-                    look: look.as_deref(),
-                    scene: scene.as_deref(),
-                    bank: *bank,
-                    ground: ground.as_deref(),
-                    copy: None,
-                    board: None,
+                    spec: &rest,
+                    describe: None,
+                    ..make
                 },
-                *dry_run,
-                *yes,
-            )
+                false,
+                true,
+            )?;
+            o.text.push_str(&more.text);
+            o.json = serde_json::json!({"first": o.json, "rest": more.json});
+            o.exit = more.exit;
+            Ok(o)
         }
         PoseCmd::Hint {
             game,

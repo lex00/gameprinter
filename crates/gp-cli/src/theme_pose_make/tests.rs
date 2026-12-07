@@ -163,6 +163,7 @@ fn make<'a>(spec: &'a BTreeMap<String, CellSpec>) -> Make<'a> {
         scene: None,
         bank: None,
         ground: None,
+        redo: false,
         copy: None,
         board: None,
     }
