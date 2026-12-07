@@ -317,12 +317,21 @@ fn larger_sheets(
     poses: &[Pose],
     scale: u32,
 ) -> Result<(String, BTreeMap<String, u32>)> {
+    let cells: BTreeSet<&str> = poses.iter().map(|p| p.cell.as_str()).collect();
+    larger_sheets_of(run, &cells, scale)
+}
+
+/// [`larger_sheets`] for the cells named.
+fn larger_sheets_of(
+    run: &Path,
+    cells: &BTreeSet<&str>,
+    scale: u32,
+) -> Result<(String, BTreeMap<String, u32>)> {
     let f = pose::real(&run.join("sheets").join(crate::theme_sheet::SHEETS_FILE));
     let mut v: Value = serde_json::from_str(
         &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
     )
     .with_context(|| format!("{}", f.display()))?;
-    let cells: BTreeSet<&str> = poses.iter().map(|p| p.cell.as_str()).collect();
     let mut times = BTreeMap::new();
     let num = |v: &Value| v.as_f64().unwrap_or(0.0);
     for s in v["sheets"].as_array_mut().into_iter().flatten() {
@@ -373,6 +382,110 @@ fn larger_sheets(
         }
     }
     Ok((v.to_string(), times))
+}
+
+/// The sheets folder an approval fits one pose from when the theme is drawn
+/// at more pixels a game pixel than the pose's sheet (GitHub issue 228): a
+/// temporary copy of the run's sheets plan with that sheet made larger by a
+/// whole number, as [`larger_sheets`] makes it, the sheet empty but for
+/// `picture` pasted into the pose's cell, the cell's enhance record and the
+/// run's make-again list beside it. None when the sheet is drawn at the
+/// theme's scale or over, or the pose keeps no frame: the fit then reads the
+/// run's own sheets, as before. The run's sheets are not changed here.
+pub(crate) fn sheets_at_scale(
+    run: &Path,
+    cell: &str,
+    picture: &Path,
+    scale: u32,
+) -> Result<Option<tempfile::TempDir>> {
+    let cells = BTreeSet::from([cell]);
+    let (text, times) = larger_sheets_of(run, &cells, scale)?;
+    let run_sheets = run.join("sheets");
+    let manifest = crate::theme_sheet::Manifest::load(&run_sheets)?;
+    let Some(s) = manifest
+        .sheets
+        .iter()
+        .find(|s| s.cells.iter().any(|c| c.cell == cell))
+    else {
+        return Ok(None);
+    };
+    let k = times.get(&s.id).copied().unwrap_or(1);
+    if k <= 1 {
+        return Ok(None);
+    }
+    let Some(mut paste) = crate::theme_generate::paste_of(run, cell) else {
+        return Ok(None);
+    };
+    let work = tempfile::tempdir().context("a temporary folder for the sheet")?;
+    let sheets = work.path().join("sheets");
+    fs::create_dir_all(sheets.join("cells"))?;
+    fs::write(sheets.join(crate::theme_sheet::SHEETS_FILE), text)?;
+    let record = format!("{cell}.enhanced.json");
+    if run_sheets.join("cells").join(&record).is_file() {
+        fs::copy(
+            run_sheets.join("cells").join(&record),
+            sheets.join("cells").join(&record),
+        )?;
+    }
+    let again = pose::real(&run_sheets.join(crate::theme_fit_large::MAKE_AGAIN));
+    if again.is_file() {
+        fs::copy(&again, sheets.join(crate::theme_fit_large::MAKE_AGAIN))?;
+    }
+    let sheet = sheets.join(&s.out);
+    if let Some(d) = sheet.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let mut blank = Rgba::new(s.size[0] * k, s.size[1] * k);
+    blank.pixels.fill([255, 0, 255, 255]);
+    fs::write(&sheet, blank.png())?;
+    paste.sheet.clone_from(&sheet);
+    crate::theme_generate::paste(picture, &paste)
+        .with_context(|| format!("pasting {cell}'s picture into the larger sheet"))?;
+    Ok(Some(work))
+}
+
+/// After a fit from [`sheets_at_scale`]'s folder: the theme's record names
+/// the run's sheets again (`was` is its `sheets` line before the fit, else
+/// the run's own), and the run keeps the make-again list the fit wrote.
+pub(crate) fn after_fit_at_scale(run: &Path, sheets: &Path, theme: &Path, was: Option<&str>) {
+    let rec = theme.join(MADE_FROM);
+    if let Ok(now) = fs::read_to_string(&rec) {
+        let line = was.map_or_else(
+            || {
+                format!(
+                    "sheets {}",
+                    run.join("sheets")
+                        .join(crate::theme_sheet::SHEETS_FILE)
+                        .display()
+                )
+            },
+            str::to_owned,
+        );
+        let mut out = String::new();
+        for l in now.lines() {
+            let _ = writeln!(out, "{}", if l.starts_with("sheets ") { &line } else { l });
+        }
+        let _ = fs::write(&rec, out);
+    }
+    let again = sheets.join(crate::theme_fit_large::MAKE_AGAIN);
+    if again.is_file() {
+        let _ = fs::copy(
+            &again,
+            pose::real(&run.join("sheets").join(crate::theme_fit_large::MAKE_AGAIN)),
+        );
+    }
+}
+
+/// The `scale` line of the theme in `theme` (THEME/theme/art.txt, or
+/// THEME/art.txt).
+pub(crate) fn theme_scale(theme: &Path) -> Option<u32> {
+    let t = theme.join("theme").join("art.txt");
+    let f = if t.is_file() {
+        t
+    } else {
+        theme.join("art.txt")
+    };
+    scale_of(&fs::read_to_string(f).ok()?)
 }
 
 /// Every file below `dir`, by its path from it with `/` between.

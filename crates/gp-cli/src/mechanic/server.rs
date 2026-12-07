@@ -4797,11 +4797,35 @@ fn pose_approve(
         if let Some((a, out, sheets)) = target {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let before = super::approve_card::Before::of(out);
+            // A theme drawn at more pixels a game pixel than the pose's
+            // sheet is fitted from a larger copy of that sheet with the
+            // candidate pasted whole, so the picture keeps the detail the
+            // run's sheet has no room for (GitHub issue 228: a pose of a
+            // sheet at 3 approved into a theme at 8). The run's sheet
+            // above is its record all the same.
+            let larger = match crate::theme_refit::theme_scale(out) {
+                Some(scale) => crate::theme_refit::sheets_at_scale(
+                    run,
+                    cell,
+                    &pose::picture(run, cell, &c.sha256),
+                    scale,
+                )
+                .map_err(|e| format!("{cell}: a sheet at the theme's scale: {e:#}"))?,
+                None => None,
+            };
+            let larger_sheets = larger.as_ref().map(|d| d.path().join("sheets"));
+            let sheets_line = larger.as_ref().and_then(|_| {
+                fs::read_to_string(art_dir(out).join(crate::theme_fit_large::MADE_FROM))
+                    .ok()?
+                    .lines()
+                    .find(|l| l.starts_with("sheets "))
+                    .map(str::to_owned)
+            });
             let o = std::process::Command::new(exe)
                 .args(["theme", "fit"])
                 .arg(&a.game)
                 .arg("--sheets")
-                .arg(sheets)
+                .arg(larger_sheets.as_deref().unwrap_or(sheets))
                 .arg("--large")
                 .arg("-o")
                 .arg(out)
@@ -4817,6 +4841,14 @@ fn pose_approve(
                     "{cell}: gp theme fit --large didn't fit it, so it isn't approved: {}",
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
+            }
+            if let Some(from) = &larger_sheets {
+                crate::theme_refit::after_fit_at_scale(
+                    run,
+                    from,
+                    &art_dir(out),
+                    sheets_line.as_deref(),
+                );
             }
             if bank.is_none()
                 && let Some(b) = banks

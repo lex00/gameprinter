@@ -391,7 +391,9 @@ gp theme refit tapper last-call --scale 8 -o ~/.gameprinter/work/themes/last-cal
 
 What it leaves for later: a picture a script step makes (the script counts in its own pixels), a room and its pieces, and a pose that is not approved. Each is in the list with its reason. A FOLDER under `$GP_HOME/work/themes/` is in the page's PICTURES picker by its folder's name on the next load, with no publish (`screen.html?pictures=NAME&view=solo`): the page finds the theme copies again on every request. A FOLDER anywhere else is staged with `gp theme look stage`, which puts it under its package's name, the theme's own, in place of the theme's copy until `--off`.
 
-The tests are `theme_refit::tests`: a made-up run whose two approved poses are fitted under their banks at scale 4 with the run, the theme and its source byte for byte as they were, a pose that is not approved, each refusal, the dry run, and a record's sizes.
+An approval made after the theme is at the new scale fits at it: APPROVE and `gp theme pose approve` run the fit with no `--scale`, and the fit reads the `scale` line of the theme it writes. Where the pose's sheet is drawn at fewer pixels a game pixel than the theme, the approval fits from a larger copy of that sheet in a temporary folder with the candidate pasted whole (`theme_refit::sheets_at_scale`), as the refit does, so the picture keeps its detail. The run's own sheet still gets the candidate at the sheet's size, the theme's record still names the run's sheets, and the run keeps the make-again list.
+
+The tests are `theme_refit::tests`: a made-up run whose two approved poses are fitted under their banks at scale 4 with the run, the theme and its source byte for byte as they were, a pose that is not approved, each refusal, the dry run, a record's sizes, and an approval's fit of a pose from a sheet at 1 into a theme at 4.
 
 ### An item held in a figure
 

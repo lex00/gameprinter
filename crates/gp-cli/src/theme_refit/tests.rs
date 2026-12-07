@@ -599,3 +599,67 @@ fn a_records_sizes_grow_by_the_ratio_or_it_says_why_not() {
     assert!(sprite_line("timed sprite-a-01 0 2"));
     assert!(!sprite_line("#+ room_fill 3"));
 }
+
+/// GitHub issue 228: an approval into a theme drawn at more pixels a game
+/// pixel than the pose's sheet fits from a larger copy of that sheet, so
+/// the picture keeps the detail of its pick; the theme's record names the
+/// run's sheets all the same, and a sheet at the theme's scale has no copy.
+#[test]
+fn an_approval_at_a_larger_scale_fits_from_a_larger_sheet() {
+    let w = world();
+    let a = asked(&w, &w.out, 4, false);
+    let p = places(&w.paths, &a).unwrap();
+    let big = w.out.join("big");
+    copy_tree(&w.theme, &big).unwrap();
+    let art = big.join("theme").join("art.txt");
+    fs::write(&art, with_scale(&fs::read_to_string(&art).unwrap(), 4)).unwrap();
+    assert_eq!(theme_scale(&big), Some(4));
+    let sha = pose::read(&w.run, "A01").unwrap().picked;
+    let pick = pose::picture(&w.run, "A01", &sha);
+    let was = snapshot(&w.run);
+
+    // The sheet is drawn at 1, the theme at 1: the run's own sheets do.
+    assert!(sheets_at_scale(&w.run, "A01", &pick, 1).unwrap().is_none());
+
+    let d = sheets_at_scale(&w.run, "A01", &pick, 4).unwrap().unwrap();
+    let sheets = d.path().join("sheets");
+    let m = Manifest::load(&sheets).unwrap();
+    assert_eq!((m.sheets[0].scale, m.sheets[0].size), (4, [256, 128]));
+    let line = fs::read_to_string(big.join("theme").join(MADE_FROM))
+        .unwrap()
+        .lines()
+        .find(|l| l.starts_with("sheets "))
+        .map(str::to_owned);
+    crate::theme_fit_large::fit_large(
+        &p.game,
+        &sheets,
+        &big,
+        None,
+        None,
+        crate::theme_fit_large::FitBy::default(),
+        Some(1),
+        &["A01".to_owned()],
+        None,
+        None,
+        None,
+        &w.paths,
+    )
+    .unwrap();
+    after_fit_at_scale(&w.run, &sheets, &big.join("theme"), line.as_deref());
+    let pic = Rgba::load(&big.join("theme/art/sprite-player-02-bank1.png")).unwrap();
+    assert_eq!([pic.width, pic.height], [128, 128]);
+    assert_eq!(pic.get(30, 30), GREEN);
+    assert_eq!(pic.get(63, 63), RED, "the detail of the pick is lost");
+    let made = fs::read_to_string(big.join("theme").join(MADE_FROM)).unwrap();
+    let sheets_line = made.lines().find(|l| l.starts_with("sheets ")).unwrap();
+    assert!(
+        !sheets_line.contains(&d.path().display().to_string()),
+        "the record names the temporary sheets: {sheets_line}"
+    );
+    // The run is as it was but for the make-again list the fit keeps.
+    let mut now = snapshot(&w.run);
+    now.retain(|f, _| !f.ends_with(crate::theme_fit_large::MAKE_AGAIN));
+    let mut was = was;
+    was.retain(|f, _| !f.ends_with(crate::theme_fit_large::MAKE_AGAIN));
+    assert_eq!(now, was, "the run changed");
+}
