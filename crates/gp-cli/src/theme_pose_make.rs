@@ -154,6 +154,11 @@ pub(crate) struct Planned {
     pub bank: Option<u8>,
     /// Why the pose can't be made as it stands.
     pub problems: Vec<String>,
+    /// What to look at before paying, that stops nothing: words that name
+    /// something out of the picture, and what the original's white pen
+    /// allows of eyes and teeth (GitHub issue 224).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     #[serde(skip)]
     pub prompt: String,
     #[serde(skip)]
@@ -398,6 +403,7 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             credits,
             bank: None,
             problems: Vec::new(),
+            notes: Vec::new(),
             prompt: String::new(),
             own: layers::Own::default(),
         };
@@ -466,6 +472,16 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             scene,
             character: Some(m.character.to_owned()),
         };
+        p.notes
+            .extend(crate::theme_pose_facts::out_of_frame(&format!(
+                "{} {}",
+                s.pose, s.extra
+            )));
+        p.notes.extend(
+            editor::pose_thumb(run, cell)
+                .and_then(|b| gp_theme::pix::Rgba::from_png(&b).ok())
+                .and_then(|i| crate::theme_pose_facts::whites(&i)),
+        );
         let want = wanted(p.look.as_deref());
         p.refs = editor::pose_sent_set(run, cell, Some((true, p.look.as_deref())));
         p.credits = credits + rw::reference_credits(&model, p.refs.len());
@@ -999,6 +1015,14 @@ pub(crate) fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
                 c.cell, c.prompt
             ));
             json["first_prompt"] = json!({"cell": c.cell, "prompt": c.prompt});
+        }
+        if plan.cells.iter().any(|c| !c.notes.is_empty()) {
+            text.push_str("To check against each original before paying (these stop nothing):\n");
+            for c in &plan.cells {
+                for n in &c.notes {
+                    text.push_str(&format!("  {}: {n}\n", c.cell));
+                }
+            }
         }
         if !problems.is_empty() {
             text.push_str("Problems, and no paid run starts until they are fixed:\n");
