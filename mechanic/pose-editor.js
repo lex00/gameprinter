@@ -1229,11 +1229,11 @@ function castBox(v) {
   const g = document.createElement("select");
   g.id = "pose-ground";
   g.className = "field sends";
-  g.title = `The flat colour ${c.name}'s poses are sent and drawn on. Use one far from ${c.name}'s own colours: green for a purple or pink character`;
+  g.title = `The flat background colour behind ${c.name} in the picture sent and the picture made. It is cut away afterwards and is not ${c.name}'s own colour. Use one far from ${c.name}'s colours: green for a purple or pink character`;
   for (const n of c.grounds) g.append(new Option(n, n));
   g.value = c.ground;
-  g.addEventListener("change", () => void send({ ground: g.value }, `${c.name}'s poses are sent on ${g.value} from the next call`));
-  gl.append("GROUND: ", g);
+  g.addEventListener("change", () => void send({ ground: g.value }, `${c.name}'s poses are sent on a ${g.value} background from the next call`));
+  gl.append("BACKGROUND (cut away after): ", g);
   foot.append(gl);
   box.append(foot);
 }
