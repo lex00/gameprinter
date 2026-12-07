@@ -92,6 +92,12 @@ pub struct Theme {
     /// One text per reference, by its tag, sent when the call sends it.
     #[serde(default)]
     pub refs: BTreeMap<String, String>,
+    /// Whether a pose's `@outline` is a guide: the figure's shape in grey
+    /// with the original's own dark lines inside it, in place of the flat
+    /// black shape (GitHub issue 221). The theme's `refs.outline` sentence
+    /// is the theme's own and should say which it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outline_lines: bool,
 }
 
 /// `prompts/scenes/NAME.toml`: a scene's framing.

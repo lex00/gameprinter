@@ -420,6 +420,7 @@ fn a_parts_original_is_made_again_and_proved_by_hash_from_the_line_that_made_it(
         model: "seedream5.5",
         ratio: None,
         enlarge: true,
+        lines: false,
     };
     let sent = sent_pictures(&raw, &sending);
     let made = refs::made_of(&sent, &sending, &parts, None, Some(lines), Some(4));

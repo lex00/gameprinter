@@ -5506,6 +5506,7 @@ pub(crate) mod tests {
                         gray: false,
                         ratio: "1:1".into(),
                         enlarge: true,
+                        lines: false,
                         figure_box: None,
                         rules: None,
                         gp: String::new(),

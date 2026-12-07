@@ -70,6 +70,11 @@ pub(crate) struct Made {
     pub ratio: String,
     /// Whether the two were enlarged to the output's size.
     pub enlarge: bool,
+    /// Whether the outline is a guide, the shape in grey with the
+    /// original's dark lines inside (`Sending::lines`). Not written when
+    /// it is the flat black shape, as every line before it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lines: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure_box: Option<[u32; 4]>,
     /// The theme's cut rules the piece was drawn through, as lines of an
@@ -139,6 +144,7 @@ pub(crate) fn made_of(
         gray: how.gray,
         ratio: sent.ratio.clone(),
         enlarge: how.enlarge,
+        lines: how.lines,
         figure_box: how.figure_box,
         rules,
         gp: pose::GP_VERSION.to_owned(),
@@ -426,6 +432,7 @@ struct Steps {
     gray: bool,
     ratio: String,
     enlarge: bool,
+    lines: bool,
     recorded: bool,
     rules: String,
     sheet: String,
@@ -471,6 +478,7 @@ fn try_steps(raw: &Rgba, piece_k: u32, w: &Wanted, s: &Steps, found: &mut Found)
                 model: "",
                 ratio: Some(&s.ratio),
                 enlarge: s.enlarge,
+                lines: s.lines,
             },
         );
         let got = |img: &Rgba, figure_box| Got {
@@ -584,6 +592,7 @@ fn by_lines(plan: &Plan, cell: &str, w: &Wanted, draw: &Draw, scratch: &Path, fo
                         gray: m.gray,
                         ratio: m.ratio.clone(),
                         enlarge: m.enlarge,
+                        lines: m.lines,
                         recorded: true,
                         rules: if rules.is_some() { "recorded" } else { "none" }.to_owned(),
                         sheet: sheet_word(sheet.as_ref()),
@@ -663,23 +672,27 @@ fn by_trying(
                 for &rotate in &plan.rotates {
                     for &gray in &plan.grays {
                         for ratio in &ratios {
-                            try_steps(
-                                &raw,
-                                piece_k,
-                                w,
-                                &Steps {
-                                    rotate,
-                                    gray,
-                                    ratio: ratio.clone(),
-                                    enlarge: true,
-                                    recorded: false,
-                                    rules: word.clone(),
-                                    sheet: sheet_word(sheet.as_ref()),
-                                },
-                                found,
-                            );
-                            if all_found(w, found) {
-                                return Ok(());
+                            // The flat black shape, then the guide.
+                            for lines in [false, true] {
+                                try_steps(
+                                    &raw,
+                                    piece_k,
+                                    w,
+                                    &Steps {
+                                        rotate,
+                                        gray,
+                                        ratio: ratio.clone(),
+                                        enlarge: true,
+                                        lines,
+                                        recorded: false,
+                                        rules: word.clone(),
+                                        sheet: sheet_word(sheet.as_ref()),
+                                    },
+                                    found,
+                                );
+                                if all_found(w, found) {
+                                    return Ok(());
+                                }
                             }
                         }
                     }
@@ -1097,6 +1110,7 @@ mod tests {
             model: "",
             ratio: Some(ratio),
             enlarge: true,
+            lines: false,
         }
     }
 
@@ -1414,6 +1428,7 @@ mod tests {
             model: "seedream5.5",
             ratio: None,
             enlarge: true,
+            lines: false,
         };
         let sent = sent_pictures(&raw, &sending);
         let made = made_of(&sent, &sending, &parts, None, Some(lines), Some(3));
@@ -1486,6 +1501,7 @@ mod tests {
                 model: "seedream5.5",
                 ratio: None,
                 enlarge: true,
+                lines: false,
             };
             let sent = sent_pictures(&raw, &sending);
             let made = made_of(&sent, &sending, &parts, Some([48, 32]), None, drawn);

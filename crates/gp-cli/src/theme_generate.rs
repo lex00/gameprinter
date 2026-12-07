@@ -2552,6 +2552,34 @@ pub(crate) fn outline_of(img: &Rgba, gray: bool) -> Rgba {
     sil
 }
 
+/// The grey of a guide's shape ([`guide_of`]).
+pub(crate) const GUIDE_GREY: u8 = 200;
+
+/// A piece's `@outline` as a guide (GitHub issue 221): `sil` is the flat
+/// black shape of `img` ([`outline_in`]); the shape becomes light grey and
+/// the pixels of the figure's darkest pen, the lines the original's artist
+/// drew, stay black. A model shown the flat black shape copied its black
+/// into a limb it could not make out (a raised arm came back solid black
+/// in 8 of 14 calls; with the guide in none of 25, issue 220). A figure
+/// whose darkest pen is not dark (its channels sum to 150 or more) has no
+/// such lines, and its guide is the grey shape alone.
+pub(crate) fn guide_of(img: &Rgba, sil: &Rgba) -> Rgba {
+    let sum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    let inside = |i: usize| sil.pixels[i][..3] == [0, 0, 0];
+    let dark = (0..img.pixels.len())
+        .filter(|&i| inside(i))
+        .map(|i| img.pixels[i])
+        .min_by_key(|&p| sum(p))
+        .filter(|&p| sum(p) < 150);
+    let mut out = sil.clone();
+    for i in 0..out.pixels.len() {
+        if inside(i) && dark.is_none_or(|d| img.pixels[i][..3] != d[..3]) {
+            out.pixels[i] = [GUIDE_GREY, GUIDE_GREY, GUIDE_GREY, 255];
+        }
+    }
+    out
+}
+
 /// A piece's `@outline` cut from the pose's figure box alone (`within`,
 /// `[x, y, w, h]` in the piece's pixels): everything outside the box is
 /// backdrop, so what the game draws itself is not in the silhouette. With
@@ -2924,6 +2952,9 @@ fn enhance_calls(
             model,
             ratio: None,
             enlarge: slices <= 1,
+            // The theme's own choice (prompts/theme.toml's outline_lines),
+            // with its sentence about @outline.
+            lines: gp_mcp::layers::read(run).is_some_and(|l| l.theme.outline_lines),
         };
         let sent = sent_pictures(&raw, &sending);
         // What made the pair, beside the pose's record, so it is made
@@ -3372,6 +3403,10 @@ pub(crate) struct Sending<'a> {
     pub ratio: Option<&'a str>,
     /// Whether the two are enlarged to the output's size (no slices).
     pub enlarge: bool,
+    /// The outline as a guide ([`guide_of`]): the figure's shape in grey
+    /// with the original's own dark lines inside it, in place of the flat
+    /// black shape (GitHub issue 221).
+    pub lines: bool,
 }
 
 /// What an enhance call sends for a pose: `@orig`, `@outline` and the ratio.
@@ -3397,7 +3432,8 @@ pub(crate) struct SentPictures {
 /// the picture made line up point for point (owner 2026-11-29: a 1:2 crop
 /// made into 2:3 came back a smaller figure). The outline is the figure as
 /// a flat black shape on white, the same size, cut from the figure box
-/// alone when the pose has one. Both are then enlarged to the output's
+/// alone when the pose has one; with `lines` it is a guide, the shape in
+/// grey with the original's dark lines inside ([`guide_of`]). Both are then enlarged to the output's
 /// size, each pixel a block of whole pixels, so Runway never enlarges a
 /// small sprite with smoothing (owner 2026-11-29: R01 from the scratch
 /// build, which did this, came back pixel art; R02 from the editor, which
@@ -3458,6 +3494,9 @@ pub(crate) fn sent_pictures(raw: &Rgba, how: &Sending) -> SentPictures {
         }
     }
     let mut outline = outline_in(&piece, gray, fig);
+    if how.lines {
+        outline = guide_of(&piece, &outline);
+    }
     if how.enlarge {
         let k = upscale_factor(piece.width, piece.height, &ratio);
         if k > 1 {
@@ -5613,6 +5652,40 @@ mod tests {
         );
     }
 
+    /// GitHub issue 221: the outline as a guide is the figure's shape in
+    /// grey with the pixels of its darkest pen in black, the backdrop
+    /// white; a figure with no dark pen is the grey shape alone; and with
+    /// `lines` off the outline is the flat black shape, as it was.
+    #[test]
+    fn an_outline_with_lines_is_the_grey_shape_with_the_figures_dark_pen_in_black() {
+        const M: [u8; 4] = [255, 0, 255, 255];
+        const K: [u8; 4] = [0, 0, 0, 255];
+        const S: [u8; 4] = [240, 160, 96, 255];
+        let mut piece = Rgba::new(4, 2);
+        piece.pixels = vec![M, K, S, K, M, K, K, M];
+        let how = |lines| Sending {
+            piece_k: 1,
+            figure_box: None,
+            rotate: 0,
+            gray: false,
+            model: "",
+            ratio: Some("auto_1k"),
+            enlarge: false,
+            lines,
+        };
+        let flat = sent_pictures(&piece, &how(false));
+        assert_eq!(flat.outline.png(), outline_of(&piece, false).png());
+        let guide = sent_pictures(&piece, &how(true));
+        let w = [255, 255, 255, 255];
+        let g = [GUIDE_GREY, GUIDE_GREY, GUIDE_GREY, 255];
+        assert_eq!(guide.outline.pixels, vec![w, K, g, K, w, K, K, w]);
+        assert_eq!(guide.piece, flat.piece, "the original is sent as it was");
+        // No dark pen: the lightest thing a line can be is under 150.
+        let mut pale = Rgba::new(2, 1);
+        pale.pixels = vec![S, [200, 40, 40, 255]];
+        assert_eq!(sent_pictures(&pale, &how(true)).outline.pixels, vec![g, g]);
+    }
+
     /// GitHub issue 109: `@outline` for a pose with a figure box is cut
     /// from the box alone, turned and padded as the piece is, and the
     /// outline score is measured inside the box.
@@ -7540,6 +7613,7 @@ mod tests {
                                         model,
                                         ratio: None,
                                         enlarge: slices <= 1,
+                                        lines: false,
                                     },
                                 );
                                 let what = format!(
@@ -7559,6 +7633,7 @@ mod tests {
                                         model,
                                         ratio: Some(&old.2),
                                         enlarge: slices <= 1,
+                                        lines: false,
                                     },
                                 );
                                 assert!(again.piece.png() == old.0, "by its ratio: {what}");
@@ -7605,6 +7680,7 @@ mod tests {
                 model: "gpt_image_2",
                 ratio: Some("3:2"),
                 enlarge: false,
+                lines: false,
             },
         );
         assert_eq!(sent.ratio, "3:2");
@@ -7628,6 +7704,7 @@ mod tests {
                 model: "gpt_image_2",
                 ratio: Some("48:32"),
                 enlarge: true,
+                lines: false,
             },
         );
         assert_eq!((big.piece.width, big.piece.height), (32, 22));
