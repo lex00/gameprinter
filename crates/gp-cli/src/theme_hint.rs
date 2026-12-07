@@ -99,7 +99,35 @@ fn figure(img: &Rgba) -> Vec<bool> {
 
 /// The hint sheet of a finished picture on `ground`. None for a picture
 /// with no figure to show.
-pub(crate) fn sheet(img: &Rgba, ground: [u8; 3]) -> Option<Rgba> {
+/// What a sheet shows above its swatches (`look_sheet_form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    Figure,
+    Head,
+    Colours,
+}
+
+impl Form {
+    pub(crate) fn of(name: &str) -> Form {
+        match name.trim() {
+            "head" => Form::Head,
+            "colours" | "colors" => Form::Colours,
+            _ => Form::Figure,
+        }
+    }
+    fn tag(self) -> &'static str {
+        match self {
+            Form::Figure => "",
+            Form::Head => "-head",
+            Form::Colours => "-colours",
+        }
+    }
+}
+
+/// The part of a figure's height a head sheet keeps, from its top.
+const HEAD: f64 = 0.45;
+
+pub(crate) fn sheet(img: &Rgba, ground: [u8; 3], form: Form) -> Option<Rgba> {
     let (w, h) = (img.width as usize, img.height as usize);
     let fig = figure(img);
     // The figure's box by rows and columns that hold more than a speck.
@@ -110,6 +138,20 @@ pub(crate) fn sheet(img: &Rgba, ground: [u8; 3]) -> Option<Rgba> {
         .filter(|x| (0..h).filter(|y| fig[y * w + x]).count() > 8)
         .collect();
     let (&y0, &y1, &x0, &x1) = (rows.first()?, rows.last()?, cols.first()?, cols.last()?);
+    // A head sheet keeps the top of the figure, at that part's own width.
+    let (y1, x0, x1) = if form == Form::Head {
+        let y1 = y0 + (((y1 - y0 + 1) as f64 * HEAD) as usize).max(1) - 1;
+        let in_top: Vec<usize> = (x0..=x1)
+            .filter(|x| (y0..=y1).filter(|y| fig[y * w + x]).count() > 8)
+            .collect();
+        (
+            y1,
+            in_top.first().copied().unwrap_or(x0),
+            in_top.last().copied().unwrap_or(x1),
+        )
+    } else {
+        (y1, x0, x1)
+    };
     let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
     let g = [ground[0], ground[1], ground[2], 255];
     let mut out = Rgba::new(SIDE, SIDE);
@@ -122,7 +164,7 @@ pub(crate) fn sheet(img: &Rgba, ground: [u8; 3]) -> Option<Rgba> {
         ((bh as f64 * k) as u32).max(1),
     );
     let ox = (SIDE - sw) / 2;
-    for y in 0..sh {
+    for y in 0..if form == Form::Colours { 0 } else { sh } {
         for x in 0..sw {
             let sx = x0 + ((f64::from(x) + 0.5) / k) as usize;
             let sy = y0 + ((f64::from(y) + 0.5) / k) as usize;
@@ -154,9 +196,21 @@ pub(crate) fn sheet(img: &Rgba, ground: [u8; 3]) -> Option<Rgba> {
             (sum[2] / count) as u8,
             255,
         ];
-        for y in 832..1012 {
-            for x in 0..116 {
-                out.set(12 + n as u32 * 126 + x, y, c);
+        // Swatches alone fill the sheet, four to a row; under a figure
+        // they are one row at its foot.
+        let (px, py, side_x, side_y) = if form == Form::Colours {
+            (
+                12 + (n as u32 % 4) * 252,
+                12 + (n as u32 / 4) * 506,
+                244,
+                494,
+            )
+        } else {
+            (12 + n as u32 * 126, 832, 116, 180)
+        };
+        for y in 0..side_y {
+            for x in 0..side_x {
+                out.set(px + x, py + y, c);
             }
         }
     }
@@ -171,15 +225,21 @@ pub(crate) fn sheet_file(run: &Path, cell: &str, picture: &Path) -> Option<PathB
     let bytes = std::fs::read(picture).ok()?;
     let ground = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
     let sha = crate::theme_pose_refs::sha_of(&bytes);
+    let form = Form::of(
+        &gp_mcp::layers::read(run)
+            .map(|l| l.theme.look_sheet_form)
+            .unwrap_or_default(),
+    );
     let f = run.join("hints").join(format!(
-        "{}-{:02x}{:02x}{:02x}.png",
+        "{}-{:02x}{:02x}{:02x}{}.png",
         &sha[..12],
         ground[0],
         ground[1],
-        ground[2]
+        ground[2],
+        form.tag()
     ));
     if !f.is_file() {
-        let made = sheet(&Rgba::from_png(&bytes).ok()?, ground)?;
+        let made = sheet(&Rgba::from_png(&bytes).ok()?, ground, form)?;
         std::fs::create_dir_all(f.parent()?).ok()?;
         std::fs::write(&f, made.png()).ok()?;
     }
@@ -230,7 +290,7 @@ mod tests {
                 img.set(x, y, [242, 50, 232, 255]);
             }
         }
-        let s = sheet(&img, [0, 255, 0]).unwrap();
+        let s = sheet(&img, [0, 255, 0], Form::Figure).unwrap();
         assert_eq!((s.width, s.height), (1024, 1024));
         assert_eq!(s.get(2, 2), [0, 255, 0, 255], "the ground asked for");
         // The figure is 50 by 100 and fills the room's height: 8 a pixel.
@@ -243,6 +303,15 @@ mod tests {
         // No figure, no sheet.
         let mut flat = Rgba::new(64, 64);
         flat.pixels.fill([255, 0, 255, 255]);
-        assert!(sheet(&flat, [255, 0, 255]).is_none());
+        assert!(sheet(&flat, [255, 0, 255], Form::Figure).is_none());
+        // A head sheet keeps the top 45 of his 100 rows, so he is drawn
+        // larger: body where the whole figure's sheet has ground.
+        let head = sheet(&img, [0, 255, 0], Form::Head).unwrap();
+        assert_eq!(s.get(512 - 300, 12 + 300), [0, 255, 0, 255]);
+        assert_eq!(head.get(512 - 300, 12 + 300)[..3], [120, 30, 140]);
+        // Swatches alone: no figure, the first swatch large.
+        let colours = sheet(&img, [0, 255, 0], Form::Colours).unwrap();
+        assert_eq!(colours.get(130, 250)[..3], [120, 30, 140]);
+        assert_eq!(colours.get(130, 760)[..3], [0, 255, 0], "no fifth colour");
     }
 }

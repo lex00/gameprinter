@@ -593,6 +593,10 @@ pub enum PoseCmd {
         /// The picture to write, a PNG.
         #[arg(short, long, value_name = "FILE")]
         out: PathBuf,
+        /// What it shows above the swatches: figure, head or colours. With
+        /// none, the theme's own (`look_sheet_form`), else figure.
+        #[arg(long, value_name = "FORM")]
+        form: Option<String>,
         /// The run folder, when it is not the home's.
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
@@ -1351,6 +1355,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             theme,
             cell,
             out,
+            form,
             run,
         } => {
             let run = run_of(paths, game, theme, run.as_ref())?;
@@ -1364,7 +1369,12 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 gp_mcp::layers::ground_of(&run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
             let img = gp_theme::pix::Rgba::load(&picture)
                 .map_err(|e| anyhow!("{}: {e}", picture.display()))?;
-            let sheet = crate::theme_hint::sheet(&img, ground)
+            let form = crate::theme_hint::Form::of(&form.clone().unwrap_or_else(|| {
+                gp_mcp::layers::read(&run)
+                    .map(|l| l.theme.look_sheet_form)
+                    .unwrap_or_default()
+            }));
+            let sheet = crate::theme_hint::sheet(&img, ground, form)
                 .ok_or_else(|| anyhow!("{}: no figure found on its ground", picture.display()))?;
             std::fs::write(out, sheet.png())?;
             let on = gp_mcp::layers::GROUNDS

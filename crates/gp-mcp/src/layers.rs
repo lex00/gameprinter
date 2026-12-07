@@ -147,6 +147,11 @@ pub struct Theme {
     /// sentence is the theme's own and should say which it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub look_sheet: bool,
+    /// What the hint sheet shows above its swatches: `figure` (the whole
+    /// figure, and what an empty value means), `head` (the top of it, so
+    /// less of its pose travels) or `colours` (nothing: swatches alone).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look_sheet_form: String,
 }
 
 /// `prompts/scenes/NAME.toml`: a scene's framing.
