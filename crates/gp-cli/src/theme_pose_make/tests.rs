@@ -266,10 +266,6 @@ fn the_spec_reads_as_cells_with_their_own_parts() {
     for (bad, why) in [
         ("Y01: walks", "the spec is JSON"),
         ("{}", "names no cell"),
-        (
-            r#"{"Y01": {"pose": "  "}}"#,
-            "Y01: its pose sentence is empty",
-        ),
         (r#"{"Y01": {"extra": "x"}}"#, "missing field `pose`"),
         (
             r#"{"Y01": {"pose": "x", "look": "R01"}}"#,
@@ -538,10 +534,8 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
     m.character = "astranger";
     refused(
         &m,
-        "the theme keeps no character astranger: say what it is with --describe",
+        "the theme keeps no character astranger: name him with --describe",
     );
-    m.describe = Some("  ");
-    refused(&m, "--describe is empty");
     let mut m = make(&s);
     m.look_features = Some("");
     refused(&m, "--look-features is empty");

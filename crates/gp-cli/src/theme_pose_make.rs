@@ -99,12 +99,9 @@ pub(crate) fn spec_of(text: &str) -> Result<BTreeMap<String, CellSpec>> {
     if spec.is_empty() {
         bail!("the spec names no cell");
     }
-    for (cell, s) in &spec {
+    for cell in spec.keys() {
         if cell.is_empty() || pose::safe(cell) != *cell {
             bail!("{cell:?} is no cell's name");
-        }
-        if s.pose.trim().is_empty() {
-            bail!("{cell}: its pose sentence is empty");
         }
     }
     Ok(spec)
@@ -263,30 +260,33 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         problems.push("this theme has no prompt layers yet: migrate its prompts first (gp theme prompts migrate)".to_owned());
     }
     let had = had.unwrap_or_default();
+    // A character may keep no description and a pose no sentence of its
+    // own: the references carry who he is and how he stands, and words
+    // are a correction where a picture came back wrong (the owner,
+    // 2026-12-06; GitHub issue 220's last round: 18 of 18 held the
+    // character and the body with neither, and what was lost was whether
+    // the eyes are open). `--describe ""` takes a kept description off.
     let kept = had
         .characters
         .get(m.character)
-        .map(|c| c.description.trim().to_owned())
-        .filter(|d| !d.is_empty());
+        .map(|c| c.description.trim().to_owned());
     let mut saves_layer = false;
     let l = match (m.describe.map(str::trim), &kept) {
-        (Some(""), _) => {
-            problems.push("--describe is empty: say what the character is".to_owned());
-            had.clone()
+        (Some(d), k) if k.as_deref() != Some(d) => {
+            let mut l = had.clone();
+            l.characters
+                .entry(m.character.to_owned())
+                .or_insert_with(|| layers::Words {
+                    name: m.character.to_owned(),
+                    ..layers::Words::default()
+                })
+                .description = d.to_owned();
+            saves_layer = true;
+            l
         }
-        (Some(d), k) if k.as_deref() != Some(d) => match layers::with_text(&had, &key, d) {
-            Ok(l) => {
-                saves_layer = true;
-                l
-            }
-            Err(e) => {
-                problems.push(e);
-                had.clone()
-            }
-        },
         (None, None) => {
             problems.push(format!(
-                "the theme keeps no character {}: say what it is with --describe \"He is ...\"",
+                "the theme keeps no character {}: name him with --describe \"He is ...\", or --describe \"\" for none",
                 m.character
             ));
             had.clone()
