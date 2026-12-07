@@ -81,9 +81,9 @@
 //
 // `art-scale=N` draws a large-art theme N screen pixels to a game pixel,
 // a whole number no larger than the theme's own scale; its pictures are
-// shrunk once with a lanczos filter (resample.js). The page around this
-// one picks it with {gp: "art-scale", scale} and is told {gp: "art-scale",
-// own, drawn, choices}; a pick is kept per game in localStorage. A theme's
+// shrunk once with a lanczos filter (resample.js). The settings screen's
+// Scale line picks it, and a pick is kept per game in localStorage as the
+// theme is (`gp-art-scale:MODEL`). A theme's
 // rooms are painted when a frame first draws them, and the last three
 // kept (docs/mechanic-page.md, "The scale", "Rooms painted when needed").
 //
@@ -339,9 +339,17 @@ class Preview {
     const [l, c] = [enc.encode(list.map((x) => x.join("\t")).join("\n")), enc.encode(current)];
     this.check(this.run("gp_settings_themes", l, c));
   }
+  // The open screen's Scale line: the scales the look shown can be drawn
+  // at, its own first, and the one drawn. Nothing from a module built
+  // before the line.
+  settingsScales(list, current) {
+    if (!this.has("gp_settings_scales") || list.length < 2) return;
+    this.check(this.run("gp_settings_scales", enc.encode(list.join(" ")), current));
+  }
   // A key's number (SETTINGS_KEY): 0 nothing, 1 redraw, on a close
-  // {closed, restart, profile, theme} (the look chosen comes on a second
-  // line when the screen listed looks), or {slot: [what, n]} when the
+  // {closed, restart, profile, theme, scale} (the look chosen comes on a
+  // second line when the screen listed looks, the scale chosen on a third
+  // when it listed scales), or {slot: [what, n]} when the
   // player asked for something done with a save slot (save, load, delete,
   // download, or file to load one from a file).
   settingsKey(code) {
@@ -353,8 +361,8 @@ class Preview {
       return { slot: [what, n === undefined ? null : Number(n)] };
     }
     if (r < 2) return r;
-    const [profile, theme] = this.out().split("\n");
-    return { closed: true, restart: r === 3, profile, theme: theme ?? null };
+    const [profile, theme, scale] = this.out().split("\n");
+    return { closed: true, restart: r === 3, profile, theme: theme || null, scale: Number(scale) || null };
   }
   // Whether the module has the Saves line and the shell's settings on the
   // screen (2026-11-05).
@@ -877,6 +885,9 @@ function settingsScreen(p, canvas, ctx, profilesText, looks) {
       // The look drawn as it opens: a close on another one picks it.
       this.shown = looks?.current;
       if (looks) p.settingsThemes(looks.choices(), looks.current);
+      // The scales of the look drawn, when it is large art with several.
+      const sc = looks?.scales?.();
+      if (sc) p.settingsScales(sc.choices, sc.drawn);
       // The shell's lines and the Saves line, from the page's shell.
       this.fill?.();
       open = true;
@@ -1798,8 +1809,8 @@ async function main() {
 
   // The scale a large-art look is drawn at (GitHub issue 228): the
   // theme's own, or a smaller whole one, asked for with `art-scale=N` in
-  // the address, by the page around this one ({gp: "art-scale", scale})
-  // or kept from an earlier visit. The canvas is the board's size times
+  // the address, picked on the settings screen's Scale line or kept from
+  // an earlier visit. The canvas is the board's size times
   // it. Each picture is shrunk once to the size it is drawn at, with a
   // lanczos filter in a Worker, and the copy is what is drawn after: the
   // canvas never smooths a picture 4 or 8 to 1 on every draw. Until its
@@ -1811,13 +1822,6 @@ async function main() {
   const tellScale = (own, drawn) => {
     artScale = { own, drawn, choices: scaler ? scaler.scalesFor(own) : [own] };
     t.artScale = artScale;
-    if (parent !== window) {
-      try {
-        parent.postMessage({ gp: "art-scale", ...artScale }, location.origin);
-      } catch {
-        // A page of another origin isn't told.
-      }
-    }
   };
   // Sets the scale asked for ("" or 0: the theme's own) and keeps it.
   const setArtScale = (k) => {
@@ -2057,6 +2061,8 @@ async function main() {
     artLazy = nextLazy;
     artStages = nextStages;
     roomNow = null;
+    artScale = null;
+    t.artScale = null;
     // The pieces no room paints are a frame's own to draw (over a room,
     // under a body): read now, behind the game.
     const inRooms = new Set();
@@ -2070,7 +2076,11 @@ async function main() {
     return true;
   };
   looks.apply = applyLook;
-  looks.scale = setArtScale;
+  // For the settings screen's Scale line: the scales of the look drawn
+  // (null for the game's own pictures, or before a frame of it), and a
+  // pick, the theme's own kept as none asked for.
+  looks.scales = () => (lookArt && scaler ? artScale : null);
+  looks.scale = (k) => setArtScale(artScale && Number(k) === artScale.own ? 0 : k);
   // The ids the settings screen's theme line offers, for the page check.
   t.looks = () => looks.choices().map(([id]) => id);
   await applyRoles(null);
@@ -2543,6 +2553,11 @@ async function main() {
         },
         (e) => sh?.say(`Theme not changed: ${e.message}`),
       );
+    }
+    // The Scale line's pick: drawn from the next frame, and kept.
+    if (r.scale && !(r.theme && r.theme !== st.shown) && r.scale !== artScale?.drawn) {
+      looks.scale(r.scale);
+      sh?.say(`Scale ${r.scale}x`);
     }
     sh?.screenClosed();
     mask = buttons();
@@ -3565,13 +3580,6 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           tell({ gp: "theme", id: st.looks.current });
         });
         return;
-      } else if (m.gp === "art-scale") {
-        // The parent picks the scale a theme is drawn at: from the next
-        // frame, no restart. The frame answers with the scale drawn
-        // ({gp: "art-scale", own, drawn, choices}).
-        st?.looks?.scale?.(m.scale);
-        draw(watched.p);
-        return;
       } else if (m.gp === "settings") {
         // The parent opens the screen and hands it keys; on a close it
         // keeps the setting and starts the rebuild again in it.
@@ -3586,7 +3594,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           const r = st.key(code);
           if (r?.closed) {
             if (r.theme && r.theme !== st.shown) void st.looks?.apply(r.theme);
-            tell({ gp: "settings", open: false, profile: r.profile, restart: r.restart, theme: r.theme });
+            else if (r.scale) st.looks?.scale?.(r.scale);
+            tell({ gp: "settings", open: false, profile: r.profile, restart: r.restart, theme: r.theme, scale: r.scale });
           }
         }
         draw(watched.p);

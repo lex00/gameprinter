@@ -168,8 +168,7 @@ fitted and reviewed; the theme journey reuses its picture cards
 The screen page, from the top:
 
 - The header: GAME PRINTER (to the first screen), the game's title,
-  PICTURES (the game's own or a theme), SCALE while a theme with more
-  than one scale shows, the view (SIDE BY SIDE, ON TOP,
+  PICTURES (the game's own or a theme), the view (SIDE BY SIDE, ON TOP,
   DIFFERENCE, MODEL ONLY), MODEL's transparency slider while ON TOP shows,
   SETTINGS (the model's own settings screen), RECORD, STOP AND SEAL while
   recording, the row a recording goes to, and FOLLOW THE WORK.
@@ -351,17 +350,21 @@ and puts it back.
 
 ### The scale
 
-Beside PICTURES, SCALE (`#art-scale`) picks how many screen pixels a theme
-draws to each of the game's (GitHub issue 228). A theme's rules say the
-scale its pictures were made at (`scale 8`: a 32 by 32 sprite is a 256 by
-256 picture). SCALE offers that one, marked AS MADE, and each power of two
-under it: 8X, 4X, 2X and 1X for a theme at 8, 2X and 1X for one at 2. It
-is hidden for the game's own pictures and for a theme with one scale.
-With no pick a theme is drawn at its own scale, as it was before the
-setting.
+How many screen pixels a theme draws to each of the game's is picked on
+the model's own settings screen (SETTINGS in the header, Esc or F1 when
+the model is played alone): its Scale line, under Theme
+([settings](settings.md#what-it-shows); GitHub issue 228). The screen page's
+header has no control for it. On 2026-12-07 a SCALE picker stood beside
+PICTURES for a few hours; the owner: "game printer already gives a
+settings screen which is where this belongs i think no in the game ui".
+A theme's rules say the scale its pictures were made at (`scale 8`: a 32
+by 32 sprite is a 256 by 256 picture). The line offers that one and each
+power of two under it: 8x, 4x, 2x and 1x for a theme at 8, 2x and 1x for
+one at 2. With no pick a theme is drawn at its own scale, as it was
+before the setting.
 
-The model's page (`scripts/web/page/preview.js`) does the work, so the
-public page's player can take the same pick:
+The model's page (`scripts/web/page/preview.js`) does the work, on the
+screen page and in the public page's player alike:
 
 - The canvas is the board's size times the scale picked. Places and sizes
   in a frame are sixteenths of a game pixel, so nothing else moves.
@@ -377,19 +380,21 @@ public page's player can take the same pick:
   queued, a few milliseconds' worth each 16 ms; a picture whose copy
   hasn't come yet is drawn from the whole one. A painted room is shrunk
   the same way when it is drawn under its own size.
-- The pick is kept in this browser for the game (`localStorage`,
-  `gp-art-scale:GAME`), by the model's page, so the screen page and the
-  model played alone show the same one.
+- The pick is kept in this browser for the game, as the Theme line's is
+  (`localStorage`, `gp-art-scale:GAME` beside `gp-theme:GAME`). A pick
+  kept by the header's picker of 2026-12-07 is under the same key and
+  still holds.
 - `art-scale=N` in the address asks for a scale without keeping it:
   `screen.html?pictures=THEME&art-scale=4` on the screen page, which opens
-  the model's page with it until the person picks from SCALE, and
-  `index.html?theme=THEME&art-scale=4` on the model's page. A number that
-  isn't whole, or is over the theme's own, draws the theme's own. (The
-  model's page's `scale=` is another thing: the size of the window, F8.)
-- The screen page sends a pick as `{gp: "art-scale", scale}` (0 for the
-  theme's own), and the model's page says `{gp: "art-scale", own, drawn,
-  choices}` whenever the theme's scale or the scale drawn changes, which
-  is what fills SCALE.
+  the model's page with it, and `index.html?theme=THEME&art-scale=4` on
+  the model's page. A number that isn't whole, or is over the theme's
+  own, draws the theme's own. A pick on the Scale line wins over it until
+  the page is opened again. (The model's page's `scale=` is another
+  thing: the size of the window, F8.)
+- The page gives the screen the theme's scales as it opens
+  (`gp_settings_scales`, after `gp_settings_themes`) and reads the pick
+  from the third line of what a close hands back. A game's module built
+  before the export shows no Scale line.
 
 A build of the game made before `resample.js` (the file isn't beside the
 page) draws every theme at its own scale and offers no other.

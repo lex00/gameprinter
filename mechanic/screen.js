@@ -580,7 +580,6 @@ window.addEventListener("message", (e) => {
     fault(`The model: ${m.message}`, 6000);
   }
   else if (m?.gp === "settings") onSettings(m);
-  else if (m?.gp === "art-scale") onArtScale(m);
 });
 
 // The game's settings screen (docs/settings.md) ------------------------
@@ -652,35 +651,10 @@ function lookParam() {
   return show.pictures !== "game" ? `&theme=${encodeURIComponent(show.pictures)}&scale=fit${artScaleAsked ? `&art-scale=${artScaleAsked}` : ""}` : "";
 }
 
-/** The scale a link asked for (?art-scale=N), until the person picks one:
- * the model's page is opened with it. A pick is the model's page's to
- * keep (preview.js, `gp-art-scale:GAME`), so the two pages show one. */
-let artScaleAsked = /^[1-9][0-9]?$/.test(new URLSearchParams(location.search).get("art-scale") ?? "") ? new URLSearchParams(location.search).get("art-scale") : "";
-
-/** The model's page says the scale its theme is at, the one drawn and the
- * ones it offers: SCALE lists them, and is hidden with one or none. */
-function onArtScale(m) {
-  const sel = $("art-scale");
-  const choices = Array.isArray(m.choices) ? m.choices.filter((k) => Number.isInteger(k) && k >= 1) : [];
-  if (Number.isInteger(m.drawn) && !choices.includes(m.drawn)) choices.push(m.drawn);
-  choices.sort((a, b) => b - a);
-  sel.replaceChildren(...choices.map((k) => {
-    const o = document.createElement("option");
-    o.value = String(k);
-    o.textContent = k === m.own ? `${k}X, AS MADE` : `${k}X`;
-    return o;
-  }));
-  sel.dataset.own = String(m.own);
-  sel.value = String(m.drawn);
-  $("art-scale-pick").hidden = choices.length < 2 || show.pictures === "game";
-}
-
-/** The theme drawn at another scale: at once, no restart. The theme's own
- * scale is sent as none asked for. */
-function setArtScale(k) {
-  artScaleAsked = "";
-  modelPost({ gp: "art-scale", scale: String(k) === $("art-scale").dataset.own ? 0 : Number(k) });
-}
+/** The scale a link asked for (?art-scale=N): the model's page is opened
+ * with it. A pick is made on the model's settings screen (SETTINGS, its
+ * Scale line), which keeps it. */
+const artScaleAsked = /^[1-9][0-9]?$/.test(new URLSearchParams(location.search).get("art-scale") ?? "") ? new URLSearchParams(location.search).get("art-scale") : "";
 
 /** The rebuild built once at least: builds it first when it isn't, saying
  * how long it has taken. With `ask`, a gate card's look: the model as the
@@ -3514,8 +3488,6 @@ function setPictures(p, by = "person") {
   show.pictures = p;
   show.by = by;
   sel.value = p;
-  // Shown again when the theme's first frame says its scales.
-  $("art-scale-pick").hidden = true;
   themeReset(themeShown);
   // The model's page lists the themes as it opens: one the server offered
   // only since (a row naming its folder) needs the page opened again.
@@ -3803,7 +3775,6 @@ function wire() {
   $("opacity").addEventListener("input", (e) => setOpacity(Number(e.target.value) / 100));
   $("opacity").addEventListener("change", (e) => { e.target.blur(); report(); });
   $("pictures").addEventListener("change", (e) => { e.target.blur(); if (setPictures(e.target.value)) report(); });
-  $("art-scale").addEventListener("change", (e) => { e.target.blur(); setArtScale(e.target.value); });
   $("record").addEventListener("click", (e) => {
     e.currentTarget.blur();
     if (recording) void stopRecording(true); else startRecording();

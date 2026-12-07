@@ -568,6 +568,32 @@ pub extern "C" fn gp_settings_open(
     })())
 }
 
+/// Gives the open screen its Scale line: the scales the look shown can be
+/// drawn at, as whole numbers with spaces between and the one its pictures
+/// were made at first (from `gp_alloc`), and the one drawn. One scale or
+/// none shows no line. The page gives it after the Theme line.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_settings_scales(list: *mut u8, list_len: usize, current: u32) -> i32 {
+    let l = input(list, list_len);
+    result((|| {
+        let l = std::str::from_utf8(&l).map_err(|e| e.to_string())?;
+        let scales = l
+            .split_whitespace()
+            .map(|k| match k.parse::<u32>() {
+                Ok(k) if k >= 1 => Ok(k),
+                _ => Err(format!("{k:?} is no scale")),
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        SETTINGS.with(|s| {
+            let mut s = s.borrow_mut();
+            let screen = s.take().ok_or("no settings screen is open")?;
+            *s = Some(screen.with_scales(scales, current));
+            Ok::<_, String>(())
+        })?;
+        Ok(String::new())
+    })())
+}
+
 /// Gives the open screen its Theme line: the looks found, a line each as
 /// `id<TAB>title`, the build's own first, and the one shown by id, each
 /// from `gp_alloc`. One look or none shows no line. A published theme's
@@ -852,13 +878,17 @@ fn closed(out: Option<gp_present::settings::Outcome>) -> i32 {
             theme,
         }) => {
             let shell = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.shell));
+            let scale = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.scale_chosen()));
             SHELL.with(|s| *s.borrow_mut() = shell);
             SETTINGS.with(|s| *s.borrow_mut() = None);
             // The look chosen follows on a second line when the screen
-            // listed looks (gp_settings_themes).
-            let out = match theme {
-                Some(t) => format!("{profile}\n{t}"),
-                None => profile,
+            // listed looks (gp_settings_themes), and the scale chosen on a
+            // third when it listed scales (gp_settings_scales), the second
+            // then empty with no looks listed.
+            let out = match (theme, scale) {
+                (t, Some(k)) => format!("{profile}\n{}\n{k}", t.unwrap_or_default()),
+                (Some(t), None) => format!("{profile}\n{t}"),
+                (None, None) => profile,
             };
             set_out(out.as_bytes());
             if restart { 3 } else { 2 }

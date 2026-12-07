@@ -203,6 +203,9 @@ pub enum Row {
     ThemeAbout,
     /// Removes the downloaded theme at the Theme line from the cache.
     ThemeRemove,
+    /// How many screen pixels the look shown draws to each of the game's,
+    /// when the host says it has more than one scale.
+    Scale,
     /// The shell's "Console only" switch: no saves, loads or rewind.
     ConsoleOnly,
     /// The shell's "Quick save buttons" switch.
@@ -290,6 +293,13 @@ pub struct Screen {
     /// The published themes among `themes`, by id: who made each and
     /// whether it is downloaded (docs/theme-publishing.md, "In the game").
     pub marks: BTreeMap<String, ThemeMark>,
+    /// The scales the look shown can be drawn at (screen pixels to a game
+    /// pixel), the one its pictures were made at first, and the one
+    /// chosen and the one drawn as the screen opened, as indexes of
+    /// `scales`.
+    pub scales: Vec<u32>,
+    pub scale: usize,
+    pub running_scale: usize,
     /// The themes the player removed from the cache while the screen was
     /// open, by id, for the host to delete and take.
     pub removed: Vec<String>,
@@ -355,6 +365,9 @@ impl Screen {
             theme: 0,
             running_theme: 0,
             marks: BTreeMap::new(),
+            scales: Vec::new(),
+            scale: 0,
+            running_scale: 0,
             removed: Vec::new(),
             saves: None,
             shell: None,
@@ -438,6 +451,30 @@ impl Screen {
         self
     }
 
+    /// The screen with a Scale line listing `scales`, the scales the look
+    /// shown can be drawn at with the one its pictures were made at first,
+    /// at the one drawn, `current`. One scale or none shows no line.
+    pub fn with_scales(mut self, scales: Vec<u32>, current: u32) -> Screen {
+        self.scale = scales.iter().position(|k| *k == current).unwrap_or(0);
+        self.running_scale = self.scale;
+        self.scales = scales;
+        self
+    }
+
+    /// Whether the Scale line shows: the look shown has more than one
+    /// scale, and it is still the look at the Theme line (another look's
+    /// scales aren't known until it is drawn).
+    fn scale_listed(&self) -> bool {
+        self.scales.len() > 1 && self.theme == self.running_theme
+    }
+
+    /// The scale chosen, while the Scale line shows.
+    pub fn scale_chosen(&self) -> Option<u32> {
+        self.scale_listed()
+            .then(|| self.scales.get(self.scale).copied())
+            .flatten()
+    }
+
     /// The look chosen, by id.
     pub fn theme_id(&self) -> Option<&str> {
         self.themes.get(self.theme).map(|(id, _)| id.as_str())
@@ -448,6 +485,7 @@ impl Screen {
         self.on != self.running
             || self.mode != self.running_mode
             || self.theme != self.running_theme
+            || self.scale != self.running_scale
             || self.shell != self.running_shell
     }
 
@@ -493,6 +531,9 @@ impl Screen {
                     out.push(Row::ThemeRemove);
                 }
             }
+        }
+        if self.scale_listed() {
+            out.push(Row::Scale);
         }
         if self.shell.is_some() {
             out.push(Row::ConsoleOnly);
@@ -546,6 +587,10 @@ impl Screen {
             Row::Theme => format!(
                 "Theme     < {} >",
                 self.themes.get(self.theme).map_or("", |(_, t)| t.as_str())
+            ),
+            Row::Scale => format!(
+                "Scale     < {}x >",
+                self.scales.get(self.scale).copied().unwrap_or(1)
             ),
             Row::ThemeAbout => {
                 let m = self.mark();
@@ -669,6 +714,12 @@ impl Screen {
                 }
                 _ => "The look: pictures and sound. A theme changes at once, with no restart, since the game never reads it".to_owned(),
             },
+            Row::Scale => {
+                let own = self.scales.first().copied().unwrap_or(1);
+                format!(
+                    "Screen pixels to each of the game's. The theme's pictures were made at {own}x; under it they are shrunk once. It changes at once, with no restart"
+                )
+            }
             Row::Heading(g) => self.catalog.groups[g].description.clone(),
             Row::Switch(g, i) => self.catalog.groups[g].switches[i].description.clone(),
             Row::Done if self.on != self.running => {
@@ -761,6 +812,7 @@ impl Screen {
         self.asking = None;
         if !keep {
             self.shell = self.running_shell;
+            self.scale = self.running_scale;
             let profile = match &self.running_mode {
                 Some(m) => m.clone(),
                 None => self.running.iter().cloned().collect::<Vec<_>>().join("+"),
@@ -848,6 +900,10 @@ impl Screen {
                     Row::Theme => {
                         let n = self.themes.len() as isize;
                         self.theme = (self.theme as isize + d).rem_euclid(n.max(1)) as usize;
+                    }
+                    Row::Scale => {
+                        let n = self.scales.len() as isize;
+                        self.scale = (self.scale as isize + d).rem_euclid(n.max(1)) as usize;
                     }
                     Row::Switch(g, i) => self.toggle(g, i),
                     Row::ConsoleOnly => {
@@ -1410,6 +1466,78 @@ mod tests {
         );
         let px = s.draw(256, 224);
         assert_eq!(px.len(), 256 * 224 * 4);
+    }
+
+    #[test]
+    fn a_scale_line_lists_the_scales_of_the_look_shown() {
+        let themes = vec![
+            ("original".to_owned(), "Original".to_owned()),
+            ("last-call".to_owned(), "Last Call".to_owned()),
+        ];
+        // No scales, or one: no line, and nothing chosen.
+        let s = Screen::open(catalog(), RETRO);
+        assert!(!s.rows().contains(&Row::Scale));
+        assert_eq!(s.scale_chosen(), None);
+        let s = Screen::open(catalog(), RETRO).with_scales(vec![2], 2);
+        assert!(!s.rows().contains(&Row::Scale));
+        assert_eq!(s.scale_chosen(), None);
+        // Under the Theme line, at the scale drawn.
+        let mut s = Screen::open(catalog(), RETRO)
+            .with_themes(themes, "last-call")
+            .with_scales(vec![8, 4, 2, 1], 8);
+        assert_eq!(&s.rows()[..3], &[Row::Mode, Row::Theme, Row::Scale]);
+        assert_eq!(s.text(Row::Scale), "Scale     < 8x >");
+        assert!(s.detail(Row::Scale).contains("made at 8x"));
+        assert_eq!(s.scale_chosen(), Some(8));
+        assert!(!s.changed());
+        // Stepped right it goes down a scale, and round to the first.
+        s.cursor_to(Row::Scale);
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert_eq!(s.text(Row::Scale), "Scale     < 4x >");
+        assert!(s.changed());
+        assert_eq!(s.key(Key::Left), Outcome::Redraw);
+        assert_eq!(s.key(Key::Left), Outcome::Redraw);
+        assert_eq!(s.text(Row::Scale), "Scale     < 1x >");
+        assert_eq!(s.scale_chosen(), Some(1));
+        assert!(s.lines().iter().any(|l| l.contains("Scale     < 1x >")));
+        // Another look at the Theme line: its scales aren't known, so the
+        // line goes, and comes back with the look shown.
+        s.cursor_to(Row::Theme);
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert!(!s.rows().contains(&Row::Scale));
+        assert_eq!(s.scale_chosen(), None);
+        assert_eq!(s.key(Key::Left), Outcome::Redraw);
+        assert_eq!(s.scale_chosen(), Some(1));
+        // A scale alone closes with no restart, and stays chosen.
+        assert_eq!(
+            s.key(Key::Open),
+            Outcome::Closed {
+                profile: RETRO.into(),
+                restart: false,
+                theme: Some("last-call".into()),
+            }
+        );
+        assert_eq!(s.scale_chosen(), Some(1));
+        // A scale the list hasn't got opens at the first, the look's own.
+        let s = Screen::open(catalog(), RETRO).with_scales(vec![2, 1], 4);
+        assert_eq!(s.text(Row::Scale), "Scale     < 2x >");
+        let px = s.draw(256, 224);
+        assert_eq!(px.len(), 256 * 224 * 4);
+    }
+
+    #[test]
+    fn cancel_puts_the_scale_back() {
+        let mut s = Screen::open(catalog(), RETRO).with_scales(vec![8, 4, 2, 1], 4);
+        assert_eq!(s.text(Row::Scale), "Scale     < 4x >");
+        s.cursor_to(Row::Scale);
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert_eq!(s.scale_chosen(), Some(2));
+        s.cursor_to(Row::Cancel);
+        assert!(matches!(
+            s.key(Key::Choose),
+            Outcome::Closed { restart: false, .. }
+        ));
+        assert_eq!(s.scale_chosen(), Some(4));
     }
 
     #[test]
