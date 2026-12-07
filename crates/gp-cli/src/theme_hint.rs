@@ -182,13 +182,13 @@ pub(crate) fn sheet(img: &Rgba, ground: [u8; 3], form: Form) -> Option<Rgba> {
         if fig[i] {
             let e = bins.entry([p[0] / 32, p[1] / 32, p[2] / 32]).or_default();
             e.0 += 1;
-            for c in 0..3 {
-                e.1[c] += u64::from(p[c]);
+            for (sum, v) in e.1.iter_mut().zip(p) {
+                *sum += u64::from(*v);
             }
         }
     }
     let mut full: Vec<(u64, [u64; 3])> = bins.into_values().collect();
-    full.sort_by(|a, b| b.0.cmp(&a.0));
+    full.sort_by_key(|f| std::cmp::Reverse(f.0));
     for (n, (count, sum)) in full.iter().take(8).enumerate() {
         let c = [
             (sum[0] / count) as u8,
@@ -272,7 +272,7 @@ mod tests {
         }
         for y in 60..160 {
             for x in 80..130 {
-                let edge = x < 84 || x >= 126 || y < 64 || y >= 156;
+                let edge = !(84..126).contains(&x) || !(64..156).contains(&y);
                 img.set(
                     x,
                     y,

@@ -637,6 +637,10 @@ pub const TABLE: &[Row] = &[
     // generate has. --dry-run plans in memory, prints each pose's references,
     // prompt length and credits, and writes and sends nothing.
     r("theme pose make", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // Writes the hint sheet's picture to the file named, and with --keep
+    // or --drop the character's look in the home's theme run (and takes
+    // "look": false off his poses' own references). No call.
+    r("theme pose hint", J, Write),
     // With --write removes old candidates' pictures and marks their lines
     // in the home's theme run, outside any repo; without it, a list only.
     // Never the ledger.

@@ -1416,6 +1416,17 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 o.exit = 1;
                 return Ok(o);
             }
+            // The look is the picture this run just made, not one picked
+            // before it: a pose made again keeps its older pick until
+            // told, and the hint sheet would be cut from that.
+            if let (Some(mut r), Some(c)) = (
+                gp_mcp::pose::read(&run, first),
+                gp_mcp::pose::candidates(&run, first).pop(),
+            ) && r.picked != c.sha256
+            {
+                r.picked = c.sha256;
+                gp_mcp::pose::write(&run, &r).map_err(|e| anyhow!(e))?;
+            }
             gp_mcp::layers::set_look(&run, first, true).map_err(|e| anyhow!(e))?;
             o.text.push_str(&format!(
                 "kept {first} as {character}'s look: the other {} send it as @look\n",

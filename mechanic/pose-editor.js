@@ -1158,12 +1158,15 @@ function marksSummary() {
  *  sheet shown, when the theme sends sheets). Its ground is the flat
  *  colour its poses are sent and drawn on. Each is kept as it is chosen
  *  and no call is made. Hidden for a pose of no kept character. */
+let castOpen = false;
 function castBox(v) {
   let box = $("pose-cast");
   if (!box) {
     box = document.createElement("div");
     box.id = "pose-cast";
-    $("pose-box").before(box);
+    // Last in the panel: above the prompt it pushed the references out of
+    // the window (the page's own check).
+    $("pose-box").parentElement.append(box);
   }
   const c = v.cast;
   box.hidden = !c;
@@ -1178,9 +1181,15 @@ function castBox(v) {
     if (r.ok) render(w);
   };
   const NAME = c.name.toUpperCase();
-  const head = document.createElement("div");
+  // Shut it is one line, so the references below stay in the window; a
+  // click opens the pictures to choose from, and it stays as left.
+  const fold = document.createElement("details");
+  fold.open = castOpen;
+  fold.addEventListener("toggle", () => { castOpen = fold.open; });
+  const head = document.createElement("summary");
   head.className = "cast-head";
-  head.textContent = `${NAME}: ONE LOOK FOR ALL ${NAME}'S POSES`;
+  head.title = "Click to open: choose the character's look and background, once for all its poses";
+  head.textContent = `${NAME} · LOOK ${c.look ?? "NONE"} · BACKGROUND ${c.ground.toUpperCase()}`;
   const says = document.createElement("div");
   says.className = "cast-says";
   const what = c.look_sheet ? `a hint sheet of it (${c.look_sheet_form})` : "its picture";
@@ -1190,21 +1199,27 @@ function castBox(v) {
   const row = document.createElement("div");
   row.className = "cast-row";
   for (const p of c.poses.filter((x) => x.picture)) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = `cast-pick${p.cell === c.look ? " on" : ""}`;
-    b.title = p.cell === c.look ? `${p.cell} is ${c.name}'s look` : `Make ${p.cell} the look of ${c.name}'s other poses. Kept at once; no call is made`;
+    // A picture with its own button under it (a button of ui.css is one
+    // line tall).
+    const on = p.cell === c.look;
+    const cellBox = document.createElement("div");
+    cellBox.className = `cast-pick${on ? " on" : ""}`;
     const i = document.createElement("img");
     i.src = api(`/${encodeURIComponent(p.cell)}/picked.png`);
     i.alt = p.cell;
-    const t = document.createElement("span");
-    t.textContent = `${p.cell}${p.approved ? " (approved)" : ""}${p.cell === c.look ? " LOOK" : ""}`;
-    b.append(i, t);
-    if (p.cell !== c.look) b.addEventListener("click", () => void send({ look: p.cell }, `${p.cell} is now the look of ${c.name}'s other poses`));
-    row.append(b);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = on ? "btn primary" : "btn";
+    b.disabled = on;
+    b.textContent = on ? `${p.cell} IS THE LOOK` : `USE ${p.cell}`;
+    b.title = on ? `${p.cell} is ${c.name}'s look` : `Make ${p.cell} the look of ${c.name}'s other poses. Kept at once; no call is made`;
+    if (!on) b.addEventListener("click", () => void send({ look: p.cell }, `${p.cell} is now the look of ${c.name}'s other poses`));
+    cellBox.append(i, b);
+    row.append(cellBox);
   }
   if (!row.children.length) row.textContent = `${c.name} has no finished picture yet: make and pick one pose first.`;
-  box.append(head, says, row);
+  fold.append(head, says, row);
+  box.append(fold);
   const foot = document.createElement("div");
   foot.className = "cast-foot";
   if (c.look) {
@@ -1235,7 +1250,7 @@ function castBox(v) {
   g.addEventListener("change", () => void send({ ground: g.value }, `${c.name}'s poses are sent on a ${g.value} background from the next call`));
   gl.append("BACKGROUND (cut away after): ", g);
   foot.append(gl);
-  box.append(foot);
+  fold.append(foot);
 }
 
 /** A character's shared words for the pose shown: read-only, and its

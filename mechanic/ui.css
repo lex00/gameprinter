@@ -198,12 +198,12 @@ select.sends { border-color: var(--accent); }
 
 /* The pose editor's CHARACTER section (pose-editor.js, castBox): one look
    and one ground for all a character's poses. */
-#pose-cast { border: 1px solid var(--accent); padding: 8px; margin: 8px 0; }
-#pose-cast .cast-head { font-weight: bold; }
+#pose-cast { border: 1px solid var(--accent); padding: 4px 8px; margin: 4px 0; }
+#pose-cast .cast-head { font-weight: bold; cursor: pointer; }
 #pose-cast .cast-says { margin: 4px 0 6px; }
 #pose-cast .cast-row { display: flex; flex-wrap: wrap; gap: 6px; }
-#pose-cast .cast-pick { display: flex; flex-direction: column; align-items: center; padding: 3px; border: 2px solid transparent; background: none; color: inherit; cursor: pointer; font: inherit; }
+#pose-cast .cast-pick { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 3px; border: 2px solid transparent; }
 #pose-cast .cast-pick img { width: 96px; height: 96px; object-fit: contain; }
-#pose-cast .cast-pick.on { border-color: var(--accent); cursor: default; }
+#pose-cast .cast-pick.on { border-color: var(--accent); }
 #pose-cast .cast-foot { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
 #pose-cast .cast-hint { width: 160px; height: 160px; }
