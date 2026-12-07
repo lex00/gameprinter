@@ -2590,6 +2590,7 @@ fn pose_ref(run: &Path, cell: &str, tag: &str) -> Option<Vec<u8>> {
         "look" => pose_settings(run, cell)
             .look
             .and_then(|l| picked_picture(run, &l))
+            .map(|f| crate::theme_hint::look_sent(run, cell, f))
             .and_then(|f| fs::read(f).ok()),
         "face" => pose_settings(run, cell)
             .face
@@ -3806,6 +3807,9 @@ fn call_pictures(
     a: &mut crate::theme_generate::GenerateArgs,
 ) {
     if let Some(f) = mine.look.as_deref().and_then(|l| picked_picture(run, l)) {
+        // The look pose's picture, or its hint sheet when the theme asks
+        // for one (GitHub issue 222).
+        let f = crate::theme_hint::look_sent(run, cell, f);
         a.with.push(format!("look={}", f.display()));
     }
     if let Some(f) = mine.face.as_deref().and_then(|f| face_file(run, f)) {

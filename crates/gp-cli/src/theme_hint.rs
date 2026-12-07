@@ -1,0 +1,248 @@
+//! A character's hint sheet (GitHub issue 222, from the research on issue
+//! 220): one picture that shows him as already finished, sent as `@look`
+//! in the raw candidate's place when the theme says so
+//! (`prompts/theme.toml`'s `look_sheet = true`).
+//!
+//! What it is: the figure of the look pose's picked picture, cut from its
+//! ground and set on the calling pose's own ground (magenta, or the
+//! character's `ground`), large, over eight swatches of its main colours.
+//! What the research found, in the order it shaped this:
+//!
+//! - A sheet on white darkened the returned ground in half the pictures;
+//!   on the key colour in none of 36. So the ground is the call's own.
+//! - The model copies the sheet's edge, colour and eyes alike, so the pose
+//!   it is cut from is the owner's choice, his cleanest.
+//! - A head cut flat across sent 5 of 16 pictures off the frame (a small
+//!   whole body, a scene); the whole figure none of 18. So the whole
+//!   figure goes, as the candidate frames it.
+//! - The figure is cut by a flood from the border, so skin of the ground's
+//!   own colour stays in it.
+//!
+//! The sheet is made from a generated picture, not from the ROM. It is
+//! kept in the run folder (`RUN/hints/`) and named by what made it, so a
+//! new pick or another ground makes another file.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use gp_theme::pix::Rgba;
+
+/// The sheet's side, the size a model's reference is sent at.
+const SIDE: u32 = 1024;
+/// The room the figure fits, above the swatches.
+const ROOM: (u32, u32) = (1000, 800);
+/// How far a pixel's channels may be from the ground's, summed, and be
+/// ground when the flood reaches it.
+const NEAR: u32 = 110;
+
+/// The picture's figure: what a flood from the border over pixels near the
+/// border's own colour does not reach.
+fn figure(img: &Rgba) -> Vec<bool> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    // The ground: the median of a band inside the top edge (a returned
+    // picture's outermost rows are not always its ground's colour).
+    let mut band: Vec<[u8; 4]> = (4..12.min(h))
+        .flat_map(|y| (4..w.saturating_sub(4)).map(move |x| (x, y)))
+        .map(|(x, y)| img.pixels[y * w + x])
+        .collect();
+    if band.is_empty() {
+        return vec![true; w * h];
+    }
+    let mut ground = [0u8; 3];
+    for (i, g) in ground.iter_mut().enumerate() {
+        band.sort_by_key(|p| p[i]);
+        *g = band[band.len() / 2][i];
+    }
+    let near = |i: usize| {
+        let p = img.pixels[i];
+        let (x, y) = (i % w, i / w);
+        x < 3
+            || y < 3
+            || x + 3 >= w
+            || y + 3 >= h
+            || (0..3)
+                .map(|c| u32::from(p[c].abs_diff(ground[c])))
+                .sum::<u32>()
+                <= NEAR
+    };
+    let mut reached = vec![false; w * h];
+    let mut todo: Vec<usize> = Vec::new();
+    for x in 0..w {
+        todo.push(x);
+        todo.push((h - 1) * w + x);
+    }
+    for y in 0..h {
+        todo.push(y * w);
+        todo.push(y * w + w - 1);
+    }
+    while let Some(i) = todo.pop() {
+        if reached[i] || !near(i) {
+            continue;
+        }
+        reached[i] = true;
+        let (x, y) = (i % w, i / w);
+        if x > 0 {
+            todo.push(i - 1);
+        }
+        if x + 1 < w {
+            todo.push(i + 1);
+        }
+        if y > 0 {
+            todo.push(i - w);
+        }
+        if y + 1 < h {
+            todo.push(i + w);
+        }
+    }
+    reached.iter().map(|r| !r).collect()
+}
+
+/// The hint sheet of a finished picture on `ground`. None for a picture
+/// with no figure to show.
+pub(crate) fn sheet(img: &Rgba, ground: [u8; 3]) -> Option<Rgba> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let fig = figure(img);
+    // The figure's box by rows and columns that hold more than a speck.
+    let rows: Vec<usize> = (0..h)
+        .filter(|y| (0..w).filter(|x| fig[y * w + x]).count() > 8)
+        .collect();
+    let cols: Vec<usize> = (0..w)
+        .filter(|x| (0..h).filter(|y| fig[y * w + x]).count() > 8)
+        .collect();
+    let (&y0, &y1, &x0, &x1) = (rows.first()?, rows.last()?, cols.first()?, cols.last()?);
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let g = [ground[0], ground[1], ground[2], 255];
+    let mut out = Rgba::new(SIDE, SIDE);
+    out.pixels.fill(g);
+    // The figure at one scale both ways, as large as its room, centred at
+    // the top; each pixel of the sheet takes the nearest of the picture's.
+    let k = (f64::from(ROOM.0) / bw as f64).min(f64::from(ROOM.1) / bh as f64);
+    let (sw, sh) = (
+        ((bw as f64 * k) as u32).max(1),
+        ((bh as f64 * k) as u32).max(1),
+    );
+    let ox = (SIDE - sw) / 2;
+    for y in 0..sh {
+        for x in 0..sw {
+            let sx = x0 + ((f64::from(x) + 0.5) / k) as usize;
+            let sy = y0 + ((f64::from(y) + 0.5) / k) as usize;
+            let i = sy.min(h - 1) * w + sx.min(w - 1);
+            if fig[i] {
+                let p = img.pixels[i];
+                out.set(ox + x, 12 + y, [p[0], p[1], p[2], 255]);
+            }
+        }
+    }
+    // Eight swatches: the figure's colours in bins of 32 a channel, the
+    // eight fullest, each its bin's mean.
+    let mut bins: BTreeMap<[u8; 3], (u64, [u64; 3])> = BTreeMap::new();
+    for (i, p) in img.pixels.iter().enumerate() {
+        if fig[i] {
+            let e = bins.entry([p[0] / 32, p[1] / 32, p[2] / 32]).or_default();
+            e.0 += 1;
+            for c in 0..3 {
+                e.1[c] += u64::from(p[c]);
+            }
+        }
+    }
+    let mut full: Vec<(u64, [u64; 3])> = bins.into_values().collect();
+    full.sort_by(|a, b| b.0.cmp(&a.0));
+    for (n, (count, sum)) in full.iter().take(8).enumerate() {
+        let c = [
+            (sum[0] / count) as u8,
+            (sum[1] / count) as u8,
+            (sum[2] / count) as u8,
+            255,
+        ];
+        for y in 832..1012 {
+            for x in 0..116 {
+                out.set(12 + n as u32 * 126 + x, y, c);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The sheet of `picture` (a look pose's picked candidate) for a call of
+/// `cell`, written under `RUN/hints` and named by the picture's hash and
+/// the ground. None when the picture can't be read or has no figure: the
+/// call then sends the picture itself, as before.
+pub(crate) fn sheet_file(run: &Path, cell: &str, picture: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(picture).ok()?;
+    let ground = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
+    let sha = crate::theme_pose_refs::sha_of(&bytes);
+    let f = run.join("hints").join(format!(
+        "{}-{:02x}{:02x}{:02x}.png",
+        &sha[..12],
+        ground[0],
+        ground[1],
+        ground[2]
+    ));
+    if !f.is_file() {
+        let made = sheet(&Rgba::from_png(&bytes).ok()?, ground)?;
+        std::fs::create_dir_all(f.parent()?).ok()?;
+        std::fs::write(&f, made.png()).ok()?;
+    }
+    Some(f)
+}
+
+/// The picture a pose's `@look` sends: the look pose's picked candidate,
+/// or its hint sheet when the theme's `look_sheet` is on.
+pub(crate) fn look_sent(run: &Path, cell: &str, picture: PathBuf) -> PathBuf {
+    if gp_mcp::layers::read(run).is_some_and(|l| l.theme.look_sheet) {
+        sheet_file(run, cell, &picture).unwrap_or(picture)
+    } else {
+        picture
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A figure on a noisy magenta ground, with a patch of the ground's own
+    /// colour inside it: the sheet has the whole figure, patch and all, on
+    /// the asked ground, large, and its commonest colour as the first
+    /// swatch.
+    #[test]
+    fn a_sheet_is_the_whole_figure_on_the_ground_over_its_colours() {
+        let mut img = Rgba::new(200, 200);
+        for (i, p) in img.pixels.iter_mut().enumerate() {
+            *p = [240 + (i % 7) as u8, 50, 230 + (i % 5) as u8, 255];
+        }
+        for y in 60..160 {
+            for x in 80..130 {
+                let edge = x < 84 || x >= 126 || y < 64 || y >= 156;
+                img.set(
+                    x,
+                    y,
+                    if edge {
+                        [20, 10, 20, 255]
+                    } else {
+                        [120, 30, 140, 255]
+                    },
+                );
+            }
+        }
+        // Skin of the ground's colour, enclosed by the outline.
+        for y in 100..110 {
+            for x in 100..110 {
+                img.set(x, y, [242, 50, 232, 255]);
+            }
+        }
+        let s = sheet(&img, [0, 255, 0]).unwrap();
+        assert_eq!((s.width, s.height), (1024, 1024));
+        assert_eq!(s.get(2, 2), [0, 255, 0, 255], "the ground asked for");
+        // The figure is 50 by 100 and fills the room's height: 8 a pixel.
+        assert_eq!(s.get(512, 12 + 400)[..3], [120, 30, 140], "his body");
+        assert_eq!(s.get(512 - 190, 12 + 400)[..3], [20, 10, 20], "his outline");
+        let patch = s.get(512 + 4 * 8 - 200 + 200, 12 + 45 * 8);
+        assert_eq!(patch[..3], [242, 50, 232], "the enclosed patch stays");
+        assert_eq!(s.get(20, 900)[..3], [120, 30, 140], "the first swatch");
+        assert_eq!(s.get(1010, 500), [0, 255, 0, 255], "ground beside him");
+        // No figure, no sheet.
+        let mut flat = Rgba::new(64, 64);
+        flat.pixels.fill([255, 0, 255, 255]);
+        assert!(sheet(&flat, [255, 0, 255]).is_none());
+    }
+}

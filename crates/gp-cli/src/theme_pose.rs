@@ -573,6 +573,30 @@ pub enum PoseCmd {
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
     },
+    /// Write the hint sheet a pose's picked picture makes: its whole
+    /// figure on the pose's own ground (magenta, or its character's
+    /// `ground`), large, over eight swatches of its main colours. It is
+    /// what goes as `@look` to the poses that name this pose as their look
+    /// when the theme's prompts/theme.toml says `look_sheet = true`, in
+    /// place of the picked picture as it is. Look at it before you choose
+    /// a character's look: the model copies the sheet's edge, colours,
+    /// eyes and expression alike, so cut it from his cleanest pose with a
+    /// plain expression (GitHub issues 220 and 222). Nothing is sent and
+    /// nothing in the run is written.
+    Hint {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
+        theme: String,
+        /// The pose whose picked picture the sheet is cut from.
+        cell: String,
+        /// The picture to write, a PNG.
+        #[arg(short, long, value_name = "FILE")]
+        out: PathBuf,
+        /// The run folder, when it is not the home's.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
     /// Draw one picture of poses for a person's picks: for each CELL a
     /// column with its original on top, its newest candidate under it,
     /// both large, and under those the candidate at the game's size,
@@ -1321,6 +1345,40 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 *dry_run,
                 *yes,
             )
+        }
+        PoseCmd::Hint {
+            game,
+            theme,
+            cell,
+            out,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            let picture = crate::mechanic::server::picked_picture(&run, cell).ok_or_else(|| {
+                anyhow!(
+                    "{cell} has no candidate in {}: a hint sheet is cut from a picture",
+                    run.display()
+                )
+            })?;
+            let ground =
+                gp_mcp::layers::ground_of(&run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
+            let img = gp_theme::pix::Rgba::load(&picture)
+                .map_err(|e| anyhow!("{}: {e}", picture.display()))?;
+            let sheet = crate::theme_hint::sheet(&img, ground)
+                .ok_or_else(|| anyhow!("{}: no figure found on its ground", picture.display()))?;
+            std::fs::write(out, sheet.png())?;
+            let on = gp_mcp::layers::GROUNDS
+                .iter()
+                .find(|g| g.1 == ground)
+                .map_or("its ground", |g| g.0);
+            let text = format!(
+                "{}: the hint sheet of {cell}'s picked picture, on {on}\n",
+                out.display()
+            );
+            Ok(Outcome::ok(
+                serde_json::json!({"cell": cell, "ground": on, "out": out, "picture": picture}),
+                text,
+            ))
         }
         PoseCmd::Sheet {
             game,

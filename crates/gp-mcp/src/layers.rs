@@ -141,6 +141,12 @@ pub struct Theme {
     /// is the theme's own and should say which it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outline_lines: bool,
+    /// Whether a pose's `@look` is a hint sheet: the look pose's figure on
+    /// the call's ground over swatches of its colours, in place of its
+    /// picked picture as it is (GitHub issue 222). The theme's `refs.look`
+    /// sentence is the theme's own and should say which it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look_sheet: bool,
 }
 
 /// `prompts/scenes/NAME.toml`: a scene's framing.
@@ -2188,7 +2194,6 @@ mod tests {
         );
         assert_eq!(farthest_ground(&[]), "magenta");
     }
-
 
     fn tags(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| (*s).to_owned()).collect()

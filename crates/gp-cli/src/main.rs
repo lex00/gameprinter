@@ -223,6 +223,7 @@ mod theme_frame_checks;
 mod theme_frame_words;
 mod theme_generate;
 mod theme_geometry;
+mod theme_hint;
 mod theme_kit;
 mod theme_ladder;
 mod theme_look;
