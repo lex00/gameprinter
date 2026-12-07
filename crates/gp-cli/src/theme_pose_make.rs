@@ -125,6 +125,9 @@ pub(crate) struct Make<'a> {
     /// The colour bank the game draws the character in, kept on his
     /// layer.
     pub bank: Option<u8>,
+    /// The ground his poses are sent and drawn on, kept on his layer
+    /// (`layers::GROUNDS`).
+    pub ground: Option<&'a str>,
     /// The theme folder APPROVE fits the poses into, when the screen
     /// offers the theme; else the theme the run names.
     pub copy: Option<&'a Path>,
@@ -170,6 +173,8 @@ pub(crate) struct Plan {
     pub saves_features: bool,
     /// The colour bank that would be kept for the character.
     pub saves_bank: Option<u8>,
+    /// The ground that would be kept for the character.
+    pub saves_ground: Option<String>,
     /// The theme folder the poses are fitted into.
     pub copy: Option<PathBuf>,
 }
@@ -306,6 +311,31 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         }
         _ => l,
     };
+    // His ground: this call's, else the one kept for him, else magenta.
+    // The prompts below are composed with it, as a call would send them.
+    let magenta = layers::GROUNDS[0].0;
+    let kept_ground = had
+        .characters
+        .get(m.character)
+        .map(|c| c.ground.trim().to_owned())
+        .filter(|g| !g.is_empty())
+        .unwrap_or_else(|| magenta.to_owned());
+    let mut saves_ground = None;
+    let mut l = l;
+    if let Some(g) = m.ground.map(str::trim) {
+        if layers::ground_rgb(g).is_none() {
+            problems.push(format!(
+                "--ground {g}: a ground is {}",
+                layers::GROUNDS.map(|x| x.0).join(", ")
+            ));
+        } else if g != kept_ground {
+            saves_ground = Some(g.to_owned());
+            if let Some(c) = l.characters.get_mut(m.character) {
+                c.ground = g.to_owned();
+            }
+        }
+    }
+    let ground = saves_ground.clone().unwrap_or(kept_ground);
     // The colour bank: this call's, else the one kept for him.
     let kept_bank = had.characters.get(m.character).and_then(|c| c.bank);
     if let Some(k) = m.bank.filter(|k| *k > 3) {
@@ -454,6 +484,14 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
                 if p.prompt.trim().is_empty() {
                     p.problems.push("its prompt is empty".to_owned());
                 }
+                // A ground that is not magenta, and words that still say
+                // magenta: the picture sent and the words would differ.
+                if ground != magenta && p.prompt.to_lowercase().contains(magenta) {
+                    p.problems.push(format!(
+                        "its prompt says magenta and {}'s ground is {ground}: where the theme's words name the background, write {{ground}} (prompts/theme.toml's global, in the pose editor's PROMPTS), and take magenta out of his own words",
+                        m.character
+                    ));
+                }
                 if p.prompt_chars > limit {
                     p.problems.push(format!(
                         "its prompt is {} characters and {model} takes {limit}",
@@ -484,6 +522,7 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         saves_layer,
         saves_features,
         saves_bank,
+        saves_ground,
         copy,
     }
 }
@@ -504,6 +543,9 @@ fn write(run: &Path, m: &Make, plan: &Plan) -> Result<(), String> {
     }
     if let Some(k) = plan.saves_bank {
         layers::set_bank(run, m.character, k)?;
+    }
+    if let Some(g) = &plan.saves_ground {
+        layers::set_ground(run, m.character, g)?;
     }
     for c in &plan.cells {
         layers::set_own(run, &c.cell, &c.own)?;
@@ -814,6 +856,7 @@ fn plan_json(m: &Make, run: &Path, plan: &Plan) -> Value {
         "saves_layer": plan.saves_layer,
         "saves_features": plan.saves_features,
         "saves_bank": plan.saves_bank,
+        "saves_ground": plan.saves_ground,
         "to_make": plan.cells.len(),
         "credits": total,
         "dollars": f64::from(total) * rw::DOLLARS_PER_CREDIT,
@@ -941,6 +984,12 @@ pub(crate) fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
         if let Some(k) = plan.saves_bank {
             text.push_str(&format!(
                 "would keep colour bank {k} for {}, for the fit of his poses\n",
+                m.character
+            ));
+        }
+        if let Some(g) = &plan.saves_ground {
+            text.push_str(&format!(
+                "would keep the ground {g} for {}: his poses are sent and drawn on flat {g}\n",
                 m.character
             ));
         }

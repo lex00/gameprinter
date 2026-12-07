@@ -2955,6 +2955,8 @@ fn enhance_calls(
             // The theme's own choice (prompts/theme.toml's outline_lines),
             // with its sentence about @outline.
             lines: gp_mcp::layers::read(run).is_some_and(|l| l.theme.outline_lines),
+            // The character's own ground, when it is not magenta.
+            ground: gp_mcp::layers::ground_of(run, &id),
         };
         let sent = sent_pictures(&raw, &sending);
         // What made the pair, beside the pose's record, so it is made
@@ -2970,7 +2972,24 @@ fn enhance_calls(
                 said.push(format!("{id}: what made its original not kept: {e}"));
             }
         }
-        if sent.piece != raw {
+        // The piece's own file stays on magenta, as every reader of it
+        // takes it (the outline score, the pose editor's original); a
+        // piece sent on another ground goes from a file of its own.
+        let mut orig_sent = piece.clone();
+        if sending.ground.is_some() && !gray {
+            let plain = sent_pictures(
+                &raw,
+                &Sending {
+                    ground: None,
+                    ..sending
+                },
+            );
+            if plain.piece != raw {
+                fs::write(&piece, plain.piece.png())?;
+            }
+            orig_sent = pieces.join(format!("{}.ground.png", safe(&tag)));
+            fs::write(&orig_sent, sent.piece.png())?;
+        } else if sent.piece != raw {
             fs::write(&piece, sent.piece.png())?;
         }
         let outline = pieces.join(format!("{}.outline.png", safe(&tag)));
@@ -2994,7 +3013,7 @@ fn enhance_calls(
             };
         }
         call.refs = vec![
-            ("orig".to_owned(), Source::File(piece.clone())),
+            ("orig".to_owned(), Source::File(orig_sent)),
             ("outline".to_owned(), Source::File(outline)),
         ];
         // The owner, 2026-11-28: the reference and a short ask, nothing
@@ -3407,6 +3426,11 @@ pub(crate) struct Sending<'a> {
     /// with the original's own dark lines inside it, in place of the flat
     /// black shape (GitHub issue 221).
     pub lines: bool,
+    /// The ground the piece is sent on in magenta's place, a character's
+    /// own (`gp_mcp::layers::Words::ground`, GitHub issue 223). The
+    /// outline is the same either way. Not for a piece sent in gray,
+    /// whose ground is white.
+    pub ground: Option<[u8; 3]>,
 }
 
 /// What an enhance call sends for a pose: `@orig`, `@outline` and the ratio.
@@ -3496,6 +3520,13 @@ pub(crate) fn sent_pictures(raw: &Rgba, how: &Sending) -> SentPictures {
     let mut outline = outline_in(&piece, gray, fig);
     if how.lines {
         outline = guide_of(&piece, &outline);
+    }
+    if let (Some(g), false) = (how.ground, gray) {
+        for p in &mut piece.pixels {
+            if p[..3] == [255, 0, 255] {
+                *p = [g[0], g[1], g[2], 255];
+            }
+        }
     }
     if how.enlarge {
         let k = upscale_factor(piece.width, piece.height, &ratio);
@@ -5672,6 +5703,7 @@ mod tests {
             ratio: Some("auto_1k"),
             enlarge: false,
             lines,
+            ground: None,
         };
         let flat = sent_pictures(&piece, &how(false));
         assert_eq!(flat.outline.png(), outline_of(&piece, false).png());
@@ -5680,6 +5712,18 @@ mod tests {
         let g = [GUIDE_GREY, GUIDE_GREY, GUIDE_GREY, 255];
         assert_eq!(guide.outline.pixels, vec![w, K, g, K, w, K, K, w]);
         assert_eq!(guide.piece, flat.piece, "the original is sent as it was");
+        // GitHub issue 223: on another ground the piece's magenta is that
+        // colour and nothing else of the piece or the outline differs.
+        let green = sent_pictures(
+            &piece,
+            &Sending {
+                ground: Some([0, 255, 0]),
+                ..how(true)
+            },
+        );
+        let gr = [0, 255, 0, 255];
+        assert_eq!(green.piece.pixels, vec![gr, K, S, K, gr, K, K, gr]);
+        assert_eq!(green.outline, guide.outline);
         // No dark pen: the lightest thing a line can be is under 150.
         let mut pale = Rgba::new(2, 1);
         pale.pixels = vec![S, [200, 40, 40, 255]];
@@ -7614,6 +7658,7 @@ mod tests {
                                         ratio: None,
                                         enlarge: slices <= 1,
                                         lines: false,
+                                        ground: None,
                                     },
                                 );
                                 let what = format!(
@@ -7634,6 +7679,7 @@ mod tests {
                                         ratio: Some(&old.2),
                                         enlarge: slices <= 1,
                                         lines: false,
+                                        ground: None,
                                     },
                                 );
                                 assert!(again.piece.png() == old.0, "by its ratio: {what}");
@@ -7681,6 +7727,7 @@ mod tests {
                 ratio: Some("3:2"),
                 enlarge: false,
                 lines: false,
+                ground: None,
             },
         );
         assert_eq!(sent.ratio, "3:2");
@@ -7705,6 +7752,7 @@ mod tests {
                 ratio: Some("48:32"),
                 enlarge: true,
                 lines: false,
+                ground: None,
             },
         );
         assert_eq!((big.piece.width, big.piece.height), (32, 22));

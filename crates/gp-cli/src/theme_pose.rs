@@ -479,6 +479,14 @@ pub enum PoseCmd {
         /// by APPROVE and by the fit step this command prints.
         #[arg(long, value_name = "K")]
         bank: Option<u8>,
+        /// The flat colour his poses are sent and drawn on, in magenta's
+        /// place: magenta, green, blue, cyan or yellow. For a character
+        /// whose own colours are near magenta (a purple or pink one), so
+        /// the fit's cut takes none of him for ground. Kept on his layer;
+        /// it is the word that goes where the theme's words say
+        /// `{ground}`. GitHub issue 223.
+        #[arg(long, value_name = "NAME")]
+        ground: Option<String>,
         /// Print the plan and the first prompt; write and send nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1287,6 +1295,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             look,
             scene,
             bank,
+            ground,
             dry_run,
             yes,
         } => {
@@ -1305,6 +1314,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                     look: look.as_deref(),
                     scene: scene.as_deref(),
                     bank: *bank,
+                    ground: ground.as_deref(),
                     copy: None,
                     board: None,
                 },

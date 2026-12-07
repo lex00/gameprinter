@@ -5507,6 +5507,7 @@ pub(crate) mod tests {
                         ratio: "1:1".into(),
                         enlarge: true,
                         lines: false,
+                        ground: None,
                         figure_box: None,
                         rules: None,
                         gp: String::new(),
@@ -6968,6 +6969,7 @@ pub(crate) mod tests {
                     description: words.into(),
                     look_features: String::new(),
                     bank: None,
+                    ground: String::new(),
                 },
             );
         }

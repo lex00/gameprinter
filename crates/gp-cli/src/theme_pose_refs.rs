@@ -75,6 +75,10 @@ pub(crate) struct Made {
     /// it is the flat black shape, as every line before it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lines: bool,
+    /// The ground the piece was sent on in magenta's place
+    /// (`Sending::ground`); none for magenta, as every line before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure_box: Option<[u32; 4]>,
     /// The theme's cut rules the piece was drawn through, as lines of an
@@ -145,6 +149,7 @@ pub(crate) fn made_of(
         ratio: sent.ratio.clone(),
         enlarge: how.enlarge,
         lines: how.lines,
+        ground: how.ground,
         figure_box: how.figure_box,
         rules,
         gp: pose::GP_VERSION.to_owned(),
@@ -433,6 +438,7 @@ struct Steps {
     ratio: String,
     enlarge: bool,
     lines: bool,
+    ground: Option<[u8; 3]>,
     recorded: bool,
     rules: String,
     sheet: String,
@@ -479,6 +485,7 @@ fn try_steps(raw: &Rgba, piece_k: u32, w: &Wanted, s: &Steps, found: &mut Found)
                 ratio: Some(&s.ratio),
                 enlarge: s.enlarge,
                 lines: s.lines,
+                ground: s.ground,
             },
         );
         let got = |img: &Rgba, figure_box| Got {
@@ -593,6 +600,7 @@ fn by_lines(plan: &Plan, cell: &str, w: &Wanted, draw: &Draw, scratch: &Path, fo
                         ratio: m.ratio.clone(),
                         enlarge: m.enlarge,
                         lines: m.lines,
+                        ground: m.ground,
                         recorded: true,
                         rules: if rules.is_some() { "recorded" } else { "none" }.to_owned(),
                         sheet: sheet_word(sheet.as_ref()),
@@ -684,6 +692,7 @@ fn by_trying(
                                         ratio: ratio.clone(),
                                         enlarge: true,
                                         lines,
+                                        ground: None,
                                         recorded: false,
                                         rules: word.clone(),
                                         sheet: sheet_word(sheet.as_ref()),
@@ -1111,6 +1120,7 @@ mod tests {
             ratio: Some(ratio),
             enlarge: true,
             lines: false,
+            ground: None,
         }
     }
 
@@ -1429,6 +1439,7 @@ mod tests {
             ratio: None,
             enlarge: true,
             lines: false,
+            ground: None,
         };
         let sent = sent_pictures(&raw, &sending);
         let made = made_of(&sent, &sending, &parts, None, Some(lines), Some(3));
@@ -1502,6 +1513,7 @@ mod tests {
                 ratio: None,
                 enlarge: true,
                 lines: false,
+                ground: None,
             };
             let sent = sent_pictures(&raw, &sending);
             let made = made_of(&sent, &sending, &parts, Some([48, 32]), None, drawn);

@@ -1781,6 +1781,7 @@ mod tests {
                 description: "He is a cook: a tall hat.".into(),
                 look_features: String::new(),
                 bank: None,
+                ground: String::new(),
             },
         );
         l.scenes.insert(

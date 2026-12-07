@@ -59,6 +59,49 @@ pub const LOOK_FEATURES: &str = "{look_features}";
 /// Where a pose's thing goes in the words for what the game draws itself.
 pub const THING: &str = "{thing}";
 
+/// Where the name of a character's ground goes in any shared words
+/// ("Keep @orig's flat {ground} background"). With no ground kept for the
+/// character it is `magenta`.
+pub const GROUND: &str = "{ground}";
+
+/// The grounds a character may be sent and drawn on, by name: the flat
+/// colour around the figure in `@orig` and in the picture made, which the
+/// fit clears. Magenta is every character's unless his layer names
+/// another (GitHub issue 223): the model returns a ground as a range of
+/// its colour, so a purple or pink character on magenta has skin the cut
+/// can take for ground, and on green has none.
+pub const GROUNDS: [(&str, [u8; 3]); 5] = [
+    ("magenta", [255, 0, 255]),
+    ("green", [0, 255, 0]),
+    ("blue", [0, 0, 255]),
+    ("cyan", [0, 255, 255]),
+    ("yellow", [255, 255, 0]),
+];
+
+/// A ground's colour by its name.
+pub fn ground_rgb(name: &str) -> Option<[u8; 3]> {
+    GROUNDS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+/// The ground farthest from every colour of `pens` (a character's own
+/// colours): the one whose nearest pen is farthest, by the sum of the
+/// channels' differences. Magenta when there are no pens.
+pub fn farthest_ground(pens: &[[u8; 3]]) -> &'static str {
+    let far = |g: [u8; 3]| {
+        pens.iter()
+            .map(|p| (0..3).map(|i| u32::from(p[i].abs_diff(g[i]))).sum::<u32>())
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let mut best = GROUNDS[0];
+    for g in GROUNDS {
+        if far(g.1) > far(best.1) {
+            best = g;
+        }
+    }
+    best.0
+}
+
 /// The text for a pose's own earlier picture sent as `@own`, for a theme
 /// that keeps none (`[refs] own`). A look anchor can't name itself as
 /// `@look`, so this is what holds its style when it is made again (GitHub
@@ -131,6 +174,11 @@ pub struct Words {
     /// GitHub issue 137.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bank: Option<u8>,
+    /// The ground his poses are sent and drawn on, one of [`GROUNDS`] by
+    /// name; empty is magenta. It is the word that goes where shared
+    /// words say `{ground}`. GitHub issue 223.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ground: String,
 }
 
 /// A run's layers, read whole.
@@ -210,6 +258,17 @@ pub fn layer_of(slot: &str, p: &PoseLayers) -> String {
 /// The shared words of a slot for a pose, as its layer keeps them now
 /// (nothing of the pose's own off or replace).
 pub fn shared_text(l: &Layers, p: &PoseLayers, slot: &str) -> String {
+    let ground = l
+        .characters
+        .get(&p.character)
+        .map(|c| c.ground.trim())
+        .filter(|g| !g.is_empty())
+        .unwrap_or(GROUNDS[0].0);
+    shared_words(l, p, slot).replace(GROUND, ground)
+}
+
+/// [`shared_text`] before the ground's name is put in.
+fn shared_words(l: &Layers, p: &PoseLayers, slot: &str) -> String {
     let scene = l.scenes.get(&p.scene);
     let ch = l.characters.get(&p.character);
     match slot {
@@ -595,6 +654,37 @@ pub fn set_bank(run: &Path, character: &str, bank: u8) -> Result<(), String> {
         .ok_or_else(|| format!("the theme keeps no character {character}"))?;
     c.bank = Some(bank);
     write(run, &l)
+}
+
+/// Keeps the ground a character's poses are sent and drawn on
+/// ([`Words::ground`]). Like his bank it has no history. Refused for a
+/// name that is no ground and for a character the run doesn't keep.
+pub fn set_ground(run: &Path, character: &str, ground: &str) -> Result<(), String> {
+    if ground_rgb(ground).is_none() {
+        return Err(format!(
+            "{ground} is no ground: one is {}",
+            GROUNDS.map(|g| g.0).join(", ")
+        ));
+    }
+    let mut l = read(run).ok_or("this theme has no prompt layers yet")?;
+    let c = l
+        .characters
+        .get_mut(character)
+        .ok_or_else(|| format!("the theme keeps no character {character}"))?;
+    c.ground = if ground == GROUNDS[0].0 {
+        String::new()
+    } else {
+        ground.to_owned()
+    };
+    write(run, &l)
+}
+
+/// The colour of the ground a pose is sent on, when its character keeps
+/// one that is not magenta.
+pub fn ground_of(run: &Path, cell: &str) -> Option<[u8; 3]> {
+    let (l, _, p) = of(run, cell)?;
+    let g = l.characters.get(&p.character)?.ground.trim().to_owned();
+    ground_rgb(&g).filter(|c| *c != GROUNDS[0].1)
 }
 
 /// Saves a layer's older words again as its newest version (`sha` of the
@@ -1301,6 +1391,7 @@ pub fn migrate(poses: &[PoseIn], global_add: Option<&str>) -> Migration {
                 description: common("character", &of),
                 look_features: features.get(c).cloned().unwrap_or_default(),
                 bank: None,
+                ground: String::new(),
             },
         );
     }
@@ -2068,6 +2159,37 @@ pub fn apply(run: &Path, m: &Migration, replace: bool) -> Result<usize, String> 
 mod tests {
     use super::*;
 
+    /// GitHub issue 223: a character's ground is the word that goes where
+    /// shared words say `{ground}`, magenta when he keeps none; and the
+    /// ground farthest from a purple character's colours is green.
+    #[test]
+    fn a_characters_ground_is_named_where_the_shared_words_say_ground() {
+        let mut l = Layers::default();
+        l.theme.global = "Keep @orig's flat {ground} background.".into();
+        l.characters.insert("alien".into(), Words::default());
+        let p = PoseLayers {
+            character: "alien".into(),
+            ..PoseLayers::default()
+        };
+        assert_eq!(
+            shared_text(&l, &p, "global"),
+            "Keep @orig's flat magenta background."
+        );
+        l.characters.get_mut("alien").unwrap().ground = "green".into();
+        assert_eq!(
+            shared_text(&l, &p, "global"),
+            "Keep @orig's flat green background."
+        );
+        assert_eq!(ground_rgb("green"), Some([0, 255, 0]));
+        assert_eq!(ground_rgb("mauve"), None);
+        assert_eq!(
+            farthest_ground(&[[160, 0, 160], [0, 0, 0], [255, 255, 255], [220, 30, 30]]),
+            "green"
+        );
+        assert_eq!(farthest_ground(&[]), "magenta");
+    }
+
+
     fn tags(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -2105,6 +2227,7 @@ mod tests {
                     description: d.into(),
                     look_features: f.into(),
                     bank: None,
+                    ground: String::new(),
                 },
             );
         }

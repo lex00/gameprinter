@@ -5076,6 +5076,7 @@ mod tests {
                 description: "He is a baker: a white hat.".into(),
                 look_features: "hat and apron".into(),
                 bank: None,
+                ground: String::new(),
             },
         );
         layers::write(&run, &l).unwrap();

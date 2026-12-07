@@ -95,6 +95,7 @@ fn made_up(d: &Path, kept: bool) -> (Paths, PathBuf) {
                 description: words.to_owned(),
                 look_features: features.to_owned(),
                 bank: None,
+                ground: String::new(),
             },
         );
     }
@@ -160,6 +161,7 @@ fn make<'a>(spec: &'a BTreeMap<String, CellSpec>) -> Make<'a> {
         look: None,
         scene: None,
         bank: None,
+        ground: None,
         copy: None,
         board: None,
     }
