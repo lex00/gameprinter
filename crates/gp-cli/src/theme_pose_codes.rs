@@ -182,7 +182,11 @@ pub(crate) fn words(run: &Path, plan: &Plan, wrote: bool) -> String {
         sheets.len()
     );
     for a in &plan.added {
-        let _ = writeln!(t, "  {} ({}, of {} in {}): {}", a.cell, a.sheet, a.of, a.from, a.pose);
+        let _ = writeln!(
+            t,
+            "  {} ({}, of {} in {}): {}",
+            a.cell, a.sheet, a.of, a.from, a.pose
+        );
     }
     let _ = writeln!(
         t,
@@ -263,7 +267,10 @@ mod tests {
         let v = read(&run.join("sheets").join(SHEETS_FILE)).unwrap();
         assert_eq!(v["sheets"][0]["cells"][0]["cell"], "A01");
         assert_eq!(v["sheets"][1]["cells"][0]["cell"], "B01");
-        assert_eq!(v["sheets"][2]["cells"][0]["pictures"][0][0], "sprite-guest-12");
+        assert_eq!(
+            v["sheets"][2]["cells"][0]["pictures"][0][0],
+            "sprite-guest-12"
+        );
         // A second run finds nothing to do.
         let again = plan(&run, &from, &slots).unwrap();
         assert!(again.text.is_none() && again.added.is_empty());

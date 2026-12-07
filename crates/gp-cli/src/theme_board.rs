@@ -282,7 +282,11 @@ pub(crate) fn add_table_banks(
             if !seen.contains_key(&banked) {
                 seen.insert(banked.clone(), 0);
                 first.insert(banked.clone(), at);
-                often.entry(banked.clone()).or_default().entry(at).or_insert(0);
+                often
+                    .entry(banked.clone())
+                    .or_default()
+                    .entry(at)
+                    .or_insert(0);
                 added.push(banked);
             }
             seen.entry(plain.clone()).or_insert(0);
@@ -1460,7 +1464,11 @@ high = { slot = "codes", column = 1 }
         let added = add_table_banks(&table, &mut seen, &mut first, &mut often);
         assert_eq!(
             added,
-            ["sprite-guest-1a@1", "sprite-guest-6e@1", "sprite-guest-6e@3"]
+            [
+                "sprite-guest-1a@1",
+                "sprite-guest-6e@1",
+                "sprite-guest-6e@3"
+            ]
         );
         // What a play showed keeps its frames; the new names have none and
         // the level of their row's seen code.
@@ -1472,7 +1480,10 @@ high = { slot = "codes", column = 1 }
         assert_eq!(banks_seen(&names, "sprite-guest-6e"), [1, 3]);
         assert_eq!(banks_seen(&names, "sprite-guest-1a"), [1, 3]);
         // The plain name's most-shown bank is still the one a play showed.
-        let most = often["sprite-guest-1a"].iter().max_by_key(|(_, c)| **c).unwrap();
+        let most = often["sprite-guest-1a"]
+            .iter()
+            .max_by_key(|(_, c)| **c)
+            .unwrap();
         assert_eq!(*most.0, (4, 3));
         // A second pass adds nothing.
         assert!(add_table_banks(&table, &mut seen, &mut first, &mut often).is_empty());
