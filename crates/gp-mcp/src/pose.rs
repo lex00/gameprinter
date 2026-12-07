@@ -1393,6 +1393,43 @@ pub fn refs_path(run: &Path, cell: &str) -> PathBuf {
     real(&poses(run).join(format!("{}.refs.json", safe(cell))))
 }
 
+/// The forms a hint sheet has: the whole figure over its colours, the top
+/// of it, or the colours alone (`layers::Theme::look_sheet_form`).
+pub const HINT_FORMS: [&str; 3] = ["figure", "head", "colours"];
+
+/// The form of the hint sheet the pose's own references say for its calls
+/// (`"hint"` in `poses/CELL.refs.json`), when they say one of
+/// [`HINT_FORMS`]: it comes before its character's and the theme's
+/// (`layers::look_form_of`).
+pub fn hint_of(run: &Path, cell: &str) -> Option<String> {
+    let v: Value = fs::read_to_string(refs_path(run, cell))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())?;
+    v["hint"]
+        .as_str()
+        .filter(|h| HINT_FORMS.contains(h))
+        .map(str::to_owned)
+}
+
+/// Whether a pose's figure is small in a wide frame: the run's sheets
+/// list the cell in two parts or more and its size is wider than tall (a
+/// guest beside the glass he catches or throws, one sprite each). A model
+/// sent the whole figure as its hint draws such a figure too large and
+/// cuts its head, so its hint sheet is the colours alone
+/// (`gp theme pose make`).
+pub fn small_in_wide(run: &Path, cell: &str) -> bool {
+    sheet_cells(&run.join("sheets"))
+        .iter()
+        .find(|c| c["cell"].as_str() == Some(cell))
+        .is_some_and(|c| {
+            c["parts"].as_array().is_some_and(|p| p.len() >= 2)
+                && c["size"][0]
+                    .as_u64()
+                    .zip(c["size"][1].as_u64())
+                    .is_some_and(|(w, h)| w > h)
+        })
+}
+
 /// The pose whose picked result `cell`'s calls send as `@look`: the one
 /// its own references name, else its character's look anchor. None for a
 /// pose that sends no look, one whose look was taken off (kept as `false`)

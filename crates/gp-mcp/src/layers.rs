@@ -757,9 +757,38 @@ pub fn cast_of(run: &Path, cell: &str) -> Option<(String, Words, Vec<String>)> {
     Some((p.character, c, poses))
 }
 
-/// The form of the hint sheet for a pose's calls: its character's, else
-/// the theme's, else empty (the whole figure).
+/// Keeps a character's look and the form of his hint sheet by his name,
+/// each where given: `look` a pose's cell or empty for none, `form` one of
+/// `pose::HINT_FORMS` or empty for the theme's. Unlike [`set_look`] it
+/// needs no pose of his and changes no pose's references. Like his bank
+/// these have no history. Refused for a character the run doesn't keep.
+pub fn set_cast(
+    run: &Path,
+    character: &str,
+    look: Option<&str>,
+    form: Option<&str>,
+) -> Result<(), String> {
+    let mut l = read(run).ok_or("this theme has no prompt layers yet")?;
+    let c = l
+        .characters
+        .get_mut(character)
+        .ok_or_else(|| format!("the theme keeps no character {character}"))?;
+    if let Some(k) = look {
+        c.look = k.trim().to_owned();
+    }
+    if let Some(f) = form {
+        c.look_form = f.trim().to_owned();
+    }
+    write(run, &l)
+}
+
+/// The form of the hint sheet for a pose's calls: the pose's own
+/// (`pose::hint_of`), else its character's, else the theme's, else empty
+/// (the whole figure).
 pub fn look_form_of(run: &Path, cell: &str) -> String {
+    if let Some(h) = pose::hint_of(run, cell) {
+        return h;
+    }
     let Some(l) = read(run) else {
         return String::new();
     };

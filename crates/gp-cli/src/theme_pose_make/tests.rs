@@ -167,6 +167,9 @@ fn make<'a>(spec: &'a BTreeMap<String, CellSpec>) -> Make<'a> {
         redo: false,
         copy: None,
         board: None,
+        look_first: None,
+        stage: Stage::Whole,
+        phase: Phase::Plain,
     }
 }
 
@@ -273,6 +276,10 @@ fn the_spec_reads_as_cells_with_their_own_parts() {
             "unknown field `look`",
         ),
         (r#"{"a/b": {"pose": "x"}}"#, "is no cell's name"),
+        (
+            r#"{"Y01": {"pose": "x", "hint": "bust"}}"#,
+            "Y01: \"bust\" is no hint sheet's form: one is figure, head, colours",
+        ),
     ] {
         let e = format!("{}", spec_of(bad).unwrap_err());
         assert!(e.contains(why), "{bad}: {e}");
@@ -491,7 +498,8 @@ fn the_fit_step_carries_the_characters_colour_bank() {
 
 /// Each refusal stops the whole run before anything is written or sent:
 /// a character the theme does not keep with no --describe, empty words,
-/// an approved pose, a pose being made, a cell the sheets lack, a prompt
+/// an approved pose, a spec's hint for a pose that sends no hint sheet, a
+/// pose being made, a cell the sheets lack, a prompt
 /// that names a reference the call does not send, a prompt over the
 /// model's limit, a pose whose own references are not exactly the
 /// rule's, a part that is no shared part, a look that is a cell of the
@@ -537,10 +545,6 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
         &m,
         "the theme keeps no character astranger: name him with --describe",
     );
-    let mut m = make(&s);
-    m.look_features = Some("");
-    refused(&m, "--look-features is empty");
-
     let s = spec(&["Y01", "R02"]);
     refused(&make(&s), "R02: R02 is approved, so locked");
 
@@ -550,6 +554,19 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
 
     let s = spec(&["Y01", "Z09"]);
     refused(&make(&s), "Z09: the run's sheets have no cell of that name");
+
+    let mut s = spec(&["Y01"]);
+    s.get_mut("Y01").unwrap().hint = Some("colours".into());
+    refused(
+        &make(&s),
+        "Y01: its spec says a hint and its call sends no hint sheet: it sends no @look",
+    );
+    let mut m = make(&s);
+    m.look = Some("R01");
+    refused(
+        &m,
+        "Y01: its spec says a hint and its call sends no hint sheet: the theme's look_sheet is off",
+    );
 
     let mut s = spec(&["Y01"]);
     s.get_mut("Y01").unwrap().extra = "Match the face in @face.".into();
@@ -908,4 +925,382 @@ fn an_approval_takes_its_candidates_character() {
     assert_eq!(who(), WHO);
     pose::approve(&run, "Y06", Some(&first)).unwrap();
     assert_eq!(who(), "ahost");
+}
+
+/// The made-up run as a theme that sends a hint sheet as `@look`
+/// (`look_sheet`), with a look sentence that names no look features, and
+/// with sizes in its sheets: Y02 is two parts side by side in a frame
+/// wider than tall, Y04 two parts one over the other in a frame taller
+/// than wide, and every other cell one square picture.
+fn with_hint_sheets(run: &Path) {
+    let f = run.join("sheets/sheets.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    for c in v["sheets"][0]["cells"].as_array_mut().unwrap() {
+        match c["cell"].as_str().unwrap() {
+            "Y02" => {
+                c["size"] = json!([64, 32]);
+                c["parts"][1]["at"] = json!([32, 0]);
+            }
+            "Y04" => {
+                c["size"] = json!([32, 64]);
+                c["parts"] = json!([
+                    {"picture": "sprite-guest-c", "at": [0, 0]},
+                    {"picture": "sprite-guest-d", "at": [0, 32]},
+                ]);
+            }
+            _ => c["size"] = json!([32, 32]),
+        }
+    }
+    std::fs::write(&f, v.to_string()).unwrap();
+    let mut l = layers::read(run).unwrap();
+    l.theme.look_sheet = true;
+    l.theme.refs.insert(
+        "look".to_owned(),
+        "@look is him finished, over his colours.".to_owned(),
+    );
+    layers::write(run, &l).unwrap();
+}
+
+fn refs_of(run: &Path, cell: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(pose::refs_path(run, cell)).unwrap()).unwrap()
+}
+
+/// The form of the hint sheet, pose by pose. A figure is small in a wide
+/// frame when the sheets list its cell in two parts or more and its size
+/// is wider than tall: Y02 is, Y04 (two parts, taller than wide) and the
+/// cells of one picture are not. With a look and the theme's hint sheets,
+/// Y02's form is the colours alone and the others' the character's, else
+/// the theme's, else the whole figure; a spec's own `hint` comes before
+/// all of them. The dry run prints each pose's form and writes nothing.
+/// The writes keep a pose's own form in its references, where the
+/// editor reads it, and take it off a pose that has none of its own.
+#[test]
+fn a_figure_small_in_a_wide_frame_gets_the_colours_hint() {
+    let d = tempfile::tempdir().unwrap();
+    let (_paths, run) = made_up(d.path(), true);
+    with_hint_sheets(&run);
+    for (cell, small) in [
+        ("Y01", false),
+        ("Y02", true),
+        ("Y04", false),
+        ("Z09", false),
+    ] {
+        assert_eq!(pose::small_in_wide(&run, cell), small, "{cell}");
+    }
+    let before = walk(d.path());
+    let mut s = spec(&["Y01", "Y02", "Y03", "Y04"]);
+    s.get_mut("Y03").unwrap().hint = Some("head".into());
+    let mut m = make(&s);
+    m.look = Some("R01");
+    let o = run_on(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(walk(d.path()), before, "a dry run wrote something");
+    let hints: Vec<&str> = o.json["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["hint"].as_str().unwrap())
+        .collect();
+    assert_eq!(hints, ["figure", "colours", "head", "figure"]);
+    for line in [
+        "  Y01  one picture  sends orig, outline, look (R01's hint sheet, figure)  prompt ",
+        "  Y02  2 parts  sends orig, outline, look (R01's hint sheet, colours)  prompt ",
+        "  Y03  one picture  sends orig, outline, look (R01's hint sheet, head)  prompt ",
+        "  Y04  2 parts  sends orig, outline, look (R01's hint sheet, figure)  prompt ",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+
+    // The character's own form, then the theme's, stand in for none.
+    let mut l = layers::read(&run).unwrap();
+    l.theme.look_sheet_form = "head".to_owned();
+    layers::write(&run, &l).unwrap();
+    let p = plan(&run, &m, &|_| false);
+    assert_eq!(p.cells[0].hint.as_deref(), Some("head"));
+    layers::set_cast(&run, WHO, None, Some("colours")).unwrap();
+    let p = plan(&run, &m, &|_| false);
+    assert_eq!(p.cells[0].hint.as_deref(), Some("colours"));
+    layers::set_cast(&run, WHO, None, Some("figure")).unwrap();
+    let p = plan(&run, &m, &|_| false);
+    let hints: Vec<_> = p.cells.iter().map(|c| c.hint.as_deref().unwrap()).collect();
+    assert_eq!(hints, ["figure", "colours", "head", "figure"]);
+
+    // Written: the forms two poses have for themselves, and no other's.
+    write(&run, &m, &p).unwrap();
+    assert_eq!(refs_of(&run, "Y01").get("hint"), None);
+    assert_eq!(refs_of(&run, "Y02")["hint"], "colours");
+    assert_eq!(refs_of(&run, "Y03")["hint"], "head");
+    assert_eq!(layers::look_form_of(&run, "Y01"), "figure");
+    assert_eq!(layers::look_form_of(&run, "Y02"), "colours");
+    assert_eq!(editor::hint_form(&run, "Y03"), "head");
+    // A later spec with no hint for Y03 takes its own form off.
+    let mut plain = s.clone();
+    plain.get_mut("Y03").unwrap().hint = None;
+    let m = Make { spec: &plain, ..m };
+    let p = plan(&run, &m, &|_| false);
+    write(&run, &m, &p).unwrap();
+    assert_eq!(refs_of(&run, "Y03").get("hint"), None);
+    assert_eq!(layers::look_form_of(&run, "Y03"), "figure");
+}
+
+/// Empty words take a kept description and kept look features off
+/// (GitHub issue 225): `--describe ""` and `--look-features ""` are each
+/// a save of nothing, said in the dry run, and written as empty.
+#[test]
+fn empty_words_take_the_description_and_the_look_features_off() {
+    let d = tempfile::tempdir().unwrap();
+    let (_paths, run) = made_up(d.path(), true);
+    let before = walk(d.path());
+    let s = spec(&["Y01"]);
+    let mut m = make(&s);
+    m.describe = Some("");
+    m.look_features = Some("");
+    let o = run_on(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    for line in [
+        "would save the character's layer, character:aguest, with no description",
+        "would take off his look features, character:aguest:look_features",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+    assert_eq!(walk(d.path()), before);
+    let p = plan(&run, &m, &|_| false);
+    assert!(!p.cells[0].prompt.contains(DESCRIBE));
+    write(&run, &m, &p).unwrap();
+    let kept = &layers::read(&run).unwrap().characters[WHO];
+    assert_eq!(
+        (kept.description.as_str(), kept.look_features.as_str()),
+        ("", "")
+    );
+    // Nothing to take off a second time.
+    let p = plan(&run, &m, &|_| false);
+    assert!(!p.saves_layer && !p.saves_features);
+}
+
+/// GitHub issue 225: the whole character with --look-first, in the steps
+/// the owner takes. The dry run of the whole plans both steps, the
+/// second as if the first were made, and writes nothing. --first-only
+/// makes Y01 with no look and --describe's words, makes its new picture
+/// its pick and the character's kept look with the form `figure`, leaves
+/// his description empty and makes no other pose. --rest-only then makes
+/// the others with Y01 as their look: Y02, small in a wide frame, gets
+/// the colours and the words Y01 was made with, and Y03 the figure and
+/// no words of the character. The whole run again is refused without
+/// --redo, since Y02 and Y03 name Y01 as their look and nothing is
+/// written; with --redo it takes those looks, the kept look and his look
+/// features off, makes Y01 again, keeps the new picture, and makes the
+/// others from it.
+#[test]
+fn look_first_makes_the_whole_character_and_can_be_run_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (paths, run) = made_up(d.path(), true);
+    with_hint_sheets(&run);
+    let (api, said) = stand_in_service();
+    let most = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+    maker(&run, d.path(), api, most);
+    let routes = Routes { paths };
+    let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
+    let who = || layers::read(&run).unwrap().characters[WHO].clone();
+    let newest = |cell: &str| pose::candidates(&run, cell).pop().unwrap();
+    const FIRST: &str = "He is a short guest in a red hat.";
+
+    let s = spec(&["Y01", "Y02", "Y03"]);
+    let mut m = make(&s);
+    m.look_first = Some("Y01");
+    m.describe = Some(FIRST);
+
+    // The dry run of the whole.
+    let before = walk(d.path());
+    let o = go(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(walk(d.path()), before, "a dry run wrote something");
+    for line in [
+        "--look-first: Y01 is made first, with no look, and kept as aguest's look",
+        "  Y01  one picture  sends orig, outline, with --describe's words  prompt ",
+        "would save the character's layer, character:aguest, with no description",
+        "Then the others, with Y01 as their look:",
+        "  Y02  2 parts  sends orig, outline, look (Y01's hint sheet, colours), with --describe's words  prompt ",
+        "  Y03  one picture  sends orig, outline, look (Y01's hint sheet, figure)  prompt ",
+        "In all 14 credits ($0.14) by gp's estimate",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+    assert_eq!(o.json["first"]["cells"][0]["describes"], true);
+    assert_eq!(o.json["rest"]["cells"][1]["describes"], false);
+
+    // --rest-only before any look is kept is refused.
+    m.stage = Stage::RestOnly;
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 1, "{}", o.text);
+    assert!(
+        o.text.contains(
+            "Y01 is not aguest's kept look (he keeps none): make it first, with --look-first Y01 --first-only"
+        ),
+        "{}",
+        o.text
+    );
+    assert_eq!(walk(d.path()), before);
+    // A first pose the spec lacks, with --first-only.
+    let other = spec(&["Y02"]);
+    let o = go(
+        &run,
+        &Make {
+            spec: &other,
+            stage: Stage::FirstOnly,
+            ..m
+        },
+        Some(&paid(&routes)),
+    );
+    assert_eq!(o.exit, 1);
+    assert!(
+        o.text
+            .contains("--look-first Y01: the spec has no such cell")
+    );
+    assert_eq!(walk(d.path()), before);
+    assert_eq!(posts(), 0);
+
+    // --first-only: Y01 alone, kept as the look.
+    m.stage = Stage::FirstOnly;
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(posts(), 1);
+    let first = newest("Y01");
+    assert_eq!(first.refs, ["orig", "outline"]);
+    assert!(first.prompt.contains(FIRST), "{}", first.prompt);
+    assert!(!first.prompt.contains(DESCRIBE), "{}", first.prompt);
+    assert_eq!(pose::read(&run, "Y01").unwrap().picked, first.sha256);
+    let kept = who();
+    assert_eq!(
+        (
+            kept.description.as_str(),
+            kept.look.as_str(),
+            kept.look_form.as_str()
+        ),
+        ("", "Y01", "figure")
+    );
+    assert!(
+        o.text.contains(&format!(
+            "kept Y01 ({}) as aguest's look, its hint sheet's form figure\n",
+            pose::sha12(&first.sha256)
+        )),
+        "{}",
+        o.text
+    );
+    assert!(
+        o.text
+            .contains("--first-only: the other 2 of the spec are not made."),
+        "{}",
+        o.text
+    );
+    assert!(o.json["rest"].is_null());
+    for cell in ["Y02", "Y03"] {
+        assert!(pose::candidates(&run, cell).is_empty());
+    }
+
+    // --rest-only, with no --describe: the words Y01 was made with go
+    // with the colours pose and with no other.
+    m.stage = Stage::RestOnly;
+    m.describe = None;
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(posts(), 2);
+    assert_eq!(pose::candidates(&run, "Y01").len(), 1);
+    let (wide, close) = (newest("Y02"), newest("Y03"));
+    for c in [&wide, &close] {
+        assert_eq!(c.refs, ["orig", "outline", "look"]);
+        let look = c.references.iter().find(|r| r.tag == "look").unwrap();
+        assert_eq!(look.sha256, first.sha256);
+    }
+    assert!(wide.prompt.contains(FIRST), "{}", wide.prompt);
+    assert!(!close.prompt.contains(FIRST), "{}", close.prompt);
+    assert_eq!(
+        (&refs_of(&run, "Y02")["look"], &refs_of(&run, "Y02")["hint"]),
+        (&json!("Y01"), &json!("colours"))
+    );
+    assert_eq!(refs_of(&run, "Y03")["look"], "Y01");
+    assert_eq!(refs_of(&run, "Y03").get("hint"), None);
+    assert_eq!(who().description, "");
+    // A spec without Y01 goes on from the kept look the same way.
+    let p = plan(
+        &run,
+        &Make {
+            spec: &spec(&["Y02"]),
+            stage: Stage::Whole,
+            phase: Phase::Rest { assumed: false },
+            ..m
+        },
+        &|_| false,
+    );
+    assert!(p.all_problems().is_empty(), "{:?}", p.all_problems());
+    assert_eq!(p.cells[0].look.as_deref(), Some("Y01"));
+
+    // The whole again. Without --redo the poses that name Y01 as their
+    // look refuse it, and nothing is written.
+    layers::save(
+        &run,
+        &format!("character:{WHO}:look_features"),
+        FEATURES,
+        "person",
+    )
+    .unwrap();
+    const AGAIN: &str = "He is a broad guest in a blue cap.";
+    m.stage = Stage::Whole;
+    m.describe = Some(AGAIN);
+    let before = walk(d.path());
+    for paid in [None, Some(&paid(&routes))] {
+        let o = go(&run, &m, paid);
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains(
+                "Y01 is a look anchor: 2 of aguest's poses name it as their look in their own references (Y02, Y03), and its call would be refused. With --redo the run takes those looks off"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(walk(d.path()), before);
+    }
+    assert_eq!(posts(), 0);
+
+    // With --redo: the dry run says what goes, and the run does it.
+    m.redo = true;
+    let o = go(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    for line in [
+        "would take off his look features, character:aguest:look_features",
+        "would take off aguest's kept look, Y01",
+        "would take the look Y01 off the own references of Y02, Y03: each then takes his kept look",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+    assert_eq!(walk(d.path()), before);
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(posts(), 3);
+    let again = newest("Y01");
+    assert_ne!(again.sha256, first.sha256);
+    assert_eq!(pose::candidates(&run, "Y01").len(), 2);
+    assert_eq!(again.refs, ["orig", "outline"]);
+    assert!(again.prompt.contains(AGAIN) && !again.prompt.contains(FIRST));
+    assert_eq!(pose::read(&run, "Y01").unwrap().picked, again.sha256);
+    let kept = who();
+    assert_eq!(
+        (
+            kept.description.as_str(),
+            kept.look_features.as_str(),
+            kept.look.as_str(),
+            kept.look_form.as_str()
+        ),
+        ("", "", "Y01", "figure")
+    );
+    for (cell, words) in [("Y02", true), ("Y03", false)] {
+        let all = pose::candidates(&run, cell);
+        assert_eq!(all.len(), 2, "{cell}");
+        let c = all.last().unwrap();
+        let look = c.references.iter().find(|r| r.tag == "look").unwrap();
+        assert_eq!(look.sha256, again.sha256, "{cell}");
+        assert_eq!(c.prompt.contains(AGAIN), words, "{cell}: {}", c.prompt);
+        assert!(!c.prompt.contains(FIRST), "{cell}: {}", c.prompt);
+    }
+    assert_eq!(o.json["look_first"], "Y01");
+    assert_eq!(o.json["rest"]["made"].as_array().unwrap().len(), 2);
 }

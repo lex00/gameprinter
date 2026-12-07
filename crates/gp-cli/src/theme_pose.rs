@@ -38,7 +38,6 @@
 //! commands that land the change. `figure-box`, `prune` and `show` work
 //! in the home, on candidates and poses that are not approved.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
@@ -409,8 +408,36 @@ pub enum PoseCmd {
     /// default.
     /// SPEC is a JSON file, one object of cells: {"CELL": {"pose": "Pose
     /// and expression, as in @orig: ...", "extra": "...", "game_draws":
-    /// "...", "off": ["..."], "scene": "..."}}. Only `pose` is required,
-    /// and a field left out is empty. It first plans in memory: for each
+    /// "...", "off": ["..."], "scene": "...", "hint": "..."}}. Only `pose`
+    /// is required, and a field left out is empty. `hint` is the form of
+    /// the hint sheet a pose's `@look` is, where the theme sends one
+    /// (look_sheet): figure, head or colours. With none, a pose whose
+    /// figure is small in a wide frame gets colours (the run's sheets
+    /// list the cell in two parts or more and its size is wider than
+    /// tall: a guest beside the glass he catches), since a model sent
+    /// the whole figure draws that pose too large and cuts its head;
+    /// every other pose gets the character's form, else the theme's. A
+    /// form a pose has for itself is kept in its own references, so the
+    /// pose editor's GENERATE sends the same sheet later. The dry run
+    /// prints each pose's form.
+    /// --look-first CELL makes the whole character in one run that can
+    /// be run again: CELL first with no look, then its new picture is
+    /// its pick and the character's kept look (the hint sheet's form
+    /// figure where he says none), then every other pose of the spec
+    /// with it as `@look`. Before CELL is made the character's kept look
+    /// is taken off. With --redo so are his look features (unless
+    /// --look-features gives some) and the look that other poses' own
+    /// references take from CELL; without --redo such a pose refuses the
+    /// run, as the pose editor refuses to make a look anchor again. In a
+    /// --look-first run --describe is not saved as the character's
+    /// description, which ends empty: its words go only with CELL and
+    /// with each pose whose hint is colours, as that pose's own wording
+    /// of the character part, since those have no figure to go by.
+    /// --first-only stops when CELL is made and kept, so the owner can
+    /// look at it before the rest is paid for; --rest-only (or a spec
+    /// without CELL) then makes the others from the kept look, with the
+    /// words CELL was made with when no --describe is given.
+    /// It first plans in memory: for each
     /// cell the record the pose editor's own-parts route would write, the
     /// references, and the prompt composed from the theme's layers with
     /// --describe and --look-features as the character's. The whole run
@@ -453,7 +480,10 @@ pub enum PoseCmd {
         character: String,
         /// What the character is, features and colours, in a sentence or
         /// two with nothing of a pose: saved as the character's layer.
-        /// Needed for a character the theme does not keep yet.
+        /// Needed for a character the theme does not keep yet; "" takes
+        /// a kept description off. With --look-first it is not saved:
+        /// the description ends empty, and the words go with the first
+        /// pose and with each pose whose hint is colours.
         #[arg(long, value_name = "WORDS")]
         describe: Option<String>,
         /// The JSON file of the cells and their pose sentences.
@@ -462,7 +492,7 @@ pub enum PoseCmd {
         /// What the look sentence names of the character, a short list
         /// such as "hat, face, colours": saved as the layer
         /// character:NAME:look_features when new or changed. It is sent
-        /// only with a look.
+        /// only with a look. "" takes a kept list off.
         #[arg(long, value_name = "WORDS")]
         look_features: Option<String>,
         /// A pose of the character, not in the spec, whose picture every
@@ -491,18 +521,27 @@ pub enum PoseCmd {
         /// Make approved poses of the spec again. Each is opened as the
         /// editor's UNLOCK opens it: its history and the theme's picture
         /// stay until the owner approves another. Only on the owner's
-        /// word: an approved pose is their pick.
+        /// word: an approved pose is their pick. With --look-first it
+        /// also takes off what a remake of the character trips on: his
+        /// look features and the look other poses name CELL as.
         #[arg(long)]
         redo: bool,
         /// The whole character in one run: make CELL of the spec first,
         /// keep its picture as the character's look, then make every
         /// other pose of the spec with it as `@look` (its hint sheet when
-        /// the theme's `look_sheet` is on). The owner then looks once, at
-        /// the whole character's sheet. If CELL's call fails, nothing
-        /// else is made. Each later pose costs one more credit for the
-        /// reference than the plan's estimate says.
+        /// the theme's `look_sheet` is on). If CELL's call fails, nothing
+        /// else is made. A spec without CELL goes on from the look an
+        /// earlier run kept, as --rest-only does.
         #[arg(long, value_name = "CELL", conflicts_with = "look")]
         look_first: Option<String>,
+        /// With --look-first: make CELL, keep it as the look and stop,
+        /// so the owner can look at it before the others are paid for.
+        #[arg(long, requires = "look_first", conflicts_with = "rest_only")]
+        first_only: bool,
+        /// With --look-first: leave CELL as an earlier run made and kept
+        /// it, and make the other poses of the spec.
+        #[arg(long, requires = "look_first")]
+        rest_only: bool,
         /// Print the plan and the first prompt; write and send nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1382,6 +1421,8 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             ground,
             redo,
             look_first,
+            first_only,
+            rest_only,
             dry_run,
             yes,
         } => {
@@ -1402,82 +1443,15 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 redo: *redo,
                 copy: None,
                 board: None,
-            };
-            let Some(first) = look_first else {
-                return crate::theme_pose_make::run(paths, &make, *dry_run, *yes);
-            };
-            if !spec.contains_key(first) {
-                bail!("--look-first {first}: the spec has no such cell");
-            }
-            if *dry_run {
-                let mut o = crate::theme_pose_make::run(paths, &make, true, *yes)?;
-                o.text.push_str(&format!(
-                    "--look-first: {first} is made first and kept as {character}'s look; the other {} then send it as @look, one credit more each than the estimate above\n",
-                    spec.len() - 1
-                ));
-                return Ok(o);
-            }
-            // The first pose alone, with no look; then its picture is the
-            // character's look and the rest send it.
-            let one: BTreeMap<_, _> = spec
-                .iter()
-                .filter(|(c, _)| *c == first)
-                .map(|(c, s)| (c.clone(), s.clone()))
-                .collect();
-            let rest: BTreeMap<_, _> = spec
-                .iter()
-                .filter(|(c, _)| *c != first)
-                .map(|(c, s)| (c.clone(), s.clone()))
-                .collect();
-            let run = run_of(paths, game, theme, None)?;
-            // A look kept from before would go with the first pose.
-            let _ = gp_mcp::layers::set_look(&run, first, false);
-            let mut o = crate::theme_pose_make::run(
-                paths,
-                &crate::theme_pose_make::Make { spec: &one, ..make },
-                false,
-                *yes,
-            )?;
-            if o.exit != 0 || rest.is_empty() {
-                return Ok(o);
-            }
-            if crate::mechanic::server::picked_picture(&run, first).is_none() {
-                o.text.push_str(&format!(
-                    "{first} has no picture, so no look: the rest was not made\n"
-                ));
-                o.exit = 1;
-                return Ok(o);
-            }
-            // The look is the picture this run just made, not one picked
-            // before it: a pose made again keeps its older pick until
-            // told, and the hint sheet would be cut from that.
-            if let (Some(mut r), Some(c)) = (
-                gp_mcp::pose::read(&run, first),
-                gp_mcp::pose::candidates(&run, first).pop(),
-            ) && r.picked != c.sha256
-            {
-                r.picked = c.sha256;
-                gp_mcp::pose::write(&run, &r).map_err(|e| anyhow!(e))?;
-            }
-            gp_mcp::layers::set_look(&run, first, true).map_err(|e| anyhow!(e))?;
-            o.text.push_str(&format!(
-                "kept {first} as {character}'s look: the other {} send it as @look\n",
-                rest.len()
-            ));
-            let more = crate::theme_pose_make::run(
-                paths,
-                &crate::theme_pose_make::Make {
-                    spec: &rest,
-                    describe: None,
-                    ..make
+                look_first: look_first.as_deref(),
+                stage: match (*first_only, *rest_only) {
+                    (true, _) => crate::theme_pose_make::Stage::FirstOnly,
+                    (_, true) => crate::theme_pose_make::Stage::RestOnly,
+                    _ => crate::theme_pose_make::Stage::Whole,
                 },
-                false,
-                true,
-            )?;
-            o.text.push_str(&more.text);
-            o.json = serde_json::json!({"first": o.json, "rest": more.json});
-            o.exit = more.exit;
-            Ok(o)
+                phase: crate::theme_pose_make::Phase::Plain,
+            };
+            crate::theme_pose_make::run(paths, &make, *dry_run, *yes)
         }
         PoseCmd::Hint {
             game,

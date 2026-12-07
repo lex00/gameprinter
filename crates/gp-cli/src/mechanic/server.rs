@@ -1917,6 +1917,12 @@ fn poses_route(
             if let Some(f) = &mine.face {
                 v["face"] = json!(f);
             }
+            // The form of the hint sheet its @look is, where the theme
+            // sends one: gp theme pose make holds it against its plan.
+            if mine.look.is_some() && gp_mcp::layers::read(&run).is_some_and(|l| l.theme.look_sheet)
+            {
+                v["hint"] = json!(hint_form(&run, cell));
+            }
             v["extra"] = json!(mine.extra);
             // The pose's own picked picture as @own: whether it is sent,
             // and whether the pose has one to send (GitHub issue 110).
@@ -2624,6 +2630,19 @@ pub(crate) fn pose_sent_set(
     refs
 }
 
+/// The form of the hint sheet a pose's `@look` is, by name: the pose's
+/// own, else its character's, else the theme's, and `figure` where none
+/// says.
+pub(crate) fn hint_form(run: &Path, cell: &str) -> String {
+    let f = gp_mcp::layers::look_form_of(run, cell);
+    match f.trim() {
+        "head" => "head",
+        "colours" | "colors" => "colours",
+        _ => "figure",
+    }
+    .to_owned()
+}
+
 /// The CHARACTER section of a pose: what its character keeps for all its
 /// poses (its look, its ground), its poses with whether each has a picture,
 /// and how the theme sends a look. Null for a pose of no kept character.
@@ -3178,6 +3197,9 @@ fn pose_refs_stored(run: &Path, cell: &str) -> serde_json::Map<String, Value> {
 /// - `outline`, `run_refs`: true or false.
 /// - `look`: a pose with a picked result, or null to take it off (kept as
 ///   `false`, so a character's look anchor doesn't come back in its place).
+/// - `hint`: the form of the hint sheet this pose's `@look` is, `figure`,
+///   `head` or `colours`, in place of its character's and the theme's; or
+///   null for theirs.
 /// - `face`: a PNG in the run's `refs` folder, or null.
 /// - `own`: true to send the pose's own picked picture as `@own` (a look
 ///   anchor can't name itself as `@look`; GitHub issue 110), false to stop.
@@ -3256,6 +3278,15 @@ pub(crate) fn pose_refs_change(run: &Path, cell: &str, v: &Value) -> Result<Valu
                 off.push("look".into());
                 kept.insert("look".into(), json!(false))
             }
+        };
+    }
+    if v.get("hint").is_some() {
+        match v["hint"]
+            .as_str()
+            .filter(|h| gp_mcp::pose::HINT_FORMS.contains(h))
+        {
+            Some(h) => kept.insert("hint".into(), json!(h)),
+            None => kept.remove("hint"),
         };
     }
     if v.get("face").is_some() {

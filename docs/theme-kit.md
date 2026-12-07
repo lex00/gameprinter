@@ -1102,7 +1102,32 @@ gp theme pose make GAME THEME --character NAME --describe "He is ..." --spec pos
 gp theme pose sheet GAME THEME Y01 Y02 Y03 -o poses.png
 ```
 
-The spec is a JSON file, one object of cells: `{"Y01": {"pose": "Pose and expression, as in @orig: ...", "extra": "...", "game_draws": "...", "off": ["..."], "scene": "..."}}`. Only `pose` is required. A field left out is empty, so the spec is the whole of the pose's own parts. `--describe` is saved as the layer `character:NAME` and `--look-features` as `character:NAME:look_features`, each only when its words are new or changed. The look features fill the theme's look sentence and are sent only with a look. A theme that keeps several scenes needs `--scene NAME` or a cell's own `scene`.
+The spec is a JSON file, one object of cells: `{"Y01": {"pose": "Pose and expression, as in @orig: ...", "extra": "...", "game_draws": "...", "off": ["..."], "scene": "...", "hint": "..."}}`. Only `pose` is required. A field left out is empty, so the spec is the whole of the pose's own parts. `--describe` is saved as the layer `character:NAME` and `--look-features` as `character:NAME:look_features`, each only when its words are new or changed, and empty words (`""`) take a kept one off. The look features fill the theme's look sentence and are sent only with a look. A theme that keeps several scenes needs `--scene NAME` or a cell's own `scene`.
+
+#### The whole character in one run
+
+A theme whose `look_sheet` is on sends a hint sheet as `@look`: one finished pose of the character over swatches of his colours. For such a theme a character is made from his first pose, and `--look-first CELL` does it in one command that can be run again (GitHub issue 225):
+
+```sh
+gp theme pose make GAME THEME --character NAME --bank K --spec poses.json --describe "He is ..." --look-first X01 --redo --first-only
+gp theme pose make GAME THEME --character NAME --spec poses.json --look-first X01 --rest-only
+```
+
+1. CELL is made alone, with no look. The character's kept look is taken off first. With `--redo` so are his look features (unless `--look-features` gives some) and the look that other poses' own references take from CELL. Without `--redo` a pose that names CELL as its look refuses the run, as the pose editor refuses to make a look anchor again.
+2. CELL's new picture becomes its pick and the character's kept look. His hint sheet's form (`look_form`) becomes `figure` where he says none.
+3. Every other pose of the spec is made with CELL as its `@look`.
+
+`--first-only` stops after step 2, so the owner can look at the first pose before the others are paid for. `--rest-only` does step 3 alone, from the look an earlier run kept, and so does a spec without CELL. Without either flag the run does all three. If CELL's call fails, nothing else is made. A problem in the plan of the other poses stops the run before CELL is paid for.
+
+`--describe` is not saved as the character's description in a `--look-first` run, and the description ends empty: the hint sheet says who he is. Its words go with CELL and with each pose whose hint is `colours`, as that pose's own wording of the character part (`replace` in its record), since those calls have no figure to go by. A `--rest-only` run given no `--describe` uses the words CELL was made with.
+
+The form of the hint sheet is decided pose by pose:
+
+- A spec entry's `"hint"` says it: `figure`, `head` or `colours`.
+- With none, a pose whose figure is small in a wide frame gets `colours`. The test is on the run's sheets: the cell is listed in two parts or more (`parts`) and its size is wider than tall. In Last Call these are the 111 guest cells of 64 by 32 and 64 by 40 (a guest beside the glass he catches, drinks or throws) and two of the player's; every close pose and every back pose is one 32 by 32 picture with no parts. Sent the whole figure, the model draws such a pose too large and cuts its head.
+- Every other pose gets the character's `look_form`, else the theme's `look_sheet_form`, else `figure`.
+
+A form a pose has for itself is kept in its own references (`"hint"` in `poses/CELL.refs.json`), so the pose editor's GENERATE sends the same sheet later, and a later run whose spec gives the pose none takes it off again. The dry run prints each pose's form, as in `sends orig, outline, look (X01's hint sheet, colours), with --describe's words`. A gp serve from before this field does not read it; the command sees that in the pose gp serve reads back and stops before paying.
 
 The command plans in memory first. For each cell it makes the record the pose editor's own-parts route would write, the references, and the prompt composed from the layers. It refuses the whole run, before anything is written or paid, when:
 
@@ -1111,6 +1136,7 @@ The command plans in memory first. For each cell it makes the record the pose ed
 - a cell's references would not be exactly the rule's, because its own references keep others;
 - the theme keeps no such character and no `--describe` is given;
 - `--look` names a cell of the spec or a pose with no candidate, or the look sentence names look features the character lacks;
+- a spec says a `hint` for a pose that sends no hint sheet, or `--look-first CELL` is the look of a pose the run does not change, such as another character's;
 - a pose has no colour bank to be fitted under (below).
 
 `--dry-run` stops after the plan. It prints each cell's references, its prompt's length against the model's limit and its credits, then the first cell's whole prompt. It writes nothing and sends nothing, and it does not ask gp serve whether a pose is being made.
