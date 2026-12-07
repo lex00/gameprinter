@@ -7047,6 +7047,7 @@ pub(crate) mod tests {
                     bank: None,
                     ground: String::new(),
                     look: String::new(),
+                    look_form: String::new(),
                 },
             );
         }

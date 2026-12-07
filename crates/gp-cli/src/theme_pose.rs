@@ -1468,11 +1468,11 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 gp_mcp::layers::ground_of(&run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
             let img = gp_theme::pix::Rgba::load(&picture)
                 .map_err(|e| anyhow!("{}: {e}", picture.display()))?;
-            let form = crate::theme_hint::Form::of(&form.clone().unwrap_or_else(|| {
-                gp_mcp::layers::read(&run)
-                    .map(|l| l.theme.look_sheet_form)
-                    .unwrap_or_default()
-            }));
+            let form = crate::theme_hint::Form::of(
+                &form
+                    .clone()
+                    .unwrap_or_else(|| gp_mcp::layers::look_form_of(&run, cell)),
+            );
             let sheet = crate::theme_hint::sheet(&img, ground, form)
                 .ok_or_else(|| anyhow!("{}: no figure found on its ground", picture.display()))?;
             std::fs::write(out, sheet.png())?;

@@ -5079,6 +5079,7 @@ mod tests {
                 bank: None,
                 ground: String::new(),
                 look: String::new(),
+                look_form: String::new(),
             },
         );
         layers::write(&run, &l).unwrap();

@@ -97,6 +97,7 @@ fn made_up(d: &Path, kept: bool) -> (Paths, PathBuf) {
                 bank: None,
                 ground: String::new(),
                 look: String::new(),
+                look_form: String::new(),
             },
         );
     }

@@ -199,6 +199,12 @@ pub struct Words {
     /// its look off. Empty for none. GitHub issue 222.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub look: String,
+    /// The form of the hint sheet cut for this character's poses, where
+    /// it is not the theme's (`look_sheet_form`): `figure`, `head` or
+    /// `colours`. A character drawn as a bust wants `figure`: the top 45%
+    /// of a bust cuts through its face.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look_form: String,
 }
 
 /// A run's layers, read whole.
@@ -749,6 +755,22 @@ pub fn cast_of(run: &Path, cell: &str) -> Option<(String, Words, Vec<String>)> {
         .filter(|x| of(run, x).is_some_and(|y| y.2.character == p.character))
         .collect();
     Some((p.character, c, poses))
+}
+
+/// The form of the hint sheet for a pose's calls: its character's, else
+/// the theme's, else empty (the whole figure).
+pub fn look_form_of(run: &Path, cell: &str) -> String {
+    let Some(l) = read(run) else {
+        return String::new();
+    };
+    of(run, cell)
+        .and_then(|(_, _, p)| {
+            l.characters
+                .get(&p.character)
+                .map(|c| c.look_form.trim().to_owned())
+        })
+        .filter(|f| !f.is_empty())
+        .unwrap_or(l.theme.look_sheet_form)
 }
 
 /// The look a pose's character keeps for its poses, when it is another
@@ -1473,6 +1495,7 @@ pub fn migrate(poses: &[PoseIn], global_add: Option<&str>) -> Migration {
                 bank: None,
                 ground: String::new(),
                 look: String::new(),
+                look_form: String::new(),
             },
         );
     }
@@ -2309,6 +2332,7 @@ mod tests {
                     bank: None,
                     ground: String::new(),
                     look: String::new(),
+                    look_form: String::new(),
                 },
             );
         }

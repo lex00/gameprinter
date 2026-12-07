@@ -225,11 +225,7 @@ pub(crate) fn sheet_file(run: &Path, cell: &str, picture: &Path) -> Option<PathB
     let bytes = std::fs::read(picture).ok()?;
     let ground = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
     let sha = crate::theme_pose_refs::sha_of(&bytes);
-    let form = Form::of(
-        &gp_mcp::layers::read(run)
-            .map(|l| l.theme.look_sheet_form)
-            .unwrap_or_default(),
-    );
+    let form = Form::of(&gp_mcp::layers::look_form_of(run, cell));
     let f = run.join("hints").join(format!(
         "{}-{:02x}{:02x}{:02x}{}.png",
         &sha[..12],
