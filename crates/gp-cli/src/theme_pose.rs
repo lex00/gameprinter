@@ -433,6 +433,15 @@ pub enum PoseCmd {
     /// description, which ends empty: its words go only with CELL and
     /// with each pose whose hint is colours, as that pose's own wording
     /// of the character part, since those have no figure to go by.
+    /// In a --look-first run every pose sends the original, its outline
+    /// and the look, and nothing else. A pose whose own references keep
+    /// more from older work (a face picture, its own picture, another
+    /// pose's original, the run's pictures) refuses the run, and with
+    /// --redo the run takes them off; the plan names them cell by cell
+    /// and the credits count what is sent. A pose's own wording of a
+    /// shared part (its record's replace, from older work) stays and is
+    /// sent in the theme's place: the plan names the parts cell by cell,
+    /// and --drop-replaced takes them off so the theme's layers say them.
     /// --first-only stops when CELL is made and kept, so the owner can
     /// look at it before the rest is paid for; --rest-only (or a spec
     /// without CELL) then makes the others from the kept look, with the
@@ -456,7 +465,10 @@ pub enum PoseCmd {
     /// --dry-run stops there: it prints each cell's references, its
     /// prompt's length and its credits and the whole prompt of the first
     /// cell, writes nothing, sends nothing, and does not ask gp serve
-    /// whether a pose is being made. Without --dry-run it is paid. It
+    /// whether a pose is being made. With --json each cell carries its
+    /// whole prompt. A --look-first dry run plans both steps and says
+    /// which has the problems: the first pose can be made with
+    /// --first-only while the others still have some. Without --dry-run it is paid. It
     /// needs --yes, or a person's yes at a terminal, as gp theme generate
     /// does, and a gp serve running for the home: the calls are made by
     /// that gp serve through the pose editor's GENERATE, since it keeps
@@ -466,9 +478,9 @@ pub enum PoseCmd {
     /// holds it against the plan, then makes the poses four at a time and
     /// prints for each its state, the new candidate's sha256, its round
     /// and its outline score. It approves nothing. It ends with the next
-    /// steps: gp theme pose sheet, gp theme fit --large --only CELL for
-    /// each cell so the game page shows it, with --bank K when the pose
-    /// goes under a colour bank, then gp theme pose land --write.
+    /// steps: gp theme pose sheet, the owner's look at the sheet, then
+    /// gp theme pose approve with the cells they approved, which fits
+    /// each pose into the theme and lands it with --land --commit.
     Make {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -507,7 +519,7 @@ pub enum PoseCmd {
         /// The colour bank the game draws the character in, 0 to 3, for a
         /// character whose sprite codes are drawn in other banks for
         /// other things. Kept on his layer; his poses are fitted under it
-        /// by APPROVE and by the fit step this command prints.
+        /// by APPROVE, and the plan names it on each pose's line.
         #[arg(long, value_name = "K")]
         bank: Option<u8>,
         /// The flat colour his poses are sent and drawn on, in magenta's
@@ -523,7 +535,9 @@ pub enum PoseCmd {
         /// stay until the owner approves another. Only on the owner's
         /// word: an approved pose is their pick. With --look-first it
         /// also takes off what a remake of the character trips on: his
-        /// look features and the look other poses name CELL as.
+        /// look features, the look other poses name CELL as, and each
+        /// reference a pose of the spec keeps beyond the original, its
+        /// outline and the look.
         #[arg(long)]
         redo: bool,
         /// The whole character in one run: make CELL of the spec first,
@@ -542,6 +556,12 @@ pub enum PoseCmd {
         /// it, and make the other poses of the spec.
         #[arg(long, requires = "look_first")]
         rest_only: bool,
+        /// With --look-first: take off each pose's own wording of a
+        /// shared part (its record's replace, kept from older work), so
+        /// the theme's layers say that part. Without it such wording
+        /// stays and the plan names it.
+        #[arg(long, requires = "look_first")]
+        drop_replaced: bool,
         /// Print the plan and the first prompt; write and send nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1467,6 +1487,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             look_first,
             first_only,
             rest_only,
+            drop_replaced,
             dry_run,
             yes,
         } => {
@@ -1494,6 +1515,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                     _ => crate::theme_pose_make::Stage::Whole,
                 },
                 phase: crate::theme_pose_make::Phase::Plain,
+                drop_replaced: *drop_replaced,
             };
             crate::theme_pose_make::run(paths, &make, *dry_run, *yes)
         }

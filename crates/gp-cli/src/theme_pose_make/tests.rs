@@ -170,6 +170,7 @@ fn make<'a>(spec: &'a BTreeMap<String, CellSpec>) -> Make<'a> {
         look_first: None,
         stage: Stage::Whole,
         phase: Phase::Plain,
+        drop_replaced: false,
     }
 }
 
@@ -410,10 +411,11 @@ fn a_dry_run_lists_the_calls_and_writes_nothing() {
 /// GitHub issue 137. Y02's first picture is shown in two colour banks
 /// and the theme says nothing of a bank, so the plan refuses it before
 /// paying and says how to name one. With --bank the pose goes under it,
-/// the printed fit step carries it, and the bank is kept on the
-/// character's layer, so a later run needs no --bank. Y01 has no game
-/// picture named by the sheets and is fitted plain. A dry run writes
-/// nothing either way.
+/// the plan's line says it (the approval fits the pose under it), and
+/// the bank is kept on the character's layer, so a later run needs no
+/// --bank. Y01 has no game picture named by the sheets and is fitted
+/// plain. A dry run writes nothing either way. The next steps name the
+/// sheet, the owner's look and gp theme pose approve, and no fit.
 #[test]
 fn the_fit_step_carries_the_characters_colour_bank() {
     let d = tempfile::tempdir().unwrap();
@@ -468,22 +470,9 @@ fn the_fit_step_carries_the_characters_colour_bank() {
     assert_eq!(walk(d.path()), before, "a dry run wrote something");
 
     let p = plan(&run, &m, &|_| false);
-    let next = next_steps(&run, &m, &p);
-    let sheets = run.join("sheets");
-    assert!(
-        next.contains(&format!(
-            "--sheets {} --large -o {} --only CELL --bank 3 for each of Y02,",
-            sheets.display(),
-            copy.display()
-        )),
-        "{next}"
-    );
-    assert!(
-        next.contains(&format!(
-            "-o {} --only CELL for each of Y01,",
-            copy.display()
-        )),
-        "{next}"
+    assert_eq!(
+        next_steps(&m, &p),
+        "Next:\n  gp theme pose sheet agame alook Y01 Y02 -o FILE.png, and check each pose against its original. Make a wrong one again in a spec of that cell alone.\n  Show the owner the sheet and say what still differs from the originals.\n  After the owner approves, for the cells they named and no other: gp theme pose approve agame alook Y01 Y02 --dry-run, then gp theme pose approve agame alook Y01 Y02 --land --commit \"MESSAGE\" (skill character-poses).\nNothing is approved: the owner picks.\n"
     );
 
     // The writes keep the bank, and the next plan has it with no --bank.
@@ -783,16 +772,21 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
         "Y01  done  {}  round 1  outline ",
         pose::sha12(&first[0].sha256)
     )));
-    let sheets = run.join("sheets");
     assert!(
-        o.text.ends_with(&format!(
-            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and look at each pose beside its original.\n  gp theme fit agame --sheets {} --large -o THEMECOPY --only CELL for each of Y01, so the game page shows it.\n  Work in the theme itself, with no preview theme.\n  After the owner approves: gp theme pose land agame alook --write and the git commands it prints, then the theme's pictures into the games repo and a commit (skill character-poses, step 9).\nNothing is approved: the owner picks.\n",
-            sheets.display()
-        )),
+        o.text.ends_with(
+            "1 made, 0 not\nNext:\n  gp theme pose sheet agame alook Y01 -o FILE.png, and check each pose against its original. Make a wrong one again in a spec of that cell alone.\n  Show the owner the sheet and say what still differs from the originals.\n  After the owner approves, for the cells they named and no other: gp theme pose approve agame alook Y01 --dry-run, then gp theme pose approve agame alook Y01 --land --commit \"MESSAGE\" (skill character-poses).\nNothing is approved: the owner picks.\n"
+        ),
         "{}",
         o.text
     );
-    assert_eq!(o.json["next"][2], "gp theme pose land agame alook --write");
+    assert_eq!(
+        o.json["next"],
+        json!([
+            "gp theme pose sheet agame alook Y01 -o FILE.png",
+            "gp theme pose approve agame alook Y01 --dry-run",
+            "gp theme pose approve agame alook Y01 --land --commit \"MESSAGE\"",
+        ])
+    );
 
     // The rest, with the first pose as their look. Y06's words are ones
     // the stand-in refuses.
@@ -863,7 +857,7 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     assert!(!o.text.contains("This run sent no look"), "{}", o.text);
     assert!(
         o.text
-            .contains("  After the owner approves: gp theme pose land agame alook --write and the git commands it prints"),
+            .contains("  After the owner approves, for the cells they named and no other: gp theme pose approve agame alook Y02 Y03 Y04 Y05 Y06 --dry-run"),
         "{}",
         o.text
     );
@@ -1303,4 +1297,146 @@ fn look_first_makes_the_whole_character_and_can_be_run_again() {
     }
     assert_eq!(o.json["look_first"], "Y01");
     assert_eq!(o.json["rest"]["made"].as_array().unwrap().len(), 2);
+}
+
+/// What a pose kept from older work, in a --look-first run. Y03's own
+/// references name another pose's original and its record words the
+/// scene's last part for itself. Without --redo the extra reference
+/// refuses the run, the words name --redo, and the dry run says the
+/// problem is in the other poses and that the first can be made with
+/// --first-only. With --redo the plan takes the reference off, says so
+/// under the cell, counts the credits of what is sent, and names the part
+/// the pose still words for itself; --drop-replaced takes that off, so
+/// the theme's words are sent. --json carries every cell's prompt. The
+/// paid run then writes what the plan said.
+#[test]
+fn look_first_takes_off_what_a_pose_kept_from_older_work() {
+    let d = tempfile::tempdir().unwrap();
+    let (paths, run) = made_up(d.path(), true);
+    with_hint_sheets(&run);
+    let (api, said) = stand_in_service();
+    let most = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+    maker(&run, d.path(), api, most);
+    let routes = Routes { paths };
+    const OWN_ONLY: &str = "Him alone, with nothing in his hands.";
+    layers::set_own(
+        &run,
+        "Y03",
+        &layers::Own {
+            replace: Some(
+                [("scene.only".to_owned(), OWN_ONLY.to_owned())]
+                    .into_iter()
+                    .collect(),
+            ),
+            scene: Some("room".to_owned()),
+            character: Some(WHO.to_owned()),
+            ..layers::Own::default()
+        },
+    )
+    .unwrap();
+    editor::pose_refs_change(&run, "Y03", &json!({"add_pose": "Y02"})).unwrap();
+    assert_eq!(refs_of(&run, "Y03")["poses"], json!(["Y02"]));
+
+    let s = spec(&["Y01", "Y02", "Y03"]);
+    let mut m = make(&s);
+    m.look_first = Some("Y01");
+    m.describe = Some("He is a short guest in a red hat.");
+    let before = walk(d.path());
+
+    // Without --redo: refused, and the dry run says where.
+    let o = go(&run, &m, None);
+    assert_eq!(o.exit, 1, "{}", o.text);
+    for line in [
+        "  Y03: its call would send orig, outline, look, pose_Y02, and the rule gives it orig, outline, look: with --redo the run takes @pose_Y02 off its own references, or set its references in the pose editor\n",
+        "Y01 has no problem and can be made now, with --first-only. The 1 problem listed above is in the other poses: the whole run and --rest-only are refused until it is fixed\n",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+    assert_eq!(
+        (&o.json["first_problems"], &o.json["rest_problems"]),
+        (&json!(0), &json!(1))
+    );
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 1, "{}", o.text);
+    assert!(
+        o.text
+            .ends_with("Y01 can be made alone with --first-only\n"),
+        "{}",
+        o.text
+    );
+    assert_eq!(walk(d.path()), before);
+
+    // With --redo: the reference goes, and the plan says what stays.
+    m.redo = true;
+    let o = go(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    for line in [
+        "  Y03  one picture  sends orig, outline, look (Y01's hint sheet, figure)  prompt ",
+        "      --redo takes @pose_Y02 off its own references\n",
+        "      keeps its own wording of scene.only in the theme's place (its record's replace): --drop-replaced takes it off\n",
+    ] {
+        assert!(o.text.contains(line), "{line}\n{}", o.text);
+    }
+    let cells = o.json["rest"]["cells"].as_array().unwrap();
+    let (y02, y03) = (&cells[0], &cells[1]);
+    assert_eq!(y03["refs"], json!(["orig", "outline", "look"]));
+    assert_eq!(y03["refs_off"], json!(["pose_Y02"]));
+    assert_eq!(y03["replaced"], json!(["scene.only"]));
+    assert_eq!(y03["replaced_off"], json!([]));
+    assert_eq!(y03["credits"], y02["credits"]);
+    let prompt = y03["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(OWN_ONLY) && !prompt.contains("@pose_Y02"),
+        "{prompt}"
+    );
+    for c in cells {
+        assert_eq!(
+            c["prompt"].as_str().unwrap().chars().count() as u64,
+            c["prompt_chars"].as_u64().unwrap()
+        );
+    }
+    assert!(
+        !o.json["first"]["cells"][0]["prompt"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    // --drop-replaced: the theme's words in the pose's place.
+    m.drop_replaced = true;
+    let o = go(&run, &m, None);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert!(
+        o.text.contains(
+            "      its own wording of scene.only is taken off: the theme's layers say it\n"
+        ),
+        "{}",
+        o.text
+    );
+    let y03 = &o.json["rest"]["cells"][1];
+    assert_eq!(y03["replaced"], json!([]));
+    assert_eq!(y03["replaced_off"], json!(["scene.only"]));
+    let prompt = y03["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Him alone.") && !prompt.contains(OWN_ONLY),
+        "{prompt}"
+    );
+    assert_eq!(walk(d.path()), before, "a dry run wrote something");
+
+    // The paid run writes it.
+    let o = go(&run, &m, Some(&paid(&routes)));
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(said.try_iter().filter(|r| r.starts_with("POST")).count(), 3);
+    assert_eq!(refs_of(&run, "Y03")["poses"], json!([]));
+    assert!(
+        pose::read(&run, "Y03")
+            .unwrap()
+            .layers
+            .unwrap()
+            .replace
+            .is_empty()
+    );
+    let made = pose::candidates(&run, "Y03").pop().unwrap();
+    assert_eq!(made.refs, ["orig", "outline", "look"]);
+    assert!(!made.prompt.contains(OWN_ONLY), "{}", made.prompt);
 }

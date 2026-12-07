@@ -15,7 +15,7 @@
 //! several colour banks shares them with other things, and a plain fit
 //! of his pose would replace every bank's picture (GitHub issue 137).
 //! `--bank K` says the bank the game draws him in and is kept on his
-//! layer. The fit step the command prints carries the bank
+//! layer. The plan's line for each pose names the bank
 //! [`editor::pose_bank_for`] decides, the same function APPROVE asks,
 //! and a pose with no bank to go under stops the run before it pays.
 //!
@@ -51,6 +51,14 @@
 //! `--first-only` stops after the second step and `--rest-only` does the
 //! third alone, so the owner can look at the first pose before the rest
 //! are paid for.
+//!
+//! What a pose kept from older work, in a `--look-first` run. Its own
+//! references beyond the rule's (a face picture, its own picture, other
+//! poses' originals, the run's pictures) refuse the run, and with
+//! `--redo` the run takes them off, each named in the plan. Its own
+//! wording of a shared part (its record's `replace`) stays and is named
+//! in the plan, since it is sent with the pose, and `--drop-replaced`
+//! takes it off so the theme's layers say that part.
 //!
 //! The hint sheet's form, pose by pose. Where the theme sends a hint
 //! sheet as `@look` (`look_sheet`), a pose's form is what its spec says
@@ -182,6 +190,9 @@ pub(crate) struct Make<'a> {
     /// Which step of a `look_first` run this call plans; [`run_first`]
     /// sets it.
     pub phase: Phase,
+    /// In a `look_first` run: take off each pose's own wording of a
+    /// shared part (its record's `replace`), so the theme's layers say it.
+    pub drop_replaced: bool,
 }
 
 /// How much of a `--look-first` run is made.
@@ -251,7 +262,15 @@ pub(crate) struct Planned {
     /// allows of eyes and teeth (GitHub issue 224).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    #[serde(skip)]
+    /// The references its own record keeps beyond the rule's, which a
+    /// `--look-first` run with `--redo` takes off, by tag.
+    pub refs_off: Vec<String>,
+    /// The shared parts the pose keeps its own wording of (its record's
+    /// `replace`), which is sent in the theme's place.
+    pub replaced: Vec<String>,
+    /// The shared parts whose own wording the run takes off.
+    pub replaced_off: Vec<String>,
+    /// The whole prompt its call would send.
     pub prompt: String,
     #[serde(skip)]
     own: layers::Own,
@@ -282,8 +301,6 @@ pub(crate) struct Plan {
     pub saves_bank: Option<u8>,
     /// The ground that would be kept for the character.
     pub saves_ground: Option<String>,
-    /// The theme folder the poses are fitted into.
-    pub copy: Option<PathBuf>,
 }
 
 impl Plan {
@@ -308,6 +325,14 @@ fn wanted(look: Option<&str>) -> Vec<String> {
         w.push("look".to_owned());
     }
     w
+}
+
+/// References as a prompt names them: `@face, @own`.
+fn tags(refs: &[String]) -> String {
+    refs.iter()
+        .map(|t| format!("@{t}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Whether the run's sheets list `cell`.
@@ -612,6 +637,9 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             bank: None,
             problems: Vec::new(),
             notes: Vec::new(),
+            refs_off: Vec::new(),
+            replaced: Vec::new(),
+            replaced_off: Vec::new(),
             prompt: String::new(),
             own: layers::Own::default(),
             hint_own: None,
@@ -703,7 +731,9 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
             }));
         }
         // --describe's words in a --look-first run: the first pose's and
-        // each colours pose's own character part, and no other's.
+        // each colours pose's own character part, and no other's. Any
+        // other part the pose words for itself stays, named in the plan,
+        // unless the call says to take them off.
         let replace = staged.then(|| {
             let mut r = rec
                 .as_ref()
@@ -711,14 +741,20 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
                 .map(|p| p.replace.clone())
                 .unwrap_or_default();
             let wants = m.phase == Phase::First || p.hint.as_deref() == Some("colours");
-            match sentence.as_ref().filter(|_| wants) {
-                Some(d) => {
-                    p.describes = true;
-                    r.insert("character".to_owned(), d.clone());
-                }
-                None => {
-                    r.remove("character");
-                }
+            let says = sentence.as_ref().filter(|_| wants);
+            if let Some(old) = r.remove("character")
+                && says.is_none_or(|d| layers::plain(d) != layers::plain(&old))
+            {
+                p.replaced_off.push("character".to_owned());
+            }
+            if m.drop_replaced {
+                p.replaced_off.extend(std::mem::take(&mut r).into_keys());
+            } else {
+                p.replaced.extend(r.keys().cloned());
+            }
+            if let Some(d) = says {
+                p.describes = true;
+                r.insert("character".to_owned(), d.clone());
             }
             r
         });
@@ -761,12 +797,32 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         );
         let want = wanted(p.look.as_deref());
         p.refs = editor::pose_sent_set(run, cell, Some((true, p.look.as_deref())));
+        // What its own references keep beyond the rule's. A --look-first
+        // run with --redo takes them off; any other run is refused.
+        let beyond: Vec<String> = p
+            .refs
+            .iter()
+            .filter(|t| !want.contains(t))
+            .cloned()
+            .collect();
+        if staged && m.redo {
+            p.refs.retain(|t| want.contains(t));
+            p.refs_off.clone_from(&beyond);
+        }
         p.credits = credits + rw::reference_credits(&model, p.refs.len());
         if p.refs != want {
             p.problems.push(format!(
-                "its call would send {}, and the rule gives it {}: set its references in the pose editor",
+                "its call would send {}, and the rule gives it {}: {}set its references in the pose editor",
                 p.refs.join(", "),
-                want.join(", ")
+                want.join(", "),
+                if staged && !beyond.is_empty() {
+                    format!(
+                        "with --redo the run takes {} off its own references, or ",
+                        tags(&beyond)
+                    )
+                } else {
+                    String::new()
+                }
             ));
         }
         match layers::with_own(&l, rec, cell, &p.own) {
@@ -819,7 +875,6 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         clears,
         saves_bank,
         saves_ground,
-        copy,
     }
 }
 
@@ -860,11 +915,17 @@ fn write(run: &Path, m: &Make, plan: &Plan) -> Result<(), String> {
             pose::write(run, &r)?;
         }
         layers::set_own(run, &c.cell, &c.own)?;
-        editor::pose_refs_change(
-            run,
-            &c.cell,
-            &json!({"outline": true, "look": c.look, "hint": c.hint_own}),
-        )?;
+        let mut refs = json!({"outline": true, "look": c.look, "hint": c.hint_own});
+        if !c.refs_off.is_empty() {
+            // Every reference of its own but the rule's goes: its face,
+            // its own picture, other poses' originals, the run's pictures.
+            refs["face"] = Value::Null;
+            refs["own"] = json!(false);
+            refs["poses"] = json!([]);
+            refs["extra"] = json!([]);
+            refs["run_refs"] = json!(false);
+        }
+        editor::pose_refs_change(run, &c.cell, &refs)?;
     }
     Ok(())
 }
@@ -1158,6 +1219,29 @@ fn plan_text(m: &Make, plan: &Plan) -> String {
             c.bank
                 .map_or_else(String::new, |k| format!("  fitted under colour bank {k}"))
         ));
+        if !c.refs_off.is_empty() {
+            t.push_str(&format!(
+                "      --redo takes {} off its own references\n",
+                tags(&c.refs_off)
+            ));
+        }
+        if !c.replaced.is_empty() {
+            t.push_str(&format!(
+                "      keeps its own wording of {} in the theme's place (its record's replace): --drop-replaced takes it off\n",
+                c.replaced.join(", ")
+            ));
+        }
+        if !c.replaced_off.is_empty() {
+            t.push_str(&format!(
+                "      its own wording of {} is taken off: the theme's layers say {}\n",
+                c.replaced_off.join(", "),
+                if c.replaced_off.len() == 1 {
+                    "it"
+                } else {
+                    "them"
+                }
+            ));
+        }
     }
     let total = plan.credits();
     t.push_str(&format!(
@@ -1190,62 +1274,37 @@ fn plan_json(m: &Make, run: &Path, plan: &Plan) -> Value {
     })
 }
 
-/// The fit of each pose, as the next steps say it: one command for the
-/// poses of each colour bank, with `--bank K` when a pose goes under one
-/// (GitHub issue 137), and the cells it is for.
-fn fit_steps(run: &Path, plan: &Plan) -> Vec<(String, Vec<String>)> {
-    let args = editor::enhance_args(run).ok();
-    let game = args
-        .as_ref()
-        .map_or_else(|| "GAMEPATH".to_owned(), |a| a.game.display().to_string());
-    let copy = plan
-        .copy
-        .as_ref()
-        .map_or_else(|| "THEMECOPY".to_owned(), |p| p.display().to_string());
-    let mut by_bank: BTreeMap<Option<u8>, Vec<String>> = BTreeMap::new();
-    for c in &plan.cells {
-        by_bank.entry(c.bank).or_default().push(c.cell.clone());
-    }
-    by_bank
-        .into_iter()
-        .map(|(bank, cells)| {
-            (
-                format!(
-                    "gp theme fit {game} --sheets {} --large -o {copy} --only CELL{}",
-                    run.join("sheets").display(),
-                    bank.map_or_else(String::new, |k| format!(" --bank {k}"))
-                ),
-                cells,
-            )
-        })
-        .collect()
+/// The commands after a run: the sheet, then the approvals the owner
+/// gave, tried dry first.
+fn next_commands(m: &Make, plan: &Plan) -> Vec<String> {
+    let cells: Vec<&str> = plan.cells.iter().map(|c| c.cell.as_str()).collect();
+    let cells = cells.join(" ");
+    vec![
+        format!(
+            "gp theme pose sheet {} {} {cells} -o FILE.png",
+            m.game, m.theme
+        ),
+        format!(
+            "gp theme pose approve {} {} {cells} --dry-run",
+            m.game, m.theme
+        ),
+        format!(
+            "gp theme pose approve {} {} {cells} --land --commit \"MESSAGE\"",
+            m.game, m.theme
+        ),
+    ]
 }
 
-/// The steps after a run, as the command prints them: the sheet, each
-/// cell fitted into the theme's working copy, then the landing.
-pub(crate) fn next_steps(run: &Path, m: &Make, plan: &Plan) -> String {
-    let cells: Vec<String> = plan.cells.iter().map(|c| c.cell.clone()).collect();
-    let cells = cells.as_slice();
-    let mut t = format!(
-        "Next:\n  gp theme pose sheet {} {} {} -o FILE.png, and look at each pose beside its original.\n",
-        m.game,
-        m.theme,
-        cells.join(" ")
-    );
-    for (fit, of) in fit_steps(run, plan) {
-        t.push_str(&format!(
-            "  {fit} for each of {}, so the game page shows it.\n",
-            of.join(" ")
-        ));
-    }
-    if plan.cells.iter().any(|c| c.bank.is_some()) {
-        t.push_str("  The board shows the character's sprite codes in several colour banks, so each fit names his: a fit with no --bank would put the new picture in every bank.\n");
-    }
-    t.push_str(&format!(
-        "  Work in the theme itself, with no preview theme.\n  After the owner approves: gp theme pose land {} {} --write and the git commands it prints, then the theme's pictures into the games repo and a commit (skill character-poses, step 9).\nNothing is approved: the owner picks.\n",
-        m.game, m.theme
-    ));
-    t
+/// The steps after a run, as the command prints them: the sheet, the
+/// owner's look at it, and their approvals entered with gp theme pose
+/// approve, which fits each pose into the theme (under its colour bank,
+/// as the plan's line says) and lands it with a commit.
+pub(crate) fn next_steps(m: &Make, plan: &Plan) -> String {
+    let next = next_commands(m, plan);
+    format!(
+        "Next:\n  {}, and check each pose against its original. Make a wrong one again in a spec of that cell alone.\n  Show the owner the sheet and say what still differs from the originals.\n  After the owner approves, for the cells they named and no other: {}, then {} (skill character-poses).\nNothing is approved: the owner picks.\n",
+        next[0], next[1], next[2]
+    )
 }
 
 fn stopped(mut json: Value, mut text: String, problems: &[String], wrote: bool) -> Outcome {
@@ -1436,19 +1495,11 @@ pub(crate) fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
     }
     let failed = made.iter().filter(|m| m.state != "done").count();
     text.push_str(&format!("{} made, {failed} not\n", made.len() - failed));
-    text.push_str(&next_steps(run, m, &plan));
+    text.push_str(&next_steps(m, &plan));
     json["made"] = json!(made);
     json["written"] = json!(true);
     json["sent"] = json!(true);
-    let mut next = vec![format!(
-        "gp theme pose sheet {} {} {} -o FILE.png",
-        m.game,
-        m.theme,
-        cells.join(" ")
-    )];
-    next.extend(fit_steps(run, &plan).into_iter().map(|(fit, _)| fit));
-    next.push(format!("gp theme pose land {} {} --write", m.game, m.theme));
-    json["next"] = json!(next);
+    json["next"] = json!(next_commands(m, &plan));
     Outcome {
         json,
         text,
@@ -1600,6 +1651,36 @@ pub(crate) fn run_first(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
                 crate::theme_generate::dollars(credits as u32)
             ));
         }
+        // Which step the problems are in: the first pose can be made
+        // while the others still have some.
+        let count = |o: &Option<Outcome>| {
+            o.as_ref()
+                .and_then(|o| o.json["problems"].as_array().map(Vec::len))
+                .unwrap_or(0)
+        };
+        let (in_first, in_rest) = (count(&a), count(&b));
+        if a.is_some() && b.is_some() {
+            let others = |n: usize| format!("{n} problem{}", if n == 1 { "" } else { "s" });
+            match (in_first, in_rest) {
+                (0, 0) => {}
+                (0, n) => text.push_str(&format!(
+                    "{first} has no problem and can be made now, with --first-only. The {} listed above {} in the other poses: the whole run and --rest-only are refused until {} fixed\n",
+                    others(n),
+                    if n == 1 { "is" } else { "are" },
+                    if n == 1 { "it is" } else { "they are" }
+                )),
+                (n, 0) => text.push_str(&format!(
+                    "The {} listed above {} in the first pose, {first}. The other poses have none\n",
+                    others(n),
+                    if n == 1 { "is" } else { "are" }
+                )),
+                (n, k) => text.push_str(&format!(
+                    "{first}, the first pose, has {} and the other poses have {}: each list is under its own plan above\n",
+                    others(n),
+                    others(k)
+                )),
+            }
+        }
         let exit = [&a, &b]
             .into_iter()
             .flatten()
@@ -1613,6 +1694,8 @@ pub(crate) fn run_first(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
                 "rest": b.map(|o| o.json),
                 "credits": credits,
                 "problems": problems,
+                "first_problems": in_first,
+                "rest_problems": in_rest,
                 "dry_run": true,
                 "written": false,
                 "sent": false,
@@ -1630,12 +1713,16 @@ pub(crate) fn run_first(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
             let ahead = plan(run, &rest_of(true), &|_| false);
             let problems = ahead.all_problems();
             if !problems.is_empty() {
-                return stopped(
+                let mut o = stopped(
                     plan_json(&rest_of(true), run, &ahead),
                     plan_text(&rest_of(true), &ahead),
                     &problems,
                     false,
                 );
+                o.text.push_str(&format!(
+                    "These are problems of the other poses, found before {first} was paid for. {first} can be made alone with --first-only\n"
+                ));
+                return o;
             }
         }
         let o = run_on(run, &first_of, Some(paid));
