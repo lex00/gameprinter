@@ -540,6 +540,38 @@ pub enum PoseCmd {
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
     },
+    /// Give a run's sheets a cell for each picture the game's kit has a
+    /// cell for now and the run has none: a sprite code a later recorded
+    /// play first showed (a guest turned to watch the show). FROM is a
+    /// folder of fresh sheets, written by gp theme sheet GAME --style
+    /// NAME -o FROM outside any repo. Each cell of FROM whose pictures no
+    /// cell of the run stands for is added in a new sheet after the
+    /// run's own, with a new name; every cell that is there keeps its
+    /// name, its record and its pictures. Without --write it lists what
+    /// it would add and writes nothing. A second run finds nothing to
+    /// do. It changes sheets/sheets.json in the run folder. No call is
+    /// made.
+    Codes {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name (its run folder is
+        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        theme: String,
+        /// The folder of fresh sheets (its sheets.json and grids).
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
+        /// Only cells of this slot of the kit (entity.customer). Repeat
+        /// it for each. Without one, every slot's.
+        #[arg(long, value_name = "SLOT")]
+        slot: Vec<String>,
+        /// Write the sheets; without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// A copy of the theme's run folder to work on in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
     /// Give a run's sheets one cell for a part of a sprite: the boxes of
     /// a sprite the game draws a second thing in (a figure's arm and the
     /// lever it holds), which a theme hides with cut rules and draws
@@ -1524,6 +1556,17 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let most =
                 crate::theme_board::read_banks(&crate::theme_board::sheet_dir(&paths.home, game));
             crate::theme_pose_banks::run(&run, &ctx, &most, *write)
+        }
+        PoseCmd::Codes {
+            game,
+            theme,
+            from,
+            slot,
+            write,
+            run,
+        } => {
+            let run = run_of(paths, game, theme, run.as_ref())?;
+            crate::theme_pose_codes::run(&run, from, slot, *write)
         }
         PoseCmd::Part {
             game,

@@ -238,6 +238,7 @@ mod theme_pieces;
 mod theme_play;
 mod theme_pose;
 mod theme_pose_banks;
+mod theme_pose_codes;
 mod theme_pose_carry;
 mod theme_pose_drift;
 mod theme_pose_facts;

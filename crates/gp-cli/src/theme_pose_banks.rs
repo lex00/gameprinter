@@ -76,11 +76,11 @@ const BY_FREE: &str = "the lowest bank no other cell of these codes has";
 
 /// A pose among the cells: its slot, and its pictures and their places,
 /// sorted.
-type Key = (String, Vec<(String, String)>);
+pub(crate) type Key = (String, Vec<(String, String)>);
 
 /// A cell's pictures, a figure's parts first: each with its place, none
 /// for a picture that is a whole frame.
-fn pictures_of(cell: &Value) -> Vec<(String, String)> {
+pub(crate) fn pictures_of(cell: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for p in cell["parts"].as_array().into_iter().flatten() {
         if let Some(n) = p["picture"].as_str() {
@@ -97,7 +97,7 @@ fn pictures_of(cell: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn key_of(cell: &Value) -> Key {
+pub(crate) fn key_of(cell: &Value) -> Key {
     let mut k = pictures_of(cell);
     k.sort();
     (cell["slot"].as_str().unwrap_or_default().to_owned(), k)
