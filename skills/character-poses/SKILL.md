@@ -12,6 +12,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 - One pose of the character is his look pose. It is made first, from `@orig` and `@outline` and one sentence that says what he is. Its picture is kept as his look, and every other pose sends it as `@look` (a hint sheet: his figure, large, over swatches of his colours).
 - The hint carries the character. The words of the other poses say only what the hint cannot: the eyes, the mouth, the hands, what the clothes are where the model gets them wrong. They do not describe him again.
 - A pose whose figure is small in a wide frame (a guest catching or sliding a glass) gets the colours-only hint and the one sentence, or the model draws him too large and cuts his head off. gp picks this itself: a cell the sheets list in two parts or more and wider than tall. The dry run prints each pose's hint form.
+- A drinking pose takes its face from the guest's other small pose, not from its own sprite. Its sprite shows the head tipped back in a few pixels, and made from those the guest came out thin, with a small jaw and moustache, in every colour of one figure (the owner, 2026-12-07: "they should all use the other pose for a face hint instead of their drinking pose face"). Make the sliding pose first, then the drinking pose alone with the sliding pose's picture as its look (step 7).
 - All of his poses go in one run after the owner's yes for the cost, and the owner looks once, at the whole character's sheet.
 - One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`. A character the game draws in no bank (the player's figure) has no `bank` line in his file and takes no `--bank`.
 - Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said.
@@ -84,7 +85,9 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
 7. Make the rest.
 
-   The same command with `--rest-only --yes`. Every other pose of the spec is made from the kept look, the small wide ones with the colours-only hint and the one sentence. For each cell the command prints its state, the candidate's sha256, its round and its outline score. An outline score under about 0.8 on a close pose means the figure does not fill the sprite's shape: look closely. A cell that failed costs nothing; run it again in a spec of the failed cells alone. `did not pass moderation` fails the same words every time: say the pose in other words.
+   The same command with `--rest-only --yes`, with the drinking pose left out of the spec. Every other pose of the spec is made from the kept look, the small wide ones with the colours-only hint and the one sentence.
+
+   Then the drinking pose, in a spec of that cell alone, with `--look SLIDING_CELL` in place of `--look-first` so the call sends the sliding pose's own picture (the dry run shows the figure sheet it sends; the run asks for `--look-features`, the things the picture carries, such as "hat, face, moustache, build, colours"). Its words say he is the same man as in @look at the same size, with the same head, cheeks, jaw and neck and the same moustache or hair, and that only the pose differs: his head tipped back a little and his fist at his mouth, as in @orig. Keep "plain background above his head" and the empty hand. What the look draws comes with it: a sideburn that touches the moustache in the sliding pose touched it in the drinking pose too, whatever the words said. For each cell the command prints its state, the candidate's sha256, its round and its outline score. An outline score under about 0.8 on a close pose means the figure does not fill the sprite's shape: look closely. A cell that failed costs nothing; run it again in a spec of the failed cells alone. `did not pass moderation` fails the same words every time: say the pose in other words.
 
 8. Build the whole sheet and check every pose against its original.
 
@@ -125,6 +128,7 @@ One character after another, one paid command at a time. After each character's 
 
 - A character's poses drifted apart when each was made from words alone (2026-12-03 to 2026-12-05). The look pose and its hint ended that; do not go back to long descriptions.
 - A full-figure hint on a small wide pose came back with the figure too large and the head cut. The colours-only hint with the one sentence fixed it.
+- A drinking pose made with the colours-only hint, and then with the head sheet of the look, came back thin three times on one guest. The sliding pose's own picture as its look fixed it on six guests (2026-12-07).
 - The look pose passes its mistakes on. A red collar on one pose's look went into seven poses and all were made again.
 - The originals of one character were three different people when each was cut in the bank the game showed its code in most. A pose is cut in its character's bank: always pass `--bank`.
 - A pose fitted with no bank replaced the picture in every bank (GitHub issue 137). The commands refuse such a pose until a bank is said.
