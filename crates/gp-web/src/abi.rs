@@ -184,12 +184,15 @@ pub extern "C" fn gp_load(ptr: *mut u8, len: usize) -> i32 {
     let bytes = input(ptr, len);
     // The game's regions (gp_set_regions) are the build's, not the load's:
     // a restart in new settings keeps them.
-    let regions = PREVIEW
+    // So are the start rules of the look's scenes (gp_scene_rules), and
+    // which of them fired `once`.
+    let (regions, starter) = PREVIEW
         .with(|c| c.borrow_mut().take())
-        .map(|mut p| p.take_regions())
+        .map(|mut p| (p.take_regions(), p.take_starter()))
         .unwrap_or_default();
     result(Preview::load(&bytes).map(|mut p| {
         p.keep_regions(regions);
+        p.keep_starter(starter);
         let hooks = p.hooks().to_owned();
         PREVIEW.with(|c| *c.borrow_mut() = Some(p));
         hooks
@@ -449,6 +452,40 @@ pub extern "C" fn gp_load_art(ptr: *mut u8, len: usize) -> i32 {
             .map_err(|e| e.to_string())
             .and_then(|text| with_preview(|p| p.load_art(&text))),
     )
+}
+
+/// Gives the start rules of the look's scenes (`Preview::set_scene_rules`:
+/// the look's `#+ scene` and `#+ scene_when` lines under the `gp-art 1`
+/// line, UTF-8 from `gp_alloc`; empty takes them away). The output buffer
+/// holds how many rules there are. Each `gp_step` after it tests them on
+/// the model's counters, and `gp_scene_due` says when one fires. The page
+/// calls it for keyboard and gamepad play only.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_scene_rules(ptr: *mut u8, len: usize) -> i32 {
+    let bytes = input(ptr, len);
+    result(
+        String::from_utf8(bytes.into_vec())
+            .map_err(|e| e.to_string())
+            .and_then(|text| with_preview(|p| p.set_scene_rules(&text)))
+            .map(|n| n.to_string()),
+    )
+}
+
+/// The scene a start rule said starts since the last call
+/// (`Preview::scene_due`): 0 with its name in the output buffer, 2 with
+/// none.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_scene_due() -> i32 {
+    match with_preview(|p| Ok(p.scene_due())) {
+        Ok(Some(name)) => {
+            set_out(name.as_bytes());
+            0
+        }
+        _ => {
+            set_out(b"");
+            2
+        }
+    }
 }
 
 /// Gives the look a scene's text (`Preview::add_scene`): the scene's name

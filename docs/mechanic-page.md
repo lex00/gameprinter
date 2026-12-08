@@ -427,6 +427,20 @@ mechanic page ever sees one.
   (`gp_settings_scenes`, given after `gp_settings_scales`). Choosing it
   closes the screen and the scene's name comes back on the fourth line of
   what the close hands over.
+- A scene with a `#+ scene_when` line starts by itself. The page gives
+  the look's scene lines to the game's module (`gp_scene_rules`), which
+  tests the rules after each step on the model's counters
+  (`gp_present::scene::Starter`), outside the simulation: it reads the
+  counters and writes nothing the game reads, so the hashes are the same
+  with the rules and without. After each step the page asks whether one
+  fired (`gp_scene_due`), and when one did it runs no further game frame
+  and plays the scene from the next frame of the browser. A rule is an
+  edge from the frame before, so the frame after power-on, a reset, a
+  load or a rewind fires nothing; a rule with `once` fires once for each
+  time the page is opened, and the module keeps the rules and what fired
+  through a restart in new settings. The page gives the rules for
+  keyboard and gamepad play only, so in test, `run=` and control mode the
+  module has none to test.
 - While a scene plays the game holds as it does under the settings
   screen: the loop steps no frame and owes no time, so the game is at the
   same frame with the same hash when the scene is over, and no sound is

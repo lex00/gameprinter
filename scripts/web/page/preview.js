@@ -305,6 +305,19 @@ class Preview {
     const r = this.run("gp_art_scene_frame", enc.encode(name), n);
     return r === 2 ? null : JSON.parse(this.check(r));
   }
+  // The start rules of the look's scenes (`#+ scene_when`): the look's
+  // scene lines under the `gp-art 1` line, "" to take them away. From
+  // then the module tests them after each step, and sceneDue says when
+  // one fires: the scene's name, once, or null. False from a module built
+  // before them.
+  sceneRules(rules) {
+    if (!this.has("gp_scene_rules")) return false;
+    this.check(this.run("gp_scene_rules", enc.encode(rules)));
+    return true;
+  }
+  sceneDue() {
+    return this.run("gp_scene_due") === 0 ? this.out() : null;
+  }
   // Picture and sound options (gp_present::view), as play's --picture
   // takes them. False for a module built before them.
   view(list) {
@@ -1672,6 +1685,10 @@ async function main() {
   // A theme's scenes (scene-play.js). A build made before the file plays
   // none, and the settings screen has no line for one.
   const scenePlayer = await import("./scene-play.js").catch(() => null);
+  // Scenes are for keyboard and gamepad play: none plays, starts by
+  // itself or has a line on the settings screen in test, `run=` and
+  // control mode.
+  const scenesPlay = scenePlayer && !q.has("test") && !q.has("run") && !q.has("control");
   // The level picture's pixels, read once.
   const pixelsOf = (img) => {
     const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
@@ -2047,6 +2064,26 @@ async function main() {
   };
   // The scene playing, if one is: { name, frame, owed, since, mask }.
   let scenePlay = null;
+  // Whether the game's module holds start rules of the look's scenes, so
+  // the loop asks it after each step whether one fired.
+  let sceneStarts = false;
+  // The start rules (`#+ scene_when`) of the scenes the page read, given
+  // to the game's module with their `#+ scene` lines, for keyboard and
+  // gamepad play only: in test, `run=` and control mode the module is
+  // given none and tests none. A look with none takes the last look's
+  // away. The module keeps them through a restart in new settings.
+  const giveSceneRules = () => {
+    sceneStarts = false;
+    if (!scenesPlay) return;
+    const names = new Set(lookScenes.map((x) => x.name));
+    const lines = (lookArt ?? "").split("\n").map((l) => l.trim().split(/\s+/)).filter((w) => w[0] === "#+" && (w[1] === "scene" || w[1] === "scene_when") && names.has(w[2]));
+    const starts = lines.some((w) => w[1] === "scene_when");
+    try {
+      sceneStarts = p.sceneRules(starts ? `gp-art 1\n${lines.map((w) => w.join(" ")).join("\n")}\n` : "") && starts;
+    } catch (e) {
+      console.warn(`scene start rules not read: ${e.message}`);
+    }
+  };
   // True once the look is drawn, false when a newer pick took its place.
   const applyLook = async (id) => {
     const ask = ++lookAsked;
@@ -2176,6 +2213,7 @@ async function main() {
     lookScenes = nextScenes;
     scenePlay = null;
     t.scene = null;
+    giveSceneRules();
     artStages = nextStages;
     roomNow = null;
     artScale = null;
@@ -2200,9 +2238,7 @@ async function main() {
   looks.scales = () => (lookArt && scaler ? artScale : null);
   looks.scale = (k) => setArtScale(k);
   // For the settings screen: the scenes of the look drawn that its rules
-  // give a line there, [name, title] each. None in test, `run=` and
-  // control mode, where no scene plays.
-  const scenesPlay = scenePlayer && !q.has("test") && !q.has("run") && !q.has("control");
+  // give a line there, [name, title] each: none where no scene plays.
   looks.scenes = () => (scenesPlay ? lookScenes.filter((x) => x.title).map((x) => [x.name, x.title]) : []);
   // The ids the settings screen's theme line offers, for the page check.
   t.looks = () => looks.choices().map(([id]) => id);
@@ -2696,10 +2732,10 @@ async function main() {
     }
   }
   // A scene of the look drawn starts (docs/mechanic-page.md, "A theme's
-  // scene"): from its line on the settings screen, for keyboard and
-  // gamepad play only. The game holds as it does under the settings
-  // screen: no step, no time owed, and the same game frame when the scene
-  // is over. False when the look has no such scene.
+  // scene"): from its line on the settings screen or by its start rule,
+  // for keyboard and gamepad play only. The game holds as it does under
+  // the settings screen: no step, no time owed, and the same game frame
+  // when the scene is over. False when the look has no such scene.
   const startScene = (name) => {
     const s = scenesPlay ? lookScenes.find((x) => x.name === name) : null;
     if (!s) return false;
@@ -2833,6 +2869,15 @@ async function main() {
       else if (slow === 1) play();
       t.hashes.push(p.hash());
       sh?.after();
+      // A scene's start rule fired on this frame: the scene plays from
+      // the next frame of the browser, and no further game frame runs.
+      if (sceneStarts) {
+        const due = p.sceneDue();
+        if (due && startScene(due)) {
+          acc = 0;
+          break;
+        }
+      }
     }
     draw();
     if (!("first-frame" in t.marks)) requestAnimationFrame(() => mark("first-frame"));

@@ -47,6 +47,14 @@ pub struct Preview {
     /// `regions`), given to every large-art look as it is resolved
     /// ([`Preview::set_regions`]).
     regions: Vec<gp_present::art::Region>,
+    /// The start rules of the look's scenes (`#+ scene_when`), when the
+    /// page gave some ([`Preview::set_scene_rules`]), with the game frame
+    /// they were last tested on and the scene they say starts now, until
+    /// the page asks ([`Preview::scene_due`]). Presentation only: they
+    /// read the counters after a tick and write nothing the game reads.
+    starter: gp_present::scene::Starter,
+    starter_at: Option<u64>,
+    scene_due: Option<String>,
     /// The counters the model keeps from one play to the next (feature
     /// `counter.kept`, docs/shell.md "High scores"), which the page keeps
     /// in its storage: a reset leaves them as they are.
@@ -270,6 +278,9 @@ impl Preview {
             stage_px: Vec::new(),
             painter: gp_present::art::Painter::new(),
             regions: Vec::new(),
+            starter: gp_present::scene::Starter::default(),
+            starter_at: None,
+            scene_due: None,
             kept,
         })
     }
@@ -506,6 +517,67 @@ impl Preview {
         Ok(out)
     }
 
+    /// Gives the start rules of the look's scenes: a look's rules, or its
+    /// `#+ scene` and `#+ scene_when` lines alone under the `gp-art 1`
+    /// line (`gp_present::art::ArtRules::read`); an empty text takes them
+    /// away. From then each tick tests them on the model's counters
+    /// (`gp_present::scene::Starter`), and [`Preview::scene_due`] says
+    /// when one fires. A scene whose `once` rule fired before stays fired
+    /// through new rules. Returns how many rules there are. The page gives
+    /// them for keyboard and gamepad play only, so no rule is tested in
+    /// test, `run=` or control mode.
+    pub fn set_scene_rules(&mut self, text: &str) -> Result<usize, String> {
+        let rules = if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            gp_present::art::ArtRules::read(text)?.scene_when
+        };
+        self.starter = gp_present::scene::Starter::new(&rules).keeping(&self.starter);
+        self.starter_at = None;
+        self.scene_due = None;
+        Ok(rules.len())
+    }
+
+    /// The scene a start rule said starts, once: the page plays it and the
+    /// game holds. None when no rule fired since the last ask.
+    pub fn scene_due(&mut self) -> Option<String> {
+        self.scene_due.take()
+    }
+
+    /// The scenes' start rules, for a module loaded afresh (`gp_load`): a
+    /// restart in new settings keeps them, and what fired `once`.
+    pub fn take_starter(&mut self) -> gp_present::scene::Starter {
+        std::mem::take(&mut self.starter)
+    }
+
+    /// Puts back start rules taken from the module this one replaces.
+    pub fn keep_starter(&mut self, starter: gp_present::scene::Starter) {
+        self.starter = starter;
+        self.starter_at = None;
+    }
+
+    /// Tests the scenes' start rules after a tick. A rule is an edge from
+    /// the frame before, so a frame that doesn't follow the one last
+    /// tested (power-on, a reset, a load, a rewind) fires nothing.
+    fn step_starter(&mut self, reset: bool) {
+        if self.starter.is_empty() {
+            return;
+        }
+        let (spec, world) = (self.interp.spec(), self.interp.world());
+        if reset || self.starter_at.map(|f| f + 1) != Some(world.frame) {
+            self.starter.forget();
+        }
+        self.starter_at = Some(world.frame);
+        let holds = |c: &str, cmp: &str, v: i64| {
+            let at = spec.counters.names().position(|n| n == c);
+            at.and_then(|i| world.counters.get(i))
+                .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
+        };
+        if let Some(name) = self.starter.step(&holds) {
+            self.scene_due = Some(name);
+        }
+    }
+
     /// Takes the text of a scene the look's rules name (`#+ scene`,
     /// `gp_present::scene`), which the page read from the look's files.
     /// Returns every art file of the look as JSON, the scene's own after
@@ -696,6 +768,7 @@ impl Preview {
         }
         self.step_view(&events);
         self.autosave_due = gp_present::shell::autosaves(&events);
+        self.step_starter(reset);
         Ok(())
     }
 
@@ -801,6 +874,9 @@ impl Preview {
         self.anim = gp_present::Animator::new();
         self.viewer.reset();
         self.step_view(&[]);
+        // A scene's start rule fires on nothing a state put back changed.
+        self.starter_at = None;
+        self.scene_due = None;
         Ok(())
     }
 
@@ -1497,6 +1573,115 @@ mod tests {
             }),
             ..Present::default()
         }
+    }
+
+    /// A scene's start rule (`#+ scene_when`) is tested after each tick on
+    /// the model's counters and says once when its edge is crossed, with
+    /// no change to what the game does: the same hashes with the rules and
+    /// without. Nothing fires with no rules given, on the frame after a
+    /// state put back or a reset, or a second time for a `once` rule, and
+    /// a module loaded afresh keeps the rules and what fired.
+    #[test]
+    fn a_scenes_start_rule_fires_on_its_edge_outside_the_game() {
+        // A counter that goes up one every 10 frames.
+        let bundle = mosshop_bundle_with(|t| {
+            t.replacen(
+                "[counters.lives]",
+                "[counters.beat]\nmax = 9999\nchange = [{ every = 10 }]\n\n[counters.lives]",
+                1,
+            )
+        });
+        let beat = |p: &Preview| {
+            let i = p.interp.spec().counters.index_of("beat").unwrap();
+            p.interp.world().counters[i]
+        };
+        let rules = |once: &str| {
+            format!(
+                "gp-art 1\n#+ scene credits scenes/credits.txt\n#+ scene_when credits {once}after beat == 1 then beat == 2\n"
+            )
+        };
+        // The frames a rule fires on over `n` ticks, and each tick's hash.
+        let play = |p: &mut Preview, n: usize| -> (Vec<u64>, Vec<[u8; 32]>) {
+            let (mut fired, mut hashes) = (Vec::new(), Vec::new());
+            for _ in 0..n {
+                p.step(0, false).unwrap();
+                hashes.push(p.hash());
+                if let Some(name) = p.scene_due() {
+                    assert_eq!(name, "credits");
+                    fired.push(p.interp.world().frame);
+                }
+            }
+            (fired, hashes)
+        };
+        // No rules given (test, `run=` and control mode): nothing fires.
+        let mut plain = Preview::load(&bundle).unwrap();
+        let (none, plain_hashes) = play(&mut plain, 40);
+        assert!(none.is_empty());
+        assert_eq!(beat(&plain), 4);
+        // With the rule: once, on the frame the counter goes from 1 to 2,
+        // and the game is the same game.
+        let mut p = Preview::load(&bundle).unwrap();
+        assert_eq!(p.set_scene_rules(&rules("")).unwrap(), 1);
+        let start = p.state();
+        let (fired, hashes) = play(&mut p, 40);
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        let at = fired[0];
+        assert_eq!(hashes, plain_hashes);
+        // The state put back to the start: the edge is crossed again and
+        // fires again, since the rule isn't `once`.
+        p.load_state(&start).unwrap();
+        assert_eq!(play(&mut p, 40).0, [at]);
+        // Put back to the frame before the edge: the frame after has no
+        // frame before it, so nothing fires.
+        p.load_state(&start).unwrap();
+        let before = (0..)
+            .find_map(|_| {
+                let s = p.state();
+                p.step(0, false).unwrap();
+                (p.interp.world().frame == at).then_some(s)
+            })
+            .unwrap();
+        assert_eq!(p.scene_due().as_deref(), Some("credits"));
+        p.load_state(&before).unwrap();
+        assert!(play(&mut p, 5).0.is_empty());
+        // A reset in place of the tick that would cross the edge fires
+        // nothing: the game starts over, and the frame has none before it.
+        // A rule a reset alone would cross (the counter back to 0 from 1).
+        let mut r = Preview::load(&bundle).unwrap();
+        r.set_scene_rules(
+            "gp-art 1\n#+ scene credits c.txt\n#+ scene_when credits after beat == 1 then beat == 0\n",
+        )
+        .unwrap();
+        assert!(play(&mut r, 15).0.is_empty());
+        assert_eq!(beat(&r), 1);
+        r.step(0, true).unwrap();
+        assert_eq!(beat(&r), 0);
+        assert_eq!(r.scene_due(), None);
+        // A `once` rule fires the first time and never again, through the
+        // rules given again and a module loaded afresh (a restart).
+        let mut q = Preview::load(&bundle).unwrap();
+        q.set_scene_rules(&rules("once ")).unwrap();
+        let start = q.state();
+        assert_eq!(play(&mut q, 40).0, [at]);
+        q.load_state(&start).unwrap();
+        assert!(play(&mut q, 40).0.is_empty());
+        q.set_scene_rules(&rules("once ")).unwrap();
+        q.load_state(&start).unwrap();
+        assert!(play(&mut q, 40).0.is_empty());
+        let kept = q.take_starter();
+        let mut again = Preview::load(&bundle).unwrap();
+        again.keep_starter(kept);
+        assert!(play(&mut again, 40).0.is_empty());
+        // The rules taken away: nothing is tested.
+        assert_eq!(p.set_scene_rules("").unwrap(), 0);
+        p.load_state(&start).unwrap();
+        assert!(play(&mut p, 40).0.is_empty());
+        // Rules the reader refuses are an error, and the ones before stay.
+        assert!(
+            q.set_scene_rules("gp-art 1\n#+ scene_when credits beat == 2\n")
+                .is_ok()
+        );
+        assert!(q.set_scene_rules("not rules").is_err());
     }
 
     /// A look's scene on the page: `load_art` lists the scenes its rules
