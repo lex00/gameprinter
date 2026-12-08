@@ -598,6 +598,10 @@ pub const TABLE: &[Row] = &[
     // the element records in the theme's source folder, and lists what
     // waits for the owner's verdict; writes nothing.
     r("theme pending", J, Read),
+    // Keeps a verdict the owner gave in chat as a line of verdicts.jsonl
+    // in the home's theme run, outside any repo; approves nothing and
+    // makes no call.
+    r("theme pending say", J, Write),
     r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture list", J, Read),
     r("theme picture propose", J, Read),
@@ -1355,6 +1359,19 @@ mod tests {
 
     /// docs/mcp.md's table of rules gives how many commands each rule has,
     /// counted from this table, so it can't go stale.
+    /// The pending list is a read; keeping the owner's chat verdict with
+    /// `theme pending say` writes the home's run, so it is a write.
+    #[test]
+    fn the_pending_list_reads_and_its_say_writes() {
+        assert_eq!(row("theme pending").unwrap().rule, Read);
+        let say = row("theme pending say").unwrap();
+        assert_eq!(say.rule, Write);
+        assert_eq!(
+            decide(say, &given(&[]), &[]),
+            Decision::Run { writes: true }
+        );
+    }
+
     #[test]
     fn the_docs_count_the_commands_of_each_rule() {
         let doc = std::fs::read_to_string(

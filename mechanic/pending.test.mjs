@@ -6,7 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS } from "./pending.js";
+import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
+  APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -129,13 +130,93 @@ test("the words for why a pose waits, the cut, and the game size from the origin
   assert.equal(gameSize({}, null), null);
 });
 
-test("the page has the parts pending.js draws into, and nothing on it approves or spends", () => {
+test("the page has the parts pending.js draws into; its one control is APPROVE, and it never generates or spends", () => {
   const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
-  for (const id of ["pending", "pending-says", "pending-groups", "pending-open"]) assert.ok(html.includes(`id="${id}"`), `#${id}`);
+  for (const id of ["pending", "pending-says", "pending-how", "pending-groups", "pending-open"]) assert.ok(html.includes(`id="${id}"`), `#${id}`);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
-  assert.ok(!/approve"|generate"|method: "POST"/.test(js), "the page posts nothing");
+  assert.ok(!/generate|remake/.test(js.replace(/\/\/.*$/gm, "")), "the page asks for no picture to be made");
+  const code = js.replace(/\/\/.*$/gm, "").replace(/\/\*\*[\s\S]*?\*\//g, "");
+  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back|api\/elements\/[^"]*approve/.test(code), "no SEND BACK, no APPROVE ALL SHOWN, no element buttons (owner 2026-12-08: a single approve)");
+  assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 1, "one APPROVE, on a pose's round");
   const screen = readFileSync(new URL("./screen.js", import.meta.url), "utf8");
   assert.ok(screen.includes('from "./pending.js"'), "screen.js loads it");
   const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
   assert.ok(css.includes("body.pending-page main > :not(#pending)"), "the page shows the list alone");
+});
+
+// The verdicts (the second slice) ----------------------------------------
+
+// The guest's group with verdicts: Y01 R1 sent back on the page, R2 made
+// before that; Y02 R2 waiting on its approved R1; Y05's every round sent
+// back; and the strip: Y03 approved on the page and not landed, Y04 landed,
+// Y06 approved in chat and not entered.
+const judgedReply = {
+  kind: "character", name: "guest", bank: null, newest_ms: 5, approved: [], context: [],
+  poses: [
+    { cell: "Y01", why: "open", original: "o", game_size: [8, 8], approve: "api/poses/Y01/approve?look=alook",
+      items: [
+        { label: "Y01 R1", round: 1, sha256: SHA("1"), made_ms: 1, there: true, picture: "p1",
+          sent_back: { at_ms: Date.UTC(2026, 11, 8, 19, 24), words: "his hat", by: "page" } },
+        { label: "Y01 R2", round: 2, sha256: SHA("2"), made_ms: 2, there: true, picture: "p2" },
+      ] },
+    { cell: "Y02", why: "remade", original: "o", approve: "api/poses/Y02/approve?look=alook",
+      approved: { sha256: SHA("a"), round: 1, at_ms: 1, picture: "pa" },
+      sent_back_before: { at_ms: 1, words: "too dark", by: "chat" },
+      items: [{ label: "Y02 R2", round: 2, sha256: SHA("3"), made_ms: 3, there: true, picture: "p3" }] },
+    { cell: "Y05", why: "open", original: "o", approve: "api/poses/Y05/approve?look=alook",
+      items: [{ label: "Y05 R1", round: 1, sha256: SHA("5"), made_ms: 3, there: true, picture: "p5", sent_back: { at_ms: 4, words: "no", by: "page" } }] },
+  ],
+  elements: [],
+  judged: [
+    { of: "Y03", what: "pose", label: "Y03 R2", round: 2, sha256: SHA("6"), at_ms: 9, by: "page", entered: true, landed: false, picture: "p6",
+      not_written: [{ cell: "Y03", picture: "sprite-guest-d8", why: "the theme draws it from a file of its own" }] },
+    { of: "Y04", what: "pose", label: "Y04 R1", round: 1, sha256: SHA("7"), at_ms: 8, by: "page", entered: true, landed: true, picture: "p7" },
+    { of: "Y06", what: "pose", label: "Y06 R1", round: 1, sha256: SHA("8"), at_ms: 7, by: "chat", words: "Y06 is good", entered: false, picture: "p8" },
+  ],
+};
+
+test("APPROVE names its picture, the page, and the picture it saw approved", () => {
+  const g = groupParts(judgedReply, "alook");
+  const [y01, y02] = g.poses;
+  assert.deepEqual(approveBody(y01, y01.rounds[1]), { sha256: SHA("2"), by: "page", seen_approved: null });
+  assert.deepEqual(approveBody(y02, y02.rounds[0]), { sha256: SHA("3"), by: "page", seen_approved: SHA("a") }, "a remake's press says the approved picture it was shown beside");
+  assert.equal(y01.approve, "api/poses/Y01/approve?look=alook", "the editor's own approve route");
+  assert.equal(refusedWords(409, { error: "Y01 was approved meanwhile with another picture (R1), so R2 was not approved." }), "NOT APPROVED: Y01 was approved meanwhile with another picture (R1), so R2 was not approved.");
+  assert.equal(refusedWords(0, null), "NOT APPROVED: the server could not be reached");
+});
+
+test("a round sent back in chat carries the owner's words, a remade pose the words it answers", () => {
+  const g = groupParts(judgedReply, "alook");
+  assert.match(g.poses[0].rounds[0].sentBack, /^SENT BACK \d\d:\d\d ON THE PAGE: "his hat"$/);
+  assert.equal(g.poses[0].rounds[1].sentBack, null);
+  assert.match(g.poses[1].before, /^MADE AGAIN AFTER YOU SENT IT BACK .*IN CHAT: "too dark"$/);
+  assert.equal(saidWords({ at_ms: 0, by: "chat" }), "IN CHAT");
+});
+
+test("the JUDGED strip says what was approved, where, and whether it is landed, with what the fit left", () => {
+  const g = groupParts(judgedReply, "alook");
+  assert.equal(g.judged.head, "JUDGED: 3 APPROVED · 1 NOT LANDED YET");
+  const [y03, y04, y06] = g.judged.items;
+  assert.equal(y03.state, "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS");
+  assert.deepEqual(y03.notWritten, ["THE FIT DID NOT WRITE sprite-guest-d8 (Y03): the theme draws it from a file of its own. THE APPROVAL STANDS; YOUR AGENT CHECKS IT."]);
+  assert.equal(y04.state, "LANDED IN THE GAMES REPO");
+  assert.equal(y04.landed, true);
+  assert.equal(y06.state, "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT");
+  assert.match(y06.said, /IN CHAT: "Y06 is good"$/);
+  assert.equal(judgedHead([]), "JUDGED: 0 APPROVED");
+  assert.equal(groupParts(reply.groups[0], "alook").judged, null);
+  assert.deepEqual(notWrittenWords(undefined), []);
+});
+
+test("the count line names what waits on the agent, and the page says once who lands", () => {
+  assert.equal(countWords({ counts: { poses: 1, pose_pictures: 1, elements: 0, sent_back: 2, approved_not_landed: 3 } }),
+    "1 POSE (1 CANDIDATE) WAIT FOR YOUR VERDICT · 2 SENT BACK · 3 APPROVED, NOT LANDED YET");
+  assert.equal(countWords({ counts: { poses: 0, elements: 0, approved_not_landed: 1 } }), "NOTHING WAITS FOR YOUR VERDICT · 1 APPROVED, NOT LANDED YET");
+  assert.equal(APPROVE_SAYS, "APPROVE fits the picture into the theme here. Your agent lands it in the games repo and commits.");
+});
+
+test("the cut's picture is captioned with what its yellow is and how to judge it", () => {
+  assert.equal(CUT_CAPTION, "YELLOW: WHAT APPROVING CUTS AWAY INSIDE THE FIGURE. RIGHT WHEN IT IS BACKGROUND SEEN THROUGH A GAP, WRONG WHEN IT IS PART OF THE CHARACTER.");
+  const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.ok(/"pend-cut-pic"\), el\("p", "pend-said pend-cut-caption", CUT_CAPTION\)/.test(js), "drawn under the cut's picture");
 });

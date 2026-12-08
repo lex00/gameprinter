@@ -20,6 +20,14 @@
 //! made, and its pose's character and colour bank. Items are grouped by
 //! character, the elements in a group of their own, and the group with the
 //! newest picture comes first.
+//!
+//! The owner's verdicts (crate::theme_verdicts, `RUN/verdicts.jsonl`) are
+//! read with it: a picture sent back stays under its pose with the
+//! owner's words until a round newer than the send-back is made; a pose
+//! approved by a verdict leaves the waiting list and is listed among its
+//! group's judged poses, with whether the approval is entered (the record
+//! has it) and landed (the theme's source in the games checkout has it),
+//! for a day after it is landed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +38,58 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::Outcome;
+use crate::theme_verdicts::{self, Kind, Verdict};
+
+/// How long a judged pose stays listed once it is landed, in ms.
+pub(crate) const LANDED_SHOWN_MS: u64 = 24 * 3600 * 1000;
+
+/// A verdict as an item or a pose carries it: when, the owner's words and
+/// where it was given.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Said {
+    pub at_ms: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    pub by: String,
+}
+
+impl Said {
+    fn of(v: &Verdict) -> Self {
+        Said {
+            at_ms: v.at_ms,
+            words: v.words.clone(),
+            by: v.by.clone(),
+        }
+    }
+}
+
+/// A pose or an element the owner approved by a verdict, entered or not.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Judged {
+    /// The pose's cell, or the element's id.
+    pub of: String,
+    /// `pose` or `element`.
+    pub what: &'static str,
+    pub label: String,
+    pub round: u32,
+    pub sha256: String,
+    pub at_ms: u64,
+    pub by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    /// The record has the approval: the theme draws it in the home.
+    pub entered: bool,
+    /// The theme's source in the games checkout has it approved with the
+    /// same picture; none for an element (its approval writes into the
+    /// checkout itself) and when no checkout was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landed: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_written: Vec<serde_json::Value>,
+    /// The games-repo patch the approval's card wrote, when it made one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub patch: String,
+}
 
 /// Why a pose or an element waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,6 +127,12 @@ pub(crate) struct Item {
     pub outline: Option<f64>,
     /// Its picture is in the folder it is read from.
     pub there: bool,
+    /// The owner sent it back, with their words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<Said>,
+    /// The owner approved it (in chat) and the approval is not entered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_said: Option<Said>,
 }
 
 /// The approved picture of a pose or an element that waits again.
@@ -92,6 +158,10 @@ pub(crate) struct Pose {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
     pub items: Vec<Item>,
+    /// The owner's last send-back of it whose pictures a newer round
+    /// replaced: what the newer round was made to answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_back_before: Option<Said>,
 }
 
 /// An element that waits, with its pictures oldest first.
@@ -102,6 +172,8 @@ pub(crate) struct Element {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
     pub items: Vec<Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_back_before: Option<Said>,
 }
 
 /// One character's poses that wait, or the elements that do.
@@ -121,9 +193,17 @@ pub(crate) struct Group {
     /// The character's approved poses, by cell: what the page shows beside
     /// the group for him.
     pub approved: Vec<String>,
+    /// What the owner approved by a verdict, newest first: the page's
+    /// folded strip at the group's foot.
+    pub judged: Vec<Judged>,
 }
 
 impl Group {
+    /// Whether anything of it waits, sent back or not.
+    fn open(&self) -> bool {
+        !self.poses.is_empty() || !self.elements.is_empty()
+    }
+
     fn items(&self) -> impl Iterator<Item = &Item> {
         self.poses
             .iter()
@@ -156,13 +236,28 @@ pub(crate) struct Pending {
     pub unread: Vec<String>,
 }
 
+/// The pictures of a pose or an element that wait for a verdict: those
+/// not sent back.
+fn unjudged(items: &[Item]) -> usize {
+    items.iter().filter(|i| i.sent_back.is_none()).count()
+}
+
 impl Pending {
+    /// The poses with a picture that waits for a verdict.
     fn poses(&self) -> usize {
-        self.groups.iter().map(|g| g.poses.len()).sum()
+        self.groups
+            .iter()
+            .flat_map(|g| &g.poses)
+            .filter(|p| unjudged(&p.items) > 0)
+            .count()
     }
 
     fn elements(&self) -> usize {
-        self.groups.iter().map(|g| g.elements.len()).sum()
+        self.groups
+            .iter()
+            .flat_map(|g| &g.elements)
+            .filter(|e| unjudged(&e.items) > 0)
+            .count()
     }
 
     fn pictures(&self, of_poses: bool) -> usize {
@@ -170,12 +265,29 @@ impl Pending {
             .iter()
             .map(|g| {
                 if of_poses {
-                    g.poses.iter().map(|p| p.items.len()).sum::<usize>()
+                    g.poses.iter().map(|p| unjudged(&p.items)).sum::<usize>()
                 } else {
-                    g.elements.iter().map(|e| e.items.len()).sum()
+                    g.elements.iter().map(|e| unjudged(&e.items)).sum()
                 }
             })
             .sum()
+    }
+
+    /// The poses and elements whose every picture shown was sent back:
+    /// they wait for the agent, not the owner.
+    fn sent_back(&self) -> usize {
+        let all = |items: &[Item]| !items.is_empty() && unjudged(items) == 0;
+        self.groups
+            .iter()
+            .map(|g| {
+                g.poses.iter().filter(|p| all(&p.items)).count()
+                    + g.elements.iter().filter(|e| all(&e.items)).count()
+            })
+            .sum()
+    }
+
+    fn judged(&self) -> impl Iterator<Item = &Judged> {
+        self.groups.iter().flat_map(|g| &g.judged)
     }
 
     /// The counts the text's first line and the page's head say.
@@ -185,6 +297,59 @@ impl Pending {
             "pose_pictures": self.pictures(true),
             "elements": self.elements(),
             "element_pictures": self.pictures(false),
+            "sent_back": self.sent_back(),
+            "approved_not_landed": self.judged().filter(|j| j.entered && j.what == "pose" && j.landed != Some(true)).count(),
+        })
+    }
+
+    /// What the agent acts on: each approval given on the page or in chat
+    /// by whether it is entered and landed, and each send-back whose
+    /// pictures no newer round has answered yet.
+    pub(crate) fn verdicts(&self) -> serde_json::Value {
+        let pick = |f: &dyn Fn(&Judged) -> bool| -> Vec<&Judged> {
+            self.judged().filter(|j| f(j)).collect()
+        };
+        let mut back = Vec::new();
+        for g in &self.groups {
+            let kinds = g
+                .poses
+                .iter()
+                .map(|p| ("pose", p.cell.as_str(), &p.items))
+                .chain(
+                    g.elements
+                        .iter()
+                        .map(|e| ("element", e.id.as_str(), &e.items)),
+                );
+            for (what, of, items) in kinds {
+                let mut by_verdict: BTreeMap<u64, (Said, Vec<&Item>)> = BTreeMap::new();
+                for i in items {
+                    if let Some(s) = &i.sent_back {
+                        by_verdict
+                            .entry(s.at_ms)
+                            .or_insert_with(|| (s.clone(), Vec::new()))
+                            .1
+                            .push(i);
+                    }
+                }
+                for (said, items) in by_verdict.into_values() {
+                    back.push(json!({
+                        "what": what,
+                        "of": of,
+                        "labels": items.iter().map(|i| &i.label).collect::<Vec<_>>(),
+                        "sha256s": items.iter().map(|i| &i.sha256).collect::<Vec<_>>(),
+                        "words": said.words,
+                        "at_ms": said.at_ms,
+                        "by": said.by,
+                    }));
+                }
+            }
+        }
+        json!({
+            "approved_not_landed": pick(&|j| j.entered && j.what == "pose" && j.landed != Some(true)),
+            "approved_landed": pick(&|j| j.entered && j.landed == Some(true)),
+            "approved_elements": pick(&|j| j.entered && j.what == "element"),
+            "approved_not_entered": pick(&|j| !j.entered),
+            "sent_back": back,
         })
     }
 }
@@ -211,9 +376,61 @@ fn character_of(r: &pose::Record) -> String {
     }
 }
 
+/// The verdicts on the pictures of one pose or element: each item's last
+/// send-back, hidden once a round made after it waits; each item's
+/// approval said and not entered; and the last send-back a newer round
+/// answered.
+fn mark(
+    items: &mut Vec<Item>,
+    verdicts: &[&Verdict],
+    entered: impl Fn(&str) -> bool,
+) -> Option<Said> {
+    let last = |sha: &str, kind: Kind| {
+        verdicts
+            .iter()
+            .rev()
+            .find(|v| v.kind == kind && v.covers(sha))
+            .copied()
+    };
+    for i in items.iter_mut() {
+        i.sent_back = last(&i.sha256, Kind::SentBack).map(Said::of);
+        i.approved_said = last(&i.sha256, Kind::Approved)
+            .filter(|_| !entered(&i.sha256))
+            .map(Said::of);
+    }
+    let newer = |at: u64, items: &[Item]| {
+        items
+            .iter()
+            .any(|j| j.made_ms > at && j.sent_back.is_none())
+    };
+    let before: Vec<Item> = items.clone();
+    items.retain(|i| match &i.sent_back {
+        Some(s) => !newer(s.at_ms, &before),
+        None => true,
+    });
+    verdicts
+        .iter()
+        .rev()
+        .find(|v| v.kind == Kind::SentBack && newer(v.at_ms, items))
+        .map(|v| Said::of(v))
+}
+
 /// The list, from the run folder and, for the elements, the theme's source
-/// folder. Reads only.
+/// folder, with the owner's verdicts. Reads only.
 pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
+    list_at(run, src, gp_mcp::asks::now_ms())
+}
+
+/// The list as it is at `now` (ms since the epoch): a judged pose landed
+/// longer than [`LANDED_SHOWN_MS`] before is no longer listed.
+pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
+    let verdicts = theme_verdicts::read(run);
+    let of = |what: &str| -> Vec<&Verdict> { verdicts.iter().filter(|v| v.of() == what).collect() };
+    let source = src.map(pose::source_run);
+    let shown = |landed: Option<bool>, at: u64| {
+        landed != Some(true) || now.saturating_sub(at) < LANDED_SHOWN_MS
+    };
+    let mut judged: Vec<(String, Judged)> = Vec::new();
     let layers = gp_mcp::layers::read(run);
     let bank_of = |name: &str| {
         layers
@@ -246,6 +463,38 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
         let character = character_of(&r);
         let all = pose::candidates(run, &cell);
         let live: Vec<&pose::Candidate> = all.iter().filter(|c| !c.pruned).collect();
+        let said = of(&cell);
+        let entered = |sha: &str| r.approved && r.picked == sha;
+        // The owner's last approval of it by a verdict: entered, or still a
+        // live candidate to enter; one replaced by another approval is
+        // passed over.
+        if let Some(v) = said.iter().rev().find(|v| v.kind == Kind::Approved)
+            && let Some(p) = v.pictures.first()
+            && (entered(&p.sha256) || (!r.approved && live.iter().any(|c| c.sha256 == p.sha256)))
+        {
+            let landed = source
+                .as_ref()
+                .map(|s| pose::read(s, &cell).is_some_and(|x| x.approved && x.picked == p.sha256));
+            if shown(landed, v.at_ms) {
+                judged.push((
+                    character.clone(),
+                    Judged {
+                        of: cell.clone(),
+                        what: "pose",
+                        label: format!("{cell} R{}", p.round),
+                        round: p.round,
+                        sha256: p.sha256.clone(),
+                        at_ms: v.at_ms,
+                        by: v.by.clone(),
+                        words: v.words.clone(),
+                        entered: entered(&p.sha256),
+                        landed,
+                        not_written: v.not_written.clone(),
+                        patch: v.patch.clone(),
+                    },
+                ));
+            }
+        }
         let item = |c: &pose::Candidate| Item {
             label: format!("{cell} R{}", c.round),
             round: c.round,
@@ -253,8 +502,10 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
             made_ms: c.made_ms,
             outline: c.outline,
             there: pose::picture(run, &cell, &c.sha256).is_file(),
+            sent_back: None,
+            approved_said: None,
         };
-        let (why, items, approved) = if r.approved {
+        let (why, mut items, approved) = if r.approved {
             approved_of
                 .entry(character.clone())
                 .or_default()
@@ -292,6 +543,7 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
             };
             (why, live.iter().map(|c| item(c)).collect(), None)
         };
+        let sent_back_before = mark(&mut items, &said, entered);
         if items.is_empty() {
             continue;
         }
@@ -302,6 +554,7 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
             character,
             approved,
             items,
+            sent_back_before,
         });
     }
     for p in waiting {
@@ -313,8 +566,22 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
             poses: Vec::new(),
             elements: Vec::new(),
             approved: Vec::new(),
+            judged: Vec::new(),
         });
         g.poses.push(p);
+    }
+    for (who, j) in judged {
+        let g = groups.entry(who.clone()).or_insert_with(|| Group {
+            kind: "character",
+            bank: bank_of(&who),
+            name: who,
+            newest_ms: 0,
+            poses: Vec::new(),
+            elements: Vec::new(),
+            approved: Vec::new(),
+            judged: Vec::new(),
+        });
+        g.judged.push(j);
     }
     for g in groups.values_mut() {
         g.approved = approved_of.remove(&g.name).unwrap_or_default();
@@ -324,6 +591,7 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
     // The elements, each a prompt's record with candidates.
     let mut unread = Vec::new();
     let mut elements = Vec::new();
+    let mut elements_judged = Vec::new();
     if let Some(src) = src.filter(|s| element::dir(s).is_dir()) {
         let (records, bad) = element::read_all(src);
         unread = bad;
@@ -332,6 +600,29 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
                 continue;
             };
             let cands = element::candidates(src, &r.id);
+            let said = of(&r.id);
+            let entered = |sha: &str| r.approved.is_some() && p.result == sha;
+            if let Some(v) = said.iter().rev().find(|v| v.kind == Kind::Approved)
+                && let Some(x) = v.pictures.first()
+                && (entered(&x.sha256)
+                    || (r.approved.is_none() && cands.iter().any(|c| c.sha256 == x.sha256)))
+                && now.saturating_sub(v.at_ms) < LANDED_SHOWN_MS
+            {
+                elements_judged.push(Judged {
+                    of: r.id.clone(),
+                    what: "element",
+                    label: format!("{} R{}", r.id, x.round),
+                    round: x.round,
+                    sha256: x.sha256.clone(),
+                    at_ms: v.at_ms,
+                    by: v.by.clone(),
+                    words: v.words.clone(),
+                    entered: entered(&x.sha256),
+                    landed: None,
+                    not_written: Vec::new(),
+                    patch: String::new(),
+                });
+            }
             let item = |c: &element::Candidate| Item {
                 label: format!("{} R{}", r.id, c.round),
                 round: c.round,
@@ -339,8 +630,10 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
                 made_ms: c.made_ms,
                 outline: None,
                 there: element::kept_path(src, &c.sha256).is_file(),
+                sent_back: None,
+                approved_said: None,
             };
-            let (why, items, approved) = match &r.approved {
+            let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
                 Some(a) => {
                     let sha = (p.result.len() == 64
@@ -367,12 +660,14 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
                     )
                 }
             };
+            let sent_back_before = mark(&mut items, &said, entered);
             if !items.is_empty() {
                 elements.push(Element {
                     id: r.id.clone(),
                     why,
                     approved,
                     items,
+                    sent_back_before,
                 });
             }
         }
@@ -380,9 +675,9 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
 
     let mut out: Vec<Group> = groups
         .into_values()
-        .filter(|g| !g.poses.is_empty())
+        .filter(|g| !g.poses.is_empty() || !g.judged.is_empty())
         .collect();
-    if !elements.is_empty() {
+    if !elements.is_empty() || !elements_judged.is_empty() {
         out.push(Group {
             kind: "elements",
             name: String::new(),
@@ -391,6 +686,7 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
             poses: Vec::new(),
             elements,
             approved: Vec::new(),
+            judged: elements_judged,
         });
     }
     for g in &mut out {
@@ -402,12 +698,21 @@ pub(crate) fn list(run: &Path, src: Option<&Path>) -> Pending {
         }
         g.poses.sort_by(|a, b| a.cell.cmp(&b.cell));
         g.elements.sort_by(|a, b| a.id.cmp(&b.id));
-        g.newest_ms = g.items().map(|i| i.made_ms).max().unwrap_or(0);
+        g.judged
+            .sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.of.cmp(&b.of)));
+        g.newest_ms = g
+            .items()
+            .map(|i| i.made_ms)
+            .max()
+            .or_else(|| g.judged.iter().map(|j| j.at_ms).max())
+            .unwrap_or(0);
     }
-    // The newest group first; groups made at the same time by their names.
+    // The groups with something waiting first, then those only judged; the
+    // newest first; groups made at the same time by their names.
     out.sort_by(|a, b| {
-        b.newest_ms
-            .cmp(&a.newest_ms)
+        b.open()
+            .cmp(&a.open())
+            .then_with(|| b.newest_ms.cmp(&a.newest_ms))
             .then_with(|| a.kind.cmp(b.kind))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -439,7 +744,7 @@ fn when(ms: u64) -> String {
 /// with each pose or element and each of its pictures.
 pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
     let (poses, elements) = (p.poses(), p.elements());
-    if poses + elements == 0 {
+    if p.groups.is_empty() {
         let mut t = format!("nothing of {theme} ({game}) waits for the owner's verdict\n");
         if p.src.is_none() {
             t.push_str("no games checkout was found, so no element was read\n");
@@ -472,6 +777,28 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 "  (its picture is not here)"
             },
         ));
+        if let Some(b) = &i.sent_back {
+            t.push_str(&format!(
+                "      sent back {}{}\n",
+                said(b),
+                quoted(&b.words)
+            ));
+        }
+        if let Some(a) = &i.approved_said {
+            t.push_str(&format!(
+                "      approved {}{}, not entered yet\n",
+                said(a),
+                quoted(&a.words)
+            ));
+        }
+    };
+    let before = |b: &Option<Said>| match b {
+        Some(b) => format!(
+            " (made again since it was sent back {}{})",
+            said(b),
+            quoted(&b.words)
+        ),
+        None => String::new(),
     };
     let approved = |a: &Option<Approved>| match a {
         Some(Approved {
@@ -486,10 +813,11 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         t.push_str(&format!("\n{}, newest {}\n", g.head(), when(g.newest_ms)));
         for x in &g.poses {
             t.push_str(&format!(
-                "  {}: {}{}\n",
+                "  {}: {}{}{}\n",
                 x.cell,
                 x.why.words(),
-                approved(&x.approved)
+                approved(&x.approved),
+                before(&x.sent_back_before)
             ));
             for i in &x.items {
                 line(&mut t, i);
@@ -497,13 +825,20 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         }
         for x in &g.elements {
             t.push_str(&format!(
-                "  {}: {}{}\n",
+                "  {}: {}{}{}\n",
                 x.id,
                 x.why.words(),
-                approved(&x.approved)
+                approved(&x.approved),
+                before(&x.sent_back_before)
             ));
             for i in &x.items {
                 line(&mut t, i);
+            }
+        }
+        if !g.judged.is_empty() {
+            t.push_str("  judged:\n");
+            for j in &g.judged {
+                t.push_str(&format!("    {}\n", judged_line(j)));
             }
         }
     }
@@ -516,12 +851,146 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
     t
 }
 
+/// Where and when a verdict was given: `on the page 2026-12-08 19:24 UTC`.
+fn said(s: &Said) -> String {
+    let at = when(s.at_ms);
+    match s.by.as_str() {
+        "page" => format!("on the page {at}"),
+        "chat" => format!("in chat {at}"),
+        by => format!("by {by} {at}"),
+    }
+}
+
+/// The owner's words in quotes after a colon, or nothing.
+fn quoted(w: &str) -> String {
+    if w.is_empty() {
+        String::new()
+    } else {
+        format!(": \"{w}\"")
+    }
+}
+
+/// A judged pose or element in one line: its label, where and when it was
+/// approved, whether it is entered and landed, and what the fit left.
+fn judged_line(j: &Judged) -> String {
+    let state = match (j.entered, j.landed, j.what) {
+        (false, _, _) => "not entered yet".to_owned(),
+        (true, _, "element") => "written into the games checkout's theme".to_owned(),
+        (true, Some(true), _) => "entered and landed in the games checkout".to_owned(),
+        (true, Some(false), _) => "entered, not landed in the games checkout yet".to_owned(),
+        (true, None, _) => {
+            "entered (no games checkout was found to say if it is landed)".to_owned()
+        }
+    };
+    let mut t = format!(
+        "{} approved {}{}, {state}  {}",
+        j.label,
+        said(&Said {
+            at_ms: j.at_ms,
+            words: String::new(),
+            by: j.by.clone(),
+        }),
+        quoted(&j.words),
+        j.sha256
+    );
+    if !j.patch.is_empty() && j.entered && j.landed != Some(true) {
+        t.push_str(&format!(
+            "\n      its card's patch for the games repo: {}",
+            j.patch
+        ));
+    }
+    for n in &j.not_written {
+        t.push_str(&format!(
+            "\n      the fit left {}: {}",
+            n["picture"].as_str().unwrap_or("a picture"),
+            n["why"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    t
+}
+
+/// `--verdicts`: what the agent acts on, from the owner's verdicts.
+pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
+    let v = p.verdicts();
+    let judged: Vec<&Judged> = p.judged().collect();
+    let mut t = format!(
+        "the owner's verdicts on {theme} ({game}), from {}\n",
+        theme_verdicts::path(&p.run).display()
+    );
+    let mut section = |head: &str, f: &dyn Fn(&Judged) -> bool, then: &str| {
+        let hits: Vec<&&Judged> = judged.iter().filter(|j| f(j)).collect();
+        if hits.is_empty() {
+            return;
+        }
+        t.push_str(&format!("\n{head} ({}):\n", hits.len()));
+        for j in hits {
+            t.push_str(&format!("  {}\n", judged_line(j)));
+        }
+        if !then.is_empty() {
+            t.push_str(&format!("  {then}\n"));
+        }
+    };
+    section(
+        "approved, not landed yet",
+        &|j| j.entered && j.what == "pose" && j.landed != Some(true),
+        &format!(
+            "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch, gp theme pose land {game} {theme} --write. The message names whose word it was and where it was given (on the pending page)."
+        ),
+    );
+    section(
+        "approved in chat, not entered yet",
+        &|j| !j.entered,
+        &format!("Enter: gp theme pose approve {game} {theme} CELL=SHA --land --commit MESSAGE."),
+    );
+    section(
+        "elements approved, written into the games checkout",
+        &|j| j.entered && j.what == "element",
+        "Commit them in the games checkout.",
+    );
+    section(
+        "approved and landed",
+        &|j| j.entered && j.landed == Some(true),
+        "",
+    );
+    let back = v["sent_back"].as_array().cloned().unwrap_or_default();
+    if !back.is_empty() {
+        t.push_str(&format!(
+            "\nsent back, no newer round yet ({}):\n",
+            back.len()
+        ));
+        for b in &back {
+            let labels: Vec<&str> = b["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str())
+                .collect();
+            t.push_str(&format!(
+                "  {} sent back {}: \"{}\"\n",
+                labels.join(", "),
+                said(&Said {
+                    at_ms: b["at_ms"].as_u64().unwrap_or(0),
+                    words: String::new(),
+                    by: b["by"].as_str().unwrap_or_default().to_owned(),
+                }),
+                b["words"].as_str().unwrap_or_default()
+            ));
+        }
+        t.push_str("  A remake is the agent's: its words go to the model as it reads them (the character-poses skill), and its new round comes to the page by itself.\n");
+    }
+    if judged.is_empty() && back.is_empty() {
+        t.push_str("no verdict waits for the agent\n");
+    }
+    t
+}
+
 /// The list as JSON: the counts and the groups.
 pub(crate) fn to_json(p: &Pending, game: &str, theme: &str) -> serde_json::Value {
     let mut v = serde_json::to_value(p).unwrap_or_default();
     v["game"] = json!(game);
     v["theme"] = json!(theme);
     v["counts"] = p.counts();
+    v["verdicts"] = p.verdicts();
     v
 }
 
@@ -532,6 +1001,7 @@ pub(crate) fn run(
     theme: &str,
     run: Option<&PathBuf>,
     src: Option<&PathBuf>,
+    verdicts: bool,
 ) -> Result<Outcome> {
     let run = run
         .cloned()
@@ -541,7 +1011,12 @@ pub(crate) fn run(
     }
     let src = crate::theme_pose::src_of(game, theme, src);
     let p = list(&run, src.as_deref());
-    Ok(Outcome::ok(to_json(&p, game, theme), text(&p, game, theme)))
+    let t = if verdicts {
+        verdicts_text(&p, game, theme)
+    } else {
+        text(&p, game, theme)
+    };
+    Ok(Outcome::ok(to_json(&p, game, theme), t))
 }
 
 #[cfg(test)]
@@ -787,7 +1262,7 @@ pub(crate) mod tests {
         let v = to_json(&p, "agame", "alook");
         assert_eq!(
             v["counts"],
-            json!({"poses": 3, "pose_pictures": 4, "elements": 2, "element_pictures": 2})
+            json!({"poses": 3, "pose_pictures": 4, "elements": 2, "element_pictures": 2, "sent_back": 0, "approved_not_landed": 0})
         );
         assert_eq!(v["groups"][2]["poses"][0]["why"], "open");
         assert_eq!(v["groups"][1]["poses"][0]["why"], "look");
@@ -835,5 +1310,188 @@ pub(crate) mod tests {
             text(&p, "agame", "alook"),
             "nothing of alook (agame) waits for the owner's verdict\nno games checkout was found, so no element was read\n"
         );
+    }
+
+    /// The verdicts read with the list: a pose approved on the page leaves
+    /// the waiting list for its group's judged strip, not landed until the
+    /// source's copy of the run has the same pick, and gone a day after it
+    /// is landed; a newer round after an approval waits again as a remake;
+    /// a picture sent back stays with the owner's words until a round made
+    /// after the send-back, which carries them; a chat approval not entered
+    /// marks its picture.
+    #[test]
+    fn the_list_reads_the_verdicts() {
+        use crate::theme_verdicts::{Picture, Verdict, append, approved};
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "agame", "alook");
+        let src = d.path().join("src");
+        let at = |ms: u64, mut v: Verdict| {
+            v.at_ms = ms;
+            append(&run, &v).unwrap();
+        };
+        // A1 approved on the page at 2000 with R1.
+        let a1 = made(&run, "A1", 1000);
+        record(&run, "A1", "guest", Some((&a1, 2000)));
+        at(
+            2000,
+            approved(
+                "A1",
+                "",
+                &a1,
+                1,
+                "",
+                "page",
+                vec![json!({"cell": "A1", "picture": "sprite-a", "why": "another pose owns it"})],
+            ),
+        );
+        // B1 sent back at 2000 (R1 and R2), then R3 made at 3000.
+        record(&run, "B1", "guest", None);
+        let b1 = made(&run, "B1", 1000);
+        let b2 = made(&run, "B1", 1500);
+        let back = Verdict {
+            at_ms: 0,
+            kind: Kind::SentBack,
+            cell: "B1".into(),
+            element: String::new(),
+            pictures: vec![
+                Picture {
+                    sha256: b1.clone(),
+                    round: 1,
+                },
+                Picture {
+                    sha256: b2.clone(),
+                    round: 2,
+                },
+            ],
+            words: "his hat is wrong".into(),
+            by: "page".into(),
+            not_written: Vec::new(),
+            patch: String::new(),
+        };
+        at(2000, back.clone());
+        // C1 sent back at 2000, nothing newer.
+        record(&run, "C1", "guest", None);
+        let c1 = made(&run, "C1", 1000);
+        at(
+            2000,
+            Verdict {
+                cell: "C1".into(),
+                pictures: vec![Picture {
+                    sha256: c1.clone(),
+                    round: 1,
+                }],
+                words: "too dark".into(),
+                ..back.clone()
+            },
+        );
+        // D1 approved in chat, not entered.
+        record(&run, "D1", "guest", None);
+        let d1 = made(&run, "D1", 1000);
+        at(
+            2100,
+            approved("D1", "", &d1, 1, "D1 is good", "chat", Vec::new()),
+        );
+
+        let p = list_at(&run, Some(&src), 2500);
+        let g = &p.groups[0];
+        let cells: Vec<&str> = g.poses.iter().map(|x| x.cell.as_str()).collect();
+        assert_eq!(cells, ["B1", "C1", "D1"], "A1 left the waiting list");
+        assert!(
+            g.poses[0]
+                .items
+                .iter()
+                .all(|i| i.sent_back.as_ref().unwrap().words == "his hat is wrong")
+        );
+        assert_eq!(
+            g.poses[2].items[0].approved_said.as_ref().unwrap().by,
+            "chat"
+        );
+        let j: Vec<(&str, bool, Option<bool>)> = g
+            .judged
+            .iter()
+            .map(|j| (j.label.as_str(), j.entered, j.landed))
+            .collect();
+        assert_eq!(
+            j,
+            [("D1 R1", false, Some(false)), ("A1 R1", true, Some(false))]
+        );
+        assert_eq!(g.judged[1].not_written.len(), 1);
+        let c = p.counts();
+        assert_eq!(
+            (
+                c["poses"].clone(),
+                c["sent_back"].clone(),
+                c["approved_not_landed"].clone()
+            ),
+            (json!(1), json!(2), json!(1))
+        );
+        let v = p.verdicts();
+        assert_eq!(v["approved_not_landed"][0]["label"], "A1 R1");
+        assert_eq!(v["approved_not_entered"][0]["label"], "D1 R1");
+        assert_eq!(v["sent_back"][0]["labels"], json!(["B1 R1", "B1 R2"]));
+        assert_eq!(v["sent_back"][0]["words"], "his hat is wrong");
+        let t = verdicts_text(&p, "agame", "alook");
+        assert!(
+            t.contains("approved, not landed yet (1):\n  A1 R1 approved on the page"),
+            "{t}"
+        );
+        assert!(
+            t.contains("the fit left sprite-a: another pose owns it"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "B1 R1, B1 R2 sent back on the page 1970-01-01 00:00 UTC: \"his hat is wrong\""
+            ),
+            "{t}"
+        );
+        assert!(
+            text(&p, "agame", "alook")
+                .contains("      sent back on the page 1970-01-01 00:00 UTC: \"too dark\"\n")
+        );
+
+        // B1 R3 made after the send-back: R1 and R2 go, R3 waits with the
+        // words it answers. A1 made again: waits as a remake, and its
+        // approval stays judged.
+        let b3 = made(&run, "B1", 3000);
+        made(&run, "A1", 3000);
+        let p = list_at(&run, Some(&src), 3500);
+        let g = &p.groups[0];
+        let b = g.poses.iter().find(|x| x.cell == "B1").unwrap();
+        assert_eq!(
+            b.items
+                .iter()
+                .map(|i| i.sha256.as_str())
+                .collect::<Vec<_>>(),
+            [b3.as_str()]
+        );
+        assert_eq!(
+            b.sent_back_before.as_ref().unwrap().words,
+            "his hat is wrong"
+        );
+        let a = g.poses.iter().find(|x| x.cell == "A1").unwrap();
+        assert_eq!((a.why, a.items.len()), (Why::Remade, 1));
+        assert!(
+            p.verdicts()["sent_back"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["of"] != "B1")
+        );
+
+        // A1 landed: the source's copy of the run has the same pick. Listed
+        // a day, then gone.
+        let source = pose::source_run(&src);
+        record(&source, "A1", "guest", Some((&a1, 2000)));
+        let p = list_at(&run, Some(&src), 3500);
+        let a = p.groups[0].judged.iter().find(|j| j.of == "A1").unwrap();
+        assert_eq!(a.landed, Some(true));
+        assert!(verdicts_text(&p, "agame", "alook").contains("approved and landed (1)"));
+        let p = list_at(&run, Some(&src), 2000 + LANDED_SHOWN_MS + 1);
+        assert!(p.groups[0].judged.iter().all(|j| j.of != "A1"));
+        // An approval replaced by another picture is passed over.
+        record(&run, "A1", "guest", Some((&b3, 4000)));
+        let p = list_at(&run, Some(&src), 3500);
+        assert!(p.groups[0].judged.iter().all(|j| j.of != "A1"));
     }
 }

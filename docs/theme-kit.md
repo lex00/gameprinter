@@ -1299,7 +1299,13 @@ A picture waits when it is a candidate, not pruned, of:
 
 Each picture has its label, the words the owner names it by (`FL01 R2`, `credits-car R1`: a round number is one candidate of its pose or element), its full sha256, when it was made and, for a pose, its outline score, its character and his colour bank. The poses are grouped by character and the elements are a group of their own; the group whose newest picture is newest comes first. For an approved pose made again the approved round is named beside it. `--json` has the same list with the counts, and each character's approved poses by cell. The run folder is read from the home (`--run` names another) and the element records from GAME/themes/THEME-src in the games checkout (`--src`). Nothing is written.
 
-It lists only what gp can tell from its records. A verdict given in words and not entered, a picture shown outside the page, a fitted picture that differs from the approved one, a refit's output and a scene trial are not on it yet; the issue lists them as later slices.
+The owner's verdicts (`RUN/verdicts.jsonl`, below) are read with it: a picture sent back is listed under its pose with `sent back` and the owner's words until a round made after the send-back waits, which then names the words it answers; a pose approved by a verdict leaves the waiting list and is listed under its group as judged, with whether the approval is entered (the record has it) and landed (the theme's source in the games checkout, `THEME-src/pose-run/poses/CELL.toml`, has it approved with the same picture), for a day after it is landed; a newer round after an approval waits again as a remake. `--verdicts` prints only what the agent acts on, and `--json` has the same under `verdicts` (`approved_not_landed`, `approved_not_entered`, `approved_landed`, `sent_back`).
+
+```sh
+gp theme pending GAME THEME --verdicts
+```
+
+It lists only what gp can tell from its records. A picture shown outside the page, a fitted picture that differs from the approved one, a refit's output and a scene trial are not on it yet; the issue lists them as later slices.
 
 ### Approvals given in words
 
@@ -1320,6 +1326,28 @@ gp theme pose approve GAME THEME X01 B02 X03=4c1f9a2e --land --commit "Last Call
 - `--dry-run` lists each pose with the candidate it would approve and writes nothing.
 
 The tests are in `theme_pose_approve::tests`.
+
+#### The verdict record
+
+The owner may also approve on the pending page: APPROVE under a waiting round posts to the same approve route (docs/mechanic-page.md, "The pending page"), so the picture is pasted, fitted into the home's copy and recorded there and then. Landing and committing stay with the agent. Each page approval, and each verdict the agent keeps from chat, is a line of `RUN/verdicts.jsonl` in the theme's run folder, only ever added to (`crate::theme_verdicts`):
+
+```json
+{"at_ms":1796760100000,"kind":"approved","cell":"FL01","pictures":[{"sha256":"<64 hex>","round":2}],"by":"page"}
+{"at_ms":1796760200000,"kind":"sent_back","cell":"FL02","pictures":[{"sha256":"<64 hex>","round":1},{"sha256":"<64 hex>","round":2}],"words":"a weird target in his mouth","by":"chat"}
+```
+
+`kind` is `approved` or `sent_back`; `pictures` are the candidates it covers by full sha256 and round (a send-back covers every round shown); `words` are the owner's own; `by` is `page` or `chat`; an approval from the page also has `not_written`, what its fit left, and `patch`, its card's patch for the games repo. The pose records stay the truth of what the theme draws; the file is how it got there. It holds no picture; `patch` is a path in the home, so a copy for a repo leaves it out.
+
+A verdict given in chat is kept with `gp theme pending say`, so chat and page are one record. It approves nothing: the approval is still entered with `gp theme pose approve`.
+
+```sh
+gp theme pending say GAME THEME --approved FL01=4c1f9a2e --words "FL01 R2 is good"
+gp theme pending say GAME THEME --sent-back FL02 "a weird target in his mouth"
+```
+
+`--approved` takes `CELL` or `CELL=SHAPREFIX` as `gp theme pose approve` does; `--sent-back CELL WORDS` covers every round the pending list shows of the pose. Every target is checked before anything is written. Through `gp_run` it is a write.
+
+The agent's round after the owner was on the page: `gp theme pending GAME THEME --verdicts`; land what is approved and not landed (the approve route raised its card for the games repo as the editor's APPROVE does, and the line keeps the card's `patch`; a card holds the theme's earlier cards not run yet, so `git apply --index` of the newest patch listed and a commit land them all, unless the loop's runner landed the card first; `gp theme pose approve --land` does not, since it leaves a pose approved with that picture as it is); remake what is sent back, its words put into what the model reads; and say in the commit message whose word each approval was and where it was given ("approved by the owner on the pending page"). The tests are in `theme_verdicts::tests`, `theme_pending::tests::the_list_reads_the_verdicts` and the server's `approve_from_the_pending_page_refuses_a_stale_picture_and_keeps_the_verdict`.
 
 ### Prompts in layers
 

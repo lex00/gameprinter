@@ -651,3 +651,23 @@ body.pending-page main > :not(#pending) { display: none; }
 .pend-context h4 { flex-basis: 100%; margin: 0; font: bold var(--f-s) var(--mono); }
 .pend-context-pose { display: flex; flex-direction: column; align-items: center; font: bold 11px var(--mono); color: var(--fg); text-decoration: none; }
 .pend-context-pose img { max-width: 92px; max-height: 92px; image-rendering: pixelated; }
+/* The verdicts (the second slice): APPROVE on each round of a pose,
+   the marks verdicts leave, and the
+   folded JUDGED strip at a group's foot. */
+#pending-how { margin: -6px 0 10px; font-size: var(--f-s); color: var(--muted); }
+.pend-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 8px; }
+.pend-group-head .pend-head { margin: 0; }
+.pend-act.pend-approve { border-color: var(--ok); color: var(--ok); max-width: 220px; }
+.pend-mark { margin: 0; max-width: 220px; font: bold 12px var(--mono); }
+.pend-ok { color: var(--ok); }
+.pend-bad { color: var(--bad); }
+.pend-note { margin: 2px 0 6px; font: bold 12px var(--mono); }
+.pend-before { margin: 0 0 4px; font-size: 12px; color: var(--warn); }
+.pend-sent img.on-key { opacity: 0.55; }
+.pend-cut-caption { color: var(--muted); }
+.pend-done { opacity: 0.85; }
+.pend-judged { margin: 10px 0 0; }
+.pend-judged summary { cursor: pointer; font: bold var(--f-s) var(--mono); }
+.pend-judged-row { display: flex; gap: 10px; align-items: flex-start; margin: 6px 0; }
+.pend-judged-row img.on-key { width: 96px; height: 96px; object-fit: contain; }
+.pend-judged-words p { margin: 0; }

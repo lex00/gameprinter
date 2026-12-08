@@ -8,8 +8,19 @@
 // one, the picture at the game's size, what an approval's paste would cut
 // when that is large, and the character's approved poses beside the group.
 // The newest group is on top. Each pose and element links to the pose
-// workspace. It has no buttons, notes or verdict marks: the owner answers in
-// words, and the agent enters what they say.
+// workspace.
+//
+// The owner may approve here (the second slice): APPROVE on each waiting
+// picture of a pose posts to the approve route the pose editor's button
+// posts to (api/poses/CELL/approve) with `by: "page"` and the picture it saw
+// approved, so there is one way to approve and a press on a pose that moved
+// on is refused. The approval is kept in RUN/verdicts.jsonl, which
+// api/pending reads back: the pose goes to its group's folded JUDGED strip
+// with whether it is landed in the games repo. That is the page's one
+// control (owner, 2026-12-08: "a single approve might be ok"); sending back,
+// remakes and elements stay in the editor or in chat. A send-back given in
+// chat and kept with `gp theme pending say` shows on its pictures. Landing
+// and committing stay with the agent.
 //
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
@@ -38,15 +49,76 @@ export function pendingAddress(theme) {
 
 const plural = (n, one, many = `${one}S`) => `${n} ${n === 1 ? one : many}`;
 
-/** The line under the page's head: what waits, by count. */
+/** The line under the page's head: what waits, by count, and what waits on
+ *  the agent after the owner's verdicts. */
 export function countWords(v) {
   const c = v?.counts ?? {};
   const poses = c.poses ?? 0, elements = c.elements ?? 0;
-  if (poses + elements === 0) return "NOTHING WAITS FOR YOUR VERDICT";
+  const after = [];
+  if (c.sent_back) after.push(`${c.sent_back} SENT BACK`);
+  if (c.approved_not_landed) after.push(`${c.approved_not_landed} APPROVED, NOT LANDED YET`);
+  const tail = after.length ? ` · ${after.join(" · ")}` : "";
+  if (poses + elements === 0) return `NOTHING WAITS FOR YOUR VERDICT${tail}`;
   const parts = [];
   if (poses) parts.push(`${plural(poses, "POSE")} (${plural(c.pose_pictures ?? 0, "CANDIDATE")})`);
   if (elements) parts.push(`${plural(elements, "OTHER PICTURE")} (${plural(c.element_pictures ?? 0, "CANDIDATE")})`);
-  return `${parts.join(" AND ")} WAIT FOR YOUR VERDICT`;
+  return `${parts.join(" AND ")} WAIT FOR YOUR VERDICT${tail}`;
+}
+
+/** The line said once under the count: what APPROVE does and what it
+ *  leaves to the agent. */
+export const APPROVE_SAYS = "APPROVE fits the picture into the theme here. Your agent lands it in the games repo and commits.";
+
+/** A verdict's when and where: "19:24 ON THE PAGE", "19:24 IN CHAT". */
+export function saidWords(s) {
+  if (!s) return "";
+  const where = s.by === "page" ? "ON THE PAGE" : s.by === "chat" ? "IN CHAT" : String(s.by ?? "").toUpperCase();
+  return [clock(s.at_ms), where].filter(Boolean).join(" ");
+}
+
+/** What the approval's fit left of a pose, in plain words, one line each
+ *  (the route's `not_written`; GitHub issue 239). */
+export function notWrittenWords(list) {
+  return (list ?? []).map((n) => `THE FIT DID NOT WRITE ${n.picture ?? "A PICTURE"}${n.cell && n.cell !== n.picture ? ` (${n.cell})` : ""}: ${n.why ?? "no reason given"}. THE APPROVAL STANDS; YOUR AGENT CHECKS IT.`);
+}
+
+/** What the body of an APPROVE press says: the picture, that it is the
+ *  page's, and the picture the page showed approved (none for a pose never
+ *  approved), so the route refuses a press on a pose that moved on. */
+export function approveBody(item, round) {
+  return { sha256: round.sha256, by: "page", seen_approved: item.seenApproved ?? null };
+}
+
+/** The plain message of a refused press, from the route's reply. */
+export function refusedWords(status, v) {
+  const why = v?.error ?? (status ? `the server answered ${status}` : "the server could not be reached");
+  return `NOT APPROVED: ${why}`;
+}
+
+/** A judged pose or element in the folded strip: its label, when and where
+ *  it was approved, and whether it is entered and landed. */
+export function judgedParts(j) {
+  let state;
+  if (!j.entered) state = "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT";
+  else if (j.what === "element") state = "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT";
+  else if (j.landed === true) state = "LANDED IN THE GAMES REPO";
+  else if (j.landed === false) state = "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS";
+  else state = "ENTERED; NO GAMES REPO WAS FOUND TO SAY IF IT IS LANDED";
+  return {
+    label: j.label,
+    picture: j.picture,
+    said: `APPROVED ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
+    state,
+    landed: j.landed === true,
+    notWritten: notWrittenWords(j.not_written),
+  };
+}
+
+/** The strip's head: how many were approved and how many wait to land. */
+export function judgedHead(judged) {
+  const n = judged.length;
+  const waiting = judged.filter((j) => j.entered && j.what !== "element" && j.landed !== true).length;
+  return `JUDGED: ${plural(n, "APPROVED", "APPROVED")}${waiting ? ` · ${waiting} NOT LANDED YET` : ""}`;
 }
 
 /** `ms` since the epoch as the hour and minute here. */
@@ -70,6 +142,11 @@ export function cutWords(cut) {
   if (cut.ground_left) said.push(`${cut.ground_left} PIXELS NEAR THE GROUND'S COLOUR STAY`);
   return said.join("; ");
 }
+
+/** The caption under the cut's picture: what its yellow is, and how to
+ *  judge it (the owner asked why a candidate had yellow here and not in the
+ *  editor: the editor draws the candidate, this draws what approving cuts). */
+export const CUT_CAPTION = "YELLOW: WHAT APPROVING CUTS AWAY INSIDE THE FIGURE. RIGHT WHEN IT IS BACKGROUND SEEN THROUGH A GAP, WRONG WHEN IT IS PART OF THE CHARACTER.";
 
 /** The size a candidate is drawn at for the game: the pose's size in game
  *  pixels, from the route, else from its original at 4 pixels a game pixel. */
@@ -96,6 +173,11 @@ export function groupKey(g) {
   return g.kind === "elements" ? "elements" : `character:${g.name ?? ""}`;
 }
 
+/** A send-back's words on its picture: "SENT BACK 19:24 ON THE PAGE: ...". */
+function sentBackOf(s) {
+  return s ? `SENT BACK ${saidWords(s)}${s.words ? `: "${s.words}"` : ""}` : null;
+}
+
 /**
  * What the page draws of one group, from its line of api/pending: its head;
  * each pose with its link to the editor, its original, its waiting rounds
@@ -112,6 +194,7 @@ export function groupParts(g, theme) {
       cell: p.cell,
       why: whyWords(p.why),
       editor: poseAddress(theme, p.cell),
+      approve: p.approve ?? `api/poses/${encodeURIComponent(p.cell)}/approve?look=${encodeURIComponent(theme)}`,
       original: p.original,
       gameSize: p.game_size ?? null,
       rounds: (p.items ?? []).map((i) => ({
@@ -122,8 +205,12 @@ export function groupParts(g, theme) {
         made: clock(i.made_ms),
         outline: typeof i.outline === "number" ? `OUTLINE ${i.outline.toFixed(2)}` : "",
         cut: cutWords(i.cut) ? { words: cutWords(i.cut), picture: i.cut.picture ?? null } : null,
+        sentBack: sentBackOf(i.sent_back),
+        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
       })),
       approved: approvedOf(p.approved, p.cell),
+      seenApproved: p.approved?.sha256 ?? null,
+      before: p.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(p.sent_back_before)}: "${p.sent_back_before.words}"` : null,
     })),
     elements: (g.elements ?? []).map((e) => ({
       id: e.id,
@@ -136,9 +223,14 @@ export function groupParts(g, theme) {
         built: i.built,
         there: i.there !== false,
         made: clock(i.made_ms),
+        sentBack: sentBackOf(i.sent_back),
+        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
       })),
       approved: approvedOf(e.approved, e.id),
+      seenApproved: e.approved?.sha256 ?? null,
+      before: e.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(e.sent_back_before)}: "${e.sent_back_before.words}"` : null,
     })),
+    judged: g.judged?.length ? { head: judgedHead(g.judged), items: g.judged.map(judgedParts) } : null,
     context: g.kind === "elements" || !(g.context ?? []).length ? null : {
       head: `${(g.name || "his").toUpperCase()}'S APPROVED POSES`,
       poses: g.context.map((c) => ({ cell: c.cell, picture: c.picture, editor: poseAddress(theme, c.cell) })),
@@ -196,75 +288,160 @@ function atGameSize(src, size, original) {
   return c;
 }
 
-function drawPose(p) {
-  const box = el("div", "pend-pose");
-  box.dataset.cell = p.cell;
+// What the page holds between its redraws: the presses in flight, the
+// messages a refused press left, and the strips opened. While a press is
+// held the list is not drawn again, so its mark is not lost to the next
+// reply.
+const held = new Set();
+const notes = new Map();
+const opened = new Set();
+let inFlight = 0;
+let redraw = () => {};
+
+function note(key, text, cls = "pend-note") {
+  notes.set(key, { text, cls, until: Date.now() + 60_000 });
+}
+
+function noteOf(key) {
+  const n = notes.get(key);
+  if (!n) return null;
+  if (n.until < Date.now()) { notes.delete(key); return null; }
+  return el("p", n.cls, n.text);
+}
+
+/** Every verdict button on the page, off while a press is in flight. */
+function setBusy(on) {
+  inFlight += on ? 1 : -1;
+  for (const b of document.querySelectorAll("button.pend-act")) b.disabled = inFlight > 0;
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const v = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, v };
+}
+
+function button(text, title, onClick, cls = "") {
+  const b = el("button", `btn s pend-act ${cls}`.trim(), text);
+  b.type = "button";
+  b.title = title;
+  b.disabled = inFlight > 0;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** APPROVE on one round: the press, the mark it leaves, and the redraw. */
+async function approveRound(item, r, f, box, key) {
+  setBusy(true);
+  held.add(key);
+  let res;
+  try { res = await postJson(item.approve, approveBody(item, r)); } catch (e) { res = { ok: false, status: 0, v: { error: String(e?.message ?? e) } }; }
+  setBusy(false);
+  if (res.ok) {
+    for (const b of box.querySelectorAll("button.pend-act")) b.remove();
+    box.classList.add("pend-done");
+    const mark = el("p", "pend-mark pend-ok", `APPROVED ${clock(res.v.verdict?.at_ms ?? Date.now())}`);
+    f.append(mark);
+    for (const w of notWrittenWords(res.v.not_written)) f.append(el("p", "pend-cut", w));
+    if (res.v.verdict_error) f.append(el("p", "pend-cut", `THE VERDICT WAS NOT KEPT: ${res.v.verdict_error}`));
+    opened.add(box.closest(".pend-group")?.dataset.key ?? "");
+    // The pose moves to its group's JUDGED strip on the next reply, a
+    // moment after the mark is seen.
+    setTimeout(() => { held.delete(key); redraw(true); }, 1500);
+  } else {
+    note(key, refusedWords(res.status, res.v), "pend-note pend-bad");
+    held.delete(key);
+    redraw(true);
+  }
+}
+
+function drawItem(p, kind) {
+  const key = `${kind}:${p.cell ?? p.id}`;
+  const box = el("div", kind === "pose" ? "pend-pose" : "pend-pose pend-element");
+  if (kind === "pose") box.dataset.cell = p.cell; else box.dataset.element = p.id;
   const head = el("div", "pend-pose-head");
   const link = el("a", "btn s link", "OPEN IN THE EDITOR");
   link.href = p.editor;
-  link.title = "The pose in the pose workspace, where it is made again or approved. Opening changes nothing";
-  head.append(el("span", "pend-cell", p.cell), el("span", "tag", p.why), link);
+  link.title = "In the pose workspace, where it is made again or approved. Opening changes nothing";
+  head.append(el("span", "pend-cell", p.cell ?? p.id), el("span", "tag", p.why), link);
+  box.append(head);
+  if (p.before) box.append(el("p", "pend-before", p.before));
+  const n = noteOf(key);
+  if (n) box.append(n);
   const row = el("div", "pend-row");
-  const original = picture(p.original, `${p.cell}, the original`, "on-key");
-  row.append(figure("pend-original", `${p.cell} ORIGINAL`, original));
+  let original = null;
+  if (kind === "pose") {
+    original = picture(p.original, `${p.cell}, the original`, "on-key");
+    row.append(figure("pend-original", `${p.cell} ORIGINAL`, original));
+  }
   for (const r of p.rounds) {
     const f = figure("pend-round", r.label);
     f.dataset.sha = r.sha256;
+    if (r.sentBack) f.classList.add("pend-sent");
     f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
     const said = [r.made && `MADE ${r.made}`, r.outline].filter(Boolean).join(" · ");
     if (said) f.append(el("p", "pend-said", said));
-    if (r.there) f.append(atGameSize(r.picture, p.gameSize, original));
+    if (kind === "pose" && r.there) f.append(atGameSize(r.picture, p.gameSize, original));
+    if (kind === "element") {
+      const built = picture(r.built, `${r.label} as its steps build it`, "pend-built");
+      built.onerror = () => built.remove();
+      f.append(built);
+    }
     if (r.cut) {
       f.append(el("p", "pend-cut", r.cut.words));
-      if (r.cut.picture) f.append(picture(r.cut.picture, `${r.label}, what the paste would cut`, "pend-cut-pic"));
+      if (r.cut.picture) f.append(picture(r.cut.picture, `${r.label}, what the paste would cut`, "pend-cut-pic"), el("p", "pend-said pend-cut-caption", CUT_CAPTION));
+    }
+    if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
+    if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
+    if (kind === "pose" && r.there) {
+      f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
+        () => void approveRound(p, r, f, box, key), "pend-approve"));
     }
     row.append(f);
   }
   if (p.approved) {
     const img = picture(p.approved.picture, p.approved.label, "on-key");
     const f = figure("pend-approved", p.approved.label, img);
-    const small = atGameSize(p.approved.picture, p.gameSize, original);
-    img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); };
-    f.append(small);
+    if (kind === "pose") {
+      const small = atGameSize(p.approved.picture, p.gameSize, original);
+      img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); };
+      f.append(small);
+    }
     row.append(f);
   }
-  box.append(head, row);
+  box.append(row);
   return box;
 }
 
-function drawElement(e) {
-  const box = el("div", "pend-pose pend-element");
-  box.dataset.element = e.id;
-  const head = el("div", "pend-pose-head");
-  const link = el("a", "btn s link", "OPEN IN THE EDITOR");
-  link.href = e.editor;
-  link.title = "The picture in the pose workspace, where it is made again or approved. Opening changes nothing";
-  head.append(el("span", "pend-cell", e.id), el("span", "tag", e.why), link);
-  const row = el("div", "pend-row");
-  for (const r of e.rounds) {
-    const f = figure("pend-round", r.label);
-    f.dataset.sha = r.sha256;
-    f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
-    if (r.made) f.append(el("p", "pend-said", `MADE ${r.made}`));
-    const built = picture(r.built, `${r.label} as its steps build it`, "pend-built");
-    built.onerror = () => built.remove();
-    f.append(built);
-    row.append(f);
+function drawJudged(parts) {
+  const d = el("details", "pend-judged");
+  d.open = opened.has(parts.key);
+  d.addEventListener("toggle", () => { if (d.open) opened.add(parts.key); else opened.delete(parts.key); });
+  d.append(el("summary", null, parts.judged.head));
+  for (const j of parts.judged.items) {
+    const row = el("div", `pend-judged-row${j.landed ? " pend-landed" : ""}`);
+    const img = picture(j.picture, j.label, "on-key");
+    img.onerror = () => img.remove();
+    const words = el("div", "pend-judged-words");
+    words.append(el("span", "pend-label", j.label), el("p", "pend-said", j.said), el("p", `pend-mark ${j.landed ? "pend-ok" : ""}`.trim(), j.state));
+    for (const w of j.notWritten) words.append(el("p", "pend-cut", w));
+    row.append(img, words);
+    d.append(row);
   }
-  if (e.approved) row.append(figure("pend-approved", e.approved.label, picture(e.approved.picture, e.approved.label)));
-  box.append(head, row);
-  return box;
+  return d;
 }
 
 function drawGroup(g, theme) {
   const parts = groupParts(g, theme);
   const s = el("section", "pend-group panel");
   s.dataset.key = parts.key;
-  s.append(el("h3", "pend-head", parts.head));
+  const head = el("div", "pend-group-head");
+  head.append(el("h3", "pend-head", parts.head));
+  s.append(head);
   const body = el("div", "pend-body");
   const poses = el("div", "pend-poses");
-  for (const p of parts.poses) poses.append(drawPose(p));
-  for (const e of parts.elements) poses.append(drawElement(e));
+  for (const p of parts.poses) poses.append(drawItem(p, "pose"));
+  for (const e of parts.elements) poses.append(drawItem(e, "element"));
   body.append(poses);
   if (parts.context) {
     const c = el("aside", "pend-context");
@@ -278,13 +455,14 @@ function drawGroup(g, theme) {
     }
     body.append(c);
   }
-  s.append(body);
+  if (parts.poses.length || parts.elements.length) s.append(body);
+  if (parts.judged) s.append(drawJudged(parts));
   return s;
 }
 
 /** The page: asks the route now and every `EVERY_MS` while it is seen, and
  *  draws the groups again only when the list changed, so a picture shown
- *  is not loaded again. */
+ *  is not loaded again, and never while a press is held. */
 export function start({ theme, game }) {
   const $ = (id) => document.getElementById(id);
   const root = $("pending");
@@ -295,8 +473,10 @@ export function start({ theme, game }) {
   document.title = `${theme || "No theme"} pending`;
   $("title").textContent = `${game ?? ""} PENDING · ${(theme || "NO THEME").toUpperCase()}`;
   if (!theme) { $("pending-says").textContent = "Say which theme: add &look=THEME to the address."; return; }
+  const how = $("pending-how");
+  if (how) how.textContent = APPROVE_SAYS;
   let last = "";
-  const ask = async () => {
+  const ask = async (force = false) => {
     let r, text;
     try {
       r = await fetch(`api/pending?look=${encodeURIComponent(theme)}`);
@@ -305,15 +485,17 @@ export function start({ theme, game }) {
       $("pending-says").textContent = `The list couldn't be read: ${e.message ?? e}. It is asked again in a few seconds.`;
       return;
     }
-    if (text === last) return;
+    if (held.size || inFlight) return;
+    if (text === last && !force) return;
     last = text;
     let v;
     try { v = JSON.parse(text); } catch (e) { v = { error: text }; }
     if (!r.ok || v.error) { $("pending-says").textContent = v.error ?? `api/pending: ${r.status}`; return; }
-    $("pending-says").textContent = `${countWords(v)}. THE NEWEST ON TOP. SAY YOUR VERDICT TO YOUR AGENT BY THE LABELS.`;
+    $("pending-says").textContent = `${countWords(v)}. THE NEWEST ON TOP.`;
     const list = $("pending-groups");
     list.replaceChildren(...(v.groups ?? []).map((g) => drawGroup(g, theme)));
   };
+  redraw = (force) => void ask(force);
   void ask();
   setInterval(() => { if (!document.hidden) void ask(); }, EVERY_MS);
 }

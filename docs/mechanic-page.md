@@ -1383,8 +1383,9 @@ checkout. A theme with no source folder has an empty list.
 ### The pending page
 
 The pending page shows everything of a theme that waits for the owner's
-verdict on one screen, so they look in one place and answer in words
-(GitHub issue 240, its first slice). Before it, an agent built a sheet
+verdict on one screen, so they look in one place and approve there or
+answer in words (GitHub issue 240: its first slice drew the list, its
+second added APPROVE). Before it, an agent built a sheet
 picture for each batch and opened it in the image viewer: in one session
 that came to over 150 files, several open at once for the same
 character, and the owner could not tell which was newest. The page fills
@@ -1432,7 +1433,11 @@ pose sheet` is, laid on its side:
   pixels cleared inside it in yellow. Large is 64 pixels or more cleared
   inside the figure and kept near the ground's colour together, and a
   two-hundredth of the figure (`theme_pose_sheet::Cut::large`); a few
-  pixels at an edge are the rim the fit smooths anyway;
+  pixels at an edge are the rim the fit smooths anyway. The cut's picture
+  has a caption: "YELLOW: WHAT APPROVING CUTS AWAY INSIDE THE FIGURE.
+  RIGHT WHEN IT IS BACKGROUND SEEN THROUGH A GAP, WRONG WHEN IT IS PART OF
+  THE CHARACTER." The pose editor draws the candidate as it was made, so
+  the yellow is on this page alone; the owner asked why;
 - for a pose made again since its approval, the approved picture beside
   the rounds, labelled `CELL APPROVED (Rn)`, so old and new are side by
   side.
@@ -1443,10 +1448,51 @@ to it. An element's row has each waiting round, its output as the
 record's steps built it, and for one approved the picture the theme
 ships.
 
-The page has no buttons but its links: no APPROVE, no notes, no verdict
-marks. The owner says what they see to their agent by the labels, and the
-agent enters it (`gp theme pose approve`, theme-kit.md, "Approvals given
-in words"). It reads only: the route reads the run folder, the theme's
+Its one control is APPROVE under each waiting round of a pose (the
+owner, 2026-12-08: "it's not too bad opening a character from pending,
+maybe it does not need many controls, a single approve might be ok"). A
+line under the counts (`#pending-how`) says once what it does: "APPROVE
+fits the picture into the theme here. Your agent lands it in the games
+repo and commits."
+
+- It posts to the route the editor's APPROVE posts to,
+  `api/poses/CELL/approve`, so there is one way to approve: the picture
+  is pasted, fitted into the page's copy of the theme and recorded as the
+  pick, and the route raises its card for the games repo as it does for
+  the editor. The body is `{"sha256", "by": "page", "seen_approved"}`,
+  the last the picture the page showed approved (null for a pose never
+  approved).
+- The route refuses, with nothing changed, a picture that is no longer a
+  candidate of the pose or was pruned, a pose approved since the page was
+  drawn with another picture than `seen_approved`, and the picture already
+  approved. The page shows the refusal under the pose in plain words
+  (NOT APPROVED: ...) and draws the pose as it is now.
+- Every verdict button is off while a press is in flight, and the list is
+  not drawn again until it ends.
+- After it the round shows APPROVED with the time, and under it each
+  picture the fit named and left (the route's `not_written`, GitHub issue
+  239) in plain words. A moment later the list is asked again: the pose
+  leaves the waiting rounds, so its other rounds are no longer offered,
+  and goes to the group's JUDGED strip.
+- The press is kept as a verdict, a line of `RUN/verdicts.jsonl` with
+  `by: "page"` (theme-kit.md, "Approvals given in words").
+
+The JUDGED strip (`details.pend-judged`) is folded at the foot of a group
+and opens by itself after a press: each pose approved by a verdict, its
+picture, label, when and where it was approved, the owner's words when
+there are any, what the fit left, and LANDED IN THE GAMES REPO, NOT
+LANDED YET: YOUR AGENT LANDS IT AND COMMITS, or, for an approval said in
+chat and not entered, APPROVED, NOT ENTERED YET. A landed pose stays in
+the strip a day. A group whose poses are all judged comes after the groups
+that wait. A picture the owner sent back in chat (kept by `gp theme
+pending say`) is drawn dimmed with SENT BACK and their words until a
+newer round is made, and that round carries MADE AGAIN AFTER YOU SENT IT
+BACK and the words. The count line adds how many are sent back and how
+many are approved and not landed.
+
+There is no SEND BACK, no APPROVE ALL SHOWN and no button on an element:
+corrections and remakes stay in the editor (OPEN IN THE EDITOR) or in
+chat. The GETs read only: the route reads the run folder, the theme's
 source folder and the candidates' pictures, and keeps each candidate's
 cut counts in memory by its sha256 and its ground, since the page asks
 every 3 seconds (`crates/gp-cli/src/mechanic/pending.rs`).
@@ -2142,8 +2188,9 @@ page's do not yet.
 | `POST /api/elements/ID/generate?look=THEME` | `{words, models, count}`: keeps the words as the record's own and runs `gp theme element generate --yes` (paid) in the background. 404 for an unknown id; 409 for a record no model made, empty words, an element being made, or a plan with problems |
 | `POST /api/elements/ID/nudge?look=THEME` | `{sha256, by: [DX, DY], scale}`: `gp theme element nudge --write`, the whole nudge kept on the candidate's line and its outputs built again; the reply is the element's. 400 with no candidate named, 409 for a scale or move out of range |
 | `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate |
-| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, and each group's `context` (each approved pose's cell and `thumb.png`). Reads only |
+| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
 | `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
+| `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 

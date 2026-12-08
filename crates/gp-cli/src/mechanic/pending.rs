@@ -7,10 +7,16 @@
 //! |---|---|
 //! | `GET api/pending` | The list: its counts and groups, newest first, each pose with its original, its waiting pictures, its approved one, its size in the game and what an approval's paste would cut; each character's approved poses |
 //! | `GET api/pending/cut/CELL/SHA.png` | What the paste would cut from a candidate: the figure on grey with the pixels it clears inside the figure in yellow |
+//! | `POST api/pending/sent-back` | `{"cell" or "element", "sha256s", "words"}`: the owner sends the pictures back with their words, a line in `RUN/verdicts.jsonl` (crate::theme_verdicts); no call is made |
 //!
-//! It reads only: the run folder, the theme's source folder and the
+//! The GETs read only: the run folder, the theme's source folder and the
 //! candidates' pictures. What a cut counts is kept in memory by the
-//! candidate and the ground, since the page asks every 3 seconds.
+//! candidate and the ground, since the page asks every 3 seconds. The
+//! page's APPROVE posts to the approve route the pose editor posts to
+//! (`api/poses/CELL/approve`) with `"by": "page"`, which keeps the verdict
+//! there. The page has no SEND BACK (the owner's 2026-12-08 word: one
+//! control is enough); the route takes one all the same, for a page or a
+//! tool that sends it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -146,6 +152,7 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
         for x in g["poses"].as_array_mut().into_iter().flatten() {
             let cell = x["cell"].as_str().unwrap_or_default().to_owned();
             x["original"] = json!(pose_url(&cell, "original.png"));
+            x["approve"] = json!(pose_url(&cell, "approve"));
             x["game_size"] = json!(pose::original_size(run, &cell).map(|[w, h]| [w / 4, h / 4]));
             if let Some(sha) = x["approved"]["sha256"].as_str().map(str::to_owned) {
                 x["approved"]["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
@@ -178,8 +185,44 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
                 i["built"] = json!(format!("api/elements/{id}/built/{sha}.png{q}"));
             }
         }
+        // The judged strip: each picture's address, on the route of its
+        // kind.
+        for j in g["judged"].as_array_mut().into_iter().flatten() {
+            let of = j["of"].as_str().unwrap_or_default().to_owned();
+            let sha = part(j["sha256"].as_str().unwrap_or_default());
+            j["picture"] = json!(if j["what"] == "element" {
+                format!("api/elements/{}/{sha}.png{q}", part(&of))
+            } else {
+                pose_url(&of, &format!("{sha}.png"))
+            });
+        }
     }
+    v["sent_back_route"] = json!(format!("api/pending/sent-back{q}"));
     v
+}
+
+/// `POST api/pending/sent-back`: the owner's send-back of the pictures
+/// named, with their words.
+fn sent_back(run: &Path, src: Option<&Path>, body: &[u8]) -> Response {
+    let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let shas: Vec<String> = b["sha256s"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    match crate::theme_verdicts::send_back(
+        run,
+        src,
+        b["cell"].as_str().filter(|c| !c.is_empty()),
+        b["element"].as_str().filter(|e| !e.is_empty()),
+        &shas,
+        b["words"].as_str().unwrap_or_default(),
+        "page",
+    ) {
+        Ok(v) => Response::json(&json!({"verdict": v})),
+        Err(e) => Response::error(409, &e),
+    }
 }
 
 /// The routes on a run folder and a source folder. `rest` is the path
@@ -189,13 +232,23 @@ pub(crate) fn route_in(
     src: Option<&Path>,
     game: &str,
     theme: &str,
-    rest: &str,
+    req: &Request,
 ) -> Response {
+    let rest = req.path.get("/api/pending".len()..).unwrap_or_default();
     let parts: Vec<&str> = rest
         .trim_start_matches('/')
         .split('/')
         .filter(|p| !p.is_empty())
         .collect();
+    if req.method == "POST" {
+        return match parts[..] {
+            ["sent-back"] => sent_back(run, src, &req.body),
+            _ => Response::error(404, "no such pending route"),
+        };
+    }
+    if !matches!(req.method.as_str(), "GET" | "HEAD") {
+        return Response::error(404, "no such pending route");
+    }
     match parts[..] {
         [] => Response::json(&view(run, src, game, theme)),
         ["cut", cell, file] if file.ends_with(".png") => {
@@ -221,18 +274,9 @@ pub(crate) fn route(paths: &Paths, game: &str, req: &Request) -> Response {
     if !super::name_ok(theme) || !super::name_ok(game) {
         return Response::error(400, "that is no theme's name");
     }
-    if !matches!(req.method.as_str(), "GET" | "HEAD") {
-        return Response::error(404, "no such pending route");
-    }
     let run = pose::run_dir(&paths.home, game, theme);
     let src = crate::theme_pose::src_of(game, theme, None);
-    route_in(
-        &run,
-        src.as_deref(),
-        game,
-        theme,
-        &req.path["/api/pending".len()..],
-    )
+    route_in(&run, src.as_deref(), game, theme, req)
 }
 
 #[cfg(test)]
@@ -240,7 +284,12 @@ mod tests {
     use super::*;
 
     fn get(run: &Path, src: &Path, rest: &str) -> (u16, Vec<u8>) {
-        let r = route_in(run, Some(src), "agame", "alook", rest);
+        let req = Request {
+            method: "GET".into(),
+            path: format!("/api/pending{rest}"),
+            ..Request::default()
+        };
+        let r = route_in(run, Some(src), "agame", "alook", &req);
         (r.status, r.body)
     }
 

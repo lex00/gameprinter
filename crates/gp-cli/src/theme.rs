@@ -71,6 +71,39 @@ impl ThemeArgs {
     }
 }
 
+/// `gp theme pending`'s own commands.
+#[derive(Subcommand)]
+pub enum PendingCmd {
+    /// Keep a verdict the owner gave in chat, as the pending page keeps a
+    /// press: a line in RUN/verdicts.jsonl with `by: "chat"`, so chat and
+    /// page are one record (docs/theme-kit.md, "Approvals given in
+    /// words"). --approved CELL or CELL=SHAPREFIX names one candidate, as
+    /// gp theme pose approve resolves it; the approval itself is still
+    /// entered with gp theme pose approve. --sent-back CELL "WORDS" covers
+    /// every round of the pose the pending list shows, with the owner's
+    /// words; no call is made. Every target is checked before anything is
+    /// written.
+    Say {
+        /// The game, by its name in the games checkout.
+        game: String,
+        /// The theme, by its id.
+        theme: String,
+        /// A pose the owner approved: CELL (its newest candidate) or
+        /// CELL=SHAPREFIX.
+        #[arg(long, value_name = "CELL[=SHAPREFIX]")]
+        approved: Vec<String>,
+        /// A pose the owner sent back, and their words.
+        #[arg(long, num_args = 2, value_names = ["CELL", "WORDS"])]
+        sent_back: Vec<String>,
+        /// The owner's words for the approvals, as they gave them.
+        #[arg(long, value_name = "WORDS")]
+        words: Option<String>,
+        /// The run folder (default: $GP_HOME/work/theme-runs/GAME/THEME).
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+    },
+}
+
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum ThemeCmd {
@@ -484,20 +517,36 @@ pub enum ThemeCmd {
     /// character and colour bank. They are grouped by character, the
     /// elements in a group of their own, the group with the newest picture
     /// first. The page screen.html?page=pending&look=THEME shows the same
-    /// list. Reads the run folder and the element records in the theme's
-    /// source folder; writes nothing.
+    /// list, with APPROVE and SEND BACK on each picture. The owner's
+    /// verdicts (RUN/verdicts.jsonl, written by the page and by `gp theme
+    /// pending say`) are read with it: a picture sent back stays with the
+    /// owner's words until a newer round is made, and a pose approved by a
+    /// verdict is listed as judged, with whether it is entered and landed
+    /// in the games checkout. --verdicts lists only what the agent acts on:
+    /// approvals not landed, approvals given in chat and not entered, and
+    /// send-backs with no newer round. Reads the run folder and the
+    /// theme's source folder; writes nothing.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Pending {
+        #[command(subcommand)]
+        cmd: Option<PendingCmd>,
         /// The game, by its name in the games checkout.
-        game: String,
+        #[arg(required = true)]
+        game: Option<String>,
         /// The theme, by its id.
-        theme: String,
+        #[arg(required = true)]
+        theme: Option<String>,
         /// The run folder (default: $GP_HOME/work/theme-runs/GAME/THEME).
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
-        /// The theme's source folder, for its element records (default:
-        /// GAME/themes/THEME-src in the games checkout).
+        /// The theme's source folder, for its element records and its copy
+        /// of the pose run (default: GAME/themes/THEME-src in the games
+        /// checkout).
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
+        /// List only the verdicts the agent acts on.
+        #[arg(long)]
+        verdicts: bool,
     },
     /// Make a theme's art with Runway's API (docs/theme-kit.md, "Generating
     /// with Runway"). It makes the style board and turnarounds on gen4_image
@@ -934,11 +983,40 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Pending {
+            cmd:
+                Some(PendingCmd::Say {
+                    game,
+                    theme,
+                    approved,
+                    sent_back,
+                    words,
+                    run,
+                }),
+            ..
+        } => crate::theme_verdicts::say(
+            paths,
+            game,
+            theme,
+            run.as_ref(),
+            approved,
+            sent_back,
+            words.as_deref(),
+        ),
+        ThemeCmd::Pending {
+            cmd: None,
             game,
             theme,
             run,
             src,
-        } => crate::theme_pending::run(paths, game, theme, run.as_ref(), src.as_ref()),
+            verdicts,
+        } => crate::theme_pending::run(
+            paths,
+            game.as_deref().unwrap_or_default(),
+            theme.as_deref().unwrap_or_default(),
+            run.as_ref(),
+            src.as_ref(),
+            *verdicts,
+        ),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
         ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),

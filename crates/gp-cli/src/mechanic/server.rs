@@ -2431,6 +2431,27 @@ fn poses_route(
                 game_dir: d,
                 theme,
             });
+            // A press on the pending page (`"by": "page"`) names its
+            // picture and the picture it saw approved (`seen_approved`,
+            // null for none), is refused when the run moved on since, and
+            // is kept as the owner's verdict (crate::theme_verdicts;
+            // GitHub issue 240).
+            let by = v["by"].as_str().filter(|b| *b == "page");
+            let round = match (by, v["sha256"].as_str()) {
+                (Some(_), Some(sha)) => match crate::theme_verdicts::may_approve(
+                    &run,
+                    cell,
+                    sha,
+                    v["seen_approved"].as_str(),
+                ) {
+                    Ok(r) => Some(r),
+                    Err(e) => return Response::error(409, &e),
+                },
+                (Some(_), None) => {
+                    return Response::error(400, "a press names its picture: {\"sha256\"}");
+                }
+                _ => None,
+            };
             match pose_approve(
                 &run,
                 cell,
@@ -2440,10 +2461,29 @@ fn poses_route(
                 repo.as_ref(),
             ) {
                 Ok((card, not_written)) => {
-                    let mut v = show(cell);
-                    v["repo_card"] = card;
-                    v["not_written"] = json!(not_written);
-                    Response::json(&v)
+                    let mut out = show(cell);
+                    let patch = card["patch"].as_str().unwrap_or_default().to_owned();
+                    out["repo_card"] = card;
+                    out["not_written"] = json!(not_written);
+                    if let (Some(by), Some(round), Some(sha)) = (by, round, v["sha256"].as_str()) {
+                        let line = crate::theme_verdicts::Verdict {
+                            patch,
+                            ..crate::theme_verdicts::approved(
+                                cell,
+                                "",
+                                sha,
+                                round,
+                                v["words"].as_str().unwrap_or_default(),
+                                by,
+                                not_written,
+                            )
+                        };
+                        match crate::theme_verdicts::append(&run, &line) {
+                            Ok(()) => out["verdict"] = json!(line),
+                            Err(e) => out["verdict_error"] = json!(format!("{e:#}")),
+                        }
+                    }
+                    Response::json(&out)
                 }
                 Err(e) => Response::error(409, &e),
             }
@@ -7132,6 +7172,118 @@ pub(crate) mod tests {
         assert_eq!(status, 200, "{body}");
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["groups"], json!([]));
+    }
+
+    /// APPROVE from the pending page posts to the editor's approve route
+    /// with `by: "page"`: a picture no longer a candidate, and a pose
+    /// approved meanwhile with another picture, are refused with nothing
+    /// changed; a press that goes through is kept in verdicts.jsonl and the
+    /// pending list has the pose in its judged strip; SEND BACK keeps the
+    /// words for the rounds named and refuses empty words.
+    #[test]
+    fn approve_from_the_pending_page_refuses_a_stale_picture_and_keeps_the_verdict() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        crate::theme_pending::tests::record(&run, "R01", "baker", None);
+        let r1 = crate::theme_pending::tests::made(&run, "R01", 1000);
+        let r2 = crate::theme_pending::tests::made(&run, "R01", 2000);
+        let url = "/api/poses/R01/approve?look=chalk";
+        let (st, v) = post(
+            &srv,
+            url,
+            json!({"sha256": "f".repeat(64), "by": "page", "seen_approved": null}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("no longer one of its candidates"),
+            "{v}"
+        );
+        // Approved meanwhile (in the editor) with R1: the page's R2 press,
+        // made when it showed no approval, is refused.
+        let (st, _) = post(&srv, url, json!({"sha256": r1}));
+        assert_eq!(st, 200);
+        assert!(
+            crate::theme_verdicts::read(&run).is_empty(),
+            "the editor's press keeps no verdict"
+        );
+        let (st, v) = post(
+            &srv,
+            url,
+            json!({"sha256": r2, "by": "page", "seen_approved": null}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("approved meanwhile with another picture (R1)"),
+            "{v}"
+        );
+        assert_eq!(
+            pose::read(&run, "R01").unwrap().picked,
+            r1,
+            "nothing changed"
+        );
+        // The page that saw R1 approved takes R2 (a remake).
+        let (st, v) = post(
+            &srv,
+            url,
+            json!({"sha256": r2, "by": "page", "seen_approved": r1}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["picked"], json!(r2));
+        assert_eq!(v["verdict"]["kind"], "approved");
+        let kept = crate::theme_verdicts::read(&run);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (
+                kept[0].cell.as_str(),
+                kept[0].pictures[0].round,
+                kept[0].by.as_str()
+            ),
+            ("R01", 2, "page")
+        );
+        let (st, body) = get(&srv, "/api/pending?look=chalk");
+        assert_eq!(st, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["groups"][0]["judged"][0]["label"], "R01 R2");
+        assert_eq!(v["groups"][0]["poses"], json!([]));
+
+        // SEND BACK.
+        crate::theme_pending::tests::record(&run, "R02", "baker", None);
+        let s1 = crate::theme_pending::tests::made(&run, "R02", 1000);
+        let back = "/api/pending/sent-back?look=chalk";
+        let (st, v) = post(
+            &srv,
+            back,
+            json!({"cell": "R02", "sha256s": [s1], "words": "  "}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let (st, v) = post(
+            &srv,
+            back,
+            json!({"cell": "R02", "sha256s": ["f".repeat(64)], "words": "no"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        let (st, v) = post(
+            &srv,
+            back,
+            json!({"cell": "R02", "sha256s": [s1], "words": "his hat"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["verdict"]["kind"], "sent_back");
+        let (_, body) = get(&srv, "/api/pending?look=chalk");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["groups"][0]["poses"][0]["items"][0]["sent_back"]["words"],
+            "his hat"
+        );
+        assert_eq!(v["counts"]["sent_back"], 1);
     }
 
     /// A server over a temp home with the session `walk` open and a quest
