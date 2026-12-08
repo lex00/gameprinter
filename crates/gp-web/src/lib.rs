@@ -606,7 +606,13 @@ impl Preview {
         viewer.options = self.draw_options();
         let f = viewer.frame(p, spec, world, &scene, gp_present::view::SUB);
         let height = p.screen.visible()[3];
-        let a = self.painter.frame(art, p, &f, height);
+        // A `#+ when` line's test, on the model's counters by name.
+        let holds = |c: &str, cmp: &str, v: i64| {
+            let at = spec.counters.names().position(|n| n == c);
+            at.and_then(|i| world.counters.get(i))
+                .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
+        };
+        let a = self.painter.frame_when(art, p, &f, height, &holds);
         let draws: Vec<serde_json::Value> = a
             .draws
             .iter()

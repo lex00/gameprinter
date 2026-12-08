@@ -164,7 +164,7 @@ pub enum Lay {
 
 /// A test of a model counter: its name, its comparison (one of
 /// [`super::CMPS`]) and the value.
-pub type CounterTest = (String, String, i64);
+pub type CounterTest = super::Test;
 
 /// A `#+ room_react` piece's pictures: its cycle, and the pictures its
 /// `#+ room_react_when` lines draw in its place while their tests hold.
@@ -528,19 +528,7 @@ impl RoomRules {
                 else {
                     return Err(());
                 };
-                let mut when = Vec::new();
-                for t in tests.chunks(3) {
-                    let [c, cmp, v] = t else { return Err(()) };
-                    if !super::counter_word(c) || !super::CMPS.contains(cmp) {
-                        return Err(());
-                    }
-                    when.push((
-                        (*c).to_owned(),
-                        (*cmp).to_owned(),
-                        v.parse().map_err(|_| ())?,
-                    ));
-                }
-                r.when.push(((*p).to_owned(), when));
+                r.when.push(((*p).to_owned(), super::tests_of(tests)?));
             }
             ["room_react_drift", vx, vy, per] => {
                 let room = rooms.last_mut().ok_or(())?;

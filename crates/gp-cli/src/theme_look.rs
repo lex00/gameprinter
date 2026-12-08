@@ -762,6 +762,9 @@ struct Built {
     /// Its board's pictures, to measure a sprite's body in the original
     /// and to build a theme's rooms as the page does.
     board_art: Option<gp_look::board::BoardArt>,
+    /// The model's counters by name, as the page tests a `#+ when` line's
+    /// on them.
+    counters: Vec<String>,
     _lifted: Option<tempfile::TempDir>,
 }
 
@@ -837,6 +840,7 @@ fn build(game: &Game, rom: Option<&Path>, paths: &Paths) -> Result<Built, String
         initial,
         board,
         board_art,
+        counters: spec.counters.names().map(str::to_owned).collect(),
         _lifted: keep,
     })
 }
@@ -1932,9 +1936,10 @@ fn added_checks(
             "room_react_when" => "`#+ room_react_when` comes after a `#+ room_react` and takes a piece and one or more tests, COUNTER CMP VALUE, CMP one of < <= == != >= >".to_owned(),
             "room_react_drift" => "`#+ room_react_drift` comes once after a `#+ room_react` and takes VX VY, the screen pixels it moves (whole numbers from -64 to 64, not both 0), and PER, the game frames each move takes (1 or more)".to_owned(),
             "room_react_stagger" => "`#+ room_react_stagger` comes once after a `#+ room_react` and takes N, the game frames (1 or more) each placement's cycle is further on than the one before it, then nothing or the word `rows`, for N frames further on for each row of cells down the screen instead".to_owned(),
+            "when" => "`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, and then a whole `pic`, `timed` or `also` line".to_owned(),
             "room_scroll" => "`#+ room_scroll` takes one piece (no `a|b` list) after a `#+ room` line, the stage pixels it slides, DX (negative for left), and the game frames each slide takes, EVERY (1 or more), once for a piece in a room".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ hud_over`, `#+ in`, `#+ on`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,
@@ -2012,7 +2017,30 @@ fn added_checks(
             }
         }
     }
+    // A `#+ when` line's counter the model hasn't got: its tests never
+    // hold, so its picture is never drawn.
+    if let Some(b) = b {
+        for c in rules.when_names() {
+            if b.counters.iter().any(|n| n == c) {
+                continue;
+            }
+            let near = gp_theme::slots::nearest(c, b.counters.iter());
+            r.add(
+                Group::Kit,
+                Level::Problem,
+                Some(art_rel),
+                when_line(text, c),
+                format!(
+                    "a `#+ when` line tests the counter `{c}`, which {}'s model hasn't got, so the test never holds and the page never draws the line's picture{}. The model's counters: {}",
+                    game.title,
+                    near.map_or_else(String::new, |n| format!(" (did you mean `{n}`?)")),
+                    if b.counters.is_empty() { "none".to_owned() } else { b.counters.join(", ") }
+                ),
+            );
+        }
+    }
     let used = rules.hud_over.is_some()
+        || !rules.when_counters.is_empty()
         || !rules.regions().is_empty()
         || !rules.rooms.is_empty()
         || !rules.on_screen.is_empty()
@@ -2026,6 +2054,20 @@ fn added_checks(
             "uses `#+` lines, which a page built before them takes for notes: there the theme is still offered, with the HUD's text under the bodies and each body's full picture everywhere, and the board's own screens where it builds rooms",
         );
     }
+}
+
+/// The first `#+ when` line that tests counter `counter`, from 1.
+fn when_line(text: &str, counter: &str) -> Option<usize> {
+    text.lines()
+        .position(|l| {
+            let mut w = l.split_whitespace();
+            w.next() == Some(gp_present::art::ADDED)
+                && w.next() == Some("when")
+                && w.step_by(3)
+                    .take_while(|x| !matches!(*x, "pic" | "timed" | "also"))
+                    .any(|x| x == counter)
+        })
+        .map(|i| i + 1)
 }
 
 /// The game's pictures a rule draws: `pic` and `timed` pictures.
@@ -3470,6 +3512,16 @@ fn stretch(
     for t in &rules.timed {
         look(&t.art.art, t.art.size[0], t.art.size[1], &t.art.art);
     }
+    // A `#+ when` line's picture is drawn at its rule's size as a plain
+    // line's is.
+    for o in &rules.when_counters {
+        let a = match &o.rule {
+            gp_present::art::OnRule::Pic(p) => &p.art,
+            gp_present::art::OnRule::Timed(t) => &t.art,
+            gp_present::art::OnRule::Also(a) => &a.art,
+        };
+        look(&a.art, a.size[0], a.size[1], &a.art);
+    }
     if let Some(st) = &rules.stage {
         for (_, a, s) in &st.pieces {
             look(a, s[0], s[1], a);
@@ -4121,6 +4173,7 @@ mod tests {
             initial: vec![0],
             board: None,
             board_art: None,
+            counters: vec!["lives".into(), "bar".into()],
             _lifted: None,
         }
     }
@@ -4339,6 +4392,104 @@ mod tests {
         assert_eq!(problems.len(), 1, "{}", o.text);
         assert!(
             problems[0].contains("(`#+ on` takes one or more of the game's screens"),
+            "{}",
+            o.text
+        );
+    }
+
+    /// `#+ when COUNTER CMP VALUE... pic ...`: a line that tests a counter
+    /// the model has is read with no problem and its picture counted; a
+    /// counter the model hasn't got, a comparison that is not one, a
+    /// picture that isn't in the folder and one drawn at another shape
+    /// than its own are each said by the line.
+    #[test]
+    fn the_check_knows_a_when_line_its_counters_and_its_pictures() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        let art = "gp-art 1\nscale 4\npic frame-0-0.png art/roll.png 16 16 0 0\npic frame-1-0.png art/roll.png 16 16 0 0\n";
+        let check = |art: &str| {
+            theme(t.path(), GOOD_PACKAGE, GOOD_LOOK, art);
+            for f in ["roll", "late"] {
+                put(
+                    t.path(),
+                    &format!("theme/art/{f}.png"),
+                    &picture(64, 64, [8, 8, 56, 64]).png(),
+                );
+            }
+            report(t.path(), &game, Ok(built()), None).unwrap()
+        };
+        let o = check(&format!(
+            "{art}#+ when bar == 2 lives > 0 pic frame-0-0.png art/late.png 16 16 0 0\n"
+        ));
+        assert!(levels(&o, "problem").is_empty(), "{}", o.text);
+        assert!(
+            o.text
+                .contains("read as the page reads them; 2 pictures named, all there"),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text
+                .contains("uses `#+` lines, which a page built before them takes for notes"),
+            "{}",
+            o.text
+        );
+        // A counter the model hasn't got, with the nearest it has.
+        let o = check(&format!(
+            "{art}#+ when bar == 2 pic frame-0-0.png art/late.png 16 16 0 0\n#+ when bars == 2 pic frame-0-0.png art/late.png 16 16 0 0\n"
+        ));
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 1, "{}", o.text);
+        assert!(
+            problems[0].starts_with("theme/art.txt 6 a `#+ when` line tests the counter `bars`, which Made Up's model hasn't got, so the test never holds and the page never draws the line's picture (did you mean `bar`?). The model's counters: lives, bar"),
+            "{}",
+            o.text
+        );
+        // A comparison that is not one, and a line with no rule.
+        let o = check(&format!(
+            "{art}#+ when bar = 2 pic frame-0-0.png art/late.png 16 16 0 0\n#+ when bar == 2\n"
+        ));
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 2, "{}", o.text);
+        for (p, line) in problems.iter().zip([5, 6]) {
+            assert!(
+                p.starts_with(&format!("theme/art.txt {line} the page can't read this line (`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE")),
+                "{}",
+                o.text
+            );
+        }
+        // A picture that isn't there.
+        let o = check(&format!(
+            "{art}#+ when bar == 2 pic frame-0-0.png art/gone.png 16 16 0 0\n"
+        ));
+        let problems = levels(&o, "problem");
+        assert!(
+            problems.iter().any(|p| p.starts_with(
+                "theme/art.txt 5 names the picture art/gone.png, which isn't in the theme folder"
+            )),
+            "{}",
+            o.text
+        );
+        // A picture drawn at a shape that isn't its own.
+        let o = check(&format!(
+            "{art}#+ when bar == 2 pic frame-0-0.png art/late.png 32 16 0 0\n"
+        ));
+        assert!(
+            levels(&o, "warning")
+                .iter()
+                .any(|w| w.contains("art/late.png is 64 by 64 but drawn 32 by 16")),
+            "{}",
+            o.text
+        );
+        // A picture of the game's the theme hasn't got.
+        let o = check(&format!(
+            "{art}#+ when bar == 2 pic frame-9-0.png art/late.png 16 16 0 0\n"
+        ));
+        assert!(
+            levels(&o, "problem")[0].starts_with(
+                "theme/art.txt 5 names a picture this game doesn't have (frame-9-0.png"
+            ),
             "{}",
             o.text
         );

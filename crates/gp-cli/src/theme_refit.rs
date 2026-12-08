@@ -593,7 +593,7 @@ fn sprite_line(feed: &str) -> bool {
     let w: Vec<&str> = feed.split_whitespace().collect();
     match w.first() {
         Some(&("pic" | "also" | "timed")) => true,
-        Some(&"#+") => matches!(w.get(1), Some(&("with" | "also" | "on" | "timed"))),
+        Some(&"#+") => matches!(w.get(1), Some(&("with" | "also" | "on" | "when" | "timed"))),
         _ => false,
     }
 }

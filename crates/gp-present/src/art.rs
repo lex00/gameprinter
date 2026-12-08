@@ -92,6 +92,20 @@
 //!   a part of the figure beside it. Written `NAME*N+DX` (or `-DX`), the
 //!   bodies are counted DX right of the body the rule draws on instead, of
 //!   any figure.
+//! - `#+ when COUNTER CMP VALUE... pic ...`, `#+ when COUNTER CMP VALUE...
+//!   timed ...` and `#+ when COUNTER CMP VALUE... also ...`: a `pic`,
+//!   `timed` or `also` rule that holds only on the frames every test
+//!   holds (a model counter's name, one of `<` `<=` `==` `!=` `>=` `>`, a
+//!   whole number, as a `#+ room_react_when` line tests them): a picture
+//!   that differs by where the game is, a mask over a counter top that is
+//!   wood in one bar and steel in the next. Its `when` rules come first of
+//!   all, in the order of their lines: the first whose tests hold and that
+//!   holds itself (a `timed` one in its frames, a `pic` always) is the
+//!   body's picture; when none does, the `with`, `in`, `on` and plain
+//!   rules, as before. Its `when` `also` pictures whose tests hold are
+//!   drawn in place of its others. A counter the model hasn't got holds no
+//!   test. The runtime answers the tests ([`Painter::frame_when`]); one
+//!   that gives no counters ([`Painter::frame`]) draws as if no test held.
 //! - `#+ under ENTITY DX DY PIECE:FRAMES...`, after the `stage` line: a
 //!   stage piece drawn under every body of that entity (a board's body
 //!   whose picture is named `sprite-ENTITY-CODE`), whatever its pose: a
@@ -285,6 +299,9 @@ pub struct ArtRules {
     /// `#+ with PICTURE... pic|timed|also ...`: rules that hold only while
     /// another part of the same figure shows one of those pictures.
     pub with_figure: Vec<WithFigure>,
+    /// `#+ when COUNTER CMP VALUE... pic|timed|also ...`: rules that hold
+    /// only while every test of the model's counters holds.
+    pub when_counters: Vec<WhenCounters>,
     /// `#+ under ENTITY DX DY PIECE:FRAMES...`: stage pieces drawn under an
     /// entity's bodies.
     pub under: Vec<Under>,
@@ -325,6 +342,7 @@ impl Default for ArtRules {
             region_timed: Vec::new(),
             on_screen: Vec::new(),
             with_figure: Vec::new(),
+            when_counters: Vec::new(),
             under: Vec::new(),
             show_through: Vec::new(),
             rooms: Vec::new(),
@@ -468,7 +486,7 @@ fn of_screen(file: &str, screen: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CounterOff {
     pub counter: String,
-    pub when: Vec<(String, String, i64)>,
+    pub when: Vec<Test>,
 }
 
 /// The comparisons a `counter_off` test takes, as a model's `when` has
@@ -478,6 +496,63 @@ pub const CMPS: [&str; 6] = ["<", "<=", "==", "!=", ">=", ">"];
 /// A model counter's name as a rule gives it: letters, digits and `_`.
 fn counter_word(n: &str) -> bool {
     !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// One test of a model counter, as `#+ counter_off`, `#+ room_react_when`
+/// and `#+ when` write it: the counter's name, its comparison (one of
+/// [`CMPS`]) and the value.
+pub type Test = (String, String, i64);
+
+/// The tests `words` give, `COUNTER CMP VALUE` one after another: the one
+/// reader of every line that tests the model's counters. No word, a word
+/// left over, a name that is no counter's, a comparison that is not one of
+/// [`CMPS`] or a value that is no whole number is refused.
+pub(crate) fn tests_of(words: &[&str]) -> Result<Vec<Test>, ()> {
+    if words.is_empty() || !words.len().is_multiple_of(3) {
+        return Err(());
+    }
+    let mut out = Vec::new();
+    for t in words.chunks(3) {
+        let [c, cmp, v] = t else { return Err(()) };
+        if !counter_word(c) || !CMPS.contains(cmp) {
+            return Err(());
+        }
+        out.push((
+            (*c).to_owned(),
+            (*cmp).to_owned(),
+            v.parse().map_err(|_| ())?,
+        ));
+    }
+    Ok(out)
+}
+
+/// Whether `a CMP b` holds, `cmp` one of [`CMPS`]; any other word holds
+/// for no numbers.
+#[must_use]
+pub fn cmp_holds(cmp: &str, a: i64, b: i64) -> bool {
+    match cmp {
+        "<" => a < b,
+        "<=" => a <= b,
+        "==" => a == b,
+        "!=" => a != b,
+        ">=" => a >= b,
+        ">" => a > b,
+        _ => false,
+    }
+}
+
+/// Answers a [`Test`] for a frame: the counter's name, the comparison and
+/// the value. A counter the model hasn't got holds no test.
+pub type Holds<'a> = &'a dyn Fn(&str, &str, i64) -> bool;
+
+/// `#+ when COUNTER CMP VALUE... RULE`: a `pic`, `timed` or `also` rule
+/// that holds only on the frames every test of the model's counters
+/// holds: a picture that differs by the stage the game is at, where the
+/// screen and the body's own picture are the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhenCounters {
+    pub when: Vec<Test>,
+    pub rule: OnRule,
 }
 
 fn inside(f: &str) -> bool {
@@ -611,23 +686,11 @@ impl ArtRules {
                 self.text_say.push(((*slot).to_owned(), words.join(" ")));
             }
             ["counter_off", counter, rest @ ..] if counter_word(counter) => {
-                let tests = match rest {
-                    [] => &[][..],
-                    ["when", t @ ..] if !t.is_empty() && t.len() % 3 == 0 => t,
+                let when = match rest {
+                    [] => Vec::new(),
+                    ["when", t @ ..] => tests_of(t)?,
                     _ => return Err(()),
                 };
-                let mut when = Vec::new();
-                for t in tests.chunks(3) {
-                    let [c, cmp, v] = t else { return Err(()) };
-                    if !counter_word(c) || !CMPS.contains(cmp) {
-                        return Err(());
-                    }
-                    when.push((
-                        (*c).to_owned(),
-                        (*cmp).to_owned(),
-                        v.parse().map_err(|_| ())?,
-                    ));
-                }
                 self.counter_off.push(CounterOff {
                     counter: (*counter).to_owned(),
                     when,
@@ -721,6 +784,24 @@ impl ArtRules {
                     xs,
                     rule,
                 });
+            }
+            ["when", rest @ ..] => {
+                // The rule starts at the first of its words after whole
+                // tests, so a counter named `pic` is still a counter.
+                let k = (3..rest.len())
+                    .step_by(3)
+                    .find(|k| matches!(rest[*k], "pic" | "timed" | "also"))
+                    .ok_or(())?;
+                let (tests, line) = rest.split_at(k);
+                let when = tests_of(tests)?;
+                let mut one = ArtRules::default();
+                one.rule(line)?;
+                let rule = match line[0] {
+                    "pic" => OnRule::Pic(one.pics.pop().ok_or(())?),
+                    "timed" => OnRule::Timed(one.timed.pop().ok_or(())?),
+                    _ => OnRule::Also(one.also.pop().ok_or(())?),
+                };
+                self.when_counters.push(WhenCounters { when, rule });
             }
             ["with", rest @ ..] => {
                 let k = rest
@@ -1005,6 +1086,12 @@ impl ArtRules {
             }
             named.extend(o.pictures.iter().map(String::as_str));
         }
+        for o in &self.when_counters {
+            named.push(o.rule.build());
+            if let OnRule::Timed(Timed { after: Some(a), .. }) = &o.rule {
+                named.push(a);
+            }
+        }
         for u in &self.under {
             named.extend(u.screens.iter().map(String::as_str));
         }
@@ -1056,6 +1143,23 @@ impl ArtRules {
         self.also.iter().for_each(|a| add(&a.art.art));
         self.on_screen.iter().for_each(|o| add(o.rule.art()));
         self.with_figure.iter().for_each(|o| add(o.rule.art()));
+        // Last again, so a look without `#+ when` lines numbers its files
+        // as it did.
+        self.when_counters.iter().for_each(|o| add(o.rule.art()));
+        out
+    }
+
+    /// The counters the `#+ when` lines test, each once, in the order
+    /// given: a name the model hasn't got holds no test, so its line never
+    /// draws.
+    #[must_use]
+    pub fn when_names(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for (c, _, _) in self.when_counters.iter().flat_map(|o| &o.when) {
+            if !out.contains(&c.as_str()) {
+                out.push(c);
+            }
+        }
         out
     }
 }
@@ -1190,6 +1294,11 @@ pub struct Art {
     with_figure: Vec<Vec<(Vec<Counted>, InRegion)>>,
     /// By the build's picture: its `#+ with` `also` pictures, likewise.
     with_also: Vec<Vec<(Vec<Counted>, AlsoAt)>>,
+    /// By the build's picture: its `#+ when` `pic` and `timed` rules, each
+    /// with its tests of the model's counters, in the order given.
+    when_rules: Vec<Vec<(Vec<Test>, InRegion)>>,
+    /// By the build's picture: its `#+ when` `also` pictures, likewise.
+    when_also: Vec<Vec<(Vec<Test>, AlsoAt)>>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
 }
@@ -1417,6 +1526,18 @@ impl Art {
                 (_, None) => {}
             }
         }
+        let mut when_rules = vec![Vec::new(); n];
+        let mut when_also = vec![Vec::new(); n];
+        for o in &rules.when_counters {
+            let Some(i) = pic(o.rule.build()) else {
+                continue;
+            };
+            match (&o.rule, held(&o.rule)) {
+                (OnRule::Also(a), _) => when_also[i as usize].push((o.when.clone(), also_at(a))),
+                (_, Some(r)) => when_rules[i as usize].push((o.when.clone(), r)),
+                (_, None) => {}
+            }
+        }
         let mut hud_layers = vec![false; n];
         for l in p.levels.iter().filter_map(|l| l.hud_layer) {
             if let Some(v) = hud_layers.get_mut(l as usize) {
@@ -1464,6 +1585,8 @@ impl Art {
             on_also,
             with_figure,
             with_also,
+            when_rules,
+            when_also,
             under,
             rules,
         })
@@ -1520,6 +1643,7 @@ impl Art {
     }
 
     /// The `also` pictures of build picture `pic` on level `level`: its
+    /// `#+ when` ones whose tests hold (`holds`) when any do, else its
     /// `#+ with` ones whose figure shows one of their pictures (`shows`)
     /// when any does, else its `#+ on` ones for that screen when it has
     /// any, else its plain ones, whatever frames each is drawn on.
@@ -1528,7 +1652,19 @@ impl Art {
         pic: u32,
         level: Option<u32>,
         shows: &dyn Fn(&[Counted]) -> bool,
+        holds: Holds,
     ) -> Vec<AlsoAt> {
+        let when: Vec<AlsoAt> = self
+            .when_also
+            .get(pic as usize)
+            .into_iter()
+            .flatten()
+            .filter(|(tests, _)| tests.iter().all(|(c, cmp, v)| holds(c, cmp, *v)))
+            .map(|(_, a)| *a)
+            .collect();
+        if !when.is_empty() {
+            return when;
+        }
         let with: Vec<AlsoAt> = self
             .with_also
             .get(pic as usize)
@@ -2103,19 +2239,30 @@ impl Painter {
         a.map_or(0, |a| self.clock - a.since)
     }
 
-    /// The picture body `i` of scene `s` shows this frame, `d`: while its
+    /// The picture body `i` of scene `s` shows this frame, `d`: the first
+    /// of its `#+ when` rules whose tests of the model's counters all hold
+    /// (`counters` answers each) and that holds itself (a timed one that
+    /// holds now, or a picture); else, while its
     /// figure shows one of a `#+ with` rule's pictures, the first such rule
-    /// that holds (a timed one that holds now, or a picture); else in a
+    /// that holds; else in a
     /// region, the first of its `#+ in` rules there that holds; else on its
     /// screen, its `#+ on` rules likewise; else a timed one, or its own.
-    fn shown(&self, art: &Art, s: &Scene, i: usize, d: &Draw) -> (Option<Placed>, bool) {
+    fn shown(
+        &self,
+        art: &Art,
+        s: &Scene,
+        i: usize,
+        d: &Draw,
+        counters: Holds,
+    ) -> (Option<Placed>, bool) {
         let (pic, level) = (d.pic, s.level);
         let base = art.pics.get(pic as usize).copied().flatten();
         let timed = art.timed.get(pic as usize).filter(|r| !r.is_empty());
         let here = art.in_region.get(pic as usize).filter(|r| !r.is_empty());
         let on = art.on_screen.get(pic as usize).filter(|r| !r.is_empty());
         let with = art.with_figure.get(pic as usize).filter(|r| !r.is_empty());
-        if timed.is_none() && here.is_none() && on.is_none() && with.is_none() {
+        let when = art.when_rules.get(pic as usize).filter(|r| !r.is_empty());
+        if timed.is_none() && here.is_none() && on.is_none() && with.is_none() && when.is_none() {
             return (base, false);
         }
         let a = self.ages.get(i).filter(|a| a.pic == Some(pic));
@@ -2132,6 +2279,16 @@ impl Painter {
             };
             g >= r.from && g < r.to
         };
+        for (tests, rule) in when.into_iter().flatten() {
+            if !tests.iter().all(|(c, cmp, v)| counters(c, cmp, *v)) {
+                continue;
+            }
+            match rule {
+                InRegion::Timed(r) if holds(r) => return (Some(r.art), r.hide),
+                InRegion::Pic(a) => return (Some(*a), false),
+                InRegion::Timed(_) => {}
+            }
+        }
         for (pics, rule) in with.into_iter().flatten() {
             if !Art::figure_shows(s, i, pics) {
                 continue;
@@ -2178,8 +2335,27 @@ impl Painter {
     /// and the drift over it, its tints, changed cells, the HUD's
     /// background, the bodies, those in front, fading ghosts, the dimmed
     /// wall, the props and their bursts, the HUD's sprites).
+    ///
+    /// No `#+ when` rule holds: [`Painter::frame_when`] is the same frame
+    /// with the model's counters to test them on.
     #[must_use]
     pub fn frame(&self, art: &Art, p: &Present, f: &Framed, height: u32) -> ArtFrame {
+        self.frame_when(art, p, f, height, &|_, _, _| false)
+    }
+
+    /// [`Painter::frame`] with the model's counters: `counters` answers
+    /// each test of a `#+ when` rule (a counter's name, its comparison and
+    /// the value; [`cmp_holds`] compares), so a body's picture is the rule's
+    /// on the frames its tests hold.
+    #[must_use]
+    pub fn frame_when(
+        &self,
+        art: &Art,
+        p: &Present,
+        f: &Framed,
+        height: u32,
+        counters: Holds,
+    ) -> ArtFrame {
         let s: &Scene = &f.scene;
         let win = f.window;
         let (ox, oy) = (-win.x, -win.y);
@@ -2231,7 +2407,7 @@ impl Painter {
         let mut hold = None;
         for (i, b) in s.bodies.iter().enumerate() {
             if let Some(d) = b
-                && self.shown(art, s, i, d).1
+                && self.shown(art, s, i, d, counters).1
             {
                 hold = Some([d.x, d.y]);
             }
@@ -2257,7 +2433,7 @@ impl Painter {
             {
                 return;
             }
-            let (mut src, _) = self.shown(art, s, i, d);
+            let (mut src, _) = self.shown(art, s, i, d, counters);
             let mut flip_x = d.flip_x;
             if let Some((n, when, other)) = &art.near
                 && Art::is(when, d.pic)
@@ -2293,7 +2469,7 @@ impl Painter {
             out.draws.push(a);
             let age = self.age(i, d.pic);
             let shows = |pics: &[Counted]| Art::figure_shows(s, i, pics);
-            for r in &art.also_on(d.pic, s.level, &shows) {
+            for r in &art.also_on(d.pic, s.level, &shows, counters) {
                 // Its frames, counted as a `timed` rule counts its own.
                 let g = if r.every > 0 {
                     self.clock % r.every

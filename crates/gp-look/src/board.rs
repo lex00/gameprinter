@@ -1905,7 +1905,8 @@ impl BoardArt {
         // name indexed, each sprite took a banked picture the theme
         // hasn't got, and the mugs lost theirs). Every line that draws a
         // picture names it: `pic`, `timed` and `also`, plain, in a region
-        // (`#+ in`) or on a screen (`#+ on`); a banked name only a recolour
+        // (`#+ in`), on a screen (`#+ on`), in a figure (`#+ with`) or by the
+        // model's counters (`#+ when`); a banked name only a recolour
         // or a `held`/`face` line gives keeps the code's own picture (row
         // colour-bank-hand-in-on-one-numbering).
         let r = &art.rules;
@@ -1916,6 +1917,7 @@ impl BoardArt {
             .chain(r.region_timed.iter().map(|(_, t)| t.build.as_str()))
             .chain(r.on_screen.iter().map(|o| o.rule.build()))
             .chain(r.with_figure.iter().map(|o| o.rule.build()))
+            .chain(r.when_counters.iter().map(|o| o.rule.build()))
             .filter(|b| b.contains('@'))
             .collect();
         let index = present
@@ -2461,9 +2463,17 @@ impl BoardArt {
             alpha: vec![255; all],
             ..gp_present::view::Framed::default()
         };
-        let f = theme
-            .painter
-            .frame(&theme.art, &theme.present, &framed, SCREEN_SIZE[1]);
+        // A test of the model's counters, as a `#+ when` line and a
+        // `#+ room_react_when` line write it.
+        let holds = |c: &str, cmp: &str, v: i64| {
+            let at = self.counter_names.iter().position(|n| n == c);
+            at.and_then(|i| w.counters.get(i))
+                .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
+        };
+        let f =
+            theme
+                .painter
+                .frame_when(&theme.art, &theme.present, &framed, SCREEN_SIZE[1], &holds);
         // What the board still draws: what the theme left as the game's own.
         let mut keep_body = vec![false; all];
         let mut keep_cell = unnamed;
@@ -2531,14 +2541,6 @@ impl BoardArt {
             w.frame,
             [0, 0],
         ));
-        // A `#+ room_react_when` test, on the model's counters.
-        let holds = |c: &str, cmp: &str, v: i64| {
-            let at = self.counter_names.iter().position(|n| n == c);
-            match (at.and_then(|i| w.counters.get(i)), cmp_of(cmp)) {
-                (Some(x), Some(cmp)) => cmp.holds(*x, v),
-                _ => false,
-            }
-        };
         for d in f.draws.iter() {
             match (d.of, d.src) {
                 // The screen is the board's, in its picture: over that.
@@ -3882,6 +3884,46 @@ asset = "stage2"
         // A banked name only a recolour gives keeps the code's own art.
         let text = format!("gp-art 1\n{plain}#+ recolor sprite-player-02@3 3=-\n");
         assert_eq!(drawn(&text, 0x0203), ["plain.png"]);
+    }
+
+    /// `#+ when COUNTER CMP VALUE... pic ...` draws a sprite by its own
+    /// picture on the frames the model's counters pass its tests, and by
+    /// the plain line's on every other frame; a counter the model hasn't
+    /// got holds no test.
+    #[test]
+    fn a_sprites_picture_is_chosen_by_the_models_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, mut w) = two_bodies(dir.path());
+        w.bodies.truncate(1);
+        // The same game with a counter.
+        let model = Model::parse(&(MODEL.to_owned() + "\n[counters.bar]\n")).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        w.counters = vec![0; spec.counters.len()];
+        let bar = spec.counters.index_of("bar").unwrap();
+        let text = "gp-art 1\npic sprite-player-02 plain.png 32 32 0 0\n\
+                    #+ when bar == 2 pic sprite-player-02 second.png 32 32 0 0\n\
+                    #+ when bar >= 3 pic sprite-player-02 third.png 32 32 0 0\n\
+                    #+ when nothing_like_it == 0 pic sprite-player-02 never.png 32 32 0 0\n";
+        let mut theme = art.theme(text).unwrap();
+        let mut drawn = |bar_at: i64| -> Vec<String> {
+            w.counters[bar] = bar_at;
+            w.frame += 1;
+            let t = art.themed(&mut theme, &w, &[true], &[u32::MAX]).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(k) => Some(theme.art.files[k as usize].clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(drawn(0), ["plain.png"]);
+        assert_eq!(drawn(2), ["second.png"]);
+        assert_eq!(drawn(3), ["third.png"]);
+        assert_eq!(drawn(1), ["plain.png"]);
     }
 
     /// The names a theme may use: the screen by its slot, each sprite

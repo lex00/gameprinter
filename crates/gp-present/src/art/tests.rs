@@ -1197,3 +1197,137 @@ fn an_under_piece_follows_its_entitys_bodies_on_its_own_cycle() {
     assert_eq!(r.skipped.len(), 1);
     assert!(r.under.is_empty());
 }
+
+/// `#+ when COUNTER CMP VALUE... pic|timed|also ...`: a body's picture is
+/// the first `when` line's whose tests all hold on the model's counters,
+/// its `when` `also` with it, and the plain picture and `also` on every
+/// other frame, with a runtime that gives no counters and with a counter
+/// the model hasn't got. A line with no test, half a test, a comparison
+/// that is not one, a value that is no number or no rule is passed over.
+#[test]
+fn a_when_rule_holds_while_its_counters_tests_do() {
+    let p = present();
+    let text = "gp-art 1\nscale 2\n\
+        pic hero.png a/hero.png 16 16 0 0\n\
+        also hero.png a/hat.png 8 8 4 -8\n\
+        #+ when shown == 1 pic hero.png a/hero-1.png 16 16 0 0\n\
+        #+ when shown >= 2 round != 0 pic hero.png a/hero-2r.png 16 16 2 0\n\
+        #+ when shown >= 2 pic hero.png a/hero-2.png 16 16 0 0\n\
+        #+ when shown == 3 also hero.png a/crown.png 8 8 4 -8\n\
+        #+ when pic == 7 timed hero.png 0 2 a/blink.png 16 16 0 0\n\
+        #+ when nothing == 0 pic hero.png a/never.png 16 16 0 0\n\
+        #+ when pic hero.png a/x.png 16 16 0 0\n\
+        #+ when shown == pic hero.png a/x.png 16 16 0 0\n\
+        #+ when shown = 1 pic hero.png a/x.png 16 16 0 0\n\
+        #+ when shown == one pic hero.png a/x.png 16 16 0 0\n\
+        #+ when shown == 1\n\
+        #+ when shown == 1 held hero.png\n\
+        #+ when shown == 1 pic nobody.png a/nobody.png 16 16 0 0\n";
+    let r = ArtRules::read(text).unwrap();
+    assert_eq!(r.when_counters.len(), 7);
+    assert_eq!(
+        r.when_counters[1].when,
+        [
+            ("shown".to_owned(), ">=".to_owned(), 2),
+            ("round".to_owned(), "!=".to_owned(), 0)
+        ]
+    );
+    assert_eq!(r.when_counters[1].rule.build(), "hero.png");
+    // A counter may be named as a rule's word is.
+    assert_eq!(r.when_counters[4].when[0].0, "pic");
+    assert!(matches!(r.when_counters[4].rule, OnRule::Timed(_)));
+    assert_eq!(
+        r.skipped.iter().map(|x| x.0).collect::<Vec<_>>(),
+        [11, 12, 13, 14, 15, 16]
+    );
+    assert_eq!(r.when_names(), ["shown", "round", "pic", "nothing"]);
+    // The picture a `when` line draws for is a name the build must have,
+    // and its art is a file the look loads.
+    assert_eq!(r.passed_over(&["hero.png"]), ["nobody.png"]);
+    assert!(r.files().contains(&"a/hero-2r.png".to_owned()));
+    let a = Art::new(r, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 100, 100)],
+        ..Scene::default()
+    });
+    // The model's counters: `nothing` is not one of them.
+    let at = |shown: i64, round: i64, pic: i64, painter: &Painter| {
+        let holds = |c: &str, cmp: &str, v: i64| {
+            let x = match c {
+                "shown" => shown,
+                "round" => round,
+                "pic" => pic,
+                _ => return false,
+            };
+            cmp_holds(cmp, x, v)
+        };
+        arts(&painter.frame_when(&a, &p, &f, 224, &holds))
+    };
+    let mut old = Painter::new();
+    for _ in 0..3 {
+        old.step(&a, &f.scene);
+    }
+    let (hero, hat) = (file("a/hero.png"), file("a/hat.png"));
+    // No test holds: the plain picture and its plain `also`.
+    assert_eq!(at(0, 0, 0, &old), [(hero, 100, 92), (hat, 104, 84)]);
+    assert_eq!(
+        at(1, 0, 0, &old),
+        [(file("a/hero-1.png"), 100, 92), (hat, 104, 84)]
+    );
+    // Two lines hold: the first in the file.
+    assert_eq!(at(2, 1, 0, &old)[0], (file("a/hero-2r.png"), 102, 92));
+    assert_eq!(at(2, 0, 0, &old)[0], (file("a/hero-2.png"), 100, 92));
+    // Its `when` `also` in place of the plain one.
+    assert_eq!(
+        at(3, 0, 0, &old),
+        [
+            (file("a/hero-2.png"), 100, 92),
+            (file("a/crown.png"), 104, 84)
+        ]
+    );
+    // A timed `when` rule holds in its frames only, then the next rule.
+    assert_eq!(at(0, 0, 7, &Painter::new())[0].0, file("a/blink.png"));
+    assert_eq!(at(0, 0, 7, &old)[0].0, hero);
+    // A runtime that gives no counters draws as if no test held.
+    assert_eq!(
+        arts(&old.frame(&a, &p, &f, 224)),
+        [(hero, 100, 92), (hat, 104, 84)]
+    );
+    // A look without `when` lines numbers its files as it did.
+    assert_eq!((hero, hat), (0, 1));
+}
+
+/// A `#+ when` rule comes before a `#+ on` rule of the same picture, and
+/// a picture with `when` lines alone is the build's own while none holds.
+#[test]
+fn a_when_rule_comes_before_the_others_and_needs_no_plain_line() {
+    let p = present();
+    let text = "gp-art 1\nscale 2\n\
+        pic foe.png a/foe.png 16 16 0 0\n\
+        #+ on level.png pic foe.png a/foe-here.png 16 16 0 0\n\
+        #+ when bars > 1 pic foe.png a/foe-late.png 16 16 0 0\n\
+        #+ when bars > 1 pic hero.png a/hero-late.png 16 16 0 0\n";
+    let a = Art::new(ArtRules::read(text).unwrap(), &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 10, 100), draw(2, 100, 100)],
+        ..Scene::default()
+    });
+    let at = |bars: i64| {
+        let holds = |c: &str, cmp: &str, v: i64| c == "bars" && cmp_holds(cmp, bars, v);
+        Painter::new().frame_when(&a, &p, &f, 224, &holds)
+    };
+    assert_eq!(
+        arts(&at(2)),
+        [
+            (file("a/hero-late.png"), 10, 92),
+            (file("a/foe-late.png"), 100, 92)
+        ]
+    );
+    let early = at(1);
+    assert_eq!(arts(&early), [(file("a/foe-here.png"), 100, 92)]);
+    assert!(early.draws.iter().any(|d| d.src == Src::Own(1)));
+}
