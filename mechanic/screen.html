@@ -39,6 +39,9 @@
            list, and SEE IN GAME comes back here. -->
       <a id="pose-see" class="btn pose-nav pose-only" href="?" title="Back to the screen page, the game shown in this theme's pictures. Nothing changes">SEE IN GAME</a>
       <a id="poses-open" class="btn pose-nav" href="?page=poses" title="The pose workspace, a page of its own: each pose of the theme made from the game's own frames, its prompt, its candidates and its result, to make again or approve. Opening changes nothing">POSES</a>
+      <!-- The pending page (pending.js): what of the theme waits for the
+           owner's verdict, a window of its own at ?page=pending. -->
+      <a id="pending-open" class="btn pose-nav" href="?page=pending" title="What of this theme waits for your verdict, on a page of its own that fills by itself: each pose's original, its candidates by label and the approved picture beside them. Opening changes nothing">PENDING</a>
       <a id="prompts-open" class="btn pose-nav" href="?page=poses&amp;prompts=1" role="button" aria-pressed="false" title="The theme's pose prompts in layers, in the pose workspace: the words every pose sends, each character's, each scene's and each reference's, with the poses that use them. Changing a layer makes no call">PROMPTS</a>
     </div>
   </header>
@@ -255,6 +258,12 @@
          file showing #details: PROGRESS, this YOUR TURN (moved there), and
          the quest log, steps, workers and clips folded under WHAT THE
          AGENTS ARE DOING. -->
+    <!-- The pending page (pending.js), shown at ?page=pending alone: a
+         line of counts and a group for each character, the newest first. -->
+    <section id="pending" hidden aria-label="What waits for your verdict">
+      <p id="pending-says" aria-live="polite">Reading what waits.</p>
+      <div id="pending-groups"></div>
+    </section>
     <section id="your-turn" class="card ask" aria-live="polite" aria-label="Your turn">
       <h2>YOUR TURN</h2>
       <div id="asks" class="asks"></div>

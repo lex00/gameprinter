@@ -57,6 +57,7 @@ import { watch as themeWatch, changed as themeChanged, reset as themeReset } fro
 // serves both, and the shell's key table controls.js reads, beside this
 // page.
 import { openControls } from "./controls.js";
+import { pendingRoute, start as startPending, wireLink as wirePending } from "./pending.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -77,6 +78,12 @@ document.body.classList.toggle("loop-page", LOOP_PAGE);
 // polling, and the keys are the page's own.
 const POSE_PAGE = new URLSearchParams(location.search).get("page") === "poses";
 document.body.classList.toggle("pose-page", POSE_PAGE);
+// The pending page (screen.html?page=pending&look=THEME, pending.js; GitHub
+// issue 240): what of a theme waits for the owner's verdict, alone in the
+// page as the pose workspace is. This script names the game there and
+// starts nothing else.
+const PENDING_PAGE = pendingRoute(location.search).page;
+document.body.classList.toggle("pending-page", PENDING_PAGE);
 /** The loop's page, opened at row `m` when one is given. */
 const loopHref = (m) => `screen.html?page=loop${m ? `&row=${encodeURIComponent(m)}` : ""}`;
 // The loop's page leads with PROGRESS, then YOUR TURN (the screen page's,
@@ -3713,8 +3720,9 @@ function frame(now) {
 // Keys and buttons -----------------------------------------------------
 
 window.addEventListener("keydown", (e) => {
-  // The pose workspace plays no game: every key is the page's own.
-  if (POSE_PAGE) return;
+  // The pose workspace and the pending page play no game: every key is
+  // the page's own.
+  if (POSE_PAGE || PENDING_PAGE) return;
   // Typing to the agent: the keys are the box's.
   if (e.target?.id === "tell-text") {
     if (e.code === "Escape") e.target.blur();
@@ -3818,6 +3826,19 @@ async function setUpPictures() {
 
 async function main() {
   wire();
+  // PENDING in the header: the pending page of the theme the address
+  // names, else of the pictures shown.
+  wirePending(() => {
+    const q = new URLSearchParams(location.search).get("look");
+    if (q && q !== "game") return q;
+    const p = $("pictures")?.value;
+    return p && p !== "game" && p !== "original" ? p : "";
+  });
+  if (PENDING_PAGE) {
+    session = await api("api/session").catch(() => null);
+    startPending({ theme: pendingRoute(location.search).look, game: session?.game ?? "" });
+    return;
+  }
   if (POSE_PAGE) {
     session = await api("api/session").catch(() => null);
     $("title").textContent = `${session?.game ?? ""} POSES`;

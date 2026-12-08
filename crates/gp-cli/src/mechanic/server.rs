@@ -1142,6 +1142,12 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/pose-elements.js") => {
             page("pose-elements.js", "text/javascript; charset=utf-8")
         }
+        // The pending page (screen.html?page=pending): what of a theme
+        // waits for the owner's verdict (super::pending; GitHub issue 240).
+        (_, p) if p == "/api/pending" || p.starts_with("/api/pending/") => {
+            Ok(super::pending::route(&s.paths, &s.game, req))
+        }
+        ("GET" | "HEAD", "/pending.js") => page("pending.js", "text/javascript; charset=utf-8"),
         // The pose editor's own modules: each reference's control and the
         // prompt's left-behind tags, and a pose cut into its parts.
         ("GET" | "HEAD", "/pose-refs.js") => page("pose-refs.js", "text/javascript; charset=utf-8"),
@@ -7092,6 +7098,40 @@ pub(crate) mod tests {
         fs::write(d.path().join("repo/mechanic/pose-remake.js"), "the panel").unwrap();
         let (status, _, body) = call(&srv, "GET", "/pose-remake.js", None);
         assert_eq!((status, body.as_str()), (200, "the panel"));
+    }
+
+    /// The pending page's module (mechanic/pending.test.mjs; GitHub issue
+    /// 240): what it draws of each group of api/pending, and that the page
+    /// has its parts. screen.js imports it, so the server gives it, and the
+    /// route is reached under `/api/pending`. Skipped where there is no
+    /// node.
+    #[test]
+    fn the_pending_page_draws_each_group_and_is_served() {
+        let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/pending.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(d.path().join("repo/mechanic/pending.js"), "the page").unwrap();
+        let (status, _, body) = call(&srv, "GET", "/pending.js", None);
+        assert_eq!((status, body.as_str()), (200, "the page"));
+        let (status, _, body) = call(&srv, "GET", "/api/pending", None);
+        assert_eq!(status, 400, "{body}");
+        let (status, _, body) = call(&srv, "GET", "/api/pending?look=chalk", None);
+        assert_eq!(status, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["groups"], json!([]));
     }
 
     /// A server over a temp home with the session `walk` open and a quest

@@ -1281,6 +1281,26 @@ An element record takes the pick as `pose:CELL@SHA` and builds the file the them
 
 Tests: `theme_pose_part::tests` (the cell added and the others kept, the boxes' pixels only, the original proved by hash from its line) and `mechanic::server::tests::approve_of_a_part_of_a_picture_keeps_the_pick_and_fits_nothing`.
 
+### What waits for the owner
+
+`gp theme pending GAME THEME` lists everything of a theme that waits for the owner's verdict, and the pending page shows the same list (`screen.html?page=pending&look=THEME`, docs/mechanic-page.md, "The pending page"; GitHub issue 240). Point the owner at the page in place of a sheet file: it fills by itself, the newest group on top, with one picture for each round.
+
+```sh
+gp theme pending GAME THEME
+gp theme pending GAME THEME --json
+```
+
+A picture waits when it is a candidate, not pruned, of:
+
+- a pose not approved;
+- a pose a character takes his look from (`look` in his file of the prompt layers), kept and not approved;
+- an approved pose, made after its approval (a candidate newer than `approved_ms`; a pose approved before that was kept has none);
+- an element whose record is a prompt's, with no `[approved]`, or made after `[approved].at_ms`.
+
+Each picture has its label, the words the owner names it by (`FL01 R2`, `credits-car R1`: a round number is one candidate of its pose or element), its full sha256, when it was made and, for a pose, its outline score, its character and his colour bank. The poses are grouped by character and the elements are a group of their own; the group whose newest picture is newest comes first. For an approved pose made again the approved round is named beside it. `--json` has the same list with the counts, and each character's approved poses by cell. The run folder is read from the home (`--run` names another) and the element records from GAME/themes/THEME-src in the games checkout (`--src`). Nothing is written.
+
+It lists only what gp can tell from its records. A verdict given in words and not entered, a picture shown outside the page, a fitted picture that differs from the approved one, a refit's output and a scene trial are not on it yet; the issue lists them as later slices.
+
 ### Approvals given in words
 
 An approval is the owner's pick of one candidate of a pose. They give it in the pose editor with APPROVE, or in words to whoever showed them the poses ("X01 and B02 are good, take the second X03"). `gp theme pose approve` enters the second kind. It decides nothing and needs the owner's word for every cell it is given.

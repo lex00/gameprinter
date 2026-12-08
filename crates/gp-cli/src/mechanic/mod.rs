@@ -60,6 +60,7 @@ pub(crate) mod live;
 #[cfg(test)]
 mod page_files;
 pub(crate) mod paths;
+pub(crate) mod pending;
 pub(crate) mod probe;
 pub(crate) mod propose;
 pub(crate) mod review;

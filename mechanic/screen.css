@@ -352,7 +352,7 @@ body.loop-page #your-turn h2 { font-size: 13px; }
    one window tall and never scrolls; the rail, the centre's pictures and
    the right panel each scroll on their own, and the centre's bar stays.
    The screen page shows none of it but the links POSES and PROMPTS. */
-body:not(.pose-page) .pose-only { display: none; }
+body:not(.pose-page):not(.pending-page) .pose-only { display: none; }
 body.pose-page { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
 body.pose-page header { flex: none; padding: 6px 16px; }
 body.pose-page #controls > :not(.pose-nav) { display: none; }
@@ -361,7 +361,7 @@ body.pose-page main > :not(#poses):not(#prompts) { display: none; }
 body.pose-page #poses { height: 100%; display: grid; grid-template-columns: 184px minmax(0, 16fr) minmax(0, 15fr); grid-template-rows: minmax(0, 1fr); }
 body.pose-page #poses[hidden] { display: none; }
 body.pose-page #prompts { height: 100%; margin: 0; padding: 8px 16px; overflow-y: auto; }
-.pose-nav[aria-pressed="true"], body.pose-page #poses-open[aria-current="page"] { color: var(--bg); background: var(--fg); }
+.pose-nav[aria-pressed="true"], body.pose-page #poses-open[aria-current="page"], body.pending-page #pending-open[aria-current="page"] { color: var(--bg); background: var(--fg); }
 a.pose-nav { display: inline-flex; align-items: center; }
 #pose-rail { display: flex; flex-direction: column; min-height: 0; padding: 6px 6px 0; border-right: 2px solid var(--rule); }
 #pose-rail .panel-head { flex: none; }
@@ -617,3 +617,37 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #pose-search-row { gap: 6px; }
 #pose-search { flex: 1; min-width: 0; }
 #pose-search-says { white-space: nowrap; color: var(--muted); }
+
+/* The pending page (screen.html?page=pending, body.pending-page,
+   pending.js; GitHub issue 240): the header's links and the groups, the
+   newest first, each a sheet: a row for each pose of its original, its
+   waiting rounds and its approved picture, labelled large enough to read
+   from across the room, and the character's approved poses beside it. */
+body.pending-page header { padding: 6px 16px; }
+body.pending-page #controls > :not(.pose-nav) { display: none; }
+body.pending-page main { display: block; padding: 0; }
+body.pending-page main > :not(#pending) { display: none; }
+#pending[hidden] { display: none; }
+#pending { padding: 8px 16px; }
+#pending-says { margin: 4px 0 10px; font: bold var(--f-s) var(--mono); }
+.pend-group { margin: 0 0 16px; padding: 8px 12px; }
+.pend-head { margin: 0 0 8px; font: bold 18px var(--mono); }
+.pend-body { display: flex; gap: 16px; align-items: flex-start; }
+.pend-poses { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: flex-start; }
+.pend-pose { min-width: 0; max-width: 100%; }
+.pend-pose-head { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; }
+.pend-cell { font: bold 20px var(--mono); }
+.pend-row { display: flex; gap: 12px; align-items: flex-start; overflow-x: auto; padding-bottom: 4px; }
+.pend-row figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: none; }
+.pend-label { font: bold 20px var(--mono); color: var(--fg); }
+.pend-approved .pend-label { color: var(--ok); }
+.pend-row img.on-key { width: 220px; height: 220px; object-fit: contain; }
+.pend-original img.on-key { image-rendering: pixelated; }
+.pend-row figure img:not(.on-key) { max-width: 220px; max-height: 220px; }
+.pend-said, .pend-gone, .pend-cut { margin: 0; max-width: 220px; font-size: 12px; color: var(--muted); }
+.pend-cut { color: var(--warn); }
+.pend-game { background: var(--key); image-rendering: pixelated; }
+.pend-context { flex: none; width: 200px; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; }
+.pend-context h4 { flex-basis: 100%; margin: 0; font: bold var(--f-s) var(--mono); }
+.pend-context-pose { display: flex; flex-direction: column; align-items: center; font: bold 11px var(--mono); color: var(--fg); text-decoration: none; }
+.pend-context-pose img { max-width: 92px; max-height: 92px; image-rendering: pixelated; }

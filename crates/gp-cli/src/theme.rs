@@ -474,6 +474,31 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_pose::PoseCmd,
     },
+    /// List everything of a theme that waits for the owner's verdict
+    /// (docs/theme-kit.md, "What waits for the owner"): each candidate of a
+    /// pose not approved, of a character's look pose kept and not
+    /// approved, and of an approved pose made after its approval; and each
+    /// candidate of an element whose record is a prompt's, with no
+    /// approval or made after it. Each picture has its label, CELL Rn or
+    /// ID Rn, its full sha256 and when it was made, and a pose its
+    /// character and colour bank. They are grouped by character, the
+    /// elements in a group of their own, the group with the newest picture
+    /// first. The page screen.html?page=pending&look=THEME shows the same
+    /// list. Reads the run folder and the element records in the theme's
+    /// source folder; writes nothing.
+    Pending {
+        /// The game, by its name in the games checkout.
+        game: String,
+        /// The theme, by its id.
+        theme: String,
+        /// The run folder (default: $GP_HOME/work/theme-runs/GAME/THEME).
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// The theme's source folder, for its element records (default:
+        /// GAME/themes/THEME-src in the games checkout).
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+    },
     /// Make a theme's art with Runway's API (docs/theme-kit.md, "Generating
     /// with Runway"). It makes the style board and turnarounds on gen4_image
     /// first. Then it makes each sheet of `gp theme sheet` on gpt_image_2, and
@@ -908,6 +933,12 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
+        ThemeCmd::Pending {
+            game,
+            theme,
+            run,
+            src,
+        } => crate::theme_pending::run(paths, game, theme, run.as_ref(), src.as_ref()),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
         ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),

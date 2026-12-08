@@ -48,20 +48,24 @@ struct Column {
 /// approving, since the sheet shows the candidate whole on its ground and
 /// an approval fits it with the ground cut away.
 #[derive(Clone, Copy)]
-struct Cut {
-    ground: Option<[u8; 3]>,
+pub(crate) struct Cut {
+    pub(crate) ground: Option<[u8; 3]>,
     /// The figure's pixels after the cut.
-    figure: usize,
+    pub(crate) figure: usize,
     /// Pixels inside the figure cleared as ground it shuts in: holes in
     /// the fitted picture when they were the figure's own colour.
-    pockets: usize,
+    pub(crate) pockets: usize,
     /// Pixels near the ground's colour kept as the figure's own: the
     /// ground's colour in the fitted picture when they were ground.
-    left: usize,
+    pub(crate) left: usize,
 }
 
+/// The least count of pixels a cut takes or leaves inside the figure that
+/// the pending page shows a picture of ([`Cut::large`]).
+const LARGE_LEAST: usize = 64;
+
 impl Cut {
-    fn of(run: &Path, cell: &str, candidate: &Rgba) -> Self {
+    pub(crate) fn of(run: &Path, cell: &str, candidate: &Rgba) -> Self {
         let sent = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
         let g = crate::theme_fit::clear_ground(candidate, Some(sent));
         Cut {
@@ -74,8 +78,28 @@ impl Cut {
 
     /// The share of the figure and its pockets that the pockets are, in
     /// hundredths of a percent.
-    fn pocket_share(self) -> u64 {
+    pub(crate) fn pocket_share(self) -> u64 {
         (self.pockets as u64 * 10_000) / (self.figure + self.pockets).max(1) as u64
+    }
+
+    /// Whether what the cut takes from inside the figure and the ground it
+    /// leaves are large enough to show (the pending page's picture of the
+    /// cut): 64 pixels together and a two-hundredth of the figure. A few
+    /// pixels at an edge are the rim the fit smooths anyway.
+    pub(crate) fn large(self) -> bool {
+        let n = self.pockets + self.left;
+        n >= LARGE_LEAST && n * 200 >= self.figure + self.pockets
+    }
+
+    /// The cut as the sheet's JSON and the pending route say it.
+    pub(crate) fn json(self) -> Value {
+        json!({
+            "ground": self.ground,
+            "figure": self.figure,
+            "pockets": self.pockets,
+            "pocket_share": self.pocket_share() as f64 / 10_000.0,
+            "ground_left": self.left,
+        })
     }
 }
 
@@ -350,13 +374,7 @@ pub(crate) fn sheet_with(
             col["game_size"] = json!([small.width, small.height]);
             col["at_game_size"] = json!([x, y_game, shown.width, shown.height]);
             if let Some(cut) = c.cut {
-                col["paste"] = json!({
-                    "ground": cut.ground,
-                    "figure": cut.figure,
-                    "pockets": cut.pockets,
-                    "pocket_share": cut.pocket_share() as f64 / 10_000.0,
-                    "ground_left": cut.left,
-                });
+                col["paste"] = cut.json();
             }
         }
         said.push(col);

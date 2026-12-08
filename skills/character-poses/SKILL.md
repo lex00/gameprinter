@@ -13,7 +13,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 - The hint carries the character. The words of the other poses say only what the hint cannot: the eyes, the mouth, the hands, what the clothes are where the model gets them wrong. They do not describe him again.
 - A pose whose figure is small in a wide frame (a guest catching or sliding a glass) gets the colours-only hint and the one sentence, or the model draws him too large and cuts his head off. gp picks this itself: a cell the sheets list in two parts or more and wider than tall. The dry run prints each pose's hint form.
 - A drinking pose takes its face from the guest's other small pose, not from its own sprite. Its sprite shows the head tipped back in a few pixels, and made from those the guest came out thin, with a small jaw and moustache, in every colour of one figure (the owner, 2026-12-07: "they should all use the other pose for a face hint instead of their drinking pose face"). Make the sliding pose first, then the drinking pose alone with the sliding pose's picture as its look (step 7).
-- All of his poses go in one run after the owner's yes for the cost, and the owner looks once, at the whole character's sheet.
+- All of his poses go in one run after the owner's yes for the cost, and the owner looks once, at the whole character on the pending page.
 - One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`. A character the game draws in no bank (the player's figure) has no `bank` line in his file and takes no `--bank`.
 - Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said.
 - An approved pose is made again only on the owner's word, with `--redo`.
@@ -97,15 +97,15 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
    Check that he is the same character in all of them, the teeth count, the eyes, hands empty where the game draws the glass, his head not cut off, nothing added that the sprite lacks, and details kept across poses. Make a wrong pose again in a spec of that cell alone with words that name what went wrong (`--rest-only`, and `--redo` only for an approved pose). At most two correcting remakes a pose; after that, show it and say what is wrong. `--all` on the sheet gives a column for every candidate.
 
-9. Show the owner the sheet and say what you could not fix.
+9. Show the owner the poses and say what you could not fix.
 
-   Open the picture for them and list by cell anything that still differs from the sprite. They approve the whole sheet, name the cells they approve, or send corrections. A correction is a remake of the cells they named (step 8's form) and a new sheet of those cells.
+   Point them at the pending page, `screen.html?page=pending&look=THEME` under gp serve's page for the game (PENDING in its header). It shows every pose that waits with its original, each round by its label (`Y03 R2`), the approved picture beside a remake and the character's approved poses, the newest group on top, and it fills by itself, so do not open sheet files for them. `gp theme pending GAME THEME` lists the same with each candidate's sha256. In chat, list by label anything that still differs from the sprite, and say these are your words about the pictures, not theirs. They approve the whole character, name the labels they approve, or send corrections. A correction is a remake of the cells they named (step 8's form); its new round appears on the page by itself.
 
 10. Enter the approvals the owner gave, and commit.
 
     ```sh
     gp theme pose approve agame alook Y01 Y02 Y03=4c1f9a2e --dry-run
-    gp theme pose approve agame alook Y01 Y02 Y03=4c1f9a2e --land --commit "alook: aguest's poses Y01 to Y03, approved by the owner on DATE (said in chat of his sheet)"
+    gp theme pose approve agame alook Y01 Y02 Y03=4c1f9a2e --land --commit "alook: aguest's poses Y01 to Y03, approved by the owner on DATE (said in chat of the pending page)"
     ```
 
     `CELL` takes its newest candidate and `CELL=SHAPREFIX` the one the prefix names. Name only cells the owner approved, with the candidate they saw: when a pose was remade after they looked, their word does not cover the new picture. Each approval pastes the picture into the theme, fits it and records the pick; `--land --commit` applies the patch that carries them in the games checkout and commits there. Nothing is pushed: run the push command it prints. For a new character, also do what SRC/README.md asks under "A new character" when it has such a section.
@@ -122,7 +122,7 @@ Leave the same guest in his other colour banks alone unless the owner asks: Last
 
 ## For an agent given several characters
 
-One character after another, one paid command at a time. After each character's sheet is built, open it for the owner, write down its cells, credits and what is still wrong, and go on to the next without waiting. Never approve, commit, fit or land. Report each cell's newest candidate sha256 and outline score, so the one who enters the approvals names the pictures the owner saw.
+One character after another, one paid command at a time. After each character is made, his poses are on the pending page by themselves: open no sheet for the owner. Write down his cells, credits and what is still wrong, and go on to the next without waiting. Never approve, commit, fit or land. Report each cell's newest candidate sha256 and outline score, so the one who enters the approvals names the pictures the owner saw.
 
 ## What went wrong before, and what to do
 

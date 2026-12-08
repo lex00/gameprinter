@@ -233,6 +233,7 @@ mod theme_mirror;
 mod theme_ops;
 mod theme_original;
 mod theme_paper;
+mod theme_pending;
 mod theme_picture;
 mod theme_pieces;
 mod theme_play;

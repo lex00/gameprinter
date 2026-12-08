@@ -195,6 +195,11 @@ again with the pose editor alone in it, one window tall: no screens, no
 YOUR TURN, no player and no polling. It is laid out in
 [the pose workspace](#the-pose-workspace).
 
+The pending page (`screen.html?page=pending&look=THEME`) is the same file
+once more with one list in it: what of the theme waits for the owner's
+verdict, the newest group on top. It is laid out in
+[the pending page](#the-pending-page).
+
 A click on a quest log row only opens it: its clips, notes and talk show,
 and nothing goes to the agent. RECORD INTO THIS ROW on the open row makes
 it the row the next recording goes to, and SEND puts the typed words in
@@ -1375,6 +1380,77 @@ The routes read and write the folders the `gp theme element` commands
 do, `GAME/themes/THEME/theme` and `GAME/themes/THEME-src` in the games
 checkout. A theme with no source folder has an empty list.
 
+### The pending page
+
+The pending page shows everything of a theme that waits for the owner's
+verdict on one screen, so they look in one place and answer in words
+(GitHub issue 240, its first slice). Before it, an agent built a sheet
+picture for each batch and opened it in the image viewer: in one session
+that came to over 150 files, several open at once for the same
+character, and the owner could not tell which was newest. The page fills
+by itself and has one live picture per round.
+
+| Address | What it shows |
+|---|---|
+| `?page=pending&look=THEME` | What of the theme waits, the newest group first |
+
+PENDING (`#pending-open`) in the header links to it from the screen page
+and the pose workspace, for the theme the address names or, on the screen
+page, the pictures shown. On the page the header holds SEE IN GAME, POSES,
+PENDING and PROMPTS, and `screen.js` names the game and starts nothing
+else (`body.pending-page`). The page is `mechanic/pending.js`; what it
+decides is in its exported functions, tested in `pending.test.mjs`, which
+`just page-tests` and a cargo test of the server run.
+
+What waits is what `gp theme pending GAME THEME` lists
+([theme-kit.md, "What waits for the owner"](theme-kit.md#what-waits-for-the-owner)):
+the candidates of a pose not approved, of a character's look pose kept
+and not approved, and of an approved pose made after its approval; and
+the candidates of a prompt's element with no approval or made after it.
+The page asks `GET api/pending?look=THEME` when it opens and every 3
+seconds while it is seen, and draws the list again only when the reply
+changed, so a picture a sub-agent makes appears within a few seconds and
+one already shown is not loaded again.
+
+Under one line of counts (`#pending-says`), each group is a panel
+(`section.pend-group`, `data-key` `character:NAME` or `elements`): its
+head says the character, his colour bank, how many poses and when the
+newest picture was made. Each pose is a row, as a column of `gp theme
+pose sheet` is, laid on its side:
+
+- the cell, why it waits (NOT APPROVED, HIS LOOK POSE, NOT APPROVED, or
+  MADE AGAIN SINCE ITS APPROVAL) and OPEN IN THE EDITOR, the pose in the
+  pose workspace;
+- the original at 4 pixels a game pixel on the key colour, labelled
+  `CELL ORIGINAL`;
+- each waiting round, labelled as the owner says it (`FL01 R2`) in 20px
+  letters, with when it was made and its outline score, the picture
+  whole on its ground, and under it the picture at the game's size three
+  times enlarged, pixel for pixel (`canvas.pend-game`);
+- under a round, what an approval's paste would cut, when it is large: the
+  counts in words and the picture of the cut, the figure on grey with the
+  pixels cleared inside it in yellow. Large is 64 pixels or more cleared
+  inside the figure and kept near the ground's colour together, and a
+  two-hundredth of the figure (`theme_pose_sheet::Cut::large`); a few
+  pixels at an edge are the rim the fit smooths anyway;
+- for a pose made again since its approval, the approved picture beside
+  the rounds, labelled `CELL APPROVED (Rn)`, so old and new are side by
+  side.
+
+Beside a character's group stand his approved poses as the game draws
+them now (`aside.pend-context`, from each pose's `thumb.png`), each a link
+to it. An element's row has each waiting round, its output as the
+record's steps built it, and for one approved the picture the theme
+ships.
+
+The page has no buttons but its links: no APPROVE, no notes, no verdict
+marks. The owner says what they see to their agent by the labels, and the
+agent enters it (`gp theme pose approve`, theme-kit.md, "Approvals given
+in words"). It reads only: the route reads the run folder, the theme's
+source folder and the candidates' pictures, and keeps each candidate's
+cut counts in memory by its sha256 and its ground, since the page asks
+every 3 seconds (`crates/gp-cli/src/mechanic/pending.rs`).
+
 ### The pose editor
 
 For a theme whose figures are made by `gp theme generate --enhance` from
@@ -2051,7 +2127,7 @@ page's do not yet.
 | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone |
 | `GET /api/clips/N.measure.json` | A clip's measurements, once `gp mechanic contacts` writes them |
 | `GET /api/live` | The demo as it plays |
-| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace), and with `&remake=new` or `&remake=ID` [its remake panel](#the-remake-panel); `/pose-remake.js` is that panel's module. The query is the page's own: the server reads none of it |
+| `GET /screen.html`, `/screen.js`, `/screen.css`, `/ui.css` | [The screen](#the-screen) and the [shared looks](#shared-looks); with `?page=loop` the loop's page, with `?page=poses&look=THEME[&pose=CELL][&prompts=1]` [the pose workspace](#the-pose-workspace), with `?page=pending&look=THEME` [the pending page](#the-pending-page) (`/pending.js`), and with `&remake=new` or `&remake=ID` [its remake panel](#the-remake-panel); `/pose-remake.js` is that panel's module. The query is the page's own: the server reads none of it |
 | `GET /api/poses?look=THEME` | The theme's poses for the workspace's rail: each with its cell, slot, label, pose, sheet, `approved`, `candidates` (how many), `making` (this server is making it now), `record` (the run keeps a record of it, so the rail lists it with its character) and, for a pose whose record keeps a keep decision, `kept` (`stands` or `fallen`: [a kept pose](#a-kept-pose-and-what-is-built-from-it)); and `run_model`, the model the run's poses are made on, which a pose's own reply carries too. For [the remake panel](#the-remake-panel) each pose has `made_with` (the model of its approved recipe, else of its picked candidate, else of its last) and `anchor_of` (the poses that take their look from it), and the list has `credits`, what the run's newest picture of each model cost |
 | `GET /api/screen`, `POST /api/screen` | The agent's last ask for the screen, what the page shows and each theme's stamp of what the screen draws; the page's report of what it shows |
 | `GET /api/screen/clip?n=N&mechanic=M` | A clip's start and length, for the screen to play it |
@@ -2066,6 +2142,8 @@ page's do not yet.
 | `POST /api/elements/ID/generate?look=THEME` | `{words, models, count}`: keeps the words as the record's own and runs `gp theme element generate --yes` (paid) in the background. 404 for an unknown id; 409 for a record no model made, empty words, an element being made, or a plan with problems |
 | `POST /api/elements/ID/nudge?look=THEME` | `{sha256, by: [DX, DY], scale}`: `gp theme element nudge --write`, the whole nudge kept on the candidate's line and its outputs built again; the reply is the element's. 400 with no candidate named, 409 for a scale or move out of range |
 | `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate |
+| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, and each group's `context` (each approved pose's cell and `thumb.png`). Reads only |
+| `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 

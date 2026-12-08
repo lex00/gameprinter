@@ -594,6 +594,10 @@ pub const TABLE: &[Row] = &[
     r("theme look take", J, Write),
     r("theme look where", J, Write),
     r("theme paint", J, Write),
+    // Reads the poses' records and candidates in the home's theme run and
+    // the element records in the theme's source folder, and lists what
+    // waits for the owner's verdict; writes nothing.
+    r("theme pending", J, Read),
     r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture list", J, Read),
     r("theme picture propose", J, Read),
