@@ -541,11 +541,21 @@ server that passed the game's files on from gp serve:
   page's script heap held 89 MB (the decoded pictures are not in that
   figure).
 
-Not measured: Safari (a script could not drive it on this machine: macOS
-did not let it be controlled) and Firefox, a phone, the browser's whole
-memory at 8x, a play through all 14 rooms. The canvas's 15.7 million
-pixels are under the 16.7 million that Safari on a phone is known to
-allow a canvas, which is no test.
+- Safari 27 on the same Mac, the same day and theme, the page opened
+  through a scratch server that passed gp serve's files and headers on
+  and added a script that measured: the 4096 by 3840 canvas was made and
+  drawn with no error, 2.9 s after the page opened. Over 30 s Safari gave
+  the page 30 frames a second (890 frames, the median 33.3 ms, the
+  longest 110 ms), and gave it the same at 4X (2048 by 1920: 894 frames)
+  and at 2X (1024 by 960: 891 frames). So 8x costs Safari no frames that
+  2x does not, and Safari's limit on a canvas's size is not met. Safari's
+  window was open and visible and did not have the keyboard, the Mac was
+  on mains power, and why Safari gave 30 where Chrome gave 60 was not
+  found: it is the same at every scale.
+
+Not measured: Firefox, a phone, Safari with its window in front and
+played by hand, the browser's whole memory at 8x, a play through all 14
+rooms.
 
 For a check, the model's page says what it holds: `__gp.rooms()` (the
 rooms kept, those being painted, and each painting's times), `__gp.artScale`
