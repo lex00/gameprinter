@@ -1474,10 +1474,6 @@ $("pose-search").addEventListener("input", () => {
   if ($("pose-search").value.trim()) { elements.unfoldAll($("pose-list")); searchRail(); }
   else { $("pose-search-says").textContent = ""; drawRail(); }
 });
-if (POSE_PAGE) {
-  window.addEventListener("popstate", () => void route());
-  void route();
-}
 $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
   const models = ticked();
@@ -1548,3 +1544,11 @@ $("pose-remake-open").addEventListener("click", () => { if (open) void visit(ope
 // Room pieces and other pictures (pose-elements.js): the theme's element
 // records, in the rail and in a panel of their own.
 elements.init({ theme, route: () => route(), relist: () => list() });
+
+// The first route, after every module above has what it uses from this
+// one: a page opened at &prompts=1 goes straight to the PROMPTS list
+// (pose-layers.js), which reads what layers.init gave it.
+if (POSE_PAGE) {
+  window.addEventListener("popstate", () => void route());
+  void route();
+}
