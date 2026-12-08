@@ -66,6 +66,9 @@ pub(crate) struct Refit<'a> {
     pub theme_dir: Option<&'a Path>,
     /// The theme's source folder, in place of GAME/themes/THEME-src.
     pub src: Option<&'a Path>,
+    /// The approved poses to fit, by cell; empty for every one. A pose not
+    /// named keeps the pictures the theme has.
+    pub only: &'a [String],
     pub dry_run: bool,
 }
 
@@ -822,6 +825,8 @@ struct Stays {
     fitted: BTreeSet<String>,
     /// The approved poses not fitted, with why.
     left: BTreeMap<String, String>,
+    /// The approved poses `--only` left out.
+    skipped: BTreeSet<String>,
     /// By an output's file: its element record and why it stays.
     records: BTreeMap<String, (String, String)>,
 }
@@ -893,6 +898,7 @@ impl Stays {
                 .and_then(|s| s.split_whitespace().next())
                 .map(str::to_owned),
             fitted: BTreeSet::new(),
+            skipped: BTreeSet::new(),
             left: BTreeMap::new(),
             records: BTreeMap::new(),
         }
@@ -926,6 +932,8 @@ impl Stays {
             };
             let kind = if self.left.contains_key(cell) {
                 "its pose is approved and could not be fitted"
+            } else if self.skipped.contains(cell) {
+                "its pose is approved and --only did not name it"
             } else if self.fitted.contains(cell) {
                 "its pose was fitted and did not write this file: the theme draws the picture from a file of its own, or another pose owns it"
             } else {
@@ -1099,7 +1107,25 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     let art = fs::read_to_string(src_theme.join("art.txt"))
         .with_context(|| format!("reading {}", src_theme.join("art.txt").display()))?;
     let old = scale_of(&art);
-    let (todo, left) = poses(&p.run)?;
+    let (mut todo, mut left) = poses(&p.run)?;
+    // With --only, the poses named and no other; a name that is no
+    // approved pose is refused before anything is written.
+    let mut skipped: BTreeSet<String> = BTreeSet::new();
+    if !a.only.is_empty() {
+        for c in a.only {
+            if !todo.iter().any(|t| &t.cell == c) && !left.iter().any(|(l, _)| l == c) {
+                bail!("--only {c}: the run has no approved pose of that name. Nothing was written");
+            }
+        }
+        skipped = todo
+            .iter()
+            .map(|t| t.cell.clone())
+            .chain(left.iter().map(|(c, _)| c.clone()))
+            .filter(|c| !a.only.contains(c))
+            .collect();
+        todo.retain(|t| a.only.contains(&t.cell));
+        left.retain(|(c, _)| a.only.contains(c));
+    }
     let (_, banks) = crate::mechanic::server::approve_target(paths, a.game, a.theme);
     // The bank the theme's record has the pose under, so its file names
     // and lines are the theme's. A pose the record says nothing of takes
@@ -1215,7 +1241,6 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     let manifest = crate::theme_sheet::Manifest::load(&sheets)?;
     let run_cells = p.run.join("sheets").join("cells");
     let mut fitted_poses: Vec<(String, u64)> = Vec::new();
-    let mut left = left;
     let mut enlarged: BTreeSet<String> = BTreeSet::new();
     for (i, t) in todo.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -1322,6 +1347,7 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     let mut stays = Stays::read(&out_theme, &p.run);
     stays.fitted = fitted_poses.iter().map(|(c, _)| c.clone()).collect();
     stays.left = left.iter().cloned().collect();
+    stays.skipped.clone_from(&skipped);
     stays.records.clone_from(&e.left);
     let mut list = format!(
         "{LIST_FORMAT}\n# gp theme refit {} {} --scale {}: each picture of this theme, fitted from an approved\n# pose's picked picture at scale {}, built again from its element record at that scale, or\n# stayed as the theme had it, with why. Sizes are the files' own, in pixels.\nscale {} to {}\n",
@@ -1389,6 +1415,14 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     );
     for (cell, w) in &left {
         let _ = writeln!(text, "  {cell} not fitted: {w}");
+    }
+    if !skipped.is_empty() {
+        let _ = writeln!(
+            text,
+            "{} approved pose{} --only did not name: the theme's pictures of them stayed",
+            skipped.len(),
+            if skipped.len() == 1 { "" } else { "s" }
+        );
     }
     let _ = writeln!(
         text,

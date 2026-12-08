@@ -144,6 +144,21 @@ fn enhanced(sheets: &Path, cell: &str) -> bool {
     enhanced_record(sheets, cell).is_file()
 }
 
+/// A cell cut from its sheet with its ground clear. A cell an enhance run
+/// pasted holds its figure, cleared of its own ground by the paste, on the
+/// sheet's key itself, so only that key is cleared
+/// ([`crate::theme_fit::clear_pasted`]); any other cell is a model's
+/// drawing on a key of its own shade ([`clear_background`]). The second
+/// walked in from the cell's ground through the pink and purple of a
+/// pasted figure (GitHub issue 237).
+fn cell_cleared(sheets: &Path, cell: &str, cut: &Rgba) -> Rgba {
+    if enhanced(sheets, cell) {
+        crate::theme_fit::clear_pasted(cut)
+    } else {
+        clear_background(cut)
+    }
+}
+
 /// How `gp theme fit --large` fits a picture (`--fit`), written for each
 /// in made-from.txt as `fit WAY NAME...`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -2201,7 +2216,7 @@ fn fit_large_locked(
             // A figure's pose drawn whole: placed by its parts' bodies,
             // then cut at their seams, each picture once.
             if !c.parts.is_empty() {
-                let src = clear_background(&crate::theme_sheet::crop(&img, c.rect));
+                let src = cell_cleared(sheets, &c.cell, &crate::theme_sheet::crop(&img, c.rect));
                 let box_at = [
                     f64::from(c.body[0]) - f64::from(c.rect[0]),
                     f64::from(c.body[1]) - f64::from(c.rect[1]),
@@ -2446,7 +2461,7 @@ fn fit_large_locked(
             let cut = crate::theme_sheet::crop(&img, c.rect);
             let src = match letter {
                 Some(l) => l.clear(&cut),
-                None => clear_background(&cut),
+                None => cell_cleared(sheets, &c.cell, &cut),
             };
             let box_at = [
                 f64::from(c.body[0]) - f64::from(c.rect[0]),

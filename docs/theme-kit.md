@@ -389,6 +389,8 @@ gp theme refit tapper last-call --scale 8 -o ~/.gameprinter/work/themes/last-cal
 
 `--dry-run` lists each approved pose with its picture's sha256 and its bank, the records that would be built again, and writes nothing.
 
+`--only CELL,...` fits those approved poses alone; every other pose keeps the pictures the theme has, and the list says so for each (`its pose is approved and --only did not name it`). A name that is no approved pose of the run is refused with nothing written. With the theme's own scale the command is how poses approved before a change to the paste or the fit are brought through it again: `fitted` in the list is each picture whose bytes changed, so a refit by the build that made the theme lists none. A recolour of a pose for another bank that the theme's own script makes from the fitted picture is not one of the pose's pictures: it stays as copied, and the theme's script makes it again.
+
 What it leaves for later: a picture a script step makes (the script counts in its own pixels), a room and its pieces, and a pose that is not approved. Each is in the list with its reason. A FOLDER under `$GP_HOME/work/themes/` is in the page's PICTURES picker by its folder's name on the next load, with no publish (`screen.html?pictures=NAME&view=solo`): the page finds the theme copies again on every request. A FOLDER anywhere else is staged with `gp theme look stage`, which puts it under its package's name, the theme's own, in place of the theme's copy until `--off`.
 
 An approval made after the theme is at the new scale fits at it: APPROVE and `gp theme pose approve` run the fit with no `--scale`, and the fit reads the `scale` line of the theme it writes. Where the pose's sheet is drawn at fewer pixels a game pixel than the theme, the approval fits from a larger copy of that sheet in a temporary folder with the candidate pasted whole (`theme_refit::sheets_at_scale`), as the refit does, so the picture keeps its detail. The run's own sheet still gets the candidate at the sheet's size, the theme's record still names the run's sheets, and the run keeps the make-again list.
@@ -912,6 +914,27 @@ A pose can say where its figure is: `figure_box = [x, y, w, h]` in its record (`
 | The outline score | Measured inside the box, in the piece and in the result (`figure_region`): an object the result rightly leaves out no longer counts against it |
 
 The tests are `theme_generate::tests::a_pose_with_a_figure_box_stands_its_figure_on_the_boxs_bottom_row` (a made-up piece three tiles tall, results with the figure drawn 3% high and 3% short; without the box the paste is byte for byte the point for point one), `a_pose_with_a_figure_box_has_its_outline_cut_and_scored_inside_the_box`, `pose::tests::a_poses_figure_box_is_kept_in_its_record_and_locked_with_it` and `mechanic::server::tests::a_poses_figure_box_is_set_from_the_page_and_approve_places_by_it`. The box does not change what `gp theme fit --large` cuts from the cell, and it is not used for a part sent alone with `--part-box` or for a frame cut with `--slices`.
+
+### What the paste clears
+
+A pose's result comes back on a flat ground: magenta, or its character's `ground` (green, blue, cyan or yellow, for a character whose own colours are near magenta). The paste cuts that ground away before the figure goes into its cell (`theme_fit::clear_ground`, called by `theme_generate::paste` with the ground the pose was sent on; `paste_of` reads it from the character each time). GitHub issue 237 has what it was before.
+
+| Step | What |
+|---|---|
+| Ground's colour | The mean of the edge pixels near the edge's commonest colour, among the edge pixels near the ground the pose was sent on when a twentieth of the edge or more is near it. A model paints the ground in a shade of its own, so the colour is read from the picture; a candidate made before its character's ground was changed is cut by the ground it has |
+| Flood | From the edges, through every pixel within 40 (RGB distance) of that colour, and through a ground that shades off (a lighter corner): a pixel within 100 of it and within 12 of the ground pixel it is reached from |
+| Pockets | Ground the figure shuts in (between an arm and the body, through a racket's strings), which the flood doesn't reach: a patch of 8 joined pixels or more within 56 of the ground whose middle pixel is within 50 of it, half of which are within 12 of the patch's own middle colour, and whose middle colour's strongest channel is no more than 8 under the ground's. A patch that fails one of the three stays as the figure's own |
+| Rim | The soft edge between the figure and the cleared ground, by `theme_ops::strip_rim`, as before |
+
+Nothing is cleared by hue. Until 2026-12-08 every pixel of strong red and blue over a weak green was cleared wherever it was, whatever the ground. That was added for magenta left in pockets (the owner, 2026-11-29), and it took the lighter skin of a pink-purple figure sent on green and the pinks of a purple hat on magenta, while the green pockets of the first stayed. The pocket's numbers were set on the 290 picked pictures of one theme: its pockets had their middle 33 to 49 from the ground round the figure, nine tenths of their pixels flat, and were at most 6 dimmer; a purple hat's rim light had its middle 46 to 55 away, and each patch of it failed on distance, evenness or brightness. On those 290 the old rule took 1,562,798 pixels by hue; the new one clears 939,352 in pockets and keeps 9,077 pixels in patches near the ground's colour, 3,573 of them one hat's rim light.
+
+`gp theme fit --large` cuts a pasted cell from its sheet by the sheet's key itself and nothing else (`theme_fit::clear_pasted`, for a cell with an enhance record). It used the sheet fit's flood over key-like pixels, which walks from the cell's ground into a pink figure wherever its dark outline has a gap.
+
+`gp theme pose sheet` shows a candidate whole on its ground, so it says what an approval's paste would cut: for each candidate, in its JSON, `paste` with `ground`, `figure`, `pockets`, `pocket_share` and `ground_left`, and a line for each candidate with pixels cleared inside the figure or ground-coloured pixels kept. A large count of the first on a figure with no gap in it means the figure holds the ground's colour: give the character another `ground`. A count of the second is where to look for ground showing.
+
+Poses approved before a change to the paste are brought through it with `gp theme refit GAME THEME --scale N -o FOLDER` at the theme's own scale ("A theme at another scale"), with `--only CELL,...` for some of them. No approval is entered and no pose record changes.
+
+The tests are `theme_fit::tests::a_made_pictures_ground_is_cleared_by_its_own_colour_and_in_its_pockets`, `a_pocket_is_flat_bright_and_near_the_ground_and_the_figures_pinks_stay`, `a_pasted_cell_loses_the_key_itself_and_no_pink_of_the_figure`, `theme_generate::tests::the_paste_clears_the_poses_own_ground_and_keeps_a_pink_figure` and `theme_pose_sheet::tests::the_sheet_says_what_the_paste_cuts_from_a_candidate`.
 
 ### Pruning old candidates
 

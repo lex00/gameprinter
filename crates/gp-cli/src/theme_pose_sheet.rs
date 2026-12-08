@@ -39,6 +39,44 @@ struct Column {
     /// With `--banks`: the colour bank the original is drawn in, and
     /// whether it is the pose's own.
     bank: Option<(u8, bool)>,
+    /// What the paste clears of the candidate, as an approval would.
+    cut: Option<Cut>,
+}
+
+/// What the paste makes of a candidate (`theme_fit::clear_ground`, on the
+/// ground its character is sent on): the counts a person reads before
+/// approving, since the sheet shows the candidate whole on its ground and
+/// an approval fits it with the ground cut away.
+#[derive(Clone, Copy)]
+struct Cut {
+    ground: Option<[u8; 3]>,
+    /// The figure's pixels after the cut.
+    figure: usize,
+    /// Pixels inside the figure cleared as ground it shuts in: holes in
+    /// the fitted picture when they were the figure's own colour.
+    pockets: usize,
+    /// Pixels near the ground's colour kept as the figure's own: the
+    /// ground's colour in the fitted picture when they were ground.
+    left: usize,
+}
+
+impl Cut {
+    fn of(run: &Path, cell: &str, candidate: &Rgba) -> Self {
+        let sent = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
+        let g = crate::theme_fit::clear_ground(candidate, Some(sent));
+        Cut {
+            ground: g.ground,
+            figure: g.figure,
+            pockets: g.pockets,
+            left: g.left,
+        }
+    }
+
+    /// The share of the figure and its pockets that the pockets are, in
+    /// hundredths of a percent.
+    fn pocket_share(self) -> u64 {
+        (self.pockets as u64 * 10_000) / (self.figure + self.pockets).max(1) as u64
+    }
 }
 
 /// A picture over flat magenta, every pixel opaque.
@@ -160,6 +198,7 @@ fn bank_columns(run: &Path, cells: &[String], ctx: &editor::BankCtx) -> Result<V
                 original: on_key(&img),
                 candidate: None,
                 bank: shown.first().map(|k| (*k, true)),
+                cut: None,
             });
             continue;
         }
@@ -170,6 +209,7 @@ fn bank_columns(run: &Path, cells: &[String], ctx: &editor::BankCtx) -> Result<V
                 original: on_key(&img),
                 candidate: None,
                 bank: Some((k, own == Some(k))),
+                cut: None,
             });
         }
     }
@@ -224,7 +264,7 @@ pub(crate) fn sheet_with(
             .filter(|c| !c.pruned)
             .filter_map(|c| {
                 let img = Rgba::load(&pose::picture(run, cell, &c.sha256)).ok()?;
-                Some((c, on_key(&img)))
+                Some((c, img))
             })
             .collect();
         if !all {
@@ -236,13 +276,15 @@ pub(crate) fn sheet_with(
                 original: original.clone(),
                 candidate: None,
                 bank: None,
+                cut: None,
             });
         }
-        for c in with {
+        for (c, img) in with {
             columns.push(Column {
                 cell: cell.clone(),
                 original: original.clone(),
-                candidate: Some(c),
+                cut: Some(Cut::of(run, cell, &img)),
+                candidate: Some((c, on_key(&img))),
                 bank: None,
             });
         }
@@ -307,6 +349,15 @@ pub(crate) fn sheet_with(
             col["outline"] = json!(k.outline);
             col["game_size"] = json!([small.width, small.height]);
             col["at_game_size"] = json!([x, y_game, shown.width, shown.height]);
+            if let Some(cut) = c.cut {
+                col["paste"] = json!({
+                    "ground": cut.ground,
+                    "figure": cut.figure,
+                    "pockets": cut.pockets,
+                    "pocket_share": cut.pocket_share() as f64 / 10_000.0,
+                    "ground_left": cut.left,
+                });
+            }
         }
         said.push(col);
     }
@@ -314,6 +365,49 @@ pub(crate) fn sheet_with(
         out,
         json!({"size": [w, h], "cells": cells, "columns": said}),
     ))
+}
+
+/// What an approval's paste would cut from each candidate, in words: the
+/// sheet shows a candidate whole on its ground, so the holes an approval
+/// would make and the ground it would leave are said, by cell. Empty when
+/// no candidate has either.
+fn cuts_said(v: &Value) -> String {
+    let mut cuts = String::new();
+    for c in v["columns"].as_array().into_iter().flatten() {
+        let (pockets, left) = (
+            c["paste"]["pockets"].as_u64().unwrap_or(0),
+            c["paste"]["ground_left"].as_u64().unwrap_or(0),
+        );
+        if pockets == 0 && left == 0 {
+            continue;
+        }
+        let mut said = Vec::new();
+        if pockets > 0 {
+            said.push(format!(
+                "{pockets} pixels inside the figure are cleared as ground it shuts in ({:.1}% of it)",
+                c["paste"]["pocket_share"].as_f64().unwrap_or(0.0) * 100.0
+            ));
+        }
+        if left > 0 {
+            said.push(format!(
+                "{left} pixels near the ground's colour stay as the figure's own"
+            ));
+        }
+        cuts.push_str(&format!(
+            "  {} R{}: {}\n",
+            c["cell"].as_str().unwrap_or(""),
+            c["round"].as_u64().unwrap_or(0),
+            said.join("; ")
+        ));
+    }
+    if cuts.is_empty() {
+        return cuts;
+    }
+    let mut text = String::from(
+        "the cut an approval makes, where it takes or leaves something inside the figure (holes if what is cleared was the figure's colour, ground showing if what stays was ground; a ground of another colour for the character, `ground` in its record, parts them):\n",
+    );
+    text.push_str(&cuts);
+    text
 }
 
 /// `gp theme pose sheet`.
@@ -366,6 +460,9 @@ pub(crate) fn run(
     } else if !without.is_empty() {
         text.push_str(&format!("no candidate yet: {}\n", without.join(", ")));
     }
+    if !banks {
+        text.push_str(&cuts_said(&v));
+    }
     v["out"] = json!(out);
     v["run"] = json!(run);
     Ok(Outcome::ok(v, text))
@@ -392,6 +489,59 @@ mod tests {
             refs: vec!["orig".into()],
         };
         pose::add_candidate(run, cell, &f, &made).unwrap().sha256
+    }
+
+    /// The sheet says what an approval's paste would cut from a candidate:
+    /// the pixels cleared inside the figure and the ground-coloured ones
+    /// kept, by cell (GitHub issue 237).
+    #[test]
+    fn the_sheet_says_what_the_paste_cuts_from_a_candidate() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        std::fs::create_dir_all(pose::original_path(&run, "Y01").parent().unwrap()).unwrap();
+        std::fs::write(
+            pose::original_path(&run, "Y01"),
+            figure([9, 9, 9, 255], 64, 64).png(),
+        )
+        .unwrap();
+        // A dark figure on magenta with a pocket of the ground in it and a
+        // dimmer pink patch of its own.
+        let mut img = figure([249, 47, 239, 255], 64, 64);
+        for y in 8..56 {
+            for x in 8..56 {
+                let c = if (16..24).contains(&x) && (16..24).contains(&y) {
+                    [247, 66, 208, 255]
+                } else if (32..40).contains(&x) && (16..24).contains(&y) {
+                    [228, 60, 215, 255]
+                } else {
+                    [40, 30, 90, 255]
+                };
+                img.set(x, y, c);
+            }
+        }
+        let f = d.path().join("made.png");
+        std::fs::write(&f, img.png()).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Draw the guest.",
+            refs: vec!["orig".into()],
+        };
+        pose::add_candidate(&run, "Y01", &f, &made).unwrap();
+        let (_, v) = sheet_with(&run, &["Y01".to_owned()], None, false, None, false).unwrap();
+        let paste = &v["columns"][0]["paste"];
+        let said = cuts_said(&v);
+        assert_eq!(paste["ground"], json!([249, 47, 239]));
+        assert_eq!(paste["figure"], json!(48 * 48 - 64));
+        assert_eq!(paste["pockets"], json!(64));
+        assert_eq!(paste["ground_left"], json!(64));
+        assert!(
+            said.contains(
+                "Y01 R1: 64 pixels inside the figure are cleared as ground it shuts in (2.8% of it); 64 pixels near the ground's colour stay as the figure's own"
+            ),
+            "{said}"
+        );
     }
 
     /// The sheet is one column a pose, each with the original over its

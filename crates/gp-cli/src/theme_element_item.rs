@@ -2801,6 +2801,7 @@ pub(crate) mod tests {
                     clear: None,
                     fit_to: Some(fit_to),
                     figure: true,
+                    ground: None,
                 },
             )
             .unwrap();

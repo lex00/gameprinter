@@ -122,6 +122,302 @@ pub fn clear_background(img: &Rgba) -> Rgba {
     flood_from_edges(img, |p| near_color(p, bg, 40))
 }
 
+/// A cell a paste filled (`theme_generate::paste`), cut from its sheet,
+/// with its ground clear. The paste wrote the sheet's key itself round a
+/// figure whose own ground it had cleared already, so only the key itself
+/// is ground here, wherever it is; a picture with alpha keeps it. No flood
+/// over key-like pixels as [`clear_background`] makes for a sheet a model
+/// drew: that one walks in from the cell's ground through a pink or purple
+/// figure wherever its dark outline has a gap.
+pub fn clear_pasted(img: &Rgba) -> Rgba {
+    let mut out = img.clone();
+    for p in &mut out.pixels {
+        if p[3] < 128 || is_exact_key(*p) {
+            *p = [0; 4];
+        } else {
+            p[3] = 255;
+        }
+    }
+    out
+}
+
+/// How near the ground's colour (the distance in RGB) a pixel of a made
+/// picture is ground to the flood from the edges.
+pub const GROUND_NEAR: i32 = 40;
+/// The flood also follows a ground that shades off (a model's lighter
+/// corner): through a pixel this near the ground's colour that is within
+/// [`GROUND_STEP`] of the ground pixel beside it.
+const GROUND_FAR: i32 = 100;
+const GROUND_STEP: i32 = 12;
+/// A pocket is ground shut in by the figure, which a model paints flat
+/// and in a shade a little off the ground round the figure: a patch of
+/// [`POCKET_LEAST`] joined pixels or more within [`POCKET_NEAR`] of the
+/// ground, whose middle pixel (by its distance) is within [`POCKET_MID`]
+/// of it, half of which or more are within [`POCKET_FLAT`] of the patch's
+/// own middle colour, and whose middle colour is as bright as the ground
+/// (its strongest channel no more than [`POCKET_DIM`] under the
+/// ground's). A patch that fails one of the three is the figure's: a
+/// highlight that runs towards the ground's colour.
+///
+/// The numbers were set on 290 picked pictures of one theme
+/// (2026-12-08). The grounds shut in a racket's strings, a safety pin and
+/// between an arm and a ball had their middle 33 to 49 from the ground
+/// round the figure, nine tenths of their pixels flat, and were at most 6
+/// dimmer than it. The rim light on a purple hat on magenta had its
+/// middle 46 to 55 away, and each patch of it was either further than 49,
+/// uneven or 13 dimmer and more.
+pub const POCKET_NEAR: i32 = 56;
+const POCKET_MID: i32 = 50;
+const POCKET_FLAT: i32 = 12;
+const POCKET_DIM: u8 = 8;
+const POCKET_LEAST: usize = 8;
+/// How near the ground a pose was sent on an edge pixel is one of that
+/// ground's, and the share of the edge that must be for the picture to be
+/// on it.
+const SENT_NEAR: i32 = 110;
+
+/// A made picture with its ground cleared ([`clear_ground`]), and what was
+/// cleared.
+#[derive(Debug, Clone)]
+pub struct Grounded {
+    pub img: Rgba,
+    /// The ground's colour as the picture has it; None for a picture with
+    /// alpha of its own, or with no edge.
+    pub ground: Option<[u8; 3]>,
+    /// The pixels left: the figure.
+    pub figure: usize,
+    /// The pixels cleared in pockets, ground the flood from the edges
+    /// didn't reach.
+    pub pockets: usize,
+    /// The pixels of the figure within [`POCKET_NEAR`] of the ground, in
+    /// patches large enough for a pocket that were kept as the figure's
+    /// own: where to look when ground shows in a fitted picture.
+    pub left: usize,
+}
+
+/// A made picture (a pose's candidate, as the model returned it) with its
+/// ground clear. `sent` is the colour of the ground it was sent on, when
+/// that is known; the ground is found in the picture itself, since a model
+/// paints the ground in a shade of its own:
+///
+/// 1. A picture with alpha of its own keeps it ([`clear_background`]).
+/// 2. The ground's colour is the commonest colour of the picture's edge
+///    among the edge pixels near `sent`, when a twentieth of the edge or
+///    more is near it; else the commonest colour of the edge.
+/// 3. A flood from the edges clears every pixel within [`GROUND_NEAR`] of
+///    that colour, following a ground that shades off.
+/// 4. Ground the figure shuts in is cleared wherever it is: each pocket
+///    ([`POCKET_NEAR`]).
+///
+/// It takes the ground's colour and its near neighbours and nothing by
+/// hue, so a pink or purple figure on magenta keeps its pinks, and one on
+/// green loses nothing to a rule about magenta. The soft rim between the
+/// figure and the cleared ground is the caller's
+/// (`theme_ops::strip_rim`, with [`Grounded::ground`]).
+pub fn clear_ground(img: &Rgba, sent: Option<[u8; 3]>) -> Grounded {
+    let count = |g: &Rgba| g.pixels.iter().filter(|p| p[3] >= 128).count();
+    if img.pixels.iter().any(|p| p[3] < 128) {
+        let out = clear_background(img);
+        return Grounded {
+            figure: count(&out),
+            img: out,
+            ground: None,
+            pockets: 0,
+            left: 0,
+        };
+    }
+    let Some(bg) = ground_color(img, sent) else {
+        return Grounded {
+            img: img.clone(),
+            ground: None,
+            figure: img.pixels.len(),
+            pockets: 0,
+            left: 0,
+        };
+    };
+    let (w, h) = (img.width, img.height);
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    let near = |p: [u8; 4], tol: i32| near_color(p, bg, tol);
+    let mut out = img.clone();
+    // The flood: from each edge pixel that is ground, to a neighbour that
+    // is ground, or nearly and close to the pixel it is reached from.
+    let mut gone = vec![false; img.pixels.len()];
+    let mut stack: Vec<(u32, u32)> = edge_of(img)
+        .into_iter()
+        .filter(|(x, y)| near(img.get(*x, *y), GROUND_NEAR))
+        .collect();
+    for (x, y) in &stack {
+        gone[at(*x, *y)] = true;
+    }
+    while let Some((x, y)) = stack.pop() {
+        let from = img.get(x, y);
+        let mut to = |nx: u32, ny: u32| {
+            let i = at(nx, ny);
+            if gone[i] {
+                return;
+            }
+            let p = img.get(nx, ny);
+            if near(p, GROUND_NEAR)
+                || (near(p, GROUND_FAR) && near_color(p, [from[0], from[1], from[2]], GROUND_STEP))
+            {
+                gone[i] = true;
+                stack.push((nx, ny));
+            }
+        };
+        if x > 0 {
+            to(x - 1, y);
+        }
+        if y > 0 {
+            to(x, y - 1);
+        }
+        if x + 1 < w {
+            to(x + 1, y);
+        }
+        if y + 1 < h {
+            to(x, y + 1);
+        }
+    }
+    // The pockets: each joined patch near the ground's colour that the
+    // flood didn't reach.
+    let mut seen = gone.clone();
+    let (mut pockets, mut left) = (0, 0);
+    for y0 in 0..h {
+        for x0 in 0..w {
+            if seen[at(x0, y0)] || !near(img.get(x0, y0), POCKET_NEAR) {
+                continue;
+            }
+            let mut patch = vec![(x0, y0)];
+            seen[at(x0, y0)] = true;
+            let mut k = 0;
+            while k < patch.len() {
+                let (x, y) = patch[k];
+                k += 1;
+                let mut to = |nx: u32, ny: u32| {
+                    let i = at(nx, ny);
+                    if !seen[i] && near(img.get(nx, ny), POCKET_NEAR) {
+                        seen[i] = true;
+                        patch.push((nx, ny));
+                    }
+                };
+                if x > 0 {
+                    to(x - 1, y);
+                }
+                if y > 0 {
+                    to(x, y - 1);
+                }
+                if x + 1 < w {
+                    to(x + 1, y);
+                }
+                if y + 1 < h {
+                    to(x, y + 1);
+                }
+            }
+            if patch.len() < POCKET_LEAST {
+                continue;
+            }
+            if is_pocket(img, &patch, bg) {
+                pockets += patch.len();
+                for (x, y) in patch {
+                    gone[at(x, y)] = true;
+                }
+            } else {
+                left += patch.len();
+            }
+        }
+    }
+    for (p, g) in out.pixels.iter_mut().zip(&gone) {
+        if *g {
+            *p = [0; 4];
+        } else {
+            p[3] = 255;
+        }
+    }
+    Grounded {
+        figure: gone.iter().filter(|g| !**g).count(),
+        img: out,
+        ground: Some(bg),
+        pockets,
+        left,
+    }
+}
+
+/// Whether a patch of pixels near the ground's colour is a pocket of it
+/// ([`POCKET_NEAR`]).
+fn is_pocket(img: &Rgba, patch: &[(u32, u32)], bg: [u8; 3]) -> bool {
+    let mid = patch.len() / 2;
+    let mut far: Vec<i32> = patch
+        .iter()
+        .map(|(x, y)| {
+            let p = img.get(*x, *y);
+            (0..3)
+                .map(|k| (i32::from(p[k]) - i32::from(bg[k])).pow(2))
+                .sum()
+        })
+        .collect();
+    far.sort_unstable();
+    if far[mid] >= POCKET_MID * POCKET_MID {
+        return false;
+    }
+    let mut own = [0u8; 3];
+    for (k, o) in own.iter_mut().enumerate() {
+        let mut c: Vec<u8> = patch.iter().map(|(x, y)| img.get(*x, *y)[k]).collect();
+        c.sort_unstable();
+        *o = c[mid];
+    }
+    let strongest = |c: [u8; 3]| c[0].max(c[1]).max(c[2]);
+    if strongest(own).saturating_add(POCKET_DIM) < strongest(bg) {
+        return false;
+    }
+    let flat = patch
+        .iter()
+        .filter(|(x, y)| near_color(img.get(*x, *y), own, POCKET_FLAT))
+        .count();
+    flat * 2 >= patch.len()
+}
+
+/// The ground's colour in a made picture: the mean of the edge pixels
+/// within [`GROUND_NEAR`] of the edge's commonest colour, taken among the
+/// edge pixels near `sent` when enough of the edge is.
+fn ground_color(img: &Rgba, sent: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    let edge: Vec<[u8; 4]> = edge_of(img)
+        .into_iter()
+        .map(|(x, y)| img.get(x, y))
+        .collect();
+    let mode = |of: &[[u8; 4]]| -> Option<[u8; 3]> {
+        let mut count: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+        for p in of {
+            *count
+                .entry([p[0] & 0xF0, p[1] & 0xF0, p[2] & 0xF0])
+                .or_default() += 1;
+        }
+        let (bg, _) = count.into_iter().max_by_key(|(_, n)| *n)?;
+        Some(bg.map(|c| c + 8))
+    };
+    let on_sent: Vec<[u8; 4]> = sent.map_or_else(Vec::new, |s| {
+        edge.iter()
+            .copied()
+            .filter(|p| near_color(*p, s, SENT_NEAR))
+            .collect()
+    });
+    let rough = if on_sent.len() * 20 >= edge.len().max(1) {
+        mode(&on_sent)?
+    } else {
+        mode(&edge)?
+    };
+    let mut sum = [0u64; 3];
+    let mut n = 0u64;
+    for p in edge.iter().filter(|p| near_color(**p, rough, GROUND_NEAR)) {
+        for k in 0..3 {
+            sum[k] += u64::from(p[k]);
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return Some(rough);
+    }
+    Some([(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8])
+}
+
 /// The pixels on a picture's edge.
 fn edge_of(img: &Rgba) -> Vec<(u32, u32)> {
     let (w, h) = (img.width, img.height);
@@ -719,6 +1015,137 @@ pub fn fit_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fill(img: &mut Rgba, at: (u32, u32), size: (u32, u32), c: [u8; 4]) {
+        for y in at.1..at.1 + size.1 {
+            for x in at.0..at.0 + size.0 {
+                img.set(x, y, c);
+            }
+        }
+    }
+
+    fn solid(img: &Rgba, at: (u32, u32), size: (u32, u32)) -> usize {
+        let mut n = 0;
+        for y in at.1..at.1 + size.1 {
+            for x in at.0..at.0 + size.0 {
+                n += usize::from(img.get(x, y)[3] >= 128);
+            }
+        }
+        n
+    }
+
+    /// GitHub issue 237. A figure of strong red and blue over a weak green
+    /// (what the paste cleared by hue until 2026-12-08) on a green ground:
+    /// the ground goes by its own colour, from the edges and in the pocket
+    /// the figure shuts in, and the figure keeps every pixel.
+    #[test]
+    fn a_made_pictures_ground_is_cleared_by_its_own_colour_and_in_its_pockets() {
+        const GREEN: [u8; 4] = [56, 232, 40, 255];
+        const PINK: [u8; 4] = [200, 90, 210, 255];
+        let mut img = Rgba::new(64, 64);
+        img.pixels.fill(GREEN);
+        fill(&mut img, (10, 10), (40, 40), [20, 10, 30, 255]);
+        fill(&mut img, (12, 12), (36, 36), PINK);
+        // The pocket, in a shade a little off the ground's.
+        fill(&mut img, (20, 20), (6, 6), [70, 225, 50, 255]);
+        let got = clear_ground(&img, Some([0, 255, 0]));
+        assert_eq!(got.ground, Some([56, 232, 40]));
+        assert_eq!((got.pockets, got.left), (36, 0));
+        assert_eq!(got.figure, 40 * 40 - 36);
+        assert_eq!(solid(&got.img, (0, 0), (64, 10)), 0);
+        assert_eq!(solid(&got.img, (20, 20), (6, 6)), 0);
+        assert_eq!(got.img.get(12, 12), PINK);
+        assert_eq!(got.img.get(30, 40), PINK);
+        // The flood alone, as it was, leaves the pocket.
+        assert_eq!(solid(&clear_background(&img), (20, 20), (6, 6)), 36);
+        // With no ground said, or one the picture is not on, the ground is
+        // the edge's commonest colour.
+        for sent in [None, Some([255, 0, 255])] {
+            let same = clear_ground(&img, sent);
+            assert_eq!(same.img.png(), got.img.png(), "{sent:?}");
+        }
+        // A ground that shades off towards a corner is followed.
+        let mut shaded = img.clone();
+        for x in 0..30 {
+            for y in 0..8 {
+                let k = (30 - x) as u8;
+                shaded.set(x, y, [56 + 2 * k, 232, 40 + 2 * k, 255]);
+            }
+        }
+        assert!(!near_color(shaded.get(0, 0), [56, 232, 40], GROUND_NEAR));
+        let got = clear_ground(&shaded, Some([0, 255, 0]));
+        assert_eq!(solid(&got.img, (0, 0), (64, 10)), 0);
+        assert_eq!(got.figure, 40 * 40 - 36);
+        // A picture with alpha of its own keeps it, and nothing else goes.
+        let mut cut = img.clone();
+        fill(&mut cut, (0, 0), (64, 10), [0; 4]);
+        let got = clear_ground(&cut, Some([0, 255, 0]));
+        assert_eq!(got.ground, None);
+        assert_eq!(solid(&got.img, (20, 20), (6, 6)), 36);
+        assert_eq!(solid(&got.img, (0, 10), (10, 54)), 10 * 54);
+    }
+
+    /// On magenta, a pocket is a flat patch as bright as the ground and
+    /// near it; the figure's own pinks stay: a purple of the key's hue, a
+    /// patch too far from the ground, a dimmer one and an uneven one.
+    #[test]
+    fn a_pocket_is_flat_bright_and_near_the_ground_and_the_figures_pinks_stay() {
+        const GROUND: [u8; 4] = [249, 47, 239, 255];
+        const PURPLE: [u8; 4] = [192, 51, 149, 255];
+        let mut img = Rgba::new(96, 64);
+        img.pixels.fill(GROUND);
+        fill(&mut img, (8, 8), (80, 48), [30, 10, 30, 255]);
+        fill(&mut img, (10, 10), (76, 44), PURPLE);
+        // A pocket in the shade a model paints one in.
+        fill(&mut img, (14, 14), (8, 8), [247, 66, 208, 255]);
+        // The figure's: too far, dimmer, uneven, and a speck.
+        fill(&mut img, (30, 14), (8, 8), [238, 84, 205, 255]);
+        fill(&mut img, (46, 14), (8, 8), [228, 60, 215, 255]);
+        for y in 0..9 {
+            for x in 0..9 {
+                let c = [
+                    [249, 80, 239, 255],
+                    [249, 47, 200, 255],
+                    [249, 60, 225, 255],
+                ];
+                img.set(62 + x, 14 + y, c[((x + y) % 3) as usize]);
+            }
+        }
+        fill(&mut img, (14, 40), (2, 2), [247, 66, 208, 255]);
+        let got = clear_ground(&img, Some([255, 0, 255]));
+        assert_eq!(got.ground, Some([249, 47, 239]));
+        assert_eq!(got.pockets, 64);
+        assert_eq!(got.left, 64 + 64 + 81);
+        assert_eq!(got.figure, 80 * 48 - 64);
+        assert_eq!(solid(&got.img, (14, 14), (8, 8)), 0);
+        assert_eq!(solid(&got.img, (30, 14), (41, 9)), 41 * 9);
+        assert_eq!(solid(&got.img, (14, 40), (2, 2)), 4);
+        assert_eq!(got.img.get(40, 40), PURPLE);
+        // The rule by hue took the purple and each of the four.
+        let hue = |p: [u8; 4]| {
+            p[0] >= 170 && p[2] >= 140 && u16::from(p[1]) + 60 <= u16::from(p[0].min(p[2]))
+        };
+        assert!(hue(PURPLE) && hue([238, 84, 205, 255]) && hue([228, 60, 215, 255]));
+    }
+
+    /// A cell a paste filled has the sheet's key itself round its figure:
+    /// only that is cleared, where the flood over key-like pixels walks
+    /// into a pink figure from the ground beside it.
+    #[test]
+    fn a_pasted_cell_loses_the_key_itself_and_no_pink_of_the_figure() {
+        const KEY: [u8; 4] = [255, 0, 255, 255];
+        const PINK: [u8; 4] = [230, 60, 220, 255];
+        let mut img = Rgba::new(32, 32);
+        img.pixels.fill(KEY);
+        fill(&mut img, (8, 8), (16, 16), PINK);
+        fill(&mut img, (14, 14), (4, 4), KEY);
+        assert!(is_key(PINK) && !is_exact_key(PINK));
+        let got = clear_pasted(&img);
+        assert_eq!(solid(&got, (0, 0), (32, 32)), 16 * 16 - 16);
+        assert_eq!(got.get(8, 8), PINK);
+        assert_eq!(solid(&got, (14, 14), (4, 4)), 0);
+        assert_eq!(solid(&clear_background(&img), (0, 0), (32, 32)), 0);
+    }
 
     fn figure(w: u32, h: u32, bg: [u8; 4], fig: [u8; 4], at: (u32, u32), size: (u32, u32)) -> Rgba {
         let mut img = Rgba::new(w, h);

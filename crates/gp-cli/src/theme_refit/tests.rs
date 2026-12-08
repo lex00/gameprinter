@@ -353,6 +353,7 @@ fn asked<'a>(w: &'a World, out: &'a Path, scale: u32, dry_run: bool) -> Refit<'a
         run: None,
         theme_dir: None,
         src: Some(&w.src),
+        only: &[],
         dry_run,
     }
 }
@@ -463,6 +464,57 @@ fn approved_poses_are_fitted_at_the_scale_under_their_banks_and_nothing_read_cha
     assert_eq!(o.json["stayed"], 3, "{}", o.text);
     assert_eq!(o.json["poses_fitted"], json!(["A01", "A02"]));
     assert!(pose::approved(&w.run, "A01") && pose::approved(&w.run, "A02"));
+}
+
+/// `--only` fits the poses named and leaves every other approved pose's
+/// pictures as the theme has them, with why in the list; a name that is
+/// no approved pose is refused with nothing written.
+#[test]
+fn only_the_poses_named_are_fitted_and_the_others_keep_the_themes_pictures() {
+    let w = world();
+    let only = ["A01".to_owned()];
+    let o = run(
+        &w.paths,
+        &Refit {
+            only: &only,
+            ..asked(&w, &w.out, 4, false)
+        },
+    )
+    .unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(o.json["poses_fitted"], json!(["A01"]));
+    let p = Rgba::load(&w.out.join("theme/art/sprite-player-02-bank1.png")).unwrap();
+    assert_eq!([p.width, p.height], [128, 128]);
+    assert_eq!(
+        fs::read(w.out.join("theme/art/sprite-player-02-bank3.png")).unwrap(),
+        fs::read(w.theme.join("theme/art/sprite-player-02-bank3.png")).unwrap(),
+        "A02's picture was not left as the theme's"
+    );
+    let list = fs::read_to_string(w.out.join(LIST_FILE)).unwrap();
+    assert!(
+        list.lines()
+            .any(|l| l.starts_with("stayed art/sprite-player-02-bank3.png ")
+                && l.contains("pose A02: its pose is approved and --only did not name it")),
+        "{list}"
+    );
+    assert!(
+        o.text.contains("1 approved pose --only did not name"),
+        "{}",
+        o.text
+    );
+    let none = ["Z99".to_owned()];
+    let out = w.out.join("none");
+    let Err(e) = run(
+        &w.paths,
+        &Refit {
+            only: &none,
+            ..asked(&w, &out, 4, false)
+        },
+    ) else {
+        panic!("a pose the run has not was taken");
+    };
+    assert!(format!("{e:#}").contains("--only Z99"), "{e:#}");
+    assert!(!out.exists());
 }
 
 /// A pose that is not approved has no picked picture to fit: its picture

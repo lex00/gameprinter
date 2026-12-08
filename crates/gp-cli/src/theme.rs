@@ -212,6 +212,13 @@ pub enum ThemeCmd {
         /// GAME/themes/THEME-src in the games checkout).
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
+        /// Fit these approved poses alone, by cell (GD10,GD11); every
+        /// other pose keeps the pictures the theme has. Without it, every
+        /// approved pose. With the theme's own scale this is how poses
+        /// approved before a change to the paste or the fit are brought
+        /// through it again, with no approval entered.
+        #[arg(long, value_name = "CELL", value_delimiter = ',')]
+        only: Vec<String>,
         /// List what would be fitted and built, and write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -795,6 +802,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             run,
             theme_dir,
             src,
+            only,
             dry_run,
         } => crate::theme_refit::run(
             paths,
@@ -806,6 +814,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
                 run: run.as_deref(),
                 theme_dir: theme_dir.as_deref(),
                 src: src.as_deref(),
+                only,
                 dry_run: *dry_run,
             },
         ),

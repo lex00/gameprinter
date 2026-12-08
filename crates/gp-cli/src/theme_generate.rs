@@ -914,6 +914,13 @@ pub struct Paste {
     /// when the result has the piece's own shape.
     #[serde(default, skip_serializing_if = "is_false")]
     pub figure: bool,
+    /// The colour of the ground the pose was sent on, when its character
+    /// keeps one that is not magenta (`gp_mcp::layers::ground_of`): the
+    /// paste clears that ground, wherever the picture has it
+    /// (`theme_fit::clear_ground`). [`paste_of`] reads it from the
+    /// character each time, whatever the pose's frame kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<[u8; 3]>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -962,6 +969,7 @@ pub fn paste_of(run: &Path, cell: &str) -> Option<Paste> {
         p.fit_to = Some(box_in_rect(p.rect, orig, b));
         p.figure = true;
     }
+    p.ground = gp_mcp::layers::ground_of(run, cell);
     Some(p)
 }
 
@@ -1344,6 +1352,7 @@ impl Manifest {
                 clear: None,
                 fit_to: None,
                 figure: false,
+                ground: None,
             }),
             credits: 2,
             slots: vec![c.slot.clone()],
@@ -1411,27 +1420,28 @@ fn paste_locked(cell: &Path, p: &Paste) -> Result<()> {
             .with_context(|| format!("starting {} from {grid}", p.sheet.display()))?;
     }
     let mut sheet = Rgba::load(&p.sheet).map_err(|e| anyhow!("{}: {e}", p.sheet.display()))?;
-    // The result's own ground (a model paints its own pale backdrop, not
-    // the key) cut away first, so only the figure goes into the cell.
+    // The result's own ground cut away first, so only the figure goes into
+    // the cell: the ground the pose was sent on (magenta when the paste
+    // names none), in the shade the model painted it, by a flood from the
+    // edges and in the pockets the figure shuts in (under a hat brim,
+    // between an arm and the body). Until 2026-12-08 the pockets were
+    // cleared by hue, every pixel of strong red and blue over a weak green
+    // wherever it was, whatever the ground: that took the lighter skin of a
+    // pink-purple figure sent on green (GitHub issue 237: 33,360 pixels of
+    // one pick) and the pinks of figures on magenta, and left the green
+    // pockets where they were.
     let raw = Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?;
-    let ground = crate::theme_fit::edge_color(&raw);
-    let mut img = crate::theme_fit::clear_background(&raw);
-    // The model's magenta left in pockets the flood from the edges doesn't
-    // reach (under a hat brim, through a glass: owner 2026-11-29, pink in
-    // the figure): a pixel of the key's hue, strong red and blue over a
-    // weak green, is backdrop wherever it is. A drunk's rouge (red over
-    // blue) stays.
-    for px in &mut img.pixels {
-        let [r, g, b, _] = *px;
-        if r >= 170 && b >= 140 && u16::from(g) + 60 <= u16::from(r.min(b)) {
-            *px = [0, 0, 0, 0];
-        }
-    }
+    let sent = p.ground.unwrap_or(gp_mcp::layers::GROUNDS[0].1);
+    let cleared = crate::theme_fit::clear_ground(&raw, Some(sent));
+    let mut img = cleared.img;
     // The soft edge the model paints between the figure and its ground, a
     // mix of the two (owner 2026-11-30: white and pink specks along the
     // sprites' outlines): cleared at the result's own size, before the
     // shrink picks one of those pixels for a sprite's edge.
-    if let Some(bg) = ground {
+    if let Some(bg) = cleared
+        .ground
+        .or_else(|| crate::theme_fit::edge_color(&raw))
+    {
         crate::theme_ops::strip_rim(&mut img, bg);
     }
     let sx = f64::from(sheet.width) / f64::from(p.grid[0].max(1));
@@ -2908,6 +2918,10 @@ fn enhance_calls(
                     (f64::from(y1 - y0) / ih * f64::from(rh)).round().max(1.0) as u32,
                 ]);
             }
+        }
+        // The ground the piece is sent on, for the paste to clear.
+        if let Some(p) = call.paste.as_mut() {
+            p.ground = gp_mcp::layers::ground_of(run, &id);
         }
         // The whole frame as the pose editor shows it, before it is
         // turned or padded for the model.
@@ -5520,6 +5534,7 @@ mod tests {
                 clear: None,
                 fit_to: None,
                 figure: false,
+                ground: None,
             },
         )
         .unwrap();
@@ -5532,6 +5547,88 @@ mod tests {
         assert_eq!(s.get(118, 93), [1, 2, 3, 255]);
         assert_eq!(s.get(126, 99), [255, 0, 255, 255]);
         assert_eq!(s.get(10, 10), [0, 0, 0, 0]);
+    }
+
+    /// GitHub issue 237: the paste clears the ground the pose was sent on.
+    /// A pink-purple figure on green keeps its skin and loses the green it
+    /// shuts in; on magenta it keeps its skin too, and the pocket goes.
+    #[test]
+    fn the_paste_clears_the_poses_own_ground_and_keeps_a_pink_figure() {
+        const PINK: [u8; 4] = [200, 90, 210, 255];
+        const KEY: [u8; 4] = [255, 0, 255, 255];
+        let t = tempfile::tempdir().unwrap();
+        for (name, ground, pocket, sent) in [
+            (
+                "green",
+                [56, 232, 40, 255],
+                [70, 225, 50, 255],
+                Some([0, 255, 0]),
+            ),
+            ("magenta", [249, 47, 239, 255], [247, 66, 208, 255], None),
+        ] {
+            let sheet = t.path().join(format!("{name}.sheet.png"));
+            fs::write(&sheet, Rgba::new(64, 64).png()).unwrap();
+            let mut cell = Rgba::new(64, 64);
+            cell.pixels.fill(ground);
+            for y in 8..56 {
+                for x in 8..56 {
+                    let edge = !(12..52).contains(&x) || !(12..52).contains(&y);
+                    let hole = (24..32).contains(&x) && (24..32).contains(&y);
+                    cell.set(
+                        x,
+                        y,
+                        if edge {
+                            [20, 10, 30, 255]
+                        } else if hole {
+                            pocket
+                        } else {
+                            PINK
+                        },
+                    );
+                }
+            }
+            let f = t.path().join(format!("{name}.png"));
+            fs::write(&f, cell.png()).unwrap();
+            paste(
+                &f,
+                &Paste {
+                    sheet: sheet.clone(),
+                    rect: [0, 0, 64, 64],
+                    grid: [64, 64],
+                    clear: None,
+                    fit_to: None,
+                    figure: false,
+                    ground: sent,
+                },
+            )
+            .unwrap();
+            let s = Rgba::load(&sheet).unwrap();
+            assert_eq!(s.get(2, 2), KEY, "{name}");
+            assert_eq!(s.get(27, 27), KEY, "{name}: the pocket");
+            let pink = s.pixels.iter().filter(|p| **p == PINK).count();
+            assert_eq!(pink, 40 * 40 - 64, "{name}: the figure's own pink");
+            assert!(
+                s.pixels.iter().all(|p| *p == KEY || p[..3] != KEY[..3]),
+                "{name}"
+            );
+            assert!(
+                !s.pixels.iter().any(|p| *p != KEY
+                    && crate::theme_fit::near_color(*p, [ground[0], ground[1], ground[2]], 60)),
+                "{name}: no ground left"
+            );
+        }
+        // A paste read for a pose takes its character's ground, when it
+        // has one, and writes none into the pose's frame.
+        let p = Paste {
+            sheet: PathBuf::from("s.png"),
+            rect: [0, 0, 1, 1],
+            grid: [1, 1],
+            clear: None,
+            fit_to: None,
+            figure: false,
+            ground: None,
+        };
+        assert!(!serde_json::to_string(&p).unwrap().contains("ground"));
     }
 
     /// Calls side by side paste into one sheet; each cell is kept (ES03's
@@ -5562,6 +5659,7 @@ mod tests {
                             clear: None,
                             fit_to: None,
                             figure: false,
+                            ground: None,
                         },
                     )
                     .unwrap();
