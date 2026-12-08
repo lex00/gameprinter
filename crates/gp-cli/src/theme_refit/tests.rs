@@ -759,3 +759,72 @@ fn a_refit_keeps_the_scale_the_theme_is_drawn_at_with_no_pick() {
         "gp-art 1\nscale 4\npic a b.png 16 16 0 0\n"
     );
 }
+
+/// GitHub issue 239. A pose's picture a script wrote under the fit's own
+/// file name and named `placed`, with no `cell` line, is fitted from the
+/// approved pose's pick, and the record then has the pose's `cell` line
+/// and no `placed` one for it. A picture the theme draws from a file of
+/// its own stays, and the list and the text say which pose's fit left
+/// it, and why.
+#[test]
+fn a_recolour_under_the_fits_file_is_fitted_and_a_picture_of_the_themes_own_is_said() {
+    let w = world();
+    let tdir = w.theme.join("theme");
+    let rec = tdir.join(MADE_FROM);
+    let made = fs::read_to_string(&rec).unwrap();
+    let made: String = made
+        .lines()
+        .filter(|l| !l.starts_with("cell ") && !l.starts_with("fit "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&rec, format!("{made}placed sprite-player-02@1\n")).unwrap();
+    // A02's picture is drawn from a file of the theme's own, and the fit's
+    // file for it is gone (one left in the theme would be written again as
+    // a file only, a part the theme draws through another picture).
+    fs::remove_file(tdir.join("art/sprite-player-02-bank3.png")).unwrap();
+    let art = fs::read_to_string(tdir.join("art.txt"))
+        .unwrap()
+        .replace("art/sprite-player-02-bank3.png", "art/obj/own-bank3.png");
+    fs::write(tdir.join("art.txt"), art).unwrap();
+    fs::write(
+        tdir.join("art/obj/own-bank3.png"),
+        figure(32, [90, 90, 90, 255]).png(),
+    )
+    .unwrap();
+
+    let o = run(&w.paths, &asked(&w, &w.out, 4, false)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    let p = Rgba::load(&w.out.join("theme/art/sprite-player-02-bank1.png")).unwrap();
+    assert_eq!(p.get(30, 30), GREEN, "the recolour stayed:\n{}", o.text);
+    let rec = fs::read_to_string(w.out.join("theme").join(MADE_FROM)).unwrap();
+    assert!(
+        rec.lines()
+            .any(|l| l.starts_with("cell sheet-01 A01 sprite-player-02@1")),
+        "{rec}"
+    );
+    assert!(
+        !rec.lines()
+            .any(|l| l.starts_with("placed") && l.contains("sprite-player-02@1")),
+        "{rec}"
+    );
+
+    assert_eq!(
+        fs::read(w.out.join("theme/art/obj/own-bank3.png")).unwrap(),
+        fs::read(tdir.join("art/obj/own-bank3.png")).unwrap()
+    );
+    let list = fs::read_to_string(w.out.join(LIST_FILE)).unwrap();
+    assert!(
+        list.lines().any(|l| l.starts_with("stayed art/obj/own-bank3.png ")
+            && l.contains("pose A02: its pose was fitted and its fit did not write this file: art.txt draws it from art/obj/own-bank3.png")),
+        "{list}"
+    );
+    assert!(
+        o.text
+            .contains("warning: 1 picture of the poses fitted not written by their fit")
+            && o.text
+                .contains("  A02 sprite-player-02@3: art.txt draws it from art/obj/own-bank3.png"),
+        "{}",
+        o.text
+    );
+    assert_eq!(o.json["not_written"][0]["cell"], "A02", "{}", o.json);
+}

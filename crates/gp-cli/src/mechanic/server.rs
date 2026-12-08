@@ -2433,9 +2433,10 @@ fn poses_route(
                 banks.as_ref(),
                 repo.as_ref(),
             ) {
-                Ok(card) => {
+                Ok((card, not_written)) => {
                     let mut v = show(cell);
                     v["repo_card"] = card;
+                    v["not_written"] = json!(not_written);
                     Response::json(&v)
                 }
                 Err(e) => Response::error(409, &e),
@@ -4727,7 +4728,9 @@ fn remake_pose(
 /// fit wrote also goes on a model gate card for the games repo's theme
 /// ([`super::approve_card`]): the card's `{ask, patch, files, after}`, null
 /// when nothing was fitted or the repo has it all, or `{error}` when no
-/// card could be made (the approval stands in the copy either way).
+/// card could be made (the approval stands in the copy either way). With
+/// it, each picture of the pose the fit named and did not write, as the
+/// fit's JSON says it (`cell`, `picture`, `why`; GitHub issue 239).
 fn pose_approve(
     run: &Path,
     cell: &str,
@@ -4735,7 +4738,7 @@ fn pose_approve(
     into: Option<&Path>,
     banks: Option<&BTreeMap<String, BTreeSet<u8>>>,
     repo: Option<&RepoTheme>,
-) -> Result<Value, String> {
+) -> Result<(Value, Vec<Value>), String> {
     use gp_mcp::pose;
     let cands = pose::candidates(run, cell);
     let c = match sha {
@@ -4756,18 +4759,22 @@ fn pose_approve(
     // and builds the file the theme lays over the picture.
     if is_part(run, cell) {
         pose::approve_placed(run, cell, Some(&c.sha256), None)?;
-        return Ok(json!({
-            "part": true,
-            "note": format!(
-                "{cell} is a part of its picture, so its pick is kept in its record and nothing was fitted into the theme: the game draws what it drew. An element record that takes pose:{cell}@{} builds the file the theme lays over the picture.",
-                c.sha256
-            ),
-        }));
+        return Ok((
+            json!({
+                "part": true,
+                "note": format!(
+                    "{cell} is a part of its picture, so its pick is kept in its record and nothing was fitted into the theme: the game draws what it drew. An element record that takes pose:{cell}@{} builds the file the theme lays over the picture.",
+                    c.sha256
+                ),
+            }),
+            Vec::new(),
+        ));
     }
     // The pose is its candidate's character's before the bank is decided
     // by him (GitHub issue 144).
     pose::take_character_of(run, cell, &c.sha256)?;
     let mut fitted: Option<(PathBuf, super::approve_card::Before)> = None;
+    let mut not_written: Vec<Value> = Vec::new();
     // Where the frame's result goes, with the pose's figure box when its
     // record has one: the record's box wins over the kept paste, so a
     // candidate made before the box was set is placed by it.
@@ -4823,7 +4830,7 @@ fn pose_approve(
                     .map(str::to_owned)
             });
             let o = std::process::Command::new(exe)
-                .args(["theme", "fit"])
+                .args(["--json", "theme", "fit"])
                 .arg(&a.game)
                 .arg("--sheets")
                 .arg(larger_sheets.as_deref().unwrap_or(sheets))
@@ -4843,6 +4850,11 @@ fn pose_approve(
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
             }
+            // The pictures of the pose the fit named and left as they were.
+            not_written = serde_json::from_slice::<Value>(&o.stdout)
+                .ok()
+                .and_then(|v| v["not_written"].as_array().cloned())
+                .unwrap_or_default();
             if let Some(from) = &larger_sheets {
                 crate::theme_refit::after_fit_at_scale(
                     run,
@@ -4869,7 +4881,7 @@ fn pose_approve(
     });
     pose::approve_placed(run, cell, Some(&c.sha256), placed)?;
     let (Some((copy, before)), Some(r)) = (fitted, repo) else {
-        return Ok(Value::Null);
+        return Ok((Value::Null, not_written));
     };
     let a = super::approve_card::Approval {
         home: r.home,
@@ -4882,7 +4894,10 @@ fn pose_approve(
         cell,
         sha: &c.sha256,
     };
-    Ok(super::approve_card::raise(&a).unwrap_or_else(|e| json!({"error": format!("{e:#}")})))
+    Ok((
+        super::approve_card::raise(&a).unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
+        not_written,
+    ))
 }
 
 /// Where an approval's card brings it: the games checkout's folder of the
@@ -6762,7 +6777,9 @@ pub(crate) mod tests {
         fs::create_dir_all(into.join("theme")).unwrap();
         fs::write(into.join("theme/art.txt"), "gp-art 1\n").unwrap();
         let sheets_before = fs::read_dir(run.join("sheets")).unwrap().count();
-        let got = pose_approve(&run, "R01", Some(&c.sha256), Some(&into), None, None).unwrap();
+        let (got, not_written) =
+            pose_approve(&run, "R01", Some(&c.sha256), Some(&into), None, None).unwrap();
+        assert!(not_written.is_empty());
         assert_eq!(got["part"], true);
         let note = got["note"].as_str().unwrap();
         assert!(note.contains("nothing was fitted into the theme"), "{note}");

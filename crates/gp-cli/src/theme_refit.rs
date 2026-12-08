@@ -864,6 +864,9 @@ struct Stays {
     skipped: BTreeSet<String>,
     /// By an output's file: its element record and why it stays.
     records: BTreeMap<String, (String, String)>,
+    /// By a game picture: the pose fitted now whose fit named it and did
+    /// not write it, and the fit's why.
+    not_written: BTreeMap<String, (String, String)>,
 }
 
 impl Stays {
@@ -936,6 +939,7 @@ impl Stays {
             skipped: BTreeSet::new(),
             left: BTreeMap::new(),
             records: BTreeMap::new(),
+            not_written: BTreeMap::new(),
         }
     }
 
@@ -961,6 +965,14 @@ impl Stays {
             return (why.clone(), format!("element {id}: {why}"));
         }
         let drawn = self.names.get(file).map_or(&[][..], Vec::as_slice);
+        // A pose fitted now that named the picture and left it: the fit's
+        // own words for why.
+        for n in drawn {
+            if let Some((cell, why)) = self.not_written.get(n) {
+                let kind = "its pose was fitted and its fit did not write this file";
+                return (kind.to_owned(), format!("pose {cell}: {kind}: {why}"));
+            }
+        }
         for n in drawn {
             let Some(cell) = self.cells.get(n) else {
                 continue;
@@ -1276,6 +1288,9 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     let manifest = crate::theme_sheet::Manifest::load(&sheets)?;
     let run_cells = p.run.join("sheets").join("cells");
     let mut fitted_poses: Vec<(String, u64)> = Vec::new();
+    // Each fitted pose's pictures its fit named and did not write: the
+    // cell, the picture, why (GitHub issue 239).
+    let mut not_written: Vec<(String, String, String)> = Vec::new();
     let mut enlarged: BTreeSet<String> = BTreeSet::new();
     for (i, t) in todo.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -1328,6 +1343,12 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
                     && let Some(b) = &banks
                 {
                     crate::mechanic::server::drop_stale_banks(&p.run, a.out, &t.cell, b)?;
+                }
+                // The pictures of the pose the fit named and did not write.
+                for l in o.json["not_written"].as_array().into_iter().flatten() {
+                    if let (Some(pic), Some(why)) = (l["picture"].as_str(), l["why"].as_str()) {
+                        not_written.push((t.cell.clone(), pic.to_owned(), why.to_owned()));
+                    }
                 }
                 Ok(o.json["fitted"].as_u64().unwrap_or(0))
             });
@@ -1384,6 +1405,12 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     stays.left = left.iter().cloned().collect();
     stays.skipped.clone_from(&skipped);
     stays.records.clone_from(&e.left);
+    for (cell, pic, why) in &not_written {
+        stays
+            .not_written
+            .entry(pic.clone())
+            .or_insert_with(|| (cell.clone(), why.clone()));
+    }
     let mut list = format!(
         "{LIST_FORMAT}\n# gp theme refit {} {} --scale {}: each picture of this theme, fitted from an approved\n# pose's picked picture at scale {}, built again from its element record at that scale, or\n# stayed as the theme had it, with why. Sizes are the files' own, in pixels.\nscale {} to {}\n",
         a.game,
@@ -1469,6 +1496,17 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     );
     for (cell, w) in &left {
         let _ = writeln!(text, "  {cell} not fitted: {w}");
+    }
+    if !not_written.is_empty() {
+        let _ = writeln!(
+            text,
+            "warning: {} picture{} of the poses fitted not written by their fit, the theme's picture copied as it was:",
+            not_written.len(),
+            if not_written.len() == 1 { "" } else { "s" }
+        );
+        for (cell, pic, why) in &not_written {
+            let _ = writeln!(text, "  {cell} {pic}: {why}");
+        }
     }
     if !skipped.is_empty() {
         let _ = writeln!(
@@ -1682,6 +1720,10 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
             "out": a.out, "copied": copied,
             "poses_fitted": fitted_poses.iter().map(|(c, _)| c).collect::<Vec<_>>(),
             "poses_left": left,
+            "not_written": not_written
+                .iter()
+                .map(|(cell, picture, why)| json!({"cell": cell, "picture": picture, "why": why}))
+                .collect::<Vec<_>>(),
             "fitted": n_fit, "built": n_built, "stayed": n_stayed,
             "removed": removed,
             "own_lines_kept": own,

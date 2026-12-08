@@ -19,6 +19,10 @@
 //! 3. Each pose is approved through gp serve. A pose already approved
 //!    with that picture is left as it is. The first approval that fails
 //!    stops the run.
+//!    A picture of the pose its fit named and did not write (the theme
+//!    draws it from a file of its own, or another pose owns it) is said
+//!    under the pose's line with why, and counted at the end: the
+//!    approval stands, as the fit's own report says (GitHub issue 239).
 //! 4. Each approval's reply names a patch for the games checkout
 //!    (`repo_card.patch`). A later card holds the earlier ones of the
 //!    theme, so the last patch carries them; the command prints the
@@ -313,6 +317,8 @@ pub(crate) fn run_on(
     let mut rows = Vec::new();
     let mut cards = Vec::new();
     let mut failed = false;
+    // The pictures of the poses approved now that their fits did not write.
+    let mut not_written = 0usize;
     for p in &picks {
         let mut row = json!({"cell": p.cell, "sha256": p.sha256, "round": p.round});
         let sha = pose::sha12(&p.sha256);
@@ -358,7 +364,32 @@ pub(crate) fn run_on(
                     } else {
                         "nothing for the games checkout".to_owned()
                     };
-                    text.push_str(&format!("  {}  {sha}  approved  {said}\n", p.cell));
+                    // Pictures of the pose the fit left as they were: the
+                    // approval stands, and each is said, so "approved" is
+                    // never read as the theme drawing the pick everywhere
+                    // (GitHub issue 239).
+                    let left: Vec<&Value> = v["not_written"]
+                        .as_array()
+                        .map(|a| a.iter().collect())
+                        .unwrap_or_default();
+                    if left.is_empty() {
+                        text.push_str(&format!("  {}  {sha}  approved  {said}\n", p.cell));
+                    } else {
+                        text.push_str(&format!(
+                            "  {}  {sha}  approved, but the fit did not write {} of its pictures, which the theme still draws as before; {said}\n",
+                            p.cell,
+                            left.len()
+                        ));
+                        for l in &left {
+                            text.push_str(&format!(
+                                "      warning: {} not written: {}\n",
+                                l["picture"].as_str().unwrap_or("?"),
+                                l["why"].as_str().unwrap_or("")
+                            ));
+                        }
+                        not_written += left.len();
+                        row["not_written"] = json!(left);
+                    }
                 }
             }
         }
@@ -372,7 +403,16 @@ pub(crate) fn run_on(
         "patches": patches,
         "landed": false,
         "written": true,
+        "not_written": not_written,
     });
+    if not_written > 0 {
+        text.push_str(&format!(
+            "warning: {not_written} picture{} of the poses approved above {} not written by their fit, and the theme draws {} as before (each is named above with why)\n",
+            if not_written == 1 { "" } else { "s" },
+            if not_written == 1 { "was" } else { "were" },
+            if not_written == 1 { "it" } else { "them" },
+        ));
+    }
     match patches.as_slice() {
         [] => text.push_str("No patch for the games checkout came back.\n"),
         [one] => text.push_str(&format!(
@@ -651,6 +691,8 @@ mod tests {
         asked: RefCell<Vec<(String, String)>>,
         cards: Vec<(&'a str, Value)>,
         fails: Vec<&'a str>,
+        /// By a cell: the pictures its fit named and did not write.
+        left: Vec<(&'a str, Value)>,
     }
 
     impl<'a> StandIn<'a> {
@@ -660,6 +702,7 @@ mod tests {
                 asked: RefCell::new(Vec::new()),
                 cards: Vec::new(),
                 fails: Vec::new(),
+                left: Vec::new(),
             }
         }
     }
@@ -680,7 +723,12 @@ mod tests {
                 .iter()
                 .find(|(c, _)| *c == cell)
                 .map_or(Value::Null, |(_, v)| v.clone());
-            Ok(json!({"cell": cell, "repo_card": card}))
+            let left = self
+                .left
+                .iter()
+                .find(|(c, _)| *c == cell)
+                .map_or_else(|| json!([]), |(_, v)| v.clone());
+            Ok(json!({"cell": cell, "repo_card": card, "not_written": left}))
         }
     }
 
@@ -781,6 +829,57 @@ mod tests {
             picks(&run, &targets(&["Y01=abcd2"])).unwrap()[0].sha256,
             all[2].sha256
         );
+    }
+
+    /// GitHub issue 239: an approval whose fit left a picture of the pose
+    /// as it was is entered, and is not reported as a clean approval: its
+    /// line says how many of its pictures were not written, a warning names
+    /// each with why, the JSON row lists them, and a last warning counts
+    /// them. A pose whose fit wrote everything reads as before.
+    #[test]
+    fn an_approval_whose_fit_left_a_picture_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let mut serve = StandIn::new(&run);
+        serve.left = vec![(
+            "Y01",
+            json!([{"cell": "Y01", "picture": "sprite-hero-02@1", "why": "art.txt draws it from art/obj/lamp.png, a file of the theme's own, not the fit's art/sprite-hero-02-bank1.png"}]),
+        )];
+        let t = targets(&["Y01", "Y02"]);
+        let o = run_on(&run, &ask(&t), Some(&serve), None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(pose::approved(&run, "Y01"));
+        let picked = pose::read(&run, "Y01").unwrap().picked;
+        let y01 = pose::sha12(&picked);
+        assert!(
+            o.text.contains(&format!(
+                "  Y01  {y01}  approved, but the fit did not write 1 of its pictures, which the theme still draws as before; nothing for the games checkout
+      warning: sprite-hero-02@1 not written: art.txt draws it from art/obj/lamp.png"
+            )),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains(&format!(
+                "  Y02  {}  approved  nothing for the games checkout
+",
+                pose::sha12(&shas[3])
+            )),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text.contains("warning: 1 picture of the poses approved above was not written by their fit, and the theme draws it as before"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["not_written"], 1);
+        assert_eq!(o.json["approved"][0]["state"], "approved");
+        assert_eq!(
+            o.json["approved"][0]["not_written"][0]["picture"],
+            "sprite-hero-02@1"
+        );
+        assert!(o.json["approved"][1].get("not_written").is_none());
     }
 
     /// A dry run lists each pose with the candidate it would approve and

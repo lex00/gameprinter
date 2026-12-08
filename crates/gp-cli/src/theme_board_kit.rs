@@ -3155,12 +3155,32 @@ screen = "stage"
     /// first, and --only `only`.
     fn figure_fit_with(
         parts: &[FigurePart],
+        dims: ([u32; 2], [u32; 2], [u32; 4]),
+        fill: &dyn Fn(u32, u32) -> bool,
+        enhanced: bool,
+        theme: (&str, Option<u8>, bool),
+        fit: (Option<&str>, &[String]),
+    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        let (d, art, out, _) = figure_fit_said(parts, dims, fill, enhanced, theme, fit, &[]);
+        (d, art, out)
+    }
+
+    /// [`figure_fit_with`] with each `(FILE, PNG)` of `files` written under
+    /// the theme's folder first, and the fit's outcome too.
+    fn figure_fit_said(
+        parts: &[FigurePart],
         (size, grid, body): ([u32; 2], [u32; 2], [u32; 4]),
         fill: &dyn Fn(u32, u32) -> bool,
         enhanced: bool,
         (art, bank, guest): (&str, Option<u8>, bool),
         (record, only): (Option<&str>, &[String]),
-    ) -> (tempfile::TempDir, String, std::path::PathBuf) {
+        files: &[(&str, Vec<u8>)],
+    ) -> (
+        tempfile::TempDir,
+        String,
+        std::path::PathBuf,
+        crate::Outcome,
+    ) {
         use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("cab");
@@ -3210,6 +3230,11 @@ screen = "stage"
         std::fs::write(&art_path, art).unwrap();
         if let Some(r) = record {
             std::fs::write(out.join("theme/made-from.txt"), r).unwrap();
+        }
+        for (f, png) in files {
+            let at = out.join("theme").join(f);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, png).unwrap();
         }
         let sheets = d.path().join("sheets");
         std::fs::create_dir_all(&sheets).unwrap();
@@ -3273,7 +3298,7 @@ screen = "stage"
             serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
-        crate::theme_fit_large::fit_large(
+        let said = crate::theme_fit_large::fit_large(
             &game,
             &sheets,
             &out,
@@ -3289,7 +3314,7 @@ screen = "stage"
         )
         .unwrap_or_else(|e| panic!("the fit: {e:#}"));
         let art = std::fs::read_to_string(&art_path).unwrap();
-        (d, art, out)
+        (d, art, out, said)
     }
 
     /// The row theme-fit-only-redraws-hand-placed-picture's measure: `gp
@@ -3385,6 +3410,197 @@ screen = "stage"
         assert!(
             rec.lines().all(|l| l != "cell sheet-01 R01"),
             "a cell line naming nothing:\n{rec}"
+        );
+    }
+
+    /// GitHub issue 239: a theme script wrote a recolour of each part of
+    /// pose R01 in colour bank 1 under the fit's own file name
+    /// (art/sprite-player-02-bank1.png), drew it with a plain `pic` line and
+    /// named it `placed` in made-from.txt, with no `cell` line. A whole fit
+    /// keeps the recolours and says so, naming the cell and `--only`. A fit
+    /// with `--only R01`, as APPROVE and `gp theme refit` run it, writes both
+    /// from the pose's picture: the files are the pose's, the `pic` lines
+    /// stay, and made-from.txt has the pose's `cell` and `fit` lines and
+    /// no longer names the two as placed (its third placed name stays).
+    /// Before, the `--only` fit kept both recolours too, wrote no `cell`
+    /// line, and said nothing.
+    #[test]
+    fn an_approved_poses_parts_are_fitted_over_a_recolour_placed_under_the_fits_file() {
+        let art = "gp-art 1\n\
+                   pic sprite-player-02@1 art/sprite-player-02-bank1.png 32 32 0 0\n\
+                   pic sprite-player-03@1 art/sprite-player-03-bank1.png 32 32 0 0\n";
+        let record = "gp-made-from 1\n\
+                      sheets /nowhere/sheets.json\n\
+                      placed sprite-player-02@1 sprite-player-03@1 sprite-player-07@1\n";
+        let mut red = gp_theme::pix::Rgba::new(32, 32);
+        red.pixels.fill([200, 0, 0, 255]);
+        let recolours = [
+            ("art/sprite-player-02-bank1.png", red.png()),
+            ("art/sprite-player-03-bank1.png", red.png()),
+        ];
+        let part = |n: &str, at: [u32; 2]| FigurePart {
+            picture: n.into(),
+            at,
+            flip: false,
+        };
+        let parts = [
+            part("sprite-player-02", [0, 0]),
+            part("sprite-player-03", [0, 32]),
+        ];
+        let fill = |x: u32, y: u32| (2..30).contains(&x) && y >= 2;
+        let dims = ([32, 64], [32, 66], [0, 0, 32, 64]);
+        let pixel = |out: &std::path::Path, f: &str| {
+            gp_theme::pix::Rgba::load(&out.join("theme").join(f))
+                .unwrap()
+                .get(16, 16)
+        };
+
+        // A whole fit keeps them, and says which and why.
+        let (_d, after, out, said) = figure_fit_said(
+            &parts,
+            dims,
+            &fill,
+            false,
+            (art, Some(1), false),
+            (Some(record), &[]),
+            &recolours,
+        );
+        for (f, _) in &recolours {
+            assert_eq!(pixel(&out, f), [200, 0, 0, 255], "{f}:\n{after}");
+        }
+        let left = said.json["not_written"].as_array().unwrap();
+        assert_eq!(left.len(), 2, "{}", said.json);
+        assert_eq!(left[0]["cell"], "R01");
+        assert_eq!(left[0]["picture"], "sprite-player-02@1");
+        let why = left[0]["why"].as_str().unwrap();
+        assert!(
+            why.contains("art/sprite-player-02-bank1.png") && why.contains("--only R01"),
+            "{why}"
+        );
+        assert!(
+            said.text
+                .contains("warning: 2 pictures of the poses fitted now not written"),
+            "{}",
+            said.text
+        );
+
+        // The pose's own fit, as its approval runs it, writes them.
+        let only = ["R01".to_owned()];
+        let (_d, after, out, said) = figure_fit_said(
+            &parts,
+            dims,
+            &fill,
+            false,
+            (art, Some(1), false),
+            (Some(record), &only),
+            &recolours,
+        );
+        for (f, _) in &recolours {
+            assert_eq!(pixel(&out, f), [0, 200, 0, 255], "{f}:\n{after}");
+        }
+        assert_eq!(said.json["not_written"], serde_json::json!([]));
+        assert!(!said.text.contains("not written"), "{}", said.text);
+        let lines: Vec<&str> = after.lines().collect();
+        for l in [
+            "pic sprite-player-02@1 art/sprite-player-02-bank1.png 32 32 0 0",
+            "pic sprite-player-03@1 art/sprite-player-03-bank1.png 32 32 0 0",
+        ] {
+            assert!(lines.contains(&l), "no `{l}` in:\n{after}");
+        }
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        let rec_lines: Vec<&str> = rec.lines().collect();
+        for l in [
+            "cell sheet-01 R01 sprite-player-02@1 sprite-player-03@1",
+            "fit model sprite-player-02@1 sprite-player-03@1",
+            "placed sprite-player-07@1",
+        ] {
+            assert!(rec_lines.contains(&l), "no `{l}` in:\n{rec}");
+        }
+        assert_eq!(
+            rec_lines.iter().filter(|l| l.starts_with("placed")).count(),
+            1,
+            "{rec}"
+        );
+    }
+
+    /// GitHub issue 239, what stays: a part the theme draws from a file of
+    /// its own (art/obj/lamp.png, placed by hand) keeps that file and line
+    /// even in a fit with `--only R01`, as its approval runs it, while the
+    /// pose's other part is fitted; the fit names the part it left, its
+    /// cell and the file, in its report and its JSON, and made-from.txt
+    /// still says the lamp was placed.
+    #[test]
+    fn a_hand_placed_part_with_a_file_of_its_own_stays_and_the_fit_says_so() {
+        let art = "gp-art 1\n\
+                   pic sprite-player-02@1 art/obj/lamp.png 32 32 0 0\n\
+                   pic sprite-player-03@1 art/sprite-player-03-bank1.png 32 32 0 0\n";
+        let record = "gp-made-from 1\n\
+                      sheets /nowhere/sheets.json\n\
+                      placed sprite-player-02@1\n\
+                      cell sheet-01 R01 sprite-player-03@1\n";
+        let mut red = gp_theme::pix::Rgba::new(32, 32);
+        red.pixels.fill([200, 0, 0, 255]);
+        let files = [
+            ("art/obj/lamp.png", red.png()),
+            ("art/sprite-player-03-bank1.png", red.png()),
+        ];
+        let part = |n: &str, at: [u32; 2]| FigurePart {
+            picture: n.into(),
+            at,
+            flip: false,
+        };
+        let only = ["R01".to_owned()];
+        let (_d, after, out, said) = figure_fit_said(
+            &[
+                part("sprite-player-02", [0, 0]),
+                part("sprite-player-03", [0, 32]),
+            ],
+            ([32, 64], [32, 66], [0, 0, 32, 64]),
+            &|x, y| (2..30).contains(&x) && y >= 2,
+            false,
+            (art, Some(1), false),
+            (Some(record), &only),
+            &files,
+        );
+        assert_eq!(
+            std::fs::read(out.join("theme/art/obj/lamp.png")).unwrap(),
+            red.png(),
+            "the fit drew over the hand-placed lamp:\n{after}"
+        );
+        assert!(
+            !out.join("theme/art/sprite-player-02-bank1.png").exists(),
+            "{after}"
+        );
+        assert!(
+            after
+                .lines()
+                .any(|l| l == "pic sprite-player-02@1 art/obj/lamp.png 32 32 0 0"),
+            "{after}"
+        );
+        let fitted =
+            gp_theme::pix::Rgba::load(&out.join("theme/art/sprite-player-03-bank1.png")).unwrap();
+        assert_eq!(fitted.get(16, 16), [0, 200, 0, 255], "{after}");
+        let left = said.json["not_written"].as_array().unwrap();
+        assert_eq!(left.len(), 1, "{}", said.json);
+        assert_eq!(left[0]["cell"], "R01");
+        assert_eq!(left[0]["picture"], "sprite-player-02@1");
+        let why = left[0]["why"].as_str().unwrap();
+        assert!(why.contains("art/obj/lamp.png"), "{why}");
+        assert!(
+            said.text
+                .contains("R01 sprite-player-02@1: art.txt draws it from art/obj/lamp.png"),
+            "{}",
+            said.text
+        );
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        assert!(
+            rec.lines().any(|l| l == "placed sprite-player-02@1"),
+            "{rec}"
+        );
+        assert!(
+            rec.lines()
+                .any(|l| l == "cell sheet-01 R01 sprite-player-03@1"),
+            "{rec}"
         );
     }
 

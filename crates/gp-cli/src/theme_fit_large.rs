@@ -1902,6 +1902,9 @@ fn fitted_rules(
     Ok(text)
 }
 
+/// How many of a fit's pictures not written its report lists by name.
+const NOT_WRITTEN_SHOWN: usize = 20;
+
 /// `gp theme fit GAME --sheets DIR -o THEME --large`.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) fn fit_large(
@@ -2120,6 +2123,11 @@ fn fit_large_locked(
     // A pose's pictures the theme draws itself are left as they are: a pose
     // of only those fits nothing, and is still approved.
     let mut kept_own = 0usize;
+    // Each picture a pose fitted now names that this fit did not write,
+    // with why: the cell, the picture, the reason. Said in the report and
+    // the JSON (`not_written`), so an approval or a refit that leaves a
+    // picture of its pose as it was says so (GitHub issue 239).
+    let mut not_written: Vec<(String, String, String)> = Vec::new();
     // A pose's fitted part the theme draws through another picture (a
     // record composes the pose's parts into one picture, and art.txt
     // hangs that on one part and draws the others as nothing): the fit's
@@ -2273,6 +2281,14 @@ fn fit_large_locked(
                             "kept {name} ({}'s; {} shares it)",
                             owner[&name], c.cell
                         ));
+                        not_written.push((
+                            c.cell.clone(),
+                            banked(&name),
+                            format!(
+                                "pose {} owns it (the first of the sheets' poses that show it), so only that pose's fit writes it",
+                                owner[&name]
+                            ),
+                        ));
                         continue;
                     }
                     let img = match (&colors_ref, part_at.get(&name)) {
@@ -2306,16 +2322,37 @@ fn fit_large_locked(
                     // placed by hand, art/obj/NAME.png) stays, even when an
                     // earlier fit made it from this cell: only the fit's own
                     // file is fitted again (row
-                    // theme-fit-only-redraws-hand-placed-picture).
+                    // theme-fit-only-redraws-hand-placed-picture). A line
+                    // drawing the fit's own file that no `cell` line of
+                    // made-from.txt names (a script's recolour or a cut
+                    // written under the fit's file name, `placed`) stays
+                    // in a whole fit, and is fitted when the cell is named
+                    // with --only, as APPROVE and `gp theme refit` name the
+                    // pose they fit: an approval is the owner's word on the
+                    // pose's pictures and wins over a recolour (GitHub
+                    // issue 239: six approved poses' pictures stayed a
+                    // script's recolours, and nothing said so).
                     let fit_file = art_file(&out_name.replace('@', "-bank"));
                     let mut piece_only = false;
-                    if rules.pics.iter().any(|p| {
+                    if let Some(own) = rules.pics.iter().find(|p| {
                         p.build == out_name
-                            && (p.art.art != fit_file || !fitted_before.contains(&out_name))
+                            && (p.art.art != fit_file
+                                || (only.is_empty() && !fitted_before.contains(&out_name)))
                     }) {
                         if !drawn.contains_key(&out_name) {
                             kept_own += 1;
                         }
+                        let why = if own.art.art == fit_file {
+                            format!(
+                                "art.txt draws it from {fit_file}, which no `cell` line of made-from.txt names (placed by hand or by a script): a fit with no --only keeps it; `--only {}` fits it",
+                                c.cell
+                            )
+                        } else {
+                            format!(
+                                "art.txt draws it from {}, a file of the theme's own, not the fit's {fit_file}",
+                                own.art.art
+                            )
+                        };
                         // The fit's own file of the part, left by an
                         // earlier fit and drawn by no line now, is still
                         // this pose's fitted part: written again below,
@@ -2324,14 +2361,29 @@ fn fit_large_locked(
                             && theme.join(&fit_file).is_file()
                             && !pieces.contains_key(&fit_file);
                         if !piece_only {
+                            if !drawn.contains_key(&out_name) {
+                                not_written.push((c.cell.clone(), out_name.clone(), why));
+                            }
                             continue;
                         }
                     }
-                    if !piece_only && drawn.contains_key(&out_name)
-                        || (!partial
-                            && rules.pics.iter().all(|p| p.build != name)
-                            && rules.also.iter().any(|p| p.build == name))
+                    if !piece_only && drawn.contains_key(&out_name) {
+                        continue;
+                    }
+                    if !partial
+                        && rules.pics.iter().all(|p| p.build != name)
+                        && rules.also.iter().any(|p| p.build == name)
                     {
+                        if piece_only {
+                            continue;
+                        }
+                        not_written.push((
+                            c.cell.clone(),
+                            out_name.clone(),
+                            format!(
+                                "art.txt has no `pic` line for {name}, only `also` lines laid over the game's own picture"
+                            ),
+                        ));
                         continue;
                     }
                     // A part stays where the figure put it, beside the
@@ -2944,6 +2996,24 @@ fn fit_large_locked(
             pieces.keys().cloned().collect::<Vec<_>>().join(", ")
         );
     }
+    if !not_written.is_empty() {
+        let _ = write!(
+            msg,
+            "\nwarning: {} picture{} of the poses fitted now not written, the theme's own picture left as it was:",
+            not_written.len(),
+            if not_written.len() == 1 { "" } else { "s" }
+        );
+        for (cell, name, why) in not_written.iter().take(NOT_WRITTEN_SHOWN) {
+            let _ = write!(msg, "\n  {cell} {name}: {why}");
+        }
+        if not_written.len() > NOT_WRITTEN_SHOWN {
+            let _ = write!(
+                msg,
+                "\n  ... and {} more (`not_written` in the JSON)",
+                not_written.len() - NOT_WRITTEN_SHOWN
+            );
+        }
+    }
     if let Some(ch) = &chosen {
         let _ = write!(
             msg,
@@ -3072,6 +3142,10 @@ fn fit_large_locked(
             "fit": by.way.word(), "outline": fits.scores,
             "conformed": fits.conformed, "make_again": fits.again, "no_outline": fits.unknown,
             "scaled_to_box": scaled,
+            "not_written": not_written
+                .iter()
+                .map(|(cell, picture, why)| json!({"cell": cell, "picture": picture, "why": why}))
+                .collect::<Vec<_>>(),
             "character": chosen.as_ref().map(|c| json!({
                 "name": c.name, "slot": c.slot, "bank": c.bank, "bank_from": c.from.words(),
                 "others_left": others,
