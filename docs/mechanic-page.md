@@ -527,8 +527,25 @@ server that passed the game's files on from gp serve:
   ms for 1024 by 960 to 512 by 480, 0.8 s for 4096 by 3840 to 2048 by
   1920.
 
-Not measured: the real 8x theme, a theme with rooms at `stage 8`, Safari
-and Firefox, a phone.
+- The real 8x theme, on 2026-12-08: Last Call at `scale 8` with its rooms
+  at `stage 8` (311 MB, 89 pictures of 2000 pixels or more a side, most
+  rooms' pieces 4096 by 3840), from gp serve's own page
+  (`index.html?files=here&theme=last-call&art-scale=8`) in Chrome 159 on
+  the owner's Mac, a window on a 2x screen, Tapper's attract mode, one
+  run. The canvas was 4096 by 3840 and the theme was drawn 3.5 s after
+  the page opened. Over the next 30 s: 1800 frames, 60 a second, the
+  median 16.7 ms, the 99th in a hundred 18.6 ms, the longest 18.7 ms,
+  none over 20 ms, across two room changes. 4 of the 14 rooms were
+  painted in that time, each when the game came to it: 28 to 32 pieces
+  fetched and decoded in 88 to 156 ms and painted in 2 to 5 ms. The
+  page's script heap held 89 MB (the decoded pictures are not in that
+  figure).
+
+Not measured: Safari (a script could not drive it on this machine: macOS
+did not let it be controlled) and Firefox, a phone, the browser's whole
+memory at 8x, a play through all 14 rooms. The canvas's 15.7 million
+pixels are under the 16.7 million that Safari on a phone is known to
+allow a canvas, which is no test.
 
 For a check, the model's page says what it holds: `__gp.rooms()` (the
 rooms kept, those being painted, and each painting's times), `__gp.artScale`
