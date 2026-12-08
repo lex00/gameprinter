@@ -1054,15 +1054,152 @@ pub(crate) fn answers(paths: &Paths, games: &Path, all: &[String]) -> Vec<crate:
     let mut out = Vec::new();
     for g in all {
         for t in themes_in(games, g) {
-            if let Some(a) = derive(paths, games, g, &t, None)
-                .ok()
-                .and_then(|l| answer(&l))
-            {
-                out.push(a);
-            }
+            out.extend(kept_answer(paths, games, g, &t));
         }
     }
     out
+}
+
+/// What a theme's derivation reads, as one number: every file and folder
+/// under the theme's folder (`GAME/themes/THEME`), its source folder
+/// (`THEME-src`, which holds the pose run), the home's run folder, and
+/// the pose run that one is linked to when it is another place, each by
+/// its path, its size and when it was last written. A landing, an
+/// approval, a make and an edit by hand each write a file under one of
+/// these, so the number changes. With it comes the newest time of writing
+/// among them: a file system keeps that time only so finely, so a file
+/// written twice within a moment at the same size can keep one time, and
+/// an answer derived within [`SETTLE`] of the newest write is not kept
+/// (as git does not trust a file as old as its index). What the number
+/// cannot see: a file changed at the same size with its time of writing
+/// set back by hand (`touch -r`).
+fn stamp(paths: &Paths, games: &Path, g: &str, t: &str) -> (u64, Option<std::time::SystemTime>) {
+    use std::hash::{Hash, Hasher};
+    type Seen = (
+        std::collections::hash_map::DefaultHasher,
+        Option<std::time::SystemTime>,
+    );
+    fn walk(d: &Path, depth: usize, seen: &mut Seen) {
+        let mut all: Vec<_> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        all.sort_by_key(std::fs::DirEntry::file_name);
+        for e in all {
+            e.file_name().hash(&mut seen.0);
+            // A link is followed: what it names is what is read.
+            let Ok(m) = std::fs::metadata(e.path()) else {
+                0u8.hash(&mut seen.0);
+                continue;
+            };
+            m.len().hash(&mut seen.0);
+            m.modified().ok().hash(&mut seen.0);
+            seen.1 = seen.1.max(m.modified().ok());
+            if m.is_dir() && depth < 24 {
+                1u8.hash(&mut seen.0);
+                walk(&e.path(), depth + 1, seen);
+                2u8.hash(&mut seen.0);
+            }
+        }
+    }
+    let home = pose::run_dir(&paths.home, g, t);
+    let themes = games.join(g).join("themes");
+    let mut roots = vec![
+        themes.join(t),
+        themes.join(format!("{t}-src")),
+        home.clone(),
+    ];
+    if let Some(linked) = pose::linked_source(&home).filter(|l| !l.starts_with(&roots[1])) {
+        roots.push(linked);
+    }
+    let mut seen: Seen = (std::collections::hash_map::DefaultHasher::new(), None);
+    for r in &roots {
+        r.hash(&mut seen.0);
+        let m = std::fs::metadata(r).ok();
+        m.as_ref()
+            .map(|m| (m.len(), m.modified().ok()))
+            .hash(&mut seen.0);
+        seen.1 = seen.1.max(m.and_then(|m| m.modified().ok()));
+        walk(r, 0, &mut seen);
+    }
+    (seen.0.finish(), seen.1)
+}
+
+/// How long after the newest write an answer is derived again on each
+/// ask before it is kept ([`stamp`]).
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A theme's answer as last derived, with the [`stamp`] it was derived at
+/// and how many times it has been derived in this process.
+#[derive(Default)]
+struct KeptAnswer {
+    at: Option<u64>,
+    /// Whether the newest write was at least [`SETTLE`] before the stamp
+    /// was taken: only then is the answer given again.
+    settled: bool,
+    answer: Option<crate::next::Answer>,
+    derived: u64,
+}
+
+type KeptKey = (PathBuf, PathBuf, String, String);
+
+fn kept_of(
+    paths: &Paths,
+    games: &Path,
+    g: &str,
+    t: &str,
+) -> std::sync::Arc<std::sync::Mutex<KeptAnswer>> {
+    static KEPT: std::sync::Mutex<BTreeMap<KeptKey, std::sync::Arc<std::sync::Mutex<KeptAnswer>>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let key = (
+        paths.home.clone(),
+        games.to_path_buf(),
+        g.to_owned(),
+        t.to_owned(),
+    );
+    KEPT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default()
+        .clone()
+}
+
+/// The theme's answer for `gp loop steps`: the one kept from the last
+/// derivation in this process while nothing the derivation reads has
+/// changed since ([`stamp`]), else derived now and kept. gp serve asks
+/// every few seconds, for the page and for its runner, and a derivation
+/// of a large theme takes seconds (GitHub issue 230). Two asks at once
+/// wait for one derivation: the second finds the first's answer kept.
+/// The stamp is taken before the derivation, so a write made while it
+/// runs is seen by the next ask, and an answer derived within [`SETTLE`]
+/// of the newest write is derived again on the next ask.
+fn kept_answer(paths: &Paths, games: &Path, g: &str, t: &str) -> Option<crate::next::Answer> {
+    let kept = kept_of(paths, games, g, t);
+    let mut k = kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let taken = std::time::SystemTime::now();
+    let (now, newest) = stamp(paths, games, g, t);
+    if k.at != Some(now) || !k.settled {
+        // One read of each folder's link file for the whole derivation.
+        k.answer = pose::links_read_once(|| derive(paths, games, g, t, None))
+            .ok()
+            .and_then(|l| answer(&l));
+        k.at = Some(now);
+        k.settled = newest.is_none_or(|n| n + SETTLE <= taken);
+        k.derived += 1;
+    }
+    k.answer.clone()
+}
+
+/// How many times the theme's answer has been derived in this process.
+#[cfg(test)]
+fn derivations(paths: &Paths, games: &Path, g: &str, t: &str) -> u64 {
+    kept_of(paths, games, g, t)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .derived
 }
 
 /// `GAME/THEME` as a ladder's subject: two names with one slash between

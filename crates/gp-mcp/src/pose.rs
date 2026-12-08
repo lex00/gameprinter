@@ -1522,14 +1522,16 @@ pub fn followers(run: &Path, cell: &str) -> Vec<String> {
 /// layers' 44 files 1200 times a pose, and the catalogue of Last Call
 /// took over a minute (GitHub issue 230).
 pub fn followers_all(run: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut shared = LookShared::default();
-    let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
-    for c in cells_of(run) {
-        if let Some(l) = look_in(run, &c, &mut shared).filter(|l| *l != c) {
-            out.entry(l).or_default().push(c);
+    links_read_once(|| {
+        let mut shared = LookShared::default();
+        let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for c in cells_of(run) {
+            if let Some(l) = look_in(run, &c, &mut shared).filter(|l| *l != c) {
+                out.entry(l).or_default().push(c);
+            }
         }
-    }
-    out
+        out
+    })
 }
 
 /// Every pose of the run: the cells of its sheets in their order, then any
@@ -1712,15 +1714,64 @@ pub fn link_source(home_run: &Path, source_run: &Path) -> Result<(), String> {
         fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let f = home_run.join(SOURCE_LINK);
+    // A pass that keeps the links it read reads this one again.
+    LINKS.with(|l| {
+        if let Some(seen) = l.borrow_mut().as_mut() {
+            seen.clear();
+        }
+    });
     fs::write(&f, format!("{}\n", source_run.display()))
         .map_err(|e| format!("writing {}: {e}", f.display()))
 }
 
+thread_local! {
+    /// The link files read during a pass ([`links_read_once`]): each
+    /// folder asked with what its link file said. None outside a pass.
+    static LINKS: std::cell::RefCell<Option<std::collections::HashMap<PathBuf, Option<PathBuf>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `pass`, a read of many files of one run, with each folder's link
+/// file ([`SOURCE_LINK`]) read once on this thread and not once for every
+/// path [`real`] is asked: a path's folders up to five above it are each
+/// asked for a link, so a pass over 1200 poses opened link files tens of
+/// thousands of times (GitHub issue 230). A link written during the pass
+/// ([`link_source`]) is read again. A pass inside a pass is part of it.
+pub fn links_read_once<T>(pass: impl FnOnce() -> T) -> T {
+    struct End(bool);
+    impl Drop for End {
+        fn drop(&mut self) {
+            if self.0 {
+                LINKS.with(|l| *l.borrow_mut() = None);
+            }
+        }
+    }
+    let outer = LINKS.with(|l| {
+        let mut l = l.borrow_mut();
+        let outer = l.is_none();
+        if outer {
+            *l = Some(std::collections::HashMap::new());
+        }
+        outer
+    });
+    let _end = End(outer);
+    pass()
+}
+
 /// The source's pose run a home's run folder is linked to, when it is.
 pub fn linked_source(home_run: &Path) -> Option<PathBuf> {
-    let t = fs::read_to_string(home_run.join(SOURCE_LINK)).ok()?;
-    let t = t.trim();
-    (!t.is_empty()).then(|| PathBuf::from(t))
+    let read = || {
+        let t = fs::read_to_string(home_run.join(SOURCE_LINK)).ok()?;
+        let t = t.trim();
+        (!t.is_empty()).then(|| PathBuf::from(t))
+    };
+    LINKS.with(|l| match l.borrow_mut().as_mut() {
+        Some(seen) => seen
+            .entry(home_run.to_path_buf())
+            .or_insert_with(read)
+            .clone(),
+        None => read(),
+    })
 }
 
 /// Whether the file at `rel`, a path below a run folder with `/`, is text
@@ -4505,6 +4556,35 @@ mod tests {
                 "{cell}"
             );
         }
+    }
+
+    /// During a pass a folder's link file is read once: a link taken away
+    /// by hand in the middle of it still holds until the pass ends, one
+    /// written by `link_source` is read again, and after the pass every
+    /// ask reads the file.
+    #[test]
+    fn a_pass_reads_each_link_file_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (home, source, other) = (
+            d.path().join("home"),
+            d.path().join("source"),
+            d.path().join("other"),
+        );
+        link_source(&home, &source).unwrap();
+        let record = poses(&home).join("R01.toml");
+        assert_eq!(real(&record), source.join("poses/R01.toml"));
+        links_read_once(|| {
+            assert_eq!(real(&record), source.join("poses/R01.toml"));
+            fs::remove_file(home.join(SOURCE_LINK)).unwrap();
+            assert_eq!(real(&record), source.join("poses/R01.toml"));
+            // A pass inside the pass ends nothing of it.
+            links_read_once(|| assert_eq!(linked_source(&home), Some(source.clone())));
+            assert_eq!(linked_source(&home), Some(source.clone()));
+            link_source(&home, &other).unwrap();
+            assert_eq!(real(&record), other.join("poses/R01.toml"));
+        });
+        fs::remove_file(home.join(SOURCE_LINK)).unwrap();
+        assert_eq!(real(&record), record);
     }
 
     /// The pass over every pose reads what the poses share once: a

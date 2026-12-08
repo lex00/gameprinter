@@ -985,7 +985,14 @@ pub(crate) fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
 fn read_input(f: &Folders, from: &str) -> Result<(String, Vec<u8>, Rgba), String> {
     let p = from_file(f, from)?;
     let bytes = fs::read(&p).map_err(|e| format!("{from}: {}: {e}", p.display()))?;
-    let img = Rgba::load(&p).map_err(|e| format!("{from}: {e}"))?;
+    // The picture from the bytes just read, not from a second read of
+    // the file, in `Rgba::load`'s words when it does not read.
+    let img = if p.extension().is_some_and(|e| e == "pix") {
+        Rgba::load(&p)
+    } else {
+        Rgba::from_png(&bytes).map_err(|e| format!("{}: {e}", p.display()))
+    }
+    .map_err(|e| format!("{from}: {e}"))?;
     Ok((element::sha_of(&bytes), bytes, img))
 }
 

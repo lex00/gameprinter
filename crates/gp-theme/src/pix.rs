@@ -101,6 +101,29 @@ impl Rgba {
         };
         r.map_err(|e| format!("{}: {e}", path.display()))
     }
+
+    /// The width and height of a `.pix` or `.png` file that [`Rgba::load`]
+    /// would read, from a PNG's header alone: no pixel is decoded, so a
+    /// PNG whose header is good and whose data is not still has a size.
+    pub fn size_of(path: &std::path::Path) -> Result<(u32, u32), String> {
+        if path.extension().is_some_and(|e| e == "pix") {
+            return Self::load(path).map(|i| (i.width, i.height));
+        }
+        let at = |e: String| format!("{}: {e}", path.display());
+        let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        let r = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .map_err(|e| at(e.to_string()))?;
+        match r.output_color_type() {
+            (png::ColorType::Rgba | png::ColorType::Rgb, png::BitDepth::Eight) => {}
+            (png::ColorType::Rgba | png::ColorType::Rgb, _) => {
+                return Err(at("a theme's PNG is 8 bits a channel".into()));
+            }
+            (other, _) => return Err(at(format!("a theme's PNG is RGB or RGBA, not {other:?}"))),
+        }
+        let i = r.info();
+        Ok((i.width, i.height))
+    }
 }
 
 /// Parses `.pix` text.
@@ -283,6 +306,36 @@ pub fn indexed(text: &str) -> Result<(u32, u32, Vec<u8>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file's size comes from its header: the size `load` gives, and
+    /// still a size for a PNG whose data is cut short, which `load` does
+    /// not read.
+    #[test]
+    fn a_files_size_is_read_from_its_header() {
+        let d = tempfile::tempdir().unwrap();
+        let mut img = Rgba::new(7, 3);
+        img.set(1, 1, [9, 8, 7, 255]);
+        let (png, pix, cut) = (
+            d.path().join("a.png"),
+            d.path().join("a.pix"),
+            d.path().join("cut.png"),
+        );
+        let bytes = img.png();
+        std::fs::write(&png, &bytes).unwrap();
+        std::fs::write(&pix, write(&img, "made up").unwrap()).unwrap();
+        for f in [&png, &pix] {
+            let whole = Rgba::load(f).unwrap();
+            assert_eq!(Rgba::size_of(f), Ok((whole.width, whole.height)));
+            assert_eq!(Rgba::size_of(f), Ok((7, 3)));
+        }
+        // The end of its data and its last chunk taken away.
+        std::fs::write(&cut, &bytes[..bytes.len() - 20]).unwrap();
+        assert!(Rgba::load(&cut).is_err());
+        assert_eq!(Rgba::size_of(&cut), Ok((7, 3)));
+        assert!(Rgba::size_of(&d.path().join("none.png")).is_err());
+        std::fs::write(&cut, b"not a picture").unwrap();
+        assert!(Rgba::size_of(&cut).is_err());
+    }
 
     #[test]
     fn round_trips() {

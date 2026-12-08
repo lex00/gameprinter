@@ -1083,6 +1083,60 @@ fn the_loop_lists_a_themes_step_with_the_commands_it_allows() {
     );
 }
 
+/// The loop's answer for a theme is derived once and given again while
+/// nothing under the theme, its source and its run is written (GitHub
+/// issue 230: gp serve derived it whole for every ask of the page and
+/// every look of its runner). A write changes the answer on the next
+/// ask, an answer derived just after a write is not trusted, and two
+/// asks at once make one derivation.
+#[test]
+fn the_loops_answer_is_kept_until_something_it_reads_is_written() {
+    let m = made();
+    let ask = || answers(&m.paths, &m.games, &[G.to_owned()]);
+    let derived = || derivations(&m.paths, &m.games, G, T);
+    let settle = || std::thread::sleep(SETTLE + std::time::Duration::from_millis(300));
+    assert_eq!(derived(), 0);
+    let first = ask();
+    assert_eq!(first.len(), 1);
+    assert_eq!(derived(), 1);
+    // The theme's files are older than the settle time now: the next ask
+    // derives once more at most, and the asks after it read no pose.
+    settle();
+    assert_eq!(ask(), first);
+    let n = derived();
+    assert!(n <= 2, "{n}");
+    for _ in 0..3 {
+        assert_eq!(ask(), first);
+    }
+    assert_eq!(derived(), n, "no write, no derivation");
+
+    // An approval and two adoptions: the next ask says the new stage.
+    m.adopt_the_rest();
+    m.approve("R02", false);
+    let second = ask();
+    assert_ne!(second, first);
+    assert_eq!(second[0].next.who, crate::next::Who::Person);
+    assert_eq!(derived(), n + 1);
+    // Derived within the settle time of that write: not trusted yet.
+    assert_eq!(ask(), second);
+    assert_eq!(derived(), n + 2);
+
+    // A file written in the home's run alone is a write too, and two asks
+    // at once after it wait for one derivation.
+    fs::write(m.run.join("note.txt"), "by hand").unwrap();
+    settle();
+    let n = derived();
+    std::thread::scope(|s| {
+        let a = s.spawn(ask);
+        let b = s.spawn(ask);
+        assert_eq!(a.join().unwrap(), second);
+        assert_eq!(b.join().unwrap(), second);
+    });
+    assert_eq!(derived(), n + 1);
+    assert_eq!(ask(), second);
+    assert_eq!(derived(), n + 1);
+}
+
 /// `GAME/THEME` is two folder names; a folder that holds a game's model
 /// is a game whatever its path, and so is one name.
 #[test]

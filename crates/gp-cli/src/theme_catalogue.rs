@@ -968,9 +968,10 @@ fn rows(c: &Classes, run: Option<&Path>, run_note: &str) -> Vec<Row> {
         .map(|p| {
             let mut row = Row {
                 file: p.file.clone(),
-                size: Rgba::load(&c.theme.join(&p.file))
+                // From the file's header: no picture is decoded for it.
+                size: Rgba::size_of(&c.theme.join(&p.file))
                     .ok()
-                    .map(|i| [i.width, i.height]),
+                    .map(|(w, h)| [w, h]),
                 sha256: p.sha256.clone(),
                 class: ClassOf::Unknown,
                 class_by: "no record".to_owned(),

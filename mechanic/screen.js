@@ -2985,7 +2985,7 @@ function drawNowLoop(v) {
   const run = st.runner ?? {};
   const parts = [
     v.halted ? `LOOP HALTED: ${v.halted.says ?? ""}` : "LOOP RUNNING",
-    `RUNNER ${run.on ? `ON (at most ${run.max_workers ?? "?"} workers, ${(v.workers ?? []).length} now)` : "OFF"}`,
+    `RUNNER ${run.on ? `ON (at most ${run.max_workers ?? "?"} workers, ${v.workers_kept ?? (v.workers ?? []).length} now)` : "OFF"}`,
     `STEPS REQUIRED ${st.steps_required ? "ON" : "OFF"}`,
   ];
   const text = parts.join("  ·  ");
