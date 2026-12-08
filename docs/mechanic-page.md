@@ -549,13 +549,86 @@ server that passed the game's files on from gp serve:
   longest 110 ms), and gave it the same at 4X (2048 by 1920: 894 frames)
   and at 2X (1024 by 960: 891 frames). So 8x costs Safari no frames that
   2x does not, and Safari's limit on a canvas's size is not met. Safari's
-  window was open and visible and did not have the keyboard, the Mac was
-  on mains power, and why Safari gave 30 where Chrome gave 60 was not
-  found: it is the same at every scale.
+  window was open and visible and did not have the keyboard, and the Mac
+  was on mains power.
 
-Not measured: Firefox, a phone, Safari with its window in front and
-played by hand, the browser's whole memory at 8x, a play through all 14
-rooms.
+- Why Safari gave 30, measured the same day (one run): the 30 is
+  Safari's, not the page's. Through the same kind of scratch server,
+  Safari gave a blank page with nothing on it 30 frames a second too (601
+  frames in 20 s, the median 33.3 ms), with the page's cross-origin
+  headers and without them, before the game page and after it. On the
+  game page at 8x, with every animation frame's callbacks timed, the
+  page's own work took 4.7 ms a frame at the median and 8.7 ms at the
+  longest, against 33.3 ms between frames: it does not fill the frame.
+  In both Safari runs the Mac's display was off and its screen locked
+  (`pmset -g log`: the display turned off at 14:11, and the runs were at
+  14:46 and 15:10), and the page never had the keyboard. Chrome 159 in a
+  window under the same conditions gave the blank page 60 frames a second
+  (1200 in 20 s), and the earlier 8x run in a Chrome window above was
+  also made with the display off. Low Power Mode is off (`pmset`
+  powermode 2). So Safari slows its animation frames to 30 a second in
+  that state and Chrome does not; which of the two (the display off, or
+  the window not in front) makes it do so needs the owner at the Mac.
+
+- All 14 rooms at 8x, on 2026-12-08, in headless Chrome 159 with a
+  profile of its own, from gp serve's page in control mode
+  (`index.html?control&files=here&theme=last-call&art-scale=8`), two runs
+  (the figures below are the second; the first was within 8 ms of them).
+  The rooms were reached as the screen page reaches a clip: power-on
+  played for 40 s with no button held (the title card, the how-to-play
+  screen, the attract demo in the saloon), then for each other room the
+  original's state at a frame of a corpus clip, translated by
+  `POST api/rebuild/start` and sent with `{gp: "load-state"}`, played on
+  for 12 s with no button held (it was loaded twice, the second time with
+  the room kept). Each frame the page was stepped to the game frame the
+  time said, 30 a second. The clips: tapper.l1.001, tapper.bonus.002 at
+  its first frame, tapper.bonus.001, tapper.l3.001, tapper.l6.002,
+  tapper.l7.001 and tapper.l10.001 to tapper.l15.001, each at its middle.
+  Every room was painted and drawn, and pictures of the canvas taken
+  during the visit showed each one. A room is the `#+ room` screen it
+  paints.
+
+  | Room | Pieces read | Fetch and decode (ms) | Paint (ms) | When painted |
+  |---|---|---|---|---|
+  | title card (screen_attract_logo) | 1 | 6 | 1 | at power-on |
+  | how-to-play (screen_attract_demo) | 30 | 78 | 1 | ahead, as the title showed |
+  | between-rounds counter (screen_bonus) | 28 | 72 | 1 | ahead, as how-to-play showed |
+  | frontier tavern (screen_saloon) | 32 | 94 | 1 | as the attract demo came to it |
+  | frontier tavern, third look (screen_a5a1) | 32 | 88 | 1 | ahead, as the saloon showed |
+  | GET READY card (screen_bonus_card) | 2 | 14 | 1 | at its state |
+  | open-air stadium (screen_69a1) | 12 | 115 | 13 | as the second bonus round's state came to it |
+  | loud club (screen_7121) | 20 | 76 | 12 | ahead, as the stadium showed |
+  | loud club, second look (screen_78a1) | 20 | 65 | 14 | ahead |
+  | orbital lounge, second look (screen_87a1) | 6 | 47 | 2 | ahead |
+  | orbital lounge (screen_8021) | 6 | 44 | 2 | at its state |
+  | orbital lounge, third look (screen_8f21) | 6 | 49 | 2 | ahead |
+  | orbital lounge, fourth look (screen_96a1) | 2 | 25 | 1 | ahead |
+  | frontier tavern, second look (screen_9e21) | 32 | 80 | 1 | at its state |
+
+  "Pieces read" are the room's pieces not already held for other
+  pictures (the orbital lounge's share most of theirs). In the frames
+  from a second before each paint to a second after, none was longer
+  than 16.7 ms. Across the whole visit, 251 s: 14685 frames, 58.5 a
+  second, the median and the 99th in a hundred 16.7 ms. The 25 frames
+  over 34 ms (250 to 283 ms each) were each the one right after a state
+  was loaded or power-on started, and were the same length when the
+  room was already painted: that is control mode starting both of its
+  models again, which play never does. Apart from them the longest frame
+  was 16.7 ms.
+
+  Memory after all 14: the page's own figure
+  (`performance.measureUserAgentSpecificMemory()`) was 458 MB, of which
+  316 MB canvases (the game's and the 4 rooms kept, 63 MB each) and 141
+  MB script. The browser's 7 processes together (`ps`, resident, which
+  counts memory they share more than once) held 2.29 GB with the theme
+  loaded and no room painted, 2.69 GB after the first room, and 3.36 to
+  3.37 GB from the eighth room on, so letting rooms go holds it there.
+  At the end 4 rooms were kept, as the 64 million pixel limit allows.
+
+Not measured: Firefox (not installed), a phone, Safari with the display
+on and its window in front, Safari's memory, 14 rooms in Safari, and the
+14 rooms reached by playing (the game's own loop) where control mode
+reached them here.
 
 For a check, the model's page says what it holds: `__gp.rooms()` (the
 rooms kept, those being painted, and each painting's times), `__gp.artScale`
