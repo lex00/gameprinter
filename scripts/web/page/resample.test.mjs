@@ -4,7 +4,7 @@
 // made-up pictures: no browser, no game.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lanczos, pickScale, scalesFor } from "./resample.js";
+import { defaultScale, lanczos, pickScale, scalesFor } from "./resample.js";
 
 /** A `w` by `h` picture whose pixel at (x, y) is `at(x, y)`: [r, g, b, a]. */
 const picture = (w, h, at) => {
@@ -27,7 +27,13 @@ test("a scale asked for is drawn only when it is whole and no larger than the th
   assert.equal(pickScale(8, "2"), 2);
   assert.equal(pickScale(8, 3), 3);
   assert.equal(pickScale(8, 8), 8);
-  for (const bad of [16, 0, -2, 2.5, "fit", null, undefined, ""]) assert.equal(pickScale(8, bad), 8, String(bad));
+  // Nothing asked for, or nothing usable: 4 for a theme made larger, else
+  // the theme's own. 8 is drawn only when it is picked.
+  for (const bad of [16, 0, -2, 2.5, "fit", null, undefined, ""]) assert.equal(pickScale(8, bad), 4, String(bad));
+  assert.equal(pickScale(2, ""), 2);
+  assert.equal(pickScale(3, null), 3);
+  assert.equal(pickScale(16, ""), 4);
+  assert.deepEqual([1, 2, 4, 8, 16].map(defaultScale), [1, 2, 4, 4, 4]);
   assert.equal(pickScale(2, 4), 2);
   assert.equal(pickScale(2, 1), 1);
 });

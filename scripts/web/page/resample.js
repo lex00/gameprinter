@@ -17,11 +17,19 @@ export function scalesFor(own) {
   return out;
 }
 
+/** The scale drawn when none is asked for: the theme's own up to 4, and 4
+ * for a theme made larger. A board at 4 to a game pixel already fills a
+ * window on a screen of two pixels a point, so a larger canvas is only
+ * shrunk by the browser; 8 is for full screen and is a pick. */
+export function defaultScale(own) {
+  return Math.min(own, 4);
+}
+
 /** The scale drawn: `asked` when it is a whole number from 1 to `own`,
- * else the theme's own. */
+ * else the default (`defaultScale`). */
 export function pickScale(own, asked) {
   const k = Number(asked);
-  return Number.isInteger(k) && k >= 1 && k <= own ? k : own;
+  return Number.isInteger(k) && k >= 1 && k <= own ? k : defaultScale(own);
 }
 
 const sinc = (x) => {

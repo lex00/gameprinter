@@ -83,7 +83,8 @@
 // a whole number no larger than the theme's own scale; its pictures are
 // shrunk once with a lanczos filter (resample.js). The settings screen's
 // Scale line picks it, and a pick is kept per game in localStorage as the
-// theme is (`gp-art-scale:MODEL`). A theme's
+// theme is (`gp-art-scale:MODEL`). With no pick a theme at 8 is drawn at
+// 4, and 8 is a pick for full screen. A theme's
 // rooms are painted when a frame first draws them, and the last ones
 // kept (docs/mechanic-page.md, "The scale", "Rooms painted when needed").
 //
@@ -1825,10 +1826,11 @@ async function main() {
     return s.canvas;
   };
 
-  // The scale a large-art look is drawn at (GitHub issue 228): the
-  // theme's own, or a smaller whole one, asked for with `art-scale=N` in
-  // the address, picked on the settings screen's Scale line or kept from
-  // an earlier visit. The canvas is the board's size times
+  // The scale a large-art look is drawn at (GitHub issue 228): the one
+  // asked for with `art-scale=N` in the address, picked on the settings
+  // screen's Scale line or kept from an earlier visit, a whole number up
+  // to the theme's own; with none asked for, the theme's own up to 4 and
+  // 4 for a theme made larger. The canvas is the board's size times
   // it. Each picture is shrunk once to the size it is drawn at, with a
   // lanczos filter in a Worker, and the copy is what is drawn after: the
   // canvas never smooths a picture 4 or 8 to 1 on every draw. Until its
@@ -1841,7 +1843,7 @@ async function main() {
     artScale = { own, drawn, choices: scaler ? scaler.scalesFor(own) : [own] };
     t.artScale = artScale;
   };
-  // Sets the scale asked for ("" or 0: the theme's own) and keeps it.
+  // Sets the scale asked for ("" or 0: none, the default) and keeps it.
   const setArtScale = (k) => {
     artAsked = Number(k) >= 1 ? String(Number(k)) : "";
     artScaleStore.set(artAsked);
@@ -2096,9 +2098,10 @@ async function main() {
   looks.apply = applyLook;
   // For the settings screen's Scale line: the scales of the look drawn
   // (null for the game's own pictures, or before a frame of it), and a
-  // pick, the theme's own kept as none asked for.
+  // pick, kept as its number: the theme's own too, since a theme at 8 is
+  // drawn at 4 when nothing is kept.
   looks.scales = () => (lookArt && scaler ? artScale : null);
-  looks.scale = (k) => setArtScale(artScale && Number(k) === artScale.own ? 0 : k);
+  looks.scale = (k) => setArtScale(k);
   // The ids the settings screen's theme line offers, for the page check.
   t.looks = () => looks.choices().map(([id]) => id);
   await applyRoles(null);

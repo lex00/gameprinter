@@ -360,8 +360,14 @@ settings screen which is where this belongs i think no in the game ui".
 A theme's rules say the scale its pictures were made at (`scale 8`: a 32
 by 32 sprite is a 256 by 256 picture). The line offers that one and each
 power of two under it: 8x, 4x, 2x and 1x for a theme at 8, 2x and 1x for
-one at 2. With no pick a theme is drawn at its own scale, as it was
-before the setting.
+one at 2. With no pick a theme is drawn at its own scale up to 4, and a
+theme made larger at 4: 8x is a pick, for full screen. On a screen of two
+pixels a point the board at 4 is 2048 by 1920 pixels, which is what the
+page's window shows, so a canvas at 8 was only shrunk by the browser to
+the same picture (measured on 2026-12-07 on a 5120 by 2880 display, which
+cannot show the 3840 rows of the board at 8 at all). The owner, of the
+two side by side: "to my eye they look about identical", and of 8 as the
+pick: "8x does look better zoomed".
 
 The model's page (`scripts/web/page/preview.js`) does the work, on the
 screen page and in the public page's player alike:
@@ -388,7 +394,7 @@ screen page and in the public page's player alike:
   `screen.html?pictures=THEME&art-scale=4` on the screen page, which opens
   the model's page with it, and `index.html?theme=THEME&art-scale=4` on
   the model's page. A number that isn't whole, or is over the theme's
-  own, draws the theme's own. A pick on the Scale line wins over it until
+  own, draws what no pick draws. A pick on the Scale line wins over it until
   the page is opened again. (The model's page's `scale=` is another
   thing: the size of the window, F8.)
 - The page gives the screen the theme's scales as it opens
