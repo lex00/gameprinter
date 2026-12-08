@@ -3006,6 +3006,7 @@ function drawNowLoop(v) {
 let stepsDrawn = "";
 let openSteps = []; // the open steps as /api/steps last gave them
 let stepsWriting = false; // a WRONG box is open: don't redraw under it
+let stepsAsking = false; // an ask of /api/steps has no answer yet
 // The scoreboard (docs/loop.md, "The scoreboard"): the game's parts, each
 // with its game state, background and sprites as gp serve last measured
 // them and how each moved since the measure before.
@@ -3301,12 +3302,16 @@ if (LOOP_PAGE) {
 }
 
 async function refreshSteps() {
-  if (stepsWriting) return;
+  // One ask at a time: the page looks every 3 s, and an answer that takes
+  // longer had the next asks pile up behind it, each one worked out in
+  // full by gp serve (GitHub issue 230).
+  if (stepsWriting || stepsAsking) return;
   let v = null;
+  stepsAsking = true;
   try {
     const r = await fetch("/api/steps");
     if (r.ok) v = await r.json();
-  } catch (e) { /* the next look */ }
+  } catch (e) { /* the next look */ } finally { stepsAsking = false; }
   if (!v) return;
   openSteps = v.open ?? [];
   loopNow = v;

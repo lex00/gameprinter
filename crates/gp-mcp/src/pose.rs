@@ -1430,11 +1430,25 @@ pub fn small_in_wide(run: &Path, cell: &str) -> bool {
         })
 }
 
+/// What [`look_of`] reads that is not the pose's own: the theme's prompt
+/// layers and each character's record. A pass over every pose of a run
+/// ([`followers_all`]) reads each of them once.
+#[derive(Default)]
+struct LookShared {
+    layers: Option<Option<crate::layers::Layers>>,
+    characters: std::collections::BTreeMap<String, Option<Character>>,
+}
+
 /// The pose whose picked result `cell`'s calls send as `@look`: the one
 /// its own references name, else its character's look anchor. None for a
 /// pose that sends no look, one whose look was taken off (kept as `false`)
 /// and the anchor itself.
 pub fn look_of(run: &Path, cell: &str) -> Option<String> {
+    look_in(run, cell, &mut LookShared::default())
+}
+
+/// [`look_of`], with the files poses share read from `shared` once read.
+fn look_in(run: &Path, cell: &str, shared: &mut LookShared) -> Option<String> {
     let v: Value = fs::read_to_string(refs_path(run, cell))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -1445,10 +1459,30 @@ pub fn look_of(run: &Path, cell: &str) -> Option<String> {
     if v["look"] == false {
         return None;
     }
-    character_of(run, cell)
-        .filter(|c| c.sends_look(cell))
-        .and_then(|c| c.look)
-        .or_else(|| crate::layers::look_of(run, cell))
+    let r = read(run, cell)?;
+    // Its character's look anchor (the character's own record).
+    if !r.character.is_empty() {
+        let c = shared
+            .characters
+            .entry(r.character.clone())
+            .or_insert_with(|| read_character(run, &r.character));
+        if let Some(l) = c
+            .as_ref()
+            .filter(|c| c.sends_look(cell))
+            .and_then(|c| c.look.clone())
+        {
+            return Some(l);
+        }
+    }
+    // Else the look its character keeps in the theme's prompt layers
+    // (`layers::look_of`).
+    let p = r.layers.as_ref()?;
+    let l = shared
+        .layers
+        .get_or_insert_with(|| crate::layers::read(run))
+        .as_ref()?;
+    let look = l.characters.get(&p.character)?.look.trim().to_owned();
+    (!look.is_empty() && look != cell).then_some(look)
 }
 
 /// Whether the pose's own references say to send its own picked picture
@@ -1478,10 +1512,24 @@ pub fn own_picture(run: &Path, cell: &str) -> Option<PathBuf> {
 /// call copies whatever it becomes (GitHub issue 106: an anchor made again
 /// in a batch came out in another style).
 pub fn followers(run: &Path, cell: &str) -> Vec<String> {
-    cells_of(run)
-        .into_iter()
-        .filter(|c| c != cell && look_of(run, c).as_deref() == Some(cell))
-        .collect()
+    followers_all(run).remove(cell).unwrap_or_default()
+}
+
+/// Every look anchor of the run with its [`followers`], in one pass: each
+/// pose's record and references are read once, the prompt layers and each
+/// character's record once for all. A caller that asks of many poses
+/// asks this once: [`followers`] for each pose of a run of 1200 read the
+/// layers' 44 files 1200 times a pose, and the catalogue of Last Call
+/// took over a minute (GitHub issue 230).
+pub fn followers_all(run: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut shared = LookShared::default();
+    let mut out = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for c in cells_of(run) {
+        if let Some(l) = look_in(run, &c, &mut shared).filter(|l| *l != c) {
+            out.entry(l).or_default().push(c);
+        }
+    }
+    out
 }
 
 /// Every pose of the run: the cells of its sheets in their order, then any
@@ -4444,6 +4492,72 @@ mod tests {
         fs::write(refs_path(&run, "R03"), r#"{"look": "R02"}"#).unwrap();
         assert_eq!(followers(&run, "R01"), ["R02", "S01"]);
         assert_eq!(followers(&run, "R02"), ["R03"]);
+        // All of them in one pass says what asking a pose at a time says.
+        let all = followers_all(&run);
+        assert_eq!(
+            all.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["R01", "R02"]
+        );
+        for cell in ["R01", "R02", "R03", "R04", "S01"] {
+            assert_eq!(
+                all.get(cell).cloned().unwrap_or_default(),
+                followers(&run, cell),
+                "{cell}"
+            );
+        }
+    }
+
+    /// The pass over every pose reads what the poses share once: a
+    /// character's record, though it has many poses (GitHub issue 230:
+    /// each pose's look read the shared files again, and asking of each
+    /// pose of a run of 1200 read them over a million times).
+    #[test]
+    fn a_pass_over_every_pose_reads_what_they_share_once() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        let cells: Vec<String> = (1..=30).map(|n| format!("R{n:02}")).collect();
+        fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [{"id": "sheet-01", "cells":
+                cells.iter().map(|c| json!({"cell": c})).collect::<Vec<_>>()
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        write_character(
+            &run,
+            &Character {
+                name: "baker".into(),
+                description: "He is a baker.".into(),
+                look: Some("R01".into()),
+                ..Character::default()
+            },
+        )
+        .unwrap();
+        for cell in &cells {
+            write(
+                &run,
+                &Record {
+                    cell: cell.clone(),
+                    character: "baker".into(),
+                    ..Record::default()
+                },
+            )
+            .unwrap();
+        }
+        let alone: Vec<Option<String>> = cells.iter().map(|c| look_of(&run, c)).collect();
+        assert_eq!(alone[0], None, "the anchor sends no look");
+        assert!(alone[1..].iter().all(|l| l.as_deref() == Some("R01")));
+        let mut shared = LookShared::default();
+        for (cell, alone) in cells.iter().zip(&alone) {
+            assert_eq!(&look_in(&run, cell, &mut shared), alone, "{cell}");
+            // The character's record is taken away once read: a second
+            // read of it would find none, and the pose would have no look.
+            let _ = fs::remove_file(character_path(&run, "baker"));
+        }
+        assert_eq!(shared.characters.len(), 1);
+        assert_eq!(look_of(&run, "R02"), None, "the record is gone");
     }
 
     #[test]

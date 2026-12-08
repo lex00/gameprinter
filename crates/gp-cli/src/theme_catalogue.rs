@@ -959,19 +959,10 @@ fn rows(c: &Classes, run: Option<&Path>, run_note: &str) -> Vec<Row> {
             by_bytes.get(sha).map(|c| (*c).to_owned())
         })
     };
-    let cells: Vec<String> = c
-        .pictures
-        .iter()
-        .filter(|p| p.class == class::POSE)
-        .filter_map(cell_of)
-        .collect();
-    let followers: BTreeMap<String, Vec<String>> = match run {
-        Some(run) => cells
-            .iter()
-            .map(|cell| (cell.clone(), pose::followers(run, cell)))
-            .collect(),
-        None => BTreeMap::new(),
-    };
+    // Every look anchor of the run with its followers, read in one pass
+    // (asked a pose at a time, each pose read every other pose's files:
+    // GitHub issue 230).
+    let followers: BTreeMap<String, Vec<String>> = run.map(pose::followers_all).unwrap_or_default();
     c.pictures
         .iter()
         .map(|p| {

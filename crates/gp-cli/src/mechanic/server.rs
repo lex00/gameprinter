@@ -4498,6 +4498,7 @@ fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, Str
         );
     }
     let mut plan = Vec::new();
+    let followers = pose::followers_all(run);
     for c in &cells {
         let record = pose::read(run, c);
         let approved = record.as_ref().is_some_and(|r| r.approved);
@@ -4505,7 +4506,7 @@ fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, Str
         // A look anchor's followers copy its picked picture, else its
         // last: an anchor with a picked one changes nothing for them, and
         // one with none is made again only on the person's word.
-        let follow = pose::followers(run, c);
+        let follow = followers.get(c).cloned().unwrap_or_default();
         if !follow.is_empty() && picked.is_empty() && v["anchor"] != true {
             return no(
                 409,

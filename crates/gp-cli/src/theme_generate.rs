@@ -363,10 +363,10 @@ pub(crate) fn hold_anchors(
     worker: bool,
 ) -> Result<(Vec<Call>, Vec<String>)> {
     let cells: BTreeSet<&str> = calls.iter().filter_map(|c| enhance_cell(&c.id)).collect();
+    let all = gp_mcp::pose::followers_all(run);
     let anchors: BTreeMap<String, Vec<String>> = cells
         .iter()
-        .map(|c| ((*c).to_owned(), gp_mcp::pose::followers(run, c)))
-        .filter(|(_, f)| !f.is_empty())
+        .filter_map(|c| Some(((*c).to_owned(), all.get(*c)?.clone())))
         .collect();
     if anchors.is_empty() {
         return Ok((calls, Vec::new()));
