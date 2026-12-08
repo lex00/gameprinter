@@ -280,6 +280,7 @@ const PHRASES: &[(&str, &str, &str)] = &[
         "a sprite's steps as cards on your page",
     ),
     ("theme steps run", "run", "a step you said yes to"),
+    ("theme look scene", "paint", "a scene of the theme"),
     (
         "theme look take",
         "copy",

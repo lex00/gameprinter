@@ -106,6 +106,13 @@
 //!   drawn in place of its others. A counter the model hasn't got holds no
 //!   test. The runtime answers the tests ([`Painter::frame_when`]); one
 //!   that gives no counters ([`Painter::frame`]) draws as if no test held.
+//! - `#+ scene NAME FILE [settings TITLE...]` and `#+ scene_when NAME
+//!   [once] [after COUNTER CMP VALUE... then] COUNTER CMP VALUE...`: a
+//!   scene the look adds to the game, played by the shell with the game
+//!   held ([`crate::scene`]): its name (lowercase letters, digits, `-` and
+//!   `_`), its file in the look's folder, the title of its row on the
+//!   settings screen when it has one, and when it starts by itself. The
+//!   runtime gives the file's text with [`Art::add_scene`].
 //! - `#+ under ENTITY DX DY PIECE:FRAMES...`, after the `stage` line: a
 //!   stage piece drawn under every body of that entity (a board's body
 //!   whose picture is named `sprite-ENTITY-CODE`), whatever its pose: a
@@ -302,6 +309,10 @@ pub struct ArtRules {
     /// `#+ when COUNTER CMP VALUE... pic|timed|also ...`: rules that hold
     /// only while every test of the model's counters holds.
     pub when_counters: Vec<WhenCounters>,
+    /// `#+ scene NAME FILE [settings TITLE...]`: the scenes the look adds.
+    pub scenes: Vec<SceneRule>,
+    /// `#+ scene_when NAME ...`: when a scene starts by itself.
+    pub scene_when: Vec<SceneWhen>,
     /// `#+ under ENTITY DX DY PIECE:FRAMES...`: stage pieces drawn under an
     /// entity's bodies.
     pub under: Vec<Under>,
@@ -343,6 +354,8 @@ impl Default for ArtRules {
             on_screen: Vec::new(),
             with_figure: Vec::new(),
             when_counters: Vec::new(),
+            scenes: Vec::new(),
+            scene_when: Vec::new(),
             under: Vec::new(),
             show_through: Vec::new(),
             rooms: Vec::new(),
@@ -541,6 +554,34 @@ pub fn cmp_holds(cmp: &str, a: i64, b: i64) -> bool {
     }
 }
 
+/// `#+ scene NAME FILE [settings TITLE...]`: a scene the look adds
+/// ([`crate::scene`]), by its name and its file in the look's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneRule {
+    pub name: String,
+    pub file: String,
+    /// The title of its row on the settings screen, when it has one.
+    pub settings: Option<String>,
+    /// Its line in the rules.
+    pub line: usize,
+}
+
+/// `#+ scene_when NAME [once] [after COUNTER CMP VALUE... then] COUNTER
+/// CMP VALUE...`: when a scene starts by itself, an edge on the model's
+/// counters ([`crate::scene::Starter`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneWhen {
+    pub name: String,
+    pub once: bool,
+    /// The tests that held on the frame before; none, the rule's own tests
+    /// did not all hold then.
+    pub after: Vec<Test>,
+    /// The tests that hold on the frame it fires.
+    pub then: Vec<Test>,
+    /// Its line in the rules.
+    pub line: usize,
+}
+
 /// Answers a [`Test`] for a frame: the counter's name, the comparison and
 /// the value. A counter the model hasn't got holds no test.
 pub type Holds<'a> = &'a dyn Fn(&str, &str, i64) -> bool;
@@ -555,7 +596,7 @@ pub struct WhenCounters {
     pub rule: OnRule,
 }
 
-fn inside(f: &str) -> bool {
+pub(crate) fn inside(f: &str) -> bool {
     !f.is_empty() && !f.starts_with('/') && !f.split('/').any(|p| p == "..")
 }
 
@@ -783,6 +824,50 @@ impl ArtRules {
                     screens: names(screens),
                     xs,
                     rule,
+                });
+            }
+            ["scene", name, file, rest @ ..] => {
+                let settings = match rest {
+                    [] => None,
+                    ["settings", title @ ..] if !title.is_empty() => Some(title.join(" ")),
+                    _ => return Err(()),
+                };
+                if !region_name(name)
+                    || !inside(file)
+                    || self.scenes.iter().any(|x| x.name == *name)
+                {
+                    return Err(());
+                }
+                self.scenes.push(SceneRule {
+                    name: (*name).to_owned(),
+                    file: (*file).to_owned(),
+                    settings,
+                    line,
+                });
+            }
+            ["scene_when", name, rest @ ..] => {
+                // After its scene's own line, so a rule never names a
+                // scene the look hasn't got.
+                if !self.scenes.iter().any(|x| x.name == *name) {
+                    return Err(());
+                }
+                let (once, rest) = match rest {
+                    ["once", more @ ..] => (true, more),
+                    all => (false, all),
+                };
+                let (after, then) = match rest {
+                    ["after", more @ ..] => {
+                        let k = more.iter().position(|x| *x == "then").ok_or(())?;
+                        (tests_of(&more[..k])?, &more[k + 1..])
+                    }
+                    all => (Vec::new(), all),
+                };
+                self.scene_when.push(SceneWhen {
+                    name: (*name).to_owned(),
+                    once,
+                    after,
+                    then: tests_of(then)?,
+                    line,
                 });
             }
             ["when", rest @ ..] => {
@@ -1299,6 +1384,8 @@ pub struct Art {
     when_rules: Vec<Vec<(Vec<Test>, InRegion)>>,
     /// By the build's picture: its `#+ when` `also` pictures, likewise.
     when_also: Vec<Vec<(Vec<Test>, AlsoAt)>>,
+    /// The scenes a runtime gave the text of ([`Art::add_scene`]), by name.
+    scenes: Vec<(String, crate::scene::Playing)>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
 }
@@ -1587,8 +1674,68 @@ impl Art {
             with_also,
             when_rules,
             when_also,
+            scenes: Vec::new(),
             under,
             rules,
+        })
+    }
+
+    /// Takes the text of the scene the rules name `name` (`#+ scene`), read
+    /// from its file by the runtime, and keeps it for [`Art::scene_frame`].
+    /// The pictures its layers name are numbered after the look's own in
+    /// [`Art::files`], so a look with no scene numbers its files as before;
+    /// a figure's picture and a letter are the art of that game picture's
+    /// plain `pic` line, the last one of its name, as a frame draws it.
+    pub fn add_scene(&mut self, name: &str, text: &str) -> Result<(), String> {
+        if !self.rules.scenes.iter().any(|x| x.name == name) {
+            return Err(format!("the look names no scene `{name}`"));
+        }
+        let scene = crate::scene::Scene::read(text)?;
+        for (f, _) in scene.files() {
+            if !self.files.iter().any(|x| x == f) {
+                self.files.push(f.to_owned());
+            }
+        }
+        let files = &self.files;
+        let file = |f: &str| files.iter().position(|x| x == f).map(|i| i as u32);
+        let rules = &self.rules;
+        let pic = |b: &str| {
+            let a = &rules.pics.iter().rev().find(|p| p.build == b)?.art;
+            Some(crate::scene::Art {
+                file: file(&a.art)?,
+                size: a.size,
+                offset: a.offset,
+            })
+        };
+        let playing = scene.playing(&file, &pic);
+        self.scenes.retain(|(n, _)| n != name);
+        self.scenes.push((name.to_owned(), playing));
+        Ok(())
+    }
+
+    /// The scene `name` as a runtime gave it, if it did.
+    #[must_use]
+    pub fn scene(&self, name: &str) -> Option<&crate::scene::Playing> {
+        self.scenes.iter().find(|(n, _)| n == name).map(|(_, s)| s)
+    }
+
+    /// Frame `frame` of scene `name` on a screen `size` game pixels, drawn
+    /// at the look's scale: what a runtime paints in place of the game's
+    /// frame while the scene plays. None for a scene it wasn't given, and
+    /// once the scene is over ([`crate::scene::Playing::length`]).
+    #[must_use]
+    pub fn scene_frame(&self, name: &str, frame: u64, size: [u32; 2]) -> Option<ArtFrame> {
+        let s = self.scene(name)?;
+        let px = [i64::from(size[0]), i64::from(size[1])];
+        if s.ended(frame, px) {
+            return None;
+        }
+        Some(ArtFrame {
+            size,
+            scale: self.rules.scale,
+            clear: s.clear,
+            draws: s.draws(frame, px),
+            backdrop: None,
         })
     }
 
@@ -2089,7 +2236,7 @@ pub enum Of {
 }
 
 impl ArtDraw {
-    fn new(src: Src, x: i64, y: i64, w: i64, h: i64) -> Self {
+    pub(crate) fn new(src: Src, x: i64, y: i64, w: i64, h: i64) -> Self {
         ArtDraw {
             src,
             x,

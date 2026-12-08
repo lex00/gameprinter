@@ -22,6 +22,7 @@ pub mod looks;
 pub mod pad;
 pub mod palette;
 pub mod raster;
+pub mod scene;
 pub mod settings;
 pub mod shell;
 pub mod sound;

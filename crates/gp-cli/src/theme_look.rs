@@ -31,6 +31,7 @@ use crate::theme_kit::{ArtSlot, Kit};
 pub(crate) mod ship;
 
 mod cells;
+mod scene;
 mod sound;
 // The page's copy staged again after a theme landing.
 pub(crate) mod restage;
@@ -145,6 +146,22 @@ pub enum LookCmd {
     /// Example: gp theme look coverage ~/my-theme --game rooftop --shows
     /// sprite-guest-1e --crop
     Coverage(crate::theme_coverage::CoverageArgs),
+    /// Paint the frames of a scene a large-art theme adds (a `#+ scene NAME
+    /// FILE` line of its art.txt and the scene file it names) without the
+    /// page, for looking at: every Nth frame and the last as NAME-FRAME.png
+    /// in a folder, or one frame, each the scene's layers and its roll of
+    /// text as the page draws them on that frame, the theme's pictures
+    /// sampled to the nearest pixel. With --video, the same frames as one
+    /// animated PNG too. It reads the theme's files and the game's model
+    /// for the screen's size, and no ROM: a scene draws the theme's own
+    /// pictures only.
+    ///
+    /// Example: gp theme look scene rooftop/themes/neon credits --game
+    /// rooftop --every 60
+    ///
+    /// Example: gp theme look scene ~/my-theme credits --game rooftop
+    /// --frame 240 --scale 2 -o /tmp/credits
+    Scene(scene::SceneArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
     /// lists (still to draw), a README and a .gitattributes. Writes nothing
@@ -386,6 +403,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             ship,
         } => check_with(dir, game, rom.as_deref(), paths, *ship),
         LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
+        LookCmd::Scene(a) => scene::run(a, paths),
         LookCmd::Cells {
             dir,
             game,
@@ -1422,7 +1440,20 @@ fn report_with(
                 }
             }
         }
-        let used: BTreeSet<String> = rules.files().into_iter().collect();
+        // The scenes the rules name: each one's file and its pictures.
+        let built_ok = built.as_ref().ok();
+        let scene_files = scene::checks(
+            &folder,
+            rules,
+            &art_rel,
+            built_ok.map(|b| b.counters.as_slice()),
+            built_ok.filter(|b| b.board.is_some()).map(|_| {
+                let [w, h] = gp_look::board::SCREEN_SIZE;
+                [i64::from(w), i64::from(h)]
+            }),
+            &mut r,
+        );
+        let used: BTreeSet<String> = rules.files().into_iter().chain(scene_files).collect();
         let unused: Vec<&String> = on_disk
             .iter()
             .filter(|f| is_picture(f) && !used.contains(*f))
@@ -1936,10 +1967,12 @@ fn added_checks(
             "room_react_when" => "`#+ room_react_when` comes after a `#+ room_react` and takes a piece and one or more tests, COUNTER CMP VALUE, CMP one of < <= == != >= >".to_owned(),
             "room_react_drift" => "`#+ room_react_drift` comes once after a `#+ room_react` and takes VX VY, the screen pixels it moves (whole numbers from -64 to 64, not both 0), and PER, the game frames each move takes (1 or more)".to_owned(),
             "room_react_stagger" => "`#+ room_react_stagger` comes once after a `#+ room_react` and takes N, the game frames (1 or more) each placement's cycle is further on than the one before it, then nothing or the word `rows`, for N frames further on for each row of cells down the screen instead".to_owned(),
+            "scene" => "`#+ scene` takes a new scene's name (lowercase letters, digits, - and _), its file in the theme folder, and then nothing or the word `settings` and the title of its row on the settings screen".to_owned(),
+            "scene_when" => "`#+ scene_when` comes after its scene's `#+ scene` line and takes the scene's name, then nothing or the word `once`, then one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, with nothing before them or `after` tests `then` before them".to_owned(),
             "when" => "`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, and then a whole `pic`, `timed` or `also` line".to_owned(),
             "room_scroll" => "`#+ room_scroll` takes one piece (no `a|b` list) after a `#+ room` line, the stage pixels it slides, DX (negative for left), and the game frames each slide takes, EVERY (1 or more), once for a piece in a room".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,
@@ -2041,6 +2074,7 @@ fn added_checks(
     }
     let used = rules.hud_over.is_some()
         || !rules.when_counters.is_empty()
+        || !rules.scenes.is_empty()
         || !rules.regions().is_empty()
         || !rules.rooms.is_empty()
         || !rules.on_screen.is_empty()
@@ -4402,6 +4436,256 @@ mod tests {
     /// counter the model hasn't got, a comparison that is not one, a
     /// picture that isn't in the folder and one drawn at another shape
     /// than its own are each said by the line.
+    /// A theme with a scene: the rules' own two pictures, a scene line
+    /// and the scene file, with the pictures the scene names.
+    fn scene_theme(dir: &Path, lines: &str, scene: &str) {
+        let art = format!(
+            "gp-art 1\nscale 4\npic frame-0-0.png art/roll.png 16 16 0 0\npic frame-1-0.png art/roll.png 16 16 0 0\n{lines}"
+        );
+        theme(dir, GOOD_PACKAGE, GOOD_LOOK, &art);
+        put(dir, "theme/scenes/end.txt", scene.as_bytes());
+        for f in ["roll", "sky", "hills"] {
+            put(
+                dir,
+                &format!("theme/art/{f}.png"),
+                &picture(64, 64, [8, 8, 56, 64]).png(),
+            );
+        }
+    }
+
+    #[test]
+    fn the_check_reads_a_scene_its_pictures_its_letters_and_what_starts_it() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        let check = |lines: &str, scene: &str| {
+            scene_theme(t.path(), lines, scene);
+            report(t.path(), &game, Ok(built()), None).unwrap()
+        };
+        let good = "gp-scene 1\nbefore 60\nstill 0 0 256 240 art/sky.png\nslide 0 200 256 40 -8 0 art/hills.png\nfigure 100 180 2 frame-0-0.png:8 frame-1-0.png:8\n";
+        let o = check(
+            "#+ scene end scenes/end.txt settings The end\n#+ scene_when end once after bar == 1 then bar == 0 lives > 0\n",
+            good,
+        );
+        assert!(levels(&o, "problem").is_empty(), "{}", o.text);
+        assert!(o.text.contains("1 scene read"), "{}", o.text);
+        // The scene's pictures are used ones, and its own file is too.
+        assert!(!o.text.contains("art/sky.png isn't named"), "{}", o.text);
+
+        // A scene nothing starts, and one whose file is not there.
+        let o = check(
+            "#+ scene end scenes/end.txt\n#+ scene gone scenes/gone.txt settings Gone\n",
+            good,
+        );
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 2, "{}", o.text);
+        assert!(
+            problems[0].starts_with("theme/art.txt 5 names the scene `end`, which nothing starts: no `#+ scene_when end ...` line and no row on the settings screen"),
+            "{}",
+            o.text
+        );
+        assert!(
+            problems[1].starts_with("theme/art.txt 6 names the scene file scenes/gone.txt, which isn't in the theme folder"),
+            "{}",
+            o.text
+        );
+
+        // A scene file the page can't read, by its line.
+        let o = check(
+            "#+ scene end scenes/end.txt settings The end\n",
+            "gp-scene 1\nbefore 60\nwobble 1 2\n",
+        );
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 1, "{}", o.text);
+        assert!(
+            problems[0].starts_with(
+                "theme/scenes/end.txt 3 the page can't read this scene (scene line 3:"
+            ),
+            "{}",
+            o.text
+        );
+
+        // A picture that isn't there, a figure with no `pic` line, a letter
+        // the theme has no picture of, and a scene that is over at once.
+        let o = check(
+            "#+ scene end scenes/end.txt settings The end\n",
+            "gp-scene 1\nstill 0 0 256 240 art/lost.png\nfigure 100 180 2 frame-9-0.png:8\n",
+        );
+        let problems = levels(&o, "problem");
+        for want in [
+            "theme/scenes/end.txt 2 names the picture art/lost.png, which isn't in the theme folder",
+            "theme/scenes/end.txt 3 a figure names frame-9-0.png, which no plain `pic` line of theme/art.txt draws",
+            "theme/scenes/end.txt null the scene has no `before` frames and no text in a roll",
+        ] {
+            assert!(
+                problems.iter().any(|p| p.starts_with(want)),
+                "{want}: {}",
+                o.text
+            );
+        }
+        let o = check(
+            "#+ scene end scenes/end.txt settings The end\n",
+            "gp-scene 1\nroll 0 256 8\ntext HI\ntext\ntext HI!\n",
+        );
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 2, "{}", o.text);
+        assert!(
+            problems[0].starts_with("theme/scenes/end.txt 3 the roll's text has letters the theme has no picture of: `H` (letter-H), `I` (letter-I)"),
+            "{}",
+            o.text
+        );
+        assert!(
+            problems[1].starts_with("theme/scenes/end.txt 5 the roll's text has letters the theme has no picture of: `H` (letter-H), `I` (letter-I), `!` (letter-x021), so a gap is drawn in their place. The theme draws no letter: a roll's letters are the game's letter pictures the theme draws"),
+            "{}",
+            o.text
+        );
+
+        // A start rule on a counter the model hasn't got, and lines the
+        // page can't read.
+        let o = check(
+            "#+ scene end scenes/end.txt\n#+ scene_when end after bars == 1 then bar == 0\n#+ scene_when other bar == 0\n#+ scene End scenes/end.txt\n",
+            good,
+        );
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 3, "{}", o.text);
+        assert!(
+            problems.iter().any(|p| p.starts_with("theme/art.txt 6 a `#+ scene_when` line tests `bars`, which the game's model hasn't got, so the rule never fires and the scene `end` never starts by itself. The model's counters: lives, bar")),
+            "{}",
+            o.text
+        );
+        assert!(
+            problems.iter().any(|p| p.starts_with("theme/art.txt 7 the page can't read this line (`#+ scene_when` comes after its scene's `#+ scene` line")),
+            "{}",
+            o.text
+        );
+        assert!(
+            problems.iter().any(|p| p.starts_with(
+                "theme/art.txt 8 the page can't read this line (`#+ scene` takes a new scene's name"
+            )),
+            "{}",
+            o.text
+        );
+    }
+
+    #[test]
+    fn a_roll_line_wider_than_the_roll_is_a_problem_by_its_line() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        // The made-up game's two pictures stand for two letters here: the
+        // check reads a letter by its name alone.
+        let lines = "pic letter-A art/roll.png 16 16 0 0\npic letter-B art/roll.png 16 16 0 0\n#+ scene end scenes/end.txt settings The end\n";
+        scene_theme(
+            t.path(),
+            lines,
+            "gp-scene 1\nroll 64 192 8\ntext ABBA\ntext ABBA ABBA\ntext ABBAABBA\n",
+        );
+        let o = report(t.path(), &game, Ok(built()), None).unwrap();
+        let wide: Vec<String> = levels(&o, "problem")
+            .into_iter()
+            .filter(|p| p.starts_with("theme/scenes/end.txt"))
+            .collect();
+        assert_eq!(wide.len(), 1, "{}", o.text);
+        assert!(
+            wide[0].starts_with("theme/scenes/end.txt 4 this line of the roll is 9 letters of 16 pixels, 144 wide, and the roll is 128 wide (from 64 to 192): at most 8 letters fit"),
+            "{}",
+            o.text
+        );
+    }
+
+    #[test]
+    fn a_scenes_frames_are_painted_from_the_themes_pictures() {
+        let t = tempfile::tempdir().unwrap();
+        scene_theme(
+            t.path(),
+            "#+ scene end scenes/end.txt settings The end\n",
+            "gp-scene 1\nclear 0 0 40\nbefore 90\nstill 0 0 32 32 art/sky.png\nfigure 16 16 1 frame-0-0.png:8\n",
+        );
+        let out = tempfile::tempdir().unwrap();
+        let theme_dir = t.path().join("theme");
+        let args = |name: &str, frame: Option<u64>, video: Option<PathBuf>| scene::SceneArgs {
+            theme: theme_dir.clone(),
+            name: name.to_owned(),
+            game: PathBuf::from("made-up"),
+            out: None,
+            frame,
+            every: None,
+            size: None,
+            scale: 2,
+            video,
+        };
+        let video = out.path().join("end.png");
+        let o = scene::render(
+            &theme_dir,
+            &args("end", None, Some(video.clone())),
+            [64, 48],
+            (60, 1),
+            out.path(),
+        )
+        .unwrap();
+        // Every 30th frame and the last of 90.
+        let written: Vec<&str> = o.json["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "end-000000.png",
+                "end-000030.png",
+                "end-000060.png",
+                "end-000089.png"
+            ]
+        );
+        assert_eq!(o.json["frames"], 90);
+        let img = Rgba::load(&out.path().join("end-000000.png")).unwrap();
+        assert_eq!([img.width, img.height], [128, 96]);
+        // The clear colour where no layer is, the still's ink where it is
+        // (the picture's ink starts 8 of its 64 pixels in, drawn 32 wide at
+        // 2 pixels a game pixel: from pixel 8).
+        assert_eq!(img.get(120, 90), [0, 0, 40, 255]);
+        assert_eq!(img.get(2, 2), [0, 0, 40, 255]);
+        assert_eq!(img.get(30, 30), [200, 80, 40, 255]);
+        assert!(video.is_file());
+        // One frame, a frame past the end, and a scene the rules don't name.
+        let o = scene::render(
+            &theme_dir,
+            &args("end", Some(12), None),
+            [64, 48],
+            (60, 1),
+            out.path(),
+        )
+        .unwrap();
+        assert_eq!(o.json["written"], json!(["end-000012.png"]));
+        let e = scene::render(
+            &theme_dir,
+            &args("end", Some(90), None),
+            [64, 48],
+            (60, 1),
+            out.path(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            e.contains("has 90 frames, 0 to 89; there is no frame 90"),
+            "{e}"
+        );
+        let e = scene::render(
+            &theme_dir,
+            &args("fin", None, None),
+            [64, 48],
+            (60, 1),
+            out.path(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("names no scene `fin`; its scenes: end"), "{e}");
+    }
+
     #[test]
     fn the_check_knows_a_when_line_its_counters_and_its_pictures() {
         let g = tempfile::tempdir().unwrap();

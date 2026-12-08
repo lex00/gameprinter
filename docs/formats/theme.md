@@ -341,6 +341,8 @@ A reader takes a line whose first word starts with `#` for a note. So a page bui
 | `#+ room_react_stagger N rows` | The same line with the word `rows` last: a placement's cycle is `N` game frames further on for each row of cells its anchor cell is below the screen's top row (row 0), whatever its place among the placements. The placements of one row of cells stay in step with each other and each row is `N` frames on from the row above it, so a long counter of many cells in a row changes as one and another row's counter at another time. Any other last word and the line can't be read | The plain line: each placement `N` frames on from the one before it |
 | `#+ room_scroll PIECE DX EVERY` | In a room: every draw of that piece there (a `room_fill`'s, a `room_mask`'s, a `room_at`'s, a `room_box`'s, a `room_run`'s) slides sideways, `DX` stage pixels (right, or left when negative) every `EVERY` game frames (1 or more), on the game's own frame number, so a clip replays the same. Each draw keeps the place it was laid as its clip (a fill's rectangle of cells, a mask's run of pixels, else its own box) and the piece repeats at its own width inside it, so a second copy a width away fills the gap at the wrap. A scrolled fill's or mask's piece is laid from the screen's top left whatever its size. These draws are not in the room's stage: the frame draws them after the room and before the board's picture, with the draws of later lines that lie over them (`gp_present::art::Art::moving_draws`), and again in each `room_front` box. One piece (no `a|b` list), once for a piece in a room | |
 | `#+ counter_off COUNTER [when COUNTER CMP VALUE ...]` | An arcade game's counter (the model's name) drawn by neither the theme nor the board while every test of the model's counters holds, always with none: `#+ counter_off score_2 when score_2 == 0` leaves Tapper's second score off through a one-player game (docs/formats/board-art.md, "Themes") | The board draws the counter as its model says |
+| `#+ scene NAME FILE [settings TITLE...]` | A scene the theme adds, by a name of its own (lowercase letters, digits, `-` and `_`) and its file in the theme folder ("Scenes", below). With `settings` and a title the settings screen has a row of that title that plays it | No scene |
+| `#+ scene_when NAME [once] [after COUNTER CMP VALUE... then] COUNTER CMP VALUE...` | When the scene starts by itself, after its `#+ scene` line: on the frame the tests of the model's counters after `then` all hold when, the frame before, the tests after `after` all held; with no `after`, on the frame the tests come to hold. `once` is once for each time the page is opened. `#+ scene_when credits once after bonus == 1 then bonus == 0 shown == 3` starts `credits` as a bonus round ends on the fourth screen | The scene plays only from its settings row |
 
 In a region a body's `in` rules come first, its timed ones that hold now and then its picture, before its other `timed` rules and its `pic`. A region's name is lowercase letters, digits, `-` and `_`; the regions are named in the game's level kit (docs/level-kit.md, "Regions of a stage"), never by coordinates in the theme. `gp theme look check` refuses an `in` line whose region the kit doesn't name; the build carries the kit's regions in `preview.json` and the page gives them to the module (`Art::set_regions`). Moss Hop's kit names one, `start`; Donkey Kong's and Tapper's name none yet. The art an `in` line names is numbered after every other art file, so a look without the lines numbers its files as before.
 
@@ -388,6 +390,46 @@ stage_piece door pieces/door.png 40 64
 The pieces are drawn in the order of their lines, the last on top. A room is drawn in place of its screen as the stage over an NES level is: under every sprite, with the counters' cells the theme doesn't draw still the board's, and in place of any `pic` line for the same screen. A screen with no room keeps the board's own picture or its `pic` line. `gp_board_load_art` gives each room's draws beside the files (`"rooms": [[pic, stage], ...]`, a stage as `gp_art_stage` gives one), the page paints each into its canvas once, and the frame's `["stage", pic]` draw places it. A sprite of the board (Tapper's bar ends and taps are sprites, not cells) is themed by its `sprite-` name, not by a room.
 
 The example was tried on Tapper's saloon from the owner's lift on 2026-11-16 (outside any repo): the doors, the four counters, the floor between them and the back wall each came out as their own class, with the floor's slanted left edge a staircase of cells. The taps on the right wall and the sign at the top draw the counters' browns, so they went to `counter` too and each got a run of its own; a theme that wants them drawn otherwise tells them apart by `tile=` from its own sheet. A cell is 16 board pixels square, so a room follows the screen's layout in steps of a cell: a slanted edge, like the floor of Tapper's saloon running back to the wall, is a staircase of cells, and a cell that is part floor and part wall goes to whichever class its `share` gives it. The tests read only what the lift holds, so a game whose screens draw two features with the same tiles and colours needs a theme that tells them apart some other way, which these lines don't have yet: a cell's neighbours, its row against another class's, or a region the game's kit names. `gp theme look check` builds every room as the page does and names, as a problem, a `room_fill`, `room_run` or `room_box` line whose class found no cell on a screen the game shows (it draws nothing there), and a piece no `stage_piece` line gives.
+
+### Scenes
+
+A scene is something the theme shows with the game held, as the settings screen holds it: a credits roll, a picture between two stages. It is made of the theme's own pictures only. The simulation doesn't read it and it doesn't read the simulation, so frame N of a scene is the same picture whatever the game is doing, and a clip scores the same with or without it.
+
+The rules name it, `#+ scene NAME FILE`, and the file is text in the theme folder with `gp-scene 1` on its first line. `#` starts a note. Places and sizes are whole game pixels of the screen, from its top left, and speeds are sixteenths of a pixel for each frame, so 16 is a pixel a frame.
+
+| Line | Meaning |
+|---|---|
+| `clear R G B` | The colour under every layer. Black without it |
+| `before FRAMES` | The frames before the roll starts to move. A scene with no text lasts this long |
+| `still X Y W H FILE` | A picture file of the theme in a box |
+| `cycle X Y W H FILE:FRAMES...` | Picture files in a box, each held its `FRAMES` (1 or more), over and over: `cycle 96 120 64 64 scenes/wave-1.png:12 scenes/wave-2.png:12` |
+| `figure X Y N PICTURE:FRAMES... [flip]` | The theme's picture of a game picture, by the name its plain `pic` line has, with that line's art, size and offset, drawn `N` times that size (1 to 16) with the game picture's top left at `X Y`, cycling as `cycle` does. `flip` mirrors it where it is drawn |
+| `slide X Y W H VX VY FILE [tile]` | A picture that moves `VX` across and `VY` down each frame from `X Y`, not both 0. Alone it leaves the screen by one edge and comes back by the other. With `tile` it repeats at its own size along the way it moves, with no gap: a row of hills, a sky |
+| `roll LEFT RIGHT SPEED [scale=N] [gap=G]` | Once in a file. The text's lines are centred between `LEFT` and `RIGHT`, start under the screen's bottom edge once the `before` frames have passed and move up `SPEED` each frame. The letters are drawn `N` times their size (1 to 16) with `G` pixels between lines |
+| `text WORDS...` | A line of the roll, after the `roll` line. `text` alone is an empty line |
+
+The `still`, `cycle`, `figure` and `slide` lines are layers, painted in the order of their lines with the first at the back, and the roll is painted over them all. A letter of the roll is the theme's picture of the game's letter: the plain `pic` line named `letter-C` for a letter or digit `C`, or `letter-xHHH` with the character's code in hex for any other (`letter-x03a` is the colon), the names a board gives its text's letters. A space is a gap one letter wide. A theme can word a roll only with the letters it draws.
+
+The scene ends when the last line of its roll has left the top of the screen, or on any button.
+
+```
+gp-scene 1
+clear 8 8 24
+before 120
+still 0 0 256 240 scenes/night.png
+slide 0 176 256 64 -4 0 scenes/hills.png tile
+figure 112 150 2 sprite-player-01:10 sprite-player-02:10
+roll 16 240 8 gap=4
+text THANKS FOR PLAYING
+text
+text DRAWN BY A FRIEND
+```
+
+`gp theme look check` reads each scene file as the page does. It reports a file that is missing or has a line it can't read (with the line), a picture that isn't in the folder, a figure's picture with no plain `pic` line, a letter of the roll the theme has no picture of (with the line and the letter), a line of the roll wider than the roll, a `#+ scene_when` test of a counter the model hasn't got, a scene that no `#+ scene_when` line and no settings row starts, and a scene with no `before` and no text.
+
+`gp theme look scene THEME NAME --game GAME` paints a scene's frames into a folder without the page: every 30th frame and the last, or `--every N`, or one with `--frame N`, at `--scale` picture pixels a game pixel, and with `--video FILE` those frames as one animated PNG. It reads the theme's files and the game's model, and no ROM. For a game no arcade board draws it needs `--size WxH`.
+
+The page doesn't play a scene yet: the reader, the check and the painted frames are what exist, and the settings row and the start rule are read and checked but start nothing (GitHub issue 234).
 
 ## Stacks
 

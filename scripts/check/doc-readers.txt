@@ -43,3 +43,4 @@ crates/gp-mcp/src/policy.rs
 crates/gp-mcp/src/prompts.rs
 crates/gp-mcp/src/tests.rs
 crates/gp-mcp/src/tools.rs
+crates/gp-present/src/scene/tests.rs

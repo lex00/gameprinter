@@ -587,6 +587,8 @@ pub const TABLE: &[Row] = &[
             Base::Write,
         ),
     ),
+    // Writes a scene's frames into a folder, the theme's own pictures.
+    r("theme look scene", J, Write),
     r("theme look sheet", J, Write),
     r("theme look stage", J, Write),
     r("theme look take", J, Write),
