@@ -291,6 +291,20 @@ class Preview {
   artFrame() {
     return JSON.parse(this.check(this.run("gp_art_frame")));
   }
+  // A scene the look adds (gp_present::scene; docs/formats/theme.md,
+  // "Scenes"): its file's text given for the name its `#+ scene` line
+  // has. Back comes every art file of the look, the scene's own after
+  // the ones loadArt listed. Null from a module built before scenes.
+  artScene(name, body) {
+    if (!this.has("gp_art_scene")) return null;
+    return JSON.parse(this.check(this.run("gp_art_scene", enc.encode(name), enc.encode(body))));
+  }
+  // Frame `n` of a scene in artFrame's shape; null once it is over.
+  sceneFrame(name, n) {
+    if (!this.has("gp_art_scene_frame")) return null;
+    const r = this.run("gp_art_scene_frame", enc.encode(name), n);
+    return r === 2 ? null : JSON.parse(this.check(r));
+  }
   // Picture and sound options (gp_present::view), as play's --picture
   // takes them. False for a module built before them.
   view(list) {
@@ -347,10 +361,18 @@ class Preview {
     if (!this.has("gp_settings_scales") || list.length < 2) return;
     this.check(this.run("gp_settings_scales", enc.encode(list.join(" ")), current));
   }
+  // The open screen's lines for the scenes of the look shown that its
+  // rules offer there: [name, title] pairs. Nothing from a module built
+  // before them.
+  settingsScenes(list) {
+    if (!this.has("gp_settings_scenes") || !list.length) return;
+    this.check(this.run("gp_settings_scenes", enc.encode(list.map((x) => x.join("\t")).join("\n"))));
+  }
   // A key's number (SETTINGS_KEY): 0 nothing, 1 redraw, on a close
-  // {closed, restart, profile, theme, scale} (the look chosen comes on a
-  // second line when the screen listed looks, the scale chosen on a third
-  // when it listed scales), or {slot: [what, n]} when the
+  // {closed, restart, profile, theme, scale, scene} (the look chosen comes
+  // on a second line when the screen listed looks, the scale chosen on a
+  // third when it listed scales, and a scene chosen on its line on a
+  // fourth), or {slot: [what, n]} when the
   // player asked for something done with a save slot (save, load, delete,
   // download, or file to load one from a file).
   settingsKey(code) {
@@ -362,8 +384,8 @@ class Preview {
       return { slot: [what, n === undefined ? null : Number(n)] };
     }
     if (r < 2) return r;
-    const [profile, theme, scale] = this.out().split("\n");
-    return { closed: true, restart: r === 3, profile, theme: theme || null, scale: Number(scale) || null };
+    const [profile, theme, scale, scene] = this.out().split("\n");
+    return { closed: true, restart: r === 3, profile, theme: theme || null, scale: Number(scale) || null, scene: scene || null };
   }
   // Whether the module has the Saves line and the shell's settings on the
   // screen (2026-11-05).
@@ -578,6 +600,19 @@ class BoardDraw {
     if (code !== 0) throw new Error(text.decode(this.out()));
     this.art = artText.trim() !== "";
     return JSON.parse(text.decode(this.out()));
+  }
+  // A scene of the theme loaded, as the game module's artScene and
+  // sceneFrame: null from a gp_board.wasm built before scenes.
+  artScene(name, body) {
+    if (!this.x.gp_board_scene) return null;
+    const code = this.x.gp_board_scene(...this.put(enc.encode(name)), ...this.put(enc.encode(body)));
+    if (code !== 0) throw new Error(text.decode(this.out()));
+    return JSON.parse(text.decode(this.out()));
+  }
+  sceneFrame(name, n) {
+    if (!this.x.gp_board_scene_frame) return null;
+    const code = this.x.gp_board_scene_frame(...this.put(enc.encode(name)), n);
+    return code === 0 ? JSON.parse(text.decode(this.out())) : null;
   }
   // The frame drawn in the theme: { image, frame }, the board's picture
   // with what the theme draws left out, and the draws (gp_art_frame's
@@ -889,6 +924,9 @@ function settingsScreen(p, canvas, ctx, profilesText, looks) {
       // The scales of the look drawn, when it is large art with several.
       const sc = looks?.scales?.();
       if (sc) p.settingsScales(sc.choices, sc.drawn);
+      // The scenes of the look drawn that its rules give a line here.
+      const scenes = looks?.scenes?.() ?? [];
+      if (scenes.length) p.settingsScenes(scenes);
       // The shell's lines and the Saves line, from the page's shell.
       this.fill?.();
       open = true;
@@ -1616,6 +1654,11 @@ async function main() {
   // painted (`artLazy` holds where from).
   let artPics = [];
   let artLazy = [];
+  // The scenes the look drawn adds (docs/formats/theme.md, "Scenes"):
+  // { name, title, body, pics } each, `body` its file's text, which the
+  // module is given again whenever it loads the rules again, and `pics`
+  // the numbers of the art files that are its own.
+  let lookScenes = [];
   // Counts the looks drawn: what was asked for under an earlier look is
   // dropped when it comes.
   let artGen = 0;
@@ -1626,6 +1669,9 @@ async function main() {
   // The scale and the filter (resample.js). A build made before the file
   // has none: the theme is drawn at its own scale, as before.
   const scaler = await import("./resample.js").catch(() => null);
+  // A theme's scenes (scene-play.js). A build made before the file plays
+  // none, and the settings screen has no line for one.
+  const scenePlayer = await import("./scene-play.js").catch(() => null);
   // The level picture's pixels, read once.
   const pixelsOf = (img) => {
     const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
@@ -1987,6 +2033,20 @@ async function main() {
   // look loaded"), and an older pick that finished last drew its pictures
   // over the newer one's rules while the settings screen named it.
   let lookAsked = 0;
+  // The look's scenes given to the module again, after it loaded the
+  // look's rules again (a restart, a look put back): the same texts in
+  // the same order, so their pictures keep their numbers.
+  const giveScenes = () => {
+    for (const s of lookScenes) {
+      try {
+        artHost(p).artScene(s.name, s.body);
+      } catch (e) {
+        console.warn(`scene ${s.name} not read: ${e.message}`);
+      }
+    }
+  };
+  // The scene playing, if one is: { name, frame, owed, since, mask }.
+  let scenePlay = null;
   // True once the look is drawn, false when a newer pick took its place.
   const applyLook = async (id) => {
     const ask = ++lookAsked;
@@ -2027,9 +2087,21 @@ async function main() {
     }
     const read = await Promise.all([...named].filter((f) => !pieces.has(f)).map((f) => image(look.src(f)).then((img) => [f, img], () => null)));
     const art = new Map(read.filter(Boolean));
+    // The scenes the rules name (`#+ scene NAME FILE`): each one's file,
+    // read now so the module can be given it with the rules. One that
+    // isn't in the look is left out, and so is its line on the settings
+    // screen.
+    const sceneBodies = new Map();
+    for (const l of artText?.split("\n") ?? []) {
+      const w = l.trim().split(/\s+/);
+      if (w[0] !== "#+" || w[1] !== "scene" || w.length < 4 || sceneBodies.has(w[2])) continue;
+      const body = await load(look.src(w[3])).then((r) => (r.ok === false ? null : r.text()), () => null);
+      if (body?.startsWith("gp-scene")) sceneBodies.set(w[2], body);
+    }
     if (ask !== lookAsked) return false;
     let nextArt = [];
     let nextLazy = [];
+    let nextScenes = [];
     const nextStages = new Map();
     try {
       p.loadPresent(text);
@@ -2038,11 +2110,32 @@ async function main() {
       // so the module's own reader never gets the board's rules.
       if (artText && boardDraw && !boardDraw.on) loadBoard(bundle);
       if (artText) {
-        const { files, stages, rooms } = artHost(p).loadArt(artText);
+        const { files, stages, rooms, scenes } = artHost(p).loadArt(artText);
         const missing = files.find((f) => !art.has(f) && !pieces.has(f));
         if (missing) throw new Error(`${missing}: not in the look`);
         nextArt = files.map((f) => art.get(f));
         nextLazy = files.map((f) => (art.has(f) ? null : look.src(f)));
+        // Each scene whose file was read, given to the module: its own
+        // pictures are numbered after the look's and read when the scene
+        // is first played. A scene the module can't read is left out and
+        // said in the console; the look is drawn without it.
+        for (const [name, , title] of scenes ?? []) {
+          const body = sceneBodies.get(name);
+          if (body === undefined) continue;
+          try {
+            const all = artHost(p).artScene(name, body);
+            if (!all) continue;
+            const pics = [];
+            for (let i = nextArt.length; i < all.length; i++) {
+              nextArt[i] = art.get(all[i]);
+              nextLazy[i] = art.has(all[i]) ? null : look.src(all[i]);
+              pics.push(i);
+            }
+            nextScenes.push({ name, title, body, pics });
+          } catch (e) {
+            console.warn(`scene ${name} not read: ${e.message}`);
+          }
+        }
         // Built over the build's own level pictures (lifted from the
         // player's ROM for a ROM build): the look holds no layout.
         for (const pic of stages) {
@@ -2064,6 +2157,7 @@ async function main() {
       p.loadPresent(lookPresent);
       if (lookArt) {
         artHost(p).loadArt(lookArt);
+        giveScenes();
         for (const [pic, st] of artStages) if (st.rgba) p.artStage(pic, st.w, st.h, st.rgba);
       }
       throw err;
@@ -2079,6 +2173,9 @@ async function main() {
     artWait.clear();
     artPics = nextArt;
     artLazy = nextLazy;
+    lookScenes = nextScenes;
+    scenePlay = null;
+    t.scene = null;
     artStages = nextStages;
     roomNow = null;
     artScale = null;
@@ -2102,6 +2199,11 @@ async function main() {
   // drawn at 4 when nothing is kept.
   looks.scales = () => (lookArt && scaler ? artScale : null);
   looks.scale = (k) => setArtScale(k);
+  // For the settings screen: the scenes of the look drawn that its rules
+  // give a line there, [name, title] each. None in test, `run=` and
+  // control mode, where no scene plays.
+  const scenesPlay = scenePlayer && !q.has("test") && !q.has("run") && !q.has("control");
+  looks.scenes = () => (scenesPlay ? lookScenes.filter((x) => x.title).map((x) => [x.name, x.title]) : []);
   // The ids the settings screen's theme line offers, for the page check.
   t.looks = () => looks.choices().map(([id]) => id);
   await applyRoles(null);
@@ -2496,6 +2598,7 @@ async function main() {
       if (boardSound) boardSound.load(boardZip);
       if (lookArt) {
         artHost(p).loadArt(lookArt);
+        giveScenes();
         for (const [pic, st] of artStages) if (st.rgba) p.artStage(pic, st.w, st.h, st.rgba);
       }
       if (soundText) {
@@ -2584,9 +2687,54 @@ async function main() {
     mask = buttons();
     if (loaded) return;
     // The same switches under another name (an empty normal) play on.
-    if (r.restart) void restartIn(r.profile);
-    else profile = r.profile;
+    // A scene chosen on its line plays once the game is as the screen
+    // left it: after the restart, when the switches changed too.
+    if (r.restart) void restartIn(r.profile).then(() => r.scene && startScene(r.scene));
+    else {
+      profile = r.profile;
+      if (r.scene) startScene(r.scene);
+    }
   }
+  // A scene of the look drawn starts (docs/mechanic-page.md, "A theme's
+  // scene"): from its line on the settings screen, for keyboard and
+  // gamepad play only. The game holds as it does under the settings
+  // screen: no step, no time owed, and the same game frame when the scene
+  // is over. False when the look has no such scene.
+  const startScene = (name) => {
+    const s = scenesPlay ? lookScenes.find((x) => x.name === name) : null;
+    if (!s) return false;
+    // Its own pictures, read behind the game's picture.
+    s.pics.forEach(needArt);
+    scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), buttons());
+    t.scene = name;
+    if (s.title) sh?.say(`${s.title}: any button goes back to the game`);
+    return true;
+  };
+  const endScene = () => {
+    scenePlay = null;
+    t.scene = null;
+    // The button that ended it isn't the game's, nor the screen's.
+    pressed.splice(0);
+    mask = buttons();
+  };
+  // One frame of the browser while a scene plays: true when the scene
+  // was painted, or the game's picture held for it, in the game's place.
+  const sceneFrame = (now, dt) => {
+    if (!scenePlay) return false;
+    const keys = pressed.splice(0).length + (st?.padKeys().length ?? 0);
+    const step = scenePlayer.stepScene(scenePlay, { now, dt, tick, keys, held: buttons(), ready: (i) => !!artPics[i] || !artLazy[i] });
+    const a = step === "draw" ? artHost(p).sceneFrame(scenePlay.name, scenePlay.frame) : null;
+    if (step === "end" || (step === "draw" && !a)) {
+      endScene();
+      return false;
+    }
+    if (a) drawArt(a);
+    else draw();
+    return true;
+  };
+  // For the checks: the scene playing, by name, and a scene started.
+  t.scene = null;
+  t.playScene = (name) => startScene(name);
   const end = script && q.has("to") ? Math.min(script.length, Number(q.get("to"))) : script?.length ?? 0;
   if (script && q.has("from")) {
     const from = Math.min(end, Number(q.get("from")));
@@ -2629,8 +2777,16 @@ async function main() {
   };
   const loop = (now) => {
     // A late browser frame catches up at most four game frames.
-    acc = Math.min(acc + (now - last), tick * 4 * (sh ? sh.slow() : 1));
+    const dt = now - last;
+    acc = Math.min(acc + dt, tick * 4 * (sh ? sh.slow() : 1));
     last = now;
+    if (!restarting && sceneFrame(now, dt)) {
+      // A scene plays: the game holds as it does under the settings
+      // screen, and the scene's frame is on the canvas in its place.
+      acc = 0;
+      requestAnimationFrame(loop);
+      return;
+    }
     if (restarting || sh?.waiting() || settingsFrame() || prompt) {
       // The game holds while the screen is open: no step, no time owed.
       // It holds at power-on too until the high scores kept are read.

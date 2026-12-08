@@ -229,9 +229,10 @@ pub fn files_json(theme: &gp_look::board::BoardTheme) -> String {
         ));
     }
     format!(
-        "{{\"files\":[{}],\"stages\":[],\"rooms\":[{}]}}",
+        "{{\"files\":[{}],\"stages\":[],\"rooms\":[{}],\"scenes\":{}}}",
         files.join(","),
-        rooms.join(",")
+        rooms.join(","),
+        gp_present::scene::rules_json(&theme.art.rules)
     )
 }
 

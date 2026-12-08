@@ -211,3 +211,67 @@ pub extern "C" fn gp_board_art_frame(
         }
     }
 }
+
+/// Gives the theme `gp_board_load_art` loaded a scene's text (`#+ scene`,
+/// `gp_present::scene`): the scene's name and its file's text, UTF-8. The
+/// output buffer holds every art file of the theme as a JSON list, the
+/// scene's own after the ones `gp_board_load_art` listed. Returns 1 with
+/// why when there is no theme, the rules name no such scene or the text
+/// can't be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_board_scene(
+    name: *mut u8,
+    name_len: usize,
+    text: *mut u8,
+    text_len: usize,
+) -> i32 {
+    let (n, t) = (input(name, name_len), input(text, text_len));
+    let r = (|| {
+        let n = std::str::from_utf8(&n).map_err(|e| e.to_string())?;
+        let t = std::str::from_utf8(&t).map_err(|e| e.to_string())?;
+        THEME.with(|x| {
+            let mut x = x.borrow_mut();
+            let theme = x.as_mut().ok_or("no theme is loaded")?;
+            theme.art.add_scene(n, t)?;
+            Ok::<_, String>(gp_present::scene::files_json(&theme.art.files))
+        })
+    })();
+    match r {
+        Ok(json) => {
+            set_out(json.as_bytes());
+            0
+        }
+        Err(e) => {
+            set_out(e.as_bytes());
+            1
+        }
+    }
+}
+
+/// Frame `frame` of the scene `name` on the board's screen, as JSON in
+/// the game module's `gp_art_frame` shape: 0 with it, 2 when the scene is
+/// over or the theme has none of that name. It reads nothing of the game.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_board_scene_frame(name: *mut u8, name_len: usize, frame: u32) -> i32 {
+    let n = input(name, name_len);
+    let json = std::str::from_utf8(&n).ok().and_then(|n| {
+        THEME.with(|x| {
+            x.borrow().as_ref().and_then(|theme| {
+                theme
+                    .art
+                    .scene_frame(n, u64::from(frame), gp_look::board::SCREEN_SIZE)
+                    .map(|f| gp_present::scene::frame_json(&f))
+            })
+        })
+    });
+    match json {
+        Some(j) => {
+            set_out(j.as_bytes());
+            0
+        }
+        None => {
+            set_out(b"");
+            2
+        }
+    }
+}

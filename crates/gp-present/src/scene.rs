@@ -122,6 +122,93 @@ pub fn letter_name(c: char) -> String {
     }
 }
 
+/// A string as JSON.
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The scenes a look's rules name, as JSON for a runtime that reads their
+/// files: `[[name, file, title], ...]`, the title the one of its row on the
+/// settings screen, or null with none.
+#[must_use]
+pub fn rules_json(rules: &crate::art::ArtRules) -> String {
+    let rows: Vec<String> = rules
+        .scenes
+        .iter()
+        .map(|s| {
+            format!(
+                "[{},{},{}]",
+                json_str(&s.name),
+                json_str(&s.file),
+                s.settings
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), json_str)
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+/// A list of file names as JSON.
+#[must_use]
+pub fn files_json(files: &[String]) -> String {
+    let rows: Vec<String> = files.iter().map(|f| json_str(f)).collect();
+    format!("[{}]", rows.join(","))
+}
+
+/// A scene's frame ([`crate::art::Art::scene_frame`]) as JSON, in the
+/// shape a runtime reads a game frame of a large-art look in: `size`,
+/// `scale`, `clear`, `draws` (each `[["art", file], x, y, w, h, flip_x,
+/// flip_y, alpha, [], clip]`) and a null `backdrop`.
+#[must_use]
+pub fn frame_json(f: &crate::art::ArtFrame) -> String {
+    let ints = |v: &[i64]| {
+        let s: Vec<String> = v.iter().map(i64::to_string).collect();
+        format!("[{}]", s.join(","))
+    };
+    let draws: Vec<String> = f
+        .draws
+        .iter()
+        .filter_map(|d| {
+            let Src::Art(i) = d.src else {
+                return None;
+            };
+            Some(format!(
+                "[[\"art\",{i}],{},{},{},{},{},{},{},[],{}]",
+                d.x,
+                d.y,
+                d.w,
+                d.h,
+                d.flip_x,
+                d.flip_y,
+                d.alpha,
+                d.clip.map_or_else(|| "null".to_owned(), |c| ints(&c))
+            ))
+        })
+        .collect();
+    format!(
+        "{{\"size\":[{},{}],\"scale\":{},\"clear\":[{},{},{}],\"draws\":[{}],\"backdrop\":null}}",
+        f.size[0],
+        f.size[1],
+        f.scale,
+        f.clear[0],
+        f.clear[1],
+        f.clear[2],
+        draws.join(",")
+    )
+}
+
 impl Scene {
     /// Reads a scene file. A line it can't read is refused with its number
     /// and its words, and the scene with it.

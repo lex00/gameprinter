@@ -405,6 +405,54 @@ screen page and in the public page's player alike:
 A build of the game made before `resample.js` (the file isn't beside the
 page) draws every theme at its own scale and offers no other.
 
+### A theme's scene
+
+A theme can add a scene, such as a credits roll
+([the theme format](formats/theme.md#scenes)). The preview plays one for
+keyboard and gamepad play only: never in test mode, with `run=` or in
+control mode, so nothing that scores a clip or drives the game from the
+mechanic page ever sees one.
+
+- As a look is drawn (`applyLook` in `preview.js`), the page reads the
+  file of each `#+ scene NAME FILE` line of the look's rules and gives its
+  text to the module that holds the look's art: the game's module
+  (`gp_art_scene`) or, for an arcade game, `gp_board.wasm`
+  (`gp_board_scene`). The module numbers the scene's own pictures after
+  the look's and hands back the whole list. The page gives the same texts
+  again whenever the module loads the rules again (a restart in new
+  settings, a look put back after one that failed). A scene whose file
+  isn't in the look, or that the module can't read, is left out and said
+  in the console; the look is drawn without it.
+- A scene with `settings TITLE` has a line on the settings screen
+  (`gp_settings_scenes`, given after `gp_settings_scales`). Choosing it
+  closes the screen and the scene's name comes back on the fourth line of
+  what the close hands over.
+- While a scene plays the game holds as it does under the settings
+  screen: the loop steps no frame and owes no time, so the game is at the
+  same frame with the same hash when the scene is over, and no sound is
+  made. Each frame of the browser the page asks the module for the
+  scene's frame (`gp_art_scene_frame` or `gp_board_scene_frame`, in
+  `gp_art_frame`'s shape) and paints it with `drawArt`, the code that
+  paints a game frame of the look, at the scale the look is drawn at. A
+  scene's frame lasts as long as a game frame.
+- The scene's own pictures are read when it starts, with the game's
+  picture held, for 2 seconds at most; after that it plays without the
+  ones still missing.
+- It ends when the module has no more frames (the roll's last line has
+  left the top, or its `before` frames have passed with no text) or on
+  any key or button. A button held as it started ends nothing until it is
+  let go and pressed again, and the button that ended it is kept from the
+  game until let go.
+
+`scene-play.js` holds the clock and the buttons (`startScene`,
+`stepScene`), and `scene-play.test.mjs` runs it under Node. A build of the
+game made before the file, or a module built before the exports, plays no
+scene and shows no line for one. For the checks, `__gp.scene` is the name
+of the scene playing and `__gp.playScene(NAME)` starts one.
+
+For an NES game with widescreen on, a scene is drawn on the game's own
+visible screen, so the canvas narrows for it and widens again after.
+
 ### Rooms painted when needed
 
 A theme's rooms and stages are each one canvas, painted from the room's

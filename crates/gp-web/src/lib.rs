@@ -490,12 +490,45 @@ impl Preview {
         let p = self.present.as_ref().ok_or("no presentation loaded")?;
         let mut art = gp_present::art::Art::new(gp_present::art::ArtRules::read(text)?, p)?;
         art.set_regions(p, &self.regions);
-        let out =
-            serde_json::json!({"files": art.files, "stages": art.stage_levels(p)}).to_string();
+        let scenes: Vec<serde_json::Value> = art
+            .rules
+            .scenes
+            .iter()
+            .map(|s| serde_json::json!([s.name, s.file, s.settings]))
+            .collect();
+        let out = serde_json::json!({
+            "files": art.files, "stages": art.stage_levels(p), "scenes": scenes
+        })
+        .to_string();
         self.art_text = Some(text.to_owned());
         self.art = Some(art);
         self.painter = gp_present::art::Painter::new();
         Ok(out)
+    }
+
+    /// Takes the text of a scene the look's rules name (`#+ scene`,
+    /// `gp_present::scene`), which the page read from the look's files.
+    /// Returns every art file of the look as JSON, the scene's own after
+    /// the ones [`Preview::load_art`] listed, in the numbers
+    /// [`Preview::scene_frame`] names them by.
+    pub fn add_scene(&mut self, name: &str, text: &str) -> Result<String, String> {
+        let art = self.art.as_mut().ok_or("no large-art look loaded")?;
+        art.add_scene(name, text)?;
+        Ok(gp_present::scene::files_json(&art.files))
+    }
+
+    /// Frame `frame` of the scene `name` as JSON in [`Preview::art_frame`]'s
+    /// shape, on the game's visible screen; None for a scene not given and
+    /// once it is over. It reads nothing of the game.
+    pub fn scene_frame(&self, name: &str, frame: u64) -> Result<Option<String>, String> {
+        let Some(art) = &self.art else {
+            return Ok(None);
+        };
+        let p = self.present.as_ref().ok_or("no presentation loaded")?;
+        let [_, _, w, h] = p.screen.visible();
+        Ok(art
+            .scene_frame(name, frame, [w, h])
+            .map(|f| gp_present::scene::frame_json(&f)))
     }
 
     /// Gives the regions of the stage the game's level kit names, as
@@ -1464,6 +1497,96 @@ mod tests {
             }),
             ..Present::default()
         }
+    }
+
+    /// A look's scene on the page: `load_art` lists the scenes its rules
+    /// name, `add_scene` takes one's text and numbers its pictures after
+    /// the look's, and `scene_frame` gives its frames, the same whatever
+    /// the game has done and without changing the game's state.
+    #[test]
+    fn a_looks_scene_is_given_and_drawn_without_the_game() {
+        let bundle = mosshop_bundle();
+        let rules = "gp-art 1\nscale 2\npic frame-0-0.png art/tall.png 16 200 0 -184\n#+ scene credits scenes/credits.txt settings Credits\n#+ scene quiet scenes/quiet.txt\n";
+        let mut page = Preview::load(&bundle).unwrap();
+        let present = hud_present(page.interp.spec());
+        page.load_present(&gp_present::text::write(&present))
+            .unwrap();
+        // No look: no scene to give, and no frame.
+        assert!(page.add_scene("credits", "gp-scene 1\n").is_err());
+        assert_eq!(page.scene_frame("credits", 0).unwrap(), None);
+        let listed: serde_json::Value =
+            serde_json::from_str(&page.load_art(rules).unwrap()).unwrap();
+        assert_eq!(
+            listed["scenes"],
+            serde_json::json!([
+                ["credits", "scenes/credits.txt", "Credits"],
+                ["quiet", "scenes/quiet.txt", null]
+            ])
+        );
+        assert_eq!(page.scene_frame("credits", 0).unwrap(), None);
+        let scene = "gp-scene 1\nclear 9 8 7\nbefore 3\nstill 0 0 64 48 scenes/night.png\nfigure 8 8 2 frame-0-0.png:4\n";
+        let files: Vec<String> =
+            serde_json::from_str(&page.add_scene("credits", scene).unwrap()).unwrap();
+        assert_eq!(files, ["art/tall.png", "scenes/night.png"]);
+        assert!(
+            page.add_scene("credits", "gp-scene 1\nwobble\n")
+                .unwrap_err()
+                .starts_with("scene line 2")
+        );
+        assert!(page.add_scene("outro", scene).is_err());
+        let [_, _, w, h] = present.screen.visible();
+        let first = page.scene_frame("credits", 0).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(v["size"], serde_json::json!([w, h]));
+        assert_eq!(v["scale"], 2);
+        assert_eq!(v["clear"], serde_json::json!([9, 8, 7]));
+        // The still, then the figure at twice the hero's picture's size.
+        assert_eq!(
+            v["draws"],
+            serde_json::json!([
+                [
+                    ["art", 1],
+                    0,
+                    0,
+                    64 * 16,
+                    48 * 16,
+                    false,
+                    false,
+                    255,
+                    [],
+                    null
+                ],
+                [
+                    ["art", 0],
+                    8 * 16,
+                    (8 - 184 * 2) * 16,
+                    32 * 16,
+                    400 * 16,
+                    false,
+                    false,
+                    255,
+                    [],
+                    null
+                ]
+            ])
+        );
+        // Over after its `before` frames, having no text.
+        assert!(page.scene_frame("credits", 2).unwrap().is_some());
+        assert_eq!(page.scene_frame("credits", 3).unwrap(), None);
+        // The game played on changes no frame of it, and asking for one
+        // changes nothing of the game.
+        let before = page.hash();
+        assert_eq!(page.scene_frame("credits", 0).unwrap().unwrap(), first);
+        assert_eq!(page.hash(), before);
+        for _ in 0..30 {
+            page.step(0x80, false).unwrap();
+        }
+        assert_eq!(page.scene_frame("credits", 0).unwrap().unwrap(), first);
+        // The rules loaded again forget it, until it is given again.
+        page.load_art(rules).unwrap();
+        assert_eq!(page.scene_frame("credits", 0).unwrap(), None);
+        page.add_scene("credits", scene).unwrap();
+        assert_eq!(page.scene_frame("credits", 0).unwrap().unwrap(), first);
     }
 
     /// The game's regions (preview.json's `regions`, given once with

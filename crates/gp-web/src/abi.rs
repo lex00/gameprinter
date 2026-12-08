@@ -451,6 +451,49 @@ pub extern "C" fn gp_load_art(ptr: *mut u8, len: usize) -> i32 {
     )
 }
 
+/// Gives the look a scene's text (`Preview::add_scene`): the scene's name
+/// and its file's text, UTF-8, each from `gp_alloc`. The output buffer
+/// holds every art file of the look as a JSON list, the scene's own last.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_art_scene(
+    name: *mut u8,
+    name_len: usize,
+    text: *mut u8,
+    text_len: usize,
+) -> i32 {
+    let (n, t) = (input(name, name_len), input(text, text_len));
+    result((|| {
+        let n = std::str::from_utf8(&n).map_err(|e| e.to_string())?;
+        let t = std::str::from_utf8(&t).map_err(|e| e.to_string())?;
+        with_preview(|p| p.add_scene(n, t))
+    })())
+}
+
+/// Frame `frame` of the scene `name` (`Preview::scene_frame`, the name
+/// from `gp_alloc`): 0 with it as JSON in `gp_art_frame`'s shape, 2 when
+/// the scene is over or the look has none of that name, 1 on an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_art_scene_frame(name: *mut u8, name_len: usize, frame: u32) -> i32 {
+    let n = input(name, name_len);
+    let r = std::str::from_utf8(&n)
+        .map_err(|e| e.to_string())
+        .and_then(|n| with_preview(|p| p.scene_frame(n, u64::from(frame))));
+    match r {
+        Ok(Some(json)) => {
+            set_out(json.as_bytes());
+            0
+        }
+        Ok(None) => {
+            set_out(b"");
+            2
+        }
+        Err(e) => {
+            set_out(e.as_bytes());
+            1
+        }
+    }
+}
+
 /// Gives the regions of the stage the game's level kit names
 /// (`Preview::set_regions`: preview.json's `regions` as UTF-8 JSON), which
 /// a large-art look's `#+ in REGION` lines are drawn by.
@@ -588,6 +631,31 @@ pub extern "C" fn gp_settings_scales(list: *mut u8, list_len: usize, current: u3
             let mut s = s.borrow_mut();
             let screen = s.take().ok_or("no settings screen is open")?;
             *s = Some(screen.with_scales(scales, current));
+            Ok::<_, String>(())
+        })?;
+        Ok(String::new())
+    })())
+}
+
+/// Gives the open screen a line for each scene of the look shown that its
+/// rules offer there (`#+ scene NAME FILE settings TITLE`): a line each as
+/// `name<TAB>title`, from `gp_alloc`. The page gives it after the Scale
+/// line. A close on one of the lines has the scene's name on a fourth
+/// line of the output.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_settings_scenes(list: *mut u8, list_len: usize) -> i32 {
+    let l = input(list, list_len);
+    result((|| {
+        let l = std::str::from_utf8(&l).map_err(|e| e.to_string())?;
+        let scenes: Vec<(String, String)> = l
+            .lines()
+            .filter_map(|x| x.split_once('\t'))
+            .map(|(n, t)| (n.to_owned(), t.to_owned()))
+            .collect();
+        SETTINGS.with(|s| {
+            let mut s = s.borrow_mut();
+            let screen = s.take().ok_or("no settings screen is open")?;
+            *s = Some(screen.with_scenes(scenes));
             Ok::<_, String>(())
         })?;
         Ok(String::new())
@@ -879,16 +947,28 @@ fn closed(out: Option<gp_present::settings::Outcome>) -> i32 {
         }) => {
             let shell = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.shell));
             let scale = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.scale_chosen()));
+            let scene = SETTINGS.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .and_then(|x| x.scene_chosen().map(str::to_owned))
+            });
             SHELL.with(|s| *s.borrow_mut() = shell);
             SETTINGS.with(|s| *s.borrow_mut() = None);
             // The look chosen follows on a second line when the screen
             // listed looks (gp_settings_themes), and the scale chosen on a
             // third when it listed scales (gp_settings_scales), the second
             // then empty with no looks listed.
-            let out = match (theme, scale) {
-                (t, Some(k)) => format!("{profile}\n{}\n{k}", t.unwrap_or_default()),
-                (Some(t), None) => format!("{profile}\n{t}"),
-                (None, None) => profile,
+            // A scene chosen on its line follows on a fourth, the
+            // second and third then there, empty with nothing listed.
+            let out = match (theme, scale, scene) {
+                (t, k, Some(n)) => format!(
+                    "{profile}\n{}\n{}\n{n}",
+                    t.unwrap_or_default(),
+                    k.map(|k| k.to_string()).unwrap_or_default()
+                ),
+                (t, Some(k), None) => format!("{profile}\n{}\n{k}", t.unwrap_or_default()),
+                (Some(t), None, None) => format!("{profile}\n{t}"),
+                (None, None, None) => profile,
             };
             set_out(out.as_bytes());
             if restart { 3 } else { 2 }

@@ -403,3 +403,37 @@ fn the_docs_example_scene_is_read() {
     assert_eq!(s.layers.len(), 3);
     assert_eq!(s.roll.unwrap().lines.len(), 3);
 }
+
+/// What a runtime reads of a look's scenes: the rules' list, the files
+/// and a frame, as JSON.
+#[test]
+fn a_runtime_reads_the_scenes_and_a_frame_as_json() {
+    let mut art = look();
+    assert_eq!(
+        rules_json(&art.rules),
+        r#"[["credits","scenes/credits.txt","Credits and thanks"]]"#
+    );
+    let untitled = ArtRules::read("gp-art 1\n#+ scene end e.txt\n").unwrap();
+    assert_eq!(rules_json(&untitled), r#"[["end","e.txt",null]]"#);
+    assert_eq!(files_json(&["a\\b.png".to_owned()]), r#"["a\\b.png"]"#);
+    art.add_scene(
+        "credits",
+        "gp-scene 1\nclear 1 2 3\nbefore 5\nstill 0 0 64 48 scene/back.png\n",
+    )
+    .unwrap();
+    let n = art
+        .files
+        .iter()
+        .position(|f| f == "scene/back.png")
+        .unwrap();
+    let f = art.scene_frame("credits", 0, [64, 48]).unwrap();
+    assert_eq!(
+        frame_json(&f),
+        format!(
+            "{{\"size\":[64,48],\"scale\":{},\"clear\":[1,2,3],\"draws\":[[[\"art\",{n}],0,0,{},{},false,false,255,[],null]],\"backdrop\":null}}",
+            f.scale,
+            64 * ART_SUB,
+            48 * ART_SUB
+        )
+    );
+}

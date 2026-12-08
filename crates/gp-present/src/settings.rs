@@ -206,6 +206,10 @@ pub enum Row {
     /// How many screen pixels the look shown draws to each of the game's,
     /// when the host says it has more than one scale.
     Scale,
+    /// A scene the look shown adds (docs/formats/theme.md, "Scenes"), by
+    /// its place in the list the host gave: choosing it closes the screen
+    /// and the host plays the scene.
+    Scene(usize),
     /// The shell's "Console only" switch: no saves, loads or rewind.
     ConsoleOnly,
     /// The shell's "Quick save buttons" switch.
@@ -300,6 +304,10 @@ pub struct Screen {
     pub scales: Vec<u32>,
     pub scale: usize,
     pub running_scale: usize,
+    /// The scenes the look shown offers here, by name and the title of
+    /// their line, and the one chosen as the screen closed.
+    pub scenes: Vec<(String, String)>,
+    pub play: Option<String>,
     /// The themes the player removed from the cache while the screen was
     /// open, by id, for the host to delete and take.
     pub removed: Vec<String>,
@@ -368,6 +376,8 @@ impl Screen {
             scales: Vec::new(),
             scale: 0,
             running_scale: 0,
+            scenes: Vec::new(),
+            play: None,
             removed: Vec::new(),
             saves: None,
             shell: None,
@@ -461,6 +471,26 @@ impl Screen {
         self
     }
 
+    /// The screen with a line for each of these scenes of the look shown,
+    /// by name and title, under the Scale line. Choosing one closes the
+    /// screen as Done does, and [`Screen::scene_chosen`] names it for the
+    /// host to play.
+    pub fn with_scenes(mut self, scenes: Vec<(String, String)>) -> Screen {
+        self.scenes = scenes;
+        self
+    }
+
+    /// Whether the scenes' lines show: the look at the Theme line is still
+    /// the one shown, whose scenes these are.
+    fn scenes_listed(&self) -> bool {
+        !self.scenes.is_empty() && self.theme == self.running_theme
+    }
+
+    /// The scene chosen as the screen closed, by name.
+    pub fn scene_chosen(&self) -> Option<&str> {
+        self.play.as_deref()
+    }
+
     /// Whether the Scale line shows: the look shown has more than one
     /// scale, and it is still the look at the Theme line (another look's
     /// scales aren't known until it is drawn).
@@ -535,6 +565,9 @@ impl Screen {
         if self.scale_listed() {
             out.push(Row::Scale);
         }
+        if self.scenes_listed() {
+            out.extend((0..self.scenes.len()).map(Row::Scene));
+        }
         if self.shell.is_some() {
             out.push(Row::ConsoleOnly);
             out.push(Row::QuickButtons);
@@ -592,6 +625,7 @@ impl Screen {
                 "Scale     < {}x >",
                 self.scales.get(self.scale).copied().unwrap_or(1)
             ),
+            Row::Scene(i) => self.scenes.get(i).map_or(String::new(), |(_, t)| t.clone()),
             Row::ThemeAbout => {
                 let m = self.mark();
                 let by = m
@@ -720,6 +754,10 @@ impl Screen {
                     "Screen pixels to each of the game's. The theme's pictures were made at {own}x; under it they are shrunk once. It changes at once, with no restart"
                 )
             }
+            Row::Scene(i) => format!(
+                "Plays {}, a scene of this theme, with the game held where it is. Any button ends it",
+                self.scenes.get(i).map_or("", |(_, t)| t.as_str())
+            ),
             Row::Heading(g) => self.catalog.groups[g].description.clone(),
             Row::Switch(g, i) => self.catalog.groups[g].switches[i].description.clone(),
             Row::Done if self.on != self.running => {
@@ -956,6 +994,10 @@ impl Screen {
                             m.kept = Kept::Download;
                             self.removed.push(id);
                         }
+                    }
+                    Row::Scene(i) if k == Key::Choose => {
+                        self.play = self.scenes.get(i).map(|(n, _)| n.clone());
+                        return self.close(true);
                     }
                     Row::Done if k == Key::Choose => return self.close(true),
                     Row::Cancel if k == Key::Choose => return self.close(false),
@@ -1523,6 +1565,69 @@ mod tests {
         assert_eq!(s.text(Row::Scale), "Scale     < 2x >");
         let px = s.draw(256, 224);
         assert_eq!(px.len(), 256 * 224 * 4);
+    }
+
+    #[test]
+    fn a_scenes_line_closes_the_screen_and_names_the_scene() {
+        let themes = vec![
+            ("original".to_owned(), "Original".to_owned()),
+            ("neon".to_owned(), "Neon".to_owned()),
+        ];
+        let scenes = vec![
+            ("credits".to_owned(), "Credits".to_owned()),
+            ("intro".to_owned(), "The story so far".to_owned()),
+        ];
+        // No scenes given: no line.
+        let s = Screen::open(catalog(), RETRO).with_themes(themes.clone(), "neon");
+        assert!(!s.rows().iter().any(|r| matches!(r, Row::Scene(_))));
+        // A line each under the Scale line, by its title.
+        let mut s = Screen::open(catalog(), RETRO)
+            .with_themes(themes, "neon")
+            .with_scales(vec![4, 2, 1], 4)
+            .with_scenes(scenes);
+        assert_eq!(
+            &s.rows()[..5],
+            &[
+                Row::Mode,
+                Row::Theme,
+                Row::Scale,
+                Row::Scene(0),
+                Row::Scene(1)
+            ]
+        );
+        assert_eq!(s.text(Row::Scene(1)), "The story so far");
+        assert!(
+            s.detail(Row::Scene(0))
+                .starts_with("Plays Credits, a scene of this theme")
+        );
+        assert!(s.lines().iter().any(|l| l == "  Credits"));
+        // Another look at the Theme line: the scenes are the look shown's,
+        // so the lines go, and come back with it.
+        s.cursor_to(Row::Theme);
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert!(!s.rows().iter().any(|r| matches!(r, Row::Scene(_))));
+        assert_eq!(s.key(Key::Left), Outcome::Redraw);
+        // Left and right do nothing on the line; choosing it closes the
+        // screen with the settings as they stand and names the scene.
+        s.cursor_to(Row::Scene(1));
+        assert_eq!(s.key(Key::Right), Outcome::Nothing);
+        assert_eq!(s.scene_chosen(), None);
+        assert!(!s.changed());
+        assert_eq!(
+            s.key(Key::Choose),
+            Outcome::Closed {
+                profile: RETRO.into(),
+                restart: false,
+                theme: Some("neon".into()),
+            }
+        );
+        assert_eq!(s.scene_chosen(), Some("intro"));
+        // Closed any other way it names none.
+        let mut s = Screen::open(catalog(), RETRO)
+            .with_scenes(vec![("credits".to_owned(), "Credits".to_owned())]);
+        assert_eq!(s.rows()[1], Row::Scene(0));
+        assert!(matches!(s.key(Key::Open), Outcome::Closed { .. }));
+        assert_eq!(s.scene_chosen(), None);
     }
 
     #[test]

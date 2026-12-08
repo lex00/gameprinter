@@ -429,7 +429,7 @@ text DRAWN BY A FRIEND
 
 `gp theme look scene THEME NAME --game GAME` paints a scene's frames into a folder without the page: every 30th frame and the last, or `--every N`, or one with `--frame N`, at `--scale` picture pixels a game pixel, and with `--video FILE` those frames as one animated PNG. It reads the theme's files and the game's model, and no ROM. For a game no arcade board draws it needs `--size WxH`.
 
-The page doesn't play a scene yet: the reader, the check and the painted frames are what exist, and the settings row and the start rule are read and checked but start nothing (GitHub issue 234).
+The page plays a scene from its line on the settings screen, for keyboard and gamepad play: the game holds where it is, the scene's frames are painted in its place, and the game goes on from the same frame after (docs/mechanic-page.md, "A theme's scene"). A `#+ scene_when` line is read and checked and starts nothing yet (GitHub issue 234).
 
 ## Stacks
 
