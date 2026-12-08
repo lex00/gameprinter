@@ -402,15 +402,18 @@ The rules name it, `#+ scene NAME FILE`, and the file is text in the theme folde
 | `clear R G B` | The colour under every layer. Black without it |
 | `before FRAMES` | The frames before the roll starts to move. A scene with no text lasts this long |
 | `still X Y W H FILE` | A picture file of the theme in a box |
-| `cycle X Y W H FILE:FRAMES...` | Picture files in a box, each held its `FRAMES` (1 or more), over and over: `cycle 96 120 64 64 scenes/wave-1.png:12 scenes/wave-2.png:12` |
+| `cycle X Y W H FILE:FRAMES...` | Picture files in a box, each held its `FRAMES` (1 or more), over and over: `cycle 96 120 64 64 scenes/wave-1.png:12 scenes/wave-2.png:12`. `-:FRAMES` is a step that shows nothing, here and in a `figure`, so a part can be there on some frames only: `cycle 96 120 64 64 scenes/spark.png:6 -:54` |
 | `figure X Y N PICTURE:FRAMES... [flip]` | The theme's picture of a game picture, by the name its plain `pic` line has, with that line's art, size and offset, drawn `N` times that size (1 to 16) with the game picture's top left at `X Y`, cycling as `cycle` does. `flip` mirrors it where it is drawn |
 | `slide X Y W H VX VY FILE [tile]` | A picture that moves `VX` across and `VY` down each frame from `X Y`, not both 0. Alone it leaves the screen by one edge and comes back by the other. With `tile` it repeats at its own size along the way it moves, with no gap: a row of hills, a sky |
-| `roll LEFT RIGHT SPEED [scale=N] [gap=G]` | Once in a file. The text's lines are centred between `LEFT` and `RIGHT`, start under the screen's bottom edge once the `before` frames have passed and move up `SPEED` each frame. The letters are drawn `N` times their size (1 to 16) with `G` pixels between lines |
+| `roll LEFT RIGHT SPEED [scale=N] [small=N] [gap=G] [back=R,G,B,A] [pad=P] [hold=FRAMES]` | Once in a file. The text's lines are centred between `LEFT` and `RIGHT`, start under the screen's bottom edge once the `before` frames have passed and move up `SPEED` each frame. The letters of a `text` line are drawn `scale` times their size and those of a `small` line `small` times (1 to 16; `scale` is 1 without it, and `small` is `scale`), with `G` pixels between lines. `back` is a colour and how solid it is, each 0 to 255 (`back=0,0,0,128` is black, half see-through): a box of it is drawn behind each block of text, under the letters and over every layer, so the text reads over a picture. A block is the lines with no empty `text` line between them, and its box is as wide as its widest line and `P` pixels more on every side (4 without `pad`). With `hold` the roll stops when its last block is at the middle of the screen's height, and the scene ends `FRAMES` frames later; without it the last line rolls off the top |
 | `text WORDS...` | A line of the roll, after the `roll` line. `text` alone is an empty line |
+| `small WORDS...` | A line of the roll at the `small` size: a role over a name |
 
 The `still`, `cycle`, `figure` and `slide` lines are layers, painted in the order of their lines with the first at the back, and the roll is painted over them all. A letter of the roll is the theme's picture of the game's letter: the plain `pic` line named `letter-C` for a letter or digit `C`, or `letter-xHHH` with the character's code in hex for any other (`letter-x03a` is the colon), the names a board gives its text's letters. A space is a gap one letter wide. A theme can word a roll only with the letters it draws.
 
-The scene ends when the last line of its roll has left the top of the screen, or on any button.
+The scene ends when the last line of its roll has left the top of the screen (or its `hold` is over), or on any button.
+
+The backing is a box behind each block, not one panel down the roll's column: on a trial over a painted room the panel dimmed a third of the picture and the figures beside the text for the whole scene, where the boxes leave the picture and the figures clear between blocks. A figure the text passes over is under the box while it passes. There are no groups of layers, no motion but a slide's straight line, and no figure at a size between whole multiples (a `cycle` takes any box).
 
 ```
 gp-scene 1
@@ -419,10 +422,11 @@ before 120
 still 0 0 256 240 scenes/night.png
 slide 0 176 256 64 -4 0 scenes/hills.png tile
 figure 112 150 2 sprite-player-01:10 sprite-player-02:10
-roll 16 240 8 gap=4
-text THANKS FOR PLAYING
+roll 16 240 8 scale=2 small=1 gap=4 back=0,0,0,128 pad=6 hold=180
+text THANKS
 text
-text DRAWN BY A FRIEND
+small DRAWN BY
+text A FRIEND
 ```
 
 `gp theme look check` reads each scene file as the page does. It reports a file that is missing or has a line it can't read (with the line), a picture that isn't in the folder, a figure's picture with no plain `pic` line, a letter of the roll the theme has no picture of (with the line and the letter), a line of the roll wider than the roll, a `#+ scene_when` test of a counter the model hasn't got, a scene that no `#+ scene_when` line and no settings row starts, and a scene with no `before` and no text.

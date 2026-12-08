@@ -4591,6 +4591,47 @@ mod tests {
             "{}",
             o.text
         );
+        // A small line is measured at its own size; a step that shows
+        // nothing names no picture; a box and a hold are read.
+        scene_theme(
+            t.path(),
+            lines,
+            "gp-scene 1\ncycle 0 0 8 8 art/sky.png:4 -:4\nfigure 8 8 1 -:2 frame-0-0.png:2\nroll 64 192 8 scale=2 small=1 back=0,0,0,128 pad=6 hold=60\ntext ABBA\ntext ABBAB\nsmall ABBAABBA\nsmall ABBAABBAA\n",
+        );
+        let o = report(t.path(), &game, Ok(built()), None).unwrap();
+        let wide: Vec<String> = levels(&o, "problem")
+            .into_iter()
+            .filter(|p| p.starts_with("theme/scenes/end.txt"))
+            .collect();
+        assert_eq!(wide.len(), 2, "{}", o.text);
+        assert!(
+            wide[0].starts_with(
+                "theme/scenes/end.txt 6 this line of the roll is 5 letters of 32 pixels, 160 wide"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(
+            wide[1].starts_with(
+                "theme/scenes/end.txt 8 this line of the roll is 9 letters of 16 pixels, 144 wide"
+            ),
+            "{}",
+            o.text
+        );
+        // A small line with no smaller size is said.
+        scene_theme(
+            t.path(),
+            lines,
+            "gp-scene 1\nroll 64 192 8\ntext ABBA\nsmall AB\n",
+        );
+        let o = report(t.path(), &game, Ok(built()), None).unwrap();
+        assert!(
+            levels(&o, "warning").iter().any(|w| w.starts_with(
+                "theme/scenes/end.txt 4 a `small` line, and the roll has no smaller size for it"
+            )),
+            "{}",
+            o.text
+        );
     }
 
     #[test]

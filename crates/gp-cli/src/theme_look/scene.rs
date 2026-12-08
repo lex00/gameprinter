@@ -138,7 +138,7 @@ pub(super) fn checks(
                 let missing: Vec<&str> = steps
                     .iter()
                     .map(|(p, _)| p.as_str())
-                    .filter(|p| pic_of(rules, p).is_none())
+                    .filter(|p| *p != gp_present::scene::NOTHING && pic_of(rules, p).is_none())
                     .collect();
                 if !missing.is_empty() {
                     r.add(
@@ -216,10 +216,12 @@ pub(super) fn checks(
                 .filter_map(|(_, c)| pic_of(rules, &letter_name(c)))
                 .map(|a| a.size[0])
                 .max()
-                .unwrap_or(0)
-                * roll.scale;
+                .unwrap_or(0);
+            let own = cell;
             let room = roll.right - roll.left;
             for (line, text) in &roll.lines {
+                // A `small` line's letters are at the roll's small size.
+                let cell = own * roll.scale_of(*line);
                 let n = text.chars().count() as i64;
                 if n * cell > room {
                     r.add(
@@ -236,6 +238,18 @@ pub(super) fn checks(
                         ),
                     );
                 }
+            }
+            // A `small` line with no smaller size is drawn as `text`.
+            if let Some(n) = roll.small_lines.first()
+                && roll.small == roll.scale
+            {
+                r.add(
+                    Group::Files,
+                    Level::Warning,
+                    Some(&rel),
+                    Some(*n),
+                    format!("a `small` line, and the roll has no smaller size for it (`small=N` under its `scale={}`), so it is drawn as large as a `text` line", roll.scale),
+                );
             }
             if let Some([w, _]) = screen
                 && (roll.left < 0 || roll.right > w)

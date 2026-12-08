@@ -311,7 +311,8 @@ fn a_frames_draws_are_the_layers_then_the_roll() {
     // The end: 10 frames, then the screen's 48 and the text's 56 pixels
     // at half a pixel a frame.
     let playing = art.scene("credits").unwrap();
-    assert_eq!(playing.roll_widths(), Some((16, 64)));
+    // A letter's cell before the roll's scale, and the roll's width.
+    assert_eq!(playing.roll_widths(), Some((8, 64)));
     assert_eq!(playing.length([64, 48]), 10 + 2 * (48 + 56));
     assert!(art.scene_frame("credits", 217, [64, 48]).is_some());
     assert!(art.scene_frame("credits", 218, [64, 48]).is_none());
@@ -401,7 +402,10 @@ fn the_docs_example_scene_is_read() {
     let s = Scene::read(text).unwrap();
     assert_eq!(s.before, 120);
     assert_eq!(s.layers.len(), 3);
-    assert_eq!(s.roll.unwrap().lines.len(), 3);
+    let roll = s.roll.unwrap();
+    assert_eq!(roll.lines.len(), 4);
+    assert_eq!(roll.small_lines.len(), 1);
+    assert_eq!((roll.back, roll.hold), (Some([0, 0, 0, 128]), Some(180)));
 }
 
 /// What a runtime reads of a look's scenes: the rules' list, the files
@@ -435,5 +439,137 @@ fn a_runtime_reads_the_scenes_and_a_frame_as_json() {
             64 * ART_SUB,
             48 * ART_SUB
         )
+    );
+}
+
+/// The roll's box behind each block of text, its small lines, its hold,
+/// and a step of a cycle or a figure that shows nothing.
+#[test]
+fn a_roll_has_a_box_behind_each_block_small_lines_and_a_hold() {
+    let scene = "gp-scene 1\n\
+        before 2\n\
+        cycle 4 4 8 8 scene/sun-1.png:2 -:3\n\
+        figure 20 30 1 -:1 hero.png:1\n\
+        roll 0 64 16 scale=2 small=1 gap=2 back=10,20,30,128 pad=3 hold=7\n\
+        small HI\n\
+        text A\n\
+        text\n\
+        text AA\n\
+        small A:A\n";
+    let read = Scene::read(scene).unwrap();
+    let roll = read.roll.as_ref().unwrap();
+    assert_eq!(
+        (roll.scale, roll.small, roll.back, roll.pad, roll.hold),
+        (2, 1, Some([10, 20, 30, 128]), 3, Some(7))
+    );
+    assert_eq!(roll.small_lines, [6, 10]);
+    assert_eq!((roll.scale_of(6), roll.scale_of(7)), (1, 2));
+    // Nothing is no file and no picture.
+    assert_eq!(read.files(), [("scene/sun-1.png", 3)]);
+    assert!(read.pictures().iter().all(|(p, _)| p != "-"));
+    // Without `small=` a small line is as large as the rest, and the box
+    // is 4 pixels past its text.
+    let plain = Scene::read("gp-scene 1\nroll 0 64 16 scale=3\nsmall A\n").unwrap();
+    let plain = plain.roll.unwrap();
+    assert_eq!(
+        (plain.scale_of(3), plain.pad, plain.back, plain.hold),
+        (3, 4, None, None)
+    );
+    for bad in [
+        "roll 0 64 16 back=1,2,3",
+        "roll 0 64 16 back=1,2,3,256",
+        "roll 0 64 16 pad=-1",
+        "roll 0 64 16 small=0",
+        "roll 0 64 16 hold=soon",
+        "cycle 0 0 8 8 -:4",
+        "figure 0 0 1 -:4 -:2",
+        "small A",
+    ] {
+        assert!(
+            Scene::read(&format!("gp-scene 1\n{bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+
+    let mut art = look();
+    art.add_scene("credits", scene).unwrap();
+    let file = |n: &str| art.files.iter().position(|f| f == n).unwrap() as u32;
+    let u = ART_SUB;
+    let frame = |n: u64| art.scene_frame("credits", n, [64, 48]).unwrap().draws;
+    // The cycle shows its picture two frames in five; the figure, one in
+    // two.
+    let layers = |n: u64| -> Vec<u32> {
+        frame(n)
+            .iter()
+            .take_while(|d| !matches!(d.src, Src::Fill(_)))
+            .filter_map(|d| match d.src {
+                Src::Art(i) => Some(i),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(layers(0), [file("scene/sun-1.png")]);
+    assert_eq!(layers(1), [file("scene/sun-1.png"), file("a/hero.png")]);
+    assert_eq!(layers(2), Vec::<u32>::new());
+    assert_eq!(layers(3), [file("a/hero.png")]);
+    // The lines' tops from the first: 0 (8 high), 10 (16 high), 28 (the
+    // empty one, 16), 46 (16), 64 (8), so 72 in all. Two blocks: lines 0
+    // to 1 and 3 to 4. Moved 48 pixels (48 frames after the 2 before),
+    // the first line's top is at the screen's top.
+    let boxes = |n: u64| -> Vec<([i64; 4], u8)> {
+        frame(n)
+            .iter()
+            .filter(|d| d.src == Src::Fill([10, 20, 30]))
+            .map(|d| ([d.x, d.y, d.w, d.h], d.alpha))
+            .collect()
+    };
+    // The first block is as wide as its widest line: `HI` small is 16,
+    // `A` large is 16, centred in 64, with 3 more on each side; from 3
+    // over its first line to 3 under its second (26 high in all, and 6).
+    // The second: `AA` large, 32 wide; `A:A` small, 24.
+    assert_eq!(
+        boxes(50),
+        [
+            ([21 * u, -3 * u, 22 * u, 32 * u], 128),
+            ([13 * u, 43 * u, 38 * u, 32 * u], 128),
+        ]
+    );
+    // The boxes come after every layer and before every letter.
+    let f = frame(50);
+    let first_box = f
+        .iter()
+        .position(|d| matches!(d.src, Src::Fill(_)))
+        .unwrap();
+    let last_box = f
+        .iter()
+        .rposition(|d| matches!(d.src, Src::Fill(_)))
+        .unwrap();
+    assert_eq!(last_box, first_box + 1);
+    assert!(f[last_box + 1..].iter().all(|d| d.w <= 16 * u && d.y >= 0));
+    assert_eq!(f[last_box + 1].w, 8 * u, "a small letter is its own size");
+    assert_eq!(f[last_box + 3].w, 16 * u, "a large letter is twice it");
+    // Before the roll moves only the first box's 3 pixels over its text
+    // are on the screen, and the second box, under it, isn't drawn.
+    assert_eq!(boxes(0), [([21 * u, 45 * u, 22 * u, 32 * u], 128)]);
+    // The hold: the last block's middle (from 46 to 72, so 59) comes to
+    // the screen's middle after 48 + 59 - 24 = 83 pixels, a frame each;
+    // there the roll stays 7 frames and the scene ends.
+    let playing = art.scene("credits").unwrap();
+    assert_eq!(playing.length([64, 48]), 2 + 83 + 7);
+    let stopped = boxes(2 + 83);
+    assert_eq!(stopped.last().unwrap().0[1], (48 + 46 - 83 - 3) * u);
+    assert_eq!(boxes(2 + 83 + 6), stopped);
+    assert!(art.scene_frame("credits", 2 + 83 + 7, [64, 48]).is_none());
+    // The box reaches a runtime as a fill with its alpha.
+    let json = frame_json(&art.scene_frame("credits", 50, [64, 48]).unwrap());
+    assert!(
+        json.contains(&format!(
+            "[[\"fill\",[10,20,30]],{},{},{},{},false,false,128,[],null]",
+            21 * u,
+            -3 * u,
+            22 * u,
+            32 * u
+        )),
+        "{json}"
     );
 }

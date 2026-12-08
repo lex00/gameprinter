@@ -16,7 +16,8 @@
 //! - `before FRAMES`: the frames before the roll starts to move.
 //! - `still X Y W H FILE`: a picture of the look's folder in a box.
 //! - `cycle X Y W H FILE:FRAMES...`: pictures in a box, each held `FRAMES`
-//!   scene frames (1 or more), over and over.
+//!   scene frames (1 or more), over and over. `-:FRAMES` is a step that
+//!   shows nothing, here and in a `figure`.
 //! - `figure X Y N PICTURE:FRAMES... [flip]`: the look's picture of a game
 //!   picture, the art, size and offset of its plain `pic` line, drawn `N`
 //!   times that size (1 to 16) with the game picture's top left at `X Y`,
@@ -25,22 +26,31 @@
 //!   sixteenths of a pixel each frame from `X Y` (not both 0). Alone it
 //!   leaves the screen by one edge and comes back by the other; with `tile`
 //!   it repeats at its own size along the way it moves, with no gap.
-//! - `roll LEFT RIGHT SPEED [scale=N] [gap=G]`, once: the text's lines are
-//!   centred between `LEFT` and `RIGHT`, start under the screen's bottom
-//!   edge once `before` frames have passed, and move up `SPEED` sixteenths
-//!   of a pixel each frame (1 or more); the letters are drawn `N` times
-//!   their size (1 to 16, 1 without it) with `G` pixels between lines (0
-//!   without it).
+//! - `roll LEFT RIGHT SPEED [scale=N] [small=N] [gap=G] [back=R,G,B,A]
+//!   [pad=P] [hold=FRAMES]`, once: the text's lines are centred between
+//!   `LEFT` and `RIGHT`, start under the screen's bottom edge once `before`
+//!   frames have passed, and move up `SPEED` sixteenths of a pixel each
+//!   frame (1 or more). The letters of a `text` line are drawn `scale`
+//!   times their size and those of a `small` line `small` times (1 to 16;
+//!   `scale` is 1 without it and `small` is `scale`), with `G` pixels
+//!   between lines (0 without it). With `back` a box of that colour, `A`
+//!   of 255 opaque, is drawn behind each block of text (the lines between
+//!   two empty ones), as wide as its widest line and `P` pixels more on
+//!   every side (4 without it), under the letters and over the layers.
+//!   With `hold` the roll stops when its last block is at the middle of
+//!   the screen's height and the scene ends `FRAMES` frames later.
 //! - `text WORDS...`: a line of the roll, after the `roll` line; `text`
 //!   alone is an empty line. Each character is drawn by the plain `pic`
 //!   line of its letter's name ([`letter_name`]); a space is a gap of one
 //!   letter.
+//! - `small WORDS...`: a line of the roll at the `small` size.
 //!
 //! The `still`, `cycle`, `figure` and `slide` lines are layers, painted in
 //! the order of their lines, the first at the back; the roll is painted
 //! over them all. A scene ends when the last line of its roll has left the
-//! top of the screen, or after `before` frames when it has no text
-//! ([`Playing::length`]); a runtime ends it sooner on any button.
+//! top of the screen (or its `hold` is over), or after `before` frames
+//! when it has no text ([`Playing::length`]); a runtime ends it sooner on
+//! any button.
 //!
 //! [`Scene::read`] reads the file. [`Scene::playing`] resolves it against
 //! a look (its art files by number, its `pic` lines), and
@@ -48,7 +58,7 @@
 //! [`crate::art::Painter::frame`] gives, so a runtime paints a scene with
 //! the code that paints a frame. Whole numbers only.
 
-use crate::art::room::{cycle_at, cycle_steps};
+use crate::art::room::cycle_at;
 use crate::art::{ART_SUB, ArtDraw, Holds, SceneWhen, Src};
 
 /// The scene file's first line.
@@ -96,9 +106,55 @@ pub struct Roll {
     /// Sixteenths of a pixel a frame, 1 or more.
     pub speed: i64,
     pub scale: i64,
+    /// The size of a `small` line's letters; `scale` with no `small=`.
+    pub small: i64,
     pub gap: i64,
+    /// The colour and opacity of the box behind each block of text.
+    pub back: Option<[u8; 4]>,
+    /// The box's pixels past its text on every side.
+    pub pad: i64,
+    /// The frames the last block stays at the middle of the screen before
+    /// the scene ends; None, the roll leaves by the top.
+    pub hold: Option<u64>,
     pub lines: Vec<(usize, String)>,
+    /// The lines of the file that are `small` ones.
+    pub small_lines: Vec<usize>,
     pub line: usize,
+}
+
+impl Roll {
+    /// The times its size the letters of the text on line `line` of the
+    /// file are drawn.
+    #[must_use]
+    pub fn scale_of(&self, line: usize) -> i64 {
+        if self.small_lines.contains(&line) {
+            self.small
+        } else {
+            self.scale
+        }
+    }
+}
+
+/// The step of a `cycle` or a `figure` that shows nothing.
+pub const NOTHING: &str = "-";
+
+/// A scene's cycle as its line gives it, `NAME:FRAMES...`: each name and
+/// the frames it holds (1 or more), `-` for nothing, and one name at least
+/// that is something.
+fn steps_of(steps: &[&str]) -> Result<Vec<(String, u64)>, ()> {
+    let mut out = Vec::new();
+    for s in steps {
+        let (p, n) = s.rsplit_once(':').ok_or(())?;
+        let n: u64 = n.parse().map_err(|_| ())?;
+        if p.is_empty() || n == 0 {
+            return Err(());
+        }
+        out.push((p.to_owned(), n));
+    }
+    if out.iter().all(|(p, _)| p == NOTHING) {
+        return Err(());
+    }
+    Ok(out)
 }
 
 /// A scene file, as read.
@@ -170,7 +226,8 @@ pub fn files_json(files: &[String]) -> String {
 /// A scene's frame ([`crate::art::Art::scene_frame`]) as JSON, in the
 /// shape a runtime reads a game frame of a large-art look in: `size`,
 /// `scale`, `clear`, `draws` (each `[["art", file], x, y, w, h, flip_x,
-/// flip_y, alpha, [], clip]`) and a null `backdrop`.
+/// flip_y, alpha, [], clip]`, or `["fill", [r, g, b]]` for the box behind
+/// a block of the roll's text) and a null `backdrop`.
 #[must_use]
 pub fn frame_json(f: &crate::art::ArtFrame) -> String {
     let ints = |v: &[i64]| {
@@ -181,11 +238,13 @@ pub fn frame_json(f: &crate::art::ArtFrame) -> String {
         .draws
         .iter()
         .filter_map(|d| {
-            let Src::Art(i) = d.src else {
-                return None;
+            let src = match d.src {
+                Src::Art(i) => format!("[\"art\",{i}]"),
+                Src::Fill(c) => format!("[\"fill\",[{},{},{}]]", c[0], c[1], c[2]),
+                _ => return None,
             };
             Some(format!(
-                "[[\"art\",{i}],{},{},{},{},{},{},{},[],{}]",
+                "[{src},{},{},{},{},{},{},{},[],{}]",
                 d.x,
                 d.y,
                 d.w,
@@ -254,8 +313,11 @@ impl Scene {
                 line,
             }),
             ["cycle", x, y, ww, h, steps @ ..] => {
-                let steps = cycle_steps(steps)?;
-                if steps.iter().any(|(f, _)| !crate::art::inside(f)) {
+                let steps = steps_of(steps)?;
+                if steps
+                    .iter()
+                    .any(|(f, _)| f != NOTHING && !crate::art::inside(f))
+                {
                     return Err(());
                 }
                 self.layers.push(Layer::Cycle {
@@ -272,7 +334,7 @@ impl Scene {
                 self.layers.push(Layer::Figure {
                     at: [int(x)?, int(y)?],
                     times: times(n)?,
-                    steps: cycle_steps(steps)?,
+                    steps: steps_of(steps)?,
                     flip,
                     line,
                 });
@@ -301,30 +363,49 @@ impl Scene {
                     right: int(right)?,
                     speed: int(speed)?,
                     scale: 1,
+                    small: 0,
                     gap: 0,
+                    back: None,
+                    pad: 4,
+                    hold: None,
                     lines: Vec::new(),
+                    small_lines: Vec::new(),
                     line,
                 };
+                let least = |n: &str| int(n).ok().filter(|g| *g >= 0).ok_or(());
                 for o in rest {
                     match o.split_once('=') {
                         Some(("scale", n)) => roll.scale = times(n)?,
-                        Some(("gap", n)) => roll.gap = int(n).ok().filter(|g| *g >= 0).ok_or(())?,
+                        Some(("small", n)) => roll.small = times(n)?,
+                        Some(("gap", n)) => roll.gap = least(n)?,
+                        Some(("pad", n)) => roll.pad = least(n)?,
+                        Some(("hold", n)) => roll.hold = Some(n.parse().map_err(|_| ())?),
+                        Some(("back", c)) => {
+                            let c: Vec<u8> = c
+                                .split(',')
+                                .map(|x| x.parse::<u8>().map_err(|_| ()))
+                                .collect::<Result<_, _>>()?;
+                            roll.back = Some(c.try_into().map_err(|_| ())?);
+                        }
                         _ => return Err(()),
                     }
+                }
+                if roll.small == 0 {
+                    roll.small = roll.scale;
                 }
                 if roll.left >= roll.right || roll.speed < 1 {
                     return Err(());
                 }
                 self.roll = Some(roll);
             }
-            ["text", ..] => {
+            [kind @ ("text" | "small"), ..] => {
                 // The words as written, their own spaces kept between them.
-                let said = whole["text".len()..].trim();
-                self.roll
-                    .as_mut()
-                    .ok_or(())?
-                    .lines
-                    .push((line, said.to_owned()));
+                let said = whole[kind.len()..].trim();
+                let roll = self.roll.as_mut().ok_or(())?;
+                roll.lines.push((line, said.to_owned()));
+                if *kind == "small" {
+                    roll.small_lines.push(line);
+                }
             }
             _ => return Err(()),
         }
@@ -345,7 +426,7 @@ impl Scene {
                 Layer::Figure { .. } => continue,
             };
             for f in named {
-                if !out.iter().any(|(x, _)| *x == f) {
+                if f != NOTHING && !out.iter().any(|(x, _)| *x == f) {
                     out.push((f, line));
                 }
             }
@@ -362,7 +443,7 @@ impl Scene {
         for l in &self.layers {
             if let Layer::Figure { steps, line, .. } = l {
                 for (p, _) in steps {
-                    if !out.iter().any(|(x, _)| x == p) {
+                    if p != NOTHING && !out.iter().any(|(x, _)| x == p) {
                         out.push((p.clone(), *line));
                     }
                 }
@@ -402,7 +483,10 @@ impl Scene {
                 Layer::Cycle { rect, steps, .. } => LayerAt::Cycle {
                     rect: *rect,
                     steps: steps.clone(),
-                    files: steps.iter().map(|(f, _)| file(f)).collect(),
+                    files: steps
+                        .iter()
+                        .map(|(f, _)| (f != NOTHING).then(|| file(f)).flatten())
+                        .collect(),
                 },
                 Layer::Figure {
                     at,
@@ -414,7 +498,10 @@ impl Scene {
                     at: *at,
                     times: *times,
                     steps: steps.clone(),
-                    arts: steps.iter().map(|(p, _)| pic(p)).collect(),
+                    arts: steps
+                        .iter()
+                        .map(|(p, _)| (p != NOTHING).then(|| pic(p)).flatten())
+                        .collect(),
                     flip: *flip,
                 },
                 Layer::Slide {
@@ -446,13 +533,26 @@ impl Scene {
             for a in lines.iter().flatten().flatten() {
                 cell = [cell[0].max(a.size[0]), cell[1].max(a.size[1])];
             }
+            // Each line's top from the first line's, in pixels: a line
+            // is as high as its own letters, with the gap under it.
+            let scales: Vec<i64> = r.lines.iter().map(|(n, _)| r.scale_of(*n)).collect();
+            let mut tops = Vec::with_capacity(lines.len());
+            let mut y = 0;
+            for k in &scales {
+                tops.push(y);
+                y += cell[1] * k + r.gap;
+            }
             RollAt {
                 left: r.left,
                 right: r.right,
                 speed: r.speed,
-                scale: r.scale,
                 gap: r.gap,
+                back: r.back,
+                pad: r.pad,
+                hold: r.hold,
                 cell,
+                scales,
+                tops,
                 lines,
             }
         });
@@ -501,18 +601,72 @@ struct RollAt {
     left: i64,
     right: i64,
     speed: i64,
-    scale: i64,
     gap: i64,
+    back: Option<[u8; 4]>,
+    pad: i64,
+    hold: Option<u64>,
     cell: [i64; 2],
+    /// Each line's times its letters' size, and its top from the first
+    /// line's, in pixels.
+    scales: Vec<i64>,
+    tops: Vec<i64>,
     /// Each line's characters: a letter's art, or None for a space and for
     /// a letter the look has no picture of.
     lines: Vec<Vec<Option<Art>>>,
 }
 
 impl RollAt {
-    /// A line's height with the gap under it, in pixels.
-    fn pitch(&self) -> i64 {
-        self.cell[1] * self.scale + self.gap
+    /// Line `k`'s height in pixels, without the gap under it.
+    fn high(&self, k: usize) -> i64 {
+        self.cell[1] * self.scales[k]
+    }
+
+    /// The whole text's height in pixels.
+    fn all(&self) -> i64 {
+        self.tops
+            .last()
+            .map_or(0, |t| t + self.high(self.lines.len() - 1))
+    }
+
+    /// The blocks of text, each its first and last line: the lines with no
+    /// empty line between them.
+    fn blocks(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut open = false;
+        for (k, l) in self.lines.iter().enumerate() {
+            if l.is_empty() {
+                open = false;
+            } else if open {
+                out.last_mut().expect("a block is open").1 = k;
+            } else {
+                out.push((k, k));
+                open = true;
+            }
+        }
+        out
+    }
+
+    /// How far the roll moves in all, in sixteenths of a pixel, on a
+    /// screen `high` pixels: until its last line has left the top, or with
+    /// a `hold` until its last block is at the middle of the screen.
+    fn way(&self, high: i64) -> i64 {
+        let u = ART_SUB;
+        match (self.hold, self.blocks().last()) {
+            (Some(_), Some((a, b))) => {
+                let middle = (self.tops[*a] + self.tops[*b] + self.high(*b)) * u / 2;
+                (high * u / 2 + middle).max(0)
+            }
+            _ => ((high + self.all()) * u).max(0),
+        }
+    }
+
+    /// The frames the roll takes on a screen `high` pixels, its hold with
+    /// them.
+    fn frames(&self, high: i64) -> u64 {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        (self.way(high) as u64).div_ceil(self.speed.max(1) as u64) + self.hold.unwrap_or(0)
     }
 }
 
@@ -532,17 +686,11 @@ fn wrap(v: i64, period: i64) -> i64 {
 
 impl Playing {
     /// How many frames the scene lasts on a screen `size` pixels: `before`
-    /// frames, then the roll until its last line has left the top.
+    /// frames, then the roll until its last line has left the top, or
+    /// with a `hold` until its last block has stayed at the middle.
     #[must_use]
     pub fn length(&self, size: [i64; 2]) -> u64 {
-        let rolled = self
-            .roll
-            .as_ref()
-            .filter(|r| !r.lines.is_empty())
-            .map_or(0, |r| {
-                let all = (size[1] + r.lines.len() as i64 * r.pitch() - r.gap) * ART_SUB;
-                (all.max(0) as u64).div_ceil(r.speed.max(1) as u64)
-            });
+        let rolled = self.roll.as_ref().map_or(0, |r| r.frames(size[1]));
         self.before + rolled
     }
 
@@ -622,22 +770,46 @@ impl Playing {
             }
         }
         if let Some(r) = &self.roll {
-            let moved = r.speed * (f - self.before as i64).max(0);
-            let (cw, ch) = (r.cell[0] * r.scale * u, r.cell[1] * r.scale * u);
+            let moved = (r.speed * (f - self.before as i64).max(0)).min(r.way(size[1]));
+            let top = |k: usize| (size[1] + r.tops[k]) * u - moved;
+            // A line's left edge and its width, in sixteenths.
+            let across = |k: usize| {
+                let w = r.lines[k].len() as i64 * r.cell[0] * r.scales[k] * u;
+                (r.left * u + ((r.right - r.left) * u - w) / 2, w)
+            };
+            let seen = |y: i64, h: i64| y + h > 0 && y < size[1] * u;
+            if let Some([cr, cg, cb, alpha]) = r.back {
+                for (a, b) in r.blocks() {
+                    let (y0, y1) = (top(a) - r.pad * u, top(b) + (r.high(b) + r.pad) * u);
+                    if !seen(y0, y1 - y0) {
+                        continue;
+                    }
+                    let x0 = (a..=b).map(|k| across(k).0).min().unwrap_or(0) - r.pad * u;
+                    let x1 = (a..=b)
+                        .map(|k| across(k).0 + across(k).1)
+                        .max()
+                        .unwrap_or(0)
+                        + r.pad * u;
+                    let mut d = ArtDraw::new(Src::Fill([cr, cg, cb]), x0, y0, x1 - x0, y1 - y0);
+                    d.alpha = alpha;
+                    out.push(d);
+                }
+            }
             for (k, line) in r.lines.iter().enumerate() {
-                let y = size[1] * u + k as i64 * r.pitch() * u - moved;
-                if y + ch <= 0 || y >= size[1] * u {
+                let (y, times) = (top(k), r.scales[k]);
+                if !seen(y, r.high(k) * u) {
                     continue;
                 }
-                let x0 = r.left * u + ((r.right - r.left) * u - line.len() as i64 * cw) / 2;
+                let (x0, _) = across(k);
+                let cw = r.cell[0] * times * u;
                 for (i, a) in line.iter().enumerate() {
                     let Some(a) = a else { continue };
                     out.push(ArtDraw::new(
                         Src::Art(a.file),
-                        x0 + i as i64 * cw + a.offset[0] * r.scale * u,
-                        y + a.offset[1] * r.scale * u,
-                        a.size[0] * r.scale * u,
-                        a.size[1] * r.scale * u,
+                        x0 + i as i64 * cw + a.offset[0] * times * u,
+                        y + a.offset[1] * times * u,
+                        a.size[0] * times * u,
+                        a.size[1] * times * u,
                     ));
                 }
             }
@@ -645,14 +817,13 @@ impl Playing {
         out
     }
 
-    /// The width in pixels the roll gives each character of a line, and
-    /// the width between its `LEFT` and `RIGHT`: a line of more characters
-    /// than fit is drawn past them. None with no roll.
+    /// A letter's cell in pixels before the roll's scales, the largest of
+    /// the letters its text uses, and the width between its `LEFT` and
+    /// `RIGHT`: a line of more characters than fit is drawn past them.
+    /// None with no roll.
     #[must_use]
     pub fn roll_widths(&self) -> Option<(i64, i64)> {
-        self.roll
-            .as_ref()
-            .map(|r| (r.cell[0] * r.scale, r.right - r.left))
+        self.roll.as_ref().map(|r| (r.cell[0], r.right - r.left))
     }
 }
 
