@@ -12,6 +12,8 @@
 //! otherwise.
 //!
 //! - `scale N`: canvas pixels per game pixel, so the art keeps its detail.
+//! - `#+ draw_scale N`: the scale a page draws at when none is picked, no
+//!   larger than `scale` (a look at 8 that asks for 4); without it, `scale`.
 //! - `limit off`: drawn without the console's sprite limit (the art isn't
 //!   the console's 8-pixel sprites).
 //! - `pic BUILD ART W H DX DY`: the build's picture `BUILD` is drawn as
@@ -249,6 +251,10 @@ pub struct Drift {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtRules {
     pub scale: u32,
+    /// `#+ draw_scale N`: the scale a page draws the look at when no scale
+    /// is picked, 1 to 16 as read ([`ArtRules::drawn_scale`] is what a
+    /// page takes). None: the look's own `scale`.
+    pub draw_scale: Option<u32>,
     /// Whether the console's sprite limit is drawn.
     pub limit: bool,
     pub pics: Vec<ArtPic>,
@@ -332,6 +338,7 @@ impl Default for ArtRules {
     fn default() -> Self {
         ArtRules {
             scale: 1,
+            draw_scale: None,
             limit: true,
             pics: Vec::new(),
             also: Vec::new(),
@@ -614,6 +621,16 @@ fn names(v: &[&str]) -> Vec<String> {
 }
 
 impl ArtRules {
+    /// The scale a page draws the look at when no scale is picked: what
+    /// `#+ draw_scale` says when that is no larger than the look's own
+    /// `scale`, else the look's own.
+    #[must_use]
+    pub fn drawn_scale(&self) -> u32 {
+        self.draw_scale
+            .filter(|d| *d <= self.scale)
+            .unwrap_or(self.scale)
+    }
+
     pub fn read(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
         if lines.next().map(str::trim) != Some(ART_HEADER) {
@@ -645,6 +662,9 @@ impl ArtRules {
             return Ok(());
         }
         match w {
+            ["draw_scale", n] => {
+                self.draw_scale = Some(n.parse().ok().filter(|n| (1..=16).contains(n)).ok_or(())?);
+            }
             ["hud_over"] => self.hud_over = Some(Vec::new()),
             ["hud_over", rows @ ..] => {
                 let mut v = Vec::new();
@@ -1733,6 +1753,7 @@ impl Art {
         Some(ArtFrame {
             size,
             scale: self.rules.scale,
+            draw: self.rules.drawn_scale(),
             clear: s.clear,
             draws: s.draws(frame, px),
             backdrop: None,
@@ -2259,11 +2280,29 @@ impl ArtDraw {
 pub struct ArtFrame {
     pub size: [u32; 2],
     pub scale: u32,
+    /// The scale a page draws at when none is picked
+    /// ([`ArtRules::drawn_scale`]): `scale`, or the smaller one the look
+    /// asks for. 0 from a frame made by hand: `scale`.
+    pub draw: u32,
     pub clear: [u8; 3],
     pub draws: Vec<ArtDraw>,
     /// The stage's backdrop: its two colors, from the top of the level to
     /// its bottom (y in sixteenths, like the draws).
     pub backdrop: Option<([u8; 3], [u8; 3], i64, i64)>,
+}
+
+impl ArtFrame {
+    /// The frame's `draw` as its JSON says it: `,"draw":N` when the look
+    /// asks to be drawn at a smaller scale than its own, else nothing, so
+    /// a look that says nothing has the frame it had.
+    #[must_use]
+    pub fn draw_json(&self) -> String {
+        if self.draw >= 1 && self.draw < self.scale {
+            format!(",\"draw\":{}", self.draw)
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// What a body showed: its build picture and since when, and the pictures
@@ -2511,6 +2550,7 @@ impl Painter {
         let mut out = ArtFrame {
             size: [win.w, height],
             scale: art.rules.scale,
+            draw: art.rules.drawn_scale(),
             clear: s.clear,
             draws: Vec::new(),
             backdrop: None,

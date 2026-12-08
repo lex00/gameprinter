@@ -568,24 +568,59 @@ fn scale_of(art: &str) -> Option<u32> {
         .and_then(|n| n.trim().parse().ok())
 }
 
-/// art.txt with its `scale` line saying `scale`.
+/// art.txt's `#+ draw_scale`, when it says one: the scale the page draws
+/// the theme at when none is picked.
+fn draw_scale_of(art: &str) -> Option<u32> {
+    art.lines()
+        .find_map(|l| l.trim_start().strip_prefix("#+ draw_scale "))
+        .and_then(|n| n.trim().parse().ok())
+}
+
+/// What a refit to `scale` makes of the scale the theme is drawn at when
+/// none is picked, so the page shows the theme as it did: a `#+
+/// draw_scale` line no larger than `scale` stays; one larger goes, since
+/// a theme is drawn no larger than it is made; and a theme with no line
+/// made larger gets one saying the scale it had, so the larger scale is a
+/// pick on the Scale line. None: nothing to say.
+fn draw_scale_at(art: &str, scale: u32) -> Option<u32> {
+    match (draw_scale_of(art), scale_of(art)) {
+        (Some(d), _) => Some(d).filter(|d| *d <= scale),
+        (None, Some(was)) if was < scale => Some(was),
+        _ => None,
+    }
+}
+
+/// art.txt with its `scale` line saying `scale`, and its `#+ draw_scale`
+/// line as [`draw_scale_at`] has it, under the `scale` line when new.
 fn with_scale(art: &str, scale: u32) -> String {
+    let draw = draw_scale_at(art, scale);
+    let new_draw = draw.filter(|_| draw_scale_of(art).is_none());
     let mut out = String::new();
     let mut said = false;
+    let scale_line = |out: &mut String| {
+        let _ = writeln!(out, "scale {scale}");
+        if let Some(d) = new_draw {
+            let _ = writeln!(out, "#+ draw_scale {d}");
+        }
+    };
     for l in art.lines() {
         if l.trim_start().starts_with("scale ") {
-            let _ = writeln!(out, "scale {scale}");
+            scale_line(&mut out);
             said = true;
+        } else if l.trim_start().starts_with("#+ draw_scale") {
+            if draw.is_some() {
+                let _ = writeln!(out, "{l}");
+            }
         } else {
             let _ = writeln!(out, "{l}");
             if l.trim() == "gp-art 1" && scale_of(art).is_none() {
-                let _ = writeln!(out, "scale {scale}");
+                scale_line(&mut out);
                 said = true;
             }
         }
     }
     if !said {
-        let _ = writeln!(out, "scale {scale}");
+        scale_line(&mut out);
     }
     out
 }
@@ -1396,6 +1431,25 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     fs::write(a.out.join(LIST_FILE), &list)?;
 
     let _ = writeln!(text, "{copied} files of the theme copied");
+    // The scale the page draws at when none is picked, as the theme's
+    // rules and the copy's have it.
+    match (draw_scale_of(&art), draw_scale_at(&art, a.scale)) {
+        (None, Some(d)) => {
+            let _ = writeln!(
+                text,
+                "art.txt gets `#+ draw_scale {d}`, the scale the theme had: the page draws it at {d} when no scale is picked, as it did, and {} is a pick on the Scale line. Take the line out to draw it at {} with no pick",
+                a.scale, a.scale
+            );
+        }
+        (Some(was), None) => {
+            let _ = writeln!(
+                text,
+                "art.txt loses `#+ draw_scale {was}`, which is over scale {}: the page draws the theme at {}",
+                a.scale, a.scale
+            );
+        }
+        _ => {}
+    }
     let _ = writeln!(
         text,
         "{} of {} approved poses fitted at scale {}{}",

@@ -167,10 +167,11 @@ fn art_json(t: &gp_look::board::Themed) -> String {
         draws.push(board);
     }
     format!(
-        "{{\"size\":[{},{}],\"scale\":{},\"clear\":{},\"draws\":[{}],\"backdrop\":null}}",
+        "{{\"size\":[{},{}],\"scale\":{}{},\"clear\":{},\"draws\":[{}],\"backdrop\":null}}",
         f.size[0],
         f.size[1],
         f.scale,
+        f.draw_json(),
         rgb(f.clear),
         draws.join(",")
     )
@@ -351,6 +352,25 @@ mod tests {
         assert_eq!(
             json,
             r#"{"size":[512,480],"scale":2,"clear":[0,0,0],"draws":[[["board"],0,0,8192,7680,false,false,255,[],null]],"backdrop":null}"#
+        );
+        // A theme that asks to be drawn at a smaller scale than its own:
+        // the frame says so, after its scale.
+        let asked = Themed {
+            frame: gp_present::art::ArtFrame {
+                scale: 8,
+                draw: 4,
+                ..plain.frame.clone()
+            },
+            picture: pic(pens.clone()),
+            board_at: 0,
+            kept: Vec::new(),
+            kept_cells: Vec::new(),
+        };
+        let b4 = themed_bytes(&asked);
+        assert!(
+            std::str::from_utf8(&b4[4 + n..])
+                .unwrap()
+                .starts_with(r#"{"size":[512,480],"scale":8,"draw":4,"clear":[0,0,0],"#)
         );
         pens[0] = gp_look::board::TRANSPARENT;
         let mut s = gp_present::art::ArtFrame::default().draws;

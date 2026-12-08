@@ -313,6 +313,7 @@ A reader takes a line whose first word starts with `#` for a note. So a page bui
 
 | Line | Means | Default |
 |---|---|---|
+| `#+ draw_scale N` | The scale the page draws the look at when no scale is picked: a whole number from 1 to 16, no larger than the look's `scale`. A look made at 8 that says `#+ draw_scale 4` is drawn at 4, and 8 is a pick on the settings screen's Scale line. Each frame the module gives the page carries it as `draw` beside `scale`, when it is smaller. One larger than `scale` counts for nothing, and `gp theme look check` says so | The look's own `scale` |
 | `#+ hud_over` | The HUD's layer and the text in its background are drawn after the bodies (after their fading ghosts, before the dimmed wall, the props and the HUD's sprites), so a body standing on a HUD row doesn't cover its text | Without the line they are drawn under the bodies, as every look before it |
 | `#+ hud_over ROW...` | Only those rows of the HUD, each 8 pixels from the screen's top (row 2 is y 16 to 24, as a HUD field's `at` numbers it); the layer is cut into bands of rows by clips, the text goes by its row. Several lines add up; one with no row takes the whole HUD | |
 | `#+ in REGION pic BUILD ART W H DX DY` | A `pic` rule that holds only while the body is in the named region of the stage: the middle of its picture's bottom row inside the region's box, on the region's level | A body shows its other pictures |

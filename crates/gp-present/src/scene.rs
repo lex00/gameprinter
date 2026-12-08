@@ -257,10 +257,11 @@ pub fn frame_json(f: &crate::art::ArtFrame) -> String {
         })
         .collect();
     format!(
-        "{{\"size\":[{},{}],\"scale\":{},\"clear\":[{},{},{}],\"draws\":[{}],\"backdrop\":null}}",
+        "{{\"size\":[{},{}],\"scale\":{}{},\"clear\":[{},{},{}],\"draws\":[{}],\"backdrop\":null}}",
         f.size[0],
         f.size[1],
         f.scale,
+        f.draw_json(),
         f.clear[0],
         f.clear[1],
         f.clear[2],

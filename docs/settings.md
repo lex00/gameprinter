@@ -80,7 +80,7 @@ The setting is kept per game, by the mode's name (`normal`) or the switches on j
 
 | Host | Where |
 |---|---|
-| The preview | `localStorage` keys `gp-settings:<model>` and `gp-theme:<model>`, read for keyboard play only. A `profile=` or `theme=` in the URL wins, and test, `run=` and control mode never read them. The Scale line's pick is `gp-art-scale:<model>` (the number, or empty for none: the theme's own scale up to 4), read in every mode, and `art-scale=N` in the URL wins over it without being kept. Console only and Quick save buttons are the shell's, kept in its storage as `settings/shell.txt` ([the runtime shell](shell.md#the-shared-parts)) |
+| The preview | `localStorage` keys `gp-settings:<model>` and `gp-theme:<model>`, read for keyboard play only. A `profile=` or `theme=` in the URL wins, and test, `run=` and control mode never read them. The Scale line's pick is `gp-art-scale:<model>` (the number, or empty for none: the scale the theme's rules name with `#+ draw_scale`, else the theme's own), read in every mode, and `art-scale=N` in the URL wins over it without being kept. Console only and Quick save buttons are the shell's, kept in its storage as `settings/shell.txt` ([the runtime shell](shell.md#the-shared-parts)) |
 | The mechanic page | The same key, under the model's name from the build's `preview.json`. The page passes it to free play's rebuild as `profile=`. Scores always run `retro`, whatever the page plays |
 
 ## Saves

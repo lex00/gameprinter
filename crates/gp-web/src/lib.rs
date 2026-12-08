@@ -735,11 +735,16 @@ impl Preview {
                 ])
             })
             .collect();
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "size": a.size, "scale": a.scale, "clear": a.clear, "draws": draws,
             "backdrop": a.backdrop.map(|(t, b, y0, y1)| serde_json::json!([t, b, y0, y1])),
-        })
-        .to_string())
+        });
+        // The scale drawn when none is picked, when the look asks for a
+        // smaller one than its own (`#+ draw_scale`).
+        if a.draw >= 1 && a.draw < a.scale {
+            out["draw"] = serde_json::json!(a.draw);
+        }
+        Ok(out.to_string())
     }
 
     /// Runs one frame with controller 1's bits (A, B, Select, Start, Up,
@@ -1772,6 +1777,21 @@ mod tests {
         assert_eq!(page.scene_frame("credits", 0).unwrap(), None);
         page.add_scene("credits", scene).unwrap();
         assert_eq!(page.scene_frame("credits", 0).unwrap().unwrap(), first);
+        // A look that says nothing of the scale it is drawn at has no
+        // `draw` in a frame, the game's or a scene's; one that asks for a
+        // smaller scale than its own has it in both.
+        let game: serde_json::Value = serde_json::from_str(&page.art_frame().unwrap()).unwrap();
+        assert_eq!(game["scale"], 2);
+        assert!(game.get("draw").is_none() && v.get("draw").is_none());
+        page.load_art(&format!("{rules}#+ draw_scale 1\n")).unwrap();
+        page.add_scene("credits", scene).unwrap();
+        for frame in [
+            page.art_frame().unwrap(),
+            page.scene_frame("credits", 0).unwrap().unwrap(),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!((&v["scale"], &v["draw"]), (&2.into(), &1.into()), "{frame}");
+        }
     }
 
     /// The game's regions (preview.json's `regions`, given once with

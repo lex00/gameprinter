@@ -390,6 +390,14 @@ fn approved_poses_are_fitted_at_the_scale_under_their_banks_and_nothing_read_cha
         "{art}"
     );
     assert!(!art.lines().any(|l| l == "scale 1"), "{art}");
+    // The theme was at 1 and said nothing of the scale it is drawn at: it
+    // is still drawn at 1 with no pick, and 4 is a pick.
+    assert!(art.contains("scale 4\n#+ draw_scale 1\n"), "{art}");
+    assert!(
+        o.text.contains("art.txt gets `#+ draw_scale 1`"),
+        "{}",
+        o.text
+    );
     for (name, file, colour) in [
         (
             "sprite-player-02@1",
@@ -714,4 +722,40 @@ fn an_approval_at_a_larger_scale_fits_from_a_larger_sheet() {
     let mut was = was;
     was.retain(|f, _| !f.ends_with(crate::theme_fit_large::MAKE_AGAIN));
     assert_eq!(now, was, "the run changed");
+}
+
+/// The scale a theme is drawn at when none is picked goes through a refit
+/// so the page shows the theme as it did: a line no larger than the new
+/// scale stays, one larger goes, and a theme with no line made larger gets
+/// one saying the scale it had.
+#[test]
+fn a_refit_keeps_the_scale_the_theme_is_drawn_at_with_no_pick() {
+    let at = |art: &str, scale| with_scale(art, scale);
+    let plain = "gp-art 1\nscale 4\npic a b.png 16 16 0 0\n";
+    // Larger: the scale it had, under the scale line.
+    assert_eq!(
+        at(plain, 8),
+        "gp-art 1\nscale 8\n#+ draw_scale 4\npic a b.png 16 16 0 0\n"
+    );
+    // The same scale, or smaller: no line.
+    assert_eq!(at(plain, 4), plain);
+    assert_eq!(at(plain, 2), "gp-art 1\nscale 2\npic a b.png 16 16 0 0\n");
+    // A line of the theme's own stays where it is while it fits.
+    let said = "gp-art 1\nscale 8\npic a b.png 16 16 0 0\n#+ draw_scale 4\n";
+    assert_eq!(at(said, 8), said);
+    assert_eq!(
+        at(said, 16),
+        "gp-art 1\nscale 16\npic a b.png 16 16 0 0\n#+ draw_scale 4\n"
+    );
+    assert_eq!(
+        at(said, 4),
+        "gp-art 1\nscale 4\npic a b.png 16 16 0 0\n#+ draw_scale 4\n"
+    );
+    // Over the new scale it goes.
+    assert_eq!(at(said, 2), "gp-art 1\nscale 2\npic a b.png 16 16 0 0\n");
+    // A theme that said no scale gets the scale line alone.
+    assert_eq!(
+        at("gp-art 1\npic a b.png 16 16 0 0\n", 4),
+        "gp-art 1\nscale 4\npic a b.png 16 16 0 0\n"
+    );
 }

@@ -1953,6 +1953,7 @@ fn added_checks(
             .and_then(|x| x.split_whitespace().next())
             .unwrap_or("");
         let why = match word {
+            "draw_scale" => "`#+ draw_scale` takes one whole number from 1 to 16, no larger than the theme's `scale`: the scale the page draws the theme at when no scale is picked".to_owned(),
             "hud_over" => "`#+ hud_over` takes no row or rows of the HUD, each a number from 0 to 63 (8 pixels each from the screen's top)".to_owned(),
             "in" => "`#+ in` takes a region's name (lowercase letters, digits, - and _) and then a whole `pic` or `timed` line".to_owned(),
             "on" => "`#+ on` takes one or more of the game's screens and then a whole `pic`, `timed`, `also` or `under` line".to_owned(),
@@ -1972,7 +1973,7 @@ fn added_checks(
             "when" => "`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, and then a whole `pic`, `timed` or `also` line".to_owned(),
             "room_scroll" => "`#+ room_scroll` takes one piece (no `a|b` list) after a `#+ room` line, the stage pixels it slides, DX (negative for left), and the game frames each slide takes, EVERY (1 or more), once for a piece in a room".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,
@@ -1980,6 +1981,22 @@ fn added_checks(
             Some(art_rel),
             Some(*line),
             format!("the page can't read this line ({why}), and passes over it, so the theme is drawn without it. Fix the line and check again"),
+        );
+    }
+    // A draw scale over the theme's own: the page draws the theme at its
+    // own scale, as if the line were not there.
+    if let Some(d) = rules.draw_scale.filter(|d| *d > rules.scale) {
+        r.add(
+            Group::Files,
+            Level::Problem,
+            Some(art_rel),
+            text.lines()
+                .position(|l| l.trim_start().starts_with("#+ draw_scale"))
+                .map(|i| i + 1),
+            format!(
+                "`#+ draw_scale {d}` is over the theme's `scale {}`: a theme can be drawn no larger than its pictures were made, so the page draws it at {} as if the line were not there. Say a scale from 1 to {}, or take the line out",
+                rules.scale, rules.scale, rules.scale
+            ),
         );
     }
     for region in rules.regions() {
@@ -4368,6 +4385,37 @@ mod tests {
             "{}",
             o.text
         );
+        // The scale the theme is drawn at when none is picked: no problem
+        // up to the theme's own (4 here); over it, or no whole number, a
+        // problem by its line.
+        for ok in ["#+ draw_scale 2\n", "#+ draw_scale 4\n"] {
+            let o = check(&game, &format!("{art}{ok}"));
+            assert!(levels(&o, "problem").is_empty(), "{ok}: {}", o.text);
+        }
+        let over = check(&game, &format!("{art}#+ draw_scale 8\n"));
+        let said = levels(&over, "problem");
+        assert_eq!(said.len(), 1, "{}", over.text);
+        assert!(
+            said[0].starts_with("theme/art.txt 7 `#+ draw_scale 8` is over the theme's `scale 4`"),
+            "{}",
+            over.text
+        );
+        for bad in [
+            "#+ draw_scale 2.5\n",
+            "#+ draw_scale\n",
+            "#+ draw_scale 0\n",
+        ] {
+            let o = check(&game, &format!("{art}{bad}"));
+            let said = levels(&o, "problem");
+            assert_eq!(said.len(), 1, "{bad}: {}", o.text);
+            assert!(
+                said[0].starts_with(
+                    "theme/art.txt 7 the page can't read this line (`#+ draw_scale` takes one whole number from 1 to 16"
+                ),
+                "{bad}: {}",
+                o.text
+            );
+        }
         // The page today reads every one of them (the old reader takes
         // them for notes, which the art module's own test shows).
         assert!(

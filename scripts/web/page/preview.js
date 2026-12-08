@@ -83,8 +83,9 @@
 // a whole number no larger than the theme's own scale; its pictures are
 // shrunk once with a lanczos filter (resample.js). The settings screen's
 // Scale line picks it, and a pick is kept per game in localStorage as the
-// theme is (`gp-art-scale:MODEL`). With no pick a theme at 8 is drawn at
-// 4, and 8 is a pick for full screen. A theme's
+// theme is (`gp-art-scale:MODEL`). With no pick a theme is drawn at its
+// own scale, or at the one its rules name (`#+ draw_scale 4` in a theme at
+// 8, where 8 is then a pick for full screen). A theme's
 // rooms are painted when a frame first draws them, and the last ones
 // kept (docs/mechanic-page.md, "The scale", "Rooms painted when needed").
 //
@@ -1892,8 +1893,9 @@ async function main() {
   // The scale a large-art look is drawn at (GitHub issue 228): the one
   // asked for with `art-scale=N` in the address, picked on the settings
   // screen's Scale line or kept from an earlier visit, a whole number up
-  // to the theme's own; with none asked for, the theme's own up to 4 and
-  // 4 for a theme made larger. The canvas is the board's size times
+  // to the theme's own; with none asked for, the one the theme's rules
+  // name (`#+ draw_scale N`, a frame's `draw`), else the theme's own. The
+  // canvas is the board's size times
   // it. Each picture is shrunk once to the size it is drawn at, with a
   // lanczos filter in a Worker, and the copy is what is drawn after: the
   // canvas never smooths a picture 4 or 8 to 1 on every draw. Until its
@@ -2233,8 +2235,8 @@ async function main() {
   looks.apply = applyLook;
   // For the settings screen's Scale line: the scales of the look drawn
   // (null for the game's own pictures, or before a frame of it), and a
-  // pick, kept as its number: the theme's own too, since a theme at 8 is
-  // drawn at 4 when nothing is kept.
+  // pick, kept as its number: the theme's own too, since a theme whose
+  // rules name a smaller scale is drawn at that when nothing is kept.
   looks.scales = () => (lookArt && scaler ? artScale : null);
   looks.scale = (k) => setArtScale(k);
   // For the settings screen: the scenes of the look drawn that its rules
@@ -2312,8 +2314,9 @@ async function main() {
   // the draws hold ["board"].
   const boardCanvas = document.createElement("canvas");
   const drawArt = (a, board = null) => {
-    // The theme's own scale, or the smaller one asked for.
-    const k = scaler ? scaler.pickScale(a.scale, artAsked) : a.scale;
+    // The smaller scale asked for, else the one the theme's rules name
+    // (`a.draw`), else the theme's own.
+    const k = scaler ? scaler.pickScale(a.scale, artAsked, a.draw) : a.scale;
     if (artScale?.own !== a.scale || artScale.drawn !== k) tellScale(a.scale, k);
     warm(a.scale, k);
     const less = k < a.scale;

@@ -130,6 +130,45 @@ fn a_rule_for_a_missing_picture_is_left_out_but_a_look_for_another_build_is_refu
     assert!(Art::new(r, &present()).is_err());
 }
 
+/// `#+ draw_scale N` is the scale a page draws the look at when none is
+/// picked: a frame carries it beside the look's own scale, and its JSON
+/// says it only when it is smaller, so a look that says nothing has the
+/// frame it had. One larger than the look's scale counts for nothing, and
+/// one that is no whole number from 1 to 16 is a line passed over.
+#[test]
+fn a_look_names_the_scale_it_is_drawn_at_when_none_is_picked() {
+    let p = present();
+    let f = framed(Scene {
+        level: Some(0),
+        ..Scene::default()
+    });
+    let rules = "pic hero.png a/hero.png 16 18 0 -2";
+    for (lines, own, drawn, json) in [
+        ("scale 8", 8, 8, ""),
+        ("scale 8\n#+ draw_scale 4", 8, 4, ",\"draw\":4"),
+        ("#+ draw_scale 4\nscale 8", 8, 4, ",\"draw\":4"),
+        ("scale 6\n#+ draw_scale 6", 6, 6, ""),
+        ("scale 4\n#+ draw_scale 8", 4, 4, ""),
+        ("scale 8\n#+ draw_scale 1", 8, 1, ",\"draw\":1"),
+    ] {
+        let a = art(&format!("{lines}\n{rules}"));
+        assert!(a.rules.skipped.is_empty(), "{lines}");
+        assert_eq!(a.rules.scale, own, "{lines}");
+        assert_eq!(a.rules.drawn_scale(), drawn, "{lines}");
+        let out = Painter::new().frame(&a, &p, &f, 224);
+        assert_eq!((out.scale, out.draw), (own, drawn), "{lines}");
+        assert_eq!(out.draw_json(), json, "{lines}");
+    }
+    for bad in ["0", "17", "4.5", "four", "", "4 8"] {
+        let r = ArtRules::read(&format!("gp-art 1\nscale 8\n#+ draw_scale {bad}\n")).unwrap();
+        assert_eq!(r.draw_scale, None, "{bad}");
+        assert_eq!(r.skipped.len(), 1, "{bad}");
+        assert_eq!(r.drawn_scale(), 8, "{bad}");
+    }
+    // A frame made by hand has no draw scale: its own.
+    assert_eq!(ArtFrame::default().draw_json(), "");
+}
+
 #[test]
 fn replaced_pictures_draw_as_art_and_the_rest_as_the_builds() {
     let p = present();

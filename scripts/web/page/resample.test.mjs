@@ -27,13 +27,24 @@ test("a scale asked for is drawn only when it is whole and no larger than the th
   assert.equal(pickScale(8, "2"), 2);
   assert.equal(pickScale(8, 3), 3);
   assert.equal(pickScale(8, 8), 8);
-  // Nothing asked for, or nothing usable: 4 for a theme made larger, else
-  // the theme's own. 8 is drawn only when it is picked.
-  for (const bad of [16, 0, -2, 2.5, "fit", null, undefined, ""]) assert.equal(pickScale(8, bad), 4, String(bad));
+  // Nothing asked for, or nothing usable: the theme's own scale, as it
+  // was made. A theme at 6 that says nothing is drawn at 6.
+  for (const bad of [16, 0, -2, 2.5, "fit", null, undefined, ""]) assert.equal(pickScale(8, bad), 8, String(bad));
+  assert.equal(pickScale(6, ""), 6);
   assert.equal(pickScale(2, ""), 2);
-  assert.equal(pickScale(3, null), 3);
-  assert.equal(pickScale(16, ""), 4);
-  assert.deepEqual([1, 2, 4, 8, 16].map(defaultScale), [1, 2, 4, 4, 4]);
+  assert.equal(pickScale(16, null), 16);
+  assert.deepEqual([1, 2, 4, 6, 8, 16].map((own) => defaultScale(own)), [1, 2, 4, 6, 8, 16]);
+  // A theme whose rules name the scale it is drawn at (`#+ draw_scale 4`)
+  // is drawn at that with nothing asked for, and a pick still wins: 8 is
+  // drawn when it is picked.
+  for (const bad of [16, 0, 2.5, "fit", null, undefined, ""]) assert.equal(pickScale(8, bad, 4), 4, String(bad));
+  assert.equal(pickScale(8, 8, 4), 8);
+  assert.equal(pickScale(8, "2", 4), 2);
+  assert.equal(defaultScale(8, 4), 4);
+  assert.equal(defaultScale(8, 8), 8);
+  // What the rules name counts only as a whole number up to the theme's
+  // own scale.
+  for (const said of [16, 9, 0, -1, 2.5, "four", null, undefined, ""]) assert.equal(defaultScale(8, said), 8, String(said));
   assert.equal(pickScale(2, 4), 2);
   assert.equal(pickScale(2, 1), 1);
 });

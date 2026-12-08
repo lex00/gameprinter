@@ -360,14 +360,23 @@ settings screen which is where this belongs i think no in the game ui".
 A theme's rules say the scale its pictures were made at (`scale 8`: a 32
 by 32 sprite is a 256 by 256 picture). The line offers that one and each
 power of two under it: 8x, 4x, 2x and 1x for a theme at 8, 2x and 1x for
-one at 2. With no pick a theme is drawn at its own scale up to 4, and a
-theme made larger at 4: 8x is a pick, for full screen. On a screen of two
-pixels a point the board at 4 is 2048 by 1920 pixels, which is what the
-page's window shows, so a canvas at 8 was only shrunk by the browser to
-the same picture (measured on 2026-12-07 on a 5120 by 2880 display, which
-cannot show the 3840 rows of the board at 8 at all). The owner, of the
-two side by side: "to my eye they look about identical", and of 8 as the
-pick: "8x does look better zoomed".
+one at 2. With no pick a theme is drawn at its own scale, as it was
+before the setting, unless its rules name another: `#+ draw_scale 4` in a
+theme at 8 draws it at 4, and 8x is a pick, for full screen
+([the theme format](formats/theme.md)). The module gives the number with
+each frame, as `draw` beside `scale`, and `resample.js`'s `defaultScale`
+takes it when it is a whole number no larger than the theme's own.
+
+Why a theme at 8 would ask for 4: on a screen of two pixels a point the
+board at 4 is 2048 by 1920 pixels, which is what the page's window shows,
+so a canvas at 8 was only shrunk by the browser to the same picture
+(measured on 2026-12-07 on a 5120 by 2880 display, which cannot show the
+3840 rows of the board at 8 at all). The owner, of the two side by side:
+"to my eye they look about identical", and of 8 as the pick: "8x does
+look better zoomed". For a day (2026-12-07 to 12-08) the page drew every
+theme made over 4 at 4. That changed a theme made at 6 whose owner had not
+asked for it ("leave turnips alone"), so the smaller scale is now the
+theme's to ask for.
 
 The model's page (`scripts/web/page/preview.js`) does the work, on the
 screen page and in the public page's player alike:

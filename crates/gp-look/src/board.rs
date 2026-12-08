@@ -4037,9 +4037,18 @@ asset = "stage2"
             .themed(&mut theme, &w, &[true, true], &[u32::MAX; 2])
             .unwrap();
         assert_eq!(t.frame.scale, 2);
+        assert_eq!(t.frame.draw, 2);
         assert_eq!(t.frame.draws.len(), 1);
         assert_eq!(t.frame.draws[0].of, gp_present::art::Of::Level);
         assert_eq!(t.board_at, 1);
+        // The scale the theme asks to be drawn at goes with the frame.
+        let mut asks = art
+            .theme("gp-art 1\nscale 8\n#+ draw_scale 4\npic stage saloon.png 512 480 0 0\n")
+            .unwrap();
+        let t4 = art
+            .themed(&mut asks, &w, &[true, true], &[u32::MAX; 2])
+            .unwrap();
+        assert_eq!((t4.frame.scale, t4.frame.draw), (8, 4));
         let at = |x: usize, y: usize| t.picture.pens[y * video::WIDTH + x];
         assert_eq!(at(0, 0), TRANSPARENT);
         assert_eq!(at(100, 100), 0x03 | video::SPRITE_BIT);
