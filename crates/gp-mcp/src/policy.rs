@@ -686,6 +686,13 @@ pub const TABLE: &[Row] = &[
     r("theme pose sheet", J, Write),
     // Reads one pose's record and its recipe.
     r("theme pose show", J, Read),
+    // Takes the approval off poses as the owner said: the decision is
+    // theirs, so the rule is approve's, and its card names the poses, the
+    // theme and the why. It writes the home's records and verdicts.jsonl,
+    // with --land the source's records in the games checkout and with
+    // --commit a commit there; it never pushes and changes no picture of
+    // the theme. --dry-run says what it would change and writes nothing.
+    r("theme pose unapprove", J, Rule::Ask(Ask::Decide, DRY_RUN)),
     // Writes the run's prompts/ folder and each layered pose's own parts
     // in its record, in the home's theme run, outside any repo.
     r("theme prompts migrate", J, Write),
@@ -1881,6 +1888,20 @@ mod tests {
         }
         assert_eq!(
             decide(pose_approve, &given(&["land", "dry-run"]), &[]),
+            Decision::Run { writes: false }
+        );
+        // Taking an approval off is the same kind of decision.
+        let pose_unapprove = row("theme pose unapprove").unwrap();
+        assert_eq!(pose_unapprove.rule, Rule::Ask(Ask::Decide, DRY_RUN));
+        for flags in [&[][..], &["land"], &["land", "commit"]] {
+            assert_eq!(
+                decide(pose_unapprove, &given(flags), &[]),
+                Decision::Run { writes: true },
+                "{flags:?}"
+            );
+        }
+        assert_eq!(
+            decide(pose_unapprove, &given(&["dry-run"]), &[]),
             Decision::Run { writes: false }
         );
         assert_eq!(Ask::Decide.name(), "records a decision");

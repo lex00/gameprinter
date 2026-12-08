@@ -13,6 +13,9 @@
 //!   recipe"; GitHub issue 114). `recipe-check` lists each approved pose
 //!   with what its recipe lacks, and `recipe-fill` fills the recipes of
 //!   poses approved before it was kept from what the run still records.
+//! - `unapprove` takes the approval off poses as the owner said, keeping
+//!   the rest of their records, and says what the theme still draws for
+//!   them (crate::theme_pose_unapprove).
 //! - `keep` writes the owner's decision that approved poses' pictures stay
 //!   as they are into their records, with what it was decided against
 //!   (docs/theme-kit.md, "A pose kept as approved"; GitHub issue 101;
@@ -721,6 +724,50 @@ pub enum PoseCmd {
         commit: Option<String>,
         /// List each pose with the candidate it would approve; approve
         /// and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Take the approval off poses, as the owner said: the opposite of
+    /// approve. It decides nothing and needs the owner's word, given with
+    /// --why. Every CELL is checked first: one that is not approved, that
+    /// the run keeps no record of, named twice, or with a paid make in
+    /// flight (poses/CELL.making.json saying making, under 30 minutes old)
+    /// refuses the call with nothing written. The record in the home's run
+    /// folder gets approved = false and an [unapproved] table with who,
+    /// when, why and the picture; the picked picture, the approved prompt,
+    /// references and recipe, [kept] and every candidate stay. A line goes
+    /// to the run's verdicts.jsonl, so the pending page shows the picture
+    /// sent back with the why and no APPROVE. The theme's pictures are not
+    /// changed: the output names every art.txt line of the page's copy of
+    /// the theme and of the games checkout's that draws the pose, and warns
+    /// for each that still draws its fitted picture, to change by hand.
+    /// With --land the same is written into the record the theme's source
+    /// keeps in the games checkout and staged by path; with --commit
+    /// MESSAGE committed by path. A checkout with staged changes refuses
+    /// it. A pose taken off before without --land is landed alone. Nothing
+    /// is pushed.
+    Unapprove {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
+        theme: String,
+        /// The poses whose approval the owner took off.
+        #[arg(required = true, value_name = "CELL")]
+        cells: Vec<String>,
+        /// Why, in the owner's words: kept in the record and the verdict.
+        #[arg(long, value_name = "WORDS", required = true)]
+        why: String,
+        /// Write the change into the theme's source in the games checkout
+        /// and stage it by path. Refused when the checkout has staged
+        /// changes.
+        #[arg(long)]
+        land: bool,
+        /// With --land: commit the records there, by path, with this
+        /// message. It does not push.
+        #[arg(long, value_name = "MESSAGE", requires = "land")]
+        commit: Option<String>,
+        /// Say what it would change and what the theme draws; write
+        /// nothing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -1532,6 +1579,26 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 game,
                 theme,
                 targets: cells,
+                land: *land,
+                commit: commit.as_deref(),
+            },
+            *dry_run,
+        ),
+        PoseCmd::Unapprove {
+            game,
+            theme,
+            cells,
+            why,
+            land,
+            commit,
+            dry_run,
+        } => crate::theme_pose_unapprove::run(
+            paths,
+            &crate::theme_pose_unapprove::Unapprove {
+                game,
+                theme,
+                cells,
+                why,
                 land: *land,
                 commit: commit.as_deref(),
             },

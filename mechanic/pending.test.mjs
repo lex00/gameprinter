@@ -220,3 +220,51 @@ test("the cut's picture is captioned with what its yellow is and how to judge it
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(/"pend-cut-pic"\), el\("p", "pend-said pend-cut-caption", CUT_CAPTION\)/.test(js), "drawn under the cut's picture");
 });
+
+// An approval taken off (`gp theme pose unapprove`): the picture that was
+// approved is sent back with the owner's why and has no APPROVE; the round
+// made after it waits with one; the strip says the approval was taken off.
+const takenOffReply = {
+  kind: "character", name: "bartender", bank: null, newest_ms: 5, approved: [], context: [],
+  poses: [
+    { cell: "W02", why: "taken_off", original: "o", approve: "api/poses/W02/approve?look=alook",
+      items: [
+        { label: "W02 R15", round: 15, sha256: SHA("f"), made_ms: 1, there: true, picture: "pf",
+          sent_back: { at_ms: Date.UTC(2026, 11, 8, 21, 0), words: "the earlier picture reads better", by: "chat", taken_off: true } },
+        { label: "W02 R16", round: 16, sha256: SHA("e"), made_ms: 2, there: true, picture: "pe" },
+      ] },
+    { cell: "W03", why: "taken_off", original: "o", approve: "api/poses/W03/approve?look=alook",
+      sent_back_before: { at_ms: 1, words: "too dark", by: "chat", taken_off: true },
+      items: [{ label: "W03 R10", round: 10, sha256: SHA("d"), made_ms: 3, there: true, picture: "pd" }] },
+  ],
+  elements: [],
+  judged: [
+    { of: "W02", what: "pose", label: "W02 R15", round: 15, sha256: SHA("f"), at_ms: 9, by: "chat", words: "the earlier picture reads better", entered: true, landed: false, taken_off: true, picture: "pf" },
+    { of: "W04", what: "pose", label: "W04 R1", round: 1, sha256: SHA("c"), at_ms: 8, by: "chat", words: "no", entered: true, landed: true, taken_off: true, picture: "pc" },
+    { of: "Y04", what: "pose", label: "Y04 R1", round: 1, sha256: SHA("7"), at_ms: 8, by: "page", entered: true, landed: true, picture: "p7" },
+  ],
+};
+
+test("an approval taken off is sent back with the owner's why and no APPROVE, and the strip says so", () => {
+  const g = groupParts(takenOffReply, "alook");
+  const [w02, w03] = g.poses;
+  assert.equal(w02.why, "ITS APPROVAL WAS TAKEN OFF");
+  assert.match(w02.rounds[0].sentBack, /^APPROVAL TAKEN OFF \d\d:\d\d IN CHAT: "the earlier picture reads better"$/);
+  assert.equal(w02.rounds[0].takenOff, true);
+  assert.equal(w02.rounds[1].takenOff, false);
+  assert.equal(w02.rounds[1].sentBack, null);
+  assert.match(w03.before, /^MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF .*IN CHAT: "too dark"$/);
+  assert.equal(g.poses[0].seenApproved, null);
+  // A plain send-back keeps its words and its APPROVE.
+  assert.equal(groupParts(judgedReply, "alook").poses[0].rounds[0].takenOff, false);
+  const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.ok(js.includes('if (kind === "pose" && r.there && !r.takenOff) {'), "no APPROVE on a picture whose approval was taken off");
+  assert.equal(g.judged.head, "JUDGED: 1 APPROVED · 2 APPROVALS TAKEN OFF · 1 NOT LANDED YET");
+  const [off, landed, y04] = g.judged.items;
+  assert.match(off.said, /^APPROVAL TAKEN OFF .*IN CHAT: "the earlier picture reads better"$/);
+  assert.equal(off.state, "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS");
+  assert.equal(off.takenOff, true);
+  assert.equal(landed.state, "TAKEN OFF IN THE GAMES REPO TOO");
+  assert.equal(y04.takenOff, false);
+  assert.equal(judgedHead([{ taken_off: true, entered: true, landed: true }]), "JUDGED: 0 APPROVED · 1 APPROVAL TAKEN OFF");
+});

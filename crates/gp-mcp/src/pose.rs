@@ -149,6 +149,89 @@ pub struct Record {
     /// by `gp theme pose keep`; GitHub issue 101).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Decision>,
+    /// A pose whose approval the owner took off (`[unapproved]`, written
+    /// by `gp theme pose unapprove`): who, when, why, and the picture whose
+    /// approval it was. The rest of the record stays as the approval left
+    /// it (`picked`, `approved_prompt`, `approved_recipe`, `[kept]`), so
+    /// the picture and how it was made stay readable. The next approval
+    /// clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unapproved: Option<TakenOff>,
+}
+
+/// The owner's decision that a pose's approval is taken off
+/// ([`Record::unapproved`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakenOff {
+    /// Who decided, a word such as `owner`.
+    pub by: String,
+    /// Where they said it: `chat` (entered by the command), or `page`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub given: String,
+    /// The day, `YYYY-MM-DD` (UTC).
+    pub at: String,
+    /// When, in ms since the epoch.
+    pub at_ms: u64,
+    /// Why, in the owner's words.
+    pub why: String,
+    /// The sha256 of the picture whose approval was taken off: the
+    /// record's `picked` then, and still.
+    pub picture: String,
+    /// When that approval was made, in ms since the epoch (0 when it was
+    /// not kept).
+    #[serde(default)]
+    pub approved_ms: u64,
+}
+
+/// Takes the approval off pose `cell`'s record, as the owner said
+/// (`gp theme pose unapprove`): `approved` becomes false and
+/// [`Record::unapproved`] says who, when, why and of which picture.
+/// Nothing else of the record changes: the picked picture, the approved
+/// prompt, references and recipe and the `[kept]` table stay, as the pose
+/// editor's UNLOCK and `gp theme pose make --redo` leave them. Refused
+/// with nothing written for a pose with no record, one that is not
+/// approved, and an empty why. Without `write_it` nothing is written and
+/// the record is what would be written.
+pub fn unapprove(
+    run: &Path,
+    cell: &str,
+    taken: TakenOff,
+    write_it: bool,
+) -> Result<Record, String> {
+    if taken.why.trim().is_empty() {
+        return Err(format!(
+            "{cell}: the why is empty: say why the approval is taken off, in the owner's words"
+        ));
+    }
+    let Some(mut r) = read(run, cell) else {
+        return Err(format!(
+            "{cell}: the run keeps no record of pose {cell} ({} is not there)",
+            record_path(run, cell).display()
+        ));
+    };
+    if !r.approved {
+        return Err(match &r.unapproved {
+            Some(u) => format!(
+                "{cell} is not approved: its approval was taken off by {} on {}: {}",
+                u.by, u.at, u.why
+            ),
+            None => format!("{cell} is not approved, so there is no approval to take off"),
+        });
+    }
+    r.approved = false;
+    r.unapproved = Some(TakenOff {
+        why: taken.why.trim().to_owned(),
+        picture: r.picked.clone(),
+        approved_ms: match r.approved_ms {
+            0 => r.approved_recipe.as_ref().map_or(0, |a| a.approved_ms),
+            n => n,
+        },
+        ..taken
+    });
+    if write_it {
+        write(run, &r)?;
+    }
+    Ok(r)
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -2677,6 +2760,9 @@ pub fn approve_placed(
     take_candidates_character(&mut r, c);
     r.picked.clone_from(&c.sha256);
     r.approved = true;
+    // An approval taken off before is history now: the verdicts file
+    // keeps it.
+    r.unapproved = None;
     r.approved_ms = now_ms();
     r.approved_prompt.clone_from(&c.prompt);
     r.approved_refs.clone_from(&c.refs);

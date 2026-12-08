@@ -20,7 +20,10 @@
 // control (owner, 2026-12-08: "a single approve might be ok"); sending back,
 // remakes and elements stay in the editor or in chat. A send-back given in
 // chat and kept with `gp theme pending say` shows on its pictures. Landing
-// and committing stay with the agent.
+// and committing stay with the agent. A pose whose approval the owner took
+// off (`gp theme pose unapprove`) shows the picture that was approved sent
+// back with the owner's why and no APPROVE on it, and the JUDGED strip says
+// the approval was taken off.
 //
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
@@ -96,8 +99,24 @@ export function refusedWords(status, v) {
 }
 
 /** A judged pose or element in the folded strip: its label, when and where
- *  it was approved, and whether it is entered and landed. */
+ *  it was approved (or its approval taken off), and whether it is entered
+ *  and landed. */
 export function judgedParts(j) {
+  if (j.taken_off) {
+    const state = !j.entered ? "NOT ENTERED YET: YOUR AGENT ENTERS IT"
+      : j.landed === true ? "TAKEN OFF IN THE GAMES REPO TOO"
+      : j.landed === false ? "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS"
+      : "TAKEN OFF HERE; NO GAMES REPO WAS FOUND TO SAY IF IT IS LANDED";
+    return {
+      label: j.label,
+      picture: j.picture,
+      said: `APPROVAL TAKEN OFF ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
+      state,
+      landed: j.landed === true,
+      takenOff: true,
+      notWritten: [],
+    };
+  }
   let state;
   if (!j.entered) state = "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT";
   else if (j.what === "element") state = "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT";
@@ -110,15 +129,18 @@ export function judgedParts(j) {
     said: `APPROVED ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
     state,
     landed: j.landed === true,
+    takenOff: false,
     notWritten: notWrittenWords(j.not_written),
   };
 }
 
 /** The strip's head: how many were approved and how many wait to land. */
 export function judgedHead(judged) {
-  const n = judged.length;
+  const off = judged.filter((j) => j.taken_off).length;
+  const n = judged.length - off;
   const waiting = judged.filter((j) => j.entered && j.what !== "element" && j.landed !== true).length;
-  return `JUDGED: ${plural(n, "APPROVED", "APPROVED")}${waiting ? ` · ${waiting} NOT LANDED YET` : ""}`;
+  const offWords = off ? ` · ${plural(off, "APPROVAL", "APPROVALS")} TAKEN OFF` : "";
+  return `JUDGED: ${plural(n, "APPROVED", "APPROVED")}${offWords}${waiting ? ` · ${waiting} NOT LANDED YET` : ""}`;
 }
 
 /** `ms` since the epoch as the hour and minute here. */
@@ -130,7 +152,7 @@ export function clock(ms) {
 
 /** Why a pose or an element waits, in the page's words. */
 export function whyWords(why) {
-  return { open: "NOT APPROVED", look: "HIS LOOK POSE, NOT APPROVED", remade: "MADE AGAIN SINCE ITS APPROVAL" }[why] ?? String(why ?? "").toUpperCase();
+  return { open: "NOT APPROVED", look: "HIS LOOK POSE, NOT APPROVED", remade: "MADE AGAIN SINCE ITS APPROVAL", taken_off: "ITS APPROVAL WAS TAKEN OFF" }[why] ?? String(why ?? "").toUpperCase();
 }
 
 /** What an approval's paste would cut from a candidate, when it is large
@@ -173,9 +195,17 @@ export function groupKey(g) {
   return g.kind === "elements" ? "elements" : `character:${g.name ?? ""}`;
 }
 
-/** A send-back's words on its picture: "SENT BACK 19:24 ON THE PAGE: ...". */
+/** A send-back's words on its picture: "SENT BACK 19:24 ON THE PAGE: ...",
+ *  or "APPROVAL TAKEN OFF 19:24 IN CHAT: ..." for an approval taken off. */
 function sentBackOf(s) {
-  return s ? `SENT BACK ${saidWords(s)}${s.words ? `: "${s.words}"` : ""}` : null;
+  if (!s) return null;
+  return `${s.taken_off ? "APPROVAL TAKEN OFF" : "SENT BACK"} ${saidWords(s)}${s.words ? `: "${s.words}"` : ""}`;
+}
+
+/** What a remade pose's newest round answers. */
+function beforeOf(s) {
+  if (!s) return null;
+  return `${s.taken_off ? "MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF" : "MADE AGAIN AFTER YOU SENT IT BACK"} ${saidWords(s)}: "${s.words}"`;
 }
 
 /**
@@ -206,11 +236,13 @@ export function groupParts(g, theme) {
         outline: typeof i.outline === "number" ? `OUTLINE ${i.outline.toFixed(2)}` : "",
         cut: cutWords(i.cut) ? { words: cutWords(i.cut), picture: i.cut.picture ?? null } : null,
         sentBack: sentBackOf(i.sent_back),
+        // The picture whose approval the owner took off: no APPROVE on it.
+        takenOff: i.sent_back?.taken_off === true,
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
-      before: p.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(p.sent_back_before)}: "${p.sent_back_before.words}"` : null,
+      before: beforeOf(p.sent_back_before),
     })),
     elements: (g.elements ?? []).map((e) => ({
       id: e.id,
@@ -393,7 +425,7 @@ function drawItem(p, kind) {
     }
     if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
     if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
-    if (kind === "pose" && r.there) {
+    if (kind === "pose" && r.there && !r.takenOff) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
     }

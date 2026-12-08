@@ -15,7 +15,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 - A drinking pose takes its face from the guest's other small pose, not from its own sprite. Its sprite shows the head tipped back in a few pixels, and made from those the guest came out thin, with a small jaw and moustache, in every colour of one figure (the owner, 2026-12-07: "they should all use the other pose for a face hint instead of their drinking pose face"). Make the sliding pose first, then the drinking pose alone with the sliding pose's picture as its look (step 7).
 - All of his poses go in one run after the owner's yes for the cost, and the owner looks once, at the whole character on the pending page.
 - One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`. A character the game draws in no bank (the player's figure) has no `bank` line in his file and takes no `--bank`.
-- Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said.
+- Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said, and `gp theme pose unapprove` enters an approval they take back.
 - An approved pose is made again only on the owner's word, with `--redo`.
 - A commit lands it. No gate: never start one and never propose one.
 - One paid command at a time on a theme's run. Two at once left an unreadable ledger line (2026-12-07). When an agent is making poses on the run, queue corrections to it.
@@ -111,6 +111,15 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
     ```
 
     `CELL` takes its newest candidate and `CELL=SHAPREFIX` the one the prefix names. Name only cells the owner approved, with the candidate they saw: when a pose was remade after they looked, their word does not cover the new picture. Each approval pastes the picture into the theme, fits it and records the pick; `--land --commit` applies the patch that carries them in the games checkout and commits there. Nothing is pushed: run the push command it prints. For a new character, also do what SRC/README.md asks under "A new character" when it has such a section.
+
+    When the owner takes an approval back ("put the old one back", "not that one after all"), enter it with their words:
+
+    ```sh
+    gp theme pose unapprove agame alook Y02 --why "THEIR WORDS" --dry-run
+    gp theme pose unapprove agame alook Y02 --why "THEIR WORDS" --land --commit "alook: Y02's approval taken off by the owner on DATE: THEIR WORDS"
+    ```
+
+    It sets the record to not approved and keeps everything else of it (the picture, the prompt and recipe that made it, its candidates), keeps the verdict for the pending page, which shows the picture sent back with their words and no APPROVE, and with `--land --commit` commits the source's record by path. It changes no picture of the theme: read its output, which names every art.txt line that draws the pose and warns for each that still draws the picture taken off, and change those lines to what the owner chose, by hand, in a commit of its own. A pose being made now (a paid make in flight) is refused; wait for it.
 
 11. Tell the owner it is in, the commit, what it cost, and the credits left.
 

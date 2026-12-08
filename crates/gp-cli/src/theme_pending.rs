@@ -28,6 +28,14 @@
 //! group's judged poses, with whether the approval is entered (the record
 //! has it) and landed (the theme's source in the games checkout has it),
 //! for a day after it is landed.
+//!
+//! A pose whose approval the owner took off (`gp theme pose unapprove`:
+//! its record's `[unapproved]` and an `unapproved` verdict) waits as
+//! `taken_off`: the picture that was approved is shown sent back with
+//! the owner's why and no APPROVE, beside the rounds made after that
+//! approval; the rounds the approval passed over do not come back. Its
+//! group's judged strip lists the approval taken off, with whether the
+//! source in the games checkout has it taken off too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +59,15 @@ pub(crate) struct Said {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub words: String,
     pub by: String,
+    /// The verdict took the picture's approval off: it is sent back, and
+    /// the page offers no APPROVE on it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub taken_off: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Said {
@@ -59,8 +76,15 @@ impl Said {
             at_ms: v.at_ms,
             words: v.words.clone(),
             by: v.by.clone(),
+            taken_off: v.kind == Kind::Unapproved,
         }
     }
+}
+
+/// A verdict that sends its pictures back: a send-back, or an approval
+/// taken off.
+fn sends_back(k: Kind) -> bool {
+    matches!(k, Kind::SentBack | Kind::Unapproved)
 }
 
 /// A pose or an element the owner approved by a verdict, entered or not.
@@ -89,6 +113,11 @@ pub(crate) struct Judged {
     /// The games-repo patch the approval's card wrote, when it made one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub patch: String,
+    /// The owner took this approval off (`gp theme pose unapprove`):
+    /// `words` are why, `entered` says the record has it taken off and
+    /// `landed` that the source's record has it taken off too.
+    #[serde(skip_serializing_if = "is_false")]
+    pub taken_off: bool,
 }
 
 /// Why a pose or an element waits.
@@ -102,6 +131,8 @@ pub(crate) enum Why {
     Look,
     /// Approved, with a candidate made after the approval.
     Remade,
+    /// Its approval was taken off by the owner (`[unapproved]`).
+    TakenOff,
 }
 
 impl Why {
@@ -110,6 +141,7 @@ impl Why {
             Why::Open => "not approved",
             Why::Look => "his look pose, kept and not approved",
             Why::Remade => "approved, and made again since",
+            Why::TakenOff => "its approval was taken off",
         }
     }
 }
@@ -298,7 +330,7 @@ impl Pending {
             "elements": self.elements(),
             "element_pictures": self.pictures(false),
             "sent_back": self.sent_back(),
-            "approved_not_landed": self.judged().filter(|j| j.entered && j.what == "pose" && j.landed != Some(true)).count(),
+            "approved_not_landed": self.judged().filter(|j| !j.taken_off && j.entered && j.what == "pose" && j.landed != Some(true)).count(),
         })
     }
 
@@ -308,6 +340,9 @@ impl Pending {
     pub(crate) fn verdicts(&self) -> serde_json::Value {
         let pick = |f: &dyn Fn(&Judged) -> bool| -> Vec<&Judged> {
             self.judged().filter(|j| f(j)).collect()
+        };
+        let approved = |f: &dyn Fn(&Judged) -> bool| -> Vec<&Judged> {
+            self.judged().filter(|j| !j.taken_off && f(j)).collect()
         };
         let mut back = Vec::new();
         for g in &self.groups {
@@ -340,15 +375,17 @@ impl Pending {
                         "words": said.words,
                         "at_ms": said.at_ms,
                         "by": said.by,
+                        "taken_off": said.taken_off,
                     }));
                 }
             }
         }
         json!({
-            "approved_not_landed": pick(&|j| j.entered && j.what == "pose" && j.landed != Some(true)),
-            "approved_landed": pick(&|j| j.entered && j.landed == Some(true)),
-            "approved_elements": pick(&|j| j.entered && j.what == "element"),
-            "approved_not_entered": pick(&|j| !j.entered),
+            "approved_not_landed": approved(&|j| j.entered && j.what == "pose" && j.landed != Some(true)),
+            "approved_landed": approved(&|j| j.entered && j.landed == Some(true)),
+            "approved_elements": approved(&|j| j.entered && j.what == "element"),
+            "approved_not_entered": approved(&|j| !j.entered),
+            "taken_off": pick(&|j| j.taken_off),
             "sent_back": back,
         })
     }
@@ -385,18 +422,21 @@ fn mark(
     verdicts: &[&Verdict],
     entered: impl Fn(&str) -> bool,
 ) -> Option<Said> {
-    let last = |sha: &str, kind: Kind| {
+    let last = |sha: &str, kind: &dyn Fn(Kind) -> bool| {
         verdicts
             .iter()
             .rev()
-            .find(|v| v.kind == kind && v.covers(sha))
+            .find(|v| kind(v.kind) && v.covers(sha))
             .copied()
     };
     for i in items.iter_mut() {
-        i.sent_back = last(&i.sha256, Kind::SentBack).map(Said::of);
-        i.approved_said = last(&i.sha256, Kind::Approved)
-            .filter(|_| !entered(&i.sha256))
-            .map(Said::of);
+        i.sent_back = last(&i.sha256, &sends_back).map(Said::of);
+        // An approval said and not entered, unless it was taken off since.
+        i.approved_said = last(&i.sha256, &|k| {
+            matches!(k, Kind::Approved | Kind::Unapproved)
+        })
+        .filter(|v| v.kind == Kind::Approved && !entered(&i.sha256))
+        .map(Said::of);
     }
     let newer = |at: u64, items: &[Item]| {
         items
@@ -411,7 +451,7 @@ fn mark(
     verdicts
         .iter()
         .rev()
-        .find(|v| v.kind == Kind::SentBack && newer(v.at_ms, items))
+        .find(|v| sends_back(v.kind) && newer(v.at_ms, items))
         .map(|v| Said::of(v))
 }
 
@@ -465,16 +505,32 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
         let live: Vec<&pose::Candidate> = all.iter().filter(|c| !c.pruned).collect();
         let said = of(&cell);
         let entered = |sha: &str| r.approved && r.picked == sha;
-        // The owner's last approval of it by a verdict: entered, or still a
-        // live candidate to enter; one replaced by another approval is
-        // passed over.
-        if let Some(v) = said.iter().rev().find(|v| v.kind == Kind::Approved)
+        // The owner's last approval of it by a verdict, or the last taking
+        // off of one. An approval: entered, or still a live candidate to
+        // enter; one replaced by another approval is passed over. An
+        // approval taken off: while the pose is not approved since; it is
+        // entered when the record says so, and landed when the source's
+        // record is not approved with that picture.
+        let taken_off_now =
+            |sha: &str| !r.approved && r.unapproved.as_ref().is_some_and(|u| u.picture == sha);
+        if let Some(v) = said
+            .iter()
+            .rev()
+            .find(|v| matches!(v.kind, Kind::Approved | Kind::Unapproved))
             && let Some(p) = v.pictures.first()
-            && (entered(&p.sha256) || (!r.approved && live.iter().any(|c| c.sha256 == p.sha256)))
+            && match v.kind {
+                Kind::Unapproved => !r.approved,
+                _ => {
+                    entered(&p.sha256) || (!r.approved && live.iter().any(|c| c.sha256 == p.sha256))
+                }
+            }
         {
-            let landed = source
-                .as_ref()
-                .map(|s| pose::read(s, &cell).is_some_and(|x| x.approved && x.picked == p.sha256));
+            let off = v.kind == Kind::Unapproved;
+            let landed = source.as_ref().map(|s| {
+                let approved_there =
+                    pose::read(s, &cell).is_some_and(|x| x.approved && x.picked == p.sha256);
+                approved_there != off
+            });
             if shown(landed, v.at_ms) {
                 judged.push((
                     character.clone(),
@@ -487,10 +543,15 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                         at_ms: v.at_ms,
                         by: v.by.clone(),
                         words: v.words.clone(),
-                        entered: entered(&p.sha256),
+                        entered: if off {
+                            taken_off_now(&p.sha256)
+                        } else {
+                            entered(&p.sha256)
+                        },
                         landed,
                         not_written: v.not_written.clone(),
                         patch: v.patch.clone(),
+                        taken_off: off,
                     },
                 ));
             }
@@ -535,6 +596,18 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     at_ms: at,
                 }),
             )
+        } else if let Some(u) = &r.unapproved {
+            // Its approval taken off: the picture that was approved, and
+            // the rounds made after that approval. The rounds the
+            // approval passed over stay passed over.
+            let items = live
+                .iter()
+                .filter(|c| {
+                    c.sha256 == u.picture || (u.approved_ms > 0 && c.made_ms > u.approved_ms)
+                })
+                .map(|c| item(c))
+                .collect();
+            (Why::TakenOff, items, None)
         } else {
             let why = if looks.contains(&cell) {
                 Why::Look
@@ -543,7 +616,40 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             };
             (why, live.iter().map(|c| item(c)).collect(), None)
         };
-        let sent_back_before = mark(&mut items, &said, entered);
+        let mut sent_back_before = mark(&mut items, &said, entered);
+        // A picture whose approval the record says was taken off is sent
+        // back with the record's why when no verdict line says it (a
+        // record carried from elsewhere), and goes once a round made after
+        // that waits, as a send-back does.
+        if let Some(u) = r.unapproved.as_ref().filter(|_| !r.approved)
+            && !said
+                .iter()
+                .any(|v| v.kind == Kind::Unapproved && v.covers(&u.picture))
+        {
+            let back = Said {
+                at_ms: u.at_ms,
+                words: u.why.clone(),
+                by: if u.given.is_empty() {
+                    u.by.clone()
+                } else {
+                    u.given.clone()
+                },
+                taken_off: true,
+            };
+            let answered = items
+                .iter()
+                .any(|j| j.made_ms > u.at_ms && j.sent_back.is_none() && j.sha256 != u.picture);
+            if answered {
+                items.retain(|i| i.sha256 != u.picture);
+                if sent_back_before.is_none() {
+                    sent_back_before = Some(back);
+                }
+            } else {
+                for i in items.iter_mut().filter(|i| i.sha256 == u.picture) {
+                    i.sent_back = Some(back.clone());
+                }
+            }
+        }
         if items.is_empty() {
             continue;
         }
@@ -621,6 +727,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     landed: None,
                     not_written: Vec::new(),
                     patch: String::new(),
+                    taken_off: false,
                 });
             }
             let item = |c: &element::Candidate| Item {
@@ -726,7 +833,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
 
 /// `ms` since the epoch as UTC to the minute (2026-12-08 19:24 UTC); 0 is
 /// a time no one kept.
-fn when(ms: u64) -> String {
+pub(crate) fn when(ms: u64) -> String {
     if ms == 0 {
         return "at a time not kept".to_owned();
     }
@@ -779,7 +886,12 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         ));
         if let Some(b) = &i.sent_back {
             t.push_str(&format!(
-                "      sent back {}{}\n",
+                "      {} {}{}\n",
+                if b.taken_off {
+                    "approval taken off"
+                } else {
+                    "sent back"
+                },
                 said(b),
                 quoted(&b.words)
             ));
@@ -794,7 +906,12 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
     };
     let before = |b: &Option<Said>| match b {
         Some(b) => format!(
-            " (made again since it was sent back {}{})",
+            " (made again since {} {}{})",
+            if b.taken_off {
+                "its approval was taken off"
+            } else {
+                "it was sent back"
+            },
             said(b),
             quoted(&b.words)
         ),
@@ -873,6 +990,30 @@ fn quoted(w: &str) -> String {
 /// A judged pose or element in one line: its label, where and when it was
 /// approved, whether it is entered and landed, and what the fit left.
 fn judged_line(j: &Judged) -> String {
+    let when = said(&Said {
+        at_ms: j.at_ms,
+        words: String::new(),
+        by: j.by.clone(),
+        taken_off: false,
+    });
+    if j.taken_off {
+        let state = match (j.entered, j.landed) {
+            (false, _) => "its record is not changed yet",
+            (true, Some(true)) => "taken off in the games checkout's source too",
+            (true, Some(false)) => {
+                "taken off in the home, the games checkout's source still has it approved"
+            }
+            (true, None) => {
+                "taken off in the home (no games checkout was found to say about its source)"
+            }
+        };
+        return format!(
+            "{} approval taken off {when}{}, {state}  {}",
+            j.label,
+            quoted(&j.words),
+            j.sha256
+        );
+    }
     let state = match (j.entered, j.landed, j.what) {
         (false, _, _) => "not entered yet".to_owned(),
         (true, _, "element") => "written into the games checkout's theme".to_owned(),
@@ -883,13 +1024,8 @@ fn judged_line(j: &Judged) -> String {
         }
     };
     let mut t = format!(
-        "{} approved {}{}, {state}  {}",
+        "{} approved {when}{}, {state}  {}",
         j.label,
-        said(&Said {
-            at_ms: j.at_ms,
-            words: String::new(),
-            by: j.by.clone(),
-        }),
         quoted(&j.words),
         j.sha256
     );
@@ -932,24 +1068,36 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
     };
     section(
         "approved, not landed yet",
-        &|j| j.entered && j.what == "pose" && j.landed != Some(true),
+        &|j| !j.taken_off && j.entered && j.what == "pose" && j.landed != Some(true),
         &format!(
             "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch, gp theme pose land {game} {theme} --write. The message names whose word it was and where it was given (on the pending page)."
         ),
     );
     section(
         "approved in chat, not entered yet",
-        &|j| !j.entered,
+        &|j| !j.taken_off && !j.entered,
         &format!("Enter: gp theme pose approve {game} {theme} CELL=SHA --land --commit MESSAGE."),
     );
     section(
         "elements approved, written into the games checkout",
-        &|j| j.entered && j.what == "element",
+        &|j| !j.taken_off && j.entered && j.what == "element",
         "Commit them in the games checkout.",
     );
     section(
         "approved and landed",
-        &|j| j.entered && j.landed == Some(true),
+        &|j| !j.taken_off && j.entered && j.landed == Some(true),
+        "",
+    );
+    section(
+        "approval taken off, not landed yet",
+        &|j| j.taken_off && j.landed != Some(true),
+        &format!(
+            "Land it: gp theme pose unapprove {game} {theme} CELL --why WORDS --land --commit MESSAGE carries the record into the games checkout's source. The theme's pictures are not changed by it: its output names the art.txt lines that still draw the picture."
+        ),
+    );
+    section(
+        "approval taken off and landed",
+        &|j| j.taken_off && j.landed == Some(true),
         "",
     );
     let back = v["sent_back"].as_array().cloned().unwrap_or_default();
@@ -966,12 +1114,18 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
                 .filter_map(|x| x.as_str())
                 .collect();
             t.push_str(&format!(
-                "  {} sent back {}: \"{}\"\n",
+                "  {} {} {}: \"{}\"\n",
                 labels.join(", "),
+                if b["taken_off"] == true {
+                    "approval taken off"
+                } else {
+                    "sent back"
+                },
                 said(&Said {
                     at_ms: b["at_ms"].as_u64().unwrap_or(0),
                     words: String::new(),
                     by: b["by"].as_str().unwrap_or_default().to_owned(),
+                    taken_off: false,
                 }),
                 b["words"].as_str().unwrap_or_default()
             ));
@@ -1493,5 +1647,170 @@ pub(crate) mod tests {
         record(&run, "A1", "guest", Some((&b3, 4000)));
         let p = list_at(&run, Some(&src), 3500);
         assert!(p.groups[0].judged.iter().all(|j| j.of != "A1"));
+    }
+
+    /// An approval the owner took off (`gp theme pose unapprove`): the pose
+    /// waits as taken off, its picture sent back with the why (so the page
+    /// offers no APPROVE on it) beside the rounds made after the approval,
+    /// and the rounds the approval passed over do not come back. An
+    /// approval given on the page before is not listed as approved: the
+    /// judged strip says the approval was taken off, entered, and landed
+    /// once the source's record is not approved with that picture. A
+    /// record taken off with no verdict line says the record's why. A
+    /// round made after the taking off answers it, as after a send-back.
+    #[test]
+    fn an_approval_taken_off_is_sent_back_with_no_approve() {
+        use crate::theme_verdicts::{Picture, Verdict, append, approved};
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "agame", "alook");
+        let src = d.path().join("src");
+        let source = pose::source_run(&src);
+        let off = |cell: &str, sha: &str, round: u32, words: &str, line: bool| {
+            pose::unapprove(
+                &run,
+                cell,
+                pose::TakenOff {
+                    by: "owner".into(),
+                    given: "chat".into(),
+                    at: "2026-12-08".into(),
+                    at_ms: 3000,
+                    why: words.into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+            if line {
+                append(
+                    &run,
+                    &Verdict {
+                        at_ms: 3000,
+                        kind: Kind::Unapproved,
+                        cell: cell.into(),
+                        element: String::new(),
+                        pictures: vec![Picture {
+                            sha256: sha.into(),
+                            round,
+                        }],
+                        words: words.into(),
+                        by: "chat".into(),
+                        not_written: Vec::new(),
+                        patch: String::new(),
+                    },
+                )
+                .unwrap();
+            }
+        };
+        // A1: R1, R2 approved on the page at 2000, R3 made at 2500, the
+        // approval taken off at 3000.
+        made(&run, "A1", 1000);
+        let a2 = made(&run, "A1", 1500);
+        record(&run, "A1", "guest", Some((&a2, 2000)));
+        let mut v = approved("A1", "", &a2, 2, "", "page", Vec::new());
+        v.at_ms = 2000;
+        append(&run, &v).unwrap();
+        let a3 = made(&run, "A1", 2500);
+        off("A1", &a2, 2, "the earlier one reads better", true);
+        // B1: R1 approved at 2000, taken off at 3000, nothing newer.
+        let b1 = made(&run, "B1", 1000);
+        record(&run, "B1", "guest", Some((&b1, 2000)));
+        off("B1", &b1, 1, "too dark", true);
+        // C1: taken off in its record alone, no verdict line.
+        let c1 = made(&run, "C1", 1000);
+        record(&run, "C1", "guest", Some((&c1, 2000)));
+        off("C1", &c1, 1, "from the record", false);
+        // The source still has A1 approved, and B1 taken off.
+        record(&source, "A1", "guest", Some((&a2, 2000)));
+        record(&source, "B1", "guest", None);
+
+        let p = list_at(&run, Some(&src), 3500);
+        let g = &p.groups[0];
+        let pose_of = |c: &str| g.poses.iter().find(|x| x.cell == c).unwrap();
+        let a = pose_of("A1");
+        assert_eq!(a.why, Why::TakenOff);
+        assert!(a.approved.is_none());
+        assert_eq!(
+            a.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            ["A1 R2", "A1 R3"],
+            "R1, passed over by the approval, does not come back"
+        );
+        let back = a.items[0].sent_back.as_ref().unwrap();
+        assert!(back.taken_off);
+        assert_eq!(back.words, "the earlier one reads better");
+        assert!(a.items[0].approved_said.is_none());
+        assert!(a.items[1].sent_back.is_none() && a.items[1].sha256 == a3);
+        let b = pose_of("B1");
+        assert_eq!(b.items.len(), 1);
+        assert!(b.items[0].sent_back.as_ref().unwrap().taken_off);
+        let c = pose_of("C1");
+        let cb = c.items[0].sent_back.as_ref().unwrap();
+        assert_eq!((cb.words.as_str(), cb.taken_off), ("from the record", true));
+        let j: Vec<(&str, bool, bool, Option<bool>)> = g
+            .judged
+            .iter()
+            .map(|j| (j.label.as_str(), j.taken_off, j.entered, j.landed))
+            .collect();
+        assert_eq!(
+            j,
+            [
+                ("A1 R2", true, true, Some(false)),
+                ("B1 R1", true, true, Some(true))
+            ]
+        );
+        let counts = p.counts();
+        assert_eq!(
+            (
+                counts["poses"].clone(),
+                counts["sent_back"].clone(),
+                counts["approved_not_landed"].clone()
+            ),
+            (json!(1), json!(2), json!(0))
+        );
+        let v = p.verdicts();
+        assert_eq!(v["approved_not_entered"], json!([]));
+        assert_eq!(v["taken_off"].as_array().unwrap().len(), 2);
+        assert!(
+            v["sent_back"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["taken_off"] == true)
+        );
+        let t = text(&p, "agame", "alook");
+        assert!(t.contains("  A1: its approval was taken off\n"), "{t}");
+        assert!(
+            t.contains("      approval taken off in chat 1970-01-01 00:00 UTC: \"too dark\"\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("    A1 R2 approval taken off in chat 1970-01-01 00:00 UTC: \"the earlier one reads better\", taken off in the home, the games checkout's source still has it approved"),
+            "{t}"
+        );
+        let vt = verdicts_text(&p, "agame", "alook");
+        assert!(
+            vt.contains("approval taken off, not landed yet (1):\n  A1 R2")
+                && vt.contains("approval taken off and landed (1):\n  B1 R1"),
+            "{vt}"
+        );
+        assert!(!vt.contains("approved in chat, not entered yet"), "{vt}");
+        assert!(vt.contains("B1 R1 approval taken off in chat"), "{vt}");
+
+        // B1 made again after: R1 goes, R2 waits with the words it answers.
+        let b2 = made(&run, "B1", 4000);
+        let p = list_at(&run, Some(&src), 4500);
+        let b = p.groups[0].poses.iter().find(|x| x.cell == "B1").unwrap();
+        assert_eq!(
+            b.items
+                .iter()
+                .map(|i| i.sha256.as_str())
+                .collect::<Vec<_>>(),
+            [b2.as_str()]
+        );
+        assert!(b.sent_back_before.as_ref().unwrap().taken_off);
+        // Approved again: the table is cleared and the pose leaves.
+        pose::approve(&run, "B1", Some(&b2)).unwrap();
+        let p = list_at(&run, Some(&src), 4500);
+        assert!(p.groups[0].poses.iter().all(|x| x.cell != "B1"));
+        assert!(p.groups[0].judged.iter().all(|j| j.of != "B1"));
     }
 }

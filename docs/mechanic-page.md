@@ -1590,6 +1590,16 @@ newer round is made, and that round carries MADE AGAIN AFTER YOU SENT IT
 BACK and the words. The count line adds how many are sent back and how
 many are approved and not landed.
 
+A pose whose approval the owner took off (`gp theme pose unapprove`;
+theme-kit.md, "An approval taken off") waits as ITS APPROVAL WAS TAKEN
+OFF: the picture that was approved is drawn dimmed with APPROVAL TAKEN OFF
+and the owner's why, with no APPROVE under it, beside any round made after
+that approval, which has one. A round made later carries MADE AGAIN AFTER
+ITS APPROVAL WAS TAKEN OFF. The JUDGED strip lists it with APPROVAL TAKEN
+OFF, the time and the why, and TAKEN OFF IN THE GAMES REPO TOO or NOT
+LANDED YET: YOUR AGENT LANDS IT AND COMMITS; its head counts the approvals
+taken off apart (JUDGED: 3 APPROVED · 1 APPROVAL TAKEN OFF).
+
 There is no SEND BACK, no APPROVE ALL SHOWN and no button on an element:
 corrections and remakes stay in the editor (OPEN IN THE EDITOR) or in
 chat. The GETs read only: the route reads the run folder, the theme's

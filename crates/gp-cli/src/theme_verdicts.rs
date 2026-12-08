@@ -5,14 +5,19 @@
 //!
 //! A verdict is given on the pending page (APPROVE, SEND BACK, APPROVE
 //! ALL SHOWN; `by: "page"`) or in chat, entered by the agent with `gp
-//! theme pending say` (`by: "chat"`). A line:
+//! theme pending say` (`by: "chat"`); an approval the owner takes off is
+//! entered with `gp theme pose unapprove` (`kind: "unapproved"`, `by:
+//! "chat"`). A line:
 //!
 //! ```json
 //! {"at_ms":1796760100000,"kind":"approved","cell":"FL01","pictures":[{"sha256":"<64 hex>","round":2}],"by":"page"}
 //! {"at_ms":1796760200000,"kind":"sent_back","cell":"FL01","pictures":[{"sha256":"<64 hex>","round":1},{"sha256":"<64 hex>","round":2}],"words":"a weird target in his mouth","by":"page"}
+//! {"at_ms":1796770000000,"kind":"unapproved","cell":"W02","pictures":[{"sha256":"<64 hex>","round":15}],"words":"the earlier picture reads better","by":"chat"}
 //! ```
 //!
-//! `kind` is `approved` or `sent_back`; a pose's line has `cell`, an
+//! `kind` is `approved`, `sent_back` or `unapproved` (an approval taken
+//! off: its one picture is the one that was approved, and `words` are
+//! why); a pose's line has `cell`, an
 //! element's `element`; `pictures` are the pictures the verdict covers by
 //! their full sha256 and round (an approval one, a send-back each round
 //! that waited); `words` are the owner's own, when there are any;
@@ -42,6 +47,9 @@ pub(crate) const FILE: &str = "verdicts.jsonl";
 pub(crate) enum Kind {
     Approved,
     SentBack,
+    /// The owner took a pose's approval off; the pending list shows its
+    /// picture as sent back, with no APPROVE.
+    Unapproved,
 }
 
 /// One picture a verdict covers.
@@ -309,6 +317,10 @@ pub(crate) fn say(
             )),
             Kind::SentBack => t.push_str(&format!(
                 "kept: {} {rounds} sent back, in chat: \"{}\"\n",
+                v.cell, v.words
+            )),
+            Kind::Unapproved => t.push_str(&format!(
+                "kept: {} {rounds} approval taken off, in chat: \"{}\"\n",
                 v.cell, v.words
             )),
         }

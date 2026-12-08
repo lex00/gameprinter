@@ -248,6 +248,7 @@ mod theme_pose_make;
 mod theme_pose_part;
 mod theme_pose_refs;
 mod theme_pose_sheet;
+mod theme_pose_unapprove;
 mod theme_prompts;
 mod theme_proof;
 mod theme_publish;

@@ -1906,6 +1906,37 @@ pub fn says(n: &New) -> String {
                 "Approve, as your picks, these poses{theme}{of}, each with its newest picture or the one named after =: {which}.{then}"
             )
         }
+        "theme pose unapprove" => {
+            let cells = values_of(n.values, "cells");
+            let which = if cells.is_empty() {
+                "the poses named".to_owned()
+            } else {
+                cells.join(", ")
+            };
+            let theme = v(&["theme"])
+                .map(|t| format!(" of the theme {t}"))
+                .unwrap_or_default();
+            let why = v(&["why"])
+                .map(|w| format!(" Why: {w}"))
+                .unwrap_or_default();
+            let has = |f: &str| {
+                n.argv
+                    .iter()
+                    .any(|a| a == f || a.starts_with(&format!("{f}=")))
+            };
+            let then = match (has("--land"), has("--commit")) {
+                (true, true) => {
+                    " Then write the same into the theme's source in the games checkout and commit it there, without pushing."
+                }
+                (true, false) => {
+                    " Then write the same into the theme's source in the games checkout, without committing."
+                }
+                _ => "",
+            };
+            format!(
+                "Take the approval off, as your decision, these poses{theme}{of}: {which}. The theme's pictures are not changed.{why}{then}"
+            )
+        }
         "theme pose keep" => {
             let cells = values_of(n.values, "cells");
             let which = if cells.is_empty() {
@@ -2833,6 +2864,36 @@ mod tests {
                 &s(&[("game", "rooftop"), ("theme", "ink"), ("cells", "R02")])
             )
             .ends_with(": R02. Then apply the approvals' patch in the games checkout and commit it there, without pushing.")
+        );
+        // An approval taken off for the owner: which poses, the why, and
+        // what follows.
+        let pose_unapprove = |argv: &[&str], values: &[(String, String)]| {
+            let argv: Vec<String> = argv.iter().map(|x| (*x).to_owned()).collect();
+            says(&New {
+                command: "theme pose unapprove",
+                needs: Ask::Decide,
+                ..new(&argv, values)
+            })
+        };
+        assert_eq!(
+            pose_unapprove(
+                &[],
+                &s(&[
+                    ("game", "rooftop"),
+                    ("theme", "ink"),
+                    ("cells", "W02"),
+                    ("cells", "W03"),
+                    ("why", "The earlier one reads better."),
+                ])
+            ),
+            "Take the approval off, as your decision, these poses of the theme ink of rooftop: W02, W03. The theme's pictures are not changed. Why: The earlier one reads better."
+        );
+        assert!(
+            pose_unapprove(
+                &["--land", "--commit", "Take W02 off"],
+                &s(&[("game", "rooftop"), ("theme", "ink"), ("cells", "W02"), ("why", "x")])
+            )
+            .ends_with("Why: x Then write the same into the theme's source in the games checkout and commit it there, without pushing.")
         );
         // Paid generate cards: the picture or cells, the model, the cost.
         let paid = |args: &[&str], values: &[(String, String)], cost: Option<&str>| {
