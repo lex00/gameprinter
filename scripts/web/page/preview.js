@@ -2654,7 +2654,9 @@ async function main() {
     mark("stills");
     // The look drawn now, read when the control's models start again: its
     // present text, large art and stages live in this function.
-    const lookNow = () => ({ present: lookPresent, art: lookArt, stages: artStages });
+    // `scenes` gives the look's scenes to the module that draws its art
+    // again, which a board opened again forgets.
+    const lookNow = () => ({ present: lookPresent, art: lookArt, stages: artStages, scenes: giveScenes });
     // The look's scenes for the watched model, while the page around asks
     // (the screen page's MODEL ONLY): started by their rules after its
     // steps and painted on this canvas, which that page copies to its own.
@@ -3758,6 +3760,12 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     // isn't in scope here, so every start of a model in control mode threw.)
     if (look.art) {
       artHost(m.p).loadArt(look.art);
+      // The scenes too, as a restart gives them: an arcade game's board,
+      // which both models share, forgets them with each loadArt, and one
+      // a rule starts then has no frame and ends at once (the screen page,
+      // 2026-12-08: the credits for one frame, after the stills model's
+      // start loaded the board's art again).
+      look.scenes?.();
       for (const [pic, s] of look.stages) if (s.rgba) m.p.artStage(pic, s.w, s.h, s.rgba);
     }
     // A gp_web.wasm built before draws takes none: the model rolls its own.

@@ -223,6 +223,11 @@ test("preview.js decides its scenes by the table, and control mode hands them to
   assert.match(preview, /scenes\?\.started\(m\)/, "each start of the watched model says whether they play");
   assert.match(preview, /live && scenes\?\.stepped\(b\)/, "each step the person plays asks the rules");
   assert.match(preview, /m\.gp === "scene-frame"/, "a scene's frames are painted for the page around");
+  // Each start of either model loads the art again (an arcade game's
+  // board, shared by both, forgets its scenes then): the scenes go with it,
+  // or a scene a rule starts has no frame and ends at once.
+  assert.match(preview, /artHost\(m\.p\)\.loadArt\(look\.art\);\s*(\/\/[^\n]*\n\s*)*look\.scenes\?\.\(\);/, "control's reset gives the scenes again after the art");
+  assert.match(preview, /scenes: giveScenes \}\)/, "lookNow carries giveScenes");
 });
 
 /** Every page's source that opens the model's page (preview.js's
