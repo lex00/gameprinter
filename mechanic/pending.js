@@ -18,8 +18,12 @@
 // api/pending reads back: the pose goes to its group's folded JUDGED strip
 // with whether it is landed in the games repo. That is the page's one
 // control on a picture (owner, 2026-12-08: "a single approve might be ok");
-// sending back, remakes and an element's APPROVE stay in the editor or in
-// chat. A send-back given in chat and kept with `gp theme pending say` shows
+// sending back and remakes stay in the editor or in chat. An element's
+// waiting candidate that its record's steps built has APPROVE too, posting
+// to the elements panel's own approve route (api/elements/ID/approve) the
+// same way (owner, 2026-12-08: ten elements approved through the editor
+// links from this page, and an approval no longer writes an output nothing
+// draws into the theme folder, GitHub issue 241). A send-back given in chat and kept with `gp theme pending say` shows
 // on its pictures. Landing and committing stay with the agent. A pose whose
 // approval the owner took off (`gp theme pose unapprove`) shows the picture
 // that was approved sent back with the owner's why and no APPROVE on it, and
@@ -31,7 +35,8 @@
 // posts to api/pending/keep-approved with the rounds shown and the approved
 // picture shown; it approves nothing, and those rounds go to the JUDGED
 // strip as turned down. An element's candidate its record's steps could not
-// build says so, with the reason, since it can't be approved as it is.
+// build says so, with the reason, and has no APPROVE, since it can't be
+// approved as it is.
 //
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
@@ -89,6 +94,13 @@ export function saidWords(s) {
 
 /** What the approval's fit left of a pose, in plain words, one line each
  *  (the route's `not_written`; GitHub issue 239). */
+/** An element approval's outputs kept under the theme's source, not in the
+ *  theme folder, since nothing draws or reads them (GitHub issue 241). */
+export function unshippedWords(outputs) {
+  return (outputs ?? []).filter((o) => o?.unshipped === true)
+    .map((o) => `${o.file} IS KEPT UNDER THE THEME'S SOURCE, NOT IN THE THEME: NO LINE DRAWS IT.`);
+}
+
 export function notWrittenWords(list) {
   return (list ?? []).map((n) => `THE FIT DID NOT WRITE ${n.picture ?? "A PICTURE"}${n.cell && n.cell !== n.picture ? ` (${n.cell})` : ""}: ${n.why ?? "no reason given"}. THE APPROVAL STANDS; YOUR AGENT CHECKS IT.`);
 }
@@ -298,6 +310,7 @@ export function groupParts(g, theme) {
       id: e.id,
       why: whyWords(e.why),
       editor: elementAddress(theme, e.id),
+      approve: e.approve ?? `api/elements/${encodeURIComponent(e.id)}/approve?look=${encodeURIComponent(theme)}`,
       rounds: (e.items ?? []).map((i) => ({
         label: i.label,
         sha256: i.sha256,
@@ -427,6 +440,7 @@ async function approveRound(item, r, f, box, key) {
     const mark = el("p", "pend-mark pend-ok", `APPROVED ${clock(res.v.verdict?.at_ms ?? Date.now())}`);
     f.append(mark);
     for (const w of notWrittenWords(res.v.not_written)) f.append(el("p", "pend-cut", w));
+    for (const w of unshippedWords(res.v.approved_now?.outputs)) f.append(el("p", "pend-cut", w));
     if (res.v.verdict_error) f.append(el("p", "pend-cut", `THE VERDICT WAS NOT KEPT: ${res.v.verdict_error}`));
     opened.add(box.closest(".pend-group")?.dataset.key ?? "");
     // The pose moves to its group's JUDGED strip on the next reply, a
@@ -506,6 +520,10 @@ function drawItem(p, kind) {
     if (r.notBuilt) f.append(el("p", "pend-mark pend-bad", r.notBuilt));
     if (kind === "pose" && r.there && !r.takenOff) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
+        () => void approveRound(p, r, f, box, key), "pend-approve"));
+    }
+    if (kind === "element" && r.there && !r.notBuilt) {
+      f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the elements panel's APPROVE does: its record's steps build it again and write it into the games repo's theme with the record. Your agent commits it`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
     }
     row.append(f);

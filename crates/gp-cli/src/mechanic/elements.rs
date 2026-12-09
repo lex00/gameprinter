@@ -20,7 +20,7 @@
 //! | `POST api/elements/ID/generate` | `{"words", "models", "count"}`: `gp theme element generate --yes` |
 //! | `POST api/elements/ID/nudge` | `{"sha256", "by": [DX, DY], "scale": PERCENT}`: `gp theme element nudge --candidate SHA --by DX,DY --scale PERCENT --write` |
 //! | `POST api/elements/ID/grow` | `{"sha256"}`: `gp theme element grow --to-fit SHA --copy PAGECOPY --write` |
-//! | `POST api/elements/ID/approve` | `{"sha256"}`: `gp theme element approve --candidate SHA --write` |
+//! | `POST api/elements/ID/approve` | `{"sha256"}`: `gp theme element approve --candidate SHA --write`; the pending page adds `"by": "page"` and `seen_approved`, which refuse a stale press and keep the verdict |
 //!
 //! GENERATE is paid. It is the person's own press: the server refuses a
 //! POST from another origin before any route is reached
@@ -861,6 +861,28 @@ pub(crate) fn route_in(
         }
         ["approve"] if post => {
             let b = body();
+            // A press on the pending page (`"by": "page"`) names its
+            // picture and the picture it saw approved (`seen_approved`,
+            // null for none), is refused when the record or its candidates
+            // moved on since, or when the record's steps can't build the
+            // picture, and is kept as the owner's verdict, as the pose
+            // route does (crate::theme_verdicts; GitHub issue 240).
+            let by = b["by"].as_str().filter(|x| *x == "page");
+            let round = match (by, b["sha256"].as_str()) {
+                (Some(_), Some(sha)) => match crate::theme_verdicts::may_approve_element(
+                    &f.src,
+                    id,
+                    sha,
+                    b["seen_approved"].as_str(),
+                ) {
+                    Ok(r) => Some(r),
+                    Err(e) => return Response::error(409, &e),
+                },
+                (Some(_), None) => {
+                    return Response::error(400, "a press names its picture: {\"sha256\"}");
+                }
+                _ => None,
+            };
             // A candidate nudged past its edge grows the border first, so
             // what is approved is the whole picture.
             if let Some(sha) = b["sha256"].as_str() {
@@ -885,6 +907,22 @@ pub(crate) fn route_in(
                     v["landed"] = json!(LANDED);
                     v["card"] = Value::Null;
                     v["page_copy"] = json!(to_page_copy(paths, f, game, theme, &o.json["outputs"]));
+                    if let (Some(by), Some(round), Some(sha)) = (by, round, b["sha256"].as_str()) {
+                        let line = crate::theme_verdicts::approved(
+                            "",
+                            id,
+                            sha,
+                            round,
+                            b["words"].as_str().unwrap_or_default(),
+                            by,
+                            Vec::new(),
+                        );
+                        let run = gp_mcp::pose::run_dir(&paths.home, game, theme);
+                        match crate::theme_verdicts::append(&run, &line) {
+                            Ok(()) => v["verdict"] = json!(line),
+                            Err(e) => v["verdict_error"] = json!(format!("{e:#}")),
+                        }
+                    }
                     Response::json(&v)
                 }
                 Err(e) => Response::error(409, &format!("{e:#}")),
@@ -1410,6 +1448,110 @@ mod tests {
         // What it is shown with is still in the record.
         assert_eq!(r.shown_with.len(), 1);
         assert_eq!(posts(), 0, "an approval makes no call");
+        assert!(
+            crate::theme_verdicts::read(&run).is_empty(),
+            "the panel's own press keeps no verdict"
+        );
+        SERVICES.lock().unwrap().retain(|(s, _)| s != &f.src);
+    }
+
+    /// APPROVE on the pending page (GitHub issue 240) posts to the same
+    /// route with `"by": "page"` and the picture it saw approved: a picture
+    /// that is no candidate, one its record's steps can't build, and one
+    /// approved already or meanwhile with another are refused with nothing
+    /// changed; a press that goes through approves as the panel's does and
+    /// keeps the verdict, which the pending list reads as judged.
+    #[test]
+    fn approve_from_the_pending_page_refuses_a_stale_picture_and_keeps_the_verdict() {
+        let d = tempfile::tempdir().unwrap();
+        let f = made_up(d.path());
+        let (client, _said) =
+            item::tests::service(vec![boxed(64, 64, MAGENTA, [16, 8, 32, 48], BROWN).png()]);
+        SERVICES
+            .lock()
+            .unwrap()
+            .push((f.src.clone(), client.api.clone()));
+        let (st, v) = post(
+            d.path(),
+            &f,
+            "/wall-barrel/generate",
+            json!({"words": WORDS}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let v = made(d.path(), &f, "wall-barrel");
+        let sha = v["candidates"][0]["sha256"].as_str().unwrap().to_owned();
+        let run = gp_mcp::pose::run_dir(&paths(d.path()).home, "agame", "alook");
+        let record = fs::read(element::record_path(&f.src, "wall-barrel")).unwrap();
+        let press = |sha: &str, seen: Value| {
+            post(
+                d.path(),
+                &f,
+                "/wall-barrel/approve",
+                json!({"sha256": sha, "by": "page", "seen_approved": seen}),
+            )
+        };
+        let unchanged = || {
+            assert_eq!(
+                fs::read(element::record_path(&f.src, "wall-barrel")).unwrap(),
+                record
+            );
+            assert!(crate::theme_verdicts::read(&run).is_empty());
+        };
+        // No such candidate.
+        let (st, v) = press(&"f".repeat(64), Value::Null);
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("is no longer one of its candidates"),
+            "{v}"
+        );
+        unchanged();
+        // A candidate its steps can't build.
+        let cands = element::candidates_path(&f.src, "wall-barrel");
+        let lines = fs::read_to_string(&cands).unwrap();
+        let mut c: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        c["not_built"] = json!("step 2 (cut): no object");
+        fs::write(&cands, format!("{c}\n")).unwrap();
+        let (st, v) = press(&sha, Value::Null);
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("its record's steps can't build it (step 2 (cut): no object)"),
+            "{v}"
+        );
+        unchanged();
+        fs::write(&cands, &lines).unwrap();
+        // The press goes through and keeps the verdict.
+        let (st, v) = press(&sha, Value::Null);
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["approved_candidate"], json!(sha));
+        assert_eq!(v["verdict"]["kind"], "approved");
+        assert_eq!(v["verdict"]["element"], "wall-barrel");
+        assert_eq!(v["verdict"]["by"], "page");
+        let kept = crate::theme_verdicts::read(&run);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].of(), kept[0].pictures[0].round),
+            ("wall-barrel", 1)
+        );
+        let pending = crate::theme_pending::list(&run, Some(&f.src));
+        let j = pending.judged().find(|j| j.of == "wall-barrel").unwrap();
+        assert!(j.entered && j.what == "element", "{j:?}");
+        // Pressed again, or with the picture it saw approved not the
+        // approved one: refused, nothing more kept.
+        let (st, v) = press(&sha, json!(sha));
+        assert_eq!(st, 409, "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("is approved already"),
+            "{v}"
+        );
+        assert_eq!(crate::theme_verdicts::read(&run).len(), 1);
+        let (st, v) = post(d.path(), &f, "/wall-barrel/approve", json!({"by": "page"}));
+        assert_eq!(st, 400, "{v}");
         SERVICES.lock().unwrap().retain(|(s, _)| s != &f.src);
     }
 

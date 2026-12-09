@@ -1549,7 +1549,7 @@ record's steps built it, and for one approved the picture the theme
 ships.
 
 Its one control on a picture is APPROVE under each waiting round of a
-pose (the owner, 2026-12-08: "it's not too bad opening a character from
+pose or of an element (the owner, 2026-12-08: "it's not too bad opening a character from
 pending, maybe it does not need many controls, a single approve might be
 ok"); KEEP APPROVED, below, is the other answer. A
 line under the counts (`#pending-how`) says once what it does: "APPROVE
@@ -1577,6 +1577,21 @@ repo and commits."
   and goes to the group's JUDGED strip.
 - The press is kept as a verdict, a line of `RUN/verdicts.jsonl` with
   `by: "page"` (theme-kit.md, "Approvals given in words").
+- An element's APPROVE is under each waiting round its record's steps
+  built. It posts the same body to the route the elements panel's APPROVE
+  posts to, `api/elements/ID/approve` (the element's `approve` in the
+  list), so there is one way to approve an element too: `gp theme element
+  approve --candidate SHA --write`, which builds the outputs again from the
+  kept picture and writes them and the record into the games checkout. The
+  route refuses, with nothing changed, a picture that is no longer a
+  candidate, one its steps can't build (its `not_built`), one whose kept
+  picture is gone, the picture already approved and an element approved
+  since with another picture than `seen_approved`. The press is in flight,
+  marked and redrawn as a pose's is; under the mark the page names each
+  output kept under the theme's source and not in the theme (an output
+  nothing draws or reads, GitHub issue 241). The verdict line names the
+  element, and the JUDGED strip lists it with WRITTEN INTO THE GAMES REPO'S
+  THEME: YOUR AGENT COMMITS IT.
 
 The JUDGED strip (`details.pend-judged`) is folded at the foot of a group
 and opens by itself after a press: each pose approved by a verdict, its
@@ -1632,13 +1647,13 @@ picture.
 An element's round its record's steps could not build (its candidates
 line's `not_built`) says so in red under its picture: CAN'T BE BUILT: the
 reason. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR
-YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.
+YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN. It has no APPROVE.
 
-There is no SEND BACK, no APPROVE ALL SHOWN and no APPROVE on an element:
-corrections, remakes and an element's approval stay in the editor (OPEN
-IN THE EDITOR) or in chat. An element's approval builds its outputs into
-the games checkout's theme, outputs that feed nothing included (GitHub
-issue 241), so it is not offered here until that is settled. The GETs read only: the route reads the run folder, the theme's
+There is no SEND BACK and no APPROVE ALL SHOWN: corrections and remakes
+stay in the editor (OPEN IN THE EDITOR) or in chat. An element's APPROVE
+was left off this page until an approval stopped writing outputs that
+feed nothing into the theme folder (GitHub issue 241); it now keeps them
+under the theme's source. The GETs read only: the route reads the run folder, the theme's
 source folder and the candidates' pictures, and keeps each candidate's
 cut counts in memory by its sha256 and its ground, since the page asks
 every 3 seconds (`crates/gp-cli/src/mechanic/pending.rs`).
@@ -2333,8 +2348,8 @@ page's do not yet.
 | `GET /api/elements/ID/shipped.png`, `/SHA.png`, `/built/SHA.png`, `/ref/TAG`, `/in-place.png` (`?look=THEME`) | An output as the theme ships it (`&output=FILE`, default the first); a candidate as the model made it; a candidate's output as the record's steps built it; a reference's picture; and an output in place, the theme's beside `&candidate=SHA` |
 | `POST /api/elements/ID/generate?look=THEME` | `{words, models, count}`: keeps the words as the record's own and runs `gp theme element generate --yes` (paid) in the background. 404 for an unknown id; 409 for a record no model made, empty words, an element being made, or a plan with problems |
 | `POST /api/elements/ID/nudge?look=THEME` | `{sha256, by: [DX, DY], scale}`: `gp theme element nudge --write`, the whole nudge kept on the candidate's line and its outputs built again; the reply is the element's. 400 with no candidate named, 409 for a scale or move out of range |
-| `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate |
-| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
+| `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate. The pending page adds `"by": "page"` and `seen_approved`: 409 with nothing changed for a picture that is no candidate, can't be built, is approved already, or an element approved meanwhile with another; a press that goes through is kept as a `RUN/verdicts.jsonl` line naming the element (`verdict` in the reply) |
+| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each element's `approve` route, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
 | `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
 | `POST /api/pending/keep-approved?look=THEME` | KEEP APPROVED: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
 | `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |

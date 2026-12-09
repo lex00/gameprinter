@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, unshippedWords } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -131,14 +131,16 @@ test("the words for why a pose waits, the cut, and the game size from the origin
   assert.equal(gameSize({}, null), null);
 });
 
-test("the page has the parts pending.js draws into; APPROVE on a pose's round and KEEP APPROVED are its controls, and it never generates or spends", () => {
+test("the page has the parts pending.js draws into; APPROVE on a round and KEEP APPROVED are its controls, and it never generates or spends", () => {
   const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
   for (const id of ["pending", "pending-says", "pending-how", "pending-groups", "pending-open"]) assert.ok(html.includes(`id="${id}"`), `#${id}`);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(!/generate|remake/.test(js.replace(/\/\/.*$/gm, "")), "the page asks for no picture to be made");
   const code = js.replace(/\/\/.*$/gm, "").replace(/\/\*\*[\s\S]*?\*\//g, "");
-  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back|api\/elements\/[^"]*approve/.test(code), "no SEND BACK, no APPROVE ALL SHOWN, no element APPROVE (owner 2026-12-08: a single approve)");
-  assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 1, "one APPROVE, on a pose's round");
+  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back/.test(code), "no SEND BACK, no APPROVE ALL SHOWN (owner 2026-12-08: a single approve)");
+  assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 2, "one APPROVE on a pose's round, one on an element's");
+  assert.ok(code.includes('if (kind === "element" && r.there && !r.notBuilt) {'), "an element's APPROVE only on a round its steps built");
+  assert.equal((code.match(/approveRound\(p, r, f, box, key\)/g) ?? []).length, 2, "both through the one press, in flight and redrawn alike");
   assert.equal((code.match(/button\("KEEP APPROVED"/g) ?? []).length, 1, "one KEEP APPROVED, on a pose or element approved and made again");
   const screen = readFileSync(new URL("./screen.js", import.meta.url), "utf8");
   assert.ok(screen.includes('from "./pending.js"'), "screen.js loads it");
@@ -307,6 +309,18 @@ test("KEEP APPROVED is offered on what is approved and made again, and names wha
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(js.includes("if (p.keep && p.rounds.length) {"), "the button is drawn only where there is something to keep");
   assert.ok(/async function keepApproved[\s\S]*?setBusy\(true\);\n  held\.add\(key\);/.test(js), "in flight as APPROVE is: every button off and no redraw");
+});
+
+test("an element's APPROVE posts to the elements panel's own route as the page's press", () => {
+  const [burst, sign] = groupParts(keepReply, "last-call").elements;
+  assert.equal(sign.approve, "api/elements/sign/approve?look=last-call", "the panel's route: one way to approve");
+  assert.deepEqual(approveBody(sign, sign.rounds[0]), { sha256: SHA("1"), by: "page", seen_approved: null });
+  assert.deepEqual(approveBody(burst, { sha256: SHA("2") }), { sha256: SHA("2"), by: "page", seen_approved: SHA("a") });
+  assert.equal(groupParts({ ...keepReply, elements: [{ id: "x", approve: "api/elements/x/approve?look=l", items: [] }] }, "l").elements[0].approve, "api/elements/x/approve?look=l");
+  assert.deepEqual(unshippedWords([{ file: "art/a.png", unshipped: false }, { file: "pieces/b-sample.png", unshipped: true }]),
+    ["pieces/b-sample.png IS KEPT UNDER THE THEME'S SOURCE, NOT IN THE THEME: NO LINE DRAWS IT."]);
+  assert.equal(refusedWords(409, { error: "sign was approved meanwhile with another picture (R1), so R2 was not approved. The page shows the element as it is now." }),
+    "NOT APPROVED: sign was approved meanwhile with another picture (R1), so R2 was not approved. The page shows the element as it is now.");
 });
 
 test("an element's round that can't be built says why, with no APPROVE", () => {

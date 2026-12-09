@@ -15,7 +15,9 @@
 //! candidate and the ground, since the page asks every 3 seconds. The
 //! page's APPROVE posts to the approve route the pose editor posts to
 //! (`api/poses/CELL/approve`) with `"by": "page"`, which keeps the verdict
-//! there. The page has no SEND BACK (the owner's 2026-12-08 word: one
+//! there; an element's, on a candidate its record's steps built, posts to
+//! the elements panel's own (`api/elements/ID/approve`, each element's
+//! `approve`) the same way. The page has no SEND BACK (the owner's 2026-12-08 word: one
 //! control is enough); the route takes one all the same, for a page or a
 //! tool that sends it. KEEP APPROVED, on a pose or an element approved
 //! with rounds made since that nobody judged, posts to
@@ -179,6 +181,8 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
         }
         for x in g["elements"].as_array_mut().into_iter().flatten() {
             let id = part(x["id"].as_str().unwrap_or_default());
+            // The elements panel's own approve route: one way to approve.
+            x["approve"] = json!(format!("api/elements/{id}/approve{q}"));
             if x["approved"].is_object() {
                 x["approved"]["picture"] = json!(format!("api/elements/{id}/shipped.png{q}"));
             }

@@ -339,7 +339,7 @@ impl Pending {
             .sum()
     }
 
-    fn judged(&self) -> impl Iterator<Item = &Judged> {
+    pub(crate) fn judged(&self) -> impl Iterator<Item = &Judged> {
         self.groups.iter().flat_map(|g| &g.judged)
     }
 

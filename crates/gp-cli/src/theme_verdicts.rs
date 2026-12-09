@@ -183,6 +183,63 @@ pub(crate) fn may_approve(
     Ok(c.round)
 }
 
+/// What a press on the pending page approves of an element, checked
+/// against its record and candidates in the theme's source (`src`) as
+/// they are now, as [`may_approve`] checks a pose's: the picture is still
+/// a candidate, its record's steps built it (a candidate that can't be
+/// built has no APPROVE on the page, and the press is refused all the
+/// same), its kept picture is there, and the element was not approved
+/// since the page was drawn with another picture than the one it showed
+/// approved (`seen`). Gives the candidate's round.
+pub(crate) fn may_approve_element(
+    src: &Path,
+    id: &str,
+    sha: &str,
+    seen: Option<&str>,
+) -> Result<u32, String> {
+    let short = pose::sha12(sha);
+    let cands = gp_mcp::element::candidates(src, id);
+    let Some(c) = cands.iter().find(|c| c.sha256 == sha) else {
+        return Err(format!(
+            "{id}: the picture {short} is no longer one of its candidates, so nothing was approved. The page shows the element as it is now."
+        ));
+    };
+    if !c.not_built.is_empty() {
+        return Err(format!(
+            "{id} R{}: its record's steps can't build it ({}), so it can't be approved as it is, and nothing was approved.",
+            c.round, c.not_built
+        ));
+    }
+    if !gp_mcp::element::kept_path(src, sha).is_file() {
+        return Err(format!(
+            "{id} R{}: its picture is not kept in the theme's source, so nothing was approved.",
+            c.round
+        ));
+    }
+    let r = gp_mcp::element::read(src, id).map_err(|e| format!("{id}: {e}"))?;
+    if r.approved.is_some()
+        && let gp_mcp::element::Source::Prompt(p) = &r.source
+    {
+        if p.result == sha {
+            return Err(format!(
+                "{id} R{} is approved already; nothing was changed.",
+                c.round
+            ));
+        }
+        if seen != Some(p.result.as_str()) {
+            let round = cands
+                .iter()
+                .find(|x| x.sha256 == p.result)
+                .map_or(String::new(), |x| format!(" (R{})", x.round));
+            return Err(format!(
+                "{id} was approved meanwhile with another picture{round}, so R{} was not approved. The page shows the element as it is now.",
+                c.round
+            ));
+        }
+    }
+    Ok(c.round)
+}
+
 /// The pictures `shas` of a pose, each a candidate, with their rounds.
 fn pose_pictures(run: &Path, cell: &str, shas: &[String]) -> Result<Vec<Picture>, String> {
     let cands = pose::candidates(run, cell);
