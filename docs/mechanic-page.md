@@ -506,6 +506,21 @@ painted every room as the theme loaded. Now (GitHub issue 228):
   under them. The game and its sound go on meanwhile.
 - A piece no room paints (one a frame draws over the room or under a
   body) is read right after the theme loads, behind the game.
+- A piece that can't be read is asked for 3 times, 0.4 and 0.8 s apart
+  (`readPieces` in `scripts/web/page/theme-files.js`), and so is each
+  picture read as the theme loads. A room painted with pieces still
+  missing is shown, and painted again, its pieces asked for again, the
+  next time a frame draws it after 2 s, then 4, 8 and up to 30 s while it
+  stays short; the canvas it had stays until the new one is painted. A
+  piece drawn by itself that fails is asked for again after 2 s. Before
+  (GitHub issue 232), a tab cut off from its pieces for a moment (gp
+  serve staging the theme's copy again after a landing, or restarted)
+  painted the rooms it met then with no pieces and kept them so until a
+  reload, and one picture answered 404 as the theme loaded left the
+  theme undrawn. `__gp.rooms()` lists the rooms shown short (`short`),
+  and its log gives each paint's `missing` count. gp serve's restage
+  changes the copy in place, each file renamed over the old one (below,
+  after a landing), so a tab no longer finds a file missing then.
 
 Measured on 2026-12-07 in headless Chrome on the owner's Mac, Tapper's
 attract mode, one run each, the working page served by a scratch static
@@ -644,7 +659,12 @@ an approval card still waiting brings (its patch under
 its pictures whole, and the copy's `pic` lines in `art.txt` and
 `made-from.txt` for each picture it changed. The copy as it was is kept in
 `$GP_HOME/work/themes/.restaged/ID/`, and the card records what was done
-as `copy_restaged`.
+as `copy_restaged`. The new copy, with what is carried, is made beside the
+page's folders and then put in the place of the old one file by file: each
+file whose bytes changed is renamed over its place, `art.txt` and
+`look.txt` last, and then the files the new copy hasn't are removed, so a
+tab reading the copy never finds a file missing or half written (GitHub
+issue 232; `theme_look::stage::put_in_place`).
 
 Live, the person plays the original with the keyboard or a gamepad and the
 model follows on the frames the original read the pad on. RECORD (or R)

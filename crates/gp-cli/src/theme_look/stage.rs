@@ -19,6 +19,7 @@
 //! `.staged.json` in the copy marks it as a stage: `--off` takes off only a
 //! marked copy. Both print the list the page now shows.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -249,6 +250,53 @@ pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<usize> {
     Ok(files.len())
 }
 
+/// The rules and the look's file, put in place after every picture they
+/// may name.
+const PUT_LAST: [&str; 2] = ["art.txt", LOOK_FILE];
+
+/// Puts the new copy `from` in the place of the staged copy `to`, which an
+/// open page may be reading, with no moment where a file of either is
+/// missing or half written: each file of `from` whose bytes differ is
+/// renamed over its place in `to` (a rename on one disk replaces a file in
+/// one step), the rules and look.txt last; then each file `to` has and
+/// `from` hasn't is removed, and `from` goes. Before, the stage removed
+/// `to` whole and moved `from` there, and a restage after each landing
+/// wrote its carried files after that, so a tab that asked for a room's
+/// piece in between was answered 404 and painted the room without it
+/// (GitHub issue 232).
+pub(super) fn put_in_place(from: &Path, to: &Path) -> Result<()> {
+    let files = files_under(from);
+    let last = |f: &String| PUT_LAST.iter().any(|l| f.rsplit('/').next() == Some(*l));
+    for f in files
+        .iter()
+        .filter(|f| !last(f))
+        .chain(files.iter().filter(|f| last(f)))
+    {
+        let (a, b) = (from.join(f), to.join(f));
+        let same = fs::metadata(&a)
+            .ok()
+            .zip(fs::metadata(&b).ok())
+            .is_some_and(|(x, y)| x.len() == y.len())
+            && fs::read(&a).ok() == fs::read(&b).ok();
+        if same {
+            continue;
+        }
+        if let Some(d) = b.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::rename(&a, &b).with_context(|| format!("moving {} to {}", a.display(), b.display()))?;
+    }
+    let kept: BTreeSet<&String> = files.iter().collect();
+    for f in files_under(to) {
+        // files_under leaves out dot files: the stage's mark stays.
+        if !kept.contains(&f) {
+            fs::remove_file(to.join(&f))
+                .with_context(|| format!("removing {}", to.join(&f).display()))?;
+        }
+    }
+    fs::remove_dir_all(from).with_context(|| format!("removing {}", from.display()))
+}
+
 fn move_dir(from: &Path, to: &Path) -> Result<()> {
     if let Some(d) = to.parent() {
         fs::create_dir_all(d)?;
@@ -295,6 +343,22 @@ pub(super) fn stage(
     as_shipped: bool,
     anyway: bool,
     check: &dyn Fn(&Path) -> Result<Outcome>,
+) -> Result<Outcome> {
+    stage_then(paths, dir, game, as_shipped, anyway, check, &mut |_| Ok(()))
+}
+
+/// [`stage`], with `fill` run on the new copy (the folder holding its
+/// `theme/`) after the check and before it goes on the page: a restage
+/// carries the old copy's own work and its waiting approvals into it
+/// there, so the page never reads the repo's theme without them.
+pub(super) fn stage_then(
+    paths: &Paths,
+    dir: &Path,
+    game: &Game,
+    as_shipped: bool,
+    anyway: bool,
+    check: &dyn Fn(&Path) -> Result<Outcome>,
+    fill: &mut dyn FnMut(&Path) -> Result<()>,
 ) -> Result<Outcome> {
     let src = Folder::of(dir);
     let to_be = staged_as(&src, game, as_shipped)?;
@@ -358,12 +422,17 @@ pub(super) fn stage(
         });
     }
 
+    if let Err(e) = fill(&tmp) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+
     // What was at the id: a stage gives way, a copy of the person's is set
     // aside with its journey.
     let record = journeys::record_dir(&paths.home, Kind::Theme, &id);
     if marked {
-        // A stage's journey is the stage's own.
-        fs::remove_dir_all(&target)?;
+        // A stage's journey is the stage's own. Its copy, which an open
+        // page reads, is changed in place, file by file (put_in_place).
         if record.exists() {
             fs::remove_dir_all(&record)?;
         }
@@ -376,7 +445,11 @@ pub(super) fn stage(
         }
     }
     let set_aside = aside.exists();
-    move_dir(&tmp, &target)?;
+    if marked {
+        put_in_place(&tmp, &target)?;
+    } else {
+        move_dir(&tmp, &target)?;
+    }
     let now = journeys::now_ms();
     // The commit the folder's repo was at, so a restage can tell the copy's
     // own changes from the repo's (restage.rs, carry_own).
@@ -491,6 +564,62 @@ pub(super) fn off(paths: &Paths, arg: &Path, game: &Game, as_shipped: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 232: a stage's copy is changed in place, each changed
+    /// file renamed over its place, so a file both copies have is there
+    /// all the while (an unchanged one is not even written), a file only
+    /// the old copy has goes, the stage's mark stays and the new folder
+    /// is gone.
+    #[test]
+    fn a_staged_copy_is_changed_in_place_file_by_file() {
+        use std::os::unix::fs::MetadataExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("new"), d.path().join("old"));
+        for (dir, files) in [
+            (
+                &from,
+                &[
+                    ("theme/art.txt", "new rules"),
+                    ("theme/pieces/a.png", "same"),
+                    ("theme/art/b.png", "b2"),
+                ][..],
+            ),
+            (
+                &to,
+                &[
+                    ("theme/art.txt", "old rules"),
+                    ("theme/pieces/a.png", "same"),
+                    ("theme/art/b.png", "b1"),
+                    ("theme/art/gone.png", "x"),
+                    (MARK, "{}"),
+                ][..],
+            ),
+        ] {
+            for (f, t) in files {
+                let p = dir.join(f);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, t).unwrap();
+            }
+        }
+        let ino = |p: &Path| fs::metadata(p).unwrap().ino();
+        let same = ino(&to.join("theme/pieces/a.png"));
+        put_in_place(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert!(to.join(MARK).is_file());
+        assert_eq!(
+            files_under(&to),
+            ["theme/art.txt", "theme/art/b.png", "theme/pieces/a.png"]
+        );
+        assert_eq!(
+            fs::read_to_string(to.join("theme/art.txt")).unwrap(),
+            "new rules"
+        );
+        assert_eq!(
+            fs::read_to_string(to.join("theme/art/b.png")).unwrap(),
+            "b2"
+        );
+        assert_eq!(ino(&to.join("theme/pieces/a.png")), same);
+    }
 
     fn look(dir: &Path, id: &str) {
         fs::create_dir_all(dir.join("theme/art")).unwrap();

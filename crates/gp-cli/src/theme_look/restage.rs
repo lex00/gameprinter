@@ -12,7 +12,12 @@
 //!   (the last one only), and a copy of the person's that no stage made is
 //!   set aside as `gp theme look stage` sets it aside, for `--off`;
 //! - the repo's theme is staged under the shipped theme's package name,
-//!   with no check of its own: the gate checked it as it landed;
+//!   with no check of its own: the gate checked it as it landed. The new
+//!   copy is made beside the page's folders with everything below carried
+//!   into it, then put in the place of the old copy file by file, each
+//!   changed file renamed over its place and art.txt last
+//!   (stage::put_in_place), so a page reading the copy never finds a file
+//!   missing or half written (GitHub issue 232);
 //! - the copy's own work since it was staged (a stage keeps the repo's
 //!   commit in `.staged.json`) stays: a file the repo didn't change since
 //!   is the copy's, and art.txt's and made-from.txt's lines the copy added
@@ -37,7 +42,7 @@ use anyhow::{Context, Result, bail};
 use gp_evidence::Paths;
 use serde_json::{Value, json};
 
-use super::stage::{MARK, copy_tree, stage};
+use super::stage::{MARK, copy_tree, stage_then};
 use crate::Outcome;
 use crate::journeys;
 
@@ -326,6 +331,48 @@ pub(crate) fn carry_own(src: &Path, base: Option<&str>, old: &Path, new: &Path) 
     Ok(own)
 }
 
+/// Carries into the new copy's `new` theme folder, from the old copy's
+/// `old`, what each waiting approval card of `carry` (its id and patch
+/// text) brings to theme `id`, as the module says; each card carried and
+/// each file go in `carried` and `files`.
+fn carry_cards(
+    id: &str,
+    carry: &[(String, String)],
+    old: &Path,
+    new: &Path,
+    carried: &mut Vec<String>,
+    files: &mut BTreeSet<String>,
+) -> Result<()> {
+    for (card, patch) in carry {
+        let Some(touch) = touched(patch).remove(id) else {
+            continue;
+        };
+        for (f, t) in &touch {
+            if f == gp_present::looks::LOOK_FILE || f.split('/').any(|p| p == ".." || p.is_empty())
+            {
+                continue;
+            }
+            let (from, to) = (old.join(f), new.join(f));
+            if BY_LINE.contains(&f.as_str()) {
+                let o = fs::read_to_string(&from).unwrap_or_default();
+                let n = fs::read_to_string(&to).unwrap_or_default();
+                fs::write(&to, carry_lines(&n, &o, t))
+                    .with_context(|| format!("writing {}", to.display()))?;
+            } else if from.is_file() {
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+            } else if t.deleted && to.is_file() {
+                fs::remove_file(&to)?;
+            }
+            files.insert(f.clone());
+        }
+        carried.push(card.clone());
+    }
+    Ok(())
+}
+
 /// Stages the games repo's theme `id` of the game in `game_dir` on the page
 /// again, carrying over from the copy there what each approval card in
 /// `carry` (its id and patch text) brings, as the module says. `check` is
@@ -363,46 +410,26 @@ pub(crate) fn restage_copy(
     }
     copy_tree(&copy, &kept)?;
 
-    let staged = stage(paths, &src, &game, true, true, check)?;
-    if staged.exit != 0 {
-        return Ok(staged);
-    }
-
-    let (old, new) = (kept.join("theme"), copy.join("theme"));
-    // The copy's own work since it was staged (owner 2026-12-04: an
-    // approval's landing took the pour, the cheerleader and six guests'
-    // arms out of the page's copy, none of them in a card).
-    let own = carry_own(&src, base.as_deref(), &old, &new)?;
-
-    // The approvals whose cards wait, from the copy as it was.
+    // The new copy is made beside the page's folders, and the copy's own
+    // work and its waiting approvals are carried into it there, before it
+    // is put in the place of the old one file by file
+    // (stage::put_in_place): the page never reads the repo's theme
+    // without them, nor finds a file missing (GitHub issue 232).
+    let old = kept.join("theme");
+    let mut own = Own::default();
     let mut carried = Vec::new();
     let mut files = BTreeSet::new();
-    for (card, patch) in carry {
-        let Some(touch) = touched(patch).remove(id) else {
-            continue;
-        };
-        for (f, t) in &touch {
-            if f == gp_present::looks::LOOK_FILE || f.split('/').any(|p| p == ".." || p.is_empty())
-            {
-                continue;
-            }
-            let (from, to) = (old.join(f), new.join(f));
-            if BY_LINE.contains(&f.as_str()) {
-                let o = fs::read_to_string(&from).unwrap_or_default();
-                let n = fs::read_to_string(&to).unwrap_or_default();
-                fs::write(&to, carry_lines(&n, &o, t))
-                    .with_context(|| format!("writing {}", to.display()))?;
-            } else if from.is_file() {
-                if let Some(d) = to.parent() {
-                    fs::create_dir_all(d)?;
-                }
-                fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
-            } else if t.deleted && to.is_file() {
-                fs::remove_file(&to)?;
-            }
-            files.insert(f.clone());
-        }
-        carried.push(card.clone());
+    let staged = stage_then(paths, &src, &game, true, true, check, &mut |tmp| {
+        let new = tmp.join("theme");
+        // The copy's own work since it was staged (owner 2026-12-04: an
+        // approval's landing took the pour, the cheerleader and six
+        // guests' arms out of the page's copy, none of them in a card).
+        own = carry_own(&src, base.as_deref(), &old, &new)?;
+        // The approvals whose cards wait, from the copy as it was.
+        carry_cards(id, carry, &old, &new, &mut carried, &mut files)
+    })?;
+    if staged.exit != 0 {
+        return Ok(staged);
     }
     let mark_file = copy.join(MARK);
     let mut mark: Value = fs::read(&mark_file)
@@ -445,6 +472,7 @@ pub(crate) fn restage_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme_look::stage::stage;
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {

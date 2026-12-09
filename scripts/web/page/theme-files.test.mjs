@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { artFiles } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readPieces, roomAgainAfter } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -25,4 +25,40 @@ test("the picture files are taken from rule lines only, not from comments (issue
 test("no rules, no files", () => {
   assert.equal(artFiles(null).size, 0);
   assert.equal(artFiles("").size, 0);
+});
+
+test("a room's piece that fails once is asked for again and the room is whole (issue 232)", async () => {
+  const asked = new Map();
+  const slept = [];
+  // Piece 1 fails its first read; piece 2 every read; piece 3 reads.
+  const read = async (i) => {
+    asked.set(i, (asked.get(i) ?? 0) + 1);
+    if (i === 2 || (i === 1 && asked.get(i) === 1)) throw new Error(`piece ${i}: 404`);
+    return `img${i}`;
+  };
+  const sleep = async (ms) => {
+    slept.push(ms);
+  };
+  const { got, missing } = await readPieces([1, 2, 3], read, sleep);
+  assert.deepEqual([...got].sort(), [
+    [1, "img1"],
+    [3, "img3"],
+  ]);
+  assert.deepEqual([...missing.keys()], [2]);
+  assert.match(missing.get(2).message, /404/);
+  assert.equal(asked.get(1), 2);
+  assert.equal(asked.get(2), PIECE_TRIES);
+  assert.equal(asked.get(3), 1);
+  // Piece 1 waited once, piece 2 before each try after its first.
+  assert.deepEqual(
+    slept.sort((a, b) => a - b),
+    [PIECE_WAIT_MS, PIECE_WAIT_MS, 2 * PIECE_WAIT_MS],
+  );
+});
+
+test("a room painted short is painted again later, and later still while it stays short", () => {
+  assert.equal(roomAgainAfter(1), ROOM_AGAIN_MS);
+  assert.equal(roomAgainAfter(2), 2 * ROOM_AGAIN_MS);
+  assert.equal(roomAgainAfter(3), 4 * ROOM_AGAIN_MS);
+  assert.equal(roomAgainAfter(40), ROOM_AGAIN_MAX_MS);
 });

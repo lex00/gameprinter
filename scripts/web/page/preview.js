@@ -101,7 +101,7 @@ import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, expo
 import { LAYOUTS, openControls } from "./controls.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
-import { artFiles } from "./theme-files.js";
+import { artFiles, readPieces, roomAgainAfter } from "./theme-files.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -1774,7 +1774,12 @@ async function main() {
         artWait.delete(i);
         again();
       },
-      (e) => console.warn(`art picture ${i} not read: ${e.message}`),
+      (e) => {
+        console.warn(`art picture ${i} not read: ${e.message}`);
+        // Asked for again the next time a frame draws it, after a while
+        // (issue 232: one failed read kept it out until a reload).
+        setTimeout(() => artWait.delete(i), roomAgainAfter(1));
+      },
     );
   };
   // Rooms are painted when first needed (GitHub issue 228): a room's
@@ -1797,6 +1802,7 @@ async function main() {
   t.rooms = () => ({
     kept: [...artStages].filter(([, s]) => s.canvas).map(([pic]) => pic),
     making: [...artStages].filter(([, s]) => s.making).map(([pic]) => pic),
+    short: [...artStages].filter(([, s]) => s.canvas && s.short).map(([pic]) => pic),
     of: artStages.size,
     log: roomLog.slice(),
   });
@@ -1805,30 +1811,38 @@ async function main() {
     s.canvas.width = 0;
     s.canvas.height = 0;
     s.canvas = null;
+    s.short = 0;
   };
+  // A room painted with pieces missing (`s.short`) is shown, since the
+  // room without them beats an empty screen, and painted again once its
+  // wait is up (`s.againAt`, theme-files.js roomAgainAfter) the next time
+  // it is needed, its pieces asked for again (GitHub issue 232: an open
+  // tab cut off from its pieces for a moment kept those rooms empty until
+  // a reload).
   const makeStage = (pic, s) => {
-    if (s.canvas || s.making) return;
+    if (s.making || (s.canvas && !(s.short && performance.now() >= s.againAt))) return;
     const gen = artGen;
     const t0 = performance.now();
     s.making = (async () => {
       const want = new Set(s.st.draws.filter((d) => d[0][0] !== "backdrop").map((d) => d[0][1]));
-      const own = new Map();
-      await Promise.all(
-        [...want].map(async (i) => {
-          if (artPics[i] || !artLazy[i]) return;
-          try {
-            own.set(i, await image(artLazy[i]));
-          } catch (e) {
-            console.warn(`room piece ${i} not read: ${e.message}`);
-          }
-        }),
-      );
+      const lazy = [...want].filter((i) => !artPics[i] && artLazy[i]);
+      const { got: own, missing } = await readPieces(lazy, (i) => image(artLazy[i]), (ms) => new Promise((r) => setTimeout(r, ms)));
+      for (const [i, e] of missing) console.warn(`room piece ${i} not read: ${e?.message ?? e}`);
       const t1 = performance.now();
       if (gen === artGen) {
         const art = [];
         for (const i of want) art[i] = artPics[i] ?? own.get(i);
+        // A room painted again: its last canvas goes once the new one is
+        // there, so the room is never shown empty between the two.
+        const before = s.canvas;
         s.canvas = paintStage(s.st, art);
-        roomLog.push({ pic, pieces: own.size, decode_ms: Math.round(t1 - t0), paint_ms: Math.round(performance.now() - t1), at: Math.round(t1) });
+        if (before && before !== s.canvas) {
+          before.width = 0;
+          before.height = 0;
+        }
+        s.short = missing.size > 0 ? (s.short ?? 0) + 1 : 0;
+        if (s.short) s.againAt = performance.now() + roomAgainAfter(s.short);
+        roomLog.push({ pic, pieces: own.size, missing: missing.size, decode_ms: Math.round(t1 - t0), paint_ms: Math.round(performance.now() - t1), at: Math.round(t1) });
       }
       for (const b of own.values()) b.close?.();
       s.making = null;
@@ -2126,8 +2140,14 @@ async function main() {
       const w = l.trim().split(/\s+/);
       if (w[0] === "stage_piece" && named.has(w[2])) pieces.add(w[2]);
     }
-    const read = await Promise.all([...named].filter((f) => !pieces.has(f)).map((f) => image(look.src(f)).then((img) => [f, img], () => null)));
-    const art = new Map(read.filter(Boolean));
+    // Each asked for again when it fails, as a room's pieces are: one
+    // picture answered 404 for a moment (gp serve staging the copy again)
+    // left the whole theme undrawn, `FILE: not in the look` (issue 232).
+    const { got: art } = await readPieces(
+      [...named].filter((f) => !pieces.has(f)),
+      (f) => image(look.src(f)),
+      (ms) => new Promise((r) => setTimeout(r, ms)),
+    );
     // The scenes the rules name (`#+ scene NAME FILE`): each one's file,
     // read now so the module can be given it with the rules. One that
     // isn't in the look is left out, and so is its line on the settings
