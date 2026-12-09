@@ -418,7 +418,15 @@ pub(crate) fn run_on(
         rows.push(row);
     }
     let patches = carrying(&cards);
+    // The loop's cards of these approvals, and the earlier cards they
+    // hold: closed as landed once --commit lands them (settle_landed).
+    let card_ids: BTreeSet<&str> = cards
+        .iter()
+        .flat_map(|c| c.ask.iter().chain(c.holds.iter()))
+        .map(String::as_str)
+        .collect();
     let mut json = json!({
+        "cards": card_ids,
         "game": a.game,
         "theme": a.theme,
         "approved": rows,
@@ -659,7 +667,40 @@ pub(crate) fn run(paths: &Paths, a: &Approve, dry_run: bool) -> Result<Outcome> 
         game: a.game.to_owned(),
         theme: a.theme.to_owned(),
     };
-    Ok(run_on(&run, a, Some(&serve), root.as_deref()))
+    let mut o = run_on(&run, a, Some(&serve), root.as_deref());
+    settle_landed(&paths.home, &mut o);
+    Ok(o)
+}
+
+/// Once `--land --commit` has committed the approvals, closes their cards
+/// with the loop as landed by that commit (gp_mcp::asks::settle_on_main),
+/// so the runner doesn't run them. A pose approval's card is answered by
+/// the loop as it is made and held a while for the approvals after it;
+/// run after the command's commit, its patch met the same change on main
+/// and failed as a three-way merge, and gp loop health said a landing had
+/// failed for an hour (card 1796710633572-be40af4b, GitHub issue 235). A
+/// card the runner took already, or one closed, is left as it is.
+fn settle_landed(home: &Path, o: &mut Outcome) {
+    let Some(commit) = o.json["commit"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let why = format!("landed by gp theme pose approve --land --commit, as {commit}");
+    let closed: Vec<String> = o.json["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| gp_mcp::asks::settle_on_main(home, id, &why, Some(&commit), "").is_ok())
+        .map(str::to_owned)
+        .collect();
+    if !closed.is_empty() {
+        o.text.push_str(&format!(
+            "Closed as landed by {commit}, so the loop doesn't run them: card{} {}\n",
+            if closed.len() == 1 { "" } else { "s" },
+            closed.join(", ")
+        ));
+    }
+    o.json["cards_closed"] = json!(closed);
 }
 
 #[cfg(test)]
@@ -1352,6 +1393,53 @@ mod tests {
         assert!(
             format!("{e}").contains("no run of that theme in this home"),
             "{e}"
+        );
+    }
+
+    /// GitHub issue 235: an approval's card, answered by the loop and held
+    /// while `--land --commit` committed its change, was run after it and
+    /// failed. Committed, the command closes its cards and the ones they
+    /// hold as landed; a card the runner took already stays as it is, and
+    /// nothing is closed when nothing was committed.
+    #[test]
+    fn a_commit_closes_the_cards_it_landed() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        std::fs::create_dir_all(gp_mcp::asks::dir(home)).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        for (id, state) in [("c-1", "yes"), ("c-0", "yes"), ("c-2", "running")] {
+            std::fs::write(
+                gp_mcp::asks::dir(home).join(format!("{id}.json")),
+                json!({"id": id, "made_ms": now, "answered_ms": now, "settles_ms": now + 60_000,
+                    "game": GAME, "command": "model gate", "state": state})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let outcome = |commit: Value| Outcome {
+            json: json!({"cards": ["c-0", "c-1", "c-2"], "commit": commit}),
+            text: String::new(),
+            exit: 0,
+        };
+        let mut o = outcome(Value::Null);
+        settle_landed(home, &mut o);
+        assert_eq!(gp_mcp::asks::read(home, "c-1").unwrap()["state"], "yes");
+        let mut o = outcome(json!("abc1234"));
+        settle_landed(home, &mut o);
+        assert_eq!(o.json["cards_closed"], json!(["c-0", "c-1"]));
+        for id in ["c-0", "c-1"] {
+            let a = gp_mcp::asks::read(home, id).unwrap();
+            assert_eq!(a["state"], "used");
+            assert_eq!(a["ran"]["state"], "landed");
+            assert_eq!(a["landed"], "abc1234");
+        }
+        assert_eq!(gp_mcp::asks::read(home, "c-2").unwrap()["state"], "running");
+        assert!(
+            o.text.contains(
+                "Closed as landed by abc1234, so the loop doesn't run them: cards c-0, c-1"
+            ),
+            "{}",
+            o.text
         );
     }
 

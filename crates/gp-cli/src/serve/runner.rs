@@ -633,6 +633,13 @@ fn run_yeses(ctx: &Arc<Ctx>) {
         if gp_mcp::asks::close_if_patch_gone(&home, &a) {
             continue;
         }
+        // A gate card whose change main holds already (a pose approval
+        // landed by `gp theme pose approve --land --commit` while its card
+        // was held, GitHub issue 235) closes as landed and is not run: run,
+        // its patch failed as a three-way merge onto that same change.
+        if settle_if_on_main(&home, &ctx.games, &tools_checkout(&ctx.repo), &a) {
+            continue;
+        }
         // Counted before it is taken, so the move onto a new gp (reload.rs,
         // which marks itself sealed and then counts the yeses) either sees
         // it or is seen here: none is cut off by the exec.
@@ -928,26 +935,29 @@ fn patch_on_tree(repo: &Path, tree_of: &str, patch: &[u8]) -> bool {
     on
 }
 
-/// Each open gate card whose change is on main already ([`on_main`]) is
-/// closed as landed (gp_mcp::asks::settle_on_main), so it leaves the
-/// person's page and its row follows it as landed. Returns the ids.
+/// Each gate card, open or a yes not yet run, whose change is on main
+/// already ([`on_main`]) is closed as landed
+/// (gp_mcp::asks::settle_on_main), so it leaves the person's page, its row
+/// follows it as landed and the runner doesn't run it. Returns the ids.
 fn settle_cards_on_main(home: &Path, games: &Path, tools: &Path, now: u64) -> Vec<String> {
-    let mut out = Vec::new();
-    for a in gp_mcp::asks::all(home) {
-        if !gp_mcp::asks::is_open(&a, now) {
-            continue;
-        }
-        let Some(repo) = card_repo(&a, games, tools) else {
-            continue;
-        };
-        let id = a["id"].as_str().unwrap_or("");
-        if let Some((why, commit)) = on_main(home, &repo, &a)
-            && gp_mcp::asks::settle_on_main(home, id, &why, commit.as_deref(), "").is_ok()
-        {
-            out.push(id.to_owned());
-        }
-    }
-    out
+    gp_mcp::asks::all(home)
+        .into_iter()
+        .filter(|a| gp_mcp::asks::is_open(a, now) || gp_mcp::asks::is_yes(a, now))
+        .filter(|a| settle_if_on_main(home, games, tools, a))
+        .filter_map(|a| a["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Closes gate card `a` as landed when its change is on main already
+/// ([`on_main`]); whether it did.
+fn settle_if_on_main(home: &Path, games: &Path, tools: &Path, a: &Value) -> bool {
+    let Some(repo) = card_repo(a, games, tools) else {
+        return false;
+    };
+    let id = a["id"].as_str().unwrap_or("");
+    on_main(home, &repo, a).is_some_and(|(why, commit)| {
+        gp_mcp::asks::settle_on_main(home, id, &why, commit.as_deref(), "").is_ok()
+    })
 }
 
 /// A yes to `gp corpus import GAME --write ...` (a --replace or --remove
@@ -8906,7 +8916,7 @@ mod tests {
             )
             .unwrap();
             let a = json!({"id": format!("ask-{n}"), "made_ms": now - 1000 + n, "step": step,
-                "game": "g", "command": "model gate", "state": state,
+                "game": "g", "command": "model gate", "state": state, "answered_ms": now,
                 "argv": ["--patch", patch.to_string_lossy(), "--message", msg, "g"]});
             fs::write(
                 gp_mcp::asks::dir(home).join(format!("ask-{n}.json")),
@@ -8918,10 +8928,17 @@ mod tests {
         card(2, "b", &open, "open");
         card(3, "c", &t.path().join("gone.patch"), "open");
         card(4, "d", &landed, "no");
+        // A yes not yet run, as a pose approval's card the loop answered
+        // is while it is held (GitHub issue 235).
+        card(5, "e", &landed, "yes");
         let tools = t.path().join("no-tools");
         let mut ids = settle_cards_on_main(home, &games, &tools, now);
         ids.sort();
-        assert_eq!(ids, ["ask-1", "ask-3"]);
+        assert_eq!(ids, ["ask-1", "ask-3", "ask-5"]);
+        let a5 = gp_mcp::asks::read(home, "ask-5").unwrap();
+        assert_eq!(a5["state"], "used");
+        assert_eq!(a5["ran"]["state"], "landed");
+        assert_eq!(a5["landed"], json!(sha));
         let a1 = gp_mcp::asks::read(home, "ask-1").unwrap();
         assert_eq!(a1["state"], "used");
         assert_eq!(a1["ran"]["state"], "landed");

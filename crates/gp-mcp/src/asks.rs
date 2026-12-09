@@ -1064,11 +1064,13 @@ fn why_of_line(l: &str) -> Option<String> {
     Some(t.to_owned())
 }
 
-/// Closes an open gate card whose change is on main already (`why`, with
+/// Closes an open gate card, or one whose yes the runner has not taken,
+/// whose change is on main already (`why`, with
 /// the commit that has its message when one does): state `used`, `ran`
 /// {by: "main", state: "landed", lines: [why]} and `landed`, so its row
 /// follows it as landed and nothing runs it. The person's words, when
-/// they answered it, are kept. Err when it isn't open any more.
+/// they answered it, are kept. Err when it is neither open nor a yes
+/// waiting to run.
 pub fn settle_on_main(
     home: &Path,
     id: &str,
@@ -1078,7 +1080,11 @@ pub fn settle_on_main(
 ) -> Result<Value, String> {
     update(home, id, |v| {
         let now = now_ms();
-        if !is_open(v, now) {
+        // An open card, or a yes the runner has not taken yet: a pose
+        // approval's card is answered by the loop as it is made and held
+        // a while, and its change may land by `gp theme pose approve
+        // --land --commit` meanwhile (GitHub issue 235).
+        if !is_open(v, now) && !is_yes(v, now) {
             return Err(format!(
                 "this ask was answered already, or is too old ({})",
                 v["state"].as_str().unwrap_or("?")
