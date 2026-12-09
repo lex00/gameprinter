@@ -2924,6 +2924,20 @@ fn fit_large_locked(
                 if e2 == entity || c2 != code || b2 != bank {
                     continue;
                 }
+                // A plain line of a name the theme also draws in a bank
+                // (`pic NAME@K`) is the picture of the banks it has no
+                // line for, other figures of that code: a copy of this
+                // pose there would draw it in their place (GitHub issue
+                // 217: AR04's legend fit wrote sprite-customer-89 plain
+                // beside the guest's sprite-customer-89@3).
+                if b2.is_none()
+                    && rules
+                        .pics
+                        .iter()
+                        .any(|q| q.build.starts_with(&format!("{n}@")))
+                {
+                    continue;
+                }
                 if drawn.contains_key(n)
                     || own.contains(n)
                     || taken.contains(n)

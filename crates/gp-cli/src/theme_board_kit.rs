@@ -4017,6 +4017,48 @@ screen = "stage"
         }
     }
 
+    /// GitHub issue 217: a plain line of a name the theme also draws in
+    /// a colour bank is the picture of the other banks' figures of that
+    /// code, and a fit makes no copy of its pose there.
+    #[test]
+    fn no_copy_goes_to_a_plain_line_whose_name_has_banked_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, sheets, out, paths) = shared_cup_theme(
+            d.path(),
+            "gp-art 1\n\
+             pic sprite-player-02 art/sprite-player-02.png 32 32 0 0\n\
+             pic sprite-player-03 art/sprite-player-03.png 32 32 0 0\n\
+             pic sprite-shelf-03 art/sprite-shelf-03.png 32 32 0 0\n\
+             pic sprite-shelf-03@3 art/sprite-shelf-03-bank3.png 32 32 0 0\n",
+            "gp-made-from 1\n\
+             sheets /nowhere/sheets.json\n\
+             cell sheet-01 R01 sprite-player-02 sprite-player-03\n\
+             fit model sprite-player-02 sprite-player-03\n",
+        );
+        let local = crate::theme_kit::local_dir(&paths, "cab").join("local.json");
+        let mut l: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
+        l["board_frames"]["entity.shelf"] = serde_json::json!(["07"]);
+        std::fs::write(&local, l.to_string()).unwrap();
+        let blank = gp_theme::pix::Rgba::new(32, 32).png();
+        for f in [
+            "art/sprite-player-02.png",
+            "art/sprite-player-03.png",
+            "art/sprite-shelf-03.png",
+            "art/sprite-shelf-03-bank3.png",
+        ] {
+            std::fs::write(out.join("theme").join(f), &blank).unwrap();
+        }
+        fit_r01(&game, &sheets, &out, &paths).unwrap();
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("theme/art/sprite-shelf-03.png")).unwrap(),
+            blank,
+            "{rec}"
+        );
+        assert!(!rec.contains("sprite-shelf-03"), "{rec}");
+    }
+
     /// GitHub issue 124, the second case: art.txt draws a pose's parts
     /// through one composed picture, hung on one part, and draws the
     /// other part as nothing. The fit's own files of the two parts are in

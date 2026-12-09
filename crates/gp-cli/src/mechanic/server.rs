@@ -3738,11 +3738,19 @@ pub(crate) fn bank_ctx(paths: &Paths, game: &str, theme: &str, run: &Path) -> Ba
 /// as before: a picture of one bank, and every approved pose, whose kept
 /// original and record stay as they are. An error is a pose of several
 /// banks with none said: no call is made for it.
+///
+/// A cell of one colour bank (its figure's picture is `NAME@K`) is cut in
+/// that bank, approved or not: `gp theme pose sheet --banks` marks it OWN
+/// (GitHub issue 217: M01 and AF01 to AF05 had no column marked).
 pub(crate) fn piece_bank(run: &Path, ctx: &BankCtx, cell: &str) -> Result<Option<u8>, String> {
+    let own = pose_pictures(run, cell)
+        .into_iter()
+        .next()
+        .and_then(|n| gp_look::board::split_banked(&n).map(|(_, k)| k));
     if gp_mcp::pose::approved(run, cell) {
-        return Ok(None);
+        return Ok(own);
     }
-    pose_bank(run, &ctx.theme, cell, ctx.banks.as_ref())
+    pose_bank(run, &ctx.theme, cell, ctx.banks.as_ref()).map(|b| b.or(own))
 }
 
 /// The banks the board shows a pose's first picture in, lowest first;
@@ -5789,6 +5797,54 @@ pub(crate) mod tests {
         pose::add_candidate(&run, "H02", &pic, &made).unwrap();
         pose::approve(&run, "H02", None).unwrap();
         assert_eq!(super::piece_bank(&run, &ctx, "H02"), Ok(None));
+    }
+
+    /// GitHub issue 217: a cell of one colour bank (`NAME@K`) is cut in
+    /// that bank, approved or not, so `gp theme pose sheet --banks` marks
+    /// its column OWN.
+    #[test]
+    fn a_banked_cell_is_cut_in_its_own_bank() {
+        use gp_mcp::{layers, pose};
+        let (_d, run, theme, banks) = two_bank_run_and_theme();
+        std::fs::write(
+            run.join("sheets/sheets.json"),
+            super::json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "Y01", "parts": [{"picture": "sprite-guest-1a"}]},
+                {"cell": "K01", "parts": [{"picture": "sprite-guest-1b@3"}]},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        pose::write(
+            &run,
+            &pose::Record {
+                cell: "K01".into(),
+                layers: Some(layers::PoseLayers {
+                    character: "aguest".into(),
+                    ..layers::PoseLayers::default()
+                }),
+                ..pose::Record::default()
+            },
+        )
+        .unwrap();
+        layers::set_bank(&run, "aguest", 3).unwrap();
+        let ctx = super::BankCtx {
+            theme: theme.clone(),
+            banks: Some(banks.clone()),
+        };
+        assert_eq!(super::piece_bank(&run, &ctx, "K01"), Ok(Some(3)));
+        let pic = run.join("made.png");
+        std::fs::write(&pic, b"made").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Draw him.",
+            refs: vec!["orig".into()],
+        };
+        pose::add_candidate(&run, "K01", &pic, &made).unwrap();
+        pose::approve(&run, "K01", None).unwrap();
+        assert_eq!(super::piece_bank(&run, &ctx, "K01"), Ok(Some(3)));
     }
 
     /// GitHub issue 137: GENERATE of a pose whose picture the board shows
