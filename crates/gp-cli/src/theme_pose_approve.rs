@@ -34,7 +34,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use gp_evidence::Paths;
 use gp_mcp::pose;
 use serde::Serialize;
@@ -185,8 +185,28 @@ pub(crate) fn picks(run: &Path, targets: &[String]) -> Result<Vec<Pick>, Vec<Str
 }
 
 /// Whether the checkout at `root` has changes staged.
-fn staged(root: &Path) -> Result<bool> {
-    Ok(!crate::gate::git(root, &["diff", "--cached", "--name-only"])?.is_empty())
+fn staged(root: &Path) -> Result<Vec<String>> {
+    Ok(
+        crate::gate::git(root, &["diff", "--cached", "--name-only"])?
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The files staged in a checkout, for a refusal: each by path, the first
+/// twenty and the count of the rest.
+fn staged_list(files: &[String]) -> String {
+    let mut s = files
+        .iter()
+        .take(20)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > 20 {
+        s.push_str(&format!(" and {} more", files.len() - 20));
+    }
+    s
 }
 
 /// An approval's card as the route replied it: its id, its patch and the
@@ -268,11 +288,13 @@ pub(crate) fn run_on(
             ]);
         };
         match staged(root) {
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => {
                 return refuse(vec![format!(
-                    "--land: {} has staged changes, and the patch is applied to its index. Commit or unstage them first",
-                    root.display()
+                    "--land: {} has staged changes, and the patch is applied to its index. Staged there ({}): {}. They may be someone's own work, or the patch of an earlier landing whose commit was refused by a gp older than this one, which left it staged. Commit or unstage them first",
+                    root.display(),
+                    files.len(),
+                    staged_list(&files)
                 )]);
             }
             Err(e) => return refuse(vec![format!("--land: {}: {e:#}", root.display())]),
@@ -507,20 +529,47 @@ struct Landed {
     push: String,
 }
 
+/// Takes the patches applied so far off the checkout's index and files
+/// again, the last first, and says what came of it: the checkout as it was
+/// found, or what is left staged.
+fn take_off(root: &Path, applied: &[&PathBuf]) -> String {
+    for p in applied.iter().rev() {
+        let ps = p.to_string_lossy().into_owned();
+        if let Err(e) = crate::gate::git(root, &["apply", "-R", "--index", "--binary", &ps]) {
+            let left = staged(root).map(|f| staged_list(&f)).unwrap_or_default();
+            return format!(
+                "taking {} off again failed ({e:#}), so the checkout is not as it was: staged there now: {left}",
+                p.display()
+            );
+        }
+    }
+    "the patch was taken off its index and files again, so the checkout is as it was found"
+        .to_owned()
+}
+
 /// Applies the patches to the checkout's index and files, each after
 /// git's own check of it, and commits with `message` when given. It
-/// never pushes.
+/// never pushes. When a patch does not apply or the commit is refused
+/// (the games repo's pre-commit scan), what was applied is taken off
+/// again, so the checkout's index and files are as they were and the next
+/// landing is not stopped by a half-landed patch; the patches stay where
+/// they are for a retry.
 fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Landed> {
     let at = root.display().to_string();
+    let mut applied: Vec<&PathBuf> = Vec::new();
     for p in patches {
         let ps = p.to_string_lossy().into_owned();
-        crate::gate::git(root, &["apply", "--check", "--index", "--binary", &ps]).map_err(|e| {
-            anyhow!(
-                "{} does not apply to {at}, and nothing more was applied: {e:#}",
-                p.display()
-            )
-        })?;
-        crate::gate::git(root, &["apply", "--index", "--binary", &ps])?;
+        let tried = crate::gate::git(root, &["apply", "--check", "--index", "--binary", &ps])
+            .and_then(|_| crate::gate::git(root, &["apply", "--index", "--binary", &ps]));
+        if let Err(e) = tried {
+            let back = if applied.is_empty() {
+                "nothing was applied".to_owned()
+            } else {
+                take_off(root, &applied)
+            };
+            bail!("{} does not apply to {at}, and {back}: {e:#}", p.display());
+        }
+        applied.push(p);
     }
     let files: Vec<String> = crate::gate::git(root, &["diff", "--cached", "--name-only"])?
         .lines()
@@ -536,9 +585,17 @@ fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Lande
     let push = format!("git -C {at} push origin {}", branch(root));
     let commit = match message {
         Some(m) => {
-            crate::gate::git(root, &["commit", "-q", "-m", m]).map_err(|e| {
-                anyhow!("the patch is applied and staged, and the commit failed: {e:#}")
-            })?;
+            if let Err(e) = crate::gate::git(root, &["commit", "-q", "-m", m]) {
+                let back = take_off(root, &applied);
+                let again = patches
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                bail!(
+                    "the commit was refused, and {back}. The patch is kept for a retry once what refused it is fixed: {again} (gp theme pose approve --land again, or git -C {at} apply --index --binary with it, then commit). What git said: {e:#}"
+                );
+            }
             let sha = crate::gate::git(root, &["rev-parse", "--short", "HEAD"])?;
             text.push_str(&format!(
                 "Committed {sha} there. Nothing was pushed. To push: {push}\n"
@@ -1086,8 +1143,9 @@ mod tests {
             let o = run_on(&run, &a, approver, Some(&root));
             assert_eq!(o.exit, 1, "{}", o.text);
             assert!(
-                o.text
-                    .contains("has staged changes, and the patch is applied to its index"),
+                o.text.contains(
+                    "has staged changes, and the patch is applied to its index. Staged there (1): mine.txt."
+                ),
                 "{}",
                 o.text
             );
@@ -1179,6 +1237,85 @@ mod tests {
         assert_eq!(git(&["status", "--porcelain"]), "");
         assert!(pose::read(&run, "Y01").unwrap().approved);
         let _ = shas;
+    }
+
+    /// A commit the games checkout's pre-commit refuses (its package scan,
+    /// GitHub issue 242) leaves the checkout as it was found, index and
+    /// files, and says so with the patch kept for a retry; the next landing
+    /// is not stopped by a half-landed patch. A second patch that does not
+    /// apply after a first did takes the first off again too.
+    #[test]
+    fn a_refused_commit_leaves_the_checkout_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, _) = made_up(d.path());
+        let root = d.path().join("games");
+        checkout(&root);
+        let git = |args: &[&str]| crate::gate::git(&root, args).unwrap();
+        let (one, both) = (d.path().join("one.patch"), d.path().join("both.patch"));
+        std::fs::write(root.join("y01.txt"), "pic Y01\n").unwrap();
+        patch_of(&root, &one);
+        std::fs::write(root.join("y01.txt"), "pic Y01\n").unwrap();
+        std::fs::write(root.join("y02.txt"), "pic Y02\n").unwrap();
+        patch_of(&root, &both);
+        let hooks = d.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'needs rewrite (1)' >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git(&["config", "core.hooksPath", &hooks.to_string_lossy()]);
+        let t = targets(&["Y01", "Y02"]);
+        let mut a = ask(&t);
+        a.land = true;
+        a.commit = Some("Approve two poses of aguest");
+        let mut serve = StandIn::new(&run);
+        serve.cards = vec![
+            ("Y01", json!({"ask": "c1", "patch": one, "holds": []})),
+            ("Y02", json!({"ask": "c2", "patch": both, "holds": ["c1"]})),
+        ];
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains("the commit was refused, and the patch was taken off its index and files again, so the checkout is as it was found. The patch is kept for a retry")
+                && o.text.contains(&both.display().to_string())
+                && o.text.contains("needs rewrite (1)"),
+            "{}",
+            o.text
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert_eq!(git(&["log", "-1", "--format=%s"]), "first");
+        assert!(both.is_file());
+
+        // Fixed, the next landing of the same patch commits it.
+        git(&["config", "--unset", "core.hooksPath"]);
+        for cell in ["Y01", "Y02"] {
+            unlock(&run, cell);
+        }
+        let o = run_on(&run, &a, Some(&serve), Some(&root));
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        assert_eq!(
+            git(&["show", "--name-only", "--format=", "HEAD"]),
+            "y01.txt\ny02.txt"
+        );
+
+        // Two patches, the second not applying after the first: the first
+        // is taken off again.
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        let mut patches = vec![one.clone(), both.clone()];
+        let e = land(&root, &patches, None).err().unwrap();
+        assert!(
+            format!("{e:#}").contains("does not apply to")
+                && format!("{e:#}").contains("so the checkout is as it was found"),
+            "{e:#}"
+        );
+        assert_eq!(git(&["status", "--porcelain"]), "");
+        patches.truncate(1);
+        land(&root, &patches, None).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "A  y01.txt");
     }
 
     /// With no gp serve for the home the command refuses before it

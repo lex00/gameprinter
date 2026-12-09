@@ -987,6 +987,86 @@ fn approved_frame_numbers_are_not_compared() {
     );
 }
 
+/// A theme's made-from.txt and frame-checks.txt as `gp theme fit` writes
+/// them: the numbers in the names on its own lines (sheet numbers, sprite
+/// codes, banks) are gp's names, so a run of them that happens to be a ROM
+/// run is not one (GitHub issue 242). The same bytes standing alone on such
+/// a line, in a comment, in a check's measures, on a line of another kind
+/// or in a file without the format's first line are still found.
+#[test]
+fn names_on_a_theme_records_own_lines_are_not_compared() {
+    let rom = made_up_rom();
+    let found = |rel: &str, text: &str| {
+        let nums = super::theme_record_names(rel, text, rom_match::numbers(text));
+        let groups = super::groups_of(&nums, &super::bracket_spans(text));
+        let idx = RomIndex::new("rom", data(&rom), 16384);
+        rom_match::scan_text(&nums, &groups, &idx, (nums.len() * 3).max(1) as f64)
+    };
+    // The made-up ROM's table, as the fit's cell and fit lines would name it:
+    // sheet-11, then sprite codes and banks.
+    let t = TABLE;
+    let mut made =
+        String::from("gp-made-from 1\n# Where each picture came from.\nsheets sheets.json\n");
+    for (k, w) in t.chunks(3).enumerate() {
+        let _ = std::fmt::Write::write_fmt(
+            &mut made,
+            format_args!(
+                "cell sheet-{} A0{k} sprite-guest-{}@{}\nfit model sprite-guest-{}@{}\n",
+                w[0], w[1], w[2], w[1], w[2]
+            ),
+        );
+    }
+    made.push_str("kept sprite-guest-12@13 (A00's; A01 shares it)\nnot placed sprite-hat-21 (not sprite-guest-22's figure)\nmade-with gp\n");
+    // Without the rule the names' numbers are the ROM's table.
+    let plain = matches(&made.replace("gp-made-from 1", "notes"), &rom);
+    assert!(!plain.is_empty(), "the names hold the table: {made}");
+    assert!(found("theme/made-from.txt", &made).is_empty(), "{made}");
+
+    let table = t.map(|v| v.to_string()).join(" ");
+    for (what, line) in [
+        (
+            "standing alone on a gp line",
+            format!("placed sprite-a {table}\n"),
+        ),
+        ("in a comment", format!("# {table}\n")),
+        ("on a line of another kind", format!("rows {table}\n")),
+        (
+            "written as names on a line of another kind",
+            format!("rows {}\n", t.map(|v| format!("x-{v}")).join(" ")),
+        ),
+    ] {
+        let text = format!("{made}{line}");
+        assert!(!found("theme/made-from.txt", &text).is_empty(), "{what}");
+    }
+    // Another file, or the same text without the format's line, keeps all.
+    assert!(!found("theme/notes.txt", &made).is_empty());
+    assert!(
+        !found(
+            "theme/made-from.txt",
+            &made.replacen("gp-made-from 1", "x", 1)
+        )
+        .is_empty()
+    );
+
+    // frame-checks.txt: the picture's name is a name, the measures are not.
+    let sha = "ab".repeat(32);
+    let mut checks = String::from("gp-frame-checks 1\n# about\n");
+    for w in t.chunks(2) {
+        let _ = std::fmt::Write::write_fmt(
+            &mut checks,
+            format_args!("sprite-guest-{}@{} R01 {sha} ok\n", w[0], w[1]),
+        );
+    }
+    assert!(!matches(&checks.replace("gp-frame-checks 1", "x"), &rom).is_empty());
+    assert!(
+        found("theme/frame-checks.txt", &checks).is_empty(),
+        "{checks}"
+    );
+    let measures = t.map(|v| format!("pens: {v} left")).join(" | ");
+    let text = format!("{checks}sprite-guest-5a R02 {sha} {measures}\n");
+    assert!(!found("theme/frame-checks.txt", &text).is_empty(), "{text}");
+}
+
 /// A scan's helper threads: `f` of each item, in the items' order, for any
 /// number of threads, with the work of some items long and of others
 /// short, so a thread that finishes late still has its place.

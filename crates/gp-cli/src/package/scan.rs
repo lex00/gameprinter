@@ -1261,6 +1261,84 @@ fn json_numbers_under(text: &str, keys: &[&str]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The numbers of a theme's `made-from.txt` or `frame-checks.txt` worth
+/// comparing. `gp theme fit` writes their lines, and the numbers inside the
+/// names on them are gp's names for things: a sheet's number
+/// (`sheet-157`), a picture's sprite code and bank
+/// (`sprite-customer-90@1`). With hundreds of `cell` and `fit` lines in a
+/// big theme, a run of seven of those numbers can be a ROM run by chance,
+/// and which lines trip it changes as poses are added (GitHub issue 242).
+/// Only a file whose first line is its format's, and only a number inside
+/// a name (a word that starts with a letter) on a line of a kind gp writes,
+/// is left out: on `cell`, `fit`, `kept`, `placed`, `not placed`, `sheets`
+/// and `made-with` lines of made-from.txt, and in the picture and cell of a
+/// frame-checks.txt line with its 64-digit hash. A number standing alone,
+/// a comment, a check's measures and any other line are still compared.
+fn theme_record_names(rel: &str, text: &str, nums: Vec<Num>) -> Vec<Num> {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let first = text.lines().next().unwrap_or_default().trim_end();
+    let made_from = file == "made-from.txt" && first == crate::theme_fit_large::MADE_FROM_FORMAT;
+    let checks = file == crate::theme_frame_checks::CHECKS_FILE
+        && first == crate::theme_frame_checks::CHECKS_FORMAT;
+    if !made_from && !checks {
+        return nums;
+    }
+    // Byte spans of the names on gp's lines.
+    let mut drop: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    for (k, line) in text.split_inclusive('\n').enumerate() {
+        let start = at;
+        at += line.len();
+        if k == 0 {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let gp_line = if made_from {
+            match words.first().copied() {
+                Some("cell" | "fit" | "kept" | "placed" | "sheets" | "made-with") => true,
+                Some("not") => words.get(1) == Some(&"placed"),
+                _ => false,
+            }
+        } else {
+            words.len() >= 4
+                && words[2].len() == 64
+                && words[2].bytes().all(|c| c.is_ascii_hexdigit())
+        };
+        if !gp_line {
+            continue;
+        }
+        // The words of the line, split also at brackets and punctuation
+        // (`(D02's;`), with their byte spans; on a frame-checks line only the
+        // picture and the cell are names.
+        let names_on = if made_from { usize::MAX } else { 2 };
+        let b = line.as_bytes();
+        let mut i = 0;
+        let mut seen = 0;
+        while i < b.len() && seen < names_on {
+            let sep = |c: u8| c.is_ascii_whitespace() || matches!(c, b'(' | b')' | b';' | b',');
+            if sep(b[i]) {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < b.len() && !sep(b[i]) {
+                i += 1;
+            }
+            seen += 1;
+            if b[s].is_ascii_alphabetic() {
+                drop.push((start + s, start + i));
+            }
+        }
+    }
+    // The spans are in order and apart.
+    nums.into_iter()
+        .filter(|n| {
+            let i = drop.partition_point(|&(s, _)| s <= n.start);
+            !(i > 0 && n.end <= drop[i - 1].1)
+        })
+        .collect()
+}
+
 /// Groups of numbers by byte span: every span's numbers in order.
 fn groups_of(nums: &[Num], spans: &[(usize, usize)]) -> Vec<rom_match::Group> {
     spans
@@ -1563,6 +1641,8 @@ fn scan_part(
             nums = approved_measures(text, nums);
         } else if *role == Role::Whole("score") && rel.ends_with(".json") {
             nums = score_record_measures(text, nums);
+        } else if rel.ends_with(".txt") {
+            nums = theme_record_names(rel, text, nums);
         }
         let toml = rel.ends_with(".toml") || *role == Role::Recipe;
         let lexed = toml.then(|| fields::lex(text));

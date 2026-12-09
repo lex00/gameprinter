@@ -84,6 +84,8 @@ A match counts only when it is unlikely by chance. Its chance is the expected nu
 
 Some numbers are a run's measures, not typed, and aren't read: in the game's `approved.toml` as `gp mechanic approve` writes it, the frame numbers; in a score record under `evidence/` (a JSON in-toto Statement with the score record's predicate type, as `gp corpus score --write` writes it), the JSON numbers under the record's own keys (`frames`, `lag`, `permille`, `same`, `total` and the rest of `SCORE_RECORD_MEASURES` in `scan.rs`). A big corpus's record holds thousands, and on 2026-11-23 ten of tapper's `lag` frames were a ROM table times ten by chance, which refused the gate's own commit. A number in a string, or under any other key, is still read.
 
+In a theme's `made-from.txt` and `frame-checks.txt` (the file's first line `gp-made-from 1` or `gp-frame-checks 1`), the numbers inside the names on the lines `gp theme fit` writes aren't read either: on the `cell`, `fit`, `kept`, `placed`, `not placed`, `sheets` and `made-with` lines of made-from.txt, a word that starts with a letter (`sheet-157`, `sprite-customer-90@1`); on a frame-checks.txt line with its 64-digit hash, the picture and the cell. They are gp's names for sheets, sprite codes and banks, and with hundreds of such lines a run of seven was a ROM run by chance on Last Call on 2026-12-08 (GitHub issue 242). A number standing alone on those lines, a comment, a check's measures and every other line are still read.
+
 Each match's report gives its chance, so a reader can tell a near miss from a certain copy. Lines of 24 characters or more of the lifted files found in a package file are needs rewrite too (`template::shared_lines`, as `gp template served` uses).
 
 ### Transcriptions
