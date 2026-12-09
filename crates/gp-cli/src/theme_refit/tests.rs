@@ -525,6 +525,43 @@ fn only_the_poses_named_are_fitted_and_the_others_keep_the_themes_pictures() {
     assert!(!out.exists());
 }
 
+/// A pose fitted again into the same bytes stayed because its fit wrote
+/// the same picture, not because it did not write the file: a refit of a
+/// refit at its own scale.
+#[test]
+fn a_picture_a_fit_wrote_with_the_bytes_it_had_is_said_so() {
+    let w = world();
+    let only = ["A01".to_owned()];
+    let first = run(
+        &w.paths,
+        &Refit {
+            only: &only,
+            ..asked(&w, &w.out, 4, false)
+        },
+    )
+    .unwrap();
+    assert_eq!(first.exit, 0, "{}", first.text);
+    let again = w.out.with_extension("again");
+    let o = run(
+        &w.paths,
+        &Refit {
+            only: &only,
+            theme_dir: Some(&w.out),
+            ..asked(&w, &again, 4, false)
+        },
+    )
+    .unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    let list = fs::read_to_string(again.join(LIST_FILE)).unwrap();
+    assert!(
+        list.lines()
+            .any(|l| l.starts_with("stayed art/sprite-player-02-bank1.png ")
+                && l.ends_with("pose A01: its pose was fitted and its fit wrote the same picture")),
+        "{list}"
+    );
+    assert!(!list.contains("did not write this file"), "{list}");
+}
+
 /// A pose that is not approved has no picked picture to fit: its picture
 /// stays the theme's, and the list says why.
 #[test]

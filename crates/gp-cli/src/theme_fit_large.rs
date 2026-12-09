@@ -3108,6 +3108,13 @@ fn fit_large_locked(
         fs::write(theme.join(&f), d.img.png()).with_context(|| format!("writing {f}"))?;
         beside_files.push(f);
     }
+    // Every file this fit wrote, whether or not its bytes changed.
+    let written: Vec<String> = files
+        .values()
+        .chain(pieces.keys())
+        .chain(&beside_files)
+        .cloned()
+        .collect();
     let placed: BTreeMap<String, ([u32; 2], [i64; 2])> = drawn
         .iter()
         .map(|(n, d)| (n.clone(), (d.size, d.offset)))
@@ -3437,6 +3444,7 @@ fn fit_large_locked(
             "fit": by.way.word(), "outline": fits.scores,
             "conformed": fits.conformed, "make_again": fits.again, "no_outline": fits.unknown,
             "scaled_to_box": scaled,
+            "written": written,
             "not_written": not_written
                 .iter()
                 .map(|(cell, picture, why)| json!({"cell": cell, "picture": picture, "why": why}))

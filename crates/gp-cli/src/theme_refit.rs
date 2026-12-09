@@ -867,6 +867,9 @@ struct Stays {
     /// By a game picture: the pose fitted now whose fit named it and did
     /// not write it, and the fit's why.
     not_written: BTreeMap<String, (String, String)>,
+    /// By a file: the pose fitted now whose fit wrote it. One that stayed
+    /// was written with the bytes it had.
+    wrote: BTreeMap<String, String>,
 }
 
 impl Stays {
@@ -940,6 +943,7 @@ impl Stays {
             left: BTreeMap::new(),
             records: BTreeMap::new(),
             not_written: BTreeMap::new(),
+            wrote: BTreeMap::new(),
         }
     }
 
@@ -947,6 +951,10 @@ impl Stays {
     /// the whole of it.
     fn why(&self, file: &str) -> (String, String) {
         let same = |s: &str| (s.to_owned(), s.to_owned());
+        if let Some(cell) = self.wrote.get(file) {
+            let kind = "its pose was fitted and its fit wrote the same picture";
+            return (kind.to_owned(), format!("pose {cell}: {kind}"));
+        }
         let Some(k) = self.kinds.get(file) else {
             return same("no line of art.txt draws it");
         };
@@ -1291,6 +1299,8 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     // Each fitted pose's pictures its fit named and did not write: the
     // cell, the picture, why (GitHub issue 239).
     let mut not_written: Vec<(String, String, String)> = Vec::new();
+    // Each file a fitted pose's fit wrote, by the pose.
+    let mut wrote: BTreeMap<String, String> = BTreeMap::new();
     let mut enlarged: BTreeSet<String> = BTreeSet::new();
     for (i, t) in todo.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -1343,6 +1353,11 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
                     && let Some(b) = &banks
                 {
                     crate::mechanic::server::drop_stale_banks(&p.run, a.out, &t.cell, b)?;
+                }
+                for f in o.json["written"].as_array().into_iter().flatten() {
+                    if let Some(f) = f.as_str() {
+                        wrote.entry(f.to_owned()).or_insert_with(|| t.cell.clone());
+                    }
                 }
                 // The pictures of the pose the fit named and did not write.
                 for l in o.json["not_written"].as_array().into_iter().flatten() {
@@ -1405,6 +1420,7 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     stays.left = left.iter().cloned().collect();
     stays.skipped.clone_from(&skipped);
     stays.records.clone_from(&e.left);
+    stays.wrote = wrote;
     for (cell, pic, why) in &not_written {
         stays
             .not_written
