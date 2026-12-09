@@ -41,6 +41,15 @@ struct Column {
     bank: Option<(u8, bool)>,
     /// What the paste clears of the candidate, as an approval would.
     cut: Option<Cut>,
+    /// The colour the pose is sent on and its pictures are padded with:
+    /// its character's ground, else the key (GitHub issue 229).
+    ground: [u8; 4],
+}
+
+/// The ground `cell` is sent on, as a pixel: its character's ground, else
+/// the key.
+fn ground_of(run: &Path, cell: &str) -> [u8; 4] {
+    gp_mcp::layers::ground_of(run, cell).map_or(KEY, |[r, g, b]| [r, g, b, 255])
 }
 
 /// What the paste makes of a candidate (`theme_fit::clear_ground`, on the
@@ -103,12 +112,13 @@ impl Cut {
     }
 }
 
-/// A picture over flat magenta, every pixel opaque.
-fn on_key(img: &Rgba) -> Rgba {
+/// A picture over its flat ground (the key, or its character's ground),
+/// every pixel opaque.
+fn on_key(img: &Rgba, ground: [u8; 4]) -> Rgba {
     let mut out = img.clone();
     for p in &mut out.pixels {
         let a = u32::from(p[3]);
-        for (c, k) in p.iter_mut().zip(KEY).take(3) {
+        for (c, k) in p.iter_mut().zip(ground).take(3) {
             *c = ((u32::from(*c) * a + u32::from(k) * (255 - a)) / 255) as u8;
         }
         p[3] = 255;
@@ -142,11 +152,13 @@ fn paste(sheet: &mut Rgba, img: &Rgba, x: u32, y: u32) {
     }
 }
 
-/// A square of flat magenta at `x`, `y` with `img` fitted into its middle.
-fn large(sheet: &mut Rgba, img: Option<&Rgba>, x: u32, y: u32) {
+/// A square of the flat `ground` at `x`, `y` with `img` fitted into its
+/// middle: a narrow pose is padded with the colour it is drawn on, so a
+/// column is one colour (GitHub issue 229).
+fn large(sheet: &mut Rgba, img: Option<&Rgba>, x: u32, y: u32, ground: [u8; 4]) {
     for j in y..y + SIDE {
         for i in x..x + SIDE {
-            sheet.set(i, j, KEY);
+            sheet.set(i, j, ground);
         }
     }
     if let Some(img) = img {
@@ -217,23 +229,27 @@ fn bank_columns(run: &Path, cells: &[String], ctx: &editor::BankCtx) -> Result<V
             let b = editor::pose_thumb(run, cell)
                 .ok_or_else(|| anyhow!("{cell}: the run folder has no original of it"))?;
             let img = Rgba::from_png(&b).map_err(|e| anyhow!("{cell}: its original: {e}"))?;
+            let ground = ground_of(run, cell);
             columns.push(Column {
                 cell: cell.clone(),
-                original: on_key(&img),
+                original: on_key(&img, ground),
                 candidate: None,
                 bank: shown.first().map(|k| (*k, true)),
                 cut: None,
+                ground,
             });
             continue;
         }
+        let ground = ground_of(run, cell);
         for k in shown {
             let img = editor::pose_in_bank(run, cell, k).map_err(|e| anyhow!("{e}"))?;
             columns.push(Column {
                 cell: cell.clone(),
-                original: on_key(&img),
+                original: on_key(&img, ground),
                 candidate: None,
                 bank: Some((k, own == Some(k))),
                 cut: None,
+                ground,
             });
         }
     }
@@ -282,7 +298,8 @@ pub(crate) fn sheet_with(
                 )
             })
             .and_then(|b| Rgba::from_png(&b).map_err(|e| anyhow!("{cell}: its original: {e}")))?;
-        let original = on_key(&original);
+        let ground = ground_of(run, cell);
+        let original = on_key(&original, ground);
         let mut with: Vec<(pose::Candidate, Rgba)> = pose::candidates(run, cell)
             .into_iter()
             .filter(|c| !c.pruned)
@@ -301,6 +318,7 @@ pub(crate) fn sheet_with(
                 candidate: None,
                 bank: None,
                 cut: None,
+                ground,
             });
         }
         for (c, img) in with {
@@ -308,8 +326,9 @@ pub(crate) fn sheet_with(
                 cell: cell.clone(),
                 original: original.clone(),
                 cut: Some(Cut::of(run, cell, &img)),
-                candidate: Some((c, on_key(&img))),
+                candidate: Some((c, on_key(&img, ground))),
                 bank: None,
+                ground,
             });
         }
     }
@@ -348,8 +367,14 @@ pub(crate) fn sheet_with(
             },
         };
         crate::theme_sheet::text(&mut out, x, head - LINE + 6, &words, 2, INK, SIDE);
-        large(&mut out, Some(&c.original), x, y_original);
-        large(&mut out, c.candidate.as_ref().map(|k| &k.1), x, y_candidate);
+        large(&mut out, Some(&c.original), x, y_original, c.ground);
+        large(
+            &mut out,
+            c.candidate.as_ref().map(|k| &k.1),
+            x,
+            y_candidate,
+            c.ground,
+        );
         let mut col = json!({
             "cell": c.cell,
             "x": x,
@@ -560,6 +585,56 @@ mod tests {
             ),
             "{said}"
         );
+    }
+
+    /// GitHub issue 229: a narrow pose of a character with a ground of its
+    /// own is padded with that ground, in the original's square and the
+    /// candidate's, where it was padded with magenta.
+    #[test]
+    fn a_narrow_pose_is_padded_with_its_characters_ground() {
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "agame", "alook");
+        std::fs::create_dir_all(run.join("pieces")).unwrap();
+        let mut l = gp_mcp::layers::Layers::default();
+        l.characters.insert(
+            "dancer".into(),
+            gp_mcp::layers::Words {
+                name: "dancer".into(),
+                ..Default::default()
+            },
+        );
+        gp_mcp::layers::write(&run, &l).unwrap();
+        gp_mcp::layers::set_ground(&run, "dancer", "green").unwrap();
+        crate::theme_pending::tests::record(&run, "GD10", "dancer", None);
+        let blue = [10, 10, 200, 255];
+        std::fs::write(run.join("pieces/GD10.png"), figure(blue, 64, 128).png()).unwrap();
+        let f = d.path().join("made.png");
+        std::fs::write(&f, figure(blue, 64, 128).png()).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Draw her.",
+            refs: vec!["orig".into()],
+        };
+        pose::add_candidate(&run, "GD10", &f, &made).unwrap();
+        let (img, v) = sheet_with(&run, &["GD10".to_owned()], None, false, None, false).unwrap();
+        let col = &v["columns"][0];
+        let x0 = col["x"].as_u64().unwrap() as u32;
+        let green = [0, 255, 0, 255];
+        for square in ["original", "candidate"] {
+            let y = col[square][1].as_u64().unwrap() as u32;
+            assert_eq!(
+                img.get(x0 + 2, y + SIDE / 2),
+                green,
+                "{square}: the padding"
+            );
+            assert_eq!(
+                img.get(x0 + SIDE / 2, y + SIDE / 2),
+                blue,
+                "{square}: the pose"
+            );
+        }
     }
 
     /// The sheet is one column a pose, each with the original over its
