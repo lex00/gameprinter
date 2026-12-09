@@ -2548,7 +2548,25 @@ fn board_seen(
 /// board's own picture shows for each, so a theme that leaves them is not
 /// a skin of the whole game.
 fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit, r: &mut Report) {
-    let ruled = ruled_names(rules);
+    let mut ruled = ruled_names(rules);
+    // A picture a `#+ with` line draws beside another has a `pic` line, and
+    // one whose every colour a `#+ recolor` line turns to nothing is drawn
+    // as nothing on purpose: for neither does the board's own picture show.
+    ruled.extend(rules.with_figure.iter().filter_map(|w| match &w.rule {
+        gp_present::art::OnRule::Pic(p) => Some(p.build.clone()),
+        _ => None,
+    }));
+    ruled.extend(
+        rules
+            .recolor
+            .iter()
+            .filter(|c| {
+                c.area.is_none()
+                    && c.colors.len() >= 15
+                    && c.colors.iter().all(|(_, to)| to.is_none())
+            })
+            .map(|c| c.build.clone()),
+    );
     let pics: BTreeSet<&str> = ruled.iter().map(String::as_str).collect();
     let all_screens = board_screens(k);
     let screen = |n: &str| all_screens.contains(n);
@@ -5989,6 +6007,54 @@ mod tests {
         let p = check(both);
         assert!(
             p.len() == 1 && p[0].contains("sprite-cab-4e") && !p[0].contains("4d"),
+            "{p:?}"
+        );
+    }
+
+    /// A picture drawn only by a `#+ with` line, and one a `#+ recolor`
+    /// line turns to nothing in every colour, are not pictures the board's
+    /// own shows for; one with neither is.
+    #[test]
+    fn a_picture_a_with_line_draws_or_a_recolor_blanks_is_not_missing() {
+        let k = crate::theme_board::BoardKit {
+            names: Vec::new(),
+            present: gp_present::Present::default(),
+            seen: Some(
+                [
+                    ("sprite-cab-4d".to_owned(), 9),
+                    ("sprite-cab-50".to_owned(), 3),
+                    ("sprite-cab-51".to_owned(), 3),
+                ]
+                .into(),
+            ),
+            sheet: PathBuf::from("/made/up/board"),
+            letters: BTreeMap::new(),
+        };
+        let blank = "1=- 2=- 3=- 4=- 5=- 6=- 7=- 8=- 9=- 10=- 11=- 12=- 13=- 14=- 15=-";
+        let check = |lines: &str| {
+            let rules = ArtRules::read(&format!(
+                "gp-art 1\nscale 2\npic sprite-cab-4d art/a.png 32 32 0 0\n{lines}"
+            ))
+            .unwrap();
+            let mut r = Report::default();
+            board_drawn(&rules, "theme/art.txt", &k, &mut r);
+            problems_of(&r)
+        };
+        let p = check(&format!(
+            "#+ with sprite-cab-4d pic sprite-cab-50 art/b.png 32 32 0 0\n#+ recolor sprite-cab-51 {blank}\n"
+        ));
+        assert!(p.is_empty(), "{p:?}");
+        // A recolour that keeps a colour leaves the board's picture showing.
+        let p = check(
+            "#+ with sprite-cab-4d pic sprite-cab-50 art/b.png 32 32 0 0\n#+ recolor sprite-cab-51 1=-\n",
+        );
+        assert!(
+            p.len() == 1 && p[0].contains("sprite-cab-51") && !p[0].contains("-50"),
+            "{p:?}"
+        );
+        let p = check("");
+        assert!(
+            p.len() == 1 && p[0].contains("sprite-cab-50") && p[0].contains("-51"),
             "{p:?}"
         );
     }
