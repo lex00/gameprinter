@@ -324,7 +324,7 @@ site-prose:
 # mechanic page's pending page under node (no
 # browser, no game).
 page-tests:
-    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/theme-files.test.mjs mechanic/pending.test.mjs
+    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs mechanic/pending.test.mjs
 
 # The checks of a game against its ROM (its module's profiles and clips,
 # its corpus scored, its arcade player and web parity, its MAME captures)

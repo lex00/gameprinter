@@ -1687,10 +1687,17 @@ async function main() {
   // A theme's scenes (scene-play.js). A build made before the file plays
   // none, and the settings screen has no line for one.
   const scenePlayer = await import("./scene-play.js").catch(() => null);
-  // Scenes are for keyboard and gamepad play: none plays, starts by
-  // itself or has a line on the settings screen in test, `run=` and
-  // control mode.
-  const scenesPlay = scenePlayer && !q.has("test") && !q.has("run") && !q.has("control");
+  // Where scenes play (scene-play.js's PAGE_MODES): in keyboard and
+  // gamepad play, and in control mode while the page around says the
+  // person plays the model alone (the screen page's MODEL ONLY). None
+  // plays, starts by itself or has a line on the settings screen in test
+  // and `run=`. A build of scene-play.js before the table: keyboard and
+  // gamepad play alone, as it was.
+  const pageMode = scenePlayer?.pageMode ? scenePlayer.pageMode(q) : q.has("test") ? "test" : q.has("run") ? "run" : q.has("control") ? "control" : "play";
+  const scenesPlay = !!scenePlayer && (scenePlayer.scenesPlayIn ? scenePlayer.scenesPlayIn(pageMode) : pageMode === "play");
+  // Whether the module is given the look's start rules now: in control
+  // mode only once the page around asks (controlScenes).
+  let scenesLive = scenePlayer?.scenesStart ? scenePlayer.scenesStart(pageMode) : pageMode === "play";
   // The level picture's pixels, read once.
   const pixelsOf = (img) => {
     const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
@@ -2085,16 +2092,17 @@ async function main() {
   // the loop asks it after each step whether one fired.
   let sceneStarts = false;
   // The start rules (`#+ scene_when`) of the scenes the page read, given
-  // to the game's module with their `#+ scene` lines, for keyboard and
-  // gamepad play only: in test, `run=` and control mode the module is
-  // given none and tests none. A look with none takes the last look's
-  // away. The module keeps them through a restart in new settings.
+  // to the game's module with their `#+ scene` lines, where they start
+  // (`scenesLive`: keyboard and gamepad play, and control mode while the
+  // page around asks); elsewhere the module is given none and tests none.
+  // A look with none takes the last look's away. The module keeps them
+  // through a restart in new settings.
   const giveSceneRules = () => {
     sceneStarts = false;
     if (!scenesPlay) return;
     const names = new Set(lookScenes.map((x) => x.name));
     const lines = (lookArt ?? "").split("\n").map((l) => l.trim().split(/\s+/)).filter((w) => w[0] === "#+" && (w[1] === "scene" || w[1] === "scene_when") && names.has(w[2]));
-    const starts = lines.some((w) => w[1] === "scene_when");
+    const starts = scenesLive && lines.some((w) => w[1] === "scene_when");
     try {
       sceneStarts = p.sceneRules(starts ? `gp-art 1\n${lines.map((w) => w.join(" ")).join("\n")}\n` : "") && starts;
     } catch (e) {
@@ -2600,6 +2608,45 @@ async function main() {
   Object.defineProperty(t, "settingsOpen", { get: () => !!st?.open, enumerable: true });
   Object.defineProperty(t, "profile", { get: () => profile, enumerable: true });
 
+  // A scene of the look drawn, as both ways of playing run it (the loop
+  // below, and control mode's controlScenes). `start`: the scene `name`
+  // plays from now, the game's buttons `held` ending nothing until let
+  // go; `byRule`, started by its `#+ scene_when` rule, with the player's
+  // hands still on the game, so no key or button ends it for its first
+  // SCENE_CALM_MS (a build of scene-play.js without it: none). The look's
+  // entry for it, or null when the look has no such scene. `frame`: one
+  // frame of the browser, painted in the game's place ("draw" or "wait",
+  // the game's picture held) or "end". `stop`: it is over; the buttons
+  // held since it started, to keep from the game until let go.
+  const sceneTick = (1000 * cfg.frame_rate[1]) / cfg.frame_rate[0];
+  const sceneAt = {
+    start(name, held, byRule) {
+      const s = scenesPlay ? lookScenes.find((x) => x.name === name) : null;
+      if (!s) return null;
+      // Its own pictures, read behind the game's picture.
+      s.pics.forEach(needArt);
+      scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), held, byRule ? (scenePlayer.SCENE_CALM_MS ?? 0) : 0);
+      t.scene = name;
+      return s;
+    },
+    frame(now, dt, keys, held) {
+      // A look drawn since (applyLook) ended it.
+      if (!scenePlay) return "end";
+      const step = scenePlayer.stepScene(scenePlay, { now, dt, tick: sceneTick, keys, held, ready: (i) => !!artPics[i] || !artLazy[i] });
+      const a = step === "draw" ? artHost(p).sceneFrame(scenePlay.name, scenePlay.frame) : null;
+      if (step === "end" || (step === "draw" && !a)) return "end";
+      if (a) drawArt(a);
+      else draw();
+      return step;
+    },
+    stop() {
+      const held = scenePlay?.mask ?? 0;
+      scenePlay = null;
+      t.scene = null;
+      return held;
+    },
+  };
+
   if (q.has("control")) {
     // A second model for still pictures, so asking for one never moves the
     // one being watched (seeking back starts a model over from power-on).
@@ -2608,7 +2655,23 @@ async function main() {
     // The look drawn now, read when the control's models start again: its
     // present text, large art and stages live in this function.
     const lookNow = () => ({ present: lookPresent, art: lookArt, stages: artStages });
-    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound);
+    // The look's scenes for the watched model, while the page around asks
+    // (the screen page's MODEL ONLY): started by their rules after its
+    // steps and painted on this canvas, which that page copies to its own.
+    const scenes = scenePlayer?.controlScenes && scenesPlay
+      ? scenePlayer.controlScenes({
+          rules: (on) => {
+            scenesLive = on;
+            giveSceneRules();
+          },
+          due: () => (sceneStarts ? p.sceneDue() : null),
+          start: (name, held, byRule) => !!sceneAt.start(name, held, byRule),
+          frame: (now, dt, keys, held) => sceneAt.frame(now, dt, keys, held),
+          stop: () => sceneAt.stop(),
+          tell: (m) => parent.postMessage(m, location.origin),
+        })
+      : null;
+    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound, scenes);
     placeInView(canvas, cfg.visible, cfg.view);
     return;
   }
@@ -2765,19 +2828,13 @@ async function main() {
   // hands still on the game, so no key or button ends it for its first
   // SCENE_CALM_MS (a build of scene-play.js without it: none).
   const startScene = (name, byRule = false) => {
-    const s = scenesPlay ? lookScenes.find((x) => x.name === name) : null;
+    const s = sceneAt.start(name, buttons(), byRule);
     if (!s) return false;
-    // Its own pictures, read behind the game's picture.
-    s.pics.forEach(needArt);
-    scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), buttons(), byRule ? (scenePlayer.SCENE_CALM_MS ?? 0) : 0);
-    t.scene = name;
     if (s.title) sh?.say(`${s.title}: any button goes back to the game`);
     return true;
   };
   const endScene = () => {
-    const held = scenePlay?.mask ?? 0;
-    scenePlay = null;
-    t.scene = null;
+    const held = sceneAt.stop();
     // The keys pressed for it aren't the screen's or the shell's. The
     // game's button that ended it is the game's, as it is pressed: a coin
     // or a start pressed during credits the attract mode played counts
@@ -2791,14 +2848,10 @@ async function main() {
   const sceneFrame = (now, dt) => {
     if (!scenePlay) return false;
     const keys = pressed.splice(0).length + (st?.padKeys().length ?? 0);
-    const step = scenePlayer.stepScene(scenePlay, { now, dt, tick, keys, held: buttons(), ready: (i) => !!artPics[i] || !artLazy[i] });
-    const a = step === "draw" ? artHost(p).sceneFrame(scenePlay.name, scenePlay.frame) : null;
-    if (step === "end" || (step === "draw" && !a)) {
+    if (sceneAt.frame(now, dt, keys, buttons()) === "end") {
       endScene();
       return false;
     }
-    if (a) drawArt(a);
-    else draw();
     return true;
   };
   // For the checks: the scene playing, by name, and a scene started.
@@ -3638,7 +3691,9 @@ function placeInView(canvas, visible, view) {
   });
 }
 
-function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound) {
+// `scenes`: the look's scenes for the watched model (scene-play.js's
+// controlScenes), or null where none plays.
+function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound, scenes = null) {
   // The watched model's sound (main's `steppedSound`): on by default, and
   // the page around the frame turns it off and on ({gp: "sound", on}).
   let soundOn = true;
@@ -3738,20 +3793,35 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     }
     reset(still);
   };
-  const step = (m, n) => {
+  // `live`: frames the page around pushed as the person plays, after
+  // which a scene's start rule is asked (never on a seek or a replay).
+  const step = (m, n, live = false) => {
     const to = Math.max(0, Math.min(Number(n) || 0, steps.length));
     if (to < m.at) reset(m);
     const heard = m === watched && soundOn && to > m.at && to - m.at <= HEARD_STEPS;
     if (heard) sound?.wake();
-    for (; m.at < to; m.at++) {
+    while (m.at < to) {
       const [b, r] = steps[m.at];
       m.p.step(b, r);
-      if (m === watched) sound?.frame(heard);
+      m.at += 1;
+      if (m !== watched) continue;
+      sound?.frame(heard);
+      // A scene's start rule fired on this frame: it plays, and the game
+      // holds there. Frames pushed after it are the presses of a person
+      // the scene now has: dropped, as the play page's loop drops them.
+      if (live && scenes?.stepped(b)) {
+        steps.length = m.at;
+        break;
+      }
+      // A rule that fires on a replay (a seek, a model loaded again)
+      // starts nothing.
+      if (!live) scenes?.passed();
     }
   };
-  const seek = (n) => {
-    step(watched, n);
-    draw(watched.p);
+  const seek = (n, live = false) => {
+    step(watched, n, live);
+    // A scene started paints itself from the page around's next frame.
+    if (!scenes?.playing) draw(watched.p);
   };
   const tell = (m) => parent.postMessage(m, location.origin);
   // Messages that came while the kept high scores were read, handled in
@@ -3791,6 +3861,9 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           keptStart = null;
         }
         start = m.gp === "load-state" ? Uint8Array.from(atob(m.state), (c) => c.charCodeAt(0)) : null;
+        // Scenes start by their rules only in free play the page around
+        // asked them for (the person playing the model alone).
+        scenes?.started(m);
         draws = start && m.draws ? { base: Number(m.draws.base) || 0, lines: [String(m.draws.lines ?? "")] } : null;
         steps = parseFrames(m.text);
         reset(watched);
@@ -3801,6 +3874,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
       } else if (m.gp === "seek") {
         seek(m.frame);
       } else if (m.gp === "push") {
+        // The game holds while a scene plays.
+        if (scenes?.playing) return;
         if (draws && m.draws) {
           // Into both models' scripts as they stand: the still one takes
           // them when it steps that far, as the watched one does now.
@@ -3808,7 +3883,7 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           for (const x of [watched, still]) x.p.addDraws(String(m.draws));
         }
         for (const x of parseFrames(m.text)) steps.push(x);
-        seek(steps.length);
+        seek(steps.length, true);
         writeKept();
       } else if (m.gp === "bundle" || m.gp === "profile") {
         // The model changed (the refinement loop wrote new numbers into
@@ -3851,9 +3926,17 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
             if (r.theme && r.theme !== st.shown) void st.looks?.apply(r.theme);
             else if (r.scale) st.looks?.scale?.(r.scale);
             tell({ gp: "settings", open: false, profile: r.profile, restart: r.restart, theme: r.theme, scale: r.scale });
+            // A scene chosen on its line plays now; one with new switches
+            // too waits for the model the page around starts again.
+            if (r.scene && !r.restart && scenes?.chosen(r.scene)) return;
           }
         }
         draw(watched.p);
+        return;
+      } else if (m.gp === "scene-frame") {
+        // One frame the page around drew while a scene plays: painted on
+        // the canvas it copies.
+        scenes?.frame(m, performance.now());
         return;
       } else if (m.gp === "sound") {
         // The parent turns the watched model's sound off or on; the board

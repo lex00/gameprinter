@@ -431,10 +431,29 @@ page) draws every theme at its own scale and offers no other.
 ### A theme's scene
 
 A theme can add a scene, such as a credits roll
-([the theme format](formats/theme.md#scenes)). The preview plays one for
-keyboard and gamepad play only: never in test mode, with `run=` or in
-control mode, so nothing that scores a clip or drives the game from the
-mechanic page ever sees one.
+([the theme format](formats/theme.md#scenes)). The preview plays one
+wherever a person plays the model: in keyboard and gamepad play (the play
+page, a game's play/ folder, the public page's game frame) and on the
+screen page while the person plays the model alone (MODEL ONLY, control
+mode). It never plays in test mode or with `run=`, nor on the screen page
+beside the original, over it, as their difference, in a clip shown (one
+recorded, reviewed or a refine followed) or while recording, since a scene
+would hold the model off the frames being compared. `PAGE_MODES` in
+`scene-play.js` says this for each way `preview.js` runs, with why.
+
+A scene is checked where the owner plays, on the screen page, by real
+play to its moment (until 2026-12-08 the screen page gave the module no
+rules, and every check of Last Call's credits ran on the play page, where
+they rolled, while the owner saw none). Three tests hold it:
+`scripts/web/page/scene-modes.test.mjs` (the screen page and the model's
+frame run together: a rule's scene starts in MODEL ONLY and its frames
+reach the screen, and no other mode starts one; every word of the address
+`preview.js` reads, and every file that opens it, says whether scenes play
+there), run by the Rust test
+`mechanic::server::tests::every_page_a_person_plays_on_plays_a_themes_scenes`;
+and `gp theme look check`'s scene lines, which run the game's model over
+its corpus clips and attract and say for each `#+ scene_when` rule where
+it fired, or that it never did, or that no clip reaches it.
 
 - As a look is drawn (`applyLook` in `preview.js`), the page reads the
   file of each `#+ scene NAME FILE` line of the look's rules and gives its
@@ -461,9 +480,27 @@ mechanic page ever sees one.
   edge from the frame before, so the frame after power-on, a reset, a
   load or a rewind fires nothing; a rule with `once` fires once for each
   time the page is opened, and the module keeps the rules and what fired
-  through a restart in new settings. The page gives the rules for
-  keyboard and gamepad play only, so in test, `run=` and control mode the
-  module has none to test.
+  through a restart in new settings. The page gives the rules where
+  scenes start (`scenesStart`): in keyboard and gamepad play, and in
+  control mode once the page around asks; elsewhere the module has none
+  to test.
+- On the screen page the model plays in a frame off screen whose canvas
+  the page copies to the one the person sees each frame. MODEL ONLY's
+  start of the model (`{gp: "frames", kept: true, scenes: true}`) asks
+  for scenes (`screenScenes` in screen.js, `controlScenes` in
+  `preview.js`'s control mode); any other start (a state loaded beside the
+  original, a clip) takes the rules away and ends a scene playing. After
+  each frame the person played the frame asks the module whether a rule
+  fired; when one did it drops the rest of the frames pushed with it,
+  tells the page `{gp: "scene", name}`, and the page sends no game frame
+  while the scene plays but one `{gp: "scene-frame", keys, held}` for
+  each frame it draws, the keys pressed since the last and the buttons
+  held, so the scene's calm, its end on a key or button and its frames
+  are the play page's. The frame paints the scene on its canvas and says
+  `{gp: "scene", name: null, held}` at the end, `held` being the buttons
+  to keep from the game until let go. A rule that fires on a replay (a
+  seek, a model loaded again) starts nothing. The screen page's
+  `body[data-scene]` is the scene playing.
 - While a scene plays the game holds as it does under the settings
   screen: the loop steps no frame and owes no time, so the game is at the
   same frame with the same hash when the scene is over, and no sound is
@@ -492,7 +529,10 @@ mechanic page ever sees one.
   from the game until let go.
 
 `scene-play.js` holds the clock and the buttons (`startScene`,
-`stepScene`), and `scene-play.test.mjs` runs it under Node. A build of the
+`stepScene`), where scenes play (`PAGE_MODES`, `pageMode`, `scenesStart`)
+and the two sides of the screen page's scenes (`controlScenes`,
+`screenScenes`); `scene-play.test.mjs` and `scene-modes.test.mjs` run it
+under Node. A build of the
 game made before the file, or a module built before the exports, plays no
 scene and shows no line for one. For the checks, `__gp.scene` is the name
 of the scene playing and `__gp.playScene(NAME)` starts one.

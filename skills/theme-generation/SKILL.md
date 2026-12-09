@@ -84,6 +84,7 @@ Done when: every cell has an approved picture.
 
 - `gp theme look play THEME --game GAME --shots DIR --against Original` saves the game at its named moments with the theme and the original side by side. Look at every stage and room, every body's poses at game size, the deaths, the bonus rounds and the HUD: each themed body stands where the original's stands, shows the same action, and lines up with the room. Never commit the shots.
 - `gp theme look play THEME --game GAME --background` serves the page with the theme for the person, with their ROM. Tell them the link and when it changes.
+- A scene (`#+ scene`, `#+ scene_when`, docs/formats/theme.md "Scenes"): `gp theme look check` says for each start rule where it fired over the game's corpus clips and attract, or that it never did, or that no clip reaches it; a rule that never fires is wrong. Then check it on the screen page, where the owner plays (MODEL ONLY), by real play to its moment, never by a state loaded on the play page. `scripts/web/page/scene-modes.test.mjs` holds the pages to it (docs/mechanic-page.md, "A theme's scene").
 - Done when: the pairs match pose for pose and the person has played it.
 
 ## 9. Ship it

@@ -57,6 +57,11 @@ import { watch as themeWatch, changed as themeChanged, reset as themeReset } fro
 // serves both, and the shell's key table controls.js reads, beside this
 // page.
 import { openControls } from "./controls.js";
+// A theme's scenes while the person plays the model alone: the model's
+// frame starts them by their rules and paints them on the canvas this page
+// copies (scene-play.js, beside controls.js; docs/mechanic-page.md, "A
+// theme's scene").
+import { screenScenes } from "./scene-play.js";
 import { pendingRoute, start as startPending, wireLink as wirePending } from "./pending.js";
 
 const $ = (id) => document.getElementById(id);
@@ -543,6 +548,10 @@ async function sendPath(text, warm) {
 
 // The model ------------------------------------------------------------
 
+/** The scene the model's frame plays, if one is: this page holds the game
+ * and hands the frame its keys while it plays. */
+const scenes = screenScenes();
+
 function modelPost(m) {
   $("model-frame").contentWindow?.postMessage(m, location.origin);
 }
@@ -587,6 +596,7 @@ window.addEventListener("message", (e) => {
     fault(`The model: ${m.message}`, 6000);
   }
   else if (m?.gp === "settings") onSettings(m);
+  else if (m?.gp === "scene") scenes.heard(m);
 });
 
 // The game's settings screen (docs/settings.md) ------------------------
@@ -774,6 +784,7 @@ async function loadModel(why) {
 /** Starts the loaded model where the screen is. */
 async function startModel(mine = model.token) {
   model.on = false;
+  scenes.reset();
   if (mode === "clip") { await startModelAtClip(mine); return; }
   model.queue = [];
   if (show.view === "solo") {
@@ -781,7 +792,8 @@ async function startModel(mine = model.token) {
     // original's title screen (app.js's rbStartFree). From power-on, it
     // starts with the high scores this browser keeps (`kept`,
     // docs/shell.md "High scores"); a clip never does.
-    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true });
+    // Its scenes start by their rules here alone: a person plays it.
+    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true, scenes: scenes.asks({ mode, view: show.view, recording }) });
     model.free = true;
     model.on = true;
     return;
@@ -3664,9 +3676,11 @@ function frame(now) {
     while (acc >= step) {
       acc -= step;
       if (mode === "live" && show.view === "solo") {
-        // The model alone takes every frame; the original holds.
-        const pad = take(now - acc);
-        if (model.on && model.free && !settingsScreen.open) model.queue.push(pad);
+        // The model alone takes every frame; the original holds. While a
+        // scene plays the game holds too, and after it a button held
+        // since then is kept from the game until let go.
+        const pad = scenes.buttons(take(now - acc));
+        if (pad !== null && model.on && model.free && !settingsScreen.open) model.queue.push(pad);
       } else if (mode === "live") {
         // The buttons at this game frame's own time, not at whatever
         // moment the browser ran it: a late frame's catch-up steps each
@@ -3684,6 +3698,10 @@ function frame(now) {
         seekClip(clip.f + 1 > hi || clip.f < lo ? lo : clip.f + 1, true);
       }
     }
+    // A scene playing: the frame paints its next frame, given the keys
+    // pressed since the last and the buttons held, which end it.
+    const sceneFrame = scenes.frameMessage(controls?.now() ?? 0);
+    if (sceneFrame) modelPost(sceneFrame);
     // A controller's button while the screen follows the work.
     if (mode === "clip" && clip?.work && controls?.padBits()) personPressed();
     if (mode === "live" && show.view === "solo" && controls?.now()) lastPlay = now;
@@ -3711,6 +3729,8 @@ function frame(now) {
     showLastPress();
     document.body.dataset.frame = String(mode === "live" ? player.frame(0) : clip?.f ?? 0);
     document.body.dataset.model = model.on ? "on" : "off";
+    // The scene the model plays, for the checks.
+    document.body.dataset.scene = scenes.playing ?? "";
   } catch (e) {
     line(String(e));
   }
@@ -3735,6 +3755,14 @@ window.addEventListener("keydown", (e) => {
     if (e.code !== "Escape") return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // A scene playing: any key ends it once its calm is over (the model's
+  // frame decides), and none is the page's or opens the settings.
+  if (scenes.playing) {
+    e.preventDefault();
+    if (!e.repeat) scenes.key();
+    controls?.keyDown(e.code, e.timeStamp);
+    return;
+  }
   // The game's settings screen: while it is open its keys go to it and
   // nothing else; F1 opens it.
   if (settingsScreen.open) {

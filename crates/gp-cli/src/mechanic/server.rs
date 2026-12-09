@@ -13,7 +13,7 @@
 //! |---|---|
 //! | `GET /` (and `/index.html`, the older page's address), `/screen.js`, `/screen.css`, `/ui.css`, `/nesplayer.js` | The page |
 //! | `GET /gp_play.wasm`, `/rom` | The player and the ROM |
-//! | `GET /gp_controls.wasm`, `/controls.js`, `/shell-keys.js` | The controls the page and the screen page read their keys and gamepads through (docs/controls.md): the module beside the player, or `$GP_CONTROLS_WASM`, and the public page's scripts |
+//! | `GET /gp_controls.wasm`, `/controls.js`, `/shell-keys.js`, `/scene-play.js` | The controls the page and the screen page read their keys and gamepads through (docs/controls.md): the module beside the player, or `$GP_CONTROLS_WASM`, and the public page's scripts; and the scenes of a theme (scene-play.js) |
 //! | `GET /api/session` | The open session's state ([`Session::state`]) |
 //! | `GET /api/working` | The mechanic the agent works on and its newest clip, for the idle screen |
 //! | `GET /api/clips/N.log` | A clip as its full log from power-on |
@@ -1061,8 +1061,9 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         // screen.js reads the controls as the public page does:
         // controls.js (which imports the shell's key table) on
         // gp_controls.wasm (docs/controls.md). Without these routes its
-        // script doesn't load at all and the page stays on LOADING.
-        ("GET" | "HEAD", "/controls.js" | "/shell-keys.js") => {
+        // script doesn't load at all and the page stays on LOADING. It
+        // plays a theme's scenes with scene-play.js, the model's own.
+        ("GET" | "HEAD", "/controls.js" | "/shell-keys.js" | "/scene-play.js") => {
             let dir = crate::repo::page_files(&s.repo, "scripts/web/page");
             Ok(Response::bytes(
                 "text/javascript; charset=utf-8",
@@ -8615,14 +8616,15 @@ pub(crate) mod tests {
 
     /// The screen page reads its controls as the public page does: the
     /// public page's controls.js and the shell's key table, and
-    /// gp_controls.wasm from beside the player, or its absence in words.
+    /// gp_controls.wasm from beside the player, or its absence in words;
+    /// and plays a theme's scenes with the model's scene-play.js.
     #[test]
     fn the_screen_page_gets_the_shared_controls() {
         let d = tempfile::tempdir().unwrap();
         let mut srv = server(d.path());
         let scripts = d.path().join("repo/scripts/web/page");
         fs::create_dir_all(&scripts).unwrap();
-        for f in ["controls.js", "shell-keys.js"] {
+        for f in ["controls.js", "shell-keys.js", "scene-play.js"] {
             fs::write(scripts.join(f), format!("the page's {f}")).unwrap();
             let (s, kind, body) = call(&srv, "GET", &format!("/{f}"), None);
             assert_eq!(
@@ -8731,6 +8733,33 @@ pub(crate) mod tests {
         match std::process::Command::new("node")
             .arg("--test")
             .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
+    /// A theme's scenes on every page a person plays the model on
+    /// (scripts/web/page/scene-modes.test.mjs and scene-play.test.mjs):
+    /// the screen page's MODEL ONLY starts them by their rules and shows
+    /// their frames, its other modes never do, and every way preview.js
+    /// runs and every page that opens it says whether scenes play there.
+    /// On 2026-12-08 the screen page, where the owner plays, gave the
+    /// module no rules at all and no credits rolled. Skipped where there
+    /// is no node.
+    #[test]
+    fn every_page_a_person_plays_on_plays_a_themes_scenes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(dir.join("scene-modes.test.mjs"))
+            .arg(dir.join("scene-play.test.mjs"))
             .output()
         {
             Ok(o) => assert!(
