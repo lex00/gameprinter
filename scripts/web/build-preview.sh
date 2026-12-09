@@ -152,7 +152,7 @@ else
 fi
 # The page and the scripts preview.js imports (crates/gp-cli/src/mechanic.rs,
 # PAGE_SCRIPTS, lists the same).
-for f in index.html preview.css preview.js level.js shell-keys.js controls.js storage.js storage-wit.js module-host.js module-worker.js resample.js scene-play.js; do
+for f in index.html preview.css preview.js level.js shell-keys.js controls.js storage.js storage-wit.js module-host.js module-worker.js resample.js scene-play.js theme-files.js; do
   cp "$repo/scripts/web/page/$f" "$out/" || exit 2
 done
 echo "gp_web.wasm $(wc -c < "$out/gp_web.wasm" | tr -d ' ') bytes, gp_board.wasm $(wc -c < "$out/gp_board.wasm" | tr -d ' ') bytes"

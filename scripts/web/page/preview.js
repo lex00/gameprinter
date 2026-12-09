@@ -101,6 +101,7 @@ import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, expo
 import { LAYOUTS, openControls } from "./controls.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
+import { artFiles } from "./theme-files.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2115,8 +2116,9 @@ async function main() {
     const artText = look?.art ? await load(look.src(look.art)).then((r) => r.text()) : null;
     // The art files: each picture the rules name that the look holds
     // (some names are the build's own pictures), read before the module
-    // says which of them it numbers.
-    const named = new Set(artText?.split(/\s+/).filter((w) => /\.(png|jpe?g|webp)$/i.test(w)));
+    // says which of them it numbers. Names in comment lines aren't asked
+    // for (theme-files.js).
+    const named = artFiles(artText);
     // A room's pieces (`stage_piece NAME FILE W H`) aren't read here: a
     // room that draws one reads it when the room is first painted.
     const pieces = new Set();

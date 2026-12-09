@@ -99,6 +99,7 @@ pub(crate) const PAGE_SCRIPTS: &[&str] = &[
     "module-worker.js",
     "resample.js",
     "scene-play.js",
+    "theme-files.js",
 ];
 
 /// The gameprinter checkout the preview is built from and its page
