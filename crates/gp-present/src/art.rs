@@ -419,6 +419,13 @@ pub struct WithFigure {
     /// of him, not 12, so each way is a line of its own. None: the figure's
     /// bodies are counted.
     pub at: Vec<Option<i64>>,
+    /// By picture: for one written `NAME*N+DX+DY` (each with its sign), the
+    /// y its bodies are counted at as well, DY below the body the rule
+    /// draws on, exactly, where `at` alone takes any within 16 up or down:
+    /// the bands of one drink stand 2 apart, so a band tells by this which
+    /// of them it is (one with a band 6 below it is not among the lowest
+    /// three). None: within 16.
+    pub at_y: Vec<Option<i64>>,
     /// By picture: its group. Pictures written joined by `&` (one word)
     /// are a group that holds only when every one of them does; the rule
     /// holds when any group does. A drink's bands at a guest's right hold
@@ -430,9 +437,10 @@ pub struct WithFigure {
 
 /// A `#+ with` rule's picture as the look holds it: its number, the count
 /// of bodies that must show it (0 for a plain name, one is enough) and the
-/// x they are counted at ([`WithFigure::at`]), and its group
-/// ([`WithFigure::group`]).
-type Counted = (u32, u32, Option<i64>, u32);
+/// x they are counted at ([`WithFigure::at`]), its group
+/// ([`WithFigure::group`]), and the y they are counted at
+/// ([`WithFigure::at_y`]).
+type Counted = (u32, u32, Option<i64>, u32, Option<i64>);
 
 /// An `#+ on` rule as the look holds it: its level pictures, its `x=`
 /// range, and the rule.
@@ -944,6 +952,7 @@ impl ArtRules {
                 };
                 let mut counts = Vec::new();
                 let mut at = Vec::new();
+                let mut at_y = Vec::new();
                 let mut group = Vec::new();
                 let mut plain = Vec::new();
                 for (g, p) in pictures
@@ -957,9 +966,21 @@ impl ArtRules {
                     group.push(g);
                     match p.rsplit_once('*') {
                         Some((name, n)) => {
-                            let (n, dx) = match n.find(['+', '-']) {
-                                Some(k) => (&n[..k], Some(n[k..].parse::<i64>().map_err(|_| ())?)),
-                                None => (n, None),
+                            // `N`, `N+DX` or `N+DX+DY`, each offset signed.
+                            let (n, dx, dy) = match n.find(['+', '-']) {
+                                Some(k) => {
+                                    let off = &n[k..];
+                                    let int = |w: &str| w.parse::<i64>().map_err(|_| ());
+                                    match off[1..].find(['+', '-']) {
+                                        Some(j) => (
+                                            &n[..k],
+                                            Some(int(&off[..=j])?),
+                                            Some(int(&off[j + 1..])?),
+                                        ),
+                                        None => (&n[..k], Some(int(off)?), None),
+                                    }
+                                }
+                                None => (n, None, None),
                             };
                             let n: u32 = n.parse().map_err(|_| ())?;
                             if n == 0 || name.is_empty() {
@@ -968,11 +989,13 @@ impl ArtRules {
                             plain.push(name);
                             counts.push(n);
                             at.push(dx);
+                            at_y.push(dy);
                         }
                         None => {
                             plain.push(p);
                             counts.push(0);
                             at.push(None);
+                            at_y.push(None);
                         }
                     }
                 }
@@ -980,6 +1003,7 @@ impl ArtRules {
                     pictures: names(&plain),
                     counts,
                     at,
+                    at_y,
                     group,
                     rule,
                 });
@@ -1644,9 +1668,10 @@ impl Art {
                 .zip(&o.counts)
                 .zip(&o.at)
                 .zip(&o.group)
+                .zip(&o.at_y)
                 // One the build hasn't got shows on no body (u32::MAX): it
                 // never holds, and its group with it.
-                .map(|(((b, n), at), g)| (pic(b).unwrap_or(u32::MAX), *n, *at, *g))
+                .map(|((((b, n), at), g), y)| (pic(b).unwrap_or(u32::MAX), *n, *at, *g, *y))
                 .collect();
             match (&o.rule, held(&o.rule)) {
                 (OnRule::Also(a), _) => with_also[i as usize].push((with, also_at(a))),
@@ -1916,7 +1941,7 @@ impl Art {
     fn figure_shows(s: &Scene, i: usize, pics: &[Counted]) -> bool {
         let f = s.figure_of(i);
         let me = s.bodies.get(i).copied().flatten();
-        let holds = |&(p, n, at, _): &Counted| {
+        let holds = |&(p, n, at, _, at_y): &Counted| {
             let on = s
                 .bodies
                 .iter()
@@ -1927,7 +1952,13 @@ impl Art {
                         return false;
                     }
                     match (at, me) {
-                        (Some(dx), Some(m)) => d.x == m.x + dx && (d.y - m.y).abs() <= 16,
+                        (Some(dx), Some(m)) => {
+                            d.x == m.x + dx
+                                && match at_y {
+                                    Some(dy) => d.y == m.y + dy,
+                                    None => (d.y - m.y).abs() <= 16,
+                                }
+                        }
                         (Some(_), None) => false,
                         (None, _) => *j == i || s.figure_of(*j) == f,
                     }
