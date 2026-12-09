@@ -83,7 +83,8 @@ fn cut_of(run: &Path, cell: &str, sha: &str) -> Option<Cut> {
 /// can't reach through other cleared pixels, ground the figure shuts in,
 /// in yellow.
 pub(crate) fn cut_picture(run: &Path, cell: &str, img: &Rgba) -> Rgba {
-    let g = crate::theme_fit::clear_ground(img, Some(sent(run, cell)));
+    let own = crate::theme_fit::own_colours(run, cell);
+    let g = crate::theme_fit::clear_ground(img, Some(sent(run, cell)), &own);
     let (w, h) = (img.width, img.height);
     if (g.img.width, g.img.height) != (w, h) {
         return g.img;

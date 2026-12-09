@@ -921,6 +921,12 @@ pub struct Paste {
     /// character each time, whatever the pose's frame kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<[u8; 3]>,
+    /// The character's own colours, those of the originals of his poses
+    /// (`theme_fit::own_colours`): a pocket of the ground the model lit or
+    /// shaded is cleared by the ground's hue only when they are all far
+    /// from it (GitHub issue 237). [`paste_of`] reads them each time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<[u8; 3]>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -970,6 +976,7 @@ pub fn paste_of(run: &Path, cell: &str) -> Option<Paste> {
         p.figure = true;
     }
     p.ground = gp_mcp::layers::ground_of(run, cell);
+    p.own = crate::theme_fit::own_colours(run, cell);
     Some(p)
 }
 
@@ -1353,6 +1360,7 @@ impl Manifest {
                 fit_to: None,
                 figure: false,
                 ground: None,
+                own: Vec::new(),
             }),
             credits: 2,
             slots: vec![c.slot.clone()],
@@ -1432,7 +1440,7 @@ fn paste_locked(cell: &Path, p: &Paste) -> Result<()> {
     // pockets where they were.
     let raw = Rgba::load(cell).map_err(|e| anyhow!("{}: {e}", cell.display()))?;
     let sent = p.ground.unwrap_or(gp_mcp::layers::GROUNDS[0].1);
-    let cleared = crate::theme_fit::clear_ground(&raw, Some(sent));
+    let cleared = crate::theme_fit::clear_ground(&raw, Some(sent), &p.own);
     let mut img = cleared.img;
     // The soft edge the model paints between the figure and its ground, a
     // mix of the two (owner 2026-11-30: white and pink specks along the
@@ -5535,6 +5543,7 @@ mod tests {
                 fit_to: None,
                 figure: false,
                 ground: None,
+                own: Vec::new(),
             },
         )
         .unwrap();
@@ -5599,6 +5608,7 @@ mod tests {
                     fit_to: None,
                     figure: false,
                     ground: sent,
+                    own: Vec::new(),
                 },
             )
             .unwrap();
@@ -5627,6 +5637,7 @@ mod tests {
             fit_to: None,
             figure: false,
             ground: None,
+            own: Vec::new(),
         };
         assert!(!serde_json::to_string(&p).unwrap().contains("ground"));
     }
@@ -5660,6 +5671,7 @@ mod tests {
                             fit_to: None,
                             figure: false,
                             ground: None,
+                            own: Vec::new(),
                         },
                     )
                     .unwrap();

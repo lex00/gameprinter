@@ -76,7 +76,8 @@ const LARGE_LEAST: usize = 64;
 impl Cut {
     pub(crate) fn of(run: &Path, cell: &str, candidate: &Rgba) -> Self {
         let sent = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
-        let g = crate::theme_fit::clear_ground(candidate, Some(sent));
+        let own = crate::theme_fit::own_colours(run, cell);
+        let g = crate::theme_fit::clear_ground(candidate, Some(sent), &own);
         Cut {
             ground: g.ground,
             figure: g.figure,

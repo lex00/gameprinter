@@ -2911,6 +2911,7 @@ pub(crate) mod tests {
                     fit_to: Some(fit_to),
                     figure: true,
                     ground: None,
+                    own: Vec::new(),
                 },
             )
             .unwrap();

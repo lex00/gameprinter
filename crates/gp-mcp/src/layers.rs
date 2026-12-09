@@ -90,12 +90,7 @@ pub fn ground_rgb(name: &str) -> Option<[u8; 3]> {
 /// colours): the one whose nearest pen is farthest, by the sum of the
 /// channels' differences. Magenta when there are no pens.
 pub fn farthest_ground(pens: &[[u8; 3]]) -> &'static str {
-    let far = |g: [u8; 3]| {
-        pens.iter()
-            .map(|p| (0..3).map(|i| u32::from(p[i].abs_diff(g[i]))).sum::<u32>())
-            .min()
-            .unwrap_or(u32::MAX)
-    };
+    let far = |g: [u8; 3]| nearest_pen(pens, g);
     let mut best = GROUNDS[0];
     for g in GROUNDS {
         if far(g.1) > far(best.1) {
@@ -103,6 +98,21 @@ pub fn farthest_ground(pens: &[[u8; 3]]) -> &'static str {
         }
     }
     best.0
+}
+
+/// How far two colours are apart as [`farthest_ground`] measures it: the
+/// sum of the channels' differences.
+pub fn pen_distance(a: [u8; 3], b: [u8; 3]) -> u32 {
+    (0..3).map(|i| u32::from(a[i].abs_diff(b[i]))).sum()
+}
+
+/// How far the nearest of `pens` is from `c` ([`pen_distance`]); the
+/// largest u32 when there are no pens.
+pub fn nearest_pen(pens: &[[u8; 3]], c: [u8; 3]) -> u32 {
+    pens.iter()
+        .map(|p| pen_distance(*p, c))
+        .min()
+        .unwrap_or(u32::MAX)
 }
 
 /// The text for a pose's own earlier picture sent as `@own`, for a theme
