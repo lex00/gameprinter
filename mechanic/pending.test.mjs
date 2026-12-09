@@ -73,7 +73,7 @@ test("the count line says what waits, and says when nothing does", () => {
 });
 
 test("a group's head names the character and his bank, or the other pictures", () => {
-  assert.match(groupHead(reply.groups[0]), /^GUEST · BANK 2 · 2 POSES · NEWEST \d\d:\d\d$/);
+  assert.match(groupHead(reply.groups[0], reply.groups[0].newest_ms), /^GUEST · BANK 2 · 2 POSES · NEWEST \d\d:\d\d$/);
   assert.equal(groupHead(reply.groups[1]), "ROOM PIECES AND OTHER PICTURES · 1 OTHER PICTURE");
   assert.equal(groupHead({ kind: "character", name: "", poses: [{}] }), "POSES OF NO CHARACTER · 1 POSE");
   assert.equal(groupKey(reply.groups[0]), "character:guest");
@@ -190,7 +190,9 @@ test("APPROVE names its picture, the page, and the picture it saw approved", () 
 });
 
 test("a round sent back in chat carries the owner's words, a remade pose the words it answers", () => {
-  const g = groupParts(judgedReply, "alook");
+  // "Now" is the send-back's own time, so the line reads its hour and
+  // minute alone in any time zone and on any day the test is run.
+  const g = groupParts(judgedReply, "alook", Date.UTC(2026, 11, 8, 19, 24));
   assert.match(g.poses[0].rounds[0].sentBack, /^SENT BACK \d\d:\d\d ON THE PAGE: "his hat"$/);
   assert.equal(g.poses[0].rounds[1].sentBack, null);
   assert.match(g.poses[1].before, /^MADE AGAIN AFTER YOU SENT IT BACK .*IN CHAT: "too dark"$/);
@@ -250,7 +252,7 @@ const takenOffReply = {
 };
 
 test("an approval taken off is sent back with the owner's why and no APPROVE, and the strip says so", () => {
-  const g = groupParts(takenOffReply, "alook");
+  const g = groupParts(takenOffReply, "alook", Date.UTC(2026, 11, 8, 21, 0));
   const [w02, w03] = g.poses;
   assert.equal(w02.why, "ITS APPROVAL WAS TAKEN OFF");
   assert.match(w02.rounds[0].sentBack, /^APPROVAL TAKEN OFF \d\d:\d\d IN CHAT: "the earlier picture reads better"$/);

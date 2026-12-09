@@ -154,7 +154,7 @@ export function notBuiltOldWords(reason, old, id) {
 /** A judged pose or element in the folded strip: its label, when and where
  *  it was approved (or its approval taken off), and whether it is entered
  *  and landed. */
-export function judgedParts(j) {
+export function judgedParts(j, now = Date.now()) {
   if (j.kept) {
     const down = (j.turned_down ?? []).map((p) => `R${p.round}`).join(", ");
     const state = j.what === "element" ? "WRITTEN INTO THE GAMES REPO'S RECORD: YOUR AGENT COMMITS IT"
@@ -164,7 +164,7 @@ export function judgedParts(j) {
     return {
       label: j.label,
       picture: j.picture,
-      said: `KEPT APPROVED ${saidWords(j)}${j.words ? `: "${j.words}"` : ""} · TURNED DOWN ${down}`,
+      said: `KEPT APPROVED ${saidWords(j, now)}${j.words ? `: "${j.words}"` : ""} · TURNED DOWN ${down}`,
       state,
       landed: j.landed === true,
       takenOff: false,
@@ -180,7 +180,7 @@ export function judgedParts(j) {
     return {
       label: j.label,
       picture: j.picture,
-      said: `APPROVAL TAKEN OFF ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
+      said: `APPROVAL TAKEN OFF ${saidWords(j, now)}${j.words ? `: "${j.words}"` : ""}`,
       state,
       landed: j.landed === true,
       takenOff: true,
@@ -198,11 +198,11 @@ export function judgedParts(j) {
   // again first, then the taking off and its why (GitHub issue 244:
   // "...; 18:42" did not say what 18:42 was).
   const off = j.taken_off_before;
-  const before = off ? ` · ITS APPROVAL WAS TAKEN OFF BEFORE, ${saidWords(off)}${off.words ? `: "${off.words}"` : ""}` : "";
+  const before = off ? ` · ITS APPROVAL WAS TAKEN OFF BEFORE, ${saidWords(off, now)}${off.words ? `: "${off.words}"` : ""}` : "";
   return {
     label: j.label,
     picture: j.picture,
-    said: `APPROVED${off ? " AGAIN" : ""} ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}${before}`,
+    said: `APPROVED${off ? " AGAIN" : ""} ${saidWords(j, now)}${j.words ? `: "${j.words}"` : ""}${before}`,
     state,
     landed: j.landed === true,
     takenOff: false,
@@ -292,15 +292,15 @@ export function groupKey(g) {
 
 /** A send-back's words on its picture: "SENT BACK 19:24 ON THE PAGE: ...",
  *  or "APPROVAL TAKEN OFF 19:24 IN CHAT: ..." for an approval taken off. */
-function sentBackOf(s) {
+function sentBackOf(s, now) {
   if (!s) return null;
-  return `${s.taken_off ? "APPROVAL TAKEN OFF" : "SENT BACK"} ${saidWords(s)}${s.words ? `: "${s.words}"` : ""}`;
+  return `${s.taken_off ? "APPROVAL TAKEN OFF" : "SENT BACK"} ${saidWords(s, now)}${s.words ? `: "${s.words}"` : ""}`;
 }
 
 /** What a remade pose's newest round answers. */
-function beforeOf(s) {
+function beforeOf(s, now) {
   if (!s) return null;
-  return `${s.taken_off ? "MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF" : "MADE AGAIN AFTER YOU SENT IT BACK"} ${saidWords(s)}: "${s.words}"`;
+  return `${s.taken_off ? "MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF" : "MADE AGAIN AFTER YOU SENT IT BACK"} ${saidWords(s, now)}: "${s.words}"`;
 }
 
 /**
@@ -308,14 +308,15 @@ function beforeOf(s) {
  * each pose with its link to the editor, its original, its waiting rounds
  * (label, picture, whether it is there, the cut's words and picture when
  * large) and the approved picture; each element the same with its built
- * output; and the character's approved poses beside it.
+ * output; and the character's approved poses beside it. Times say their
+ * day when it is not `now`'s.
  */
-export function groupParts(g, theme) {
+export function groupParts(g, theme, now = Date.now()) {
   const keepRoute = `api/pending/keep-approved?look=${encodeURIComponent(theme)}`;
   const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture } : null;
   return {
     key: groupKey(g),
-    head: groupHead(g),
+    head: groupHead(g, now),
     poses: (g.poses ?? []).map((p) => ({
       cell: p.cell,
       why: whyWords(p.why),
@@ -328,18 +329,18 @@ export function groupParts(g, theme) {
         sha256: i.sha256,
         picture: i.picture,
         there: i.there !== false,
-        made: stamp(i.made_ms),
+        made: stamp(i.made_ms, now),
         outline: typeof i.outline === "number" ? `OUTLINE ${i.outline.toFixed(2)}` : "",
         cut: cutWords(i.cut) ? { words: cutWords(i.cut), picture: i.cut.picture ?? null } : null,
-        sentBack: sentBackOf(i.sent_back),
+        sentBack: sentBackOf(i.sent_back, now),
         // The picture whose approval the owner took off: no APPROVE on it.
         takenOff: i.sent_back?.taken_off === true,
-        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
+        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
       keep: p.why === "remade" && p.approved?.sha256 ? keepRoute : null,
-      before: beforeOf(p.sent_back_before),
+      before: beforeOf(p.sent_back_before, now),
     })),
     elements: (g.elements ?? []).map((e) => ({
       id: e.id,
@@ -352,18 +353,18 @@ export function groupParts(g, theme) {
         picture: i.picture,
         built: i.built,
         there: i.there !== false,
-        made: stamp(i.made_ms),
-        sentBack: sentBackOf(i.sent_back),
-        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
+        made: stamp(i.made_ms, now),
+        sentBack: sentBackOf(i.sent_back, now),
+        approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
         notBuilt: notBuiltWords(i.not_built, i.not_built_old),
         notBuiltOld: notBuiltOldWords(i.not_built, i.not_built_old, e.id),
       })),
       approved: approvedOf(e.approved, e.id),
       seenApproved: e.approved?.sha256 ?? null,
       keep: e.why === "remade" && e.approved?.sha256 ? keepRoute : null,
-      before: e.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(e.sent_back_before)}: "${e.sent_back_before.words}"` : null,
+      before: e.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(e.sent_back_before, now)}: "${e.sent_back_before.words}"` : null,
     })),
-    judged: g.judged?.length ? { head: judgedHead(g.judged), items: g.judged.map(judgedParts) } : null,
+    judged: g.judged?.length ? { head: judgedHead(g.judged), items: g.judged.map((j) => judgedParts(j, now)) } : null,
     context: g.kind === "elements" || !(g.context ?? []).length ? null : {
       head: `${(g.name || "his").toUpperCase()}'S APPROVED POSES`,
       poses: g.context.map((c) => ({ cell: c.cell, picture: c.picture, editor: poseAddress(theme, c.cell) })),
