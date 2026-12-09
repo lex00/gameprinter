@@ -132,6 +132,12 @@ pub(crate) struct Judged {
     /// and `landed` says the source's copy of a pose's record has it too.
     #[serde(skip_serializing_if = "is_false")]
     pub kept: bool,
+    /// An approval entered again after the owner's approval was taken off,
+    /// with no verdict line of its own (the pose editor's APPROVE and `gp
+    /// theme pose approve` keep none): the taking off it undid, when, where
+    /// and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_off_before: Option<Said>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub turned_down: Vec<theme_verdicts::Picture>,
 }
@@ -515,6 +521,7 @@ fn kept_judged(
                 round: round_of(s),
             })
             .collect(),
+        taken_off_before: None,
     }
 }
 
@@ -617,6 +624,57 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                         taken_off: off,
                         kept: false,
                         turned_down: Vec::new(),
+                        taken_off_before: None,
+                    },
+                ));
+            }
+        }
+        // An approval taken off, then entered again with no verdict line
+        // (the pose editor's APPROVE, or gp theme pose approve): the strip
+        // says it was approved again and keeps the taking off it undid, its
+        // why with it. Last Call's W02 and W03 on 2026-12-08 were taken off
+        // at 18:41, approved again in the pose editor at 18:42, and listed
+        // nowhere, so the owner's why was lost from the page.
+        if r.approved
+            && let Some(v) = said
+                .iter()
+                .rev()
+                .find(|v| matches!(v.kind, Kind::Approved | Kind::Unapproved))
+            && v.kind == Kind::Unapproved
+            && r.approved_ms > v.at_ms
+        {
+            let landed = source
+                .as_ref()
+                .map(|s| pose::read(s, &cell).is_some_and(|x| x.approved && x.picked == r.picked));
+            if shown(landed, r.approved_ms) {
+                let round = all
+                    .iter()
+                    .find(|c| c.sha256 == r.picked)
+                    .map_or(0, |c| c.round);
+                judged.push((
+                    character.clone(),
+                    Judged {
+                        of: cell.clone(),
+                        what: "pose",
+                        label: format!("{cell} R{round}"),
+                        round,
+                        sha256: r.picked.clone(),
+                        at_ms: r.approved_ms,
+                        by: String::new(),
+                        words: String::new(),
+                        entered: true,
+                        landed,
+                        not_written: Vec::new(),
+                        patch: String::new(),
+                        taken_off: false,
+                        kept: false,
+                        turned_down: Vec::new(),
+                        taken_off_before: Some(Said {
+                            at_ms: v.at_ms,
+                            words: v.words.clone(),
+                            by: v.by.clone(),
+                            taken_off: true,
+                        }),
                     },
                 ));
             }
@@ -821,6 +879,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     taken_off: false,
                     kept: false,
                     turned_down: Vec::new(),
+                    taken_off_before: None,
                 });
             }
             if r.approved.is_some() {
@@ -1084,12 +1143,14 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
     t
 }
 
-/// Where and when a verdict was given: `on the page 2026-12-08 19:24 UTC`.
+/// Where and when a verdict was given: `on the page 2026-12-08 19:24 UTC`;
+/// just when, for a place nobody said.
 fn said(s: &Said) -> String {
     let at = when(s.at_ms);
     match s.by.as_str() {
         "page" => format!("on the page {at}"),
         "chat" => format!("in chat {at}"),
+        "" => at,
         by => format!("by {by} {at}"),
     }
 }
@@ -1161,8 +1222,15 @@ fn judged_line(j: &Judged) -> String {
             "entered (no games checkout was found to say if it is landed)".to_owned()
         }
     };
+    let again = j.taken_off_before.as_ref().map_or(String::new(), |off| {
+        format!(
+            " again, after its approval was taken off {}{}",
+            said(off),
+            quoted(&off.words)
+        )
+    });
     let mut t = format!(
-        "{} approved {when}{}, {state}  {}",
+        "{} approved{again} {when}{}, {state}  {}",
         j.label,
         quoted(&j.words),
         j.sha256
@@ -1952,11 +2020,78 @@ pub(crate) mod tests {
             [b2.as_str()]
         );
         assert!(b.sent_back_before.as_ref().unwrap().taken_off);
-        // Approved again: the table is cleared and the pose leaves.
+        // Approved again in the pose editor (no verdict line): the table is
+        // cleared and the pose leaves the waiting rounds, and the strip
+        // lists it approved again with the taking off and its why, as Last
+        // Call's W02 and W03 were on 2026-12-08 and listed nowhere.
         pose::approve(&run, "B1", Some(&b2)).unwrap();
-        let p = list_at(&run, Some(&src), 4500);
+        let at = pose::read(&run, "B1").unwrap().approved_ms;
+        let p = list_at(&run, Some(&src), at + 500);
         assert!(p.groups[0].poses.iter().all(|x| x.cell != "B1"));
+        let again: Vec<&Judged> = p.groups[0].judged.iter().filter(|j| j.of == "B1").collect();
+        assert_eq!(again.len(), 1, "{again:?}");
+        let j = again[0];
+        assert_eq!(
+            (j.label.as_str(), j.taken_off, j.entered, j.landed, j.at_ms),
+            ("B1 R2", false, true, Some(false), at)
+        );
+        let off = j.taken_off_before.as_ref().unwrap();
+        assert_eq!(
+            (off.words.as_str(), off.by.as_str(), off.at_ms),
+            ("too dark", "chat", 3000)
+        );
+        let vt = verdicts_text(&p, "agame", "alook");
+        assert!(
+            vt.contains("approved, not landed yet (1):\n  B1 R2 approved again, after its approval was taken off in chat 1970-01-01 00:00 UTC: \"too dark\""),
+            "{vt}"
+        );
+        assert_eq!(p.counts()["approved_not_landed"], json!(1));
+        // Landed in the source with that picture: shown a day, then gone.
+        record(&source, "B1", "guest", Some((&b2, at)));
+        let p = list_at(&run, Some(&src), at + 500);
+        let j = p.groups[0].judged.iter().find(|j| j.of == "B1").unwrap();
+        assert_eq!(j.landed, Some(true));
+        let p = list_at(&run, Some(&src), at + LANDED_SHOWN_MS + 1);
         assert!(p.groups[0].judged.iter().all(|j| j.of != "B1"));
+        // Taken off again: the newer taking off is what the strip says.
+        pose::unapprove(
+            &run,
+            "B1",
+            pose::TakenOff {
+                by: "owner".into(),
+                given: "chat".into(),
+                at: "2026-12-08".into(),
+                at_ms: at + 1000,
+                why: "no after all".into(),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        append(
+            &run,
+            &Verdict {
+                at_ms: at + 1000,
+                kind: Kind::Unapproved,
+                cell: "B1".into(),
+                element: String::new(),
+                pictures: vec![Picture {
+                    sha256: b2.clone(),
+                    round: 2,
+                }],
+                words: "no after all".into(),
+                by: "chat".into(),
+                not_written: Vec::new(),
+                patch: String::new(),
+                kept: None,
+            },
+        )
+        .unwrap();
+        let p = list_at(&run, Some(&src), at + 1500);
+        let b = p.groups[0].poses.iter().find(|x| x.cell == "B1").unwrap();
+        assert_eq!(b.why, Why::TakenOff);
+        let j = p.groups[0].judged.iter().find(|j| j.of == "B1").unwrap();
+        assert!(j.taken_off && j.taken_off_before.is_none() && j.words == "no after all");
     }
 
     /// An element's candidate its steps could not build says why, in the

@@ -181,10 +181,14 @@ export function judgedParts(j) {
   else if (j.landed === true) state = "LANDED IN THE GAMES REPO";
   else if (j.landed === false) state = "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS";
   else state = "ENTERED; NO GAMES REPO WAS FOUND TO SAY IF IT IS LANDED";
+  // Approved again after the approval was taken off, with no verdict line
+  // (the pose editor's APPROVE): the taking off and its why stay in view.
+  const off = j.taken_off_before;
+  const again = off ? ` AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF ${saidWords(off)}${off.words ? `: "${off.words}"` : ""};` : "";
   return {
     label: j.label,
     picture: j.picture,
-    said: `APPROVED ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
+    said: `APPROVED${again} ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
     state,
     landed: j.landed === true,
     takenOff: false,

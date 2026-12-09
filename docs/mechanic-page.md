@@ -1614,7 +1614,10 @@ that approval, which has one. A round made later carries MADE AGAIN AFTER
 ITS APPROVAL WAS TAKEN OFF. The JUDGED strip lists it with APPROVAL TAKEN
 OFF, the time and the why, and TAKEN OFF IN THE GAMES REPO TOO or NOT
 LANDED YET: YOUR AGENT LANDS IT AND COMMITS; its head counts the approvals
-taken off apart (JUDGED: 3 APPROVED · 1 APPROVAL TAKEN OFF).
+taken off apart (JUDGED: 3 APPROVED · 1 APPROVAL TAKEN OFF). A pose
+approved again after that in the pose editor, which keeps no verdict, is
+listed as APPROVED AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF with when and
+the why, then when it was approved again, so the why stays in view.
 
 A pose or an element approved, with rounds made since its approval that
 wait (MADE AGAIN SINCE ITS APPROVAL), has KEEP APPROVED in its head: the

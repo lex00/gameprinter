@@ -273,6 +273,18 @@ test("an approval taken off is sent back with the owner's why and no APPROVE, an
   assert.equal(judgedHead([{ taken_off: true, entered: true, landed: true }]), "JUDGED: 0 APPROVED · 1 APPROVAL TAKEN OFF");
 });
 
+test("a pose approved again in the editor after its approval was taken off keeps the taking off and its why in the strip", () => {
+  // Last Call's W02 and W03, 2026-12-08: taken off in chat at 18:41,
+  // approved again in the pose editor at 18:42, with no verdict line.
+  const j = { of: "W02", what: "pose", label: "W02 R3", round: 3, sha256: SHA("c"), at_ms: 9, by: "", entered: true, landed: false,
+    taken_off_before: { at_ms: 8, by: "chat", words: "the earlier picture", taken_off: true } };
+  const parts = judgedParts(j);
+  assert.match(parts.said, /^APPROVED AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF \d\d:\d\d IN CHAT: "the earlier picture"; \d\d:\d\d$/);
+  assert.equal(parts.state, "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS");
+  assert.equal(parts.takenOff, false);
+  assert.equal(judgedHead([j]), "JUDGED: 1 APPROVED · 1 NOT LANDED YET");
+});
+
 // KEEP APPROVED: the owner's answer "keep what is approved" on a pose or an
 // element approved with rounds made since that nobody judged (break-burst R2,
 // 2026-12-08), and an element's round that can't be built.
