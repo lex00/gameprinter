@@ -203,6 +203,18 @@ pub const OWN_APART: u32 = 255;
 /// blends into the figure round a pocket.
 const TINT_NEAR: u32 = 2;
 const TINT_LEAD: u8 = 12;
+/// A model asked for soft shadows also casts the figure's shadow on the
+/// ground, a darker shade of it beside the figure (the 2026-12-09 pick of a
+/// blue guest sent on green: 3,140 pixels of green from 57 to 135 bright
+/// under his legs, which the fit drew as a green strip under him). For a
+/// figure with no colour near the ground ([`OWN_APART`]), a patch of the
+/// ground's hue ([`HUE_NEAR`], [`HUE_SAT`]), at any brightness, joined to
+/// the ground the flood cleared, goes when each of its pixels is nearer
+/// the ground's colour darkened to its own brightness than any of the
+/// figure's colours, and the patch is thick: it holds a square
+/// [`SHADOW_CORE`] pixels each way from one of its pixels. The rim along the
+/// outline, a pixel or three wide, stays the caller's.
+const SHADOW_CORE: u32 = 3;
 
 /// A made picture with its ground cleared ([`clear_ground`]), and what was
 /// cleared.
@@ -239,7 +251,8 @@ pub struct Grounded {
 ///    ([`POCKET_NEAR`]).
 /// 5. When `own` is far from `sent` ([`OWN_APART`]), a pocket the model lit
 ///    or shaded is cleared too, by the ground's hue ([`HUE_NEAR`]), and the
-///    pixels beside it lose the ground's tint ([`TINT_LEAD`]).
+///    pixels beside it lose the ground's tint ([`TINT_LEAD`]), and so is
+///    the shadow the figure casts on the ground ([`SHADOW_CORE`]).
 ///
 /// Only step 5 goes by hue, and only for a figure with no colour near the
 /// ground, so a pink or purple figure on magenta keeps its pinks, a green
@@ -375,6 +388,47 @@ pub fn clear_ground(img: &Rgba, sent: Option<[u8; 3]>, own: &[[u8; 3]]) -> Groun
             for (x, y) in patch {
                 gone[at(x, y)] = true;
                 pocket[at(x, y)] = true;
+            }
+        }
+        // The figure's shadow cast on the ground: thick patches of the
+        // ground's hue, darker, beside the cleared ground.
+        let shade = |c: [u8; 3]| {
+            let k = f64::from(c.iter().copied().max().unwrap_or(0))
+                / f64::from(bg.iter().copied().max().unwrap_or(0).max(1));
+            bg.map(|v| (f64::from(v) * k).round().min(255.0) as u8)
+        };
+        let cast: Vec<bool> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let p = img.get(x, y);
+                let c = [p[0], p[1], p[2]];
+                !gone[at(x, y)]
+                    && hue_of(c).is_some_and(|(h, sat, _)| {
+                        hue_apart(h, hue.0) <= HUE_NEAR && sat >= HUE_SAT
+                    })
+                    && pen_distance(c, shade(c)) < nearest_pen(own, c)
+            })
+            .collect();
+        let core = |x: u32, y: u32| {
+            x >= SHADOW_CORE
+                && y >= SHADOW_CORE
+                && x + SHADOW_CORE < w
+                && y + SHADOW_CORE < h
+                && (y - SHADOW_CORE..=y + SHADOW_CORE)
+                    .all(|ny| (x - SHADOW_CORE..=x + SHADOW_CORE).all(|nx| cast[at(nx, ny)]))
+        };
+        for patch in joined(w, h, &cast) {
+            let open = patch.iter().any(|(x, y)| {
+                let (x, y) = (*x, *y);
+                (x > 0 && flooded[at(x - 1, y)])
+                    || (x + 1 < w && flooded[at(x + 1, y)])
+                    || (y > 0 && flooded[at(x, y - 1)])
+                    || (y + 1 < h && flooded[at(x, y + 1)])
+            });
+            if open && patch.iter().any(|(x, y)| core(*x, *y)) {
+                for (x, y) in patch {
+                    gone[at(x, y)] = true;
+                }
             }
         }
         // The ground's tint off the figure round each pocket.
@@ -1399,6 +1453,49 @@ mod tests {
         let got = clear_ground(&img, Some([0, 255, 255]), &far);
         assert_eq!(solid(&got.img, (20, 20), (10, 6)), 60);
         assert_eq!(clear_ground(&img, Some([0, 255, 0]), &far).pockets, 60 + 36);
+    }
+
+    /// The shadow a model casts under a figure on the ground it was sent
+    /// on, darker than the ground and of its hue, joined to it: cleared
+    /// for a figure with no colour near the ground, dark as it is, where
+    /// the drawn picture kept it as a strip under his feet. The rim along
+    /// his outline, one pixel of the ground's shade, stays the caller's; a
+    /// figure with a green of his own keeps the shadow, as he keeps every
+    /// green.
+    #[test]
+    fn the_figures_shadow_on_the_ground_goes_and_the_rim_stays() {
+        const GROUND: [u8; 4] = [69, 216, 57, 255];
+        const DARK: [u8; 4] = [20, 100, 30, 255];
+        const SOFT: [u8; 4] = [40, 150, 45, 255];
+        const RIM: [u8; 4] = [45, 130, 50, 255];
+        const BLUE: [u8; 4] = [30, 50, 170, 255];
+        let mut img = Rgba::new(64, 64);
+        img.pixels.fill(GROUND);
+        fill(&mut img, (10, 10), (30, 30), [10, 10, 40, 255]);
+        fill(&mut img, (11, 11), (28, 28), BLUE);
+        // The shadow under him, darker in its middle, and the rim.
+        fill(&mut img, (16, 40), (36, 10), SOFT);
+        fill(&mut img, (20, 41), (26, 6), DARK);
+        fill(&mut img, (10, 9), (30, 1), RIM);
+        let blue = [[0, 0, 0], [30, 50, 170], [255, 255, 255]];
+        let got = clear_ground(&img, Some([0, 255, 0]), &blue);
+        assert_eq!(got.ground, Some([69, 216, 57]));
+        assert_eq!(solid(&got.img, (16, 40), (36, 10)), 0);
+        assert_eq!(solid(&got.img, (10, 10), (30, 30)), 30 * 30);
+        assert_eq!(solid(&got.img, (10, 9), (30, 1)), 30);
+        assert_eq!(got.pockets, 0);
+        // A figure with a green of his own, or of colours not known.
+        let green = [[0, 0, 0], [0, 146, 0], [30, 50, 170]];
+        for own in [&green[..], &[]] {
+            let got = clear_ground(&img, Some([0, 255, 0]), own);
+            assert_eq!(solid(&got.img, (16, 40), (36, 10)), 36 * 10, "{own:?}");
+        }
+        // A strip of the shade three pixels high is a rim, not a shadow.
+        let mut thin = img.clone();
+        fill(&mut thin, (16, 40), (36, 10), GROUND);
+        fill(&mut thin, (16, 40), (36, 3), SOFT);
+        let got = clear_ground(&thin, Some([0, 255, 0]), &blue);
+        assert_eq!(solid(&got.img, (16, 40), (36, 3)), 36 * 3);
     }
 
     /// A character's own colours are those of every original of his
