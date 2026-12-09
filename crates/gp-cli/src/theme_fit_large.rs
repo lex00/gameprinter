@@ -1478,6 +1478,40 @@ fn by_name<'a, T>(map: &'a BTreeMap<String, T>, name: &str) -> Option<&'a T> {
         .or_else(|| gp_look::board::split_banked(name).and_then(|(base, _)| map.get(base)))
 }
 
+/// Why a fit leaves game picture `out_name` (the name it would write,
+/// banked) as the theme draws it, or None when it fits it: art.txt draws
+/// it from a file of the theme's own, not the fit's `fit_file` (placed by
+/// hand, or a script's picture, row
+/// theme-fit-only-redraws-hand-placed-picture), or from `fit_file` with no
+/// `cell` line of made-from.txt naming it (a script's recolour or cut
+/// written under the fit's name, `placed`) in a fit of every pose
+/// (`whole_fit`, no --only). A fit with --only, as APPROVE and `gp theme
+/// refit` run it, fits the latter: an approval is the owner's word on the
+/// pose's pictures and wins over a recolour (GitHub issue 239).
+fn kept_as_own(
+    rules: &gp_present::art::ArtRules,
+    out_name: &str,
+    fit_file: &str,
+    whole_fit: bool,
+    fitted_before: &BTreeSet<String>,
+    cell: &str,
+) -> Option<String> {
+    let own = rules.pics.iter().find(|p| {
+        p.build == out_name
+            && (p.art.art != fit_file || (whole_fit && !fitted_before.contains(out_name)))
+    })?;
+    Some(if own.art.art == fit_file {
+        format!(
+            "art.txt draws it from {fit_file}, which no `cell` line of made-from.txt names (placed by hand or by a script): a fit with no --only keeps it; `--only {cell}` fits it"
+        )
+    } else {
+        format!(
+            "art.txt draws it from {}, a file of the theme's own, not the fit's {fit_file}, so the approved picture changes nothing the game draws there",
+            own.art.art
+        )
+    })
+}
+
 /// A file name for a game picture's art: its name without `.png`, kept to
 /// letters, digits, `-` and `_` (the fit writes a banked picture's `@` as
 /// `-bank`: `sprite-cab-4d@2` is `art/sprite-cab-4d-bank2.png`).
@@ -2377,25 +2411,17 @@ fn fit_large_locked(
                     // script's recolours, and nothing said so).
                     let fit_file = art_file(&out_name.replace('@', "-bank"));
                     let mut piece_only = false;
-                    if let Some(own) = rules.pics.iter().find(|p| {
-                        p.build == out_name
-                            && (p.art.art != fit_file
-                                || (only.is_empty() && !fitted_before.contains(&out_name)))
-                    }) {
+                    if let Some(why) = kept_as_own(
+                        &rules,
+                        &out_name,
+                        &fit_file,
+                        only.is_empty(),
+                        &fitted_before,
+                        &c.cell,
+                    ) {
                         if !drawn.contains_key(&out_name) {
                             kept_own += 1;
                         }
-                        let why = if own.art.art == fit_file {
-                            format!(
-                                "art.txt draws it from {fit_file}, which no `cell` line of made-from.txt names (placed by hand or by a script): a fit with no --only keeps it; `--only {}` fits it",
-                                c.cell
-                            )
-                        } else {
-                            format!(
-                                "art.txt draws it from {}, a file of the theme's own, not the fit's {fit_file}",
-                                own.art.art
-                            )
-                        };
                         // The fit's own file of the part, left by an
                         // earlier fit and drawn by no line now, is still
                         // this pose's fitted part: written again below,
@@ -2565,6 +2591,43 @@ fn fit_large_locked(
             let size = c.size;
             let mut line = format!("cell {} {}", s.id, c.cell);
             for (name, frame) in &names {
+                // A picture the theme draws from a file of its own stays,
+                // as a part's does above: Last Call draws its tap from
+                // art/obj/tap-09.png, a script's picture that goes with
+                // the pulled frames tap-06 and tap-03, and an approval of
+                // AV02 (sprite-tap-09) put the fit's `pic` line in the
+                // page's copy while the landed patch kept the theme's, so
+                // the page drew the new tap standing and the old one
+                // pulled (GitHub issue 231). The fit's own file, left by
+                // an earlier fit and drawn by no line, is written again,
+                // as a part's is, for a record that may read it.
+                let out_name = banked(name);
+                let fit_file = art_file(&out_name.replace('@', "-bank"));
+                let mut piece_only = false;
+                if let Some(why) = kept_as_own(
+                    &rules,
+                    &out_name,
+                    &fit_file,
+                    only.is_empty(),
+                    &fitted_before,
+                    &c.cell,
+                ) {
+                    if !drawn.contains_key(&out_name) {
+                        kept_own += 1;
+                    }
+                    // Said either way: what the game draws there is the
+                    // theme's own file, so the approval changes nothing
+                    // on screen (the approve command warns of it).
+                    if !drawn.contains_key(&out_name) {
+                        not_written.push((c.cell.clone(), out_name.clone(), why));
+                    }
+                    piece_only = !drawn_files.contains(&fit_file)
+                        && theme.join(&fit_file).is_file()
+                        && !pieces.contains_key(&fit_file);
+                    if !piece_only {
+                        continue;
+                    }
+                }
                 let body = body_of(local.as_ref(), slot, name, *frame);
                 let Some(pic) = place(&src, box_at, f64::from(s.scale), size, scale, body, 0)
                 else {
@@ -2576,6 +2639,9 @@ fn fit_large_locked(
                     Some((r, rb)) => match_colors(&pic, r, *rb),
                     None => pic,
                 };
+                // A file only is in no report and no frame check.
+                let mut quiet = Fits::default();
+                let fits = if piece_only { &mut quiet } else { &mut fits };
                 let pic = fits.fit(
                     by,
                     pic,
@@ -2614,6 +2680,10 @@ fn fit_large_locked(
                     Some(l) => l.finish(pic),
                     None => pic,
                 };
+                if piece_only {
+                    pieces.insert(fit_file, pic);
+                    continue;
+                }
                 drawn.insert(
                     banked(name),
                     Drawn {
@@ -2626,7 +2696,10 @@ fn fit_large_locked(
                 );
                 let _ = write!(line, " {}", banked(name));
             }
-            record.push(line);
+            // A cell line names what it gave, as a figure's does.
+            if line.split_whitespace().count() > 3 {
+                record.push(line);
+            }
         }
     }
     // A whole picture is never fitted: a stage is built from pieces by

@@ -828,3 +828,94 @@ fn a_recolour_under_the_fits_file_is_fitted_and_a_picture_of_the_themes_own_is_s
     );
     assert_eq!(o.json["not_written"][0]["cell"], "A02", "{}", o.json);
 }
+
+/// GitHub issue 231. A pose drawn whole (no parts) whose picture the theme
+/// draws from a file of its own, as Last Call draws its tap's
+/// sprite-tap-09 from art/obj/tap-09.png: a fit with --only, as an
+/// approval runs it, keeps the theme's `pic` line and file and says the
+/// picture was not written and why, as a part's fit does. The fit's own
+/// file, left by an earlier fit and drawn by no line, is written again as
+/// a file only, and the picture is still said not written: the game draws
+/// the theme's own file there.
+#[test]
+fn a_whole_pictures_fit_keeps_the_themes_own_file_and_line() {
+    let w = world();
+    let game = w._d.path().join("games").join(GAME);
+    let sheets = w.run.join("sheets");
+    let mpath = sheets.join(SHEETS_FILE);
+    let mut m: Manifest = serde_json::from_str(&fs::read_to_string(&mpath).unwrap()).unwrap();
+    let mut whole = m.sheets[0].cells[0].clone();
+    whole.cell = "A03".into();
+    whole.parts.clear();
+    whole.frames = vec![0];
+    whole.pictures = vec![vec!["sprite-thing-08".into()]];
+    m.sheets[0].cells.push(whole);
+    fs::write(&mpath, serde_json::to_string(&m).unwrap()).unwrap();
+    let tdir = w.theme.join("theme");
+    let fit = |tdir: &Path| {
+        crate::theme_fit_large::fit_large(
+            &game,
+            &sheets,
+            tdir.parent().unwrap(),
+            Some(1),
+            None,
+            crate::theme_fit_large::FitBy::default(),
+            None,
+            &["A03".to_owned()],
+            None,
+            None,
+            None,
+            &w.paths,
+        )
+        .unwrap()
+    };
+    let art_before = fs::read_to_string(tdir.join("art.txt")).unwrap();
+    let own = fs::read(tdir.join("art/obj/thing.png")).unwrap();
+    let o = fit(&tdir);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    let art = fs::read_to_string(tdir.join("art.txt")).unwrap();
+    assert!(
+        art.lines()
+            .any(|l| l == "pic sprite-thing-08 art/obj/thing.png 32 32 0 0"),
+        "{art}"
+    );
+    assert!(!art.contains("art/sprite-thing-08.png"), "{art}");
+    assert_eq!(art, art_before);
+    assert_eq!(fs::read(tdir.join("art/obj/thing.png")).unwrap(), own);
+    assert!(!tdir.join("art/sprite-thing-08.png").exists());
+    assert_eq!(o.json["not_written"][0]["cell"], "A03", "{}", o.json);
+    assert_eq!(o.json["not_written"][0]["picture"], "sprite-thing-08");
+    let why = o.json["not_written"][0]["why"].as_str().unwrap();
+    assert!(
+        why.contains("art.txt draws it from art/obj/thing.png, a file of the theme's own")
+            && why.contains("changes nothing the game draws there"),
+        "{why}"
+    );
+    let rec = fs::read_to_string(tdir.join(MADE_FROM)).unwrap();
+    assert!(
+        !rec.lines().any(|l| l.starts_with("cell sheet-01 A03")),
+        "{rec}"
+    );
+
+    // The fit's own file, there and drawn by no line, is written again.
+    let mut stale = Rgba::new(32, 32);
+    stale.pixels.fill([1, 2, 3, 255]);
+    fs::write(tdir.join("art/sprite-thing-08.png"), stale.png()).unwrap();
+    let o = fit(&tdir);
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(
+        fs::read_to_string(tdir.join("art.txt")).unwrap(),
+        art_before
+    );
+    assert_ne!(
+        Rgba::load(&tdir.join("art/sprite-thing-08.png"))
+            .unwrap()
+            .get(0, 0),
+        [1, 2, 3, 255]
+    );
+    assert_eq!(
+        o.json["not_written"][0]["picture"], "sprite-thing-08",
+        "{}",
+        o.json
+    );
+}
