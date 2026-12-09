@@ -1721,12 +1721,11 @@ high = { slot = "codes", column = 1 }
         assert!(cut("screen_0200", false, None).is_err());
 
         // The command takes a screen and its box, or pictures and -o.
-        use clap::Parser;
         crate::steps::root().clone().debug_assert();
         let parse = |a: &[&str]| {
             let mut v = vec!["gp", "theme", "look", "piece", "--game", "rooftop"];
             v.extend_from_slice(a);
-            crate::Cli::try_parse_from(v).is_ok()
+            crate::steps::parse(v).is_ok()
         };
         let screen_box = ["--screen", "screen_0100", "--box", "160,110,128x36"];
         assert!(parse(&screen_box));

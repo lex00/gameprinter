@@ -958,12 +958,11 @@ mod tests {
 
     #[test]
     fn the_fetch_hint_is_a_command_gp_takes() {
-        use clap::Parser as _;
         let hint = fetch_hint(Path::new("/my/roms"));
         let args: Vec<&str> = hint.split(' ').collect();
         assert_eq!(args[..3], ["gp", "game", "fetch"]);
         assert!(hint.ends_with("--rom-dir /my/roms"), "{hint}");
-        if let Err(e) = crate::Cli::try_parse_from(&args) {
+        if let Err(e) = crate::steps::parse(&args) {
             panic!("{hint}: {e}");
         }
     }

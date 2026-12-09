@@ -59,6 +59,25 @@ pub(crate) fn root() -> &'static clap::Command {
     })
 }
 
+/// `args` read as gp's command line, as `crate::Cli::try_parse_from` reads
+/// them, but against [`root`], the tree built once on a deep thread. A
+/// test that called `try_parse_from` built the whole tree again on its
+/// own thread, 2 MB of stack: in a debug build the derive's
+/// `augment_subcommands` of `gp`, `gp theme` and `gp theme look` take
+/// about 640, 780 and 340 KB of it, and on 2026-12-09
+/// theme_board::tests::a_box_of_a_screen_is_cut_into_a_small_piece
+/// overflowed its stack there.
+#[cfg(test)]
+pub(crate) fn parse<I, T>(args: I) -> Result<crate::Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::FromArgMatches as _;
+    let mut m = root().clone().try_get_matches_from(args)?;
+    crate::Cli::from_arg_matches_mut(&mut m)
+}
+
 /// The gp commands a step's command line runs: each `gp` in it followed
 /// by the longest path of words that is one of gp's commands with no
 /// subcommands of its own. "gp mechanic show GAME ROW, then gp mechanic

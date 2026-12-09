@@ -4819,9 +4819,8 @@ mod tests {
         let c = run(&check(&theme, &src, Some("tiles"), true), &p).unwrap();
         assert_eq!(c.json["counts"]["adopted"], 2);
 
-        use clap::Parser as _;
         let base = ["gp", "theme", "element", "adopt", "mosshop", "hilltop"];
-        let with = |more: &[&str]| crate::Cli::try_parse_from(base.iter().chain(more));
+        let with = |more: &[&str]| crate::steps::parse(base.iter().chain(more));
         assert!(with(&["--plan", "plan.json"]).is_ok());
         assert!(with(&["--plan", "plan.json", "--write", "--src", "s"]).is_ok());
         assert!(with(&["art/cup.png", "--class", "item", "--note", "A cup."]).is_ok());
@@ -5259,9 +5258,8 @@ mod tests {
     /// a plan with and without --why, and never a plan beside an id.
     #[test]
     fn keep_takes_ids_or_a_plan_and_never_both() {
-        use clap::Parser as _;
         let base = ["gp", "theme", "element", "keep", "mosshop", "hilltop"];
-        let with = |more: &[&str]| crate::Cli::try_parse_from(base.iter().chain(more));
+        let with = |more: &[&str]| crate::steps::parse(base.iter().chain(more));
         assert!(with(&["wall", "rug", "--why", "They stay.", "--write"]).is_ok());
         assert!(with(&["wall", "--why", "x", "--by", "lead", "--at", "2026-12-02"]).is_ok());
         assert!(with(&["--plan", "plan.json", "--why", "x", "--write"]).is_ok());

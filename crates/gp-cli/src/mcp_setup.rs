@@ -506,17 +506,16 @@ mod tests {
 
     #[test]
     fn gp_mcp_setup_parses() {
-        use clap::Parser as _;
         for a in [
             vec!["gp", "mcp", "setup"],
             vec!["gp", "mcp", "setup", "--harness", "codex", "--write"],
             vec!["gp", "mcp", "--repo", "x"],
         ] {
-            if let Err(e) = crate::Cli::try_parse_from(&a) {
+            if let Err(e) = crate::steps::parse(&a) {
                 panic!("{a:?}: {e}");
             }
         }
         let alone = ["gp", "mcp", "setup", "--write"];
-        assert!(crate::Cli::try_parse_from(alone).is_err());
+        assert!(crate::steps::parse(alone).is_err());
     }
 }

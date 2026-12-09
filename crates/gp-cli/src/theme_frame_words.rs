@@ -732,9 +732,8 @@ poses = ["walking left", "tipping a hat", "standing still"]
     /// and --clear don't go together.
     #[test]
     fn the_frame_command_takes_set_or_clear() {
-        use clap::Parser as _;
         let base = ["gp", "theme", "words", "frame", "rooftop", "4d@1"];
-        let with = |more: &[&str]| crate::Cli::try_parse_from(base.iter().chain(more));
+        let with = |more: &[&str]| crate::steps::parse(base.iter().chain(more));
         assert!(with(&["--character", "the tall one", "--set", "wincing"]).is_ok());
         assert!(with(&["--clear", "--slot", "entity.guest"]).is_ok());
         assert!(with(&[]).is_ok());

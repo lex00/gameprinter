@@ -1542,7 +1542,6 @@ mod tests {
     /// with nothing written, and a row the quest log has is left as it is.
     #[test]
     fn a_new_row_takes_its_measure() {
-        use clap::Parser as _;
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         let game = d.path().join("games/rooftop");
@@ -1634,7 +1633,7 @@ mod tests {
             let mut a = vec!["gp", "mechanic", "propose", "rooftop", "x", "--what", "w"];
             a.extend(["--from", "f"]);
             a.extend(more);
-            crate::Cli::try_parse_from(a)
+            crate::steps::parse(a)
         };
         assert!(cmd(&["--measure-needed", "a test"]).is_ok());
         assert!(cmd(&["--target", "level 1 sprites at least 1"]).is_ok());
