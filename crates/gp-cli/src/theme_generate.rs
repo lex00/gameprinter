@@ -3699,8 +3699,10 @@ fn turn(img: &Rgba, deg: u32) -> Rgba {
 }
 
 /// How much of a piece's outline an enhanced frame keeps: both made solid
-/// where they aren't their flat backdrop (the piece's exact magenta; the
-/// frame's keyed as `gp theme fit` keys it), shrunk to the piece's game
+/// where they aren't their flat backdrop (the piece's exact magenta, or the
+/// ground it was sent on, [`piece_ground`]; the frame's keyed as `gp theme
+/// fit` keys it on magenta, and on another ground as the paste cuts it,
+/// `theme_fit::clear_ground`), shrunk to the piece's game
 /// size (a cell solid when half its area is), and their overlap over their
 /// union. With whether that is at least `least`. With `within` (a pose's
 /// figure box as shares of the piece, [`figure_region`]) only the cells
@@ -3712,7 +3714,13 @@ fn outline_match(
     within: Option<[f64; 4]>,
 ) -> Option<(f64, bool)> {
     let p = Rgba::load(piece).ok()?;
-    let f = crate::theme_fit::clear_background(&Rgba::load(frame).ok()?);
+    let ground = piece_ground(&p);
+    let f = Rgba::load(frame).ok()?;
+    let f = if ground == [255, 0, 255] {
+        crate::theme_fit::clear_background(&f)
+    } else {
+        crate::theme_fit::clear_ground(&f, Some(ground), &[]).img
+    };
     // The piece is the game's sprite enlarged k times; find k by its
     // runs of equal pixels is fragile, so shrink both to a fixed grid.
     let (gw, gh) = (p.width.min(64), p.height.min(64));
@@ -3748,7 +3756,9 @@ fn outline_match(
         }
         out
     };
-    let a = grid(&p, &|c| c[3] >= 128 && c[..3] != [255, 0, 255]);
+    let a = grid(&p, &|c| {
+        c[3] >= 128 && c[..3] != [255, 0, 255] && c[..3] != ground
+    });
     let b = grid(&f, &|c| c[3] >= 128);
     let both = a.iter().zip(&b).filter(|(x, y)| **x && **y).count();
     let either = a.iter().zip(&b).filter(|(x, y)| **x || **y).count();
@@ -3757,6 +3767,31 @@ fn outline_match(
     }
     let share = both as f64 / either as f64;
     Some((share, share >= least))
+}
+
+/// The flat ground a piece was sent on: the commonest colour of its edge
+/// when that is one of the grounds a character may be sent on
+/// (`gp_mcp::layers::GROUNDS`), else magenta. A piece sent on green
+/// (`NAME.ground.png`) has an opaque green ground, which scored as figure
+/// put every candidate of such a character at 0.51 to 0.64.
+fn piece_ground(p: &Rgba) -> [u8; 3] {
+    let (w, h) = (p.width, p.height);
+    let mut count: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+    for (x, y) in (0..w)
+        .flat_map(|x| [(x, 0), (x, h.saturating_sub(1))])
+        .chain((0..h).flat_map(|y| [(0, y), (w.saturating_sub(1), y)]))
+    {
+        let c = p.get(x, y);
+        if c[3] >= 128 {
+            *count.entry([c[0], c[1], c[2]]).or_default() += 1;
+        }
+    }
+    count
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(c, _)| c)
+        .filter(|c| gp_mcp::layers::GROUNDS.iter().any(|(_, g)| g == c))
+        .unwrap_or([255, 0, 255])
 }
 
 /// Now, as seconds since 1970, for a record.
@@ -5916,6 +5951,54 @@ mod tests {
         assert!(all < 0.8 && !ok, "{all}");
         let (inside, ok) = outline_match(&pf, &ff, 0.85, Some(own)).unwrap();
         assert!(inside > 0.99 && ok, "{inside}");
+    }
+
+    /// A piece sent on green (`NAME.ground.png`) has an opaque green
+    /// ground: the score is the figure's against the candidate's, the
+    /// candidate cut on the green it was painted in, as on magenta.
+    #[test]
+    fn a_candidate_on_green_is_scored_against_the_figure_not_the_ground() {
+        let d = tempfile::tempdir().unwrap();
+        let on = |ground: [u8; 4], fig: [u8; 4], at: (u32, u32)| {
+            let mut img = Rgba::new(64, 128);
+            img.pixels.fill(ground);
+            for y in at.1..at.1 + 80 {
+                for x in at.0..at.0 + 32 {
+                    img.set(x, y, fig);
+                }
+            }
+            img
+        };
+        let (pf, ff, gf) = (
+            d.path().join("piece.ground.png"),
+            d.path().join("frame.png"),
+            d.path().join("piece.png"),
+        );
+        let brown = [109, 36, 0, 255];
+        fs::write(&pf, on([0, 255, 0, 255], brown, (16, 40)).png()).unwrap();
+        fs::write(&gf, on([255, 0, 255, 255], brown, (16, 40)).png()).unwrap();
+        // The model's own shade of green, the figure where the original's
+        // is: the whole match.
+        fs::write(
+            &ff,
+            on([63, 220, 33, 255], [140, 70, 30, 255], (16, 40)).png(),
+        )
+        .unwrap();
+        let (share, ok) = outline_match(&pf, &ff, 0.85, None).unwrap();
+        assert!(share > 0.99 && ok, "{share}");
+        assert_eq!(outline_match(&gf, &ff, 0.85, None).unwrap().0, share);
+        // Half the figure is half the match, not the ground's share.
+        let mut half = on([63, 220, 33, 255], [140, 70, 30, 255], (16, 40));
+        for y in 80..120 {
+            for x in 16..48 {
+                half.set(x, y, [63, 220, 33, 255]);
+            }
+        }
+        fs::write(&ff, half.png()).unwrap();
+        let (share, ok) = outline_match(&pf, &ff, 0.85, None).unwrap();
+        assert!((0.45..0.55).contains(&share) && !ok, "{share}");
+        assert_eq!(piece_ground(&Rgba::load(&pf).unwrap()), [0, 255, 0]);
+        assert_eq!(piece_ground(&Rgba::load(&gf).unwrap()), [255, 0, 255]);
     }
 
     #[test]
