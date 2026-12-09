@@ -2761,22 +2761,30 @@ async function main() {
   // for keyboard and gamepad play only. The game holds as it does under
   // the settings screen: no step, no time owed, and the same game frame
   // when the scene is over. False when the look has no such scene.
-  const startScene = (name) => {
+  // `byRule`: started by its `#+ scene_when` rule, with the player's
+  // hands still on the game, so no key or button ends it for its first
+  // SCENE_CALM_MS (a build of scene-play.js without it: none).
+  const startScene = (name, byRule = false) => {
     const s = scenesPlay ? lookScenes.find((x) => x.name === name) : null;
     if (!s) return false;
     // Its own pictures, read behind the game's picture.
     s.pics.forEach(needArt);
-    scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), buttons());
+    scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), buttons(), byRule ? (scenePlayer.SCENE_CALM_MS ?? 0) : 0);
     t.scene = name;
     if (s.title) sh?.say(`${s.title}: any button goes back to the game`);
     return true;
   };
   const endScene = () => {
+    const held = scenePlay?.mask ?? 0;
     scenePlay = null;
     t.scene = null;
-    // The button that ended it isn't the game's, nor the screen's.
+    // The keys pressed for it aren't the screen's or the shell's. The
+    // game's button that ended it is the game's, as it is pressed: a coin
+    // or a start pressed during credits the attract mode played counts
+    // as it would in the attract. A button held since the scene started,
+    // or pressed in its calm, stays kept from the game until let go.
     pressed.splice(0);
-    mask = buttons();
+    mask = buttons() & held;
   };
   // One frame of the browser while a scene plays: true when the scene
   // was painted, or the game's picture held for it, in the game's place.
@@ -2898,7 +2906,7 @@ async function main() {
       // the next frame of the browser, and no further game frame runs.
       if (sceneStarts) {
         const due = p.sceneDue();
-        if (due && startScene(due)) {
+        if (due && startScene(due, true)) {
           acc = 0;
           break;
         }

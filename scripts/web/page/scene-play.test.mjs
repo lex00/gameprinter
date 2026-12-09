@@ -5,7 +5,7 @@
 // button, but never on one held since it started.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SCENE_WAIT_MS, startScene, stepScene } from "./scene-play.js";
+import { SCENE_CALM_MS, SCENE_WAIT_MS, startScene, stepScene } from "./scene-play.js";
 
 // A whole number of milliseconds, so the sums here are exact.
 const TICK = 16;
@@ -69,4 +69,31 @@ test("a button held as the scene starts ends nothing until pressed again", () =>
   stepScene(again, input({ held: 0b1000 }));
   stepScene(again, input({ held: 0 }));
   assert.equal(stepScene(again, input({ held: 0b1000 })), "end");
+});
+
+test("a scene its rule started ends on nothing in its calm, counted from its first frame", () => {
+  // The round's button is being mashed as the scene starts: down, up,
+  // down, and keys too, while it waits for its pictures and after.
+  let ready = false;
+  const s = startScene("credits", [5], 1000, 0b1000000, SCENE_CALM_MS);
+  assert.equal(stepScene(s, input({ now: 1016, held: 0b1000000, keys: 1, ready: () => ready })), "wait");
+  assert.equal(stepScene(s, input({ now: 1032, held: 0, keys: 2, ready: () => ready })), "wait");
+  ready = true;
+  assert.equal(stepScene(s, input({ now: 1500, held: 0b1000000, keys: 1 })), "draw");
+  assert.equal(s.frame, 0);
+  assert.equal(stepScene(s, input({ now: 1500 + SCENE_CALM_MS - 16, held: 0b0000100, keys: 1 })), "draw");
+  // After the calm: a button pressed in it and still down ends nothing...
+  assert.equal(stepScene(s, input({ now: 1500 + SCENE_CALM_MS, held: 0b0000100 })), "draw");
+  assert.equal(stepScene(s, input({ now: 1516 + SCENE_CALM_MS, held: 0 })), "draw");
+  // ...and a press after it ends the scene, a key or a button.
+  assert.equal(stepScene(s, input({ now: 1532 + SCENE_CALM_MS, keys: 1 })), "end");
+  const b = startScene("credits", [], 0, 0, SCENE_CALM_MS);
+  stepScene(b, input({ now: 0 }));
+  assert.equal(stepScene(b, input({ now: SCENE_CALM_MS, held: 0b0000001 })), "end");
+});
+
+test("a scene chosen on the settings screen has no calm", () => {
+  const s = startScene("credits", [], 0, 0);
+  assert.equal(stepScene(s, input({ now: 0 })), "draw");
+  assert.equal(stepScene(s, input({ now: 16, keys: 1 })), "end");
 });

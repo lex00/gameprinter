@@ -412,7 +412,7 @@ The rules name it, `#+ scene NAME FILE`, and the file is text in the theme folde
 
 The `still`, `cycle`, `figure` and `slide` lines are layers, painted in the order of their lines with the first at the back, and the roll is painted over them all. A letter of the roll is the theme's picture of the game's letter: the plain `pic` line named `letter-C` for a letter or digit `C`, or `letter-xHHH` with the character's code in hex for any other (`letter-x03a` is the colon), the names a board gives its text's letters. A space is a gap one letter wide. A theme can word a roll only with the letters it draws.
 
-The scene ends when the last line of its roll has left the top of the screen (or its `hold` is over), or on any button.
+The scene ends when the last line of its roll has left the top of the screen (or its `hold` is over), or on any button; one its `#+ scene_when` rule started ends on no button in its first 2 seconds. Its frames are game frames, at the game's own rate (Tapper's 30 a second, Donkey Kong's 60).
 
 The backing is a box behind each block, not one panel down the roll's column: on a trial over a painted room the panel dimmed a third of the picture and the figures beside the text for the whole scene, where the boxes leave the picture and the figures clear between blocks. A figure the text passes over is under the box while it passes. There are no groups of layers, no motion but a slide's straight line, and no figure at a size between whole multiples (a `cycle` takes any box).
 

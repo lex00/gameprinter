@@ -469,8 +469,18 @@ mechanic page ever sees one.
 - It ends when the module has no more frames (the roll's last line has
   left the top, or its `before` frames have passed with no text) or on
   any key or button. A button held as it started ends nothing until it is
-  let go and pressed again, and the button that ended it is kept from the
-  game until let go.
+  let go and pressed again. A scene its `#+ scene_when` rule started has
+  a calm: while it waits for its pictures and for 2 seconds from its
+  first frame painted (`SCENE_CALM_MS`) no key or button ends it, the
+  keys pressed then are dropped, and a button pressed then ends nothing
+  until let go and pressed again, since the player's hands are still on
+  the game as it gets there (on 2026-12-08 the owner won Last Call's last
+  bonus round on a gamepad and its credits were over on their first
+  frames). A scene chosen on the settings screen has none. The game's
+  button that ended a scene is the game's from the next frame, so a coin
+  or a start pressed during credits the attract mode played counts; a
+  button held since the scene started, or pressed in its calm, is kept
+  from the game until let go.
 
 `scene-play.js` holds the clock and the buttons (`startScene`,
 `stepScene`), and `scene-play.test.mjs` runs it under Node. A build of the
