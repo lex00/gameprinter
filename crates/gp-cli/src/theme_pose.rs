@@ -402,13 +402,17 @@ pub enum PoseCmd {
         rom: Option<PathBuf>,
     },
     /// Make every pose of one new character of a theme, one paid call a
-    /// pose. The rule: every pose sends the original and its outline
-    /// (`@orig`, `@outline`) and nothing else, and the character's words
-    /// keep his poses one character. A reference picture is only for a
-    /// pose that needs one: --look CELL, given when the owner asks for it,
-    /// sends that pose's picture as `@look` with every pose of the spec
-    /// (its picked picture, else its newest candidate). It is never the
-    /// default.
+    /// pose. Every pose sends the original and its outline (`@orig`,
+    /// `@outline`), and the character's words keep his poses one
+    /// character. A third picture, `@look`, goes with a pose when the
+    /// character keeps a look (a --look-first run, or gp theme pose hint
+    /// --keep, keeps one) or when --look CELL names a pose: that pose's
+    /// picture (its picked picture, else its newest candidate), or, where
+    /// the theme's `look_sheet` is on, a hint sheet made from it. With no
+    /// look kept and no --look, a pose sends `@orig` and `@outline` alone.
+    /// A --look-first run makes its first pose with `@orig` and `@outline`
+    /// alone, keeps its picture as the look, and sends that look with
+    /// every other pose of the spec.
     /// SPEC is a JSON file, one object of cells: {"CELL": {"pose": "Pose
     /// and expression, as in @orig: ...", "extra": "...", "game_draws":
     /// "...", "off": ["..."], "scene": "...", "hint": "..."}}. Only `pose`
