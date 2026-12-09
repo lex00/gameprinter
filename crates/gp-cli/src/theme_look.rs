@@ -3071,6 +3071,10 @@ fn made_from(
             }
             // How fit fitted the pictures, no source of its own.
             ["fit", "model" | "outline", ..] => continue,
+            // A part another pose owns, which this pose's fit left
+            // (`kept NAME (A01's; A02 shares it)`): its source is the
+            // owner's `cell` line.
+            ["kept", _, ..] => continue,
             // The tools that made it, for the ship check (ship::made_with).
             [w, ..] if *w == ship::MADE_WITH => continue,
             ["cell", sheet, cell, names @ ..] if !names.is_empty() => {
@@ -3081,7 +3085,7 @@ fn made_from(
             }
             ["placed" | "hand", names @ ..] if !names.is_empty() => (names, From::Hand),
             _ => {
-                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...`, `fit model|outline NAME...` or `made-with TOOL...`");
+                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...`, `fit model|outline NAME...`, `kept NAME (...)` or `made-with TOOL...`");
                 continue;
             }
         };
@@ -3138,12 +3142,13 @@ fn made_from(
         );
         return;
     };
-    let manifest = Some(match home {
+    let sheets_json = match home {
         Some(h) => crate::theme_fit_large::sheets_path(&sl, h),
         None => PathBuf::from(&sl),
-    })
-    .filter(|p| p.is_file())
-    .and_then(|p| crate::theme_sheet::Manifest::load(p.parent()?).ok());
+    };
+    let manifest = Some(sheets_json.clone())
+        .filter(|p| p.is_file())
+        .and_then(|p| crate::theme_sheet::Manifest::load(p.parent()?).ok());
     let Some(m) = manifest else {
         r.add(Group::Kit, Level::Note, Some(&rel), None, format!("{cells} pictures from the sheets' cells and {hand} placed by other means; the sheets.json it names ({sl}) isn't on this machine, so the check can't hold each cell to the game pictures it stands for there"));
         return;
@@ -3186,6 +3191,67 @@ fn made_from(
                 ));
             }
             Some(_) => {}
+        }
+    }
+    // An approved pose whose pictures no `cell` line names: its fit wrote
+    // none of them, or what it wrote was put down by other means since
+    // (GitHub issue 239: six poses' parts kept as placed by a recolour
+    // script, never written by their approvals, and nothing said so).
+    let fitted = |name: &str| {
+        from.iter().any(|(n, (_, s))| {
+            matches!(s, From::Cell(..))
+                && (n == name || n.rsplit_once('@').is_some_and(|(plain, _)| plain == name))
+        })
+    };
+    let run = sheets_json
+        .parent()
+        .filter(|d| d.file_name().is_some_and(|n| n == "sheets"))
+        .and_then(Path::parent);
+    if let Some(run) = run {
+        let mut unfitted: Vec<String> = Vec::new();
+        for c in m.sheets.iter().flat_map(|x| x.cells.iter()) {
+            if !gp_mcp::pose::approved(run, &c.cell) {
+                continue;
+            }
+            // A one-picture cell names its pictures; a figure of parts
+            // names each part's (in its bank, `NAME@K`).
+            let mut names: Vec<&String> = c
+                .pictures
+                .iter()
+                .flatten()
+                .chain(c.parts.iter().map(|p| &p.picture))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            let missing: Vec<String> = names
+                .into_iter()
+                .filter(|n| !fitted(n))
+                .map(|n| match from.get(n.as_str()) {
+                    Some((_, From::Hand)) => format!("{n} (placed)"),
+                    Some((_, From::Picture(id))) => format!("{n} (picture {id})"),
+                    _ => format!("{n} (not in {MADE_FROM})"),
+                })
+                .collect();
+            if !missing.is_empty() {
+                unfitted.push(format!("{} {}", c.cell, missing.join(", ")));
+            }
+        }
+        if !unfitted.is_empty() {
+            let n = unfitted.len();
+            let shown: Vec<String> = unfitted.into_iter().take(8).collect();
+            r.add(
+                Group::Kit,
+                Level::Warning,
+                Some(&rel),
+                None,
+                format!(
+                    "{n} approved pose{} with pictures no `cell` line names, so the theme may not draw what was approved for {}: {}{}. `gp theme refit GAME THEME --only CELL` fits them from the approved pictures and says why one it leaves is left",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "it" } else { "them" },
+                    shown.join("; "),
+                    if n > shown.len() { "; ..." } else { "" }
+                ),
+            );
         }
     }
     if wrong.is_empty() {
@@ -5449,6 +5515,11 @@ mod tests {
         );
         let r = check(Some(&good));
         assert!(problems_of(&r).is_empty(), "{:?}", problems_of(&r));
+        // The fit's `kept` line for a part another pose owns is read.
+        let r = check(Some(&format!(
+            "{good}kept frame-0-0.png (B01's; B02 shares it)\n"
+        )));
+        assert!(problems_of(&r).is_empty(), "{:?}", problems_of(&r));
         // Paired in another order: each picture shows another frame's pose.
         let swapped = format!(
             "gp-made-from 1\nsheets {}\ncell sheet-01 B02 frame-0-0.png\ncell sheet-01 B01 frame-1-0.png\n",
@@ -5460,6 +5531,58 @@ mod tests {
             "{:?}",
             problems_of(&r)
         );
+        // GitHub issue 239: an approved pose whose picture no `cell` line
+        // names is warned of; one that has its line, and a pose not
+        // approved, are not.
+        // B03 is a figure of two parts in bank 1, named by its parts.
+        let mut m = m;
+        let mut fig = cell("B03", "frame-0-0.png");
+        fig["pictures"] = serde_json::json!([]);
+        fig["parts"] = serde_json::json!([{"at": [0, 0], "picture": "frame-0-0.png@1"}, {"at": [8, 0], "picture": "frame-1-0.png@1"}]);
+        m["sheets"][0]["cells"].as_array_mut().unwrap().push(fig);
+        let run = w.path().join("run");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        let sj = run.join("sheets").join(crate::theme_sheet::SHEETS_FILE);
+        fs::write(&sj, m.to_string()).unwrap();
+        for c in ["B01", "B02"] {
+            crate::theme_pending::tests::record(&run, c, "blob", Some((&"a".repeat(64), 1)));
+        }
+        let warned = |made: &str| -> Vec<String> {
+            check(Some(made))
+                .found
+                .iter()
+                .filter(|f| f.level == Level::Warning)
+                .map(|f| f.text.clone())
+                .collect()
+        };
+        let both = format!(
+            "gp-made-from 1\nsheets {}\ncell sheet-01 B01 frame-0-0.png\ncell sheet-01 B02 frame-1-0.png\n",
+            sj.display()
+        );
+        assert!(warned(&both).is_empty(), "{:?}", warned(&both));
+        let one = format!(
+            "gp-made-from 1\nsheets {}\ncell sheet-01 B01 frame-0-0.png\nplaced frame-1-0.png\n",
+            sj.display()
+        );
+        let w1 = warned(&one);
+        assert_eq!(w1.len(), 1, "{w1:?}");
+        assert!(
+            w1[0].starts_with("1 approved pose with pictures no `cell` line names, so the theme may not draw what was approved for it: B02 frame-1-0.png (placed)."),
+            "{w1:?}"
+        );
+        crate::theme_pending::tests::record(&run, "B02", "blob", None);
+        assert!(warned(&one).is_empty(), "B02 is not approved");
+        crate::theme_pending::tests::record(&run, "B03", "blob", Some((&"a".repeat(64), 1)));
+        let parts = format!(
+            "gp-made-from 1\nsheets {}\ncell sheet-01 B01 frame-0-0.png\ncell sheet-01 B03 frame-1-0.png@1\nplaced frame-0-0.png@1\n",
+            sj.display()
+        );
+        let w3 = warned(&parts);
+        assert!(
+            w3.len() == 1 && w3[0].contains(": B03 frame-0-0.png@1 (placed)."),
+            "{w3:?}"
+        );
+
         // Sheets elsewhere: a note, not a pass or a problem.
         let r = check(Some(
             "gp-made-from 1\nsheets $GP_HOME/none/sheets.json\ncell sheet-01 B01 frame-0-0.png frame-1-0.png\n",
