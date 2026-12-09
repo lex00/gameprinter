@@ -2897,7 +2897,27 @@ fn body_check(
         let dh = (a[3] - a[1]) - (own[3] - own[1]);
         let dx = (a[0] + a[2] - own[0] - own[2]) / 2.0;
         let dy = (a[1] + a[3] - own[1] - own[3]) / 2.0;
-        let df = a[3] - own[3];
+        // What stands on the floor is everything the theme draws for the
+        // picture: a hand whose mug an `also` line draws (plain, or of a
+        // `#+ with` line) stands on the mug's base. And a picture under two
+        // game pixels wide or tall is no figure to stand anywhere.
+        let alsos = rules
+            .also
+            .iter()
+            .chain(rules.with_figure.iter().filter_map(|w| match &w.rule {
+                gp_present::art::OnRule::Also(a) => Some(a),
+                _ => None,
+            }))
+            .filter(|a| a.build == p.build);
+        let bottom = alsos
+            .filter_map(|a| {
+                let img = images.get(&a.art.art)?;
+                let ink = ink_box(img)?;
+                Some(Place { img, rule: &a.art }.to_game_y(ink[3]))
+            })
+            .fold(a[3], f64::max);
+        let sliver = a[2] - a[0] < 2.0 || a[3] - a[1] < 2.0;
+        let df = if sliver { 0.0 } else { bottom - own[3] };
         let over = |v: f64, limit: i64, more: &str, less: &str, what: &str| {
             (v.abs() > limit as f64 + half).then(|| {
                 (
@@ -5718,6 +5738,38 @@ mod tests {
             "{:?}",
             r2.found
         );
+        // The same high picture with an `also` line of its own that reaches
+        // the original's bottom (a hand whose mug another line draws)
+        // stands; and a picture under two game pixels wide stands nowhere.
+        let floor = |art: &str, images: BTreeMap<String, Rgba>| {
+            let rules = ArtRules::read(art).unwrap();
+            let mut r = Report::default();
+            body_check(
+                &Tolerance::default(),
+                &rules,
+                art,
+                "theme/art.txt",
+                &images,
+                &built(),
+                None,
+                &mut r,
+            );
+            problems_of(&r)
+        };
+        let p = floor(
+            "gp-art 1\nscale 4\npic frame-0-0.png art/a.png 16 16 0 0\nalso frame-0-0.png art/m.png 16 16 0 0\n",
+            [
+                ("art/a.png".to_owned(), picture(64, 64, [0, 0, 64, 40])),
+                ("art/m.png".to_owned(), picture(64, 64, [8, 40, 56, 64])),
+            ]
+            .into(),
+        );
+        assert!(p.is_empty(), "{p:?}");
+        let p = floor(
+            "gp-art 1\nscale 4\npic frame-0-0.png art/s.png 16 16 0 0\n",
+            [("art/s.png".to_owned(), picture(64, 64, [0, 0, 4, 40]))].into(),
+        );
+        assert!(p.is_empty(), "{p:?}");
         let _ = t;
     }
 
