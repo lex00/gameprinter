@@ -1596,7 +1596,10 @@ repo and commits."
   leaves the waiting rounds, so its other rounds are no longer offered,
   and goes to the group's JUDGED strip.
 - The press is kept as a verdict, a line of `RUN/verdicts.jsonl` with
-  `by: "page"` (theme-kit.md, "Approvals given in words").
+  `by: "page"` (theme-kit.md, "Approvals given in words"). The pose
+  editor's and the elements panel's APPROVE post `"by": "editor"` and are
+  kept the same way, `by: "editor"`, with no check of what they saw
+  (GitHub issue 244).
 - An element's APPROVE is under each waiting round its record's steps
   built. It posts the same body to the route the elements panel's APPROVE
   posts to, `api/elements/ID/approve` (the element's `approve` in the
@@ -1671,6 +1674,26 @@ An element's round its record's steps could not build (its candidates
 line's `not_built`) says so in red under its picture: CAN'T BE BUILT: the
 reason. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR
 YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN. It has no APPROVE.
+A reason saved when the record had other steps (the line's `steps_sha` is
+not the record's steps now, or the line has none and the record was written
+after it was made: `not_built_old` in api/pending) is no present fact
+(GitHub issue 244: break-burst R2 kept "object 19 is asked for and the
+picture has 18" from 22 steps after the record became 3, and the page
+refused its APPROVE). It says, not in red, that the steps when it was built
+couldn't build it and have changed since, that APPROVE builds it from the
+steps as they are, and that `gp theme element candidates GAME THEME ID
+--rebuild --write` builds it again; it has APPROVE, and the route refuses
+only on a reason that holds.
+
+Times say their day when it is not today (MADE DEC 7 00:25). A group's
+head gives NEWEST with the time its newest waiting picture was made, and,
+when nothing of it waits, LAST VERDICT with the time of its newest
+verdict, never a verdict's time as a picture's. An approval given again
+after it was taken off reads APPROVED AGAIN 18:42 IN THE EDITOR · ITS
+APPROVAL WAS TAKEN OFF BEFORE, 18:41 IN CHAT: "why". An element's approval
+whose outputs went under the theme's source (`elements/unshipped`, GitHub
+issue 241) says so in the JUDGED strip, with the files, in place of
+WRITTEN INTO THE GAMES REPO'S THEME.
 
 There is no SEND BACK and no APPROVE ALL SHOWN: corrections and remakes
 stay in the editor (OPEN IN THE EDITOR) or in chat. An element's APPROVE

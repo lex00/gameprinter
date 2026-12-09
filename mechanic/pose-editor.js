@@ -1511,7 +1511,7 @@ $("pose-fb-clear").addEventListener("click", () => void sendFigureBox(null));
 $("pose-approve").addEventListener("click", async () => {
   if (!open) return;
   $("pose-making").textContent = "APPROVING: fitting it into the theme...";
-  const v = await post("approve", { sha256: picked ?? withPicture(shown).at(-1)?.sha256 });
+  const v = await post("approve", { sha256: picked ?? withPicture(shown).at(-1)?.sha256, by: "editor" });
   if (v) { render(v); void list(); }
 });
 

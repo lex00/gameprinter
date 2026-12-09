@@ -786,6 +786,7 @@ A line of `elements/ID.candidates.jsonl` (`gp_mcp::element::Candidate`), oldest 
 | `call`, `task` | The call's key in the run's ledger, and the service's task |
 | `outputs` | Each output the steps built: `file`, `size`, `sha256` (the PNG under `elements/built/ID/SHA`) |
 | `not_built` | Why the steps could not build it, when they could not |
+| `steps_sha` | The hash of the record's steps and its outputs' files, pictures and sizes it was built with (`gp_mcp::element::steps_sha`), so a `not_built` from steps since changed is told from one that holds (GitHub issue 244); none on a line written before |
 | `fit` | The built output against the theme's picture, when the theme has one: `file`, `box_dx`, `box_dy`, `box_dw`, `box_dh` (the solid pixels' box of the built picture less the theme's: left edge, top edge, width, height), `iou` (the share the two silhouettes have in common, to four places) and `under` (each way it is under the record's `[fit]`, and a size that is not the theme's picture's). Of several outputs, the one with the least in common |
 
 `gp theme element candidates GAME THEME ID` lists them:
@@ -821,7 +822,7 @@ barrel: 3 candidates built again from the kept picture by the record's steps as 
 nothing was written: give --write
 ```
 
-With `--write` each changed candidate's built outputs under `elements/built/ID/SHA` are replaced (one the steps no longer write is removed) and the `outputs`, `not_built` and `fit` of its line set (`gp_mcp::element::set_built`). Nothing else is written: no other field of the line (its picture's hash, model, prompt, settings, references, call), no other line, no kept picture, and neither the record nor the theme. A candidate whose kept picture is gone, or is not the bytes its name says, is `left as it is` with the reason, and counted as left. `--theme-dir DIR` names the theme's folder for a rebuild. `approve` already builds one candidate from its kept picture by the steps as they are and prints its fit, so a single candidate can be judged that way too; `--rebuild` does it for all of them and keeps the result on their lines, which the list and a later approval's `marked under` line read.
+With `--write` each changed candidate's built outputs under `elements/built/ID/SHA` are replaced (one the steps no longer write is removed) and the `outputs`, `not_built`, `steps_sha` and `fit` of its line set (`gp_mcp::element::set_built`); a line whose build is unchanged but that says it can't be built gets the stamp of the steps now. Nothing else is written: no other field of the line (its picture's hash, model, prompt, settings, references, call), no other line, no kept picture, and neither the record nor the theme. A candidate whose kept picture is gone, or is not the bytes its name says, is `left as it is` with the reason, and counted as left. `--theme-dir DIR` names the theme's folder for a rebuild. `approve` already builds one candidate from its kept picture by the steps as they are and prints its fit, so a single candidate can be judged that way too; `--rebuild` does it for all of them and keeps the result on their lines, which the list and a later approval's `marked under` line read.
 
 ### `gp theme element approve`
 

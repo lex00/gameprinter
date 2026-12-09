@@ -140,6 +140,15 @@ pub(crate) struct Judged {
     pub taken_off_before: Option<Said>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub turned_down: Vec<theme_verdicts::Picture>,
+    /// An element's outputs its approval kept under the theme's source
+    /// (`THEME-src/elements/unshipped/FILE`), not in the theme, since
+    /// nothing draws or reads them (GitHub issues 241 and 244).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unshipped: Vec<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Why a pose or an element waits.
@@ -192,6 +201,13 @@ pub(crate) struct Item {
     /// approved as it is.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub not_built: String,
+    /// The `not_built` above is from an older record of the element: its
+    /// steps have changed since the line was built (gp_mcp::element::
+    /// not_built_holds), so it may no longer hold, and the round can be
+    /// approved; `gp theme element candidates --rebuild --write` builds
+    /// it again (GitHub issue 244).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_built_old: bool,
 }
 
 /// The approved picture of a pose or an element that waits again.
@@ -245,8 +261,13 @@ pub(crate) struct Group {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bank: Option<u8>,
-    /// When its newest picture was made.
+    /// When its newest waiting picture was made; 0 when none waits.
     pub newest_ms: u64,
+    /// When its last verdict in the JUDGED strip was given; 0 for none.
+    /// Not a picture's time: after KEEP APPROVED the head's NEWEST showed
+    /// the verdict's (GitHub issue 244).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub last_verdict_ms: u64,
     pub poses: Vec<Pose>,
     pub elements: Vec<Element>,
     /// The character's approved poses, by cell: what the page shows beside
@@ -522,7 +543,52 @@ fn kept_judged(
             })
             .collect(),
         taken_off_before: None,
+        unshipped: Vec::new(),
     }
+}
+
+/// The approval taken off just before approval verdict `v` of the same
+/// pose, when the verdict before it was one: an approval given again in
+/// the pose editor, which keeps a verdict line `by` "editor" since GitHub
+/// issue 244, still shows the taking off it undid and why.
+fn off_before(said: &[&Verdict], v: &Verdict) -> Option<Said> {
+    let at = said.iter().position(|x| std::ptr::eq(*x, v))?;
+    let prev = said[..at]
+        .iter()
+        .rev()
+        .find(|x| matches!(x.kind, Kind::Approved | Kind::Unapproved))?;
+    (prev.kind == Kind::Unapproved).then(|| Said {
+        at_ms: prev.at_ms,
+        words: prev.words.clone(),
+        by: prev.by.clone(),
+        taken_off: true,
+    })
+}
+
+/// Element record `r`'s outputs kept under the theme's source
+/// (`SRC/elements/unshipped/FILE`) and not in the theme folder beside the
+/// source (`THEME/theme/FILE` for `THEME-src`).
+fn unshipped_of(src: &Path, r: &element::Record) -> Vec<String> {
+    let theme = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix("-src"))
+        .and_then(|n| Some(src.parent()?.join(n).join("theme")));
+    let f = theme.map(|theme| crate::theme_element::Folders {
+        theme,
+        src: src.to_owned(),
+    });
+    let Some(f) = f else {
+        return Vec::new();
+    };
+    r.outputs
+        .iter()
+        .filter(|o| {
+            !f.theme.join(&o.file).is_file()
+                && crate::theme_element::unshipped_path(&f, &o.file).is_file()
+        })
+        .map(|o| o.file.clone())
+        .collect()
 }
 
 /// The list, from the run folder and, for the elements, the theme's source
@@ -624,7 +690,8 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                         taken_off: off,
                         kept: false,
                         turned_down: Vec::new(),
-                        taken_off_before: None,
+                        taken_off_before: (!off).then(|| off_before(&said, v)).flatten(),
+                        unshipped: Vec::new(),
                     },
                 ));
             }
@@ -675,6 +742,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                             by: v.by.clone(),
                             taken_off: true,
                         }),
+                        unshipped: Vec::new(),
                     },
                 ));
             }
@@ -711,6 +779,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             sent_back: None,
             approved_said: None,
             not_built: String::new(),
+            not_built_old: false,
         };
         let (why, mut items, approved) = if r.approved {
             approved_of
@@ -818,6 +887,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             name: p.character.clone(),
             bank: bank_of(&p.character),
             newest_ms: 0,
+            last_verdict_ms: 0,
             poses: Vec::new(),
             elements: Vec::new(),
             approved: Vec::new(),
@@ -831,6 +901,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             bank: bank_of(&who),
             name: who,
             newest_ms: 0,
+            last_verdict_ms: 0,
             poses: Vec::new(),
             elements: Vec::new(),
             approved: Vec::new(),
@@ -880,6 +951,11 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     kept: false,
                     turned_down: Vec::new(),
                     taken_off_before: None,
+                    unshipped: if entered(&x.sha256) {
+                        unshipped_of(src, &r)
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
             if r.approved.is_some() {
@@ -907,6 +983,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                 sent_back: None,
                 approved_said: None,
                 not_built: c.not_built.clone(),
+                not_built_old: !c.not_built.is_empty() && !element::not_built_holds(src, &r, c),
             };
             let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
@@ -959,6 +1036,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             name: String::new(),
             bank: None,
             newest_ms: 0,
+            last_verdict_ms: 0,
             poses: Vec::new(),
             elements,
             approved: Vec::new(),
@@ -976,19 +1054,17 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
         g.elements.sort_by(|a, b| a.id.cmp(&b.id));
         g.judged
             .sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.of.cmp(&b.of)));
-        g.newest_ms = g
-            .items()
-            .map(|i| i.made_ms)
-            .max()
-            .or_else(|| g.judged.iter().map(|j| j.at_ms).max())
-            .unwrap_or(0);
+        g.newest_ms = g.items().map(|i| i.made_ms).max().unwrap_or(0);
+        g.last_verdict_ms = g.judged.iter().map(|j| j.at_ms).max().unwrap_or(0);
     }
     // The groups with something waiting first, then those only judged; the
     // newest first; groups made at the same time by their names.
     out.sort_by(|a, b| {
         b.open()
             .cmp(&a.open())
-            .then_with(|| b.newest_ms.cmp(&a.newest_ms))
+            .then_with(|| {
+                (b.newest_ms.max(b.last_verdict_ms)).cmp(&a.newest_ms.max(a.last_verdict_ms))
+            })
             .then_with(|| a.kind.cmp(b.kind))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -1072,7 +1148,13 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 quoted(&a.words)
             ));
         }
-        if !i.not_built.is_empty() {
+        if i.not_built_old {
+            t.push_str(&format!(
+                "      said it couldn't be built when its record's steps were others ({}); they have changed since, so that may no longer hold: `gp theme element candidates {game} {theme} {} --rebuild --write` builds it again, and an approval builds it from the steps as they are\n",
+                i.not_built,
+                i.label.split(' ').next().unwrap_or_default()
+            ));
+        } else if !i.not_built.is_empty() {
             t.push_str(&format!(
                 "      can't be built: {}; it can't be approved as it is\n",
                 i.not_built
@@ -1102,7 +1184,15 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         None => String::new(),
     };
     for g in &p.groups {
-        t.push_str(&format!("\n{}, newest {}\n", g.head(), when(g.newest_ms)));
+        if g.newest_ms > 0 {
+            t.push_str(&format!("\n{}, newest {}\n", g.head(), when(g.newest_ms)));
+        } else {
+            t.push_str(&format!(
+                "\n{}, nothing waits; last verdict {}\n",
+                g.head(),
+                when(g.last_verdict_ms)
+            ));
+        }
         for x in &g.poses {
             t.push_str(&format!(
                 "  {}: {}{}{}\n",
@@ -1150,6 +1240,7 @@ fn said(s: &Said) -> String {
     match s.by.as_str() {
         "page" => format!("on the page {at}"),
         "chat" => format!("in chat {at}"),
+        "editor" => format!("in the editor {at}"),
         "" => at,
         by => format!("by {by} {at}"),
     }
@@ -1215,6 +1306,11 @@ fn judged_line(j: &Judged) -> String {
     }
     let state = match (j.entered, j.landed, j.what) {
         (false, _, _) => "not entered yet".to_owned(),
+        (true, _, "element") if !j.unshipped.is_empty() => format!(
+            "its record written into the games checkout's source; {} kept under the source's elements/unshipped, not in the theme, since nothing draws or reads {}",
+            j.unshipped.join(", "),
+            if j.unshipped.len() == 1 { "it" } else { "them" }
+        ),
         (true, _, "element") => "written into the games checkout's theme".to_owned(),
         (true, Some(true), _) => "entered and landed in the games checkout".to_owned(),
         (true, Some(false), _) => "entered, not landed in the games checkout yet".to_owned(),
@@ -1222,16 +1318,23 @@ fn judged_line(j: &Judged) -> String {
             "entered (no games checkout was found to say if it is landed)".to_owned()
         }
     };
+    // When it was approved again is said first, then the taking off it
+    // undid (GitHub issue 244: "...; 18:42" did not say what 18:42 was).
     let again = j.taken_off_before.as_ref().map_or(String::new(), |off| {
         format!(
-            " again, after its approval was taken off {}{}",
+            " (its approval was taken off before, {}{})",
             said(off),
             quoted(&off.words)
         )
     });
     let mut t = format!(
-        "{} approved{again} {when}{}, {state}  {}",
+        "{} approved{} {when}{}{again}, {state}  {}",
         j.label,
+        if j.taken_off_before.is_some() {
+            " again"
+        } else {
+            ""
+        },
         quoted(&j.words),
         j.sha256
     );
@@ -2042,7 +2145,8 @@ pub(crate) mod tests {
         );
         let vt = verdicts_text(&p, "agame", "alook");
         assert!(
-            vt.contains("approved, not landed yet (1):\n  B1 R2 approved again, after its approval was taken off in chat 1970-01-01 00:00 UTC: \"too dark\""),
+            vt.contains("approved, not landed yet (1):\n  B1 R2 approved again ")
+                && vt.contains(" (its approval was taken off before, in chat 1970-01-01 00:00 UTC: \"too dark\"), entered"),
             "{vt}"
         );
         assert_eq!(p.counts()["approved_not_landed"], json!(1));
@@ -2094,6 +2198,75 @@ pub(crate) mod tests {
         assert!(j.taken_off && j.taken_off_before.is_none() && j.words == "no after all");
     }
 
+    /// GitHub issue 244: a can't-be-built reason saved with other steps
+    /// than the record has now, or with no stamp from before a change to
+    /// the record, is the older record's: marked so, said so with the
+    /// command that builds it again, and no refusal of an approval.
+    #[test]
+    fn a_not_built_reason_from_an_older_record_is_marked_so() {
+        use std::io::Write as _;
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let r = element::read(&src, "keg").unwrap();
+        let why = "step 20 (cut): object 19 is asked for and the picture has 18";
+        let add = |round: u32, sha: &str, ms: u64, stamp: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(element::candidates_path(&src, "keg"))
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
+                    "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0",
+                    "not_built": why, "steps_sha": stamp})
+            )
+            .unwrap();
+        };
+        // R3 built with other steps; R4 with no stamp, made before the
+        // record was last written (its file's time); R5 with these steps.
+        add(3, &"3".repeat(64), 6000, &"0".repeat(64));
+        add(4, &"4".repeat(64), 6000, "");
+        add(5, &"5".repeat(64), 6000, &element::steps_sha(&r));
+        let p = list_at(&run, Some(&src), 7000);
+        let keg = &p.groups[0].elements[0];
+        let old: Vec<(&str, bool)> = keg
+            .items
+            .iter()
+            .filter(|i| !i.not_built.is_empty())
+            .map(|i| (i.label.as_str(), i.not_built_old))
+            .collect();
+        assert_eq!(old, [("keg R3", true), ("keg R4", true), ("keg R5", false)]);
+        let t = text(&p, "agame", "alook");
+        assert!(
+            t.contains(&format!("      said it couldn't be built when its record's steps were others ({why}); they have changed since, so that may no longer hold: `gp theme element candidates agame alook keg --rebuild --write` builds it again")),
+            "{t}"
+        );
+        assert!(
+            t.contains(&format!(
+                "      can't be built: {why}; it can't be approved as it is\n"
+            )),
+            "{t}"
+        );
+        assert_eq!(
+            to_json(&p, "agame", "alook")["groups"][0]["elements"][0]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["not_built_old"] == true)
+                .count(),
+            2
+        );
+        // The approve route refuses on the reason that holds only.
+        let refused = |sha: &str| {
+            crate::theme_verdicts::may_approve_element(&src, "keg", sha, Some(&"a".repeat(64)))
+                .err()
+                .unwrap_or_default()
+        };
+        assert!(refused(&"5".repeat(64)).contains("its record's steps can't build it"));
+        assert!(!refused(&"3".repeat(64)).contains("can't build it"));
+    }
+
     /// An element's candidate its steps could not build says why, in the
     /// list and its text; a record's `[[turned_down]]` (as another
     /// machine's checkout has it, with no verdict line here) keeps those
@@ -2104,6 +2277,8 @@ pub(crate) mod tests {
         use std::io::Write as _;
         let d = tempfile::tempdir().unwrap();
         let (run, src) = made_up(d.path());
+        // Built with the record's steps as they are: the reason holds.
+        let steps = element::steps_sha(&element::read(&src, "keg").unwrap());
         let add = |round: u32, sha: &str, ms: u64, not_built: &str| {
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
@@ -2114,7 +2289,7 @@ pub(crate) mod tests {
                 "{}",
                 json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
                     "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0",
-                    "not_built": not_built})
+                    "not_built": not_built, "steps_sha": steps})
             )
             .unwrap();
         };

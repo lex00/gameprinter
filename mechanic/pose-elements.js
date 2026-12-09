@@ -695,7 +695,7 @@ export function init(editor) {
   $("element-approve").addEventListener("click", async () => {
     if (!open || approveWhy(shown, picked)) return;
     says("APPROVING: writing it into the theme...");
-    const v = await post("approve", { sha256: picked });
+    const v = await post("approve", { sha256: picked, by: "editor" });
     if (v) { render(v); await read(); void ed.relist(); }
   });
 }

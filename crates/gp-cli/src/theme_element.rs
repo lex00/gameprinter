@@ -504,7 +504,9 @@ pub enum ElementCmd {
     /// paid for; it makes no call and runs no script. With --rebuild
     /// --write it replaces the built outputs beside each changed
     /// candidate (elements/built/ID/SHA) and the outputs, not_built and
-    /// fit of its line, and nothing else: not the line's picture, model,
+    /// fit of its line, with the stamp of the steps it was built with
+    /// (steps_sha, which tells a not_built from an older record), and
+    /// nothing else: not the line's picture, model,
     /// prompt or call, no kept picture, the record or the theme. A
     /// candidate whose picture is not kept is left as it is and named.
     /// With --in-place FILE it draws one output in place and writes that

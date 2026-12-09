@@ -36,7 +36,9 @@
 // picture shown; it approves nothing, and those rounds go to the JUDGED
 // strip as turned down. An element's candidate its record's steps could not
 // build says so, with the reason, and has no APPROVE, since it can't be
-// approved as it is.
+// approved as it is; a reason saved when the record had other steps says it
+// is the older record's and keeps APPROVE, which builds from the steps as
+// they are (GitHub issue 244).
 //
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
@@ -85,11 +87,12 @@ export function countWords(v) {
  *  leaves to the agent. */
 export const APPROVE_SAYS = "APPROVE fits the picture into the theme here. Your agent lands it in the games repo and commits.";
 
-/** A verdict's when and where: "19:24 ON THE PAGE", "19:24 IN CHAT". */
-export function saidWords(s) {
+/** A verdict's when and where: "19:24 ON THE PAGE", "DEC 7 19:24 IN
+ *  CHAT", "19:24 IN THE EDITOR". */
+export function saidWords(s, now = Date.now()) {
   if (!s) return "";
-  const where = s.by === "page" ? "ON THE PAGE" : s.by === "chat" ? "IN CHAT" : String(s.by ?? "").toUpperCase();
-  return [clock(s.at_ms), where].filter(Boolean).join(" ");
+  const where = { page: "ON THE PAGE", chat: "IN CHAT", editor: "IN THE EDITOR" }[s.by] ?? String(s.by ?? "").toUpperCase();
+  return [stamp(s.at_ms, now), where].filter(Boolean).join(" ");
 }
 
 /** What the approval's fit left of a pose, in plain words, one line each
@@ -134,9 +137,18 @@ export function keptMark(item, at) {
 }
 
 /** Why an element's candidate can't be approved: its record's steps could
- *  not build it. */
-export function notBuiltWords(reason) {
-  return reason ? `CAN'T BE BUILT: ${reason}. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.` : null;
+ *  not build it. Null for a reason from an older record of it
+ *  (`not_built_old`), which is no present fact: notBuiltOldWords says it. */
+export function notBuiltWords(reason, old = false) {
+  return reason && !old ? `CAN'T BE BUILT: ${reason}. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.` : null;
+}
+
+/** A not-built reason saved when the element's record had other steps
+ *  (GitHub issue 244: break-burst R2 kept "object 19 is asked for and the
+ *  picture has 18" from 22 steps after the record became 3, and the page
+ *  refused its APPROVE). Null when the reason holds or there is none. */
+export function notBuiltOldWords(reason, old, id) {
+  return reason && old ? `ITS RECORD'S STEPS WHEN IT WAS BUILT COULDN'T BUILD IT (${reason}). THEY HAVE CHANGED SINCE, SO THAT MAY NO LONGER HOLD: APPROVE BUILDS IT FROM THE STEPS AS THEY ARE, AND gp theme element candidates GAME THEME ${id} --rebuild --write BUILDS IT AGAIN.` : null;
 }
 
 /** A judged pose or element in the folded strip: its label, when and where
@@ -177,18 +189,20 @@ export function judgedParts(j) {
   }
   let state;
   if (!j.entered) state = "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT";
+  else if (j.what === "element" && j.unshipped?.length) state = `ITS RECORD IS WRITTEN INTO THE GAMES REPO; ${j.unshipped.join(", ")} ${j.unshipped.length === 1 ? "IS" : "ARE"} KEPT UNDER THE THEME'S SOURCE (elements/unshipped), NOT IN THE THEME, SINCE NOTHING DRAWS ${j.unshipped.length === 1 ? "IT" : "THEM"}: YOUR AGENT COMMITS IT`;
   else if (j.what === "element") state = "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT";
   else if (j.landed === true) state = "LANDED IN THE GAMES REPO";
   else if (j.landed === false) state = "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS";
   else state = "ENTERED; NO GAMES REPO WAS FOUND TO SAY IF IT IS LANDED";
-  // Approved again after the approval was taken off, with no verdict line
-  // (the pose editor's APPROVE): the taking off and its why stay in view.
+  // Approved again after the approval was taken off: when it was approved
+  // again first, then the taking off and its why (GitHub issue 244:
+  // "...; 18:42" did not say what 18:42 was).
   const off = j.taken_off_before;
-  const again = off ? ` AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF ${saidWords(off)}${off.words ? `: "${off.words}"` : ""};` : "";
+  const before = off ? ` · ITS APPROVAL WAS TAKEN OFF BEFORE, ${saidWords(off)}${off.words ? `: "${off.words}"` : ""}` : "";
   return {
     label: j.label,
     picture: j.picture,
-    said: `APPROVED${again} ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}`,
+    said: `APPROVED${off ? " AGAIN" : ""} ${saidWords(j)}${j.words ? `: "${j.words}"` : ""}${before}`,
     state,
     landed: j.landed === true,
     takenOff: false,
@@ -212,6 +226,20 @@ export function clock(ms) {
   if (!ms) return "";
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+/** `ms` as the hour and minute here, with the day before it when that is
+ *  not `now`'s ("DEC 7 00:25"), and the year when that is not now's
+ *  either (GitHub issue 244: a round made the day before read "MADE
+ *  00:25"). */
+export function stamp(ms, now = Date.now()) {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date(now);
+  if (d.toDateString() === n.toDateString()) return clock(ms);
+  const day = `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+  return `${day} ${clock(ms)}`;
 }
 
 /** Why a pose or an element waits, in the page's words. */
@@ -244,14 +272,17 @@ export function gameSize(pose, original = null) {
 }
 
 /** A group's head: the character and his bank, or the other pictures, with
- *  how many and when its newest was made. */
-export function groupHead(g) {
+ *  how many and when its newest waiting picture was made, or, when none
+ *  waits, when its last verdict was given (never a verdict's time as a
+ *  picture's, GitHub issue 244). */
+export function groupHead(g, now = Date.now()) {
   const n = g.kind === "elements" ? plural(g.elements?.length ?? 0, "OTHER PICTURE") : plural(g.poses?.length ?? 0, "POSE");
   const who = g.kind === "elements"
     ? "ROOM PIECES AND OTHER PICTURES"
     : g.name ? `${g.name.toUpperCase()}${g.bank == null ? "" : ` · BANK ${g.bank}`}` : "POSES OF NO CHARACTER";
-  const at = clock(g.newest_ms);
-  return `${who} · ${n}${at ? ` · NEWEST ${at}` : ""}`;
+  const at = stamp(g.newest_ms, now);
+  const last = stamp(g.last_verdict_ms, now);
+  return `${who} · ${n}${at ? ` · NEWEST ${at}` : last ? ` · LAST VERDICT ${last}` : ""}`;
 }
 
 /** A group's key on the page: the character's, or the elements'. */
@@ -297,7 +328,7 @@ export function groupParts(g, theme) {
         sha256: i.sha256,
         picture: i.picture,
         there: i.there !== false,
-        made: clock(i.made_ms),
+        made: stamp(i.made_ms),
         outline: typeof i.outline === "number" ? `OUTLINE ${i.outline.toFixed(2)}` : "",
         cut: cutWords(i.cut) ? { words: cutWords(i.cut), picture: i.cut.picture ?? null } : null,
         sentBack: sentBackOf(i.sent_back),
@@ -321,10 +352,11 @@ export function groupParts(g, theme) {
         picture: i.picture,
         built: i.built,
         there: i.there !== false,
-        made: clock(i.made_ms),
+        made: stamp(i.made_ms),
         sentBack: sentBackOf(i.sent_back),
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
-        notBuilt: notBuiltWords(i.not_built),
+        notBuilt: notBuiltWords(i.not_built, i.not_built_old),
+        notBuiltOld: notBuiltOldWords(i.not_built, i.not_built_old, e.id),
       })),
       approved: approvedOf(e.approved, e.id),
       seenApproved: e.approved?.sha256 ?? null,
@@ -522,6 +554,7 @@ function drawItem(p, kind) {
     if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
     if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
     if (r.notBuilt) f.append(el("p", "pend-mark pend-bad", r.notBuilt));
+    if (r.notBuiltOld) f.append(el("p", "pend-mark", r.notBuiltOld));
     if (kind === "pose" && r.there && !r.takenOff) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));

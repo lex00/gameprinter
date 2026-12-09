@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, unshippedWords } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -276,10 +276,14 @@ test("an approval taken off is sent back with the owner's why and no APPROVE, an
 test("a pose approved again in the editor after its approval was taken off keeps the taking off and its why in the strip", () => {
   // Last Call's W02 and W03, 2026-12-08: taken off in chat at 18:41,
   // approved again in the pose editor at 18:42, with no verdict line.
-  const j = { of: "W02", what: "pose", label: "W02 R3", round: 3, sha256: SHA("c"), at_ms: 9, by: "", entered: true, landed: false,
-    taken_off_before: { at_ms: 8, by: "chat", words: "the earlier picture", taken_off: true } };
+  const at = new Date(2026, 11, 8, 18, 42).getTime();
+  const j = { of: "W02", what: "pose", label: "W02 R3", round: 3, sha256: SHA("c"), at_ms: at, by: "", entered: true, landed: false,
+    taken_off_before: { at_ms: at - 60_000, by: "chat", words: "the earlier picture", taken_off: true } };
   const parts = judgedParts(j);
-  assert.match(parts.said, /^APPROVED AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF \d\d:\d\d IN CHAT: "the earlier picture"; \d\d:\d\d$/);
+  // When it was approved again comes first, then the taking off (issue 244).
+  assert.match(parts.said, /^APPROVED AGAIN (DEC 8 )?18:42 · ITS APPROVAL WAS TAKEN OFF BEFORE, (DEC 8 )?18:41 IN CHAT: "the earlier picture"$/);
+  // Approved again in the editor, which keeps a verdict line since.
+  assert.match(judgedParts({ ...j, by: "editor" }).said, /^APPROVED AGAIN (DEC 8 )?18:42 IN THE EDITOR · ITS APPROVAL WAS TAKEN OFF BEFORE/);
   assert.equal(parts.state, "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS");
   assert.equal(parts.takenOff, false);
   assert.equal(judgedHead([j]), "JUDGED: 1 APPROVED · 1 NOT LANDED YET");
@@ -348,9 +352,41 @@ test("the JUDGED strip says what was kept, where, and what was turned down", () 
   const g = groupParts(keepReply, "last-call");
   assert.equal(g.judged.head, "JUDGED: 0 APPROVED · 2 KEPT APPROVED");
   const [keg, y02] = g.judged.items;
-  assert.match(keg.said, /^KEPT APPROVED \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$/);
+  assert.match(keg.said, /^KEPT APPROVED DEC 31 1969 \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$|^KEPT APPROVED JAN 1 1970 \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$/);
   assert.equal(keg.state, "WRITTEN INTO THE GAMES REPO'S RECORD: YOUR AGENT COMMITS IT");
   assert.equal(keg.kept, true);
   assert.match(y02.said, /IN CHAT: "R1 stays" · TURNED DOWN R2$/);
   assert.equal(y02.state, "IN THE GAMES REPO'S RECORD TOO: YOUR AGENT COMMITS IT");
+});
+
+// GitHub issue 244, the browser check of the pending page of 2026-12-08.
+test("a time of another day says its day, and the group head never gives a verdict's time as NEWEST", () => {
+  const now = new Date(2026, 11, 8, 10, 0).getTime();
+  assert.equal(stamp(new Date(2026, 11, 8, 0, 25).getTime(), now), "00:25");
+  assert.equal(stamp(new Date(2026, 11, 7, 0, 25).getTime(), now), "DEC 7 00:25");
+  assert.equal(stamp(new Date(2025, 11, 7, 0, 25).getTime(), now), "DEC 7 2025 00:25");
+  assert.equal(stamp(0, now), "");
+  const verdict = new Date(2026, 11, 8, 9, 30).getTime();
+  assert.equal(groupHead({ kind: "elements", elements: [], newest_ms: 0, last_verdict_ms: verdict }, now), "ROOM PIECES AND OTHER PICTURES · 0 OTHER PICTURES · LAST VERDICT 09:30");
+  assert.equal(groupHead({ kind: "elements", elements: [{}], newest_ms: new Date(2026, 11, 7, 23, 0).getTime(), last_verdict_ms: verdict }, now),
+    "ROOM PIECES AND OTHER PICTURES · 1 OTHER PICTURE · NEWEST DEC 7 23:00");
+  assert.equal(saidWords({ at_ms: verdict, by: "editor" }, now), "09:30 IN THE EDITOR");
+});
+
+test("a can't-be-built reason from an older record of the element says so and keeps APPROVE", () => {
+  const reason = "step 20 (cut): object 19 is asked for and the picture has 18";
+  const old = { ...keepReply, elements: [{ ...keepReply.elements[0], items: [{ ...keepReply.elements[0].items[0], not_built_old: true }] }] };
+  const r = groupParts(old, "last-call").elements[0].rounds[0];
+  assert.equal(r.notBuilt, null, "not shown as a present fact, and APPROVE is drawn");
+  assert.equal(r.notBuiltOld, `ITS RECORD'S STEPS WHEN IT WAS BUILT COULDN'T BUILD IT (${reason}). THEY HAVE CHANGED SINCE, SO THAT MAY NO LONGER HOLD: APPROVE BUILDS IT FROM THE STEPS AS THEY ARE, AND gp theme element candidates GAME THEME break-burst --rebuild --write BUILDS IT AGAIN.`);
+  assert.equal(notBuiltOldWords(reason, false, "x"), null);
+  assert.equal(groupParts(keepReply, "last-call").elements[0].rounds[0].notBuiltOld, null);
+  const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.ok(js.includes('if (r.notBuiltOld) f.append(el("p", "pend-mark", r.notBuiltOld));'), "drawn on its round");
+});
+
+test("an element approval whose outputs went under the source does not say it was written into the theme", () => {
+  const j = { of: "glow", what: "element", label: "glow R2", round: 2, sha256: SHA("e"), at_ms: 9, by: "page", entered: true, unshipped: ["pieces/glow-sample.png"] };
+  assert.equal(judgedParts(j).state, "ITS RECORD IS WRITTEN INTO THE GAMES REPO; pieces/glow-sample.png IS KEPT UNDER THE THEME'S SOURCE (elements/unshipped), NOT IN THE THEME, SINCE NOTHING DRAWS IT: YOUR AGENT COMMITS IT");
+  assert.equal(judgedParts({ ...j, unshipped: [] }).state, "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT");
 });

@@ -2436,9 +2436,14 @@ fn poses_route(
             // null for none), is refused when the run moved on since, and
             // is kept as the owner's verdict (crate::theme_verdicts;
             // GitHub issue 240).
-            let by = v["by"].as_str().filter(|b| *b == "page");
+            // The pose editor's APPROVE (`"by": "editor"`) is kept as a
+            // verdict too, with no check of what it saw: the editor shows
+            // the pose as it is (GitHub issue 244: approvals given again
+            // in the editor left no line, so the list couldn't say who
+            // approved again or why).
+            let by = v["by"].as_str().filter(|b| *b == "page" || *b == "editor");
             let round = match (by, v["sha256"].as_str()) {
-                (Some(_), Some(sha)) => match crate::theme_verdicts::may_approve(
+                (Some("page"), Some(sha)) => match crate::theme_verdicts::may_approve(
                     &run,
                     cell,
                     sha,
@@ -2447,9 +2452,13 @@ fn poses_route(
                     Ok(r) => Some(r),
                     Err(e) => return Response::error(409, &e),
                 },
-                (Some(_), None) => {
+                (Some("page"), None) => {
                     return Response::error(400, "a press names its picture: {\"sha256\"}");
                 }
+                (Some(_), Some(sha)) => gp_mcp::pose::candidates(&run, cell)
+                    .iter()
+                    .find(|c| c.sha256 == sha)
+                    .map(|c| c.round),
                 _ => None,
             };
             match pose_approve(
@@ -7172,6 +7181,34 @@ pub(crate) mod tests {
         assert_eq!(status, 200, "{body}");
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["groups"], json!([]));
+    }
+
+    /// GitHub issue 244: the pose editor's APPROVE (`by: "editor"`) keeps
+    /// a verdict line, so the pending list can say who approved again.
+    #[test]
+    fn approve_from_the_pose_editor_keeps_a_verdict_by_the_editor() {
+        use gp_mcp::pose;
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
+        crate::theme_pending::tests::record(&run, "R03", "baker", None);
+        let r1 = crate::theme_pending::tests::made(&run, "R03", 1000);
+        let (st, v) = post(
+            &srv,
+            "/api/poses/R03/approve?look=chalk",
+            json!({"sha256": r1, "by": "editor"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let kept = crate::theme_verdicts::read(&run);
+        assert_eq!(
+            (
+                kept.len(),
+                kept[0].cell.as_str(),
+                kept[0].pictures[0].round,
+                kept[0].by.as_str()
+            ),
+            (1, "R03", 1, "editor")
+        );
     }
 
     /// APPROVE from the pending page posts to the editor's approve route

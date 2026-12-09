@@ -3,9 +3,10 @@
 //! line a verdict, only ever added to (GitHub issue 240, its second slice;
 //! docs/theme-kit.md, "Approvals given in words").
 //!
-//! A verdict is given on the pending page (APPROVE, SEND BACK, APPROVE
-//! ALL SHOWN; `by: "page"`) or in chat, entered by the agent with `gp
-//! theme pending say` (`by: "chat"`); an approval the owner takes off is
+//! A verdict is given on the pending page (APPROVE and KEEP APPROVED;
+//! `by: "page"`), with the pose editor's or the elements panel's APPROVE
+//! (`by: "editor"`, GitHub issue 244), or in chat, entered by the agent
+//! with `gp theme pending say` (`by: "chat"`); an approval the owner takes off is
 //! entered with `gp theme pose unapprove` (`kind: "unapproved"`, `by:
 //! "chat"`). A line:
 //!
@@ -80,7 +81,7 @@ pub(crate) struct Verdict {
     /// The owner's own words, as they gave them.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub words: String,
-    /// Where it was given: `page` or `chat`.
+    /// Where it was given: `page`, `editor` or `chat`.
     pub by: String,
     /// The pictures of the pose the approval's fit named and left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -204,7 +205,10 @@ pub(crate) fn may_approve_element(
             "{id}: the picture {short} is no longer one of its candidates, so nothing was approved. The page shows the element as it is now."
         ));
     };
-    if !c.not_built.is_empty() {
+    let r = gp_mcp::element::read(src, id).map_err(|e| format!("{id}: {e}"))?;
+    // A reason saved from steps since changed is not refused on: the
+    // approval builds it from the steps as they are (GitHub issue 244).
+    if gp_mcp::element::not_built_holds(src, &r, c) {
         return Err(format!(
             "{id} R{}: its record's steps can't build it ({}), so it can't be approved as it is, and nothing was approved.",
             c.round, c.not_built
@@ -216,7 +220,6 @@ pub(crate) fn may_approve_element(
             c.round
         ));
     }
-    let r = gp_mcp::element::read(src, id).map_err(|e| format!("{id}: {e}"))?;
     if r.approved.is_some()
         && let gp_mcp::element::Source::Prompt(p) = &r.source
     {
@@ -430,6 +433,7 @@ pub(crate) fn kept_words(v: &Verdict) -> String {
     let by = match v.by.as_str() {
         "page" => "on the page",
         "chat" => "in chat",
+        "editor" => "in the editor",
         _ => "",
     };
     format!(

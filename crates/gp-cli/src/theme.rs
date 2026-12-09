@@ -534,9 +534,15 @@ pub enum ThemeCmd {
     /// character and colour bank. They are grouped by character, the
     /// elements in a group of their own, the group with the newest picture
     /// first. The page screen.html?page=pending&look=THEME shows the same
-    /// list, with APPROVE and SEND BACK on each picture. The owner's
-    /// verdicts (RUN/verdicts.jsonl, written by the page and by `gp theme
-    /// pending say`) are read with it: a picture sent back stays with the
+    /// list, with APPROVE on each picture that can be approved and KEEP
+    /// APPROVED on an approved pose or element with rounds made since; a
+    /// send-back is given in chat or in the pose editor. An element's
+    /// candidate its record's steps could not build says why, or, when the
+    /// steps have changed since it was built, that the reason is the older
+    /// record's and that `gp theme element candidates --rebuild --write`
+    /// builds it again. The owner's verdicts (RUN/verdicts.jsonl, written
+    /// by the page, by the pose editor's and the elements panel's APPROVE
+    /// and by `gp theme pending say`) are read with it: a picture sent back stays with the
     /// owner's words until a newer round is made, and a pose approved by a
     /// verdict is listed as judged, with whether it is entered and landed
     /// in the games checkout. --verdicts lists only what the agent acts on:

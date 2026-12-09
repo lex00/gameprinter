@@ -956,6 +956,46 @@ pub struct ApprovedOutput {
     pub sha256: String,
 }
 
+/// The sha256 of what a record's steps build a candidate's outputs
+/// with: its steps and each output's file, picture and size, as JSON; not
+/// the prompt (a candidate's result is made already), the outputs' hashes
+/// nor the approval, which a build or an approval writes.
+pub fn steps_sha(r: &Record) -> String {
+    let outputs: Vec<_> = r
+        .outputs
+        .iter()
+        .map(|o| (&o.file, &o.from, o.size))
+        .collect();
+    sha_of(
+        serde_json::to_string(&(&r.steps, outputs))
+            .unwrap_or_default()
+            .as_bytes(),
+    )
+}
+
+/// Whether candidate `c`'s saved `not_built` holds for record `r` as it
+/// stands: the line has one and was built with the record's steps as they
+/// are now ([`steps_sha`]), or, a line from before the stamp, the record's
+/// file has not changed since the line was made. A reason from steps since
+/// changed is the older record's: Last Call's break-burst round 2 kept
+/// `step 20 (cut): object 19 is asked for and the picture has 18` from its
+/// 22 steps of 2026-12-03 after the record became 3 steps, and the page
+/// refused its APPROVE (GitHub issue 244).
+pub fn not_built_holds(src: &Path, r: &Record, c: &Candidate) -> bool {
+    if c.not_built.is_empty() {
+        return false;
+    }
+    if !c.steps_sha.is_empty() {
+        return c.steps_sha == steps_sha(r);
+    }
+    let changed_ms = fs::metadata(record_path(src, &r.id))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    changed_ms.is_none_or(|t| t <= c.made_ms)
+}
+
 /// The sha256 of bytes, in hex.
 pub fn sha_of(bytes: &[u8]) -> String {
     use sha2::Digest as _;
@@ -1696,6 +1736,11 @@ pub struct Candidate {
     /// Why the steps made no outputs of it, when they did not.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub not_built: String,
+    /// The record's steps it was built with ([`steps_sha`]), so a
+    /// `not_built` saved from steps since changed is told from one that
+    /// still holds (GitHub issue 244). Empty on a line written before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub steps_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
     /// The owner's move and scale of its outputs by hand (GitHub issue
@@ -1749,6 +1794,7 @@ pub fn set_built(src: &Path, id: &str, new: &[Candidate]) -> Result<usize, Strin
                 let mut c = was.clone();
                 c.outputs.clone_from(&n.outputs);
                 c.not_built.clone_from(&n.not_built);
+                c.steps_sha.clone_from(&n.steps_sha);
                 c.fit.clone_from(&n.fit);
                 (c != was).then_some(c)
             });

@@ -1371,6 +1371,7 @@ pub(crate) fn generate(
                 gp: gp_mcp::pose::GP_VERSION.to_owned(),
                 outputs,
                 not_built,
+                steps_sha: element::steps_sha(&r),
                 fit,
                 ..Candidate::default()
             },
@@ -1541,6 +1542,7 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
             .and_then(|img| build_from(&r, img, c.nudge.as_ref()));
         let mut n = c.clone();
         (n.outputs, n.not_built, n.fit) = (Vec::new(), String::new(), None);
+        n.steps_sha = element::steps_sha(&r);
         let mut pngs: Vec<(String, Vec<u8>)> = Vec::new();
         let mut hint = None;
         let mut backdrop = None;
@@ -1578,7 +1580,14 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
             .map(|o| o.file.as_str())
             .filter(|file| !pngs.iter().any(|p| p.0 == *file) && dir.join(file).is_file())
             .collect();
-        let same = n == *c && !files_differ && stale.is_empty();
+        // The stamp of the steps is not what was built: a line whose
+        // stamp alone is new is unchanged, and its stamp is written.
+        let stamped = n.steps_sha != c.steps_sha;
+        let line_same = Candidate {
+            steps_sha: c.steps_sha.clone(),
+            ..n.clone()
+        } == *c;
+        let same = line_same && !files_differ && stale.is_empty();
         if same {
             unchanged += 1;
             text.push_str(&format!("{head}  unchanged: {}\n", built_words(c)));
@@ -1589,7 +1598,7 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
                 built_words(c),
                 built_words(&n)
             ));
-            if n == *c {
+            if line_same {
                 text.push_str(
                     "      (its line says so already; the built files beside it are others)\n",
                 );
@@ -1609,7 +1618,11 @@ fn rebuild(f: &Folders, id: &str, write: bool) -> Result<Outcome> {
             "hint": hint,
             "backdrop_left": backdrop.as_ref().map(Left::json),
         }));
-        if write && !same {
+        // Only a line that says it can't be built needs its stamp: it is
+        // what tells that reason from one of an older record.
+        if write && same && stamped && !n.not_built.is_empty() {
+            new.push(n);
+        } else if write && !same {
             for (file, png) in &pngs {
                 let to = dir.join(file);
                 if let Some(d) = to.parent() {
@@ -3453,10 +3466,16 @@ pub(crate) mod tests {
             Candidate {
                 outputs: wide.outputs.clone(),
                 fit: wide.fit.clone(),
+                steps_sha: wide.steps_sha.clone(),
                 ..now.clone()
             },
             wide,
             "every other field as it was"
+        );
+        // Stamped with the steps it was built with now (GitHub issue 244).
+        assert_eq!(
+            now.steps_sha,
+            element::steps_sha(&element::read(&f.src, "barrel").unwrap())
         );
         let fit = now.fit.as_ref().unwrap();
         assert_eq!(

@@ -867,8 +867,14 @@ pub(crate) fn route_in(
             // moved on since, or when the record's steps can't build the
             // picture, and is kept as the owner's verdict, as the pose
             // route does (crate::theme_verdicts; GitHub issue 240).
-            let by = b["by"].as_str().filter(|x| *x == "page");
+            // The elements panel's APPROVE (`"by": "editor"`) is kept as a
+            // verdict too, as the pose editor's is (GitHub issue 244).
+            let by = b["by"].as_str().filter(|x| *x == "page" || *x == "editor");
             let round = match (by, b["sha256"].as_str()) {
+                (Some("editor"), Some(sha)) => element::candidates(&f.src, id)
+                    .iter()
+                    .find(|c| c.sha256 == sha)
+                    .map(|c| c.round),
                 (Some(_), Some(sha)) => match crate::theme_verdicts::may_approve_element(
                     &f.src,
                     id,
@@ -878,7 +884,7 @@ pub(crate) fn route_in(
                     Ok(r) => Some(r),
                     Err(e) => return Response::error(409, &e),
                 },
-                (Some(_), None) => {
+                (Some("page"), None) => {
                     return Response::error(400, "a press names its picture: {\"sha256\"}");
                 }
                 _ => None,
