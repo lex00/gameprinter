@@ -2401,6 +2401,67 @@ screen = "stage"
             assert_eq!(pic.get(14, 14)[3], 0, "the {fit} fit's glass isn't cut");
             assert!(pic.get(20, 20)[3] >= 128, "the {fit} fit drew no body");
         }
+
+        // GitHub issue 238: a fit that draws what the theme draws changes
+        // no byte of art.txt or made-from.txt, wherever their lines are: the
+        // pose's `pic` line under a `#+ when` line among the theme's own,
+        // its record lines before a hand-placed picture's line held to it.
+        // A fit that draws the pose otherwise changes its `pic` line where
+        // it is and nothing else.
+        let made_path = out.join("theme").join(crate::theme_fit_large::MADE_FROM);
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        let pic = art
+            .lines()
+            .find(|l| l.starts_with("pic sprite-player-02 "))
+            .unwrap()
+            .to_owned();
+        let rest: Vec<&str> = art.lines().filter(|l| *l != pic).collect();
+        let moved = format!(
+            "{}\n# the player at the door\n#+ when lives > 0\n{pic}\npic sprite-lamp-09 art/lamp.png 8 8 0 0\n{}\n",
+            rest[0],
+            rest[1..].join("\n")
+        );
+        std::fs::write(&art_path, &moved).unwrap();
+        std::fs::write(out.join("theme/art/lamp.png"), grid_lamp().png()).unwrap();
+        let made = std::fs::read_to_string(&made_path).unwrap();
+        let (head, tail) = made.split_at(made.find("\ncell ").unwrap() + 1);
+        let made_moved =
+            format!("{head}placed sprite-lamp-09 with sprite-player-02\n{tail}# a note\n");
+        std::fs::write(&made_path, &made_moved).unwrap();
+        let fit_again = || {
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                crate::theme_fit_large::FitBy::default(),
+                None,
+                &["A01".to_owned()],
+                None,
+                None,
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("the third fit: {e:#}"));
+        };
+        fit_again();
+        assert_eq!(std::fs::read_to_string(&art_path).unwrap(), moved);
+        assert_eq!(std::fs::read_to_string(&made_path).unwrap(), made_moved);
+        // The pose's line placed by hand elsewhere: written again in its
+        // place with the fit's numbers, every other line as it was.
+        let off: Vec<&str> = pic.split(' ').collect();
+        let hand = format!("{} 3 3", off[..off.len() - 2].join(" "));
+        std::fs::write(&art_path, moved.replace(&pic, &hand)).unwrap();
+        fit_again();
+        assert_eq!(std::fs::read_to_string(&art_path).unwrap(), moved);
+    }
+
+    /// An 8 by 8 lamp, drawn by hand.
+    fn grid_lamp() -> gp_theme::pix::Rgba {
+        let mut img = gp_theme::pix::Rgba::new(8, 8);
+        img.pixels.fill([200, 200, 0, 255]);
+        img
     }
 
     /// The row fit-refreshes-its-own-entity-copies's measure: `gp theme

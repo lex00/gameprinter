@@ -1720,18 +1720,24 @@ pub(crate) fn copy_for(
 pub(crate) type BesideLine = (String, Vec<String>, ([u32; 2], [i64; 2]), String);
 
 /// The theme's rules after a fit: `old`'s lines with each drawn picture's
-/// `pic` and `#+ recolor` lines left out (but the plain `pic` line of a
-/// picture written held to its figure, which stays as what draws where the
-/// figure isn't) and the scale set, then a `pic` line for each drawn
-/// picture (`drawn`, its size and offset; `files`, its art), under its own
-/// name: a picture in one
-/// colour bank under its banked name (`sprite-ENTITY-CODE@BANK`), so its
-/// code's picture in the other banks keeps its lines (row
-/// board-picture-by-colour-bank). A part several cast members share
-/// (`with_of`, the pictures of its own member's figure) gets its `#+ with`
-/// line, in place of any an earlier fit wrote for the same figure; each
-/// copy `beside` another figure's picture gets one of its own.
-#[allow(clippy::too_many_arguments)]
+/// `pic` line written again in its place, its `#+ recolor` lines left out
+/// (but the plain `pic` line of a picture written held to its figure, which
+/// stays as what draws where the figure isn't) and the scale set. A drawn
+/// picture (`drawn`, its size and offset; `files`, its art) is written
+/// under its own name: a picture in one colour bank under its banked name
+/// (`sprite-ENTITY-CODE@BANK`), so its code's picture in the other banks
+/// keeps its lines (row board-picture-by-colour-bank). A part several cast
+/// members share (`with_of`, the pictures of its own member's figure) gets
+/// its `#+ with` line, in place of any an earlier fit wrote for the same
+/// figure; each copy `beside` another figure's picture gets one of its own.
+///
+/// A line is written again where the line it replaces was, so a fit of one
+/// pose changes that pose's lines and moves no other (GitHub issue 238: a
+/// refit moved every `pic` line to the end, away from its `#+ when` and
+/// hand-placed neighbours, and added the `# Fitted by` note again each
+/// time). Only a picture no line drew before goes at the end, under the
+/// note, which is written once at most.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn fitted_rules(
     old: &str,
     has_scale: bool,
@@ -1742,6 +1748,49 @@ fn fitted_rules(
     beside: &[BesideLine],
     from_cells: bool,
 ) -> Result<String> {
+    // A drawn picture's lines: its `pic` line (under its `#+ with` line
+    // when shared) and, for a banked part, what the theme lays over the
+    // plain one (its own mug on a hand): the plain name's `also` lines, by
+    // this name. One the old rules keep as it is is not written twice.
+    let lines_of = |name: &str, text: &str| -> String {
+        let (size, offset) = drawn[name];
+        let with = with_of
+            .get(name)
+            .map_or_else(String::new, |w| format!("#+ with {} ", w.join(" ")));
+        let mut out = format!(
+            "{with}pic {name} {} {} {} {} {}\n",
+            files[name], size[0], size[1], offset[0], offset[1]
+        );
+        if let Some((plain, _)) = name.split_once('@') {
+            for l in old.lines() {
+                let t = l.trim_start();
+                if let Some(rest) = t.strip_prefix("also ")
+                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
+                    && b == plain
+                {
+                    let line = format!("{with}also {name} {more}");
+                    let kept = with.is_empty() && old.lines().any(|o| o.trim() == line);
+                    if !kept && !text.contains(&line) && !out.contains(&line) {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        out
+    };
+    let beside_line = |(name, held, (size, offset), f): &BesideLine| {
+        format!(
+            "#+ with {} pic {name} {f} {} {} {} {}\n",
+            held.join(" "),
+            size[0],
+            size[1],
+            offset[0],
+            offset[1]
+        )
+    };
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    let mut done_beside: BTreeSet<usize> = BTreeSet::new();
     let mut text = String::new();
     let mut wrote_scale = false;
     for l in old.lines() {
@@ -1749,7 +1798,7 @@ fn fitted_rules(
         if let Some(rest) = t.strip_prefix("pic ") {
             let mut w = rest.split_whitespace();
             if let Some(b) = w.next()
-                && let Some((size, offset)) = drawn.get(b)
+                && let Some((b, (size, offset))) = drawn.get_key_value(b)
             {
                 // A picture written below held to its figure (`#+ with`)
                 // draws only where that figure is: the plain line the theme
@@ -1767,13 +1816,16 @@ fn fitted_rules(
                     } else {
                         let _ = writeln!(text, "{l}");
                     }
+                } else if done.insert(b.as_str()) {
+                    let more = lines_of(b, &text);
+                    text.push_str(&more);
                 }
                 continue;
             }
         }
         // A shared part's `#+ with` lines an earlier fit wrote for the same
         // figure (naming one of the pictures it names now): written again
-        // below for a part fitted now. Another figure's line for the name
+        // here for a part fitted now. Another figure's line for the name
         // stays (row drinkers-share-the-mug-half-picture).
         if let Some(rest) = t.strip_prefix("#+ with ") {
             let w: Vec<&str> = rest.split_whitespace().collect();
@@ -1806,13 +1858,23 @@ fn fitted_rules(
                     })
             };
             let pic = w.get(k) == Some(&"pic");
-            if rule.is_some()
-                && (with_of
+            if rule.is_some() {
+                if let Some((b, _)) = with_of
                     .iter()
-                    .any(|(b, now)| same(b, now) && (pic || copied(b)))
-                    || beside.iter().any(|(b, now, _, _)| same(b, now) && pic))
-            {
-                continue;
+                    .find(|(b, now)| same(b, now) && (pic || copied(b)))
+                {
+                    if pic && done.insert(b.as_str()) {
+                        let more = lines_of(b, &text);
+                        text.push_str(&more);
+                    }
+                    continue;
+                }
+                if let Some(i) = beside.iter().position(|(b, now, _, _)| same(b, now) && pic) {
+                    if done_beside.insert(i) {
+                        text.push_str(&beside_line(&beside[i]));
+                    }
+                    continue;
+                }
             }
         }
         // A recolored sprite is drawn as the board draws it, so the page
@@ -1851,51 +1913,32 @@ fn fitted_rules(
     if !wrote_scale {
         bail!("it doesn't start with `gp-art 1`");
     }
-    let _ = writeln!(
-        text,
-        "\n# Fitted by `gp theme fit --large` from {}: one line per game picture, placed by the original's body.",
-        if from_cells {
-            "the sheets' cells"
-        } else {
-            "the sheets"
-        }
-    );
-    for (name, (size, offset)) in drawn {
-        // A part several cast members share holds only in the figure of
-        // the member it was drawn for: the others keep their own.
-        let with = with_of
-            .get(name)
-            .map_or_else(String::new, |w| format!("#+ with {} ", w.join(" ")));
-        let _ = writeln!(
-            text,
-            "{with}pic {name} {} {} {} {} {}",
-            files[name], size[0], size[1], offset[0], offset[1]
-        );
-        // A banked part keeps what the theme lays over the plain one (its
-        // own mug on a hand): the plain name's `also` lines, by this name.
-        if let Some((plain, _)) = name.split_once('@') {
-            for l in old.lines() {
-                let t = l.trim_start();
-                if let Some(rest) = t.strip_prefix("also ")
-                    && let Some((b, more)) = rest.split_once(char::is_whitespace)
-                    && b == plain
-                    && !text.contains(&format!("{with}also {name} {more}"))
-                {
-                    let _ = writeln!(text, "{with}also {name} {more}");
-                }
-            }
+    // The pictures no line drew before, at the end under the note.
+    let mut rest = String::new();
+    for name in drawn.keys() {
+        if !done.contains(name.as_str()) {
+            let more = lines_of(name, &format!("{text}{rest}"));
+            rest.push_str(&more);
         }
     }
-    for (name, held, (size, offset), f) in beside {
-        let _ = writeln!(
-            text,
-            "#+ with {} pic {name} {f} {} {} {} {}",
-            held.join(" "),
-            size[0],
-            size[1],
-            offset[0],
-            offset[1]
+    for (i, b) in beside.iter().enumerate() {
+        if !done_beside.contains(&i) {
+            rest.push_str(&beside_line(b));
+        }
+    }
+    if !rest.is_empty() {
+        let note = format!(
+            "# Fitted by `gp theme fit --large` from {}: one line per game picture, placed by the original's body.",
+            if from_cells {
+                "the sheets' cells"
+            } else {
+                "the sheets"
+            }
         );
+        if !old.lines().any(|l| l.trim_end() == note) {
+            let _ = write!(text, "\n{note}\n");
+        }
+        text.push_str(&rest);
     }
     gp_present::art::ArtRules::read(&text)
         .map_err(|e| anyhow::anyhow!("the rules fit wrote don't read: {e}"))?;
@@ -2914,20 +2957,37 @@ fn fit_large_locked(
 
     // The record: each cell or picture and the game pictures it gave,
     // merged over the one there (a placed line or a cell fitted before
-    // keeps its names that weren't drawn now).
+    // keeps its names that weren't drawn now). Each old line stays where it
+    // is, without the names drawn now, and the names it lost are kept with
+    // it, so that the line this fit writes for them goes in its place
+    // (GitHub issue 238: a refit moved them all to the end).
     let rec_path = theme.join(MADE_FROM);
-    let mut kept: Vec<String> = Vec::new();
+    // Each old line as it stays (None when it goes), its kind (its first
+    // word: a line written for its names goes only where a line of its own
+    // kind was) and the names it lost.
+    let mut kept: Vec<(Option<String>, String, BTreeSet<String>)> = Vec::new();
     if let Ok(t) = fs::read_to_string(&rec_path) {
         for l in t.lines().skip(1) {
             let w: Vec<&str> = l.split_whitespace().collect();
+            let kind_now = w.first().copied().unwrap_or_default().to_owned();
             // The tools that made the theme stay as they are.
             if w.first() == Some(&crate::theme_look::ship::MADE_WITH) {
-                kept.push(w.join(" "));
+                kept.push((Some(w.join(" ")), kind_now.clone(), BTreeSet::new()));
                 continue;
             }
             let at = match w.first() {
                 Some(&"cell") => 3,
                 Some(&"picture" | &"fit") => 2,
+                // `placed NAME with HELD...`: only NAME is placed, the
+                // others are the pictures it is held to, which stay.
+                Some(&"placed") if w.get(2) == Some(&"with") => {
+                    if drawn.contains_key(w[1]) {
+                        kept.push((None, kind_now.clone(), BTreeSet::from([w[1].to_owned()])));
+                    } else {
+                        kept.push((Some(w.join(" ")), kind_now.clone(), BTreeSet::new()));
+                    }
+                    continue;
+                }
                 Some(&"placed" | &"hand") => 1,
                 // The sheets line and the note on top are written again.
                 None | Some(&"sheets") => continue,
@@ -2938,7 +2998,17 @@ fn fit_large_locked(
                 // theme-fit-only-redraws-hand-placed-picture).
                 _ => {
                     if l.starts_with('#') || !w.iter().any(|x| cells_now.contains(*x)) {
-                        kept.push(l.trim_end().to_owned());
+                        kept.push((
+                            Some(l.trim_end().to_owned()),
+                            kind_now.clone(),
+                            BTreeSet::new(),
+                        ));
+                    } else {
+                        kept.push((
+                            None,
+                            kind_now.clone(),
+                            w.iter().map(|x| (*x).to_owned()).collect(),
+                        ));
                     }
                     continue;
                 }
@@ -2949,9 +3019,15 @@ fn fit_large_locked(
                 .copied()
                 .filter(|n| !drawn.contains_key(*n))
                 .collect();
-            if !rest.is_empty() {
-                kept.push(format!("{} {}", w[..at].join(" "), rest.join(" ")));
-            }
+            let lost: BTreeSet<String> = w
+                .iter()
+                .skip(at)
+                .filter(|n| drawn.contains_key(**n))
+                .map(|n| (*n).to_owned())
+                .collect();
+            let line =
+                (!rest.is_empty()).then(|| format!("{} {}", w[..at].join(" "), rest.join(" ")));
+            kept.push((line, kind_now, lost));
         }
     }
     let sheets_abs = fs::canonicalize(gp_mcp::pose::real(
@@ -2973,8 +3049,47 @@ fn fit_large_locked(
         "{MADE_FROM_FORMAT}\n{MADE_FROM_NOTE}sheets {}\n",
         home_form(&sheets_abs, &paths.home)
     );
+    // Each line this fit writes goes where an old line of its kind lost
+    // one of its pictures; the rest at the end. A cell's line is matched by
+    // its pictures, not its cell: a cell fitted before under another bank
+    // has a line of its own that keeps its names.
+    let names = |l: &str| -> BTreeSet<String> {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let skip = match w.first() {
+            Some(&"cell") => 3,
+            Some(&"fit") => 2,
+            _ => 1,
+        };
+        let mut n: BTreeSet<String> = w.iter().skip(skip).map(|x| (*x).to_owned()).collect();
+        if w.first() == Some(&"placed") && w.get(2) == Some(&"with") {
+            n = BTreeSet::from([w[1].to_owned()]);
+        }
+        n
+    };
+    let kind = |l: &str| l.split_whitespace().next().unwrap_or_default().to_owned();
+    let mut placed_new = vec![false; record.len()];
+    let mut lines: Vec<&String> = Vec::new();
+    for (line, k, lost) in &kept {
+        if let Some(l) = line {
+            lines.push(l);
+        }
+        if lost.is_empty() {
+            continue;
+        }
+        for (i, r) in record.iter().enumerate() {
+            if !placed_new[i] && kind(r) == *k && !names(r).is_disjoint(lost) {
+                placed_new[i] = true;
+                lines.push(r);
+            }
+        }
+    }
+    for (i, r) in record.iter().enumerate() {
+        if !placed_new[i] {
+            lines.push(r);
+        }
+    }
     let mut seen_lines = BTreeSet::new();
-    for l in kept.iter().chain(&record) {
+    for l in lines {
         // A note's lines are kept whole, repeats and all.
         if l.starts_with('#') || seen_lines.insert(l.clone()) {
             let _ = writeln!(rec, "{l}");
