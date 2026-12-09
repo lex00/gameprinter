@@ -19,7 +19,7 @@ The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme e
 
 ## The file
 
-The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]`, each `[[shown_with]]`, `[fit]` and `[approved]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
+The first line is `format = "gp-element 1"`. Then the record's own fields, `[source]`, each `[[step]]`, each `[[output]]`, each `[[shown_with]]`, `[fit]`, `[approved]`, `[kept]` and each `[[turned_down]]`, in that order. gp writes the fields of each table in the order of the tables below, so a record read and written again is the same bytes. A field the tables don't list, a missing one, a source kind or a step op that isn't in the closed sets is an error that names it, and the file is not read.
 
 | Field | Meaning |
 |---|---|
@@ -356,6 +356,10 @@ A candidate under them is marked and kept, never dropped: the mark is for the pe
 ### `[approved]`
 
 `at_ms`, and `[[approved.output]]` (`file`, `sha256`): each output's hash as approved. `gp theme element approve --write` writes it.
+
+### `[[turned_down]]`
+
+The owner's answer "keep what is approved" on an approved prompt record with candidates made after its approval that nobody judged: `by` (owner), `given` (`chat` or `page`), `at` (`YYYY-MM-DD`), `at_ms`, `words` (left out when empty), `kept` (the sha256 of the approved result) and `pictures` (the sha256 of each candidate turned down). `gp theme pending say --keep-approved ID` and the pending page's KEEP APPROVED add one at the end of the file, no other byte changed; one is added for each such answer. It approves nothing: the pending list no longer shows those candidates as waiting, and a candidate made after it waits as before ([the theme kit](../theme-kit.md#keeping-what-is-approved)).
 
 ## A record with closed steps
 

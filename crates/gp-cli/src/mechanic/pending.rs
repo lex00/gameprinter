@@ -8,6 +8,7 @@
 //! | `GET api/pending` | The list: its counts and groups, newest first, each pose with its original, its waiting pictures, its approved one, its size in the game and what an approval's paste would cut; each character's approved poses |
 //! | `GET api/pending/cut/CELL/SHA.png` | What the paste would cut from a candidate: the figure on grey with the pixels it clears inside the figure in yellow |
 //! | `POST api/pending/sent-back` | `{"cell" or "element", "sha256s", "words"}`: the owner sends the pictures back with their words, a line in `RUN/verdicts.jsonl` (crate::theme_verdicts); no call is made |
+//! | `POST api/pending/keep-approved` | `{"cell" or "element", "sha256s", "seen_approved", "words"}`: KEEP APPROVED, the owner keeps what is approved and turns down the rounds made since that the page showed: a `[[turned_down]]` table in the record (the home's pose record and the source's copy with the same approval; an element's record in the games checkout) and a `kept_approved` line in `RUN/verdicts.jsonl`. It approves nothing and changes no picture. Refused, with nothing written, when the approved picture is not the one the page showed or a picture shown no longer waits |
 //!
 //! The GETs read only: the run folder, the theme's source folder and the
 //! candidates' pictures. What a cut counts is kept in memory by the
@@ -16,7 +17,9 @@
 //! (`api/poses/CELL/approve`) with `"by": "page"`, which keeps the verdict
 //! there. The page has no SEND BACK (the owner's 2026-12-08 word: one
 //! control is enough); the route takes one all the same, for a page or a
-//! tool that sends it.
+//! tool that sends it. KEEP APPROVED, on a pose or an element approved
+//! with rounds made since that nobody judged, posts to
+//! `api/pending/keep-approved`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -198,6 +201,7 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
         }
     }
     v["sent_back_route"] = json!(format!("api/pending/sent-back{q}"));
+    v["keep_approved_route"] = json!(format!("api/pending/keep-approved{q}"));
     v
 }
 
@@ -225,6 +229,36 @@ fn sent_back(run: &Path, src: Option<&Path>, body: &[u8]) -> Response {
     }
 }
 
+/// `POST api/pending/keep-approved`: KEEP APPROVED on a pose or an
+/// element approved with rounds made since.
+fn keep_approved(run: &Path, src: Option<&Path>, body: &[u8]) -> Response {
+    let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let shas: Vec<String> = b["sha256s"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    let id = b["cell"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+        .or_else(|| b["element"].as_str().filter(|e| !e.is_empty()));
+    let Some(id) = id else {
+        return Response::error(400, "KEEP APPROVED names a pose (cell) or an element");
+    };
+    match crate::theme_verdicts::keep_from_page(
+        run,
+        src,
+        id,
+        &shas,
+        b["seen_approved"].as_str(),
+        b["words"].as_str().unwrap_or_default(),
+    ) {
+        Ok((v, wrote)) => Response::json(&json!({"verdict": v, "wrote": wrote})),
+        Err(e) => Response::error(409, &e),
+    }
+}
+
 /// The routes on a run folder and a source folder. `rest` is the path
 /// after `/api/pending`.
 pub(crate) fn route_in(
@@ -243,6 +277,7 @@ pub(crate) fn route_in(
     if req.method == "POST" {
         return match parts[..] {
             ["sent-back"] => sent_back(run, src, &req.body),
+            ["keep-approved"] => keep_approved(run, src, &req.body),
             _ => Response::error(404, "no such pending route"),
         };
     }
@@ -437,5 +472,73 @@ mod tests {
         assert_eq!(r.status, 200);
         let v: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(v["groups"], json!([]));
+    }
+
+    /// KEEP APPROVED's route: it names a pose or an element; a press whose
+    /// approved picture moved on is refused with nothing written; a good
+    /// one writes the record and its line, and the list then has the
+    /// element in its judged strip and not waiting.
+    #[test]
+    fn keep_approved_turns_down_what_the_page_showed() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = crate::theme_pending::tests::made_up(d.path());
+        let post = |body: Value| {
+            let req = Request {
+                method: "POST".into(),
+                path: "/api/pending/keep-approved".into(),
+                body: serde_json::to_vec(&body).unwrap(),
+                ..Request::default()
+            };
+            let r = route_in(&run, Some(&src), "agame", "alook", &req);
+            (
+                r.status,
+                serde_json::from_slice::<Value>(&r.body).unwrap_or(Value::Null),
+            )
+        };
+        let (_, body) = get(&run, &src, "");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["keep_approved_route"],
+            "api/pending/keep-approved?look=alook"
+        );
+        let two = "2".repeat(64);
+        assert_eq!(post(json!({"sha256s": [two]})).0, 400);
+        let (st, v) = post(
+            json!({"element": "keg", "sha256s": [two], "seen_approved": "b".repeat(64), "by": "page"}),
+        );
+        assert_eq!(st, 409, "{v}");
+        assert!(crate::theme_verdicts::read(&run).is_empty());
+        let (st, v) = post(
+            json!({"element": "keg", "sha256s": [two], "seen_approved": "a".repeat(64), "by": "page"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["verdict"]["kind"], "kept_approved");
+        assert_eq!(v["verdict"]["by"], "page");
+        assert_eq!(v["wrote"].as_array().unwrap().len(), 1);
+        let (_, body) = get(&run, &src, "");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let els = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["kind"] == "elements")
+            .unwrap();
+        assert!(
+            els["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["id"] != "keg")
+        );
+        assert_eq!(els["judged"][0]["kept"], true);
+        assert_eq!(
+            els["judged"][0]["picture"],
+            format!("api/elements/keg/{}.png?look=alook", "a".repeat(64))
+        );
+        // Pressed again from a page drawn before: nothing waits.
+        assert_eq!(
+            post(json!({"element": "keg", "sha256s": [two], "seen_approved": "a".repeat(64)})).0,
+            409
+        );
     }
 }

@@ -7,7 +7,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
-  APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords } from "./pending.js";
+  APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
+  keepBody, keptMark, notBuiltWords } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -130,14 +131,15 @@ test("the words for why a pose waits, the cut, and the game size from the origin
   assert.equal(gameSize({}, null), null);
 });
 
-test("the page has the parts pending.js draws into; its one control is APPROVE, and it never generates or spends", () => {
+test("the page has the parts pending.js draws into; APPROVE on a pose's round and KEEP APPROVED are its controls, and it never generates or spends", () => {
   const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
   for (const id of ["pending", "pending-says", "pending-how", "pending-groups", "pending-open"]) assert.ok(html.includes(`id="${id}"`), `#${id}`);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(!/generate|remake/.test(js.replace(/\/\/.*$/gm, "")), "the page asks for no picture to be made");
   const code = js.replace(/\/\/.*$/gm, "").replace(/\/\*\*[\s\S]*?\*\//g, "");
-  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back|api\/elements\/[^"]*approve/.test(code), "no SEND BACK, no APPROVE ALL SHOWN, no element buttons (owner 2026-12-08: a single approve)");
+  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back|api\/elements\/[^"]*approve/.test(code), "no SEND BACK, no APPROVE ALL SHOWN, no element APPROVE (owner 2026-12-08: a single approve)");
   assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 1, "one APPROVE, on a pose's round");
+  assert.equal((code.match(/button\("KEEP APPROVED"/g) ?? []).length, 1, "one KEEP APPROVED, on a pose or element approved and made again");
   const screen = readFileSync(new URL("./screen.js", import.meta.url), "utf8");
   assert.ok(screen.includes('from "./pending.js"'), "screen.js loads it");
   const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
@@ -267,4 +269,62 @@ test("an approval taken off is sent back with the owner's why and no APPROVE, an
   assert.equal(landed.state, "TAKEN OFF IN THE GAMES REPO TOO");
   assert.equal(y04.takenOff, false);
   assert.equal(judgedHead([{ taken_off: true, entered: true, landed: true }]), "JUDGED: 0 APPROVED · 1 APPROVAL TAKEN OFF");
+});
+
+// KEEP APPROVED: the owner's answer "keep what is approved" on a pose or an
+// element approved with rounds made since that nobody judged (break-burst R2,
+// 2026-12-08), and an element's round that can't be built.
+const keepReply = {
+  kind: "elements", name: "", newest_ms: 5, approved: [], context: [], poses: [],
+  elements: [
+    { id: "break-burst", why: "remade",
+      approved: { sha256: SHA("a"), round: 1, at_ms: 1, picture: "api/elements/break-burst/shipped.png?look=last-call" },
+      items: [{ label: "break-burst R2", round: 2, sha256: SHA("2"), made_ms: 3, there: true, picture: "p2", built: "b2",
+        not_built: "step 20 (cut): object 19 is asked for and the picture has 18" }] },
+    { id: "sign", why: "open", items: [{ label: "sign R1", round: 1, sha256: SHA("1"), made_ms: 2, there: true, picture: "p1", built: "b1" }] },
+  ],
+  judged: [
+    { of: "keg", what: "element", label: "keg R1", round: 1, sha256: SHA("a"), at_ms: 9, by: "page", entered: true, kept: true,
+      turned_down: [{ sha256: SHA("3"), round: 2 }, { sha256: SHA("4"), round: 3 }], picture: "pk" },
+    { of: "Y02", what: "pose", label: "Y02 R1", round: 1, sha256: SHA("b"), at_ms: 8, by: "chat", words: "R1 stays", entered: true, landed: true, kept: true,
+      turned_down: [{ sha256: SHA("5"), round: 2 }], picture: "py" },
+  ],
+};
+
+test("KEEP APPROVED is offered on what is approved and made again, and names what it keeps and turns down", () => {
+  const g = groupParts(keepReply, "last-call");
+  const [burst, sign] = g.elements;
+  assert.equal(burst.keep, "api/pending/keep-approved?look=last-call");
+  assert.equal(sign.keep, null, "an element never approved has nothing to keep");
+  assert.deepEqual(keepBody(burst), { element: "break-burst", sha256s: [SHA("2")], seen_approved: SHA("a"), by: "page" });
+  const y02 = groupParts(judgedReply, "alook").poses[1];
+  assert.equal(y02.keep, "api/pending/keep-approved?look=alook", "a pose approved and made again has it too");
+  assert.deepEqual(keepBody(y02), { cell: "Y02", sha256s: [SHA("3")], seen_approved: SHA("a"), by: "page" });
+  assert.equal(groupParts(judgedReply, "alook").poses[0].keep, null, "an open pose has none");
+  assert.equal(keptMark(burst, "23:52"), "KEPT break-burst APPROVED (R1) 23:52 · TURNED DOWN break-burst R2");
+  assert.equal(refusedWords(409, { error: "break-burst was approved meanwhile with another picture, so nothing was turned down." }, "NOTHING WAS TURNED DOWN"),
+    "NOTHING WAS TURNED DOWN: break-burst was approved meanwhile with another picture, so nothing was turned down.");
+  const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.ok(js.includes("if (p.keep && p.rounds.length) {"), "the button is drawn only where there is something to keep");
+  assert.ok(/async function keepApproved[\s\S]*?setBusy\(true\);\n  held\.add\(key\);/.test(js), "in flight as APPROVE is: every button off and no redraw");
+});
+
+test("an element's round that can't be built says why, with no APPROVE", () => {
+  const [burst, sign] = groupParts(keepReply, "last-call").elements;
+  assert.equal(burst.rounds[0].notBuilt, "CAN'T BE BUILT: step 20 (cut): object 19 is asked for and the picture has 18. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.");
+  assert.equal(sign.rounds[0].notBuilt, null);
+  assert.equal(notBuiltWords(""), null);
+  const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.ok(js.includes('if (r.notBuilt) f.append(el("p", "pend-mark pend-bad", r.notBuilt));'), "drawn on its round");
+});
+
+test("the JUDGED strip says what was kept, where, and what was turned down", () => {
+  const g = groupParts(keepReply, "last-call");
+  assert.equal(g.judged.head, "JUDGED: 0 APPROVED · 2 KEPT APPROVED");
+  const [keg, y02] = g.judged.items;
+  assert.match(keg.said, /^KEPT APPROVED \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$/);
+  assert.equal(keg.state, "WRITTEN INTO THE GAMES REPO'S RECORD: YOUR AGENT COMMITS IT");
+  assert.equal(keg.kept, true);
+  assert.match(y02.said, /IN CHAT: "R1 stays" · TURNED DOWN R2$/);
+  assert.equal(y02.state, "IN THE GAMES REPO'S RECORD TOO: YOUR AGENT COMMITS IT");
 });

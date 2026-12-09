@@ -9191,6 +9191,7 @@ pub(crate) mod tests {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         };
         let part = element::sha_of(b"sprite-baker-03");
         for r in [

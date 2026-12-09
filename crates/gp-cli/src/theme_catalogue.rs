@@ -1495,6 +1495,7 @@ pub(crate) mod tests {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         };
         fs::create_dir_all(element::kept(&src)).unwrap();
         fs::copy(

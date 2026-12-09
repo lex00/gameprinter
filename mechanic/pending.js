@@ -17,13 +17,21 @@
 // on is refused. The approval is kept in RUN/verdicts.jsonl, which
 // api/pending reads back: the pose goes to its group's folded JUDGED strip
 // with whether it is landed in the games repo. That is the page's one
-// control (owner, 2026-12-08: "a single approve might be ok"); sending back,
-// remakes and elements stay in the editor or in chat. A send-back given in
-// chat and kept with `gp theme pending say` shows on its pictures. Landing
-// and committing stay with the agent. A pose whose approval the owner took
-// off (`gp theme pose unapprove`) shows the picture that was approved sent
-// back with the owner's why and no APPROVE on it, and the JUDGED strip says
-// the approval was taken off.
+// control on a picture (owner, 2026-12-08: "a single approve might be ok");
+// sending back, remakes and an element's APPROVE stay in the editor or in
+// chat. A send-back given in chat and kept with `gp theme pending say` shows
+// on its pictures. Landing and committing stay with the agent. A pose whose
+// approval the owner took off (`gp theme pose unapprove`) shows the picture
+// that was approved sent back with the owner's why and no APPROVE on it, and
+// the JUDGED strip says the approval was taken off.
+//
+// A pose or an element approved, with rounds made since that nobody judged,
+// has KEEP APPROVED: the owner's answer "keep what is approved" (the owner,
+// 2026-12-08, of break-burst R2: "i cant seem to do anything with it"). It
+// posts to api/pending/keep-approved with the rounds shown and the approved
+// picture shown; it approves nothing, and those rounds go to the JUDGED
+// strip as turned down. An element's candidate its record's steps could not
+// build says so, with the reason, since it can't be approved as it is.
 //
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
@@ -93,15 +101,53 @@ export function approveBody(item, round) {
 }
 
 /** The plain message of a refused press, from the route's reply. */
-export function refusedWords(status, v) {
+export function refusedWords(status, v, what = "NOT APPROVED") {
   const why = v?.error ?? (status ? `the server answered ${status}` : "the server could not be reached");
-  return `NOT APPROVED: ${why}`;
+  return `${what}: ${why}`;
+}
+
+/** What the body of a KEEP APPROVED press says: the pose or element, every
+ *  round the page showed waiting (what it turns down), the approved picture
+ *  it showed (what it keeps) and that it is the page's. */
+export function keepBody(item) {
+  const body = item.cell != null ? { cell: item.cell } : { element: item.id };
+  return { ...body, sha256s: item.rounds.map((r) => r.sha256), seen_approved: item.seenApproved ?? null, by: "page" };
+}
+
+/** The mark a KEEP APPROVED leaves before the strip takes it: what was kept
+ *  and what was turned down. */
+export function keptMark(item, at) {
+  const rounds = item.rounds.map((r) => r.label).join(", ");
+  return `KEPT ${item.approved?.label ?? "WHAT IS APPROVED"}${at ? ` ${at}` : ""} · TURNED DOWN ${rounds}`;
+}
+
+/** Why an element's candidate can't be approved: its record's steps could
+ *  not build it. */
+export function notBuiltWords(reason) {
+  return reason ? `CAN'T BE BUILT: ${reason}. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.` : null;
 }
 
 /** A judged pose or element in the folded strip: its label, when and where
  *  it was approved (or its approval taken off), and whether it is entered
  *  and landed. */
 export function judgedParts(j) {
+  if (j.kept) {
+    const down = (j.turned_down ?? []).map((p) => `R${p.round}`).join(", ");
+    const state = j.what === "element" ? "WRITTEN INTO THE GAMES REPO'S RECORD: YOUR AGENT COMMITS IT"
+      : j.landed === true ? "IN THE GAMES REPO'S RECORD TOO: YOUR AGENT COMMITS IT"
+      : j.landed === false ? "HERE ALONE: THE GAMES REPO'S RECORD IS NOT APPROVED WITH THAT PICTURE"
+      : "KEPT HERE; NO GAMES REPO WAS FOUND";
+    return {
+      label: j.label,
+      picture: j.picture,
+      said: `KEPT APPROVED ${saidWords(j)}${j.words ? `: "${j.words}"` : ""} · TURNED DOWN ${down}`,
+      state,
+      landed: j.landed === true,
+      takenOff: false,
+      kept: true,
+      notWritten: [],
+    };
+  }
   if (j.taken_off) {
     const state = !j.entered ? "NOT ENTERED YET: YOUR AGENT ENTERS IT"
       : j.landed === true ? "TAKEN OFF IN THE GAMES REPO TOO"
@@ -137,10 +183,12 @@ export function judgedParts(j) {
 /** The strip's head: how many were approved and how many wait to land. */
 export function judgedHead(judged) {
   const off = judged.filter((j) => j.taken_off).length;
-  const n = judged.length - off;
-  const waiting = judged.filter((j) => j.entered && j.what !== "element" && j.landed !== true).length;
+  const kept = judged.filter((j) => j.kept).length;
+  const n = judged.length - off - kept;
+  const waiting = judged.filter((j) => !j.kept && j.entered && j.what !== "element" && j.landed !== true).length;
   const offWords = off ? ` · ${plural(off, "APPROVAL", "APPROVALS")} TAKEN OFF` : "";
-  return `JUDGED: ${plural(n, "APPROVED", "APPROVED")}${offWords}${waiting ? ` · ${waiting} NOT LANDED YET` : ""}`;
+  const keptWords = kept ? ` · ${kept} KEPT APPROVED` : "";
+  return `JUDGED: ${plural(n, "APPROVED", "APPROVED")}${offWords}${keptWords}${waiting ? ` · ${waiting} NOT LANDED YET` : ""}`;
 }
 
 /** `ms` since the epoch as the hour and minute here. */
@@ -216,6 +264,7 @@ function beforeOf(s) {
  * output; and the character's approved poses beside it.
  */
 export function groupParts(g, theme) {
+  const keepRoute = `api/pending/keep-approved?look=${encodeURIComponent(theme)}`;
   const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture } : null;
   return {
     key: groupKey(g),
@@ -242,6 +291,7 @@ export function groupParts(g, theme) {
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
+      keep: p.why === "remade" && p.approved?.sha256 ? keepRoute : null,
       before: beforeOf(p.sent_back_before),
     })),
     elements: (g.elements ?? []).map((e) => ({
@@ -257,9 +307,11 @@ export function groupParts(g, theme) {
         made: clock(i.made_ms),
         sentBack: sentBackOf(i.sent_back),
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said)}, NOT ENTERED YET` : null,
+        notBuilt: notBuiltWords(i.not_built),
       })),
       approved: approvedOf(e.approved, e.id),
       seenApproved: e.approved?.sha256 ?? null,
+      keep: e.why === "remade" && e.approved?.sha256 ? keepRoute : null,
       before: e.sent_back_before ? `MADE AGAIN AFTER YOU SENT IT BACK ${saidWords(e.sent_back_before)}: "${e.sent_back_before.words}"` : null,
     })),
     judged: g.judged?.length ? { head: judgedHead(g.judged), items: g.judged.map(judgedParts) } : null,
@@ -387,6 +439,28 @@ async function approveRound(item, r, f, box, key) {
   }
 }
 
+/** KEEP APPROVED on a pose or an element: the press, the mark it leaves,
+ *  and the redraw, as APPROVE has them. */
+async function keepApproved(item, box, key) {
+  setBusy(true);
+  held.add(key);
+  let res;
+  try { res = await postJson(item.keep, keepBody(item)); } catch (e) { res = { ok: false, status: 0, v: { error: String(e?.message ?? e) } }; }
+  setBusy(false);
+  if (res.ok) {
+    for (const b of box.querySelectorAll("button.pend-act")) b.remove();
+    box.classList.add("pend-done");
+    box.append(el("p", "pend-mark pend-ok", keptMark(item, clock(res.v.verdict?.at_ms ?? Date.now()))));
+    opened.add(box.closest(".pend-group")?.dataset.key ?? "");
+    // It moves to its group's JUDGED strip on the next reply.
+    setTimeout(() => { held.delete(key); redraw(true); }, 1500);
+  } else {
+    note(key, refusedWords(res.status, res.v, "NOTHING WAS TURNED DOWN"), "pend-note pend-bad");
+    held.delete(key);
+    redraw(true);
+  }
+}
+
 function drawItem(p, kind) {
   const key = `${kind}:${p.cell ?? p.id}`;
   const box = el("div", kind === "pose" ? "pend-pose" : "pend-pose pend-element");
@@ -396,6 +470,10 @@ function drawItem(p, kind) {
   link.href = p.editor;
   link.title = "In the pose workspace, where it is made again or approved. Opening changes nothing";
   head.append(el("span", "pend-cell", p.cell ?? p.id), el("span", "tag", p.why), link);
+  if (p.keep && p.rounds.length) {
+    head.append(button("KEEP APPROVED", `Keeps ${p.approved?.label ?? "what is approved"} and turns down ${p.rounds.map((r) => r.label).join(", ")}. It approves nothing and changes no picture; a round made after it waits as usual`,
+      () => void keepApproved(p, box, key), "pend-keep"));
+  }
   box.append(head);
   if (p.before) box.append(el("p", "pend-before", p.before));
   const n = noteOf(key);
@@ -425,6 +503,7 @@ function drawItem(p, kind) {
     }
     if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
     if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
+    if (r.notBuilt) f.append(el("p", "pend-mark pend-bad", r.notBuilt));
     if (kind === "pose" && r.there && !r.takenOff) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));

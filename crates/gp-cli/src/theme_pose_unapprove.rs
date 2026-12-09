@@ -666,6 +666,7 @@ pub(crate) fn run_on(p: &Places, u: &Unapprove, dry_run: bool, now: u64) -> Outc
             by: "chat".to_owned(),
             not_written: Vec::new(),
             patch: String::new(),
+            kept: None,
         };
         let kept = theme_verdicts::append(&p.run, &line);
         text.push_str(&format!(

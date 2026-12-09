@@ -600,8 +600,17 @@ pub const TABLE: &[Row] = &[
     r("theme pending", J, Read),
     // Keeps a verdict the owner gave in chat as a line of verdicts.jsonl
     // in the home's theme run, outside any repo; approves nothing and
-    // makes no call.
-    r("theme pending say", J, Write),
+    // makes no call. With --keep-approved it records the owner's decision
+    // to keep what is approved over the rounds made since: a
+    // [[turned_down]] table added at the end of the pose's record (and the
+    // source's copy in the games checkout) or of the element's record in
+    // the games checkout. The decision is the owner's, so that argument
+    // needs the person's yes, the rule theme pose keep --write has.
+    r(
+        "theme pending say",
+        J,
+        Rule::AskWith(Ask::Decide, &["keep-approved"], Base::Write),
+    ),
     r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture list", J, Read),
     r("theme picture propose", J, Read),
@@ -1367,14 +1376,23 @@ mod tests {
     /// docs/mcp.md's table of rules gives how many commands each rule has,
     /// counted from this table, so it can't go stale.
     /// The pending list is a read; keeping the owner's chat verdict with
-    /// `theme pending say` writes the home's run, so it is a write.
+    /// `theme pending say` writes the home's run, so it is a write, and
+    /// its --keep-approved records the owner's decision, an ask's rule.
     #[test]
     fn the_pending_list_reads_and_its_say_writes() {
         assert_eq!(row("theme pending").unwrap().rule, Read);
         let say = row("theme pending say").unwrap();
-        assert_eq!(say.rule, Write);
+        assert_eq!(
+            say.rule,
+            Rule::AskWith(Ask::Decide, &["keep-approved"], Base::Write)
+        );
         assert_eq!(
             decide(say, &given(&[]), &[]),
+            Decision::Run { writes: true }
+        );
+        // An ask's command runs as a write (nothing waits on a yes).
+        assert_eq!(
+            decide(say, &given(&["keep-approved"]), &[]),
             Decision::Run { writes: true }
         );
     }

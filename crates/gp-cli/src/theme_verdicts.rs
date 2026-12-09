@@ -13,11 +13,14 @@
 //! {"at_ms":1796760100000,"kind":"approved","cell":"FL01","pictures":[{"sha256":"<64 hex>","round":2}],"by":"page"}
 //! {"at_ms":1796760200000,"kind":"sent_back","cell":"FL01","pictures":[{"sha256":"<64 hex>","round":1},{"sha256":"<64 hex>","round":2}],"words":"a weird target in his mouth","by":"page"}
 //! {"at_ms":1796770000000,"kind":"unapproved","cell":"W02","pictures":[{"sha256":"<64 hex>","round":15}],"words":"the earlier picture reads better","by":"chat"}
+//! {"at_ms":1796780000000,"kind":"kept_approved","element":"keg","pictures":[{"sha256":"<64 hex>","round":2}],"kept":{"sha256":"<64 hex>","round":1},"by":"page"}
 //! ```
 //!
-//! `kind` is `approved`, `sent_back` or `unapproved` (an approval taken
+//! `kind` is `approved`, `sent_back`, `unapproved` (an approval taken
 //! off: its one picture is the one that was approved, and `words` are
-//! why); a pose's line has `cell`, an
+//! why) or `kept_approved` (the owner kept what is approved over rounds
+//! made since: `pictures` are the rounds turned down and `kept` the
+//! approved picture; see [`keep_approved`]); a pose's line has `cell`, an
 //! element's `element`; `pictures` are the pictures the verdict covers by
 //! their full sha256 and round (an approval one, a send-back each round
 //! that waited); `words` are the owner's own, when there are any;
@@ -50,6 +53,9 @@ pub(crate) enum Kind {
     /// The owner took a pose's approval off; the pending list shows its
     /// picture as sent back, with no APPROVE.
     Unapproved,
+    /// The owner kept what is approved over the rounds made since its
+    /// approval: those rounds no longer wait.
+    KeptApproved,
 }
 
 /// One picture a verdict covers.
@@ -83,6 +89,9 @@ pub(crate) struct Verdict {
     /// card holds the theme's earlier cards not run yet), when it made one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub patch: String,
+    /// A `kept_approved` line only: the approved picture kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Picture>,
 }
 
 impl Verdict {
@@ -247,6 +256,7 @@ pub(crate) fn send_back(
         by: by.to_owned(),
         not_written: Vec::new(),
         patch: String::new(),
+        kept: None,
     };
     append(run, &v).map_err(|e| format!("{e:#}"))?;
     Ok(v)
@@ -275,19 +285,25 @@ pub(crate) fn approved(
         by: by.to_owned(),
         not_written,
         patch: String::new(),
+        kept: None,
     }
 }
 
 /// `gp theme pending say`: the owner's verdicts given in chat, written as
 /// the page writes its own, with `by: "chat"`. An approval is entered
-/// with `gp theme pose approve` all the same; this keeps the word.
+/// with `gp theme pose approve` all the same; this keeps the word. A
+/// `--keep-approved ID` is the owner's answer itself ([`keep_approved`]):
+/// it writes the record's `[[turned_down]]` table as well as the line.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn say(
     paths: &gp_evidence::Paths,
     game: &str,
     theme: &str,
     run: Option<&PathBuf>,
+    src: Option<&PathBuf>,
     approved: &[String],
     sent_back: &[String],
+    keep: &[String],
     words: Option<&str>,
 ) -> Result<Outcome> {
     let run = run
@@ -296,7 +312,8 @@ pub(crate) fn say(
     if !std::fs::exists(&run).unwrap_or(false) {
         bail!("{} is not there: no run of that theme", run.display());
     }
-    let lines = say_in(&run, approved, sent_back, words)?;
+    let src = crate::theme_pose::src_of(game, theme, src);
+    let (lines, wrote) = say_in(&run, src.as_deref(), approved, sent_back, keep, words)?;
     let mut t = String::new();
     for v in &lines {
         let rounds = v
@@ -323,30 +340,70 @@ pub(crate) fn say(
                 "kept: {} {rounds} approval taken off, in chat: \"{}\"\n",
                 v.cell, v.words
             )),
+            Kind::KeptApproved => t.push_str(&kept_words(v)),
         }
+    }
+    for w in &wrote {
+        t.push_str(&format!("wrote {}\n", w.display()));
     }
     if lines.iter().any(|v| v.kind == Kind::Approved) {
         t.push_str("An approval is entered with gp theme pose approve GAME THEME CELL=SHA (--land --commit); this kept the owner's word only.\n");
     }
+    if lines.iter().any(|v| v.kind == Kind::KeptApproved) {
+        t.push_str("Nothing was approved and no picture of the theme changed. A record written in the games checkout waits there to be committed.\n");
+    }
     t.push_str(&format!("in {}\n", path(&run).display()));
     Ok(Outcome::ok(
-        json!({"verdicts": lines, "file": path(&run)}),
+        json!({"verdicts": lines, "file": path(&run), "wrote": wrote}),
         t,
     ))
 }
 
+/// A `kept_approved` line in words.
+pub(crate) fn kept_words(v: &Verdict) -> String {
+    let rounds = v
+        .pictures
+        .iter()
+        .map(|p| format!("R{} ({})", p.round, pose::sha12(&p.sha256)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let kept = v.kept.as_ref().map_or(String::new(), |k| {
+        format!(" R{} ({})", k.round, pose::sha12(&k.sha256))
+    });
+    let by = match v.by.as_str() {
+        "page" => "on the page",
+        "chat" => "in chat",
+        _ => "",
+    };
+    format!(
+        "kept: {} approved{kept} kept, {by}; turned down {rounds}{}\n",
+        v.of(),
+        if v.words.is_empty() {
+            String::new()
+        } else {
+            format!(": \"{}\"", v.words)
+        }
+    )
+}
+
 /// The lines `say` writes, each checked before any is written: every
 /// `CELL` or `CELL=SHAPREFIX` names one candidate (as gp theme pose
-/// approve resolves it), and every send-back's cell has rounds waiting
-/// (the pending list's, each covered).
+/// approve resolves it), every send-back's cell has rounds waiting
+/// (the pending list's, each covered), and every `--keep-approved` ID
+/// is approved with rounds waiting. Gives the lines and the records
+/// written for the keeps.
 pub(crate) fn say_in(
     run: &Path,
+    src: Option<&Path>,
     approved: &[String],
     sent_back: &[String],
+    keep: &[String],
     words: Option<&str>,
-) -> Result<Vec<Verdict>> {
-    if approved.is_empty() && sent_back.is_empty() {
-        bail!("say a verdict: --approved CELL=SHAPREFIX or --sent-back CELL \"WORDS\"");
+) -> Result<(Vec<Verdict>, Vec<PathBuf>)> {
+    if approved.is_empty() && sent_back.is_empty() && keep.is_empty() {
+        bail!(
+            "say a verdict: --approved CELL=SHAPREFIX, --sent-back CELL \"WORDS\" or --keep-approved ID"
+        );
     }
     let mut out = Vec::new();
     match crate::theme_pose_approve::picks(run, approved) {
@@ -357,7 +414,7 @@ pub(crate) fn say_in(
         }
         Err(problems) => bail!("nothing was kept:\n  {}", problems.join("\n  ")),
     }
-    let pending = crate::theme_pending::list(run, None);
+    let pending = crate::theme_pending::list(run, src);
     for pair in sent_back.chunks(2) {
         let [cell, w] = pair else {
             bail!("--sent-back takes a cell and the owner's words");
@@ -392,12 +449,272 @@ pub(crate) fn say_in(
             by: "chat".to_owned(),
             not_written: Vec::new(),
             patch: String::new(),
+            kept: None,
         });
+    }
+    // Every keep is checked before anything is written.
+    let mut keeps = Vec::new();
+    let mut problems = Vec::new();
+    for (n, id) in keep.iter().enumerate() {
+        if keep[..n].contains(id) {
+            problems.push(format!("{id} is named twice"));
+            continue;
+        }
+        match keeping(run, src, &pending, id, None, None) {
+            Ok(k) => keeps.push(k),
+            Err(e) => problems.push(e),
+        }
+    }
+    if !problems.is_empty() {
+        bail!("nothing was kept:\n  {}", problems.join("\n  "));
+    }
+    let mut wrote = Vec::new();
+    for k in keeps {
+        let (v, files) = k
+            .write(run, src, words.unwrap_or_default(), "chat")
+            .map_err(anyhow::Error::msg)?;
+        wrote.extend(files);
+        // Its line is written below with the others.
+        out.push(v);
     }
     for v in &out {
         append(run, v)?;
     }
-    Ok(out)
+    Ok((out, wrote))
+}
+
+/// A `--keep-approved` or KEEP APPROVED checked against the run as it is:
+/// what it keeps and what it turns down, not written yet.
+#[derive(Debug, Clone)]
+pub(crate) struct Keeping {
+    /// The pose's cell, or the element's id.
+    pub of: String,
+    pub element: bool,
+    pub kept: Picture,
+    pub pictures: Vec<Picture>,
+}
+
+/// What a keep of `id` would keep and turn down: the pose or element must
+/// be approved, with rounds made since its approval waiting on the
+/// pending list (`pending`). `shown` are the pictures the page showed
+/// (each must still wait; none: every round waiting), and `seen` the
+/// approved picture the page showed, which must still be the approved
+/// one.
+pub(crate) fn keeping(
+    run: &Path,
+    src: Option<&Path>,
+    pending: &crate::theme_pending::Pending,
+    id: &str,
+    shown: Option<&[String]>,
+    seen: Option<&str>,
+) -> Result<Keeping, String> {
+    use crate::theme_pending::Why;
+    let found = pending.groups.iter().find_map(|g| {
+        g.poses
+            .iter()
+            .find(|p| p.cell == id)
+            .map(|p| (false, p.why, &p.approved, &p.items))
+            .or_else(|| {
+                g.elements
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map(|e| (true, e.why, &e.approved, &e.items))
+            })
+    });
+    let not_approved = || format!("{id} is not approved, so there is no approval to keep");
+    let nothing = || {
+        format!(
+            "{id}: no round made since its approval waits for a verdict, so there is nothing to turn down"
+        )
+    };
+    let Some((element, why, approved, items)) = found else {
+        if let Some(r) = pose::read(run, id) {
+            return Err(if r.approved {
+                nothing()
+            } else {
+                not_approved()
+            });
+        }
+        if let Some(r) = src.and_then(|s| gp_mcp::element::read(s, id).ok()) {
+            return Err(if r.approved.is_some() {
+                nothing()
+            } else {
+                not_approved()
+            });
+        }
+        return Err(format!(
+            "{id} is no pose or element of this theme{}",
+            if src.is_none() {
+                " (no games checkout was found, so no element was read)"
+            } else {
+                ""
+            }
+        ));
+    };
+    if why != Why::Remade {
+        return Err(not_approved());
+    }
+    let Some(kept_sha) = approved.as_ref().and_then(|a| a.sha256.clone()) else {
+        return Err(format!(
+            "{id}: its record names no approved picture, so there is nothing to keep it by"
+        ));
+    };
+    if let Some(s) = seen
+        && s != kept_sha
+    {
+        return Err(format!(
+            "{id} was approved meanwhile with another picture, so nothing was turned down. The page shows it as it is now."
+        ));
+    }
+    let pictures: Vec<Picture> = match shown {
+        None => items
+            .iter()
+            .map(|i| Picture {
+                sha256: i.sha256.clone(),
+                round: i.round,
+            })
+            .collect(),
+        Some(shas) => {
+            let mut out = Vec::new();
+            for s in shas {
+                let Some(i) = items.iter().find(|i| &i.sha256 == s) else {
+                    return Err(format!(
+                        "{id}: the picture {} no longer waits, so nothing was turned down. The page shows it as it is now.",
+                        pose::sha12(s)
+                    ));
+                };
+                if !out.iter().any(|p: &Picture| &p.sha256 == s) {
+                    out.push(Picture {
+                        sha256: i.sha256.clone(),
+                        round: i.round,
+                    });
+                }
+            }
+            out
+        }
+    };
+    if pictures.is_empty() {
+        return Err(nothing());
+    }
+    Ok(Keeping {
+        of: id.to_owned(),
+        element,
+        kept: Picture {
+            sha256: kept_sha,
+            round: approved.as_ref().and_then(|a| a.round).unwrap_or(0),
+        },
+        pictures,
+    })
+}
+
+impl Keeping {
+    /// Writes the decision: a `[[turned_down]]` table in the pose's
+    /// record in the run (in a linked run, the source's), and in the
+    /// source's copy of the pose run when that record is approved with the
+    /// same picture; for an element, in its record in the games checkout.
+    /// Gives the verdict line to append and the files written.
+    pub(crate) fn write(
+        &self,
+        run: &Path,
+        src: Option<&Path>,
+        words: &str,
+        by: &str,
+    ) -> Result<(Verdict, Vec<PathBuf>), String> {
+        let at_ms = gp_mcp::asks::now_ms();
+        let t = pose::TurnedDown {
+            by: "owner".to_owned(),
+            given: by.to_owned(),
+            at: crate::game_new::date_of_days((at_ms / 1000 / 86_400) as i64),
+            at_ms,
+            words: words.trim().to_owned(),
+            kept: self.kept.sha256.clone(),
+            pictures: self.pictures.iter().map(|p| p.sha256.clone()).collect(),
+        };
+        let mut wrote = Vec::new();
+        if self.element {
+            let Some(src) = src else {
+                return Err(format!(
+                    "{}: no games checkout was found, so its record can't be written",
+                    self.of
+                ));
+            };
+            let f = gp_mcp::element::record_path(src, &self.of);
+            let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let new = gp_mcp::element::turn_down_text(&text, &t)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+            std::fs::write(&f, new).map_err(|e| format!("writing {}: {e}", f.display()))?;
+            wrote.push(f);
+        } else {
+            let Some(mut r) = pose::read(run, &self.of) else {
+                return Err(format!("{}: the run keeps no record of it", self.of));
+            };
+            r.turned_down.push(t.clone());
+            pose::write(run, &r)?;
+            let home = pose::record_path(run, &self.of);
+            wrote.push(home.clone());
+            // The source's copy of the pose run, when it is another file
+            // and has the same approval: the decision holds on another
+            // machine once the games checkout is committed.
+            if let Some(s) = src.map(pose::source_run) {
+                let there = pose::record_path(&s, &self.of);
+                let same = home
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|h| there.canonicalize().ok() == Some(h));
+                if !same
+                    && let Some(mut x) = pose::read(&s, &self.of)
+                    && x.approved
+                    && x.picked == self.kept.sha256
+                {
+                    x.turned_down.push(t);
+                    pose::write(&s, &x)?;
+                    wrote.push(there);
+                }
+            }
+        }
+        let v = Verdict {
+            at_ms,
+            kind: Kind::KeptApproved,
+            cell: if self.element {
+                String::new()
+            } else {
+                self.of.clone()
+            },
+            element: if self.element {
+                self.of.clone()
+            } else {
+                String::new()
+            },
+            pictures: self.pictures.clone(),
+            words: words.trim().to_owned(),
+            by: by.to_owned(),
+            not_written: Vec::new(),
+            patch: String::new(),
+            kept: Some(self.kept.clone()),
+        };
+        Ok((v, wrote))
+    }
+}
+
+/// KEEP APPROVED from the pending page: the keep checked against the run
+/// as it is now, with the pictures the page showed and the approved
+/// picture it showed, then written with its line.
+pub(crate) fn keep_from_page(
+    run: &Path,
+    src: Option<&Path>,
+    id: &str,
+    shown: &[String],
+    seen: Option<&str>,
+    words: &str,
+) -> Result<(Verdict, Vec<PathBuf>), String> {
+    if shown.is_empty() {
+        return Err(format!("{id}: the press names no picture to turn down"));
+    }
+    let pending = crate::theme_pending::list(run, src);
+    let k = keeping(run, src, &pending, id, Some(shown), seen)?;
+    let (v, wrote) = k.write(run, src, words, "page")?;
+    append(run, &v).map_err(|e| format!("{e:#}"))?;
+    Ok((v, wrote))
 }
 
 fn approved_line(cell: &str, sha: &str, round: u32, words: Option<&str>) -> Verdict {
@@ -480,16 +797,18 @@ mod tests {
         let r2 = made(&run, "Y01", 2000);
         record(&run, "Y02", "guest", None);
         let y2 = made(&run, "Y02", 1500);
-        let e = say_in(&run, &["Y09".into()], &[], None).unwrap_err();
+        let e = say_in(&run, None, &["Y09".into()], &[], &[], None).unwrap_err();
         assert!(e.to_string().contains("Y09 has no candidate"), "{e}");
-        let e = say_in(&run, &[], &["Y02".into(), " ".into()], None).unwrap_err();
+        let e = say_in(&run, None, &[], &["Y02".into(), " ".into()], &[], None).unwrap_err();
         assert!(e.to_string().contains("say the owner's words"), "{e}");
         assert!(read(&run).is_empty(), "nothing is written on a refusal");
 
-        let lines = say_in(
+        let (lines, _) = say_in(
             &run,
+            None,
             &[format!("Y02={}", &y2[..8])],
             &["Y01".into(), "his hat is wrong".into()],
+            &[],
             Some("Y02 is good"),
         )
         .unwrap();
@@ -521,5 +840,206 @@ mod tests {
             ]
         );
         assert_eq!(lines[1].words, "his hat is wrong");
+    }
+
+    /// `--keep-approved`: a pose and an element approved with rounds made
+    /// since keep what is approved; the rounds are named by sha256 in the
+    /// line and in the records' `[[turned_down]]`, the source's copy of the
+    /// pose gets it when it has the same approval, nothing is approved and
+    /// no other byte of the element's record changes. Refused with nothing
+    /// written: no such id, not approved, nothing waiting, named twice.
+    #[test]
+    fn keep_approved_turns_down_the_rounds_made_since() {
+        use crate::theme_pending::{list, tests::made_up};
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        // The source keeps a copy of Y02's record with the same approval.
+        let y02 = pose::read(&run, "Y02").unwrap();
+        pose::write(&pose::source_run(&src), &y02).unwrap();
+        let keg = gp_mcp::element::record_path(&src, "keg");
+        let keg_before = std::fs::read_to_string(&keg).unwrap();
+
+        for (ids, want) in [
+            (
+                vec!["nothing"],
+                "nothing is no pose or element of this theme",
+            ),
+            (
+                vec!["Y01"],
+                "Y01 is not approved, so there is no approval to keep",
+            ),
+            (vec!["sign"], "sign is not approved"),
+            (vec!["Y03"], "Y03: no round made since its approval waits"),
+            (
+                vec!["crate"],
+                "crate: no round made since its approval waits",
+            ),
+            (vec!["keg", "keg"], "keg is named twice"),
+        ] {
+            let ids: Vec<String> = ids.into_iter().map(str::to_owned).collect();
+            let e = say_in(&run, Some(&src), &[], &[], &ids, None).unwrap_err();
+            assert!(e.to_string().contains(want), "{e}");
+        }
+        assert!(read(&run).is_empty(), "nothing is written on a refusal");
+        assert_eq!(std::fs::read_to_string(&keg).unwrap(), keg_before);
+
+        let r2 = pose::candidates(&run, "Y02")[1].sha256.clone();
+        let (lines, wrote) = say_in(
+            &run,
+            Some(&src),
+            &[],
+            &[],
+            &["Y02".into(), "keg".into()],
+            Some("keep them"),
+        )
+        .unwrap();
+        assert_eq!(read(&run), lines);
+        let (y, k) = (&lines[0], &lines[1]);
+        assert_eq!(
+            (y.kind, y.cell.as_str(), y.by.as_str()),
+            (Kind::KeptApproved, "Y02", "chat")
+        );
+        assert_eq!(
+            y.pictures,
+            [Picture {
+                sha256: r2.clone(),
+                round: 2
+            }]
+        );
+        assert_eq!(
+            y.kept,
+            Some(Picture {
+                sha256: y02.picked.clone(),
+                round: 1
+            })
+        );
+        assert_eq!((k.element.as_str(), k.words.as_str()), ("keg", "keep them"));
+        assert_eq!(
+            k.pictures,
+            [Picture {
+                sha256: "2".repeat(64),
+                round: 2
+            }]
+        );
+        assert_eq!(wrote.len(), 3, "{wrote:?}");
+
+        // The pose stays approved with its picture, in the home and the
+        // source, each with the table.
+        for at in [run.clone(), pose::source_run(&src)] {
+            let r = pose::read(&at, "Y02").unwrap();
+            assert!(r.approved && r.picked == y02.picked);
+            assert_eq!(r.turned_down.len(), 1);
+            assert_eq!(r.turned_down[0].pictures, std::slice::from_ref(&r2));
+            assert_eq!(r.turned_down[0].kept, y02.picked);
+            assert_eq!(
+                (
+                    r.turned_down[0].by.as_str(),
+                    r.turned_down[0].given.as_str()
+                ),
+                ("owner", "chat")
+            );
+        }
+        // The element's record: the same text with the table at its end,
+        // still approved.
+        let now = std::fs::read_to_string(&keg).unwrap();
+        assert!(
+            now.starts_with(&keg_before),
+            "no byte of the record changed"
+        );
+        assert!(
+            now[keg_before.len()..].starts_with("\n[[turned_down]]\n"),
+            "{now}"
+        );
+        let r = gp_mcp::element::read(&src, "keg").unwrap();
+        assert!(r.approved.is_some());
+        assert_eq!(r.turned_down[0].pictures, ["2".repeat(64)]);
+
+        // Neither waits now; the strip says what was kept and turned down.
+        let p = list(&run, Some(&src));
+        assert!(
+            p.groups
+                .iter()
+                .all(|g| g.poses.iter().all(|x| x.cell != "Y02"))
+        );
+        assert!(
+            p.groups
+                .iter()
+                .all(|g| g.elements.iter().all(|x| x.id != "keg"))
+        );
+        let e = say_in(&run, Some(&src), &[], &[], &["keg".into()], None).unwrap_err();
+        assert!(e.to_string().contains("nothing to turn down"), "{e}");
+    }
+
+    /// KEEP APPROVED from the page turns down only the rounds it showed,
+    /// and is refused with nothing written when the approval changed or a
+    /// round it showed no longer waits; a round made after it waits.
+    #[test]
+    fn a_stale_keep_from_the_page_is_refused() {
+        use crate::theme_pending::{list, tests::made_up};
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let y02 = pose::read(&run, "Y02").unwrap();
+        let r2 = pose::candidates(&run, "Y02")[1].sha256.clone();
+        let e = keep_from_page(
+            &run,
+            Some(&src),
+            "Y02",
+            std::slice::from_ref(&r2),
+            Some(&"f".repeat(64)),
+            "",
+        )
+        .unwrap_err();
+        assert!(e.contains("approved meanwhile with another picture"), "{e}");
+        let e = keep_from_page(
+            &run,
+            Some(&src),
+            "Y02",
+            &["f".repeat(64)],
+            Some(&y02.picked),
+            "",
+        )
+        .unwrap_err();
+        assert!(e.contains("no longer waits"), "{e}");
+        let e = keep_from_page(&run, Some(&src), "Y02", &[], Some(&y02.picked), "").unwrap_err();
+        assert!(e.contains("names no picture"), "{e}");
+        assert!(read(&run).is_empty());
+        assert!(pose::read(&run, "Y02").unwrap().turned_down.is_empty());
+
+        // R3 is made while the page shows R2: the press turns down R2
+        // alone, and R3 waits.
+        let r3 = crate::theme_pending::tests::made(&run, "Y02", 4000);
+        let (v, _) = keep_from_page(
+            &run,
+            Some(&src),
+            "Y02",
+            std::slice::from_ref(&r2),
+            Some(&y02.picked),
+            "",
+        )
+        .unwrap();
+        assert_eq!((v.by.as_str(), v.pictures.len()), ("page", 1));
+        let p = list(&run, Some(&src));
+        let y = p
+            .groups
+            .iter()
+            .flat_map(|g| &g.poses)
+            .find(|x| x.cell == "Y02")
+            .unwrap();
+        assert_eq!(y.items.iter().map(|i| &i.sha256).collect::<Vec<_>>(), [&r3]);
+        let judged: Vec<_> = p
+            .groups
+            .iter()
+            .flat_map(|g| &g.judged)
+            .filter(|j| j.kept)
+            .collect();
+        assert_eq!(judged.len(), 1);
+        assert_eq!(judged[0].label, "Y02 R1");
+        assert_eq!(
+            judged[0].turned_down,
+            [Picture {
+                sha256: r2,
+                round: 2
+            }]
+        );
     }
 }

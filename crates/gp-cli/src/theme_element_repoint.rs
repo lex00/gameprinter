@@ -542,6 +542,7 @@ mod tests {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         }
     }
 

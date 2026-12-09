@@ -1295,8 +1295,10 @@ A picture waits when it is a candidate, not pruned, of:
 
 - a pose not approved;
 - a pose a character takes his look from (`look` in his file of the prompt layers), kept and not approved;
-- an approved pose, made after its approval (a candidate newer than `approved_ms`; a pose approved before that was kept has none);
-- an element whose record is a prompt's, with no `[approved]`, or made after `[approved].at_ms`.
+- an approved pose, made after its approval (a candidate newer than `approved_ms`; a pose approved before that was kept has none), unless the owner turned it down keeping what is approved ("Keeping what is approved", below);
+- an element whose record is a prompt's, with no `[approved]`, or made after `[approved].at_ms` and not turned down.
+
+An element's candidate its record's steps could not build (its candidates line's `not_built`, as `gp theme element candidates` says it) is listed with `can't be built:` and the reason: it can't be approved as it is. The page says the same under its picture.
 
 Each picture has its label, the words the owner names it by (`FL01 R2`, `credits-car R1`: a round number is one candidate of its pose or element), its full sha256, when it was made and, for a pose, its outline score, its character and his colour bank. The poses are grouped by character and the elements are a group of their own; the group whose newest picture is newest comes first. For an approved pose made again the approved round is named beside it. `--json` has the same list with the counts, and each character's approved poses by cell. The run folder is read from the home (`--run` names another) and the element records from GAME/themes/THEME-src in the games checkout (`--src`). Nothing is written.
 
@@ -1337,7 +1339,7 @@ The owner may also approve on the pending page: APPROVE under a waiting round po
 {"at_ms":1796760200000,"kind":"sent_back","cell":"FL02","pictures":[{"sha256":"<64 hex>","round":1},{"sha256":"<64 hex>","round":2}],"words":"a weird target in his mouth","by":"chat"}
 ```
 
-`kind` is `approved` or `sent_back`; `pictures` are the candidates it covers by full sha256 and round (a send-back covers every round shown); `words` are the owner's own; `by` is `page` or `chat`; an approval from the page also has `not_written`, what its fit left, and `patch`, its card's patch for the games repo. The pose records stay the truth of what the theme draws; the file is how it got there. It holds no picture; `patch` is a path in the home, so a copy for a repo leaves it out.
+`kind` is `approved`, `sent_back`, `unapproved` ("An approval taken off", below) or `kept_approved` ("Keeping what is approved", below); `pictures` are the candidates it covers by full sha256 and round (a send-back covers every round shown); `words` are the owner's own; `by` is `page` or `chat`; an approval from the page also has `not_written`, what its fit left, and `patch`, its card's patch for the games repo. The pose records stay the truth of what the theme draws; the file is how it got there. It holds no picture; `patch` is a path in the home, so a copy for a repo leaves it out.
 
 A verdict given in chat is kept with `gp theme pending say`, so chat and page are one record. It approves nothing: the approval is still entered with `gp theme pose approve`.
 
@@ -1346,7 +1348,22 @@ gp theme pending say GAME THEME --approved FL01=4c1f9a2e --words "FL01 R2 is goo
 gp theme pending say GAME THEME --sent-back FL02 "a weird target in his mouth"
 ```
 
-`--approved` takes `CELL` or `CELL=SHAPREFIX` as `gp theme pose approve` does; `--sent-back CELL WORDS` covers every round the pending list shows of the pose. Every target is checked before anything is written. Through `gp_run` it is a write.
+`--approved` takes `CELL` or `CELL=SHAPREFIX` as `gp theme pose approve` does; `--sent-back CELL WORDS` covers every round the pending list shows of the pose. Every target is checked before anything is written. Through `gp_run` it is a write; with `--keep-approved` (below) it records the owner's decision, the rule `gp theme pose keep --write` has.
+
+#### Keeping what is approved
+
+A pose or an element approved long ago can have a round made after the approval that nobody judged (break-burst of Last Call: R1 approved on 2026-12-03, R2 made 50 minutes later and never built). It waits on the pending list for good unless the owner answers. "Keep what is approved" is that answer: KEEP APPROVED on the page (docs/mechanic-page.md, "The pending page"), or the owner's word in chat entered with
+
+```sh
+gp theme pending say GAME THEME --keep-approved break-burst --words "R1 stays"
+```
+
+`ID` is a pose's cell or an element's id; it may be given more than once. It approves nothing and changes no picture and no approval. It is refused, with nothing written, for an id that is no pose or element of the theme, one that is not approved, one with no round made since its approval waiting, and one named twice. It writes:
+
+- a `[[turned_down]]` table at the end of the record, with `by` (owner), `given` (chat or page), `at` (the day), `at_ms`, `words`, `kept` (the sha256 of the approved picture) and `pictures` (the sha256 of each round turned down). For an element the record is its file in the games checkout (`GAME/themes/NAME-src/elements/ID.toml`, the text added at its end and no other byte changed), where the element's approval writes too. For a pose it is the home's record, and the source's copy (`NAME-src/pose-run/poses/CELL.toml`) when that is approved with the same picture; a pose the source does not have approved so is written in the home alone and goes there with `gp theme pose land`. The table is kept in the records and not only in `RUN/verdicts.jsonl`, which stays in the home, so that the decision holds on another machine once the games checkout is committed;
+- a line `{"kind":"kept_approved","element":"break-burst","pictures":[{"sha256":"...","round":2}],"kept":{"sha256":"...","round":1},"by":"chat"}` in `RUN/verdicts.jsonl`.
+
+The pending list then has none of those rounds waiting; a round made after the keep waits as before. The group's JUDGED strip says, for a day, what was kept and what was turned down, and `--verdicts` lists it under "kept approved, the rounds made since turned down" (`--json`: `verdicts.kept_approved`). What waits for the agent is a commit of the records in the games checkout. The tests are in `theme_verdicts::tests::keep_approved_turns_down_the_rounds_made_since` and `a_stale_keep_from_the_page_is_refused`, `theme_pending::tests::a_round_not_built_says_why_and_a_turned_down_round_waits_no_more`, the route's `keep_approved_turns_down_what_the_page_showed` and mechanic/pending.test.mjs.
 
 The agent's round after the owner was on the page: `gp theme pending GAME THEME --verdicts`; land what is approved and not landed (the approve route raised its card for the games repo as the editor's APPROVE does, and the line keeps the card's `patch`; a card holds the theme's earlier cards not run yet, so `git apply --index` of the newest patch listed and a commit land them all, unless the loop's runner landed the card first; `gp theme pose approve --land` does not, since it leaves a pose approved with that picture as it is); remake what is sent back, its words put into what the model reads; and say in the commit message whose word each approval was and where it was given ("approved by the owner on the pending page"). The tests are in `theme_verdicts::tests`, `theme_pending::tests::the_list_reads_the_verdicts` and the server's `approve_from_the_pending_page_refuses_a_stale_picture_and_keeps_the_verdict`.
 

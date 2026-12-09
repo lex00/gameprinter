@@ -444,6 +444,7 @@ mod tests {
             fit: None,
             approved: None,
             kept: None,
+            turned_down: Vec::new(),
         };
         assert_eq!(element::problems(&r), Vec::<String>::new());
         element::write(&f.src, &r).unwrap();

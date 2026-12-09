@@ -36,6 +36,15 @@
 //! approval; the rounds the approval passed over do not come back. Its
 //! group's judged strip lists the approval taken off, with whether the
 //! source in the games checkout has it taken off too.
+//!
+//! An approved pose or element whose rounds made since the owner turned
+//! down, keeping what is approved (`gp theme pending say --keep-approved`
+//! or the page's KEEP APPROVED: the record's `[[turned_down]]`), lists
+//! none of those rounds; a round made after that waits as usual. Its
+//! group's judged strip says what was kept and what was turned down, for
+//! a day. An element's candidate its record's steps could not build says
+//! why (`not_built`, from its candidates line): it can't be approved as
+//! it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -118,6 +127,13 @@ pub(crate) struct Judged {
     /// `landed` that the source's record has it taken off too.
     #[serde(skip_serializing_if = "is_false")]
     pub taken_off: bool,
+    /// The owner kept what is approved (this picture, `label`) over the
+    /// rounds `turned_down`: `entered` is always so (the record has it),
+    /// and `landed` says the source's copy of a pose's record has it too.
+    #[serde(skip_serializing_if = "is_false")]
+    pub kept: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub turned_down: Vec<theme_verdicts::Picture>,
 }
 
 /// Why a pose or an element waits.
@@ -165,6 +181,11 @@ pub(crate) struct Item {
     /// The owner approved it (in chat) and the approval is not entered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_said: Option<Said>,
+    /// An element's candidate only: why its record's steps could not
+    /// build it (its candidates line's `not_built`), so it can't be
+    /// approved as it is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub not_built: String,
 }
 
 /// The approved picture of a pose or an element that waits again.
@@ -330,7 +351,7 @@ impl Pending {
             "elements": self.elements(),
             "element_pictures": self.pictures(false),
             "sent_back": self.sent_back(),
-            "approved_not_landed": self.judged().filter(|j| !j.taken_off && j.entered && j.what == "pose" && j.landed != Some(true)).count(),
+            "approved_not_landed": self.judged().filter(|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true)).count(),
         })
     }
 
@@ -342,7 +363,9 @@ impl Pending {
             self.judged().filter(|j| f(j)).collect()
         };
         let approved = |f: &dyn Fn(&Judged) -> bool| -> Vec<&Judged> {
-            self.judged().filter(|j| !j.taken_off && f(j)).collect()
+            self.judged()
+                .filter(|j| !j.taken_off && !j.kept && f(j))
+                .collect()
         };
         let mut back = Vec::new();
         for g in &self.groups {
@@ -386,6 +409,7 @@ impl Pending {
             "approved_elements": approved(&|j| j.entered && j.what == "element"),
             "approved_not_entered": approved(&|j| !j.entered),
             "taken_off": pick(&|j| j.taken_off),
+            "kept_approved": pick(&|j| j.kept),
             "sent_back": back,
         })
     }
@@ -453,6 +477,45 @@ fn mark(
         .rev()
         .find(|v| sends_back(v.kind) && newer(v.at_ms, items))
         .map(|v| Said::of(v))
+}
+
+/// A keep of what is approved, as its group's judged strip lists it.
+fn kept_judged(
+    of: &str,
+    what: &'static str,
+    t: &pose::TurnedDown,
+    round_of: &dyn Fn(&str) -> u32,
+    landed: Option<bool>,
+) -> Judged {
+    let round = round_of(&t.kept);
+    Judged {
+        of: of.to_owned(),
+        what,
+        label: format!("{of} R{round}"),
+        round,
+        sha256: t.kept.clone(),
+        at_ms: t.at_ms,
+        by: if t.given.is_empty() {
+            t.by.clone()
+        } else {
+            t.given.clone()
+        },
+        words: t.words.clone(),
+        entered: true,
+        landed,
+        not_written: Vec::new(),
+        patch: String::new(),
+        taken_off: false,
+        kept: true,
+        turned_down: t
+            .pictures
+            .iter()
+            .map(|s| theme_verdicts::Picture {
+                sha256: s.clone(),
+                round: round_of(s),
+            })
+            .collect(),
+    }
 }
 
 /// The list, from the run folder and, for the elements, the theme's source
@@ -552,7 +615,31 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                         not_written: v.not_written.clone(),
                         patch: v.patch.clone(),
                         taken_off: off,
+                        kept: false,
+                        turned_down: Vec::new(),
                     },
+                ));
+            }
+        }
+        // The owner kept what is approved over rounds made since, while
+        // that approval stands, for a day.
+        if r.approved {
+            let round_of = |sha: &str| all.iter().find(|c| c.sha256 == sha).map_or(0, |c| c.round);
+            for t in r
+                .turned_down
+                .iter()
+                .filter(|t| t.kept == r.picked && now.saturating_sub(t.at_ms) < LANDED_SHOWN_MS)
+            {
+                let landed = source.as_ref().map(|s| {
+                    pose::read(s, &cell).is_some_and(|x| {
+                        x.turned_down
+                            .iter()
+                            .any(|y| y.at_ms == t.at_ms && y.pictures == t.pictures)
+                    })
+                });
+                judged.push((
+                    character.clone(),
+                    kept_judged(&cell, "pose", t, &round_of, landed),
                 ));
             }
         }
@@ -565,6 +652,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             there: pose::picture(run, &cell, &c.sha256).is_file(),
             sent_back: None,
             approved_said: None,
+            not_built: String::new(),
         };
         let (why, mut items, approved) = if r.approved {
             approved_of
@@ -580,9 +668,12 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             if at == 0 {
                 continue;
             }
+            // The rounds the owner turned down, keeping what is approved,
+            // wait no more.
             let newer: Vec<Item> = live
                 .iter()
                 .filter(|c| c.made_ms > at && c.sha256 != r.picked)
+                .filter(|c| !pose::is_turned_down(&r.turned_down, &c.sha256))
                 .map(|c| item(c))
                 .collect();
             let picked = (!r.picked.is_empty()).then(|| r.picked.clone());
@@ -728,7 +819,24 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     not_written: Vec::new(),
                     patch: String::new(),
                     taken_off: false,
+                    kept: false,
+                    turned_down: Vec::new(),
                 });
+            }
+            if r.approved.is_some() {
+                let round_of = |sha: &str| {
+                    cands
+                        .iter()
+                        .find(|c| c.sha256 == sha)
+                        .map_or(0, |c| c.round)
+                };
+                for t in r
+                    .turned_down
+                    .iter()
+                    .filter(|t| t.kept == p.result && now.saturating_sub(t.at_ms) < LANDED_SHOWN_MS)
+                {
+                    elements_judged.push(kept_judged(&r.id, "element", t, &round_of, None));
+                }
             }
             let item = |c: &element::Candidate| Item {
                 label: format!("{} R{}", r.id, c.round),
@@ -739,6 +847,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                 there: element::kept_path(src, &c.sha256).is_file(),
                 sent_back: None,
                 approved_said: None,
+                not_built: c.not_built.clone(),
             };
             let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
@@ -750,6 +859,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                         .iter()
                         .filter(|c| a.at_ms > 0 && c.made_ms > a.at_ms)
                         .filter(|c| Some(&c.sha256) != sha.as_ref())
+                        .filter(|c| !pose::is_turned_down(&r.turned_down, &c.sha256))
                         .map(item)
                         .collect();
                     let round = cands
@@ -903,6 +1013,12 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 quoted(&a.words)
             ));
         }
+        if !i.not_built.is_empty() {
+            t.push_str(&format!(
+                "      can't be built: {}; it can't be approved as it is\n",
+                i.not_built
+            ));
+        }
     };
     let before = |b: &Option<Said>| match b {
         Some(b) => format!(
@@ -996,6 +1112,28 @@ fn judged_line(j: &Judged) -> String {
         by: j.by.clone(),
         taken_off: false,
     });
+    if j.kept {
+        let down = j
+            .turned_down
+            .iter()
+            .map(|p| format!("R{} ({})", p.round, pose::sha12(&p.sha256)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let state = match (j.what, j.landed) {
+            ("element", _) => "written into the games checkout's record",
+            (_, Some(true)) => "the games checkout's source has it too",
+            (_, Some(false)) => {
+                "in the home alone (the source's record is not approved with that picture)"
+            }
+            (_, None) => "in the home (no games checkout was found to say about its source)",
+        };
+        return format!(
+            "{} kept approved {when}{}; turned down {down}; {state}  {}",
+            j.label,
+            quoted(&j.words),
+            j.sha256
+        );
+    }
     if j.taken_off {
         let state = match (j.entered, j.landed) {
             (false, _) => "its record is not changed yet",
@@ -1068,24 +1206,24 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
     };
     section(
         "approved, not landed yet",
-        &|j| !j.taken_off && j.entered && j.what == "pose" && j.landed != Some(true),
+        &|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true),
         &format!(
             "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch, gp theme pose land {game} {theme} --write. The message names whose word it was and where it was given (on the pending page)."
         ),
     );
     section(
         "approved in chat, not entered yet",
-        &|j| !j.taken_off && !j.entered,
+        &|j| !j.taken_off && !j.kept && !j.entered,
         &format!("Enter: gp theme pose approve {game} {theme} CELL=SHA --land --commit MESSAGE."),
     );
     section(
         "elements approved, written into the games checkout",
-        &|j| !j.taken_off && j.entered && j.what == "element",
+        &|j| !j.taken_off && !j.kept && j.entered && j.what == "element",
         "Commit them in the games checkout.",
     );
     section(
         "approved and landed",
-        &|j| !j.taken_off && j.entered && j.landed == Some(true),
+        &|j| !j.taken_off && !j.kept && j.entered && j.landed == Some(true),
         "",
     );
     section(
@@ -1099,6 +1237,11 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
         "approval taken off and landed",
         &|j| j.taken_off && j.landed == Some(true),
         "",
+    );
+    section(
+        "kept approved, the rounds made since turned down",
+        &|j| j.kept,
+        "Nothing waits on the agent for them but a commit: the records named by gp theme pending say or the page (THEME-src/elements/ID.toml, THEME-src/pose-run/poses/CELL.toml) are written in the games checkout. A pose written in the home alone lands with gp theme pose land.",
     );
     let back = v["sent_back"].as_array().cloned().unwrap_or_default();
     if !back.is_empty() {
@@ -1521,6 +1664,7 @@ pub(crate) mod tests {
             by: "page".into(),
             not_written: Vec::new(),
             patch: String::new(),
+            kept: None,
         };
         at(2000, back.clone());
         // C1 sent back at 2000, nothing newer.
@@ -1696,6 +1840,7 @@ pub(crate) mod tests {
                         by: "chat".into(),
                         not_written: Vec::new(),
                         patch: String::new(),
+                        kept: None,
                     },
                 )
                 .unwrap();
@@ -1812,5 +1957,103 @@ pub(crate) mod tests {
         let p = list_at(&run, Some(&src), 4500);
         assert!(p.groups[0].poses.iter().all(|x| x.cell != "B1"));
         assert!(p.groups[0].judged.iter().all(|j| j.of != "B1"));
+    }
+
+    /// An element's candidate its steps could not build says why, in the
+    /// list and its text; a record's `[[turned_down]]` (as another
+    /// machine's checkout has it, with no verdict line here) keeps those
+    /// rounds off the list, its strip entry goes a day after, and a
+    /// candidate made after it waits.
+    #[test]
+    fn a_round_not_built_says_why_and_a_turned_down_round_waits_no_more() {
+        use std::io::Write as _;
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let add = |round: u32, sha: &str, ms: u64, not_built: &str| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(element::candidates_path(&src, "keg"))
+                .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
+                    "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0",
+                    "not_built": not_built})
+            )
+            .unwrap();
+        };
+        add(
+            3,
+            &"3".repeat(64),
+            6000,
+            "step 20 (cut): object 19 is asked for and the picture has 18",
+        );
+        let p = list_at(&run, Some(&src), 7000);
+        let keg = &p.groups[0].elements[0];
+        assert_eq!(keg.items[1].label, "keg R3");
+        assert_eq!(keg.items[0].not_built, "");
+        assert_eq!(
+            keg.items[1].not_built,
+            "step 20 (cut): object 19 is asked for and the picture has 18"
+        );
+        let t = text(&p, "agame", "alook");
+        assert!(
+            t.contains("      can't be built: step 20 (cut): object 19 is asked for and the picture has 18; it can't be approved as it is\n"),
+            "{t}"
+        );
+        assert_eq!(
+            to_json(&p, "agame", "alook")["groups"][0]["elements"][0]["items"][1]["not_built"],
+            "step 20 (cut): object 19 is asked for and the picture has 18"
+        );
+
+        // The record turned R2 and R3 down at 8000.
+        let f = element::record_path(&src, "keg");
+        let was = std::fs::read_to_string(&f).unwrap();
+        let t = pose::TurnedDown {
+            by: "owner".into(),
+            given: "page".into(),
+            at: "1970-01-01".into(),
+            at_ms: 8000,
+            words: String::new(),
+            kept: "a".repeat(64),
+            pictures: vec!["2".repeat(64), "3".repeat(64)],
+        };
+        std::fs::write(&f, element::turn_down_text(&was, &t).unwrap()).unwrap();
+        let p = list_at(&run, Some(&src), 9000);
+        let els = &p.groups.iter().find(|g| g.kind == "elements").unwrap();
+        assert!(els.elements.iter().all(|e| e.id != "keg"));
+        let j = els.judged.iter().find(|j| j.of == "keg").unwrap();
+        assert!(j.kept && j.entered && j.landed.is_none());
+        assert_eq!((j.label.as_str(), j.by.as_str()), ("keg R1", "page"));
+        assert_eq!(
+            j.turned_down.iter().map(|x| x.round).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        let v = to_json(&p, "agame", "alook");
+        assert_eq!(v["verdicts"]["kept_approved"][0]["of"], "keg");
+        assert_eq!(v["counts"]["elements"], 1, "sign still waits");
+        assert!(text(&p, "agame", "alook").contains(&format!(
+            "keg R1 kept approved on the page 1970-01-01 00:00 UTC; turned down R2 (222222222222), R3 (333333333333); written into the games checkout's record  {}",
+            "a".repeat(64)
+        )));
+        assert!(
+            verdicts_text(&p, "agame", "alook")
+                .contains("kept approved, the rounds made since turned down (1):")
+        );
+        // A day on, the strip has it no more; a round made after waits.
+        add(4, &"4".repeat(64), 10_000, "");
+        let p = list_at(&run, Some(&src), 8000 + LANDED_SHOWN_MS);
+        let els = &p.groups.iter().find(|g| g.kind == "elements").unwrap();
+        assert!(els.judged.iter().all(|j| j.of != "keg"));
+        let keg = els.elements.iter().find(|e| e.id == "keg").unwrap();
+        assert_eq!(
+            keg.items
+                .iter()
+                .map(|i| i.label.as_str())
+                .collect::<Vec<_>>(),
+            ["keg R4"]
+        );
+        assert_eq!(keg.why, Why::Remade);
     }
 }

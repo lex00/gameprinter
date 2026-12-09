@@ -65,6 +65,13 @@ pub struct Record {
     /// the theme ships them and counted, not made again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Kept>,
+    /// An approved prompt record only: each time the owner kept what is
+    /// approved over candidates made after the approval
+    /// (`[[turned_down]]`; `gp theme pending say --keep-approved` and the
+    /// pending page's KEEP APPROVED). It approves nothing; the candidates
+    /// it names no longer wait for a verdict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turned_down: Vec<crate::pose::TurnedDown>,
 }
 
 /// A picture an output is shown with when a person judges it
@@ -1039,6 +1046,36 @@ pub fn keep_text(text: &str, k: &Kept) -> Result<String, String> {
     }
 }
 
+/// A record's text with one `[[turned_down]]` table added at its end and
+/// no other byte changed: what `gp theme pending say --keep-approved`
+/// writes. `text` must read as an approved prompt record, and the result
+/// must read as that record with the table added, or this says why not.
+pub fn turn_down_text(text: &str, t: &crate::pose::TurnedDown) -> Result<String, String> {
+    let mut r = from_text(text)?;
+    if !matches!(r.source, Source::Prompt(_)) {
+        return Err(format!(
+            "its source is {}: only a prompt record has candidates to turn down",
+            r.source.kind()
+        ));
+    }
+    if r.approved.is_none() {
+        return Err("it is not approved, so there is no approval to keep".to_owned());
+    }
+    let table = toml::to_string(t).map_err(|e| e.to_string())?;
+    let mut out = text.to_owned();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("\n[[turned_down]]\n");
+    out.push_str(&table);
+    r.turned_down.push(t.clone());
+    match from_text(&out) {
+        Ok(back) if back == r => Ok(out),
+        Ok(_) => Err("its file does not end where a [[turned_down]] table can be added".to_owned()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The record of element `id`, or why it can't be read.
 pub fn read(src: &Path, id: &str) -> Result<Record, String> {
     let f = record_path(src, id);
@@ -1909,6 +1946,7 @@ fn samples() -> Vec<Record> {
             }),
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         },
         Record {
             id: "sign".into(),
@@ -1980,6 +2018,7 @@ fn samples() -> Vec<Record> {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         },
         Record {
             id: "floor".into(),
@@ -2058,6 +2097,7 @@ fn samples() -> Vec<Record> {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         },
         Record {
             id: "door".into(),
@@ -2105,6 +2145,7 @@ fn samples() -> Vec<Record> {
             approved: None,
             shown_with: Vec::new(),
             kept: None,
+            turned_down: Vec::new(),
         },
     ]
 }
@@ -2393,6 +2434,56 @@ color = \"ffffff\"
             Vec::<String>::new()
         );
         assert_eq!(said("width = 1\n", "width = 8\n"), Vec::<String>::new());
+    }
+
+    /// The owner's keep of what is approved over later candidates: a
+    /// `[[turned_down]]` table added at the end of an approved prompt
+    /// record's text, no other byte changed, read back as the record with
+    /// it, twice as two tables; refused on a record not approved or not a
+    /// prompt's.
+    #[test]
+    fn a_turned_down_table_is_added_to_an_approved_prompt_record() {
+        let all = samples();
+        let lamp = all
+            .iter()
+            .find(|r| matches!(r.source, Source::Prompt(_)))
+            .unwrap();
+        let mut approved = lamp.clone();
+        approved.approved = Some(Approved {
+            at_ms: 5,
+            outputs: Vec::new(),
+        });
+        let plain = to_text(&approved).unwrap();
+        let t = crate::pose::TurnedDown {
+            by: "owner".into(),
+            given: "page".into(),
+            at: "2026-12-08".into(),
+            at_ms: 9,
+            words: String::new(),
+            kept: "a".repeat(64),
+            pictures: vec!["b".repeat(64)],
+        };
+        let once = turn_down_text(&plain, &t).unwrap();
+        assert!(once.starts_with(&plain));
+        assert!(
+            once[plain.len()..]
+                .starts_with("\n[[turned_down]]\nby = \"owner\"\ngiven = \"page\"\n"),
+            "{once}"
+        );
+        let twice = turn_down_text(&once, &t).unwrap();
+        let back = from_text(&twice).unwrap();
+        assert_eq!(back.turned_down, [t.clone(), t.clone()]);
+        assert_eq!(to_text(&back).unwrap(), twice, "written as gp writes it");
+        let mut open = lamp.clone();
+        open.approved = None;
+        let e = turn_down_text(&to_text(&open).unwrap(), &t).unwrap_err();
+        assert!(e.contains("not approved"), "{e}");
+        let adopted = all
+            .iter()
+            .find(|r| matches!(r.source, Source::Adopted(_)))
+            .unwrap();
+        let e = turn_down_text(&to_text(adopted).unwrap(), &t).unwrap_err();
+        assert!(e.contains("only a prompt record"), "{e}");
     }
 
     /// GitHub issue 101, kept as shipped (the owner 2026-12-02): an

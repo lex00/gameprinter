@@ -157,6 +157,44 @@ pub struct Record {
     /// clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unapproved: Option<TakenOff>,
+    /// An approved pose only: each time the owner kept what is approved
+    /// over rounds made after the approval (`[[turned_down]]`, written by
+    /// `gp theme pending say --keep-approved` and the pending page's KEEP
+    /// APPROVED). The rounds it names no longer wait for a verdict; a
+    /// round made after it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turned_down: Vec<TurnedDown>,
+}
+
+/// The owner's answer "keep what is approved" on a pose or an element
+/// approved with rounds made since that nobody judged
+/// ([`Record::turned_down`], and the element record's table of the same
+/// name): who, where, when, the approved picture kept and the pictures
+/// turned down. It approves nothing and changes no approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnedDown {
+    /// Who decided, a word such as `owner`.
+    pub by: String,
+    /// Where they said it: `chat` (entered by the command), or `page`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub given: String,
+    /// The day, `YYYY-MM-DD` (UTC).
+    pub at: String,
+    /// When, in ms since the epoch.
+    pub at_ms: u64,
+    /// The owner's words, when they gave any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    /// The sha256 of the approved picture kept.
+    pub kept: String,
+    /// The sha256 of each picture turned down.
+    pub pictures: Vec<String>,
+}
+
+/// Whether any of `list` turned down the picture `sha`.
+pub fn is_turned_down(list: &[TurnedDown], sha: &str) -> bool {
+    list.iter().any(|t| t.pictures.iter().any(|p| p == sha))
 }
 
 /// The owner's decision that a pose's approval is taken off

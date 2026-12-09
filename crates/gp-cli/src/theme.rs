@@ -81,8 +81,15 @@ pub enum PendingCmd {
     /// gp theme pose approve resolves it; the approval itself is still
     /// entered with gp theme pose approve. --sent-back CELL "WORDS" covers
     /// every round of the pose the pending list shows, with the owner's
-    /// words; no call is made. Every target is checked before anything is
-    /// written.
+    /// words; no call is made. --keep-approved ID is the owner's answer
+    /// "keep what is approved" on a pose (CELL) or an element (ID) that is
+    /// approved and has rounds made since nobody judged: it approves
+    /// nothing and changes no picture, and writes a [[turned_down]] table
+    /// naming those rounds by sha256 into the record (the home's pose
+    /// record and the source's copy of it when that has the same approval;
+    /// an element's record in the games checkout), so they no longer wait
+    /// on any machine; a round made after it waits as usual. Every target
+    /// is checked before anything is written.
     Say {
         /// The game, by its name in the games checkout.
         game: String,
@@ -95,12 +102,22 @@ pub enum PendingCmd {
         /// A pose the owner sent back, and their words.
         #[arg(long, num_args = 2, value_names = ["CELL", "WORDS"])]
         sent_back: Vec<String>,
-        /// The owner's words for the approvals, as they gave them.
+        /// A pose (CELL) or element (ID) approved with rounds made since
+        /// that the owner turned down, keeping what is approved.
+        #[arg(long, value_name = "ID")]
+        keep_approved: Vec<String>,
+        /// The owner's words for the approvals and keeps, as they gave
+        /// them.
         #[arg(long, value_name = "WORDS")]
         words: Option<String>,
         /// The run folder (default: $GP_HOME/work/theme-runs/GAME/THEME).
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
+        /// The theme's source folder, for its element records and its copy
+        /// of the pose run (default: GAME/themes/THEME-src in the games
+        /// checkout).
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
     },
 }
 
@@ -989,8 +1006,10 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
                     theme,
                     approved,
                     sent_back,
+                    keep_approved,
                     words,
                     run,
+                    src,
                 }),
             ..
         } => crate::theme_verdicts::say(
@@ -998,8 +1017,10 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             game,
             theme,
             run.as_ref(),
+            src.as_ref(),
             approved,
             sent_back,
+            keep_approved,
             words.as_deref(),
         ),
         ThemeCmd::Pending {

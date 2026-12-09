@@ -1937,6 +1937,20 @@ pub fn says(n: &New) -> String {
                 "Take the approval off, as your decision, these poses{theme}{of}: {which}. The theme's pictures are not changed.{why}{then}"
             )
         }
+        "theme pending say" => {
+            let ids = values_of(n.values, "keep-approved");
+            let which = if ids.is_empty() {
+                "the poses and elements named".to_owned()
+            } else {
+                ids.join(", ")
+            };
+            let theme = v(&["theme"])
+                .map(|t| format!(" of the theme {t}"))
+                .unwrap_or_default();
+            format!(
+                "Write down, as your decision, that what is approved stays for these{theme}{of}, and that the rounds made since its approval are turned down: {which}. Nothing is approved and no picture changes."
+            )
+        }
         "theme pose keep" => {
             let cells = values_of(n.values, "cells");
             let which = if cells.is_empty() {
@@ -2894,6 +2908,23 @@ mod tests {
                 &s(&[("game", "rooftop"), ("theme", "ink"), ("cells", "W02"), ("why", "x")])
             )
             .ends_with("Why: x Then write the same into the theme's source in the games checkout and commit it there, without pushing.")
+        );
+        // Keeping what is approved over the rounds made since.
+        let argv: Vec<String> = Vec::new();
+        assert_eq!(
+            says(&New {
+                command: "theme pending say",
+                needs: Ask::Decide,
+                ..new(
+                    &argv,
+                    &s(&[
+                        ("game", "rooftop"),
+                        ("theme", "ink"),
+                        ("keep-approved", "keg"),
+                    ])
+                )
+            }),
+            "Write down, as your decision, that what is approved stays for these of the theme ink of rooftop, and that the rounds made since its approval are turned down: keg. Nothing is approved and no picture changes."
         );
         // Paid generate cards: the picture or cells, the model, the cost.
         let paid = |args: &[&str], values: &[(String, String)], cost: Option<&str>| {
