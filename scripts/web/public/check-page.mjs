@@ -1188,10 +1188,20 @@ async function romPlay(S, { name, sha, rom }) {
   // Original isn't always the next one.
   const offeredBySource = await offeredThemes();
   const want = wanted(offeredBySource);
+  // One step along the theme line, closed: waits (at most 15 s) for the
+  // theme drawn to change, since a theme is drawn after the screen closes,
+  // once its pictures are read. Read 1 s after the close, as before, a
+  // theme drawn later (1.2 s, every one, from 3d4777b6 to the fix after
+  // 92abe9b7; a machine under load) was taken for the theme line not
+  // offering it.
+  const step = async (key) => {
+    const was = await gp(() => window.__gp.theme);
+    return settings(["ArrowDown", key], "Escape", [["theme", "!=", was]]);
+  };
   const toTheme = async (id, key) => {
     let r;
     for (let i = 0; i < want.length; i++) {
-      r = await settings(["ArrowDown", key], "Escape", [["theme", "!=", "?"]]);
+      r = await step(key);
       if (r.theme === id) break;
     }
     return r;
@@ -1215,7 +1225,7 @@ async function romPlay(S, { name, sha, rom }) {
   // theme comes round again.
   const seen = new Set(["turnips"]);
   for (let i = 0; i <= want.length; i++) {
-    rs = await settings(["ArrowDown", "ArrowRight"], "Escape", [["theme", "!=", "?"]]);
+    rs = await step("ArrowRight");
     if (seen.has(rs.theme)) break;
     seen.add(rs.theme);
   }

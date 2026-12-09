@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PIECE_TRIES, PIECE_WAIT_MS, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readPieces, roomAgainAfter } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -61,4 +61,66 @@ test("a room painted short is painted again later, and later still while it stay
   assert.equal(roomAgainAfter(2), 2 * ROOM_AGAIN_MS);
   assert.equal(roomAgainAfter(3), 4 * ROOM_AGAIN_MS);
   assert.equal(roomAgainAfter(40), ROOM_AGAIN_MAX_MS);
+});
+
+// A look's rules as the page check's made-up themes and Turnips write
+// them: each build picture (frame-0-1.png and so on) drawn as one of the
+// look's files, and a room's `stage_holes` naming part of a level's name,
+// so most names artFiles takes are not the look's files.
+const RULES = [
+  "gp-art 1",
+  "scale 6",
+  "pic frame-0-0.png art/frame-0-0.png 16 16 0 0",
+  "pic frame-0-1.png art/frame-0-0.png 16 16 0 0",
+  "also frame-1-0.png art/frame-1-0.png 16 16 0 0",
+  "timed frame-2-0.png 0 9 art/frame-2-0.png 16 16 0 0",
+  "stage_holes -mt24.png",
+  "",
+].join("\n");
+const LOOK_FILES = new Set(["art/frame-0-0.png", "art/frame-1-0.png", "art/frame-2-0.png"]);
+const BUILD = new Set(["frame-0-0.png", "frame-0-1.png", "frame-1-0.png", "frame-2-0.png"]);
+// Reads a stored look: its files, and "not stored" for any other name;
+// `flaky` fails its first read.
+const reader = (flaky) => {
+  const asked = new Map();
+  const read = async (f) => {
+    asked.set(f, (asked.get(f) ?? 0) + 1);
+    if (f === flaky && asked.get(f) === 1) throw new Error(`${f}: 404 for a moment`);
+    if (!LOOK_FILES.has(f)) throw new Error(`${f}: not stored`);
+    return `img ${f}`;
+  };
+  return { asked, read };
+};
+
+test("a theme whose files are stored is drawn with no wait for the names that aren't its files (2026-12-09)", async () => {
+  const named = artFiles(RULES);
+  assert.equal(named.size, 8);
+  for (const how of [{ own: BUILD }, {}, undefined]) {
+    const { asked, read } = reader();
+    const slept = [];
+    const { got, missing } = await readArt(named, how, read, async (ms) => slept.push(ms));
+    assert.deepEqual([...got.keys()].sort(), [...LOOK_FILES].sort());
+    assert.deepEqual([...missing.keys()].sort(), ["-mt24.png", ...BUILD].sort());
+    assert.deepEqual(slept, [], "no wait before the look is drawn");
+    for (const f of named) assert.equal(asked.get(f), 1, f);
+  }
+  // Timed as the page waits (setTimeout): drawn at once, not 1.2 s later.
+  const { read } = reader();
+  const t0 = Date.now();
+  await readArt(named, { own: BUILD }, read, (ms) => new Promise((r) => setTimeout(r, ms)));
+  assert.ok(Date.now() - t0 < PIECE_WAIT_MS, `read in ${Date.now() - t0} ms`);
+});
+
+test("a theme fetched from beside the page asks again for a file that fails, not for the build's pictures (issue 232)", async () => {
+  const named = artFiles(RULES);
+  const { asked, read } = reader("art/frame-1-0.png");
+  const slept = [];
+  const { got, missing } = await readArt(named, { again: true, own: BUILD }, read, async (ms) => slept.push(ms));
+  assert.deepEqual([...got.keys()].sort(), [...LOOK_FILES].sort());
+  assert.equal(asked.get("art/frame-1-0.png"), 2);
+  for (const f of BUILD) assert.equal(asked.get(f), 1, f);
+  // A word that is neither is asked for as a file of the look.
+  assert.equal(asked.get("-mt24.png"), PIECE_TRIES);
+  assert.deepEqual([...missing.keys()].sort(), ["-mt24.png", ...BUILD].sort());
+  assert.ok(slept.length > 0);
 });

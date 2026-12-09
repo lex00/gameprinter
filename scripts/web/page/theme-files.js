@@ -50,6 +50,29 @@ export async function readPieces(want, read, sleep, tries = PIECE_TRIES, waitMs 
   return { got, missing };
 }
 
+// The pictures a look's rules name (`named`, from artFiles), read with
+// `read(f)` before the module says which of them it numbers. The words
+// are taken from the rules without their grammar, so many of them are
+// not files of the look: `pic NAME FILE` names the build's picture NAME,
+// and `stage_holes -mt24.png` a part of a level's name. Read as a room's
+// pieces are (readPieces) since issue 232, each of those failed three
+// times and the look waited PIECE_WAIT_MS and twice that on them before
+// it was drawn: every theme chosen on the public page's settings screen
+// was drawn 1.2 s after the screen closed, and the release check's theme
+// line, which reads the theme 1 s after, saw none change (2026-12-09).
+// So a name is asked for again only where a file can come later
+// (`again`: the look's files fetched from a server, which gp serve may be
+// staging again) and only when it isn't one of the build's own pictures
+// (`own`). Files a lift stored in the browser, an installed game's or a
+// downloaded theme's are all there or never: each is asked for once.
+export async function readArt(named, { again = false, own = new Set() } = {}, read, sleep) {
+  const once = [];
+  const files = [];
+  for (const f of named) (again && !own.has(f) ? files : once).push(f);
+  const [a, b] = await Promise.all([readPieces(once, read, sleep, 1), readPieces(files, read, sleep)]);
+  return { got: new Map([...a.got, ...b.got]), missing: new Map([...a.missing, ...b.missing]) };
+}
+
 // How long a room painted with pieces missing is shown before it is
 // painted again, the first time and at most: doubled after each paint
 // that still misses one.

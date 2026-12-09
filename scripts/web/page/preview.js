@@ -101,7 +101,7 @@ import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, expo
 import { LAYOUTS, openControls } from "./controls.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
-import { artFiles, readPieces, roomAgainAfter } from "./theme-files.js";
+import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2151,8 +2151,11 @@ async function main() {
     // Each asked for again when it fails, as a room's pieces are: one
     // picture answered 404 for a moment (gp serve staging the copy again)
     // left the whole theme undrawn, `FILE: not in the look` (issue 232).
-    const { got: art } = await readPieces(
+    // Only where the files are fetched from beside the page, and never a
+    // name of the build's own pictures (theme-files.js readArt).
+    const { got: art } = await readArt(
       [...named].filter((f) => !pieces.has(f)),
+      { again: HERE && !look?.published, own: new Set(cfg.pictures) },
       (f) => image(look.src(f)),
       (ms) => new Promise((r) => setTimeout(r, ms)),
     );
