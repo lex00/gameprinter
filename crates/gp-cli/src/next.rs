@@ -486,6 +486,86 @@ pub(crate) struct PageSignal {
 pub(crate) const BRING_YOUR_COPY: &str =
     "Tell your agent where your copy of the game is: a .nes file, or a .zip for an arcade game.";
 
+/// What of one theme waits for the owner's verdict on the pending page
+/// (crate::theme_pending): the poses and elements with a picture no
+/// verdict was given on, and those pictures.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct VerdictsWait {
+    pub game: String,
+    pub theme: String,
+    pub poses: usize,
+    pub pose_pictures: usize,
+    pub elements: usize,
+    pub element_pictures: usize,
+}
+
+impl VerdictsWait {
+    /// The pending page of the theme, as `gp theme pending` names it.
+    pub(crate) fn address(&self) -> String {
+        format!("screen.html?page=pending&look={}", self.theme)
+    }
+
+    /// What waits, in words: "3 poses (4 pictures) and 1 element (2
+    /// pictures)".
+    pub(crate) fn words(&self) -> String {
+        let pics = |n: usize| n_of(n as u64, "picture", "pictures");
+        let mut parts = Vec::new();
+        if self.poses > 0 {
+            parts.push(format!(
+                "{} ({})",
+                n_of(self.poses as u64, "pose", "poses"),
+                pics(self.pose_pictures)
+            ));
+        }
+        if self.elements > 0 {
+            parts.push(format!(
+                "{} ({})",
+                n_of(self.elements as u64, "element", "elements"),
+                pics(self.element_pictures)
+            ));
+        }
+        parts.join(" and ")
+    }
+}
+
+/// What waits for the owner's verdict in each theme run of `games` in the
+/// home (`work/theme-runs/GAME/THEME`), read as `gp theme pending` reads
+/// it. A game with no theme run, and a theme with nothing waiting, give
+/// nothing.
+pub(crate) fn verdicts_waiting(home: &Path, games: &[String]) -> Vec<VerdictsWait> {
+    let mut out = Vec::new();
+    for game in games {
+        let dir = home.join("work/theme-runs").join(gp_mcp::pose::safe(game));
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut themes: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|t| !t.starts_with('.'))
+            .collect();
+        themes.sort();
+        for theme in themes {
+            let run = gp_mcp::pose::run_dir(home, game, &theme);
+            let src = crate::theme_pose::src_of(game, &theme, None);
+            let p = crate::theme_pending::list(&run, src.as_deref());
+            let w = VerdictsWait {
+                game: game.clone(),
+                theme,
+                poses: p.poses(),
+                pose_pictures: p.pictures(true),
+                elements: p.elements(),
+                element_pictures: p.pictures(false),
+            };
+            if w.poses + w.elements > 0 {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
 /// Everything the answer reads.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
@@ -539,6 +619,10 @@ pub(crate) struct Facts {
     /// The sprite edits the agent proposes for the person's copies, the
     /// same way (gp_mcp::sprite_proposal::for_next).
     pub sprites: Vec<Value>,
+    /// What of each theme waits for the owner's verdict on the pending
+    /// page, by game and theme, as `gp theme pending` counts it; a theme
+    /// with nothing waiting is not here.
+    pub verdicts: Vec<VerdictsWait>,
     /// The agent's calls running now (gp_mcp::activity): what, in words.
     pub agent_runs: Vec<(String, u64)>,
     /// The same calls started by a button on the page (serve/jobs.rs),
@@ -1009,6 +1093,24 @@ pub(crate) fn answer(f: &Facts) -> Answer {
         waits.push(y);
         steps.extend(st);
     }
+    // 2e. Pictures of a theme that wait for the owner's verdict on the
+    // pending page (issue 240's leftover: next counted only asks).
+    for v in &f.verdicts {
+        steps.push(
+            step(
+                Who::Person,
+                format!(
+                    "{} of {} ({}) wait for your verdict on the pending page: {}",
+                    v.words(),
+                    v.theme,
+                    v.game,
+                    v.address()
+                ),
+            )
+            .page(v.address())
+            .cli(format!("gp theme pending {} {}", v.game, v.theme)),
+        );
+    }
     if n == 11 {
         waits.push(Yes {
             what: "publish".into(),
@@ -1248,6 +1350,10 @@ pub(crate) fn answer(f: &Facts) -> Answer {
         },
         "published": f.published,
         "background": {"on": f.background.on, "jobs": f.background.jobs.len()},
+        "verdicts_waiting": f.verdicts.iter().map(|v| json!({
+            "game": v.game, "theme": v.theme, "poses": v.poses,
+            "pose_pictures": v.pose_pictures, "elements": v.elements,
+            "element_pictures": v.element_pictures, "page": v.address()})).collect::<Vec<_>>(),
     });
     if !f.new_games.is_empty() {
         facts["new_games"] = f
@@ -1774,6 +1880,7 @@ pub(crate) fn gather(
             .map(|r| r["what"].as_str().unwrap_or("").to_owned())
             .collect(),
         changes: gp_mcp::activity::changes(home, None),
+        verdicts: verdicts_waiting(home, &all),
         ..Facts::default()
     };
     let (Some(g), Some(gd)) = (subject, games_dir) else {

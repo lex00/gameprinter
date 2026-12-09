@@ -834,3 +834,47 @@ fn a_proposed_sprite_waits_for_the_person_then_its_answer_for_the_agent() {
     assert_eq!(st.who, Who::Agent);
     assert!(st.says.contains("assets_history"), "{}", st.says);
 }
+
+/// Issue 240's leftover: next names, by game and theme, how many poses and
+/// elements of a theme wait for the owner's verdict on the pending page,
+/// with the page's address, as `gp theme pending` counts them; a game with
+/// no theme run says nothing of it.
+#[test]
+fn what_waits_for_a_verdict_on_the_pending_page_is_a_step_with_the_pages_address() {
+    let fx = Fx::new();
+    fx.game("agame", &["agame.walk.001"]);
+    fx.game("t", &["t.walk.001"]);
+    let (run, _src) = crate::theme_pending::tests::made_up(&fx.home());
+    let p = crate::theme_pending::list(&run, None);
+    let f = fx.facts(Some("t"));
+    assert_eq!(f.verdicts.len(), 1, "{:?}", f.verdicts);
+    let v = &f.verdicts[0];
+    assert_eq!(
+        (v.game.as_str(), v.theme.as_str(), v.poses, v.pose_pictures),
+        ("agame", "alook", p.poses(), p.pictures(true))
+    );
+    assert!(v.poses > 0);
+    let a = answer(&f);
+    let says = format!(
+        "{} of alook (agame) wait for your verdict on the pending page: screen.html?page=pending&look=alook",
+        v.words()
+    );
+    let s = std::iter::once(&a.next)
+        .chain(&a.also)
+        .find(|s| s.says == says)
+        .unwrap_or_else(|| {
+            panic!(
+                "no step {says:?}: {} / {:?}",
+                a.next.says,
+                a.also.iter().map(|s| &s.says).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(s.who, Who::Person);
+    assert_eq!(
+        a.facts["verdicts_waiting"][0]["page"],
+        "screen.html?page=pending&look=alook"
+    );
+    // Nothing waits once the theme run is gone.
+    fs::remove_dir_all(&run).unwrap();
+    assert!(fx.facts(Some("t")).verdicts.is_empty());
+}

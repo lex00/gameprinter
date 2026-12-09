@@ -324,7 +324,7 @@ fn unjudged(items: &[Item]) -> usize {
 
 impl Pending {
     /// The poses with a picture that waits for a verdict.
-    fn poses(&self) -> usize {
+    pub(crate) fn poses(&self) -> usize {
         self.groups
             .iter()
             .flat_map(|g| &g.poses)
@@ -332,7 +332,7 @@ impl Pending {
             .count()
     }
 
-    fn elements(&self) -> usize {
+    pub(crate) fn elements(&self) -> usize {
         self.groups
             .iter()
             .flat_map(|g| &g.elements)
@@ -340,7 +340,7 @@ impl Pending {
             .count()
     }
 
-    fn pictures(&self, of_poses: bool) -> usize {
+    pub(crate) fn pictures(&self, of_poses: bool) -> usize {
         self.groups
             .iter()
             .map(|g| {
