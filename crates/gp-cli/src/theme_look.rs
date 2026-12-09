@@ -2581,11 +2581,20 @@ fn board_drawn(rules: &ArtRules, art_rel: &str, k: &crate::theme_board::BoardKit
         |n: &str| pics.contains(n) || k.letters.get(n).is_some_and(|l| pics.contains(l.as_str()));
     // A code's name in one colour bank (`NAME@BANK`) is counted with the
     // code's own: the code's picture draws it where no banked one does.
+    // And a code the theme draws bank by bank is drawn: every bank the game
+    // showed it in has a line of its own, so no plain line is missing.
+    let every_bank_drawn = |n: &str| {
+        let mut banks = seen
+            .keys()
+            .filter(|m| gp_look::board::split_banked(m).is_some_and(|(code, _)| code == n))
+            .peekable();
+        banks.peek().is_some() && banks.all(|m| drawn(m))
+    };
     let left: Vec<&str> = seen
         .keys()
         .map(String::as_str)
         .filter(|n| gp_look::board::split_banked(n).is_none())
-        .filter(|n| !screen(n) && !drawn(n))
+        .filter(|n| !screen(n) && !drawn(n) && !every_bank_drawn(n))
         .collect();
     if !left.is_empty() {
         let shown: Vec<&str> = left.iter().take(12).copied().collect();
@@ -5937,6 +5946,49 @@ mod tests {
         let p = problems_of(&r);
         assert!(
             p.len() == 1 && p[0].contains("counter-score-5") && !p[0].contains("counter-score-0"),
+            "{p:?}"
+        );
+    }
+
+    /// A picture the theme draws in every colour bank the game showed it in
+    /// is drawn, with no plain line: it is missing only when a bank it was
+    /// shown in has no line, or when it was shown in no named bank at all.
+    #[test]
+    fn a_picture_drawn_in_every_bank_it_was_shown_in_is_not_missing() {
+        let k = crate::theme_board::BoardKit {
+            names: Vec::new(),
+            present: gp_present::Present::default(),
+            seen: Some(
+                [
+                    ("sprite-cab-4d".to_owned(), 9),
+                    ("sprite-cab-4d@0".to_owned(), 5),
+                    ("sprite-cab-4d@3".to_owned(), 4),
+                    ("sprite-cab-4e".to_owned(), 2),
+                ]
+                .into(),
+            ),
+            sheet: PathBuf::from("/made/up/board"),
+            letters: BTreeMap::new(),
+        };
+        let both =
+            "pic sprite-cab-4d@0 art/a.png 32 32 0 0\npic sprite-cab-4d@3 art/b.png 32 32 0 0\n";
+        let check = |lines: &str| {
+            let rules = ArtRules::read(&format!("gp-art 1\nscale 2\n{lines}")).unwrap();
+            let mut r = Report::default();
+            board_drawn(&rules, "theme/art.txt", &k, &mut r);
+            problems_of(&r)
+        };
+        let p = check(&format!("{both}pic sprite-cab-4e art/c.png 32 32 0 0\n"));
+        assert!(p.is_empty(), "{p:?}");
+        // One bank it was shown in has no line: it is missing.
+        let p = check(
+            "pic sprite-cab-4d@0 art/a.png 32 32 0 0\npic sprite-cab-4e art/c.png 32 32 0 0\n",
+        );
+        assert!(p.len() == 1 && p[0].contains("sprite-cab-4d"), "{p:?}");
+        // Shown in no named bank and with no line: missing as before.
+        let p = check(both);
+        assert!(
+            p.len() == 1 && p[0].contains("sprite-cab-4e") && !p[0].contains("4d"),
             "{p:?}"
         );
     }
