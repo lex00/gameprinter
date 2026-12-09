@@ -3075,6 +3075,12 @@ fn made_from(
             // (`kept NAME (A01's; A02 shares it)`): its source is the
             // owner's `cell` line.
             ["kept", _, ..] => continue,
+            // A copy of a part beside another figure's own picture of that
+            // name, held by this figure's pictures (`placed NAME with
+            // PICTURE...`), and a name a fit made no copy under (`not
+            // placed NAME (...)`): the fit's notes, no source of their own
+            // (the name's source is the cell that fits it).
+            ["placed", _, "with", ..] | ["not", "placed", ..] => continue,
             // The tools that made it, for the ship check (ship::made_with).
             [w, ..] if *w == ship::MADE_WITH => continue,
             ["cell", sheet, cell, names @ ..] if !names.is_empty() => {
@@ -3085,7 +3091,7 @@ fn made_from(
             }
             ["placed" | "hand", names @ ..] if !names.is_empty() => (names, From::Hand),
             _ => {
-                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...`, `fit model|outline NAME...`, `kept NAME (...)` or `made-with TOOL...`");
+                r.add(Group::Kit, Level::Problem, Some(&rel), Some(i + 1), "a line it can't read: each is `sheets PATH`, `cell SHEET CELL NAME...`, `picture ID NAME...`, `placed NAME...`, `fit model|outline NAME...`, `kept NAME (...)`, `placed NAME with PICTURE...`, `not placed NAME (...)` or `made-with TOOL...`");
                 continue;
             }
         };
@@ -5515,9 +5521,11 @@ mod tests {
         );
         let r = check(Some(&good));
         assert!(problems_of(&r).is_empty(), "{:?}", problems_of(&r));
-        // The fit's `kept` line for a part another pose owns is read.
+        // The fit's own notes are read: `kept` for a part another pose
+        // owns, `placed NAME with ...` for a copy beside another figure's
+        // picture, `not placed` for a name it made no copy under.
         let r = check(Some(&format!(
-            "{good}kept frame-0-0.png (B01's; B02 shares it)\n"
+            "{good}kept frame-0-0.png (B01's; B02 shares it)\nplaced frame-1-0.png with frame-0-0.png\nnot placed frame-1-0.png (not frame-0-0.png's figure)\n"
         )));
         assert!(problems_of(&r).is_empty(), "{:?}", problems_of(&r));
         // Paired in another order: each picture shows another frame's pose.

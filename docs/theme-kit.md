@@ -358,6 +358,8 @@ hand counter-score-0
 | `placed NAME...` | Pictures made for those game pictures some other way than `gp theme fit` (generated and placed by a script of your own, edited in a paint program), each at its own box. `hand` is read the same. One drawn from the fit's own file for its name is the pose's once the pose is fitted with `--only` (below) |
 | `fit model\|outline NAME...` | How `gp theme fit --large` fitted those pictures (`--fit`): as the model drew them, or cut to the original's outline. No source of its own |
 | `kept NAME (OWNER's; CELL shares it)` | A part of CELL that another pose owns, which CELL's fit left (below). No source of its own: the owner's `cell` line is it |
+| `placed NAME with PICTURE...` | A fit's copy of a part beside another figure's own picture of NAME, held by this figure's pictures (a `#+ with` line). No source of its own |
+| `not placed NAME (not PICTURE's figure)` | A name a fit made no copy under. No source of its own |
 | `made-with TOOL...` | Each AI tool that made any of the theme's pictures or sound, by the words its README names it with; `made-with none` when none did. A fit keeps the line. `gp theme look check --ship` and `gp registry publish` hold the theme's README.md, or its row in the game's themes/README.md, to name each (below) |
 
 What a fit of a pose writes and what it leaves (GitHub issue 239). A pose drawn whole from parts writes each of its parts unless one of these holds, and then the theme's picture stays as it was:
