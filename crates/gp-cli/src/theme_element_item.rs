@@ -546,7 +546,7 @@ fn fit_of(f: &Folders, r: &Record, built: &[(String, Rgba)]) -> Option<Fit> {
     built
         .iter()
         .filter_map(|(file, pic)| {
-            let shipped = Rgba::load(&f.theme.join(file)).ok()?;
+            let shipped = Rgba::load(&crate::theme_element::output_file(f, file)).ok()?;
             Some(measure(file, pic, &shipped, r.fit.as_ref()))
         })
         .min_by(|a, b| a.iou.total_cmp(&b.iou))
@@ -1888,8 +1888,12 @@ pub(crate) fn approve(
     );
     let mut outs = Vec::new();
     let mut approved_outputs = Vec::new();
+    let used = crate::theme_element::used_files(f);
     for ((file, pic), new_o) in built.iter().zip(&mut new.outputs) {
-        let path = f.theme.join(file);
+        // An output nothing draws or reads is kept under the source, not
+        // shipped in the theme folder (GitHub issue 241).
+        let in_theme = crate::theme_element::ships(new_o, &used);
+        let path = crate::theme_element::output_dest(f, file, in_theme);
         let shipped = Rgba::load(&path).ok();
         let d = theme_ops::diff(pic, shipped.as_ref().unwrap_or(&Rgba::new(0, 0)));
         let same = shipped.is_some() && d.pixels == 0;
@@ -1902,19 +1906,33 @@ pub(crate) fn approve(
         let fit = shipped
             .as_ref()
             .map(|s| measure(file, pic, s, r.fit.as_ref()));
+        let whose = if in_theme {
+            "the theme"
+        } else {
+            "the source's unshipped copy"
+        };
         text.push_str(&format!(
-            "  {file}: {}x{} {}, {}{}\n",
+            "  {file}: {}x{} {}, {}{}{}\n",
             pic.width,
             pic.height,
             short(&sha256),
             match (&shipped, same) {
-                (None, _) => "the theme has no such file yet".to_owned(),
-                (Some(_), true) => "equal to the theme's file".to_owned(),
-                (Some(_), false) => format!("the theme's file differs: {}", diff_words(&d)),
+                (None, _) if in_theme => "the theme has no such file yet".to_owned(),
+                (None, _) => "the source keeps no copy yet".to_owned(),
+                (Some(_), true) => format!("equal to {whose}'s file"),
+                (Some(_), false) => format!("{whose}'s file differs: {}", diff_words(&d)),
             },
             match (&fit, same) {
                 (Some(x), false) => format!("; {}", fit_words(x)),
                 _ => String::new(),
+            },
+            if in_theme {
+                String::new()
+            } else {
+                format!(
+                    "; it feeds no line of art.txt and nothing draws or reads it, so it is kept under the source ({}), not in the theme folder",
+                    path.display()
+                )
             }
         ));
         if let (true, Some(b)) = (write, &png) {
@@ -1932,6 +1950,7 @@ pub(crate) fn approve(
         outs.push(json!({
             "file": file, "size": [pic.width, pic.height], "sha256": sha256,
             "equal": same, "diff": (!same).then_some(d), "fit": fit, "wrote": write && !same,
+            "unshipped": !in_theme,
         }));
     }
     // The source as the candidate's call sent it: the recipe.
@@ -1999,7 +2018,7 @@ pub(crate) fn approve(
     if write {
         element::write(&f.src, &new).map_err(|e| anyhow!("{e}"))?;
         text.push_str(&format!(
-            "approved: the theme's files and {} are written\n",
+            "approved: the outputs and {} are written\n",
             path.display()
         ));
     } else {
@@ -2521,6 +2540,87 @@ pub(crate) mod tests {
     /// `check` says recipe. A later `generate` adds a candidate and leaves
     /// the approved record as it is. With the kept picture deleted, check
     /// names the approved candidate's picture as gone.
+    /// GitHub issue 241: an output that feeds no line of art.txt and that
+    /// nothing draws or reads (a large sample other pictures are cut from
+    /// by a script) is approved and built under the source, not into the
+    /// theme folder; once art.txt draws it, a build writes it into the
+    /// theme.
+    #[test]
+    fn an_output_nothing_draws_is_kept_under_the_source_not_in_the_theme() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let mut r = element::read(&f.src, "barrel").unwrap();
+        r.outputs[0].file = "art/barrel-sample.png".into();
+        r.outputs[0].feeds = Vec::new();
+        element::write(&f.src, &r).unwrap();
+        let (client, _said) = service(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+        generate(&f, &ask(&run, 1, false), &p, Some(&client)).unwrap();
+        let theme_before = snapshot(&f.theme);
+        let o = approve(&f, "barrel", None, true).unwrap();
+        let kept = crate::theme_element::unshipped_path(&f, "art/barrel-sample.png");
+        assert_eq!(snapshot(&f.theme), theme_before, "{}", o.text);
+        assert!(kept.is_file(), "{}", o.text);
+        assert!(
+            o.text.contains(&format!(
+                "; it feeds no line of art.txt and nothing draws or reads it, so it is kept under the source ({}), not in the theme folder\n",
+                kept.display()
+            )),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["outputs"][0]["unshipped"], true);
+        let r = element::read(&f.src, "barrel").unwrap();
+        assert_eq!(
+            r.outputs[0].sha256,
+            element::sha_of(&fs::read(&kept).unwrap())
+        );
+        assert_eq!(
+            crate::theme_element::output_file(&f, "art/barrel-sample.png"),
+            kept
+        );
+        let build = |write: bool| {
+            crate::theme_element::run(
+                &ElementCmd::Build {
+                    game: "mosshop".into(),
+                    theme: "hilltop".into(),
+                    ids: vec!["barrel".into()],
+                    write,
+                    run_scripts: false,
+                    src: Some(f.src.clone()),
+                    theme_dir: Some(f.theme.clone()),
+                },
+                &p,
+            )
+            .unwrap()
+        };
+        // Built again: equal to the kept copy, and the theme as it was.
+        let b = build(true);
+        assert!(
+            b.text
+                .contains("barrel: art/barrel-sample.png equal; its file is under the source"),
+            "{}",
+            b.text
+        );
+        assert_eq!(snapshot(&f.theme), theme_before);
+        // Once art.txt draws it, a build writes it into the theme.
+        let art = f.theme.join("art.txt");
+        let mut text = fs::read_to_string(&art).unwrap();
+        text.push_str("pic frame-2-0.png art/barrel-sample.png 32 32 0 0\n");
+        fs::write(&art, text).unwrap();
+        let b = build(true);
+        assert!(
+            b.text.contains("barrel: art/barrel-sample.png differs: ")
+                && b.text.contains("; wrote it, 32x32 "),
+            "{}",
+            b.text
+        );
+        assert_eq!(
+            fs::read(f.theme.join("art/barrel-sample.png")).unwrap(),
+            fs::read(&kept).unwrap()
+        );
+    }
+
     #[test]
     fn approve_writes_the_theme_and_the_recipe_and_check_names_a_kept_picture_gone() {
         let d = tempfile::tempdir().unwrap();
@@ -2579,11 +2679,7 @@ pub(crate) mod tests {
         );
 
         let o = approve(&f, "barrel", None, true).unwrap();
-        assert!(
-            o.text.contains("approved: the theme's files and "),
-            "{}",
-            o.text
-        );
+        assert!(o.text.contains("approved: the outputs and "), "{}", o.text);
         let cand = element::candidates(&f.src, "barrel").remove(0);
         let shipped = Rgba::load(&f.theme.join("art/barrel.png")).unwrap();
         assert_eq!(opaque_box(&shipped), Some([8, 8, 24, 32]));

@@ -743,6 +743,83 @@ pub(crate) struct Folders {
     pub(crate) src: PathBuf,
 }
 
+/// The folder of the source where an output that nothing draws or reads
+/// is kept in place of the theme folder (GitHub issue 241):
+/// `THEME-src/elements/unshipped/FILE`.
+pub(crate) const UNSHIPPED: &str = "unshipped";
+
+/// Where an output that nothing draws or reads is kept: under the source,
+/// at its name in the theme.
+pub(crate) fn unshipped_path(f: &Folders, file: &str) -> PathBuf {
+    f.src.join("elements").join(UNSHIPPED).join(file)
+}
+
+/// An output's file as the commands read it: the theme's file when there
+/// is one, else the source's unshipped copy when there is one, else the
+/// theme's (not there).
+pub(crate) fn output_file(f: &Folders, file: &str) -> PathBuf {
+    let shipped = f.theme.join(file);
+    let kept = unshipped_path(f, file);
+    if !shipped.is_file() && inside(file) && kept.is_file() {
+        kept
+    } else {
+        shipped
+    }
+}
+
+/// Where an output is written: the theme's file when it [`ships`], else
+/// the source's unshipped copy.
+pub(crate) fn output_dest(f: &Folders, file: &str, ships: bool) -> PathBuf {
+    if ships {
+        f.theme.join(file)
+    } else {
+        unshipped_path(f, file)
+    }
+}
+
+/// The files of the theme folder something draws or reads: each picture
+/// art.txt's rules name, each scene file they name with its pictures, and
+/// each `theme:FILE` and `element:ID#FILE` that a record of the source
+/// reads.
+pub(crate) fn used_files(f: &Folders) -> BTreeSet<String> {
+    let mut used = crate::theme_look::drawn_files(&f.theme);
+    fn froms(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    if let (true, Some(s)) = (k == "from", x.as_str()) {
+                        if let Some(file) = s.strip_prefix("theme:") {
+                            out.insert(file.to_owned());
+                        } else if let Some((_, file)) =
+                            s.strip_prefix("element:").and_then(|r| r.split_once('#'))
+                        {
+                            out.insert(file.to_owned());
+                        }
+                    }
+                    froms(x, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| froms(x, out)),
+            _ => {}
+        }
+    }
+    for r in element::read_all(&f.src).0 {
+        if let Ok(v) = serde_json::to_value(&r) {
+            froms(&v, &mut used);
+        }
+    }
+    used
+}
+
+/// Whether an output goes into the theme folder: it feeds a line of
+/// art.txt, or the theme draws or reads its file. One that does neither
+/// (a large picture other pictures are cut from by a script, a scene's
+/// sample) would ship in every download and be loaded by nothing, so it
+/// is kept under the source ([`unshipped_path`]).
+pub(crate) fn ships(o: &element::Output, used: &BTreeSet<String>) -> bool {
+    !o.feeds.is_empty() || used.contains(&o.file)
+}
+
 pub(crate) fn folders(
     game: &str,
     theme: &str,
@@ -1456,7 +1533,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
                     if scripted {
                         let equal = r.outputs.iter().all(|o| {
                             let made = b.pictures.get(&o.from);
-                            let file = Rgba::load(&f.theme.join(&o.file)).ok();
+                            let file = Rgba::load(&output_file(f, &o.file)).ok();
                             matches!((made, file), (Some(m), Some(s))
                                 if [m.width, m.height] == [s.width, s.height]
                                     && theme_ops::diff(m, &s).pixels == 0)
@@ -2655,6 +2732,7 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
         }
     }
     let mut scripts: Vec<ScriptToRun> = Vec::new();
+    let used = used_files(f);
     for r in build_order(&chosen) {
         let b = match build_record(f, r, run_scripts) {
             Build::NotRun(n) => {
@@ -2703,7 +2781,8 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
         let mut outs = Vec::new();
         for (o, new_o) in r.outputs.iter().zip(&mut new.outputs) {
             let pic = &b.pictures[&o.from];
-            let path = f.theme.join(&o.file);
+            let in_theme = ships(o, &used);
+            let path = output_dest(f, &o.file, in_theme);
             let shipped = Rgba::load(&path).ok();
             let d = theme_ops::diff(pic, shipped.as_ref().unwrap_or(&Rgba::new(0, 0)));
             let size = [pic.width, pic.height];
@@ -2746,6 +2825,13 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
                     size[0],
                     size[1],
                     short(&sha256)
+                ));
+            }
+            if !in_theme {
+                line.push_str(&format!(
+                    "; {} under the source ({}), not in the theme folder: it feeds no line of art.txt, and nothing draws or reads it",
+                    if write && png.is_some() { "kept" } else { "its file is" },
+                    path.display()
                 ));
             }
             // A stage piece's line keeps its piece's size: one that had
@@ -2794,6 +2880,7 @@ fn build(f: &Folders, ids: &[String], write: bool, run_scripts: bool) -> Result<
                 "size": size,
                 "sha256": sha256,
                 "wrote": write && !same,
+                "unshipped": !in_theme,
             }));
         }
         for l in &b.since {

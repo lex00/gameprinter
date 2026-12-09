@@ -49,7 +49,7 @@ use crate::theme_element_item as item;
 use gp_evidence::Paths;
 
 /// What the reply to an APPROVE says of where it landed.
-pub(crate) const LANDED: &str = "written into the games checkout, as gp theme element approve --write writes them: the theme's files and the record. No card was raised, so the change waits there to be committed";
+pub(crate) const LANDED: &str = "written into the games checkout, as gp theme element approve --write writes them: the theme's files (an output nothing draws or reads goes under the source's elements/unshipped instead) and the record. No card was raised, so the change waits there to be committed";
 
 /// A record's kind, as the page names it: `prompt` (an image model made
 /// it), `adopted` (the theme ships it and gp cannot make it), `script` (a
@@ -318,7 +318,7 @@ fn line(f: &Folders, run: &Path, r: &Record) -> Value {
         "outputs": r.outputs.iter().map(|o| json!({
             "file": o.file,
             "size": o.size,
-            "there": f.theme.join(&o.file).is_file(),
+            "there": crate::theme_element::output_file(f, &o.file).is_file(),
             "room_piece": o.feeds.iter().any(|x| x.starts_with("stage_piece ")),
         })).collect::<Vec<_>>(),
         "approved": r.approved.is_some(),
@@ -379,7 +379,7 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
                 "size": o.size,
                 "sha256": o.sha256,
                 "feeds": o.feeds,
-                "there": f.theme.join(&o.file).is_file(),
+                "there": crate::theme_element::output_file(f, &o.file).is_file(),
                 "shown_with": with.iter().map(|c| json!({"picture": c.picture, "at": c.at, "over": c.over})).collect::<Vec<_>>(),
                 "missing": missing,
                 "placed": placed.map(|p| json!({"piece": p.piece, "size": p.size, "rules": p.rules})),
@@ -678,7 +678,10 @@ pub(crate) fn route_in(
     match parts[1..] {
         [] if get => Response::json(&show(paths, f, game, theme, &r)),
         ["shipped.png"] if get => match output() {
-            Ok(o) => png(&f.theme.join(&o), &format!("the theme has no {o} yet")),
+            Ok(o) => png(
+                &crate::theme_element::output_file(f, &o),
+                &format!("the theme has no {o} yet"),
+            ),
             Err(e) => e,
         },
         ["in-place.png"] if get => {
@@ -936,7 +939,8 @@ fn to_page_copy(
         let Some(file) = o["file"].as_str() else {
             continue;
         };
-        if !crate::theme_element::inside(file) {
+        // An output kept under the source is no file of the theme's.
+        if !crate::theme_element::inside(file) || o["unshipped"] == true {
             continue;
         }
         let to = page.join(file);

@@ -647,6 +647,41 @@ pub(crate) fn files_under(dir: &Path) -> Vec<String> {
     out
 }
 
+/// The files of a theme folder (the one with art.txt) the page draws: each
+/// picture art.txt's rules name, and each scene file they name with the
+/// pictures it names. An art.txt that is not there or can't be read draws
+/// nothing; a scene file that can't be read is named and draws nothing.
+pub(crate) fn drawn_files(theme: &Path) -> BTreeSet<String> {
+    let text = fs::read_to_string(theme.join(ART_FILE_DEFAULT)).unwrap_or_default();
+    let Ok(rules) = ArtRules::read(&text) else {
+        return BTreeSet::new();
+    };
+    let mut used: BTreeSet<String> = rules.files().into_iter().collect();
+    for s in &rules.scenes {
+        used.insert(s.file.clone());
+        if let Some(scene) = fs::read_to_string(theme.join(&s.file))
+            .ok()
+            .and_then(|t| gp_present::scene::Scene::read(&t).ok())
+        {
+            used.extend(scene.files().into_iter().map(|(f, _)| f.to_owned()));
+        }
+    }
+    used
+}
+
+/// A file's size in words: bytes, KB or MB (of 1024).
+fn size_words(bytes: u64) -> String {
+    const K: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= K * K {
+        format!("{:.1} MB", b / (K * K))
+    } else if b >= K {
+        format!("{:.0} KB", b / K)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
 pub(crate) fn is_picture(f: &str) -> bool {
     Path::new(f)
         .extension()
@@ -1459,22 +1494,44 @@ fn report_with(
             .filter(|f| is_picture(f) && !used.contains(*f))
             .collect();
         if !unused.is_empty() {
-            let shown: Vec<String> = unused.iter().take(8).map(|f| folder.theme_rel(f)).collect();
+            // Each with its size, the largest first: a package ships every
+            // file of the folder, so a big one no rule uses is a big cost
+            // (GitHub issue 241, 36 MB of element samples).
+            let mut sized: Vec<(u64, String)> = unused
+                .iter()
+                .map(|f| {
+                    let p = folder.theme.join(f);
+                    let bytes = fs::metadata(&p).map_or(0, |m| m.len());
+                    let wh = Rgba::size_of(&p)
+                        .map(|(w, h)| format!("{w}x{h}, "))
+                        .unwrap_or_default();
+                    (
+                        bytes,
+                        format!("{} ({wh}{})", folder.theme_rel(f), size_words(bytes)),
+                    )
+                })
+                .collect();
+            sized.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let total: u64 = sized.iter().map(|x| x.0).sum();
+            const SHOWN: usize = 20;
+            let shown: Vec<&str> = sized.iter().take(SHOWN).map(|x| x.1.as_str()).collect();
             r.add(
                 Group::Files,
                 Level::Note,
                 None,
                 None,
                 format!(
-                    "{} picture{} no rule uses (the page never loads {}): {}{}",
+                    "{} picture{} no line of art.txt or of a scene draws, {} together (the page never loads {}, and a package ships {}), the largest first: {}{}",
                     unused.len(),
                     if unused.len() == 1 { "" } else { "s" },
+                    size_words(total),
+                    if unused.len() == 1 { "it" } else { "them" },
                     if unused.len() == 1 { "it" } else { "them" },
                     shown.join(", "),
                     if unused.len() > shown.len() {
-                        ", ..."
+                        format!(", and {} more", unused.len() - shown.len())
                     } else {
-                        ""
+                        String::new()
                     }
                 ),
             );
@@ -5018,8 +5075,16 @@ mod tests {
             assert!(warnings.contains(want), "no `{want}` in:\n{warnings}");
         }
         let notes = levels(&o, "note").join("\n");
-        assert!(notes.contains("1 picture no rule uses"), "{notes}");
-        assert!(notes.contains("theme/art/unused.png"), "{notes}");
+        // A picture no line draws is named with its size (GitHub issue 241).
+        let bytes = fs::metadata(t.path().join("theme/art/unused.png"))
+            .unwrap()
+            .len();
+        assert!(
+            notes.contains(&format!(
+                "1 picture no line of art.txt or of a scene draws, {bytes} bytes together (the page never loads it, and a package ships it), the largest first: theme/art/unused.png (8x8, {bytes} bytes)"
+            )),
+            "{notes}"
+        );
         assert!(notes.contains("`zorp` 1 time"), "{notes}");
         // The page's reader refuses a line it can't read, by its number.
         let t2 = tempfile::tempdir().unwrap();

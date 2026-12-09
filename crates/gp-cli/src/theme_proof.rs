@@ -138,7 +138,7 @@ fn now(f: &Folders, r: &Record, equal: bool) -> Line {
             .iter()
             .map(|o| Named {
                 what: o.file.clone(),
-                sha256: sha_at(&f.theme.join(&o.file)),
+                sha256: sha_at(&crate::theme_element::output_file(f, &o.file)),
             })
             .collect(),
         gp: env!("CARGO_PKG_VERSION").to_owned(),

@@ -16,6 +16,7 @@ The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme e
 | A script a step runs | Under `GAME/themes/NAME-src`, in a folder of its own (`scripts/NAME.py`) |
 | A script record's proof | `GAME/themes/NAME-src/elements/proved/ID.jsonl`, a line for each run of its scripts that changed what is proved ("A script record's proof", below) |
 | The files it writes | Under the theme's `theme/` folder, named as art.txt names them (`art/NAME.png`) |
+| An output nothing draws or reads | `GAME/themes/NAME-src/elements/unshipped/FILE`: an output whose `feeds` is empty and whose file no line of art.txt, no scene file and no record's input (`theme:FILE`, `element:ID#FILE`) names, such as a large picture a script cuts other pictures from. `approve` and `build` write it there and not into the theme folder, which a package ships whole (GitHub issue 241). A command that reads an output reads the theme's file when there is one, else this one. Once art.txt draws it, `build --write` writes it into the theme |
 
 ## The file
 
@@ -833,7 +834,7 @@ barrel: candidate r1 e6946cb3c67a (seedream5.5, 2 credits)
 nothing was written: give --write
 ```
 
-With `--write` each output that differs is written to the theme as a PNG (one whose pixels equal the file's is left, as `build` leaves it), each output takes its file's sha256 and size, `[approved]` is written, and `[source]` is filled from the candidate: the model, ratio and quality sent (`none` for a quality the call had not), the prompt as sent, the call, the result, each reference with its hash (an outline reference with its silhouette's and its file's, `source_sha256` after `from`) and each layer's version. After it the record alone is the recipe, and `gp theme element check` classes the picture `recipe`:
+With `--write` each output that differs is written to the theme as a PNG (one whose pixels equal the file's is left, as `build` leaves it; one that nothing draws or reads is written under the source's `elements/unshipped/` instead and its line says so, "Where it lives" above), each output takes its file's sha256 and size, `[approved]` is written, and `[source]` is filled from the candidate: the model, ratio and quality sent (`none` for a quality the call had not), the prompt as sent, the call, the result, each reference with its hash (an outline reference with its silhouette's and its file's, `source_sha256` after `from`) and each layer's version. After it the record alone is the recipe, and `gp theme element check` classes the picture `recipe`:
 
 ```toml
 [source]

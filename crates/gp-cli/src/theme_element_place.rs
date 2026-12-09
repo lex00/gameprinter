@@ -256,7 +256,9 @@ pub(crate) fn in_place_with(
         }
         _ => p,
     };
-    let shipped = Rgba::load(&f.theme.join(&file)).ok().map(sized);
+    let shipped = Rgba::load(&crate::theme_element::output_file(f, &file))
+        .ok()
+        .map(sized);
     if shipped.is_none() {
         missing.push(format!("the theme has no {file} yet"));
     }
