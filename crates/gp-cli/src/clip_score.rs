@@ -286,6 +286,14 @@ pub(crate) struct CorpusClip {
 }
 
 impl CorpusClip {
+    /// A recipe of the corpus of the game at `game`.
+    pub(crate) fn of(game: &Path, recipe: clipset::Recipe) -> CorpusClip {
+        CorpusClip {
+            set_dir: game.to_owned(),
+            recipe,
+        }
+    }
+
     /// Its input from power-on and its start, as the corpus's scorer plays
     /// it: the presses to its start, then its own presses or presses file
     /// ([`clipset::recipe_log`]).
@@ -817,6 +825,102 @@ pub(crate) fn straight(
         rest,
     )?;
     Ok((ls, report, draws))
+}
+
+/// One clip played on the model straight through from its start, as
+/// [`straight`] plays it (the original from the clip's tape when there is
+/// one, else the emulator from the start cache; the original's random
+/// draws handed over when the mapping scores with them), with no pictures
+/// drawn and no sound kept: `make` gives a watcher, which the lockstep
+/// tells of the model's load at the start and of each of its steps
+/// ([`gp_interp::lockstep::Screens::model_changed`]), and whose `shots`
+/// give nothing. A replay its tape can't answer is dropped and the
+/// emulator plays the clip with a new watcher. No tape is written. Gives
+/// the watcher, the lockstep, and whether the tape played the original.
+/// `gp theme look starts` reads the model's counters this way.
+pub(crate) fn on_model<W>(
+    ctx: &Ctx,
+    log: &InputLog,
+    start: usize,
+    make: impl Fn() -> W,
+) -> Result<(W, Lockstep, bool)>
+where
+    W: gp_interp::lockstep::Screens<crate::tape::Original, crate::hosted::Model>,
+{
+    use crate::tape::Original;
+    use gp_interp::lockstep::{Options, lockstep_resumed, lockstep_with};
+    let from = start as u64;
+    let inputs = crate::run::frames(log);
+    let resume = resume_of(ctx, log, &inputs, start)?;
+    let tape = tape_file(ctx, log, start, resume.as_ref())?;
+    let draws = if ctx.mapping.score_draws {
+        Some(draws_of(ctx, log, from, resume.as_ref(), tape.as_deref())?)
+    } else {
+        None
+    };
+    let run = |o: &mut Original| -> Result<(W, Lockstep)> {
+        let mut interp = ctx.source.open()?;
+        if let Some(mut d) = draws.clone() {
+            d.base = from;
+            interp = interp.with_draws(d)?;
+        }
+        let spec = ctx.source.spec.clone();
+        let opts = Options {
+            mode: Mode::Free,
+            from: Some(from),
+            ..Options::default()
+        };
+        let mut w = make();
+        let ls = match resume.as_ref() {
+            Some((_, at)) => lockstep_resumed(
+                o,
+                &mut interp,
+                &spec,
+                &ctx.mapping,
+                &inputs,
+                &opts,
+                Some(&mut w),
+                *at,
+            ),
+            None => lockstep_with(
+                o,
+                &mut interp,
+                &spec,
+                &ctx.mapping,
+                &inputs,
+                &opts,
+                Some(&mut w),
+            ),
+        }
+        .map_err(anyhow::Error::msg)?;
+        Ok((w, ls))
+    };
+    if let Some(file) = &tape
+        && let Some(t) = crate::tape::load(file)
+    {
+        let mut o = Original::replay(t);
+        let r = run(&mut o);
+        if !o.missed() {
+            return r.map(|(w, ls)| (w, ls, true));
+        }
+    }
+    let live = match &resume {
+        Some((saved, _)) => crate::original::OriginalRuntime::from_saved(&ctx.rom, saved)?,
+        None => crate::original::OriginalRuntime::of_rom(&ctx.rom)?,
+    };
+    run(&mut Original::recording(live)).map(|(w, ls)| (w, ls, false))
+}
+
+impl Ctx {
+    /// The model the clips are played on.
+    pub(crate) fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// The state mapping the clips are played through.
+    pub(crate) fn mapping(&self) -> &Mapping {
+        &self.mapping
+    }
 }
 
 /// A lockstep's result as [`crate::lockstep::run_resumed`] gives it.

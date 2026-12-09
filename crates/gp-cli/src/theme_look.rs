@@ -33,6 +33,7 @@ pub(crate) mod ship;
 mod cells;
 mod scene;
 mod sound;
+mod starts;
 // The page's copy staged again after a theme landing.
 pub(crate) mod restage;
 pub(crate) mod stage;
@@ -162,6 +163,29 @@ pub enum LookCmd {
     /// Example: gp theme look scene ~/my-theme credits --game rooftop
     /// --frame 240 --scale 2 -o /tmp/credits
     Scene(scene::SceneArgs),
+    /// Whether each `#+ scene_when` rule of a theme's art.txt can start
+    /// its scene: it plays the game's model as written (the profile every
+    /// score runs) from power-on with no input through its attract
+    /// (--frames, default 6000), and each corpus clip on the model from
+    /// its start straight through as `gp clip score` plays it (the
+    /// original from the clip's tape or your own ROM, on this machine),
+    /// and tests every rule on every frame as the page does. Each rule is
+    /// said to have fired (the run and the model's frame it first did), to
+    /// have never fired (its `after` tests held and its `then` tests never
+    /// followed: each `then` test is counted on the frames after), or to
+    /// be not checked (its `after` tests never held on any frame played,
+    /// so nothing is known of it). A rule on a counter the model hasn't
+    /// got is a problem. Reads the theme and the game and writes nothing
+    /// to either; each clip's counters are kept under
+    /// $GP_HOME/work/theme-starts, so a run after the first plays no clip
+    /// again until the model, its mapping or gp changes. Exits 1 on a
+    /// problem or a rule that never fired, else 0.
+    ///
+    /// Example: gp theme look starts last-call --game tapper
+    ///
+    /// Example: gp theme look starts ~/my-theme --game tapper --clip
+    /// tapper.bonus.004 --frames 0
+    Starts(starts::StartsArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
     /// lists (still to draw), a README and a .gitattributes. Writes nothing
@@ -404,6 +428,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
         } => check_with(dir, game, rom.as_deref(), paths, *ship),
         LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Scene(a) => scene::run(a, paths),
+        LookCmd::Starts(a) => starts::run(a, paths),
         LookCmd::Cells {
             dir,
             game,
@@ -4646,6 +4671,12 @@ mod tests {
         );
         assert!(levels(&o, "problem").is_empty(), "{}", o.text);
         assert!(o.text.contains("1 scene read"), "{}", o.text);
+        // Whether its start rule fires is the model's to say.
+        assert!(
+            o.text.contains("can't tell whether the `#+ scene_when` rule fires: `gp theme look starts THEME --game GAME`"),
+            "{}",
+            o.text
+        );
         // The scene's pictures are used ones, and its own file is too.
         assert!(!o.text.contains("art/sky.png isn't named"), "{}", o.text);
 

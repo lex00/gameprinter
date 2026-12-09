@@ -312,6 +312,23 @@ pub(super) fn checks(
             ),
         );
     }
+    if !rules.scene_when.is_empty() {
+        let n = rules.scene_when.len();
+        r.add(
+            Group::Files,
+            Level::Note,
+            Some(art_rel),
+            None,
+            format!(
+                "this check can't tell whether {} fires: `gp theme look starts THEME --game GAME` plays the game's model through its attract and its corpus clips and says, for each, the frame it first fired or that it never did",
+                if n == 1 {
+                    "the `#+ scene_when` rule".to_owned()
+                } else {
+                    format!("each of the {n} `#+ scene_when` rules")
+                }
+            ),
+        );
+    }
     used
 }
 
