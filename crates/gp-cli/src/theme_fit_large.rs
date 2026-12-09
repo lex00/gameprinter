@@ -1677,6 +1677,37 @@ pub(crate) fn shared_parts(
     by
 }
 
+/// The pictures a `#+ with` line holds `c`'s picture of `part` to when
+/// another pose, `owner_cell`, owns that part: `c`'s other parts that the
+/// owner's cell doesn't list (by [`part_key`]), so the line holds where
+/// `c`'s figure is drawn and never where the owner's is. None when `c`
+/// has no such part, and then the owner's picture is drawn for `c` too.
+/// It is by the two cells alone: guests of one slot with no cast member
+/// are one figure to [`shared_parts`], whose set for them is every
+/// guest's parts.
+pub(crate) fn held_beside(
+    c: &SheetCell,
+    owner_cell: &str,
+    cells: &[&SheetCell],
+    part: &str,
+) -> Vec<String> {
+    let Some(o) = cells.iter().find(|x| x.cell == owner_cell) else {
+        return Vec::new();
+    };
+    let theirs: BTreeSet<&str> = o.parts.iter().map(|p| part_key(&p.picture)).collect();
+    let mut out: Vec<String> = c
+        .parts
+        .iter()
+        .filter(|p| {
+            part_key(&p.picture) != part_key(part) && !theirs.contains(part_key(&p.picture))
+        })
+        .map(|p| p.picture.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Where a fitted part's picture goes for another entity whose frames show
 /// its code ([`copy_for`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -2228,14 +2259,8 @@ fn fit_large_locked(
         let slot = kit.art.iter().find(|a| a.id == c.slot)?;
         Some((slot.id.clone(), slot.member_of(&c.pose)?))
     };
-    let shared = shared_parts(
-        &manifest
-            .sheets
-            .iter()
-            .flat_map(|s| &s.cells)
-            .collect::<Vec<_>>(),
-        &member_of,
-    );
+    let all_cells: Vec<&SheetCell> = manifest.sheets.iter().flat_map(|s| &s.cells).collect();
+    let shared = shared_parts(&all_cells, &member_of);
     // By a fitted picture of a part several cast members share: the
     // pictures its `#+ with` line names, the cell's member's own parts.
     let mut with_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2252,6 +2277,9 @@ fn fit_large_locked(
         }
     }
     let mut drawn: BTreeMap<String, Drawn> = BTreeMap::new();
+    // A non-owner pose's picture of a shared part, held to its own other
+    // parts ([`held_beside`]): written as a copy beside the owner's.
+    let mut held_copies: Vec<(String, Vec<String>, Drawn)> = Vec::new();
     let mut record: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut built = None;
@@ -2352,7 +2380,49 @@ fn fit_large_locked(
                     loose,
                 } in cut_figure_past(&pic, scale, PAST, &c.parts, &c.mirrored)
                 {
-                    if owner.get(&name).is_some_and(|o| *o != c.cell) {
+                    // A part another pose owns, which this pose draws beside
+                    // parts of its own the owner's cell doesn't list (Q03's
+                    // e6@3 beside the e2@3 Q02 owns; Q01's e3@3 beside the
+                    // hand 24@3 B01 owns): its picture of the part is held
+                    // to those by a `#+ with` line of its own, so the game
+                    // draws each pose's part beside that pose's other parts
+                    // and not the owner's half (GitHub issue 218: Q03 was
+                    // drawn as Q02's left half and its own right half).
+                    let mut held: Vec<String> = match owner.get(&name) {
+                        Some(o) if *o != c.cell => held_beside(c, o, &all_cells, &name)
+                            .into_iter()
+                            .map(|b| banked(&b))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    // Another line of art.txt holds the part's picture to
+                    // these pictures and to others too (the owner's line,
+                    // held to every guest's body): a line of this pose's
+                    // would stand beside it, and which of the two the game
+                    // draws is not this fit's to say. The part stays the
+                    // owner's, as before, and the reason is said.
+                    let held_too = (!held.is_empty())
+                        .then(|| {
+                            rules.with_figure.iter().find(|w| {
+                                matches!(w.rule, gp_present::art::OnRule::Pic(_))
+                                    && w.rule.build() == banked(&name)
+                                    && w.pictures.iter().any(|p| held.contains(p))
+                                    && !w.pictures.iter().all(|p| held.contains(p))
+                            })
+                        })
+                        .flatten();
+                    let held_by_other = held_too.map(|w| {
+                        format!(
+                            "art.txt holds {}'s picture to {} by a line that names other pictures too ({} in all), so a line of this pose's would stand beside it",
+                            banked(&name),
+                            held.join(" "),
+                            w.pictures.len()
+                        )
+                    });
+                    if held_by_other.is_some() {
+                        held.clear();
+                    }
+                    if held.is_empty() && owner.get(&name).is_some_and(|o| *o != c.cell) {
                         kept_shared += 1;
                         record.push(format!(
                             "kept {name} ({}'s; {} shares it)",
@@ -2362,8 +2432,9 @@ fn fit_large_locked(
                             c.cell.clone(),
                             banked(&name),
                             format!(
-                                "pose {} owns it (the first of the sheets' poses that show it), so only that pose's fit writes it",
-                                owner[&name]
+                                "pose {} owns it (the first of the sheets' poses that show it), so only that pose's fit writes it{}",
+                                owner[&name],
+                                held_by_other.map(|w| format!("; {w}")).unwrap_or_default()
                             ),
                         ));
                         continue;
@@ -2411,14 +2482,16 @@ fn fit_large_locked(
                     // script's recolours, and nothing said so).
                     let fit_file = art_file(&out_name.replace('@', "-bank"));
                     let mut piece_only = false;
-                    if let Some(why) = kept_as_own(
-                        &rules,
-                        &out_name,
-                        &fit_file,
-                        only.is_empty(),
-                        &fitted_before,
-                        &c.cell,
-                    ) {
+                    if held.is_empty()
+                        && let Some(why) = kept_as_own(
+                            &rules,
+                            &out_name,
+                            &fit_file,
+                            only.is_empty(),
+                            &fitted_before,
+                            &c.cell,
+                        )
+                    {
                         if !drawn.contains_key(&out_name) {
                             kept_own += 1;
                         }
@@ -2436,7 +2509,7 @@ fn fit_large_locked(
                             continue;
                         }
                     }
-                    if !piece_only && drawn.contains_key(&out_name) {
+                    if held.is_empty() && !piece_only && drawn.contains_key(&out_name) {
                         continue;
                     }
                     if !partial
@@ -2525,6 +2598,21 @@ fn fit_large_locked(
                     }
                     let (whole, _, _) = grow_part(&whole, &loose, scale);
                     let [sw, sh] = gp_look::board::SPRITE_SIZE;
+                    if !held.is_empty() {
+                        record.push(format!("placed {out_name} with {}", held.join(" ")));
+                        held_copies.push((
+                            out_name.clone(),
+                            held,
+                            Drawn {
+                                img,
+                                size: [sw, sh + top + bottom],
+                                offset: [0, -i64::from(top)],
+                                whole,
+                                uncut: enhanced,
+                            },
+                        ));
+                        continue;
+                    }
                     figure_of.insert(out_name.clone(), (c.slot.clone(), member_of(c)));
                     if let Some(beside) = shared
                         .get(part_key(&name))
@@ -2747,7 +2835,7 @@ fn fit_large_locked(
     // entity whose frames show its code, unless the theme draws that name.
     // A held part's copy beside another figure's own picture of that name:
     // its name, the pictures its `#+ with` line names, its picture.
-    let mut beside: Vec<(String, Vec<String>, Drawn)> = Vec::new();
+    let mut beside: Vec<(String, Vec<String>, Drawn)> = std::mem::take(&mut held_copies);
     // The names this fit decided are not a drawn part's figure's.
     let mut not_placed: BTreeSet<String> = BTreeSet::new();
     if let Some(l) = local.as_ref() {
@@ -3066,9 +3154,14 @@ fn fit_large_locked(
                 Some(&"cell") => 3,
                 Some(&"picture" | &"fit") => 2,
                 // `placed NAME with HELD...`: only NAME is placed, the
-                // others are the pictures it is held to, which stay.
+                // others are the pictures it is held to, which stay. It
+                // goes when this fit writes NAME's copy held to one of
+                // those pictures again; another pose's copy of a part this
+                // fit owns stays with its line of art.txt (GitHub issue 218).
                 Some(&"placed") if w.get(2) == Some(&"with") => {
-                    if drawn.contains_key(w[1]) {
+                    if beside.iter().any(|(n, held, ..)| {
+                        n == w[1] && held.iter().any(|h| w[3..].contains(&h.as_str()))
+                    }) {
                         kept.push((None, kind_now.clone(), BTreeSet::from([w[1].to_owned()])));
                     } else {
                         kept.push((Some(w.join(" ")), kind_now.clone(), BTreeSet::new()));

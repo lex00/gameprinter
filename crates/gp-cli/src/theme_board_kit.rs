@@ -2837,6 +2837,188 @@ screen = "stage"
         }
     }
 
+    /// GitHub issue 218: two poses of one figure share a part (Q02 and Q03
+    /// of Last Call's alien, e2@3 beside e7@3 and beside e6@3). The part is
+    /// the first pose's; the second's picture of it is held to its own
+    /// other part by a `#+ with` line of its own, so the game draws each
+    /// pose whole, where it drew the second as the first's half beside its
+    /// own. Fitted in either order, as APPROVE fits them.
+    #[test]
+    fn a_part_two_poses_of_one_figure_share_is_held_to_each_poses_own_parts() {
+        let (green, blue) = ([0, 200, 0, 255], [0, 0, 200, 255]);
+        for order in [["A01", "A02"], ["A02", "A01"]] {
+            let (_d, out, art, rec) = two_poses_sharing_a_part(order, "");
+            let pic = banked_pic(&art, &out, "sprite-player-02");
+            assert_eq!(
+                pic.get(16, 16),
+                green,
+                "{order:?}: the part isn't A01's:\n{art}"
+            );
+            let held: Vec<&str> = art
+                .lines()
+                .filter(|l| l.starts_with("#+ with sprite-player-04 pic sprite-player-02 "))
+                .collect();
+            assert_eq!(held.len(), 1, "{order:?}:\n{art}");
+            let file = held[0].split_whitespace().nth(5).unwrap();
+            let theirs = gp_theme::pix::Rgba::load(&out.join("theme").join(file)).unwrap();
+            assert_eq!(
+                theirs.get(16, 16),
+                blue,
+                "{order:?}: A02's own part:\n{art}"
+            );
+            assert!(
+                rec.lines()
+                    .any(|l| l == "placed sprite-player-02 with sprite-player-04"),
+                "{order:?}:\n{rec}"
+            );
+            assert!(
+                !art.contains("#+ with sprite-player-03"),
+                "{order:?}: A01 owns it:\n{art}"
+            );
+        }
+    }
+
+    /// [`a_part_two_poses_of_one_figure_share_is_held_to_each_poses_own_parts`]'s
+    /// theme fitted in `order`: A01 green and A02 blue, each two parts,
+    /// sprite-player-02 shared, beside 03 and 04; art.txt starts as
+    /// `gp-art 1` and `more`. The folder, the theme, art.txt and the record.
+    fn two_poses_sharing_a_part(
+        order: [&str; 2],
+        more: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        use crate::theme_board_kit::FigurePart;
+        use crate::theme_sheet::{Manifest, SHEETS_FILE, SHEETS_FORMAT, Sheet, SheetCell};
+        let (green, blue) = ([0, 200, 0, 255], [0, 0, 200, 255]);
+        let d = tempfile::tempdir().unwrap();
+        let game = d.path().join("cab");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join(gp_model::MODEL_FILE), board_model("")).unwrap();
+        let home = d.path().join("home");
+        let paths = crate::test_paths(&home);
+        let ldir = crate::theme_kit::local_dir(&paths, "cab");
+        std::fs::create_dir_all(&ldir).unwrap();
+        let local = Local {
+            board_bodies: ["02", "03", "04"]
+                .map(|c| (format!("sprite-player-{c}"), [0, 0, 32, 32]))
+                .into(),
+            board_frames: [(
+                "entity.player".to_owned(),
+                vec!["02".to_owned(), "03".to_owned(), "04".to_owned()],
+            )]
+            .into(),
+            ..Local::default()
+        };
+        std::fs::write(
+            ldir.join("local.json"),
+            serde_json::to_string(&local).unwrap(),
+        )
+        .unwrap();
+        let out = d.path().join("theme-out");
+        std::fs::create_dir_all(out.join("theme")).unwrap();
+        std::fs::write(out.join("theme").join(gp_present::looks::LOOK_FILE), "").unwrap();
+        let art_path = out.join("theme/art.txt");
+        std::fs::write(&art_path, format!("gp-art 1\n{more}")).unwrap();
+        // A01 green over its two parts, A02 blue over its two.
+        let run = d.path().join("run");
+        let sheets = run.join("sheets");
+        std::fs::create_dir_all(&sheets).unwrap();
+        let mut grid = gp_theme::pix::Rgba::new(128, 32);
+        for y in 0..32 {
+            for x in 0..128 {
+                let c = match x {
+                    4..60 if (4..28).contains(&y) => green,
+                    68..124 if (4..28).contains(&y) => blue,
+                    _ => [255, 0, 255, 255],
+                };
+                grid.set(x, y, c);
+            }
+        }
+        std::fs::write(sheets.join("grid.png"), grid.png()).unwrap();
+        let part = |c: &str, x: u32| FigurePart {
+            picture: format!("sprite-player-{c}"),
+            at: [x, 0],
+            flip: false,
+        };
+        let cell = |id: &str, x: u32, other: &str| SheetCell {
+            cell: id.into(),
+            slot: "entity.player".into(),
+            label: "a pose".into(),
+            frames: vec![0],
+            frame_names: vec!["02".into()],
+            rect: [x, 0, 64, 32],
+            body: [x, 0, 64, 32],
+            size: [64, 32],
+            anchor: String::new(),
+            baseline: 32,
+            pose: String::new(),
+            keep: None,
+            pictures: Vec::new(),
+            parts: vec![part("02", 0), part(other, 32)],
+            mirrored: Vec::new(),
+            member: None,
+            unworded: false,
+            only: Vec::new(),
+        };
+        let manifest = Manifest {
+            format: SHEETS_FORMAT.into(),
+            game: "cab".into(),
+            style: None,
+            key: "#FF00FF".into(),
+            refs: Vec::new(),
+            sheets: vec![Sheet {
+                id: "sheet-01".into(),
+                image: "grid.png".into(),
+                size: [128, 32],
+                scale: 1,
+                model: "gen4_image".into(),
+                prompts: BTreeMap::new(),
+                out: "grid.png".into(),
+                refs: Vec::new(),
+                cells: vec![cell("A01", 0, "03"), cell("A02", 64, "04")],
+            }],
+            pictures: Vec::new(),
+            code: Vec::new(),
+        };
+        std::fs::write(
+            sheets.join(SHEETS_FILE),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        for pose in order {
+            crate::theme_fit_large::fit_large(
+                &game,
+                &sheets,
+                &out,
+                Some(1),
+                None,
+                crate::theme_fit_large::FitBy::default(),
+                None,
+                &[pose.to_owned()],
+                None,
+                None,
+                None,
+                &paths,
+            )
+            .unwrap_or_else(|e| panic!("approving {pose} after {order:?}: {e:#}"));
+        }
+        let art = std::fs::read_to_string(&art_path).unwrap();
+        let rec = std::fs::read_to_string(out.join("theme/made-from.txt")).unwrap();
+        (d, out, art, rec)
+    }
+
+    /// GitHub issue 218: a line of art.txt that holds the shared part to
+    /// the second pose's own part and to others too (the owner's line,
+    /// held to every guest's body) is not stood beside: the part stays the
+    /// owner's, and the line as it was.
+    #[test]
+    fn a_shared_part_held_by_a_broader_line_stays_the_owners() {
+        let broad = "#+ with sprite-player-04 sprite-player-05 pic sprite-player-02 art/broad.png 32 32 0 0\n";
+        let (_d, _out, art, rec) = two_poses_sharing_a_part(["A01", "A02"], broad);
+        assert!(art.contains(broad), "{art}");
+        assert!(!art.contains("#+ with sprite-player-04 pic"), "{art}");
+        assert!(!rec.contains("placed sprite-player-02 with"), "{rec}");
+    }
+
     /// Two characters the game draws with one code, each in its own colour
     /// bank, each with a cell of the sheets (`gp theme pose banks`): one
     /// whole `gp theme fit --large`, with no bank and no cell named, writes
