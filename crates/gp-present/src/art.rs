@@ -134,6 +134,12 @@
 //!   board shows the lower sprite through the upper one (a can's top
 //!   between a man's hands), so the theme draws its `LOWER` picture again
 //!   over its `UPPER` one, cut to those pixels ([`ShowThrough`]).
+//! - `#+ mask_sprite PICTURE...`: a board game's pictures whose sprites
+//!   hide what lies under them (their mask pixels, colour 8, draw nothing
+//!   and keep the sprites of earlier entries out): where the board draws
+//!   one, the theme's screen is drawn again over the bodies of earlier
+//!   entries, cut to those pixels, at the sprite's place in the board's
+//!   order ([`ArtRules::mask_sprite`]).
 //! - `#+ room SCREEN...`, `#+ room_cells`, `#+ room_fill`, `#+ room_run`,
 //!   `#+ room_box`, `#+ room_at`, `#+ room_react` and `#+ room_scroll`: an
 //!   arcade game's screens built from the stage's pieces on the cells of the screen the player's lift gives
@@ -326,6 +332,13 @@ pub struct ArtRules {
     /// pictures drawn again over its UPPER ones where the board's UPPER
     /// sprite is see-through over the LOWER sprite.
     pub show_through: Vec<ShowThrough>,
+    /// `#+ mask_sprite PICTURE...`: a board game's pictures (by name,
+    /// `sprite-ENTITY-CODE` or `@BANK`) whose mask pixels hide the
+    /// sprites of earlier entries: the theme's screen is drawn again over
+    /// the bodies drawn before such a sprite, cut to its mask pixels, on
+    /// the frames the board draws it (a door's leaf that a figure walks
+    /// behind, and nothing while no sprite stands in the doorway).
+    pub mask_sprite: Vec<String>,
     /// `#+ room SCREEN...` and the lines after it: screens built from the
     /// stage's pieces ([`room`]).
     pub rooms: Vec<RoomRules>,
@@ -365,6 +378,7 @@ impl Default for ArtRules {
             scene_when: Vec::new(),
             under: Vec::new(),
             show_through: Vec::new(),
+            mask_sprite: Vec::new(),
             rooms: Vec::new(),
             skipped: Vec::new(),
         }
@@ -788,6 +802,12 @@ impl ArtRules {
                     upper: names(upper),
                 });
             }
+            ["mask_sprite", rest @ ..] => {
+                if rest.is_empty() {
+                    return Err(());
+                }
+                self.mask_sprite.extend(names(rest));
+            }
             // The plain rule, on a line a reader from before its ranges
             // passes over where it would refuse the whole file.
             ["also", ..] => {
@@ -1203,6 +1223,7 @@ impl ArtRules {
         for s in &self.show_through {
             named.extend(s.lower.iter().chain(&s.upper).map(String::as_str));
         }
+        named.extend(self.mask_sprite.iter().map(String::as_str));
         let mut seen = std::collections::BTreeSet::new();
         named.retain(|n| seen.insert(*n));
         named

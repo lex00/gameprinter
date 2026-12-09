@@ -2070,28 +2070,142 @@ impl BoardArt {
             lo.rect[1].max(up.rect[1]),
             (lo.rect[1] + 32).min(up.rect[1] + 32),
         );
-        let mut boxes: Vec<[i64; 4]> = Vec::new();
-        for y in y0..y1 {
-            let mut x = x0;
-            while x < x1 {
-                if !shows(x, y) {
-                    x += 1;
-                    continue;
+        pixel_boxes([x0, y0, x1, y1], shows)
+    }
+
+    /// The screen pixels a sprite's mask pixels cover (colour number 8:
+    /// they draw nothing and keep the sprites of earlier entries out, as
+    /// `gp_arcade::video::draw` has it), on the screen, as boxes `[x, y,
+    /// w, h]` merged as [`BoardArt::see_through`]'s are.
+    fn mask_boxes(&self, d: &Drawn) -> Vec<[i64; 4]> {
+        let Some(sprite) = self.gfx.sprites.get(usize::from(d.code)) else {
+            return Vec::new();
+        };
+        let hides = |x: i64, y: i64| {
+            let (sx, sy) = (x - d.rect[0], y - d.rect[1]);
+            let tx = if d.flags & 0x10 != 0 { 31 - sx } else { sx };
+            let ty = if d.flags & 0x20 != 0 { 31 - sy } else { sy };
+            sprite
+                .get((ty * 32 + tx) as usize)
+                .is_some_and(|v| v & 0x0f == 8)
+        };
+        let [x, y] = [d.rect[0], d.rect[1]];
+        pixel_boxes(
+            [
+                x.max(0),
+                y.max(0),
+                (x + 32).min(WIDTH as i64),
+                (y + 32).min(HEIGHT as i64),
+            ],
+            hides,
+        )
+    }
+
+    /// `#+ mask_sprite PICTURE...` on a themed frame's `draws`: for each
+    /// sprite of `full` a rule names, the theme's screen (`draws`' own
+    /// draw of the level: a room, with its sliding and reacting pieces, or
+    /// the theme's picture of the screen) drawn again, cut to each box of
+    /// the sprite's mask pixels, at the sprite's place in the board's
+    /// order: after the theme's bodies of earlier entries and before those
+    /// of later ones (`scene_of`, the scene's body each sprite is). The
+    /// board hides an earlier sprite there and shows a later one, so the
+    /// theme does the same; on a frame the board draws no such sprite
+    /// nothing is hidden. A mask with no themed body under it in the
+    /// board's order adds nothing. Written for a theme whose room's front
+    /// boxes, drawn on every frame over every body in whole cells, cut the
+    /// guests standing in a doorway the board shows whole.
+    fn mask_sprites(
+        &self,
+        art: &gp_present::art::Art,
+        full: &Picture,
+        scene_of: &[Option<usize>],
+        frame: u64,
+        holds: impl Fn(&str, &str, i64) -> bool + Copy,
+        draws: &mut Vec<gp_present::art::ArtDraw>,
+    ) {
+        use gp_present::art::{ART_SUB, Of, Src};
+        let names = &art.rules.mask_sprite;
+        if names.is_empty() {
+            return;
+        }
+        let Some(level) = draws
+            .iter()
+            .find(|d| d.of == Of::Level && !matches!(d.src, Src::Own(_)))
+            .cloned()
+        else {
+            return;
+        };
+        // By scene body: the entry of the sprite it is drawn for.
+        let mut entry_of: Vec<Option<usize>> = Vec::new();
+        for (k, s) in scene_of.iter().enumerate() {
+            if let Some(s) = *s {
+                if entry_of.len() <= s {
+                    entry_of.resize(s + 1, None);
                 }
-                let from = x;
-                while x < x1 && shows(x, y) {
-                    x += 1;
-                }
-                match boxes
-                    .iter_mut()
-                    .find(|b| b[0] == from && b[2] == x - from && b[1] + b[3] == y)
-                {
-                    Some(b) => b[3] += 1,
-                    None => boxes.push([from, y, x - from, 1]),
-                }
+                entry_of[s] = Some(full.drawn[k].entry);
             }
         }
-        boxes
+        let entry = |d: &gp_present::art::ArtDraw| match d.of {
+            Of::Body(s) => entry_of.get(s).copied().flatten(),
+            _ => None,
+        };
+        let u = ART_SUB;
+        let mut again: Vec<(usize, usize, Vec<gp_present::art::ArtDraw>)> = Vec::new();
+        for m in &full.drawn {
+            let e = &self.kind_names[m.kind];
+            let (banked, plain) = (
+                banked_sprite_name(e, m.code, m.flags),
+                sprite_name(e, m.code),
+            );
+            if !names.iter().any(|n| *n == banked || *n == plain) {
+                continue;
+            }
+            // Nothing of the theme's drawn before it: nothing to hide.
+            let Some(last) = draws
+                .iter()
+                .rposition(|d| entry(d).is_some_and(|x| x < m.entry))
+            else {
+                continue;
+            };
+            // Before the first body of a later entry; else after the last
+            // body and the pictures drawn with it (its `also` overlays).
+            let at = draws
+                .iter()
+                .position(|d| entry(d).is_some_and(|x| x > m.entry))
+                .unwrap_or_else(|| {
+                    let mut at = last + 1;
+                    while draws.get(at).is_some_and(|d| {
+                        matches!(d.of, Of::Body(_))
+                            || (d.of == Of::Other
+                                && matches!(d.src, Src::Art(_))
+                                && d.clip.is_none())
+                    }) {
+                        at += 1;
+                    }
+                    at
+                });
+            let mut cuts = Vec::new();
+            for [x, y, w, h] in self.mask_boxes(m) {
+                let clip = [x * u, y * u, w * u, h * u];
+                let mut d = level.clone();
+                d.clip = Some(clip);
+                cuts.push(d);
+                if let Src::Stage(l) = level.src {
+                    let origin = [level.x / u, level.y / u];
+                    cuts.extend(art.moving_draws(l, frame, origin, Some(clip)));
+                    cuts.extend(art.live_draws(l, frame, origin, Some(clip), holds));
+                }
+            }
+            if !cuts.is_empty() {
+                again.push((at, m.entry, cuts));
+            }
+        }
+        // From the last place back, so each place still stands; at one
+        // place the later entry first, so it ends up after the earlier.
+        again.sort_by_key(|(at, e, _)| std::cmp::Reverse((*at, *e)));
+        for (at, _, cuts) in again {
+            draws.splice(at..at, cuts);
+        }
     }
 
     /// The pixels `#+ recolor` gives its colours: of each sprite the board
@@ -2589,6 +2703,7 @@ impl BoardArt {
             draws.splice(board_at..board_at, under);
         }
         self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
+        self.mask_sprites(&theme.art, &full, &scene_of, w.frame, holds, &mut draws);
         let mut picture = if omit.screen
             || omit.bodies.iter().any(|b| *b)
             || omit.cells.iter().any(|c| *c)
@@ -2650,6 +2765,35 @@ impl BoardArt {
 /// The places in `drawn` (sprite RAM's order) by body, each body's own
 /// sprite before its other ones: the order a theme picks a body's
 /// pictures in.
+/// The pixels of the rectangle `[x0, y0, x1, y1]` (ends not included)
+/// where `on` holds, as boxes `[x, y, w, h]`: each row's runs, merged down
+/// with the same run in the rows after it.
+fn pixel_boxes(r: [i64; 4], on: impl Fn(i64, i64) -> bool) -> Vec<[i64; 4]> {
+    let [x0, y0, x1, y1] = r;
+    let mut boxes: Vec<[i64; 4]> = Vec::new();
+    for y in y0..y1 {
+        let mut x = x0;
+        while x < x1 {
+            if !on(x, y) {
+                x += 1;
+                continue;
+            }
+            let from = x;
+            while x < x1 && on(x, y) {
+                x += 1;
+            }
+            match boxes
+                .iter_mut()
+                .find(|b| b[0] == from && b[2] == x - from && b[1] + b[3] == y)
+            {
+                Some(b) => b[3] += 1,
+                None => boxes.push([from, y, x - from, 1]),
+            }
+        }
+    }
+    boxes
+}
+
 fn by_body(drawn: &[Drawn]) -> Vec<usize> {
     let mut k: Vec<usize> = (0..drawn.len()).collect();
     k.sort_by_key(|&k| (drawn[k].body, drawn[k].extra));
@@ -5592,6 +5736,108 @@ asset = "stage2"
                 (s("can.png"), None),
                 (s("man.png"), None),
                 (s("can.png"), left)
+            ],
+        );
+    }
+
+    /// `#+ mask_sprite sprite-player-01`: sprite 1's left half is mask
+    /// pixels. Where the board draws it over a themed body of an earlier
+    /// entry, the theme's room is drawn again after that body, cut to the
+    /// mask's pixels (the left half, or the right with the sprite
+    /// mirrored), and before a themed body of a later entry, which the
+    /// board shows over the mask. With the mask under every themed body,
+    /// on a frame without it, or without the rule, nothing is drawn again
+    /// (a theme's front boxes at a doorway had cut the guests standing in
+    /// it on every frame).
+    #[test]
+    fn a_mask_sprite_hides_the_bodies_of_earlier_entries_behind_the_room() {
+        use gp_present::art::Src;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        // All three at (53, 191), drawn at (100, 100): the can (2), the
+        // mask (1) and the lamp (3).
+        w.bodies[1].x = w.bodies[0].x;
+        w.bodies[1].ext[1] = 0x0103;
+        let mut lamp = w.bodies[0];
+        lamp.ext[1] = 0x0303;
+        w.bodies.push(lamp);
+        let room = "scale 2\nstage 2 0 0 0 0 0 0\n\
+                    stage_piece brick brick.png 64 64\n\
+                    #+ room stage\n#+ room_cells back bank=1\n#+ room_fill back brick\n\
+                    pic sprite-player-02 can.png 32 32 0 0\npic sprite-player-03 lamp.png 32 32 0 0\n";
+        let rule = "#+ mask_sprite sprite-player-01\n";
+        let shown = |w: &World, rules: &str, rank: &[u32], shown: &[bool]| {
+            let mut theme = art.theme(&format!("gp-art 1\n{room}{rules}")).unwrap();
+            assert!(
+                theme.art.rules.skipped.is_empty(),
+                "{:?}",
+                theme.art.rules.skipped
+            );
+            let t = art.themed(&mut theme, w, shown, rank).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .map(|d| match d.src {
+                    Src::Art(k) => (theme.art.files[k as usize].clone(), d.clip),
+                    Src::Stage(_) => ("room".to_owned(), d.clip),
+                    s => (format!("{s:?}"), d.clip),
+                })
+                .collect::<Vec<_>>()
+        };
+        let drawn = |w: &World, rules: &str, rank: &[u32]| shown(w, rules, rank, &[true; 3]);
+        let u = gp_present::art::ART_SUB;
+        let s = |f: &str| f.to_owned();
+        let left = Some([100 * u, 100 * u, 16 * u, 32 * u]);
+        // Entries: the can 0, the mask 1, the lamp 2.
+        let order = [0, 1, 2];
+        assert_eq!(
+            drawn(&w, rule, &order),
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("room"), left),
+                (s("lamp.png"), None)
+            ],
+            "the room over the can where the mask is, the lamp over both"
+        );
+        assert_eq!(
+            drawn(&w, "", &order),
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None)
+            ],
+            "without the rule, as before"
+        );
+        // The mask first, under the can and the lamp: nothing hidden.
+        assert_eq!(
+            drawn(&w, rule, &[1, 0, 2]),
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None)
+            ],
+        );
+        // The mask last, over both; mirrored, its mask is the right half.
+        let mut flipped = w.clone();
+        flipped.bodies[1].ext[1] = 0x0113;
+        let right = Some([116 * u, 100 * u, 16 * u, 32 * u]);
+        assert_eq!(
+            drawn(&flipped, rule, &[0, 2, 1]),
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None),
+                (s("room"), right)
+            ],
+        );
+        // No mask drawn on this frame: the can and the lamp whole.
+        assert_eq!(
+            shown(&w, rule, &order, &[true, false, true]),
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None)
             ],
         );
     }
