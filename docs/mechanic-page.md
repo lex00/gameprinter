@@ -451,9 +451,11 @@ reach the screen, and no other mode starts one; every word of the address
 `preview.js` reads, and every file that opens it, says whether scenes play
 there), run by the Rust test
 `mechanic::server::tests::every_page_a_person_plays_on_plays_a_themes_scenes`;
-and `gp theme look check`'s scene lines, which run the game's model over
-its corpus clips and attract and say for each `#+ scene_when` rule where
-it fired, or that it never did, or that no clip reaches it.
+and `gp theme look starts THEME --game GAME`, which runs the game's model
+over its corpus clips and its attract from power-on and says for each
+`#+ scene_when` rule where it fired, or that it never fired, or that no
+clip reaches it (not checked), with the tests of
+`theme_look::starts::tests`.
 
 - As a look is drawn (`applyLook` in `preview.js`), the page reads the
   file of each `#+ scene NAME FILE` line of the look's rules and gives its
