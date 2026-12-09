@@ -591,6 +591,7 @@ pub const TABLE: &[Row] = &[
     r("theme look scene", J, Write),
     r("theme look sheet", J, Write),
     r("theme look stage", J, Write),
+    r("theme look starts", J, Read),
     r("theme look take", J, Write),
     r("theme look where", J, Write),
     r("theme paint", J, Write),

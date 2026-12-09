@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-145 features.
+155 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -66,9 +66,16 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `present.sprite_order` |  | Each entity's place in the console's sprite table in a level, which decides the sprites the sprite limit drops on a crowded line | `levels.*.present.sprite_order` |
 | `asset.board` |  | The asset kinds of an arcade board's own pictures (`board-tiles`, `board-sprites`, `board-screen`, `board-palette`, `board-font`), lifted from the player's romset | `assets.*.kind=board-tiles`, `assets.*.kind=board-sprites`, `assets.*.kind=board-screen`, `assets.*.kind=board-palette`, `assets.*.kind=board-font` |
 | `sprite.board` |  | A body drawn as one of an arcade board's sprites, its picture and flags read from its words or fixed | `entities.*.board_sprite` |
+| `sprite.board.extra` |  | A body drawn with more of an arcade board's sprites than its own, as an object's second sprite, each at its own place from the body's with its own picture and flags | `entities.*.board_sprite.extra` |
+| `sprite.board.hidden` |  | A body whose arcade board sprites are left out on the frames a bit or byte of its words says, while the body stays in play | `entities.*.board_sprite.hidden` |
+| `sprite.board.gone_next` |  | A body whose arcade board sprites are left out of the next frame's picture after the frames a bit or byte of its words says, but still drawn on a frame drawn from its own bodies, such as a clip's first | `entities.*.board_sprite.gone_next` |
+| `sprite.board.poses` |  | A body's poses named in the model, each the picture codes a column of a rows table holds, grouped by its rows and with a toggled code, so a theme kit names each code by its pose | `entities.*.board_sprite.poses` |
+| `sprite.board.figures` |  | A figure the board draws as several sprites, each of its poses the poses of its parts at their places, one of them drawn as another flipped, so a theme kit asks for each pose whole and cuts it into its parts | `entities.*.board_sprite.figures` |
 | `level.board` |  | A level drawn as an arcade board draws its picture: its background tile layer from a whole screen, in the board's colours | `levels.*.present.board` |
 | `level.board.looks` |  | A level drawn by an arcade board with other looks, a screen and colours each, chosen by the model's counters as the frame is drawn | `levels.*.present.board.looks` |
-| `level.board.counters` |  | Counters drawn into an arcade board's tile layer, as digits or as one tile repeated, with tile codes lifted from the player's romset | `levels.*.present.board.counters`, `levels.*.present.board.repeats` |
+| `level.board.looks.clear` |  | A look of a level drawn by an arcade board whose tile layer is cleared, as a program clears video RAM for an interlude, with the counters and strings still drawn over it | `levels.*.present.board.looks.clear` |
+| `level.board.looks.sprites_off` |  | A look of a level drawn by an arcade board that draws no sprite, as a program blanks the screen while its objects stay in RAM | `levels.*.present.board.looks.sprites_off` |
+| `level.board.counters` |  | Counters drawn into an arcade board's tile layer, as digits or as one tile repeated, and strings drawn there while counters say so, with tile codes lifted from the player's romset | `levels.*.present.board.counters`, `levels.*.present.board.repeats`, `levels.*.present.board.texts` |
 | `level.board.cycles` |  | A level drawn by an arcade board whose colour cycles are named, each a list of steps (frames to wait, colour slot, colour) lifted from the player's romset, so a theme kit lists them | `levels.*.present.board.cycles` |
 | `present.effect_order` |  | Each effect's place in the console's sprite table in a level, by the event that starts it, which decides what it is painted over and under | `levels.*.present.effect_order` |
 | `present.sprites_off` |  | Rule states in which the console's sprite layer is off: no sprite shows | `present.screen.sprites_off` |
@@ -290,7 +297,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## State mapping
 
-68 features.
+70 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -340,13 +347,14 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `draws` |  | `[[draws]]`, the original's random draw sites: the code address that reads a random byte, the byte, and the site's name, from which `gp interp draws` records a clip's random draws script | `draws` |
 | `draws.soft` |  | A `[[draws]]` site's `soft`: a byte read only for presentation, such as a sound driver's random pitch, whose draws the rebuild takes when it asks on the same frame and which never desync the script | `draws.soft` |
 | `draws.reg` |  | A `[[draws]]` site's `reg` in place of `ram`: the random byte is a CPU register the instruction reads (the Z80's `r` for `ld a,r`, or a, f, b, c, d, e, h, l, i; the NES's a, x or y), recorded at the instruction | `draws.reg` |
+| `draws.at` |  | A `[[draws]]` site's `[draws.at]`: its address in another of the game's romsets, by the set's id, where that set's code sits elsewhere; a clip on that set takes its draws there | `draws.at` |
 | `draws.score` |  | `score_draws`: a clip's score gives the rebuild the original's random draws over the clip, recorded at the `[[draws]]` sites, as `gp interp compare --draws` does | `score_draws` |
 | `stretches.play` |  | `[stretches] play`: a condition over the original's state outside which a frame isn't play, so it ends a long run's exact stretch and isn't counted | `stretches.play` |
 | `stretches.state` |  | `[[stretches.state]]`: the original's states by name and condition, by which a lockstep lists its splits | `stretches.state` |
 | `scope.while` |  | `[scope] while`: a condition over the original's state that holds while a run is in the template's scope; a lockstep stops at the first frame it doesn't and counts the frames from there as out of scope | `scope.while` |
 | `scope.leaves` |  | `[scope] leaves`: selectors over the original's state, such as a stage byte; a run is out of the template's scope from the first frame one leaves the value it had on the first compared frame | `scope.leaves` |
-| `field.queue` |  | A field's `queue`: a count byte, then a queue's places, read as the count and that many places, the rest 0 | `field.queue` |
 | `field.bcd` |  | A field's `bcd`: bytes of two decimal digits each, most significant first | `field.bcd`, `slots.field.bcd` |
+| `field.queue` |  | A field's `queue`: a count byte, then a queue's places, read as the count and that many places, the rest 0 | `field.queue` |
 | `field.case.unmeasured` |  | A case under which a field isn't compared: it means nothing then, though a translation loads it | `field.case.unmeasured`, `slots.field.case.unmeasured`, `slots.group.field.case.unmeasured` |
 | `slots.resync` |  | A resync carries the original's slot objects into the model as a start does | `slots.resync` |
 | `field.lookup` |  | A field's `lookup`: the model's number for each number the bytes hold | `field.lookup`, `slots.field.lookup`, `field.lookup_else`, `slots.field.lookup_else` |

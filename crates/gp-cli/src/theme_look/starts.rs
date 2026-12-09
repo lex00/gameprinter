@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 use crate::Outcome;
 
 /// Frames of the attract from power-on, by default: 6,000 frames is 100
-/// seconds at 60 a second. On Tapper's model the attract's logo comes at
+/// seconds at 60 a second. On one arcade game's model the attract's logo comes at
 /// frame 53 and its high scores turn back to the logo first at frame 1,659,
 /// a round of about 1,600 frames, so 6,000 plays the boot and three whole
 /// rounds of the attract, room for a game whose attract is twice as long;

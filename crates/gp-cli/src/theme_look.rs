@@ -181,10 +181,10 @@ pub enum LookCmd {
     /// again until the model, its mapping or gp changes. Exits 1 on a
     /// problem or a rule that never fired, else 0.
     ///
-    /// Example: gp theme look starts last-call --game tapper
+    /// Example: gp theme look starts my-theme --game rooftop
     ///
-    /// Example: gp theme look starts ~/my-theme --game tapper --clip
-    /// tapper.bonus.004 --frames 0
+    /// Example: gp theme look starts ~/my-theme --game rooftop --clip
+    /// rooftop.bonus.004 --frames 0
     Starts(starts::StartsArgs),
     /// Start a large-art theme for a game in a new folder: package.toml,
     /// theme/look.txt, theme/art.txt with one line per picture the game's kit
