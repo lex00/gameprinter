@@ -1698,6 +1698,20 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(p) = published_pages_problem(&home.join("bin").join("gp")) {
         bad(&mut lines, &mut problems, p);
     }
+    // Each game page's scripts: one the checkout's preview.js imports
+    // that neither the checkout nor the game's preview build has.
+    if let Some(repo) = own_checkout(None) {
+        let said = crate::mechanic::live::page_problems(paths, &repo);
+        if said.is_empty() {
+            ok(
+                &mut lines,
+                "Every script the checkout's preview.js imports is in the checkout or each game's preview build".to_owned(),
+            );
+        }
+        for p in said {
+            bad(&mut lines, &mut problems, p);
+        }
+    }
     // The published gp against main's tip, in the checkout gp was built
     // from (the tool gate's tree, which shares the repo's branches).
     if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {

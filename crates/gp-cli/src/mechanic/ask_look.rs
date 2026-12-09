@@ -1199,6 +1199,7 @@ mod tests {
         let repo = d.path().join("repo");
         std::fs::create_dir_all(repo.join("scripts/web/page")).unwrap();
         std::fs::write(repo.join("scripts/web/page/index.html"), "page").unwrap();
+        std::fs::write(repo.join("scripts/web/page/scripts.txt"), "index.html\n").unwrap();
         let build = dir(&p, "hilltop", "1-abc").join("build");
         std::fs::create_dir_all(&build).unwrap();
         std::fs::write(build.join("bundle.json"), "{\"x\":1}").unwrap();

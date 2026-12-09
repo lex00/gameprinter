@@ -220,7 +220,16 @@ the checkout it runs in. A published gp's checkout is the tool gate's tree,
 whose HEAD each gate try moves. On 2026-11-29 the screen page, built from
 a tree without the owner's branch's board code, drew a theme's colour-bank
 pictures as the originals while theme look play, built from that branch,
-drew them (row screen-page-banked-pictures). A game with hooks
+drew them (row screen-page-banked-pictures). The page's own files are
+served from that checkout, read when each is asked for, not from the
+build: those `scripts/web/page/scripts.txt` names (build-preview.sh copies
+the same list into a build) and every script the checkout's preview.js
+imports, directly or through another (`live::page_scripts`). On 2026-12-08
+a list compiled into gp served a new theme-files.js from a build older than
+the checkout's preview.js, and the page failed with "does not provide an
+export named 'readPieces'". A script the checkout's preview.js imports
+that neither the checkout nor the build has is named in the answer's 404
+and by `gp loop health` as a PROBLEM for each game's build. A game with hooks
 plays its module (`--module`, or `$GP_HOME/work/modules/GAME.wasm`). The
 server's pages are cross-origin isolated, since the module runs in a Worker
 with a shared buffer. The game's frame itself (the rebuild's preview, a

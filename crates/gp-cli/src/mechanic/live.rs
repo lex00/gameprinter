@@ -83,24 +83,121 @@ const PREVIEW_CRATES: &[&str] = &[
     "gp-sound",
 ];
 
-/// The page's own scripts, served from the repo rather than the build, so
-/// a build made before a fix to them still runs it. build-preview.sh
-/// copies the same list.
-pub(crate) const PAGE_SCRIPTS: &[&str] = &[
-    "index.html",
-    "preview.css",
-    "preview.js",
-    "level.js",
-    "shell-keys.js",
-    "controls.js",
-    "storage.js",
-    "storage-wit.js",
-    "module-host.js",
-    "module-worker.js",
-    "resample.js",
-    "scene-play.js",
-    "theme-files.js",
-];
+/// The checkout's list of the page's own files, in scripts/web/page: one
+/// name a line, `#` for a comment. build-preview.sh copies each into a
+/// build, and gp serve serves each from the checkout rather than the build,
+/// so a build made before a fix to one still runs it. Read at serve time,
+/// so a file the checkout adds is served from it with the scripts beside it:
+/// a list compiled into gp served a new theme-files.js from a build older
+/// than the checkout's preview.js, which imported a name that build's had
+/// not (2026-12-08: "does not provide an export named 'readPieces'").
+pub(crate) const PAGE_LIST: &str = "scripts.txt";
+
+/// The page's own files in the checkout's page folder `page`: those
+/// [`PAGE_LIST`] names, and every script preview.js imports, directly or
+/// through another ([`imports_of`]).
+pub(crate) fn page_scripts(page: &Path) -> std::collections::BTreeSet<String> {
+    let mut set: std::collections::BTreeSet<String> = std::fs::read_to_string(page.join(PAGE_LIST))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    set.extend(imports_of(page, "preview.js"));
+    set
+}
+
+/// The scripts of the page folder `from` imports (`import ... from
+/// "./NAME.js"`, `import "./NAME.js"`), and those they import, by name. A
+/// script loaded with `import("./NAME.js")` is left out: it is loaded only
+/// where it is wanted (preview.js's lift.js and install.js are the public
+/// page's, scripts/web/public, and gp serve's page never asks for them).
+pub(crate) fn imports_of(page: &Path, from: &str) -> std::collections::BTreeSet<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![from.to_owned()];
+    while let Some(f) = todo.pop() {
+        let Ok(text) = std::fs::read_to_string(page.join(&f)) else {
+            continue;
+        };
+        for name in imported(&text) {
+            if seen.insert(name.clone()) {
+                todo.push(name);
+            }
+        }
+    }
+    seen
+}
+
+/// The names of the page's own scripts a script's text imports: a
+/// relative name of this folder after `from ` or `import `.
+fn imported(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for q in ['"', '\'', '`'] {
+        for lead in ["from ", "import "] {
+            let pat = format!("{lead}{q}./");
+            let mut rest = text;
+            while let Some(i) = rest.find(&pat) {
+                rest = &rest[i + pat.len()..];
+                let Some(end) = rest.find(q) else {
+                    break;
+                };
+                let name = &rest[..end];
+                if !name.contains('/')
+                    && (name.ends_with(".js") || name.ends_with(".mjs"))
+                    && !out.iter().any(|n: &String| n == name)
+                {
+                    out.push(name.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The scripts the checkout's preview.js imports (in `page`) that neither
+/// `page` nor the build `built` has: the page can't start.
+pub(crate) fn missing_scripts(page: &Path, built: &Path) -> Vec<String> {
+    imports_of(page, "preview.js")
+        .into_iter()
+        .filter(|n| !page.join(n).is_file() && !built.join(n).is_file())
+        .collect()
+}
+
+/// For `gp loop health`: each game's preview build that the page can't
+/// start, since the checkout `repo`'s preview.js imports a script neither
+/// the checkout nor the build has, in words.
+pub(crate) fn page_problems(paths: &Paths, repo: &Path) -> Vec<String> {
+    let page = source(repo).join("scripts/web/page");
+    let mut out = Vec::new();
+    let Ok(games) = std::fs::read_dir(paths.home.join("work").join("mechanic-preview")) else {
+        return out;
+    };
+    let mut games: Vec<String> = games
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    games.sort();
+    for game in games {
+        let built = current(paths, &game);
+        if !self::built(&built) {
+            continue;
+        }
+        let missing = missing_scripts(&page, &built);
+        if !missing.is_empty() {
+            out.push(format!(
+                "{game}'s game page can't start: {}'s preview.js imports {}, which neither {} nor the preview build {} has. Pull or restore the checkout's file{}",
+                repo.display(),
+                missing.join(", "),
+                page.display(),
+                built.display(),
+                if missing.len() == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    out
+}
 
 /// The gameprinter checkout the preview is built from and its page
 /// scripts are served from: the person's own, the one `repo` is a
@@ -815,8 +912,9 @@ pub(crate) fn file_in(
             Err(_) => Response::error(404, "not in the theme"),
         });
     }
-    let f = if PAGE_SCRIPTS.contains(&name) {
-        source(repo).join("scripts/web/page").join(name)
+    let page = source(repo).join("scripts/web/page");
+    let f = if page.join(name).is_file() && page_scripts(&page).contains(name) {
+        page.join(name)
     } else {
         built.join(name)
     };
@@ -831,6 +929,13 @@ pub(crate) fn file_in(
     };
     match std::fs::read(&f) {
         Ok(b) => Ok(Response::game_file(kind, b)),
+        Err(_) if imports_of(&page, "preview.js").contains(name) => Ok(Response::error(
+            404,
+            &format!(
+                "{name}: the checkout's preview.js imports it, and neither {} nor the preview build has it, so the page can't start",
+                page.display()
+            ),
+        )),
         Err(_) => Ok(Response::error(404, "not in the preview: build it first")),
     }
 }
@@ -838,6 +943,83 @@ pub(crate) fn file_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page's own files are those the checkout's scripts.txt names and
+    /// every script its preview.js imports, read when each is asked for: a
+    /// script new in the checkout is served from it beside the preview.js
+    /// that imports it, not from an older build (2026-12-08: theme-files.js,
+    /// "does not provide an export named 'readPieces'"). Any other file is
+    /// the build's. A script preview.js imports that neither has is said
+    /// in the answer and by gp loop health.
+    #[test]
+    fn the_pages_scripts_are_the_checkouts_list_and_what_preview_js_imports() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let page = repo.join("scripts/web/page");
+        let home = d.path().join("home");
+        let built = home.join("work/mechanic-preview/g/a");
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::create_dir_all(&built).unwrap();
+        let put =
+            |dir: &Path, name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
+        put(&page, PAGE_LIST, "# the page\nindex.html\npreview.js\n");
+        put(&page, "index.html", "tree page");
+        put(
+            &page,
+            "preview.js",
+            "import { a } from \"./a.js\";\nimport { readPieces } from './theme-files.js';\nimport \"./late.js\";\n// The public page's, never asked for here: no problem when missing.\nconst m = await import(\"./lift.js\");\n",
+        );
+        put(&page, "a.js", "import { b } from \"./b.js\";\n");
+        put(&page, "b.js", "tree b");
+        put(&page, "theme-files.js", "tree theme files");
+        put(&page, "late.js", "tree late");
+        for (n, b) in [
+            ("index.html", "old page"),
+            ("theme-files.js", "old theme files"),
+            ("b.js", "old b"),
+            ("bundle.json", "{}"),
+            ("gp_web.wasm", "wasm"),
+        ] {
+            put(&built, n, b);
+        }
+        let got = |name: &str| {
+            let r = file_in(&repo, &built, &[], name).unwrap();
+            (r.status, String::from_utf8(r.body).unwrap())
+        };
+        assert_eq!(got("index.html"), (200, "tree page".into()));
+        assert_eq!(got("theme-files.js"), (200, "tree theme files".into()));
+        assert_eq!(got("b.js"), (200, "tree b".into()), "imported through a.js");
+        assert_eq!(got("late.js"), (200, "tree late".into()));
+        assert_eq!(got("bundle.json"), (200, "{}".into()));
+        let paths = crate::test_paths(&home);
+        assert!(page_problems(&paths, &repo).is_empty());
+        assert!(
+            missing_scripts(&page, &built).is_empty(),
+            "lift.js is loaded only where wanted"
+        );
+        // A script the checkout's preview.js imports that neither has.
+        std::fs::remove_file(page.join("late.js")).unwrap();
+        assert_eq!(missing_scripts(&page, &built), ["late.js"]);
+        let (status, body) = got("late.js");
+        assert_eq!(status, 404);
+        assert!(
+            body.contains("late.js: the checkout's preview.js imports it"),
+            "{body}"
+        );
+        let said = page_problems(&paths, &repo);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("g's game page can't start") && said[0].contains("imports late.js"),
+            "{said:?}"
+        );
+        // The build's own copy is served when the checkout has none.
+        put(&built, "late.js", "old late");
+        assert_eq!(got("late.js"), (200, "old late".into()));
+        assert!(page_problems(&paths, &repo).is_empty());
+        let (status, body) = got("nothing.js");
+        assert_eq!(status, 404);
+        assert!(body.contains("build it first"), "{body}");
+    }
 
     /// GitHub issue 90: a theme's stamp is of what the screen draws. A
     /// run's ledger line, a pose's record, a making marker, a lock, the
@@ -952,6 +1134,11 @@ mod tests {
             &own,
             "scripts/web/page/preview.js",
             "// the branch's page\n",
+        );
+        write(
+            &own,
+            "scripts/web/page/scripts.txt",
+            "index.html\npreview.js\n",
         );
         git(&own, &["add", "-A"]);
         git(&own, &["commit", "-qm", "first"]);
@@ -1136,6 +1323,11 @@ mod tests {
         let repo = d.path().join("repo");
         std::fs::create_dir_all(repo.join("scripts/web/page")).unwrap();
         std::fs::write(repo.join("scripts/web/page/preview.js"), "js").unwrap();
+        std::fs::write(
+            repo.join("scripts/web/page").join(PAGE_LIST),
+            "preview.js\n",
+        )
+        .unwrap();
         let a = out_dir(&p, "mosshop").join("a");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::write(a.join("bundle.json"), "{}").unwrap();

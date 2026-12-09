@@ -150,9 +150,10 @@ else
   echo "controls wasm $(lap "$t0") s"
   keep web-controls-wasm --extra "$controls_extra" --depinfo "${wasm%.wasm}.d" --out "$out/gp_controls.wasm"
 fi
-# The page and the scripts preview.js imports (crates/gp-cli/src/mechanic.rs,
-# PAGE_SCRIPTS, lists the same).
-for f in index.html preview.css preview.js level.js shell-keys.js controls.js storage.js storage-wit.js module-host.js module-worker.js resample.js scene-play.js theme-files.js; do
+# The page and the scripts preview.js imports, as scripts/web/page/scripts.txt
+# lists them (gp serve reads the same list, crates/gp-cli/src/mechanic/live.rs).
+while read -r f; do
+  case "$f" in ''|'#'*) continue ;; esac
   cp "$repo/scripts/web/page/$f" "$out/" || exit 2
-done
+done < "$repo/scripts/web/page/scripts.txt"
 echo "gp_web.wasm $(wc -c < "$out/gp_web.wasm" | tr -d ' ') bytes, gp_board.wasm $(wc -c < "$out/gp_board.wasm" | tr -d ' ') bytes"

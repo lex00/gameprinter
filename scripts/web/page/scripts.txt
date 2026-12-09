@@ -1,0 +1,18 @@
+# The page's own files: build-preview.sh copies each into a preview build,
+# and gp serve serves each from the checkout rather than the build
+# (crates/gp-cli/src/mechanic/live.rs, page_scripts), so a build made
+# before a fix to one still runs it. One name a line. A script preview.js
+# imports is served from the checkout too, listed here or not.
+index.html
+preview.css
+preview.js
+level.js
+shell-keys.js
+controls.js
+storage.js
+storage-wit.js
+module-host.js
+module-worker.js
+resample.js
+scene-play.js
+theme-files.js
