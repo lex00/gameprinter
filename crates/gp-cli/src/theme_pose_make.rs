@@ -1337,6 +1337,40 @@ pub(crate) struct Paid<'a> {
     pub patience: Duration,
 }
 
+/// The ground farthest from a character's own colours
+/// ([`layers::farthest_ground`]) and how many colours it was read from:
+/// those of the originals the run keeps of the poses planned. None when
+/// the character keeps a ground or no original is there.
+fn proposed_ground(run: &Path, character: &str, plan: &Plan) -> Option<(&'static str, usize)> {
+    let kept = layers::read(run)
+        .and_then(|l| {
+            l.characters
+                .get(character)
+                .map(|c| c.ground.trim().to_owned())
+        })
+        .unwrap_or_default();
+    if !kept.is_empty() {
+        return None;
+    }
+    let mut pens: BTreeSet<[u8; 3]> = BTreeSet::new();
+    for c in &plan.cells {
+        let Ok(img) = gp_theme::pix::Rgba::load(&pose::original_path(run, &c.cell)) else {
+            continue;
+        };
+        pens.extend(
+            img.pixels
+                .iter()
+                .filter(|p| p[3] >= 128 && p[..3] != [255, 0, 255])
+                .map(|p| [p[0], p[1], p[2]]),
+        );
+    }
+    if pens.is_empty() {
+        return None;
+    }
+    let pens: Vec<[u8; 3]> = pens.into_iter().collect();
+    Some((layers::farthest_ground(&pens), pens.len()))
+}
+
 /// The whole command on a run folder. With no `paid` it is a dry run:
 /// the plan, the first pose's whole prompt, and nothing written or sent.
 pub(crate) fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
@@ -1400,6 +1434,24 @@ pub(crate) fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
                 "would keep the ground {g} for {}: his poses are sent and drawn on flat {g}\n",
                 m.character
             ));
+        }
+        // A character with no ground kept and none given: the ground
+        // farthest from his own colours, proposed (GitHub issue 223's
+        // leftover: layers::farthest_ground had no caller).
+        if m.ground.is_none()
+            && let Some((g, n)) = proposed_ground(run, m.character, &plan)
+        {
+            text.push_str(&format!(
+                "{} keeps no ground, so his poses go on magenta; of the grounds, {g} is the farthest from the {n} colour{} of his originals{}\n",
+                m.character,
+                if n == 1 { "" } else { "s" },
+                if g == layers::GROUNDS[0].0 {
+                    ", so magenta stays".to_owned()
+                } else {
+                    format!(": --ground {g} keeps it")
+                }
+            ));
+            json["proposed_ground"] = json!(g);
         }
         if let Some(c) = plan.cells.iter().find(|c| !c.prompt.is_empty()) {
             text.push_str(&format!(

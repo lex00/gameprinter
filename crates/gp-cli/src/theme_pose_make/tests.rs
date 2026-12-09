@@ -1440,3 +1440,36 @@ fn look_first_takes_off_what_a_pose_kept_from_older_work() {
     assert_eq!(made.refs, ["orig", "outline", "look"]);
     assert!(!made.prompt.contains(OWN_ONLY), "{}", made.prompt);
 }
+
+/// GitHub issue 223's leftover: a dry run for a character who keeps no
+/// ground says in one line the ground farthest from his originals'
+/// colours, and says nothing of it once he keeps one or one is given.
+#[test]
+fn a_dry_run_proposes_the_ground_farthest_from_his_colours() {
+    let d = tempfile::tempdir().unwrap();
+    let (_paths, run) = made_up(d.path(), true);
+    let f = pose::original_path(&run, "Y01");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, figure([160, 0, 160, 255]).png()).unwrap();
+    let s = spec(&["Y01"]);
+    let o = run_on(&run, &make(&s), None);
+    assert!(
+        o.text.contains("aguest keeps no ground, so his poses go on magenta; of the grounds, green is the farthest from the 1 colour of his originals: --ground green keeps it\n"),
+        "{}",
+        o.text
+    );
+    assert_eq!(o.json["proposed_ground"], "green");
+    let given = run_on(
+        &run,
+        &Make {
+            ground: Some("green"),
+            ..make(&s)
+        },
+        None,
+    );
+    assert!(!given.text.contains("keeps no ground"), "{}", given.text);
+    layers::set_ground(&run, WHO, "green").unwrap();
+    let o = run_on(&run, &make(&s), None);
+    assert!(!o.text.contains("keeps no ground"), "{}", o.text);
+    assert!(o.json.get("proposed_ground").is_none());
+}

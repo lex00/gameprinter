@@ -530,7 +530,9 @@ pub enum PoseCmd {
         /// whose own colours are near magenta (a purple or pink one), so
         /// the fit's cut takes none of him for ground. Kept on his layer;
         /// it is the word that goes where the theme's words say
-        /// `{ground}`. GitHub issue 223.
+        /// `{ground}`. GitHub issue 223. With none given and none kept,
+        /// --dry-run names the ground farthest from the colours of his
+        /// originals.
         #[arg(long, value_name = "NAME")]
         ground: Option<String>,
         /// Make approved poses of the spec again. Each is opened as the
