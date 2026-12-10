@@ -23,6 +23,14 @@ export function artFiles(text) {
 export const PIECE_TRIES = 3;
 export const PIECE_WAIT_MS = 400;
 
+// How many of a theme's files are asked for at one time. Asked for all at
+// once, a theme of some 2,100 pictures had about 100 of its requests
+// refused by Chrome (net::ERR_INSUFFICIENT_RESOURCES, status 0) on each
+// load, a different file each time, and one picture missing leaves the
+// whole theme undrawn: the page played the game's own pictures
+// (2026-12-09, Last Call after its drink and hand pictures were added).
+export const READS_AT_ONCE = 32;
+
 // Each of a room's pieces `want` read with `read(i)`, a piece that fails
 // asked for again up to PIECE_TRIES times, PIECE_WAIT_MS apart (`sleep`
 // waits). Returns the pieces read, by number, and the numbers still
@@ -33,20 +41,24 @@ export const PIECE_WAIT_MS = 400;
 export async function readPieces(want, read, sleep, tries = PIECE_TRIES, waitMs = PIECE_WAIT_MS) {
   const got = new Map();
   const missing = new Map();
-  await Promise.all(
-    [...want].map(async (i) => {
-      for (let n = 0; n < tries; n++) {
-        if (n > 0) await sleep(waitMs * n);
-        try {
-          got.set(i, await read(i));
-          missing.delete(i);
-          return;
-        } catch (e) {
-          missing.set(i, e);
-        }
+  const todo = [...want];
+  let next = 0;
+  const one = async (i) => {
+    for (let n = 0; n < tries; n++) {
+      if (n > 0) await sleep(waitMs * n);
+      try {
+        got.set(i, await read(i));
+        missing.delete(i);
+        return;
+      } catch (e) {
+        missing.set(i, e);
       }
-    }),
-  );
+    }
+  };
+  const worker = async () => {
+    while (next < todo.length) await one(todo[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, todo.length) }, worker));
   return { got, missing };
 }
 

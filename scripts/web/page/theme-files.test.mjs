@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PIECE_TRIES, PIECE_WAIT_MS, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -123,4 +123,28 @@ test("a theme fetched from beside the page asks again for a file that fails, not
   assert.equal(asked.get("-mt24.png"), PIECE_TRIES);
   assert.deepEqual([...missing.keys()].sort(), ["-mt24.png", ...BUILD].sort());
   assert.ok(slept.length > 0);
+});
+
+test("a theme of thousands of files is asked for a few at a time, and a refused one again", async () => {
+  // A browser refuses requests past what it will hold open: asked for all at
+  // once, about 100 of a 2,100 picture theme's failed and the theme went undrawn.
+  const want = Array.from({ length: 2100 }, (_, i) => i);
+  let open = 0;
+  let most = 0;
+  const refused = new Set();
+  const read = async (i) => {
+    open++;
+    most = Math.max(most, open);
+    await new Promise((r) => setTimeout(r, 0));
+    open--;
+    if (most > READS_AT_ONCE || (i === 7 && !refused.has(i))) {
+      refused.add(i);
+      throw new Error("net::ERR_INSUFFICIENT_RESOURCES");
+    }
+    return i;
+  };
+  const { got, missing } = await readPieces(want, read, async () => {});
+  assert.ok(most <= READS_AT_ONCE, `${most} reads open at once`);
+  assert.equal(got.size, want.length);
+  assert.equal(missing.size, 0);
 });
