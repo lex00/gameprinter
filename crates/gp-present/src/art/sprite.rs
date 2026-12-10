@@ -10,6 +10,10 @@
 //!   after every body of a lower depth in its group and before every body
 //!   of a higher one; a body that is no sprite's anchor has depth 0, and
 //!   within one depth the board's order holds.
+//! - `#+ sprite_depth NAME N on IN|IN...`: while any input named is not
+//!   0, the sprite's depth is N in place of its own (the first such line
+//!   that holds), so a guest who starts to drink comes to the front
+//!   whatever the board's order. Its inputs are given before it.
 //! - `#+ sprite_anchor NAME BUILD...`: the game's pictures that are this
 //!   sprite. A body showing one is drawn by its `pic` lines as before (its
 //!   poses), and its slots with it.
@@ -63,6 +67,9 @@ pub struct SpriteRule {
     /// `#+ sprite_anchor`: the game's pictures that are this sprite.
     pub anchors: Vec<String>,
     pub inputs: Vec<Input>,
+    /// `#+ sprite_depth NAME N on IN|IN...`: each depth and the inputs
+    /// one of which holds it, in the order of their lines.
+    pub depths_on: Vec<(i64, Vec<String>)>,
     /// `#+ sprite_frame`: each frame's number and its picture.
     pub frames: Vec<(u32, Sized)>,
     /// `#+ sprite_frame NAME K left`: frame K's picture while the sprite
@@ -227,6 +234,7 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
                 depth,
                 anchors: Vec::new(),
                 inputs: Vec::new(),
+                depths_on: Vec::new(),
                 frames: Vec::new(),
                 lefts: Vec::new(),
                 slots: Vec::new(),
@@ -263,6 +271,17 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
                 kind,
                 line,
             });
+        }
+        ["sprite_depth", name, n, "on", ins] => {
+            let s = sprite(sprites, name)?;
+            let ins: Vec<String> = ins.split('|').map(str::to_owned).collect();
+            if !ins
+                .iter()
+                .all(|i| sprites[s].inputs.iter().any(|x| &x.name == i))
+            {
+                return Err(());
+            }
+            sprites[s].depths_on.push((int(n)?, ins));
         }
         ["sprite_frame", name, k, a, ww, h, dx, dy] => {
             let s = sprite(sprites, name)?;
@@ -541,13 +560,25 @@ impl SpritesAt {
         live
     }
 
-    /// The depth body `i` is drawn at: its sprite's, 0 for a body that
+    /// The depth body `i` is drawn at: its sprite's (the first
+    /// `sprite_depth` whose input holds, else its own), 0 for a body that
     /// anchors none.
     pub(super) fn depth(rules: &[SpriteRule], live: &Live, i: usize) -> i64 {
-        live.at
-            .get(i)
-            .and_then(Option::as_ref)
-            .map_or(0, |(k, _)| rules[*k].depth)
+        let Some((k, values)) = live.at.get(i).and_then(Option::as_ref) else {
+            return 0;
+        };
+        let r = &rules[*k];
+        let holds = |name: &String| {
+            r.inputs
+                .iter()
+                .position(|x| &x.name == name)
+                .and_then(|j| values.get(j))
+                .is_some_and(|v| *v != 0)
+        };
+        r.depths_on
+            .iter()
+            .find(|(_, ins)| ins.iter().any(holds))
+            .map_or(r.depth, |(n, _)| *n)
     }
 
     /// The pictures of the parts of sprite `k` (anchored, its inputs'

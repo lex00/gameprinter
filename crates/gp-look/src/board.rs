@@ -6674,6 +6674,44 @@ asset = "stage2"
         }
     }
 
+    /// A depth while an input holds: the guest under the other body in
+    /// the board's order comes to the front while his `drinking` pose input
+    /// holds, and keeps the board's order while it doesn't.
+    #[test]
+    fn a_sprites_depth_on_an_input_brings_it_to_the_front_while_the_input_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        w.bodies[1].x = w.bodies[0].x;
+        let s = |f: &str| f.to_owned();
+        let rules = |pose: &str| {
+            format!(
+                "gp-art 1\nscale 2\npic sprite-player-02 a.png 32 32 0 0\n\
+                 pic sprite-player-03 b.png 32 32 0 0\n\
+                 #+ sprite a\n#+ sprite_anchor a sprite-player-02\n\
+                 #+ sprite_input a drinking pose {pose}\n\
+                 #+ sprite_depth a 1 on drinking\n"
+            )
+        };
+        let (draws, _, _) = drawn_art(&art, &rules("sprite-player-02"), &w.bodies);
+        assert_eq!(
+            draws,
+            [(s("b.png"), 100, 100, false), (s("a.png"), 100, 100, false)],
+            "in front while drinking"
+        );
+        let (draws, _, _) = drawn_art(&art, &rules("sprite-player-00"), &w.bodies);
+        assert_eq!(
+            draws,
+            [(s("a.png"), 100, 100, false), (s("b.png"), 100, 100, false)],
+            "the board's order while not"
+        );
+        let theme = art.theme(&rules("sprite-player-02").replace("on drinking", "on thirsty"));
+        assert_eq!(
+            theme.unwrap().art.rules.skipped.len(),
+            1,
+            "an input not given before"
+        );
+    }
+
     /// A theme's sprite lines whose anchors no body shows draw the frame
     /// byte for byte as the same theme without them: the same draws of the
     /// same files by the same numbers, the same board's picture. The lines

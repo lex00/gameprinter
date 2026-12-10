@@ -2092,10 +2092,11 @@ fn added_checks(
             "sprite" => "`#+ sprite` takes a new sprite's name (lowercase letters, digits, - and _), then nothing or `depth N`".to_owned(),
             "sprite_anchor" => "`#+ sprite_anchor` comes after its sprite's `#+ sprite` line and takes the sprite's name and one or more of the game's pictures".to_owned(),
             "sprite_input" => "`#+ sprite_input` comes after its sprite's `#+ sprite` line and takes the sprite's name, a new input's name (lowercase letters, digits, - and _, not a number) and one of `pose PICTURE...`, `claim PICTURE at DX Y0..Y1 [left DX]`, `count PICTURE at DX Y0..Y1 [left DX]` or `counter COUNTER`".to_owned(),
+            "sprite_depth" => "`#+ sprite_depth` comes after its sprite's inputs and takes the sprite's name, a depth N, then `on` and its inputs (`drinking` or `a|b`)".to_owned(),
             "sprite_frame" => "`#+ sprite_frame` comes after its sprite's `#+ sprite` line and takes the sprite's name, a frame number from 1 not given before (with `left` after it, one not given a left picture before), the art, its size W H and its offset DX DY".to_owned(),
             "sprite_slot" => "`#+ sprite_slot` takes a sprite or a slot of one given before (`guest` or `guest/mug`), a new slot's name, a sprite given before, then any of `under`, `at DX DY`, `on INPUT|INPUT...` and `frame INPUT` or `frame K`, each once".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,
