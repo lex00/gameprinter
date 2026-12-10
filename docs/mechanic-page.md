@@ -505,8 +505,20 @@ clip reaches it (not checked), with the tests of
   `body[data-scene]` is the scene playing.
 - While a scene plays the game holds as it does under the settings
   screen: the loop steps no frame and owes no time, so the game is at the
-  same frame with the same hash when the scene is over, and no sound is
-  made. Each frame of the browser the page asks the module for the
+  same frame with the same hash when the scene is over, and the game
+  makes no sound. A scene with a `tune` line plays a tune of the game on
+  its arcade sound board instead: the page keeps the board as the scene
+  starts (`gp_sound_keep`), writes the line's bytes on its first frame,
+  runs the board a frame for each frame of the scene and queues its sound
+  as the game's, and as the scene ends stops what is still queued and
+  puts the board back (`gp_sound_back`), so the game's sound goes on from
+  where it was (`tuneStart` and `tuneStop` in `preview.js`, `sceneTune`,
+  `tuneWrites` and `tunePlayer` in `scene-play.js`). A `gp_arcade_play.wasm`
+  built before those exports plays the scene silent. For the checks,
+  `__gp.sceneTune()` is the tune playing (board frames run, the writes),
+  `__gp.lastTune` the board's and the game's hashes as the last one
+  started and as it ended, and `__gp.boardSoundHash()` the board's now.
+  Each frame of the browser the page asks the module for the
   scene's frame (`gp_art_scene_frame` or `gp_board_scene_frame`, in
   `gp_art_frame`'s shape) and paints it with `drawArt`, the code that
   paints a game frame of the look, at the scale the look is drawn at. A

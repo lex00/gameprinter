@@ -5,7 +5,7 @@
 // button, but never on one held since it started.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SCENE_CALM_MS, SCENE_WAIT_MS, startScene, stepScene } from "./scene-play.js";
+import { SCENE_CALM_MS, SCENE_WAIT_MS, rowsOf, sceneTune, startScene, stepScene, tunePlayer, tuneWrites } from "./scene-play.js";
 
 // A whole number of milliseconds, so the sums here are exact.
 const TICK = 16;
@@ -96,4 +96,86 @@ test("a scene chosen on the settings screen has no calm", () => {
   const s = startScene("credits", [], 0, 0);
   assert.equal(stepScene(s, input({ now: 0 })), "draw");
   assert.equal(stepScene(s, input({ now: 16, keys: 1 })), "end");
+});
+
+// A scene's tune (`tune LATCH=VALUE...`): read as gp_present::scene reads
+// it, its bytes taken from the game's lifted rows and the latch's own
+// byte, written to the board on the scene's first frame, and the board
+// put back when the scene ends.
+test("a tune line is read as the module reads it, and a bad one is none", () => {
+  const body = "gp-scene 1\nbefore 30\n# the game's tune\ntune 1=music:0x11B 2=music:320 3=0 0=^0x80\nroll 0 64 8\ntext HI\n";
+  assert.deepEqual(sceneTune(body), [
+    { latch: 1, rows: "music", index: 0x11b },
+    { latch: 2, rows: "music", index: 320 },
+    { latch: 3, byte: 0 },
+    { latch: 0, turn: 0x80 },
+  ]);
+  assert.equal(sceneTune("gp-scene 1\nbefore 30\n"), null);
+  for (const bad of ["tune", "tune 4=0", "tune 1=256", "tune 1", "tune 1=Music:3", "tune 1=:3", "tune 1=music:x", "tune 0=^256", "tune 1=2\ntune 1=3"]) {
+    assert.equal(sceneTune(`gp-scene 1\n${bad}\n`), null, bad);
+  }
+});
+
+test("a lifted rows file is read as its numbers in order, notes left out", () => {
+  const file = '# Rows of 1 bytes each: asset "music", lifted from the player\'s romset.\nrows = [\n  [0x0E], # 0\n  [2, 3], # 1 [not a row]\n  [0xC9], # 2\n]\nafter = [9]\n';
+  assert.deepEqual(rowsOf(file), [0x0e, 2, 3, 0xc9]);
+  assert.equal(rowsOf("names = [1]\n"), null);
+});
+
+test("a tune's bytes come from the game's rows and the latch it turns", () => {
+  const tune = sceneTune("gp-scene 1\ntune 1=music:1 2=music:3 3=0 0=^0x80\n");
+  const rows = (n) => (n === "music" ? [7, 5, 9, 0x31] : null);
+  assert.deepEqual(tuneWrites(tune, rows, (n) => (n === 0 ? 0x80 : 0x55)), [[1, 5], [2, 0x31], [3, 0], [0, 0]]);
+  assert.deepEqual(tuneWrites(tune, rows, () => 0)[3], [0, 0x80]);
+  assert.throws(() => tuneWrites(sceneTune("gp-scene 1\ntune 1=music:4\n"), rows, () => 0), /music holds 4 numbers, and the tune reads number 4/);
+  assert.throws(() => tuneWrites(sceneTune("gp-scene 1\ntune 1=other:0\n"), rows, () => 0), /no byte-rows asset other/);
+});
+
+// A board made up: its state is the frames it ran and the writes it heard;
+// keep and back copy it.
+function madeUpBoard() {
+  const b = { state: { frames: 0, heard: [] }, kept: null };
+  b.keep = () => (b.kept = structuredClone(b.state));
+  b.back = () => {
+    if (!b.kept) throw new Error("no sound board kept");
+    b.state = b.kept;
+    b.kept = null;
+  };
+  b.frame = (writes) => {
+    b.state.frames += 1;
+    b.state.heard.push(...writes);
+    return [b.state.frames];
+  };
+  return b;
+}
+
+test("a tune writes on the scene's first frame, runs the board a frame a scene frame, and puts it back", () => {
+  const board = madeUpBoard();
+  board.frame([[1, 5]]);
+  const before = structuredClone(board.state);
+  const queued = [];
+  const stopped = [];
+  const queue = (f) => {
+    queued.push(f[0]);
+    return { stop: () => stopped.push(f[0]) };
+  };
+  const t = tunePlayer(board, [[1, 5], [2, 0x31]], queue);
+  t.step(0);
+  assert.deepEqual(board.state.heard, [[1, 5], [1, 5], [2, 0x31]]);
+  assert.equal(t.frames, 1);
+  // A frame of the scene owes one board frame; a late one catches up four at most.
+  t.step(1);
+  t.step(1);
+  assert.equal(t.frames, 2);
+  t.step(20);
+  assert.equal(t.frames, 6);
+  assert.deepEqual(queued, [2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(board.state.heard.length, 3, "no write after the first frame");
+  assert.equal(t.end(), true);
+  assert.deepEqual(board.state, before, "the board is as it was before the scene");
+  assert.ok(stopped.length > 0, "what was still to be heard is stopped");
+  // Over: no more frames, and no second put back.
+  t.step(30);
+  assert.equal(t.frames, 6);
+  assert.equal(t.end(), false);
 });

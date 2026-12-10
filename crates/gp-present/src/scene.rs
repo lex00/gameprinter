@@ -44,6 +44,15 @@
 //!   line of its letter's name ([`letter_name`]); a space is a gap of one
 //!   letter.
 //! - `small WORDS...`: a line of the roll at the `small` size.
+//! - `tune LATCH=VALUE...`, once: bytes the scene's first frame writes to
+//!   the latches (0 to 3) of the game's sound board, in order, as the
+//!   game's own requests reach it, so the board's own program plays one of
+//!   the game's tunes from the player's own romset while the scene plays
+//!   ([`Tune`]). A VALUE is a byte (`0` to `255`, or `0x` hex), `ROWS:N`
+//!   (number N, counted from 0, of the game's lifted `byte-rows` asset
+//!   ROWS, as a hook's `ext_rows` reads it), or `^MASK` (the byte the latch
+//!   holds with MASK's bits turned over). The file names where a byte is,
+//!   never the byte of a romset.
 //!
 //! The `still`, `cycle`, `figure` and `slide` lines are layers, painted in
 //! the order of their lines, the first at the back; the roll is painted
@@ -157,6 +166,83 @@ fn steps_of(steps: &[&str]) -> Result<Vec<(String, u64)>, ()> {
     Ok(out)
 }
 
+/// A byte a scene's `tune` line writes to a latch of the game's sound
+/// board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuneByte {
+    /// This byte.
+    Byte(u8),
+    /// Number `index` (from 0) of the game's lifted `byte-rows` asset
+    /// `rows`, every row's numbers in order: read from the player's own
+    /// romset where the scene plays.
+    Row { rows: String, index: usize },
+    /// The byte the latch holds as the scene starts, these bits turned
+    /// over: a board whose program hears a request by a bit that turns.
+    Turn(u8),
+}
+
+/// A scene's `tune` line: what the scene's first frame writes to the
+/// game's sound board, each a latch (0 to 3) and its byte, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tune {
+    pub writes: Vec<(u8, TuneByte)>,
+    pub line: usize,
+}
+
+impl Tune {
+    /// The `byte-rows` assets the line reads, each with the highest
+    /// number it reads of it.
+    #[must_use]
+    pub fn rows(&self) -> Vec<(&str, usize)> {
+        let mut out: Vec<(&str, usize)> = Vec::new();
+        for (_, b) in &self.writes {
+            if let TuneByte::Row { rows, index } = b {
+                match out.iter_mut().find(|(r, _)| r == rows) {
+                    Some(o) => o.1 = o.1.max(*index),
+                    None => out.push((rows, *index)),
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A number of a scene line, decimal or `0x` hex.
+fn number(s: &str) -> Result<u64, ()> {
+    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u64::from_str_radix(h, 16).map_err(|_| ()),
+        None => s.parse().map_err(|_| ()),
+    }
+}
+
+/// One `LATCH=VALUE` of a `tune` line.
+fn tune_write(w: &str) -> Result<(u8, TuneByte), ()> {
+    let (latch, value) = w.split_once('=').ok_or(())?;
+    let latch = u8::try_from(number(latch)?).map_err(|_| ())?;
+    if latch > 3 {
+        return Err(());
+    }
+    let byte = |s: &str| u8::try_from(number(s)?).map_err(|_| ());
+    let value = if let Some(mask) = value.strip_prefix('^') {
+        TuneByte::Turn(byte(mask)?)
+    } else if let Some((rows, index)) = value.split_once(':') {
+        let named = !rows.is_empty()
+            && rows
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !named {
+            return Err(());
+        }
+        TuneByte::Row {
+            rows: rows.to_owned(),
+            index: usize::try_from(number(index)?).map_err(|_| ())?,
+        }
+    } else {
+        TuneByte::Byte(byte(value)?)
+    };
+    Ok((latch, value))
+}
+
 /// A scene file, as read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scene {
@@ -164,6 +250,8 @@ pub struct Scene {
     pub before: u64,
     pub layers: Vec<Layer>,
     pub roll: Option<Roll>,
+    /// Its `tune` line, if it has one.
+    pub tune: Option<Tune>,
 }
 
 /// The name of the picture that draws character `c` in a roll: `letter-C`
@@ -398,6 +486,15 @@ impl Scene {
                     return Err(());
                 }
                 self.roll = Some(roll);
+            }
+            ["tune", writes @ ..] if self.tune.is_none() && !writes.is_empty() => {
+                self.tune = Some(Tune {
+                    writes: writes
+                        .iter()
+                        .map(|w| tune_write(w))
+                        .collect::<Result<_, _>>()?,
+                    line,
+                });
             }
             [kind @ ("text" | "small"), ..] => {
                 // The words as written, their own spaces kept between them.

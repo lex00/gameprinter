@@ -143,6 +143,61 @@ fn a_scene_file_is_read_and_a_bad_line_is_refused_by_its_number() {
     }
 }
 
+/// A `tune` line: each latch and where its byte comes from, a byte, a
+/// number of a lifted `byte-rows` asset or the latch's byte turned; once
+/// in a file, and a bad write is refused by its line.
+#[test]
+fn a_tune_line_names_each_latchs_byte() {
+    let s = Scene::read(
+        "gp-scene 1\nbefore 30\n# the game's tune\ntune 1=music:0x11B 2=music:320 3=0 0=^0x80\n",
+    )
+    .unwrap();
+    let t = s.tune.as_ref().unwrap();
+    assert_eq!(t.line, 4);
+    assert_eq!(
+        t.writes,
+        [
+            (
+                1,
+                TuneByte::Row {
+                    rows: "music".into(),
+                    index: 0x11B
+                }
+            ),
+            (
+                2,
+                TuneByte::Row {
+                    rows: "music".into(),
+                    index: 320
+                }
+            ),
+            (3, TuneByte::Byte(0)),
+            (0, TuneByte::Turn(0x80)),
+        ]
+    );
+    assert_eq!(t.rows(), [("music", 320)]);
+    assert!(
+        Scene::read("gp-scene 1\nbefore 30\n")
+            .unwrap()
+            .tune
+            .is_none()
+    );
+    for bad in [
+        "tune",
+        "tune 4=0",
+        "tune 1=256",
+        "tune 1",
+        "tune 1=Music:3",
+        "tune 1=:3",
+        "tune 1=music:x",
+        "tune 0=^256",
+        "tune 1=2\ntune 1=3",
+    ] {
+        let e = Scene::read(&format!("gp-scene 1\n{bad}\n")).unwrap_err();
+        assert!(e.starts_with("scene line "), "{bad}: {e}");
+    }
+}
+
 /// The look's rules name a scene, its file, its row on the settings
 /// screen and when it starts; lines that can't be read are passed over.
 #[test]

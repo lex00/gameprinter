@@ -694,6 +694,31 @@ class BoardSound {
     if (!at) throw new Error(this.error());
     return new Float32Array(this.x.memory.buffer.slice(at, at + this.x.gp_out_len()));
   }
+  // Whether a scene can play a tune on the board (a theme's `tune` line):
+  // false from a gp_arcade_play.wasm built before the board could be kept
+  // and put back, which plays every scene silent.
+  get tunes() {
+    return !!(this.x.gp_sound_keep && this.x.gp_sound_back && this.x.gp_sound_latch);
+  }
+  // Keeps the board, every part of it, for back(): a scene's tune plays on
+  // it while the game holds (gp_sound_keep).
+  keep() {
+    if (this.x.gp_sound_keep()) throw new Error(this.error());
+  }
+  // Puts back the board keep() kept (gp_sound_back).
+  back() {
+    if (this.x.gp_sound_back()) throw new Error(this.error());
+  }
+  // The byte latch n (0 to 3) holds: the last the game wrote.
+  latch(n) {
+    return this.x.gp_sound_latch(n);
+  }
+  // A hash of the board's state, in hex (gp_sound_hash), for the checks;
+  // null from a module built before it.
+  hash() {
+    if (!this.x.gp_sound_hash || this.x.gp_sound_hash()) return null;
+    return this.error();
+  }
 }
 // A frame of the board's stereo sound (left and right interleaved, at
 // BoardSound.RATE) at another rate, `step` board samples to one of the
@@ -1534,6 +1559,12 @@ async function main() {
   // (boardToRate); null when the next heard frame starts it again.
   let boardCarry = null;
   t.boardSoundFrames = () => ({ frames: boardFrames, heard: boardHeard });
+  // For the checks: a hash of the game's sound board's state (null with
+  // none), and the tune the scene playing plays on it: the board frames
+  // run for it and the latch writes it began with.
+  t.boardSoundHash = () => boardSound?.hash() ?? null;
+  t.sceneTune = () => (sceneTune ? { frames: sceneTune.frames, writes: sceneTuneWrites } : null);
+  t.lastTune = null;
   // `heard` unset steps the board without queueing its sound (slow motion).
   // `from` is the model whose requests the board takes (the one played).
   const playBoard = (heard = true, from = p) => {
@@ -1546,10 +1577,20 @@ async function main() {
       return;
     }
     boardFrames += 1;
-    const audio = sound();
-    if (!heard || !audio || !f.length || audio.state !== "running") {
+    if (!heard) {
       boardCarry = null;
       return;
+    }
+    if (queueBoard(f)) boardHeard += 1;
+  };
+  // Queues a frame of the board's samples to be heard after the ones
+  // queued before: the buffer source, or null when nothing is queued (no
+  // context running, or the queue already a quarter of a second ahead).
+  const queueBoard = (f) => {
+    const audio = sound();
+    if (!audio || !f.length || audio.state !== "running") {
+      boardCarry = null;
+      return null;
     }
     const now = audio.currentTime;
     const rate = audio.sampleRate;
@@ -1562,14 +1603,14 @@ async function main() {
     }
     if (audioAt > now + 0.25) {
       boardCarry = null;
-      return;
+      return null;
     }
     // The buffer is at the context's rate, made here as one stream
     // (boardToRate), so the browser resamples nothing and no join shows.
     boardCarry ??= { at: 0, l: f[0], r: f[1] };
     const [left, right] = boardToRate(f, BoardSound.RATE / rate, boardCarry);
     const n = left.length;
-    if (!n) return;
+    if (!n) return null;
     const b = audio.createBuffer(2, n, rate);
     b.copyToChannel(left, 0);
     b.copyToChannel(right, 1);
@@ -1578,7 +1619,7 @@ async function main() {
     src.connect(audio.destination);
     src.start(audioAt);
     audioAt += n / rate;
-    boardHeard += 1;
+    return src;
   };
   const play = () => {
     const f = p.audio();
@@ -2088,6 +2129,68 @@ async function main() {
   };
   // The scene playing, if one is: { name, frame, owed, since, mask }.
   let scenePlay = null;
+  // The tune the scene playing plays on the game's sound board (its
+  // `tune` line; scene-play.js tunePlayer), and the writes it began with,
+  // or null. The board is kept as the scene starts and put back as it
+  // ends, so the game's sound goes on from where it was.
+  let sceneTune = null;
+  let sceneTuneWrites = null;
+  // For the checks: the board's and the game's state hashes as the last
+  // tune started and as it ended, the board put back (t.lastTune).
+  let tuneAt = null;
+  // The game's lifted files, from the bundle, once a tune reads its rows.
+  let liftedFiles = null;
+  function liftedRows(name) {
+    if (!liftedFiles) {
+      try {
+        liftedFiles = JSON.parse(typeof bundle === "string" ? bundle : text.decode(bundle))?.assets?.files ?? {};
+      } catch {
+        liftedFiles = {};
+      }
+    }
+    return scenePlayer.rowsOf(liftedFiles[`${name}.toml`]);
+  }
+  // A scene starts its tune, if it has one and the game's board can play
+  // it; otherwise it plays silent, as before, and says why in the console.
+  function tuneStart(s) {
+    tuneStop();
+    if (!s.tune || !scenePlayer.tunePlayer) return;
+    if (!boardSound?.tunes) {
+      console.info(`gp: scene ${s.name} plays silent: ${boardSound ? "this gp_arcade_play.wasm can't put the board back" : "the game sounds on no arcade board here"}`);
+      return;
+    }
+    try {
+      const writes = scenePlayer.tuneWrites(s.tune, liftedRows, (n) => boardSound.latch(n));
+      const board = {
+        keep: () => boardSound.keep(),
+        back: () => boardSound.back(),
+        frame: (w) => boardSound.frame(w.length ? Uint8Array.from(w.flat()) : null),
+      };
+      // The board's sound starts again as one stream from the scene's
+      // first frame.
+      boardCarry = null;
+      const kept = { board: boardSound.hash(), game: p.hash() };
+      sceneTune = scenePlayer.tunePlayer(board, writes, queueBoard);
+      sceneTuneWrites = writes;
+      tuneAt = kept;
+    } catch (e) {
+      console.warn(`gp: scene ${s.name} plays silent: ${e.message ?? e}`);
+    }
+  }
+  // The scene's tune stops: what is still to be heard of it is stopped and
+  // the board put back, and the game's own sound starts again from its
+  // next frame.
+  function tuneStop() {
+    if (!sceneTune) return;
+    const frames = sceneTune.frames;
+    const back = sceneTune.end();
+    if (!back) console.warn("gp: the game's sound board wasn't put back after a scene");
+    t.lastTune = { frames, writes: sceneTuneWrites, back, kept: tuneAt, after: { board: boardSound?.hash() ?? null, game: p.hash() } };
+    sceneTune = null;
+    sceneTuneWrites = null;
+    audioAt = 0;
+    boardCarry = null;
+  }
   // Whether the game's module holds start rules of the look's scenes, so
   // the loop asks it after each step whether one fired.
   let sceneStarts = false;
@@ -2203,7 +2306,7 @@ async function main() {
               nextLazy[i] = art.has(all[i]) ? null : look.src(all[i]);
               pics.push(i);
             }
-            nextScenes.push({ name, title, body, pics });
+            nextScenes.push({ name, title, body, pics, tune: scenePlayer?.sceneTune?.(body) ?? null });
           } catch (e) {
             console.warn(`scene ${name} not read: ${e.message}`);
           }
@@ -2247,6 +2350,7 @@ async function main() {
     artLazy = nextLazy;
     lookScenes = nextScenes;
     scenePlay = null;
+    tuneStop();
     t.scene = null;
     giveSceneRules();
     artStages = nextStages;
@@ -2630,6 +2734,7 @@ async function main() {
       s.pics.forEach(needArt);
       scenePlay = scenePlayer.startScene(name, s.pics, performance.now(), held, byRule ? (scenePlayer.SCENE_CALM_MS ?? 0) : 0);
       t.scene = name;
+      tuneStart(s);
       return s;
     },
     frame(now, dt, keys, held) {
@@ -2638,13 +2743,17 @@ async function main() {
       const step = scenePlayer.stepScene(scenePlay, { now, dt, tick: sceneTick, keys, held, ready: (i) => !!artPics[i] || !artLazy[i] });
       const a = step === "draw" ? artHost(p).sceneFrame(scenePlay.name, scenePlay.frame) : null;
       if (step === "end" || (step === "draw" && !a)) return "end";
-      if (a) drawArt(a);
-      else draw();
+      if (a) {
+        drawArt(a);
+        // The tune's board runs a frame for each frame of the scene.
+        sceneTune?.step(scenePlay.frame);
+      } else draw();
       return step;
     },
     stop() {
       const held = scenePlay?.mask ?? 0;
       scenePlay = null;
+      tuneStop();
       t.scene = null;
       return held;
     },

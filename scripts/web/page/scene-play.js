@@ -239,3 +239,141 @@ export function screenScenes() {
     },
   };
 }
+
+// A scene's tune ----------------------------------------------------
+//
+// A scene file's `tune` line (docs/formats/theme.md, "Scenes") writes
+// bytes to the latches of the game's sound board on the scene's first
+// frame, so the board's own program, from the player's own romset, plays
+// one of the game's tunes while the scene plays. The page keeps the board
+// as it was before the first write and puts it back when the scene ends,
+// so the game's sound goes on from where it was (the simulation never
+// hears of it: the board is presentation, as the scene is).
+
+/** A number of a scene line, decimal or `0x` hex; NaN when it isn't one. */
+const number = (s) => (/^0x[0-9a-f]+$/i.test(s) ? parseInt(s.slice(2), 16) : /^\d+$/.test(s) ? Number(s) : NaN);
+
+/** The `tune` line of a scene file's text, as gp_present::scene::Scene
+ * reads it: each write `{latch, byte}`, `{latch, rows, index}` (number
+ * `index` of the game's lifted `byte-rows` asset `rows`) or `{latch,
+ * turn}` (the latch's byte with those bits turned over), in order. Null
+ * when the file has no such line or it can't be read (the module refuses
+ * such a scene too). */
+export function sceneTune(body) {
+  const lines = String(body ?? "").split("\n").map((l) => l.trim().split(/\s+/));
+  const tunes = lines.filter((w) => w[0] === "tune");
+  if (tunes.length !== 1 || tunes[0].length < 2) return null;
+  const writes = [];
+  for (const w of tunes[0].slice(1)) {
+    const m = /^([^=]+)=(.+)$/.exec(w);
+    const latch = m ? number(m[1]) : NaN;
+    if (!(latch >= 0 && latch <= 3)) return null;
+    const v = m[2];
+    const byte = (s) => {
+      const n = number(s);
+      return n >= 0 && n <= 255 ? n : null;
+    };
+    if (v.startsWith("^")) {
+      const turn = byte(v.slice(1));
+      if (turn === null) return null;
+      writes.push({ latch, turn });
+    } else if (v.includes(":")) {
+      const [rows, at] = [v.slice(0, v.lastIndexOf(":")), v.slice(v.lastIndexOf(":") + 1)];
+      const index = number(at);
+      if (!/^[a-z0-9_-]+$/.test(rows) || !(index >= 0)) return null;
+      writes.push({ latch, rows, index });
+    } else {
+      const b = byte(v);
+      if (b === null) return null;
+      writes.push({ latch, byte: b });
+    }
+  }
+  return writes;
+}
+
+/** The numbers of a lifted `byte-rows` file (`rows = [[0x0E], ...]`),
+ * every row's in order, as a hook's `ext_rows` reads them; null when the
+ * text holds no rows. */
+export function rowsOf(text) {
+  const t = String(text ?? "").replace(/#[^\n]*/g, "");
+  const m = /^\s*rows\s*=\s*\[/m.exec(t);
+  if (!m) return null;
+  // The list, to its own closing bracket.
+  let depth = 0;
+  let end = m.index + m[0].length - 1;
+  for (; end < t.length; end++) {
+    if (t[end] === "[") depth++;
+    else if (t[end] === "]" && --depth === 0) break;
+  }
+  const list = t.slice(m.index + m[0].length, end);
+  return (list.match(/-?0x[0-9a-f]+|-?\d+/gi) ?? []).map((s) => {
+    const neg = s.startsWith("-");
+    const v = s.replace(/^-/, "");
+    const n = /^0x/i.test(v) ? parseInt(v.slice(2), 16) : Number(v);
+    return neg ? -n : n;
+  });
+}
+
+/** A tune's writes as the board takes them, `[latch, byte]` each:
+ * `rows(name)` gives a lifted `byte-rows` asset's numbers (or null) and
+ * `latch(n)` the byte latch `n` holds now. Throws, saying why, when the
+ * game hasn't got a number the line reads. */
+export function tuneWrites(tune, rows, latch) {
+  return tune.map((w) => {
+    if ("byte" in w) return [w.latch, w.byte];
+    if ("turn" in w) return [w.latch, (latch(w.latch) ^ w.turn) & 0xff];
+    const r = rows(w.rows);
+    if (!r) throw new Error(`the game has no byte-rows asset ${w.rows}`);
+    if (!(w.index < r.length)) throw new Error(`${w.rows} holds ${r.length} numbers, and the tune reads number ${w.index}`);
+    return [w.latch, r[w.index] & 0xff];
+  });
+}
+
+/** Plays a scene's tune on the game's sound board. `board` has `keep()`
+ * and `back()` (every part of the board kept and put back) and
+ * `frame(writes)` (one game frame of the board with these `[latch, byte]`
+ * writes, its samples back); `queue(samples)` queues a frame's samples to
+ * be heard and gives back what can stop them (`{stop()}`) or null. The
+ * board is kept now, before the first write. `step(n)` runs the board to
+ * the scene's frame `n` (the writes on frame 0), four frames at most a
+ * call, as a scene catches up; `end()` stops what is still to be heard and
+ * puts the board back, true when it was. `frames` is the board frames run
+ * for the scene. */
+export function tunePlayer(board, writes, queue) {
+  board.keep();
+  let at = 0;
+  let over = false;
+  const heard = [];
+  return {
+    get frames() {
+      return at;
+    },
+    step(n) {
+      if (over) return;
+      for (let k = 0; at <= n && k < 4; k++, at++) {
+        const src = queue(board.frame(at === 0 ? writes : []));
+        if (src) heard.push(src);
+        // A frame queued is heard within a quarter of a second; the ones
+        // before that are over.
+        if (heard.length > 32) heard.shift();
+      }
+    },
+    end() {
+      if (over) return false;
+      over = true;
+      for (const s of heard.splice(0)) {
+        try {
+          s.stop();
+        } catch {
+          // Already over.
+        }
+      }
+      try {
+        board.back();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}

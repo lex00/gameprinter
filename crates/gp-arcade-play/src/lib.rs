@@ -455,6 +455,8 @@ pub fn request_records(requests: &[(u8, u8)]) -> Vec<u8> {
 pub struct SoundPlayer {
     board: SoundBoard,
     audio: Vec<f32>,
+    /// The board as [`SoundPlayer::keep`] kept it, for [`SoundPlayer::back`].
+    kept: Option<SoundBoard>,
 }
 
 impl SoundPlayer {
@@ -470,6 +472,7 @@ impl SoundPlayer {
         Self {
             board,
             audio: Vec::new(),
+            kept: None,
         }
     }
 
@@ -512,6 +515,32 @@ impl SoundPlayer {
     /// The AY registers the last frame wrote: chip, register, value.
     pub fn ay_registers_written(&self) -> &[(u8, u8, u8)] {
         self.board.ay_registers_written()
+    }
+
+    /// Keeps the board as it is now, every part of it, for
+    /// [`SoundPlayer::back`]: a theme's scene plays a tune of the game on
+    /// the board while the game holds, and the game's sound goes on after
+    /// it from where it was (docs/formats/theme.md, "Scenes", `tune`).
+    pub fn keep(&mut self) {
+        self.kept = Some(self.board.clone());
+    }
+
+    /// Puts back the board [`SoundPlayer::keep`] kept; an error when none
+    /// is kept (a board powered on again since has none).
+    pub fn back(&mut self) -> Result<(), String> {
+        self.board = self.kept.take().ok_or("no sound board kept")?;
+        self.audio.clear();
+        Ok(())
+    }
+
+    /// The byte the latch (0 to 3) holds: the last the main board wrote.
+    pub fn latch(&self, latch: u8) -> u8 {
+        self.board.latches()[usize::from(latch & 3)]
+    }
+
+    /// A hash of the board's state ([`SoundBoard::state_hash`]).
+    pub fn state_hash(&self) -> u64 {
+        self.board.state_hash()
     }
 }
 
@@ -579,6 +608,55 @@ mod tests {
             request_records(&[(1, 0x38), (0, 0x80)]).len(),
             2 * LATCH_RECORD
         );
+    }
+
+    /// A board kept, played other latch writes for a while (a scene's
+    /// tune) and put back is the board it was: the same state hash and,
+    /// from the same writes after, the same sound on every frame as a
+    /// board that never played them (the whole machine's latch writes of
+    /// a made-up set that sounds, gp_arcade::testrom::sounding).
+    #[test]
+    fn a_board_kept_and_put_back_sounds_as_one_never_played_otherwise() {
+        let rom = gp_arcade::testrom::sounding();
+        let mut whole = Player::from_romset(&rom);
+        whole.set_audio(true);
+        whole.set_latch_log(true);
+        let mut frames = Vec::new();
+        for _ in 0..120 {
+            let start = whole.time();
+            whole.step(0, false).unwrap();
+            frames.push(whole.take_latches(start));
+        }
+        let mut a = SoundPlayer::from_romset(&rom);
+        let mut b = SoundPlayer::from_romset(&rom);
+        for f in &frames[..40] {
+            a.frame(f).unwrap();
+            b.frame(f).unwrap();
+        }
+        assert!(a.back().is_err(), "nothing kept yet");
+        a.keep();
+        let before = a.state_hash();
+        assert_eq!(before, b.state_hash());
+        // The scene: other writes, then frames of none.
+        a.requests(&[(1, 0x31), (2, 0x11), (3, 0), (0, a.latch(0) ^ 0x80)])
+            .unwrap();
+        assert_eq!(a.latch(1), 0x31);
+        for _ in 0..30 {
+            a.frame(&[]).unwrap();
+        }
+        assert_ne!(a.state_hash(), before, "the scene's frames moved the board");
+        a.back().unwrap();
+        assert_eq!(a.state_hash(), before);
+        assert!(a.audio().is_empty());
+        let mut loud = 0;
+        for (i, f) in frames[40..].iter().enumerate() {
+            a.frame(f).unwrap();
+            b.frame(f).unwrap();
+            assert_eq!(a.audio(), b.audio(), "frame {}", 40 + i);
+            assert_eq!(a.state_hash(), b.state_hash(), "frame {}", 40 + i);
+            loud += b.audio().iter().filter(|v| v.abs() > 0.01).count();
+        }
+        assert!(loud > 0, "the frames after make sound");
     }
 
     /// Played with a coin and a start, the log replays to the same picture

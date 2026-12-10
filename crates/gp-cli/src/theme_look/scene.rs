@@ -44,14 +44,18 @@ fn pic_of<'a>(rules: &'a ArtRules, build: &str) -> Option<&'a gp_present::art::S
 /// picture it names that isn't in the folder, a figure's picture or a
 /// roll's letter with no plain `pic` line, a line of the roll wider than
 /// the roll, a start rule on a counter the model hasn't got (`counters`,
-/// when the game is built), a scene nothing starts and a scene that is
-/// over at once. `screen` is the game's screen in pixels, when it is
-/// known. Gives the pictures the scenes use, for the list of unused ones.
+/// when the game is built), a `tune` line on a game whose page plays no
+/// sound board or naming a number of the game's lifted rows it hasn't got
+/// (`sound`, when the game is built), a scene nothing starts and a scene
+/// that is over at once. `screen` is the game's screen in pixels, when it
+/// is known. Gives the pictures the scenes use, for the list of unused
+/// ones.
 pub(super) fn checks(
     folder: &Folder,
     rules: &ArtRules,
     art_rel: &str,
     counters: Option<&[String]>,
+    sound: Option<&super::SceneSound>,
     screen: Option<[i64; 2]>,
     r: &mut Report,
 ) -> Vec<String> {
@@ -263,6 +267,9 @@ pub(super) fn checks(
                 );
             }
         }
+        if let (Some(tune), Some(sound)) = (&scene.tune, sound) {
+            tune_checks(tune, sound, &rel, &rule.name, r);
+        }
         if scene.before == 0 && scene.roll.as_ref().is_none_or(|x| x.lines.is_empty()) {
             r.add(
                 Group::Files,
@@ -330,6 +337,68 @@ pub(super) fn checks(
         );
     }
     used
+}
+
+/// A scene's `tune` line against the game: a game whose page plays its
+/// sound on no arcade board hears nothing of it, and a number of a
+/// `byte-rows` asset the game hasn't got, or past its end, is a tune the
+/// game hasn't got (the page plays the scene silent).
+fn tune_checks(
+    tune: &gp_present::scene::Tune,
+    sound: &super::SceneSound,
+    rel: &str,
+    name: &str,
+    r: &mut Report,
+) {
+    if !sound.board {
+        r.add(
+            Group::Files,
+            Level::Problem,
+            Some(rel),
+            Some(tune.line),
+            format!(
+                "a `tune` line, and the game's page plays no sound board: a scene's tune is bytes written to an arcade board's sound latches, so the scene `{name}` plays silent. Take the line out"
+            ),
+        );
+        return;
+    }
+    let have = || {
+        if sound.rows.is_empty() {
+            "none".to_owned()
+        } else {
+            sound
+                .rows
+                .iter()
+                .map(|(n, c)| format!("{n} ({c})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    for (rows, index) in tune.rows() {
+        match sound.rows.get(rows) {
+            None => r.add(
+                Group::Kit,
+                Level::Problem,
+                Some(rel),
+                Some(tune.line),
+                format!(
+                    "the `tune` line reads `{rows}`, a `byte-rows` asset the game hasn't got, so the scene `{name}` plays silent. The game's `byte-rows` assets, with how many numbers each holds: {}",
+                    have()
+                ),
+            ),
+            Some(&count) if index >= count => r.add(
+                Group::Kit,
+                Level::Problem,
+                Some(rel),
+                Some(tune.line),
+                format!(
+                    "the `tune` line reads number {index} of `{rows}`, which holds {count} (0 to {}), so the scene `{name}` plays silent",
+                    count.saturating_sub(1)
+                ),
+            ),
+            Some(_) => {}
+        }
+    }
 }
 
 /// The character a letter picture's name draws (`letter-C`, `letter-xHHH`).

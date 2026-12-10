@@ -209,6 +209,30 @@ impl SoundBoard {
         &self.bus.ram
     }
 
+    /// The four latches as the main board last wrote them (latch 0 first).
+    pub fn latches(&self) -> [u8; 4] {
+        self.bus.data
+    }
+
+    /// A hash of the board's state: its time, its CPU, its RAM, the
+    /// latches, its answer, its counter and the AYs and speakers (the
+    /// whole machine's snapshot writes the same parts of it). Two boards
+    /// with the same hash go on to make the same sound from the same
+    /// writes, as far as these parts tell; a board put back from a clone
+    /// is the same in every part, timers included.
+    pub fn state_hash(&self) -> u64 {
+        let mut w = crate::state::Writer::default();
+        w.time(self.time());
+        crate::mcr::save_z80(&mut w, &self.cpu);
+        w.bytes(&self.bus.ram);
+        w.bytes(&self.bus.data);
+        w.u8(self.bus.status);
+        w.u8(self.bus.c14024);
+        self.bus.sound.save(&mut w);
+        let h = blake3::hash(&w.out);
+        u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
+    }
+
     fn timeslice(&mut self) {
         let quantum = Attotime::new(0, self.bus.sched.quantum);
         while self.bus.sched.basetime < self.bus.sched.next_expire() {

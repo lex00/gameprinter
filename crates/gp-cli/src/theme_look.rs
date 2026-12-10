@@ -843,7 +843,19 @@ struct Built {
     /// The model's counters by name, as the page tests a `#+ when` line's
     /// on them.
     counters: Vec<String>,
+    /// The game's sound for a scene's `tune` line: its lifted `byte-rows`
+    /// assets by name, each with how many numbers it holds (its rows times
+    /// their width), and whether the page plays the game's sound on its
+    /// arcade board, the only sound a `tune` line writes to.
+    tune: SceneSound,
     _lifted: Option<tempfile::TempDir>,
+}
+
+/// What a scene's `tune` line can name of the game ([`Built::tune`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SceneSound {
+    pub(crate) board: bool,
+    pub(crate) rows: BTreeMap<String, usize>,
 }
 
 impl Built {
@@ -919,6 +931,28 @@ fn build(game: &Game, rom: Option<&Path>, paths: &Paths) -> Result<Built, String
         board,
         board_art,
         counters: spec.counters.names().map(str::to_owned).collect(),
+        tune: SceneSound {
+            board: bundle
+                .assets
+                .files
+                .get(gp_interp::lifted::MAP_FILE)
+                .is_some_and(|t| gp_assets::arcade::is_arcade(t)),
+            rows: bundle
+                .assets
+                .map()
+                .map(|m| {
+                    m.assets
+                        .iter()
+                        .filter_map(|a| match a {
+                            gp_assets::map::Asset::ByteRows(r) => {
+                                Some((r.name.clone(), (r.count * r.width) as usize))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
         _lifted: keep,
     })
 }
@@ -1507,6 +1541,7 @@ fn report_with(
             rules,
             &art_rel,
             built_ok.map(|b| b.counters.as_slice()),
+            built_ok.map(|b| &b.tune),
             built_ok.filter(|b| b.board.is_some()).map(|_| {
                 let [w, h] = gp_look::board::SCREEN_SIZE;
                 [i64::from(w), i64::from(h)]
@@ -4426,6 +4461,7 @@ mod tests {
             board: None,
             board_art: None,
             counters: vec!["lives".into(), "bar".into()],
+            tune: SceneSound::default(),
             _lifted: None,
         }
     }
@@ -4819,6 +4855,66 @@ mod tests {
             )),
             "{}",
             o.text
+        );
+    }
+
+    /// A scene's `tune` line: on an arcade game it reads numbers of the
+    /// game's lifted `byte-rows` assets, and a number of one the game
+    /// hasn't got or past its end is a problem by the line; on a game whose
+    /// page plays no sound board the line is a problem too; a bad line is
+    /// one the page can't read.
+    #[test]
+    fn a_scenes_tune_names_rows_the_game_has_on_a_board_that_sounds() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        let lines = "#+ scene end scenes/end.txt settings The end\n";
+        let arcade = || {
+            let mut b = built();
+            b.tune = SceneSound {
+                board: true,
+                rows: [("music".to_owned(), 322), ("other".to_owned(), 4)].into(),
+            };
+            b
+        };
+        let check = |scene: &str, b: Built| {
+            scene_theme(t.path(), lines, scene);
+            let o = report(t.path(), &game, Ok(b), None).unwrap();
+            levels(&o, "problem")
+                .into_iter()
+                .filter(|p| p.starts_with("theme/scenes/end.txt"))
+                .collect::<Vec<String>>()
+        };
+        let good = "gp-scene 1\nbefore 60\ntune 1=music:0x11B 2=music:321 3=0 0=^0x80\n";
+        assert!(check(good, arcade()).is_empty());
+        let p = check(
+            "gp-scene 1\nbefore 60\ntune 1=music:322 2=tunes:1 3=other:3\n",
+            arcade(),
+        );
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(
+            p[0].starts_with("theme/scenes/end.txt 3 the `tune` line reads number 322 of `music`, which holds 322 (0 to 321), so the scene `end` plays silent"),
+            "{p:?}"
+        );
+        assert!(
+            p[1].starts_with("theme/scenes/end.txt 3 the `tune` line reads `tunes`, a `byte-rows` asset the game hasn't got, so the scene `end` plays silent. The game's `byte-rows` assets, with how many numbers each holds: music (322), other (4)"),
+            "{p:?}"
+        );
+        let p = check(good, built());
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with(
+                "theme/scenes/end.txt 3 a `tune` line, and the game's page plays no sound board"
+            ),
+            "{p:?}"
+        );
+        let p = check("gp-scene 1\nbefore 60\ntune 5=1\n", arcade());
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with(
+                "theme/scenes/end.txt 3 the page can't read this scene (scene line 3: `tune 5=1`)"
+            ),
+            "{p:?}"
         );
     }
 

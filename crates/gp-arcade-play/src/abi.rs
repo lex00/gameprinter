@@ -395,3 +395,31 @@ pub extern "C" fn gp_sound_audio() -> *const u8 {
         }
     }
 }
+
+/// Keeps the sound board as it is ([`crate::SoundPlayer::keep`]), for
+/// `gp_sound_back`: a theme's scene plays a tune on it while the game holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_sound_keep() -> i32 {
+    result(with_sound(|p| {
+        p.keep();
+        Ok(String::new())
+    }))
+}
+
+/// Puts back the sound board `gp_sound_keep` kept, every part as it was.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_sound_back() -> i32 {
+    result(with_sound(|p| p.back().map(|()| String::new())))
+}
+
+/// The byte latch `latch` (0 to 3) holds, or -1 with no board.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_sound_latch(latch: u32) -> i32 {
+    with_sound(|p| Ok(i32::from(p.latch(latch as u8)))).unwrap_or(-1)
+}
+
+/// A hash of the sound board's state (hex), in the output buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_sound_hash() -> i32 {
+    result(with_sound(|p| Ok(format!("{:016x}", p.state_hash()))))
+}

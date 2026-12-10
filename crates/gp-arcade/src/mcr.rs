@@ -1386,7 +1386,7 @@ impl Mcr {
     }
 }
 
-fn save_z80(w: &mut Writer, z: &Z80) {
+pub(crate) fn save_z80(w: &mut Writer, z: &Z80) {
     for v in [
         z.prvpc, z.pc, z.sp, z.af, z.bc, z.de, z.hl, z.ix, z.iy, z.wz, z.af2, z.bc2, z.de2, z.hl2,
     ] {
