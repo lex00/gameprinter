@@ -804,6 +804,15 @@ impl Scene {
     /// and a level without an order keep body order.
     #[must_use]
     pub fn paint_order(&self) -> Vec<usize> {
+        self.paint_order_by(&|_| 0)
+    }
+
+    /// [`Scene::paint_order`] with a depth for each body (a large-art
+    /// look's `#+ sprite NAME depth N`): within each group, by depth, the
+    /// lowest first, and then by the console's sprite table as before. With
+    /// every depth 0 it is [`Scene::paint_order`].
+    #[must_use]
+    pub fn paint_order_by(&self, depth: &dyn Fn(usize) -> i64) -> Vec<usize> {
         let at = |v: &[bool], b: usize| v.get(b).copied().unwrap_or(false);
         let group = |b: usize| {
             if at(&self.behind, b) {
@@ -819,7 +828,7 @@ impl Scene {
         let mut order: Vec<usize> = (0..self.bodies.len()).collect();
         order.sort_by_key(|&b| {
             let rank = self.rank.get(b).copied().unwrap_or(u32::MAX);
-            (group(b), std::cmp::Reverse(rank))
+            (group(b), depth(b), std::cmp::Reverse(rank))
         });
         order
     }

@@ -2089,8 +2089,13 @@ fn added_checks(
             "scene_when" => "`#+ scene_when` comes after its scene's `#+ scene` line and takes the scene's name, then nothing or the word `once`, then one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, with nothing before them or `after` tests `then` before them".to_owned(),
             "when" => "`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, and then a whole `pic`, `timed` or `also` line".to_owned(),
             "room_scroll" => "`#+ room_scroll` takes one piece (no `a|b` list) after a `#+ room` line, the stage pixels it slides, DX (negative for left), and the game frames each slide takes, EVERY (1 or more), once for a piece in a room".to_owned(),
+            "sprite" => "`#+ sprite` takes a new sprite's name (lowercase letters, digits, - and _), then nothing or `depth N`".to_owned(),
+            "sprite_anchor" => "`#+ sprite_anchor` comes after its sprite's `#+ sprite` line and takes the sprite's name and one or more of the game's pictures".to_owned(),
+            "sprite_input" => "`#+ sprite_input` comes after its sprite's `#+ sprite` line and takes the sprite's name, a new input's name (lowercase letters, digits, - and _, not a number) and one of `pose PICTURE...`, `claim PICTURE at DX Y0..Y1 [left DX]`, `count PICTURE at DX Y0..Y1 [left DX]` or `counter COUNTER`".to_owned(),
+            "sprite_frame" => "`#+ sprite_frame` comes after its sprite's `#+ sprite` line and takes the sprite's name, a frame number from 1 not given before, the art, its size W H and its offset DX DY".to_owned(),
+            "sprite_slot" => "`#+ sprite_slot` takes a sprite or a slot of one given before (`guest` or `guest/mug`), a new slot's name, a sprite given before, then any of `under`, `at DX DY`, `on INPUT|INPUT...` and `frame INPUT` or `frame K`, each once".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under` and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,
@@ -6279,6 +6284,39 @@ mod tests {
             problems[2].starts_with(
                 "theme/art.txt 7 the page can't read this line (`#+ room_react_stagger`"
             ) && problems[2].contains("then nothing or the word `rows`"),
+            "{}",
+            o.text
+        );
+    }
+
+    /// The check reads the sprite lines (issue 169) as the page does: a
+    /// sprite, its anchor, a frame and two slots, one on the other, are
+    /// no problem; a slot on a path no line gives is one the page can't
+    /// read, and the report says what the line takes.
+    #[test]
+    fn the_check_reads_sprite_lines_and_names_one_the_page_cant_read() {
+        let g = tempfile::tempdir().unwrap();
+        let game = game(g.path());
+        let t = tempfile::tempdir().unwrap();
+        let art = "gp-art 1\nscale 4\npic frame-0-0.png art/roll.png 16 16 0 0\npic frame-1-0.png art/roll.png 16 16 0 0\n\
+                   #+ sprite hat\n#+ sprite_frame hat 1 art/roll.png 16 4 0 -4\n\
+                   #+ sprite roller depth 1\n#+ sprite_anchor roller frame-0-0.png\n\
+                   #+ sprite_input roller rolling pose frame-0-0.png\n\
+                   #+ sprite_slot roller hat hat at 0 -2 on rolling\n#+ sprite_slot roller/hat top hat frame 1\n\
+                   #+ sprite_slot roller/cap top hat\n";
+        theme(t.path(), GOOD_PACKAGE, GOOD_LOOK, art);
+        put(
+            t.path(),
+            "theme/art/roll.png",
+            &picture(64, 64, [8, 8, 56, 64]).png(),
+        );
+        let o = report(t.path(), &game, Ok(built()), None).unwrap();
+        let problems = levels(&o, "problem");
+        assert_eq!(problems.len(), 1, "{}", o.text);
+        assert!(
+            problems[0].starts_with(
+                "theme/art.txt 12 the page can't read this line (`#+ sprite_slot` takes a sprite or a slot of one given before"
+            ),
             "{}",
             o.text
         );

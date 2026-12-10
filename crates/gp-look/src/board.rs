@@ -1906,7 +1906,8 @@ impl BoardArt {
         // hasn't got, and the mugs lost theirs). Every line that draws a
         // picture names it: `pic`, `timed` and `also`, plain, in a region
         // (`#+ in`), on a screen (`#+ on`), in a figure (`#+ with`) or by the
-        // model's counters (`#+ when`); a banked name only a recolour
+        // model's counters (`#+ when`), and every name of a sprite's lines
+        // (`#+ sprite_anchor`, `#+ sprite_input`); a banked name only a recolour
         // or a `held`/`face` line gives keeps the code's own picture (row
         // colour-bank-hand-in-on-one-numbering).
         let r = &art.rules;
@@ -1918,6 +1919,10 @@ impl BoardArt {
             .chain(r.on_screen.iter().map(|o| o.rule.build()))
             .chain(r.with_figure.iter().map(|o| o.rule.build()))
             .chain(r.when_counters.iter().map(|o| o.rule.build()))
+            // A sprite's anchors and the pictures its inputs look for
+            // (`#+ sprite_anchor`, `#+ sprite_input`): a banked one is told
+            // from the code's other banks only by its own name.
+            .chain(r.sprites.iter().flat_map(|s| s.builds()))
             .filter(|b| b.contains('@'))
             .collect();
         let index = present
@@ -5951,6 +5956,319 @@ asset = "stage2"
                 3
             ),
             "a plain line gives every body the theme's 1"
+        );
+    }
+
+    /// A made-up drinker: his bands (picture 3, one sprite a band, each 2
+    /// pixels above the one before from his own height), then the guest
+    /// (picture 2), then his glass (picture 1), in that order of entries,
+    /// as the board lists a drink. The guest stands at (53, 191), drawn at
+    /// (100, 100); facing right his bands stand 12 right of him and his
+    /// glass 32, facing left 22 and 32 left. `heights` are the bands' steps
+    /// up from his own height (one band each). No game's pictures.
+    fn drinker(left: bool, heights: &[i64], glass: bool) -> Vec<gp_sim::world::Body> {
+        let body = |x: i64, y: i64, code: i64| gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(x),
+            y: gp_sim::Fx::from_int(y),
+            alive: true,
+            ext: [0, code << 8 | if left { 0x13 } else { 0x03 }, 0, 0],
+            ..Default::default()
+        };
+        // Board pixels are 2 to a world unit across and up.
+        let (band_x, glass_x) = if left {
+            (53 - 11, 53 - 16)
+        } else {
+            (53 + 6, 53 + 16)
+        };
+        let mut v: Vec<_> = heights.iter().map(|h| body(band_x, 191 + h, 3)).collect();
+        v.push(body(53, 191, 2));
+        if glass {
+            v.push(body(glass_x, 191, 1));
+        }
+        v
+    }
+
+    /// The drinker's rules: his own picture, the bands' and the glass's
+    /// pictures, then (with `sprites`) the guest as a sprite that holds a
+    /// mug while it finds his glass, the mug holding a beer whose frame is
+    /// the count of his bands.
+    const DRINKER: &str = "gp-art 1\nscale 2\n\
+        pic sprite-player-02 guest.png 32 32 0 0\n\
+        pic sprite-player-03 band.png 32 32 0 0\n\
+        pic sprite-player-01 glass.png 32 32 0 0\n";
+    const SPRITES: &str = "#+ sprite beer\n\
+        #+ sprite_frame beer 1 beer-1.png 48 32 0 0\n\
+        #+ sprite_frame beer 2 beer-2.png 48 32 0 0\n\
+        #+ sprite_frame beer 3 beer-3.png 48 32 0 0\n\
+        #+ sprite mug\n\
+        #+ sprite_frame mug 1 mug.png 48 32 -32 0\n\
+        #+ sprite guest\n\
+        #+ sprite_anchor guest sprite-player-02\n\
+        #+ sprite_input guest glass claim sprite-player-01 at 32 0..0 left -32\n\
+        #+ sprite_input guest bands count sprite-player-03 at 12 -16..0 left -22\n\
+        #+ sprite_slot guest mug mug at 32 0 on glass\n\
+        #+ sprite_slot guest/mug beer beer under at -32 0 frame bands\n";
+
+    /// An art file drawn at (x, y) in board pixels, turned or not.
+    type ArtAt = (String, i64, i64, bool);
+
+    /// A frame of `bodies` in `rules`: the theme's art draws as (file, x,
+    /// y, turned) in board pixels, and by sprite of the board's picture
+    /// whether the board still draws it.
+    fn drawn_art(
+        art: &BoardArt,
+        rules: &str,
+        bodies: &[gp_sim::world::Body],
+    ) -> (Vec<ArtAt>, Vec<bool>, Picture) {
+        let w = World {
+            bodies: bodies.to_vec(),
+            ..World::default()
+        };
+        let n = bodies.len();
+        let mut theme = art.theme(rules).unwrap();
+        assert!(
+            theme.art.rules.skipped.is_empty(),
+            "{:?}",
+            theme.art.rules.skipped
+        );
+        let t = art
+            .themed(&mut theme, &w, &vec![true; n], &vec![u32::MAX; n])
+            .unwrap();
+        let u = gp_present::art::ART_SUB;
+        let draws = t
+            .frame
+            .draws
+            .iter()
+            .filter_map(|d| match d.src {
+                gp_present::art::Src::Art(k) => Some((
+                    theme.art.files[k as usize].clone(),
+                    d.x / u,
+                    d.y / u,
+                    d.flip_x,
+                )),
+                _ => None,
+            })
+            .collect();
+        (draws, t.kept, t.picture)
+    }
+
+    /// A guest drawn as a sprite (issue 169): a mug in his hand while the
+    /// board draws his glass beside him, and in the mug, under it, a beer
+    /// whose frame is the count of his drink's bands, 1 to 3 (two bands at
+    /// one height count once). The board's bands and glass are claimed:
+    /// neither the theme's own `pic` lines nor the board draws them, so
+    /// the board's picture has none of the drink's sprites, and a band
+    /// that isn't his stays. Without the sprite lines the same frame draws
+    /// each band and the glass by its own picture, as before.
+    #[test]
+    fn a_guests_band_count_picks_the_frame_of_the_beer_in_his_mug() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = format!("{DRINKER}{SPRITES}");
+        let s = |f: &str| f.to_owned();
+        for (heights, beer) in [
+            (&[0][..], "beer-1.png"),
+            (&[0, 1][..], "beer-2.png"),
+            (&[0, 1, 2][..], "beer-3.png"),
+            (&[0, 0, 1][..], "beer-2.png"),
+        ] {
+            let (draws, kept, picture) = drawn_art(&art, &rules, &drinker(false, heights, true));
+            assert_eq!(
+                draws,
+                [
+                    (s("guest.png"), 100, 100, false),
+                    (s(beer), 100, 100, false),
+                    (s("mug.png"), 100, 100, false),
+                ],
+                "{heights:?}"
+            );
+            assert!(kept.iter().all(|k| !k), "{heights:?}: {kept:?}");
+            assert!(
+                picture.pens.iter().all(|p| p & video::SPRITE_BIT == 0),
+                "the board draws none of the drink's sprites"
+            );
+        }
+        // The bands and glass as the board draws them, without the lines.
+        let (draws, _, _) = drawn_art(&art, DRINKER, &drinker(false, &[0, 1], true));
+        assert_eq!(
+            draws,
+            [
+                (s("band.png"), 112, 100, false),
+                (s("band.png"), 112, 98, false),
+                (s("guest.png"), 100, 100, false),
+                (s("glass.png"), 132, 100, false),
+            ]
+        );
+        // Another guest's band, 40 to his right, is not his: it stays.
+        let mut far = drinker(false, &[0], true);
+        let mut other = far[0];
+        other.x = gp_sim::Fx::from_int(53 + 26);
+        far.insert(0, other);
+        let (draws, kept, _) = drawn_art(&art, &rules, &far);
+        assert_eq!(draws[0], (s("band.png"), 152, 100, false));
+        assert_eq!(draws[2], (s("beer-1.png"), 100, 100, false));
+        assert_eq!(draws.len(), 4, "{draws:?}");
+        assert_eq!(kept, [false; 4], "the far band is the theme's band.png");
+    }
+
+    /// The same guest facing left (his sprites mirrored, flags 0x10): his
+    /// bands 22 left of him and his glass 32, found by the inputs' `left`
+    /// offsets, and the mug and its beer mirrored with him about his own
+    /// picture, 16 left of it, where the turned `also` pictures stand.
+    #[test]
+    fn a_guest_facing_left_finds_his_drink_by_its_left_offsets_and_turns_his_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = format!("{DRINKER}{SPRITES}");
+        let bodies = drinker(true, &[0, 1, 2], true);
+        let w = World {
+            bodies: bodies.clone(),
+            ..World::default()
+        };
+        let rects: Vec<[i64; 4]> = art
+            .draw(&w, &[true; 5], &[u32::MAX; 5])
+            .unwrap()
+            .drawn
+            .iter()
+            .map(|d| d.rect)
+            .collect();
+        assert_eq!(rects[0][0], 78, "his bands 22 left of him");
+        assert_eq!(rects[4][0], 68, "his glass 32 left of him");
+        let (draws, kept, _) = drawn_art(&art, &rules, &bodies);
+        let s = |f: &str| f.to_owned();
+        assert_eq!(
+            draws,
+            [
+                (s("guest.png"), 100, 100, true),
+                (s("beer-3.png"), 84, 100, true),
+                (s("mug.png"), 84, 100, true),
+            ]
+        );
+        assert!(kept.iter().all(|k| !k), "{kept:?}");
+        // Facing right, the offsets to his left find nothing.
+        let mut wrong = drinker(true, &[0], true);
+        for b in &mut wrong {
+            b.ext[1] &= !0x10;
+        }
+        let (draws, _, _) = drawn_art(&art, &rules, &wrong);
+        assert_eq!(
+            draws,
+            [
+                (s("band.png"), 78, 100, false),
+                (s("guest.png"), 100, 100, false),
+                (s("glass.png"), 68, 100, false),
+            ]
+        );
+    }
+
+    /// A part is off while its input is: with no glass beside him the mug
+    /// (and the beer in it) is not drawn, and his bands are still claimed;
+    /// with his glass and no band the mug is drawn and the beer's frame 0
+    /// draws nothing.
+    #[test]
+    fn a_sprites_part_is_off_while_its_input_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = format!("{DRINKER}{SPRITES}");
+        let s = |f: &str| f.to_owned();
+        let (draws, kept, _) = drawn_art(&art, &rules, &drinker(false, &[0, 1], false));
+        assert_eq!(draws, [(s("guest.png"), 100, 100, false)]);
+        assert_eq!(kept, [false, false, false]);
+        let (draws, _, _) = drawn_art(&art, &rules, &drinker(false, &[], true));
+        assert_eq!(
+            draws,
+            [
+                (s("guest.png"), 100, 100, false),
+                (s("mug.png"), 100, 100, false)
+            ]
+        );
+    }
+
+    /// Two sprites over one another: at one depth the board's order holds
+    /// (the later entry over the earlier), and `depth` puts the sprite of
+    /// the higher depth over the other whatever the board's order, its
+    /// parts with it.
+    #[test]
+    fn a_sprites_depth_orders_it_before_the_boards_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        // Both at (53, 191): the guest (2) first, the other (3) over him.
+        w.bodies[1].x = w.bodies[0].x;
+        let s = |f: &str| f.to_owned();
+        let rules = |depth: &str| {
+            format!(
+                "gp-art 1\nscale 2\npic sprite-player-02 a.png 32 32 0 0\n\
+                 pic sprite-player-03 b.png 32 32 0 0\n\
+                 #+ sprite hat\n#+ sprite_frame hat 1 hat.png 32 8 0 -8\n\
+                 #+ sprite a{depth}\n#+ sprite_anchor a sprite-player-02\n\
+                 #+ sprite_slot a hat hat\n\
+                 #+ sprite b\n#+ sprite_anchor b sprite-player-03\n"
+            )
+        };
+        let (draws, _, _) = drawn_art(&art, &rules(""), &w.bodies);
+        assert_eq!(
+            draws,
+            [
+                (s("a.png"), 100, 100, false),
+                (s("hat.png"), 100, 92, false),
+                (s("b.png"), 100, 100, false),
+            ],
+            "the board's order"
+        );
+        for depth in [" depth 1", ""] {
+            let (draws, _, _) = drawn_art(
+                &art,
+                &rules(depth).replace("#+ sprite b\n", "#+ sprite b depth -1\n"),
+                &w.bodies,
+            );
+            assert_eq!(
+                draws,
+                [
+                    (s("b.png"), 100, 100, false),
+                    (s("a.png"), 100, 100, false),
+                    (s("hat.png"), 100, 92, false),
+                ],
+                "a over b by depth{depth}"
+            );
+        }
+    }
+
+    /// A theme's sprite lines whose anchors no body shows draw the frame
+    /// byte for byte as the same theme without them: the same draws of the
+    /// same files by the same numbers, the same board's picture. The lines
+    /// are read, not passed over.
+    #[test]
+    fn sprite_lines_that_anchor_nothing_shown_draw_the_frame_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let bodies = drinker(false, &[0, 1], true);
+        let unused = SPRITES.replace(
+            "sprite_anchor guest sprite-player-02",
+            "sprite_anchor guest sprite-player-00",
+        );
+        let with = format!("{DRINKER}{unused}");
+        let n = bodies.len();
+        let w = World {
+            bodies,
+            ..World::default()
+        };
+        let frame = |rules: &str| {
+            let mut theme = art.theme(rules).unwrap();
+            let t = art
+                .themed(&mut theme, &w, &vec![true; n], &vec![u32::MAX; n])
+                .unwrap();
+            (theme, t)
+        };
+        let (old_theme, old) = frame(DRINKER);
+        let (new_theme, new) = frame(&with);
+        assert!(new_theme.art.rules.skipped.is_empty());
+        assert_eq!(new_theme.art.rules.sprites.len(), 3);
+        assert_eq!(old.frame, new.frame);
+        assert_eq!(old.picture.pens, new.picture.pens);
+        assert_eq!(old.kept, new.kept);
+        assert_eq!(
+            new_theme.art.files[..old_theme.art.files.len()],
+            old_theme.art.files[..]
         );
     }
 }

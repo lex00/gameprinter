@@ -1395,3 +1395,137 @@ fn a_when_rule_comes_before_the_others_and_needs_no_plain_line() {
     assert_eq!(arts(&early), [(file("a/foe-here.png"), 100, 92)]);
     assert!(early.draws.iter().any(|d| d.src == Src::Own(1)));
 }
+
+/// The sprite lines (issue 169): a sprite, its anchor, its inputs, its
+/// frames and its slots, a slot added on a slot by its path; a line that
+/// names a sprite or slot not given before it, an input twice, a frame 0
+/// or an option it can't read is passed over as any unreadable `#+` line.
+#[test]
+fn sprite_lines_are_read_and_a_wrong_one_passed_over() {
+    let r = ArtRules::read(
+        "gp-art 1\n\
+         #+ sprite beer\n#+ sprite_frame beer 2 a/beer-2.png 48 32 0 0\n\
+         #+ sprite mug\n#+ sprite_frame mug 1 a/mug.png 48 32 -32 0\n\
+         #+ sprite guest depth -1\n#+ sprite_anchor guest hero.png boss.png\n\
+         #+ sprite_input guest holding pose boss.png\n\
+         #+ sprite_input guest glass claim ball.png at 32 0..0 left -32\n\
+         #+ sprite_input guest bands count foe.png at 12 -16..0\n\
+         #+ sprite_input guest round counter bars\n\
+         #+ sprite_slot guest mug mug at 32 0 on holding|glass\n\
+         #+ sprite_slot guest/mug beer beer under at -32 0 frame bands\n\
+         #+ sprite_slot guest/mug/beer foam beer frame 2\n\
+         #+ sprite_slot guest/cup beer beer\n\
+         #+ sprite_slot guest hat nobody\n\
+         #+ sprite_input guest glass pose hero.png\n\
+         #+ sprite_input guest 7 pose hero.png\n\
+         #+ sprite_frame mug 0 a/mug.png 48 32 0 0\n\
+         #+ sprite_slot guest cap mug sideways\n\
+         #+ sprite_anchor nobody hero.png\n\
+         #+ sprite mug\n",
+    )
+    .unwrap();
+    let lines: Vec<usize> = r.skipped.iter().map(|(n, _)| *n).collect();
+    assert_eq!(lines, (15..=22).collect::<Vec<_>>(), "{:?}", r.skipped);
+    let g = &r.sprites[2];
+    assert_eq!((g.name.as_str(), g.depth), ("guest", -1));
+    assert_eq!(g.anchors, ["hero.png", "boss.png"]);
+    assert_eq!(g.inputs.len(), 4);
+    assert_eq!(
+        g.inputs[1].kind,
+        sprite::InputKind::Claim(sprite::Found {
+            build: "ball.png".into(),
+            dx: 32,
+            y: [0, 0],
+            left: Some(-32),
+        })
+    );
+    let mug = &g.slots[0];
+    assert_eq!((mug.at, mug.on.len(), mug.under), ([32, 0], 2, false));
+    let beer = &mug.slots[0];
+    assert_eq!(beer.frame, sprite::FrameBy::Input("bands".into()));
+    assert!(beer.under);
+    assert_eq!(beer.slots[0].frame, sprite::FrameBy::Fixed(2));
+    // The shared mug holds no beer: only this guest's mug does.
+    assert!(r.sprites[1].slots.is_empty());
+    // Its frames' art is numbered after every other file; its pictures
+    // are the game's names the rules give.
+    assert_eq!(r.files(), ["a/beer-2.png", "a/mug.png"]);
+    let named = r.game_names();
+    for n in ["hero.png", "boss.png", "ball.png", "foe.png"] {
+        assert!(named.contains(&n), "{n}");
+    }
+}
+
+/// A name with no colour bank names the picture in every bank; one with a
+/// bank names that bank's alone.
+#[test]
+fn a_sprites_plain_name_takes_every_bank() {
+    use sprite::names_picture;
+    assert!(names_picture("sprite-a-24", "sprite-a-24"));
+    assert!(names_picture("sprite-a-24", "sprite-a-24@3"));
+    assert!(!names_picture("sprite-a-24", "sprite-a-245"));
+    assert!(!names_picture("sprite-a-24", "sprite-a-24@"));
+    assert!(names_picture("sprite-a-24@1", "sprite-a-24@1"));
+    assert!(!names_picture("sprite-a-24@1", "sprite-a-24@2"));
+    assert!(!names_picture("sprite-a-24@1", "sprite-a-24"));
+}
+
+/// A sprite nested three deep (a hat on a head on a body), its frame by a
+/// model counter, drawn in its slots' order with the body: the `under`
+/// slot first, the body, then the rest, each slot's own slots with it. A
+/// sprite that holds itself draws as deep as [`sprite::MAX_DEPTH`] and no
+/// further. With no counters given (`Painter::frame`), the counter is 0.
+#[test]
+fn a_sprite_nests_three_deep_and_takes_its_frame_from_a_counter() {
+    let p = present();
+    let text = "gp-art 1\n\
+        #+ sprite shadow\n#+ sprite_frame shadow 1 a/shadow.png 16 4 0 14\n\
+        #+ sprite hat\n#+ sprite_frame hat 1 a/hat-1.png 8 4 0 0\n\
+        #+ sprite_frame hat 2 a/hat-2.png 8 4 0 0\n\
+        #+ sprite head\n#+ sprite_frame head 1 a/head.png 8 8 0 0\n\
+        #+ sprite hero\n#+ sprite_anchor hero hero.png\n\
+        #+ sprite_input hero round counter bars\n\
+        #+ sprite_slot hero shadow shadow under\n\
+        #+ sprite_slot hero head head at 4 -8\n\
+        #+ sprite_slot hero/head hat hat at 0 -4 frame round\n\
+        #+ sprite loop\n#+ sprite_frame loop 1 a/loop.png 1 1 0 0\n\
+        #+ sprite_slot loop again loop at 1 0\n\
+        #+ sprite foe\n#+ sprite_anchor foe foe.png\n#+ sprite_slot foe loop loop\n";
+    let rules = ArtRules::read(text).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let a = Art::new(rules, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let f = framed(Scene {
+        bodies: vec![draw(1, 10, 100), draw(2, 100, 100)],
+        ..Scene::default()
+    });
+    let at = |bars: i64| {
+        let holds = |c: &str, cmp: &str, v: i64| c == "bars" && cmp_holds(cmp, bars, v);
+        Painter::new().frame_when(&a, &p, &f, 224, &holds)
+    };
+    let drawn = arts(&at(2));
+    assert_eq!(
+        drawn[..4],
+        [
+            (file("a/shadow.png"), 10, 106),
+            (file("a/head.png"), 14, 84),
+            (file("a/hat-2.png"), 14, 80),
+            (file("a/loop.png"), 100, 92),
+        ]
+    );
+    assert_eq!(drawn.len(), 3 + sprite::MAX_DEPTH);
+    assert_eq!(drawn.last(), Some(&(file("a/loop.png"), 115, 92)));
+    // Frame 1 of the hat at 1, none at 0 or with no counters given.
+    assert!(arts(&at(1)).contains(&(file("a/hat-1.png"), 14, 80)));
+    let none = arts(&Painter::new().frame(&a, &p, &f, 224));
+    assert!(
+        !none
+            .iter()
+            .any(|d| d.0 == file("a/hat-1.png") || d.0 == file("a/hat-2.png"))
+    );
+    // The hero's own picture is the game's, between the shadow and the head.
+    let all = at(2);
+    let own = all.draws.iter().position(|d| d.src == Src::Own(1)).unwrap();
+    assert_eq!(all.draws[own - 1].src, Src::Art(file("a/shadow.png")));
+    assert_eq!(all.draws[own + 1].src, Src::Art(file("a/head.png")));
+}

@@ -145,6 +145,11 @@
 //!   arcade game's screens built from the stage's pieces on the cells of the screen the player's lift gives
 //!   ([`room`]). The runtime gives each screen's cells with
 //!   [`Art::build_room`].
+//! - `#+ sprite NAME [depth N]`, `#+ sprite_anchor`, `#+ sprite_input`,
+//!   `#+ sprite_frame` and `#+ sprite_slot`: sprites that hold other
+//!   sprites, their parts turned on and their frames picked by the bodies
+//!   the game draws, the bodies they claim drawn by them alone
+//!   ([`sprite`]).
 //!
 //! A [`Painter`] steps once after each game frame, keeping what the rules
 //! need from frame to frame. [`Painter::frame`] turns a framed scene into
@@ -156,6 +161,7 @@ use crate::view::Framed;
 use crate::{Draw, Present, Scene};
 
 pub mod room;
+pub mod sprite;
 pub mod stage;
 use room::RoomRules;
 use stage::{Stage, StageRules, StageSrc};
@@ -342,6 +348,9 @@ pub struct ArtRules {
     /// `#+ room SCREEN...` and the lines after it: screens built from the
     /// stage's pieces ([`room`]).
     pub rooms: Vec<RoomRules>,
+    /// `#+ sprite NAME` and the lines that name it: sprites that hold
+    /// other sprites ([`sprite`]).
+    pub sprites: Vec<sprite::SpriteRule>,
     /// The `#+` lines this reader can't read, by line number, passed over
     /// as an older reader passes over every `#+` line.
     pub skipped: Vec<(usize, String)>,
@@ -380,6 +389,7 @@ impl Default for ArtRules {
             show_through: Vec::new(),
             mask_sprite: Vec::new(),
             rooms: Vec::new(),
+            sprites: Vec::new(),
             skipped: Vec::new(),
         }
     }
@@ -680,7 +690,9 @@ impl ArtRules {
     /// A `#+` line's words: `hud_over [ROW...]`, `in REGION` and a `pic`
     /// or `timed` line, or a room's line; `line` is its number.
     fn added(&mut self, w: &[&str], line: usize) -> Result<(), ()> {
-        if RoomRules::line(&mut self.rooms, self.stage.as_ref(), w, line)? {
+        if RoomRules::line(&mut self.rooms, self.stage.as_ref(), w, line)?
+            || sprite::line(&mut self.sprites, w, line)?
+        {
             return Ok(());
         }
         match w {
@@ -1248,6 +1260,9 @@ impl ArtRules {
             named.extend(s.lower.iter().chain(&s.upper).map(String::as_str));
         }
         named.extend(self.mask_sprite.iter().map(String::as_str));
+        for s in &self.sprites {
+            named.extend(s.builds());
+        }
         let mut seen = std::collections::BTreeSet::new();
         named.retain(|n| seen.insert(*n));
         named
@@ -1296,6 +1311,11 @@ impl ArtRules {
         // Last again, so a look without `#+ when` lines numbers its files
         // as it did.
         self.when_counters.iter().for_each(|o| add(o.rule.art()));
+        // Last again, so a look without sprites numbers its files as it
+        // did.
+        for s in &self.sprites {
+            s.frames.iter().for_each(|(_, a)| add(&a.art));
+        }
         out
     }
 
@@ -1453,6 +1473,8 @@ pub struct Art {
     scenes: Vec<(String, crate::scene::Playing)>,
     /// The `#+ under` rules, in the order given.
     under: Vec<UnderAt>,
+    /// The sprites (`#+ sprite`), resolved.
+    sprites: sprite::SpritesAt,
 }
 
 /// A `#+ under` rule resolved: the build's pictures that are its entity's
@@ -1713,7 +1735,9 @@ impl Art {
                     .is_some_and(|h| x.file.ends_with(h.as_str()))
             })
             .collect();
+        let sprites = sprite::SpritesAt::new(&rules.sprites, p, &file);
         Ok(Art {
+            sprites,
             room_seed: 0,
             room_set: None,
             stages: vec![None; n],
@@ -2651,6 +2675,11 @@ impl Painter {
                 hold = Some([d.x, d.y]);
             }
         }
+        // The sprites this frame (`#+ sprite`): the bodies they anchor, with
+        // their inputs' values, and the bodies they claim, which nothing
+        // draws but the sprite.
+        let live = art.sprites.live(s, counters);
+        let sprites = &art.rules.sprites;
         let on_a_prop = |i: usize| {
             self.on_prop
                 .iter()
@@ -2660,7 +2689,7 @@ impl Painter {
             let Some(Some(d)) = s.bodies.get(i) else {
                 return;
             };
-            if on_a_prop(i) {
+            if on_a_prop(i) || live.claimed.get(i).copied().unwrap_or(false) {
                 return;
             }
             if let Some([hx0, hy0]) = hold
@@ -2705,6 +2734,21 @@ impl Painter {
             }
             a.of = Of::Body(i);
             let (ax, ay, alpha) = (d.x + ox, d.y + oy, a.alpha);
+            // A sprite anchored on the body: its `under` slots before the
+            // body's own picture, its other slots after its `also` ones,
+            // each turned with the body about the body's own picture.
+            let anchored = live.at.get(i).and_then(Option::as_ref);
+            let parts = |under: bool| {
+                anchored.map_or_else(Vec::new, |(k, values)| {
+                    art.sprites.parts(sprites, *k, values, under)
+                })
+            };
+            let bw = own(d.pic)[0];
+            for part in &parts(true) {
+                let mut e = sprite::part_draw(part, d, ax, ay, bw, flip_x);
+                e.alpha = alpha;
+                out.draws.push(e);
+            }
             out.draws.push(a);
             let age = self.age(i, d.pic);
             let shows = |pics: &[Counted]| Art::figure_shows(s, i, pics);
@@ -2732,8 +2776,19 @@ impl Painter {
                 e.alpha = alpha;
                 out.draws.push(e);
             }
+            for part in &parts(false) {
+                let mut e = sprite::part_draw(part, d, ax, ay, bw, flip_x);
+                e.alpha = alpha;
+                out.draws.push(e);
+            }
         };
-        let order = s.paint_order();
+        // A sprite's depth (`#+ sprite NAME depth N`) orders its body among
+        // the others of its group, before the board's order.
+        let order = if sprites.is_empty() {
+            s.paint_order()
+        } else {
+            s.paint_order_by(&|i| sprite::SpritesAt::depth(sprites, &live, i))
+        };
         let at = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
         for &i in &order {
             if at(&s.behind, i) {

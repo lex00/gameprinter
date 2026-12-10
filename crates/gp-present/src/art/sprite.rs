@@ -1,0 +1,629 @@
+//! Sprites that hold other sprites (issue 169): a figure the theme draws
+//! as one thing, made of parts that turn on and off and pick their frame
+//! from the board, nested to any depth, drawn at the figure's own place in
+//! the paint order.
+//!
+//! The lines (docs/formats/theme.md, "Sprites"):
+//!
+//! - `#+ sprite NAME [depth N]`: a sprite, by a name of its own (lowercase
+//!   letters, digits, `-` and `_`). With `depth`, an anchored sprite draws
+//!   after every body of a lower depth in its group and before every body
+//!   of a higher one; a body that is no sprite's anchor has depth 0, and
+//!   within one depth the board's order holds.
+//! - `#+ sprite_anchor NAME BUILD...`: the game's pictures that are this
+//!   sprite. A body showing one is drawn by its `pic` lines as before (its
+//!   poses), and its slots with it.
+//! - `#+ sprite_input NAME IN pose BUILD...`: 1 while the anchor shows one
+//!   of those pictures, else 0.
+//! - `#+ sprite_input NAME IN claim BUILD at DX Y0..Y1 [left DX]`: 1 while
+//!   a body showing BUILD stands DX right of the anchor (the board's
+//!   offset, not turned: `left DX` is the offset while the anchor faces
+//!   left) and Y0 to Y1 below it; every such body is claimed, drawn by
+//!   neither the theme's own rules nor the board.
+//! - `#+ sprite_input NAME IN count BUILD at DX Y0..Y1 [left DX]`: how many
+//!   heights such bodies stand at (two at one height count once); they are
+//!   claimed too.
+//! - `#+ sprite_input NAME IN counter COUNTER`: the model's counter, 0 for
+//!   one the model hasn't got.
+//! - `#+ sprite_frame NAME K ART W H DX DY`: the sprite's own picture in
+//!   its frame K (1 or more), placed from its point as a `pic` line places
+//!   its art. Frame 0, or one with no line, draws nothing of its own.
+//! - `#+ sprite_slot PATH SLOT CHILD [under] [at DX DY] [on IN|IN...]
+//!   [frame IN|K]`: a slot named SLOT on PATH holding the sprite CHILD.
+//!   PATH is a sprite, or a slot of one (`guest/mug`, `guest/mug/beer`):
+//!   a slot added on a slot is that slot's alone, so one guest's mug can
+//!   hold a beer the shared mug hasn't got. The child's point is its
+//!   parent's plus `at`; it is drawn while any input `on` names is not 0
+//!   (always without `on`), in frame IN's value or frame K (frame 1
+//!   without `frame`). Inputs are those of the anchored sprite at the top.
+//!
+//! Inside a sprite the order is its `under` slots, then its own picture,
+//! then its other slots, each in the order of its lines and each drawn
+//! whole with its own slots before the next. A slot never enters the paint
+//! order: it draws with its parent. Facing left (the anchor's picture
+//! mirrored), every part is mirrored with it about the anchor's own
+//! picture, as an `also` picture is.
+
+use super::{Holds, Placed, Sized, inside, region_name};
+use crate::{Draw, Present, Scene};
+
+/// Nesting deeper than this draws nothing more: a sprite that holds
+/// itself, through any number of slots, ends here.
+pub const MAX_DEPTH: usize = 16;
+
+/// A `#+ sprite` and the lines that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpriteRule {
+    pub name: String,
+    pub depth: i64,
+    /// `#+ sprite_anchor`: the game's pictures that are this sprite.
+    pub anchors: Vec<String>,
+    pub inputs: Vec<Input>,
+    /// `#+ sprite_frame`: each frame's number and its picture.
+    pub frames: Vec<(u32, Sized)>,
+    /// `#+ sprite_slot NAME ...`: its slots, in the order of their lines.
+    pub slots: Vec<Slot>,
+    /// Its `#+ sprite` line.
+    pub line: usize,
+}
+
+/// `#+ sprite_input NAME IN KIND ...`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub name: String,
+    pub kind: InputKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputKind {
+    /// 1 while the anchor shows one of these pictures.
+    Pose(Vec<String>),
+    /// 1 while a body is found; the bodies found are claimed.
+    Claim(Found),
+    /// How many heights the bodies found stand at; they are claimed.
+    Count(Found),
+    /// A model counter's value.
+    Counter(String),
+}
+
+/// Where a `claim` or `count` input looks: bodies showing `build` that
+/// stand `dx` right of the anchor (`left` instead while the anchor faces
+/// left, when given) and `y[0]` to `y[1]` below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub build: String,
+    pub dx: i64,
+    pub y: [i64; 2],
+    pub left: Option<i64>,
+}
+
+/// A slot: the sprite it holds, where, when and in which frame, and the
+/// slots added on it alone (`#+ sprite_slot PARENT/SLOT ...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub name: String,
+    pub child: String,
+    pub under: bool,
+    pub at: [i64; 2],
+    /// Drawn while any of these inputs is not 0; always when empty.
+    pub on: Vec<String>,
+    pub frame: FrameBy,
+    pub slots: Vec<Slot>,
+    pub line: usize,
+}
+
+/// Which frame a slot's sprite shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameBy {
+    Fixed(u32),
+    Input(String),
+}
+
+impl InputKind {
+    /// The game's pictures the input names.
+    #[must_use]
+    pub fn builds(&self) -> Vec<&str> {
+        match self {
+            InputKind::Pose(v) => v.iter().map(String::as_str).collect(),
+            InputKind::Claim(f) | InputKind::Count(f) => vec![f.build.as_str()],
+            InputKind::Counter(_) => Vec::new(),
+        }
+    }
+}
+
+impl SpriteRule {
+    /// Every game picture its lines name: its anchors and its inputs'.
+    #[must_use]
+    pub fn builds(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.anchors.iter().map(String::as_str).collect();
+        for i in &self.inputs {
+            v.extend(i.kind.builds());
+        }
+        v
+    }
+}
+
+fn int(s: &str) -> Result<i64, ()> {
+    s.parse().map_err(|_| ())
+}
+
+/// `Y0..Y1`, Y0 no more than Y1.
+fn span(s: &str) -> Result<[i64; 2], ()> {
+    let (a, b) = s.split_once("..").ok_or(())?;
+    let (a, b) = (int(a)?, int(b)?);
+    if a > b {
+        return Err(());
+    }
+    Ok([a, b])
+}
+
+fn sized(a: &str, w: &str, h: &str, dx: &str, dy: &str) -> Result<Sized, ()> {
+    let size = [int(w)?, int(h)?];
+    if size[0] <= 0 || size[1] <= 0 || !inside(a) {
+        return Err(());
+    }
+    Ok(Sized {
+        art: a.to_owned(),
+        size,
+        offset: [int(dx)?, int(dy)?],
+    })
+}
+
+/// `BUILD at DX Y0..Y1 [left DX]`.
+fn found(w: &[&str]) -> Result<Found, ()> {
+    let (build, dx, y, left) = match w {
+        [b, "at", dx, y] => (b, dx, y, None),
+        [b, "at", dx, y, "left", l] => (b, dx, y, Some(int(l)?)),
+        _ => return Err(()),
+    };
+    Ok(Found {
+        build: (*build).to_owned(),
+        dx: int(dx)?,
+        y: span(y)?,
+        left,
+    })
+}
+
+/// The slot list `path` names in `sprites`: a sprite's own, or (with `/`)
+/// that of one of its slots, and of a slot of that, and so on.
+fn slots_at<'a>(sprites: &'a mut [SpriteRule], path: &str) -> Option<&'a mut Vec<Slot>> {
+    let mut parts = path.split('/');
+    let first = parts.next()?;
+    let mut list = &mut sprites.iter_mut().find(|s| s.name == first)?.slots;
+    for p in parts {
+        list = &mut list.iter_mut().find(|s| s.name == p)?.slots;
+    }
+    Some(list)
+}
+
+/// Reads one `#+` line's words if they are a sprite line: false for any
+/// other line, an error for a sprite line it can't read. Each line comes
+/// after its sprite's `#+ sprite` line, and a slot after the sprite it
+/// holds and the slots its path goes through.
+pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Result<bool, ()> {
+    let sprite = |sprites: &mut Vec<SpriteRule>, name: &str| -> Result<usize, ()> {
+        sprites.iter().position(|s| s.name == name).ok_or(())
+    };
+    match w {
+        ["sprite", name, rest @ ..] => {
+            let depth = match rest {
+                [] => 0,
+                ["depth", n] => int(n)?,
+                _ => return Err(()),
+            };
+            if !region_name(name) || sprites.iter().any(|s| s.name == *name) {
+                return Err(());
+            }
+            sprites.push(SpriteRule {
+                name: (*name).to_owned(),
+                depth,
+                anchors: Vec::new(),
+                inputs: Vec::new(),
+                frames: Vec::new(),
+                slots: Vec::new(),
+                line,
+            });
+        }
+        ["sprite_anchor", name, builds @ ..] if !builds.is_empty() => {
+            let k = sprite(sprites, name)?;
+            sprites[k]
+                .anchors
+                .extend(builds.iter().map(|b| (*b).to_owned()));
+        }
+        ["sprite_input", name, input, kind, rest @ ..] => {
+            let k = sprite(sprites, name)?;
+            // A name, not a number: `frame 2` is a frame, `frame two` an
+            // input.
+            if !region_name(input)
+                || input.bytes().all(|b| b.is_ascii_digit())
+                || sprites[k].inputs.iter().any(|i| i.name == *input)
+            {
+                return Err(());
+            }
+            let kind = match (*kind, rest) {
+                ("pose", builds) if !builds.is_empty() => {
+                    InputKind::Pose(builds.iter().map(|b| (*b).to_owned()).collect())
+                }
+                ("claim", w) => InputKind::Claim(found(w)?),
+                ("count", w) => InputKind::Count(found(w)?),
+                ("counter", [c]) if super::counter_word(c) => InputKind::Counter((*c).to_owned()),
+                _ => return Err(()),
+            };
+            sprites[k].inputs.push(Input {
+                name: (*input).to_owned(),
+                kind,
+                line,
+            });
+        }
+        ["sprite_frame", name, k, a, ww, h, dx, dy] => {
+            let s = sprite(sprites, name)?;
+            let k: u32 = k.parse().map_err(|_| ())?;
+            if k == 0 || sprites[s].frames.iter().any(|(n, _)| *n == k) {
+                return Err(());
+            }
+            let art = sized(a, ww, h, dx, dy)?;
+            sprites[s].frames.push((k, art));
+        }
+        ["sprite_slot", path, name, child, rest @ ..] => {
+            if !region_name(name) || !sprites.iter().any(|s| s.name == *child) {
+                return Err(());
+            }
+            let mut slot = Slot {
+                name: (*name).to_owned(),
+                child: (*child).to_owned(),
+                under: false,
+                at: [0, 0],
+                on: Vec::new(),
+                frame: FrameBy::Fixed(1),
+                slots: Vec::new(),
+                line,
+            };
+            let mut seen: Vec<&str> = Vec::new();
+            let mut rest = rest;
+            while let [word, more @ ..] = rest {
+                if seen.contains(word) {
+                    return Err(());
+                }
+                seen.push(word);
+                rest = match (*word, more) {
+                    ("under", more) => {
+                        slot.under = true;
+                        more
+                    }
+                    ("at", [dx, dy, more @ ..]) => {
+                        slot.at = [int(dx)?, int(dy)?];
+                        more
+                    }
+                    ("on", [ins, more @ ..]) => {
+                        for i in ins.split('|') {
+                            if !region_name(i) {
+                                return Err(());
+                            }
+                            slot.on.push(i.to_owned());
+                        }
+                        more
+                    }
+                    ("frame", [f, more @ ..]) => {
+                        slot.frame = match f.parse::<u32>() {
+                            Ok(k) => FrameBy::Fixed(k),
+                            Err(_) if region_name(f) => FrameBy::Input((*f).to_owned()),
+                            Err(_) => return Err(()),
+                        };
+                        more
+                    }
+                    _ => return Err(()),
+                };
+            }
+            let list = slots_at(sprites, path).ok_or(())?;
+            if list.iter().any(|s| s.name == *name) {
+                return Err(());
+            }
+            list.push(slot);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Whether the game's picture `file` is the one `name` names: that name,
+/// or, for a name with no colour bank (`sprite-ENTITY-CODE`), that name in
+/// any bank (`NAME@0` to `NAME@3`, as a board names a sprite of a bank).
+#[must_use]
+pub fn names_picture(name: &str, file: &str) -> bool {
+    file == name
+        || (!name.contains('@')
+            && file
+                .strip_prefix(name)
+                .and_then(|r| r.strip_prefix('@'))
+                .is_some_and(|b| b.len() == 1 && b.as_bytes()[0].is_ascii_digit()))
+}
+
+/// An input resolved against the build's pictures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InputAt {
+    Pose(Vec<bool>),
+    Find {
+        pics: Vec<bool>,
+        dx: i64,
+        y: [i64; 2],
+        left: Option<i64>,
+        count: bool,
+    },
+    Counter(String),
+}
+
+/// The sprites resolved against a presentation: each picture's anchored
+/// sprite, each sprite's inputs and frames by the build's and the look's
+/// numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SpritesAt {
+    /// By the build's picture: the first sprite anchored on it.
+    anchor: Vec<Option<usize>>,
+    /// By sprite.
+    inputs: Vec<Vec<InputAt>>,
+    /// By sprite: each frame's number and its art.
+    frames: Vec<Vec<(u32, Placed)>>,
+}
+
+/// A frame's sprites: by body, the sprite anchored on it and its inputs'
+/// values; by body, whether a sprite claims it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Live {
+    pub(super) at: Vec<Option<(usize, Vec<i64>)>>,
+    pub(super) claimed: Vec<bool>,
+}
+
+/// One picture of a sprite's parts, its point from the anchor's.
+pub(super) type Part = ([i64; 2], Placed);
+
+/// The value of counter `c`, by `holds`' answers: the largest V for which
+/// `c >= V` holds, 0 for a counter it holds nothing of.
+fn counter_value(c: &str, holds: Holds) -> i64 {
+    if !holds(c, ">=", i64::MIN) {
+        return 0;
+    }
+    let (mut lo, mut hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if holds(c, ">=", mid as i64) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo as i64
+}
+
+impl SpritesAt {
+    pub(super) fn new(rules: &[SpriteRule], p: &Present, file: &dyn Fn(&str) -> u32) -> Self {
+        if rules.is_empty() {
+            return SpritesAt::default();
+        }
+        let n = p.pictures.len();
+        let set = |names: &[&str]| -> Vec<bool> {
+            p.pictures
+                .iter()
+                .map(|x| names.iter().any(|b| names_picture(b, &x.file)))
+                .collect()
+        };
+        let mut anchor = vec![None; n];
+        for (k, s) in rules.iter().enumerate() {
+            let names: Vec<&str> = s.anchors.iter().map(String::as_str).collect();
+            for (i, on) in set(&names).into_iter().enumerate() {
+                if on && anchor[i].is_none() {
+                    anchor[i] = Some(k);
+                }
+            }
+        }
+        let inputs = rules
+            .iter()
+            .map(|s| {
+                s.inputs
+                    .iter()
+                    .map(|i| match &i.kind {
+                        InputKind::Pose(v) => {
+                            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+                            InputAt::Pose(set(&v))
+                        }
+                        InputKind::Claim(f) | InputKind::Count(f) => InputAt::Find {
+                            pics: set(&[f.build.as_str()]),
+                            dx: f.dx,
+                            y: f.y,
+                            left: f.left,
+                            count: matches!(i.kind, InputKind::Count(_)),
+                        },
+                        InputKind::Counter(c) => InputAt::Counter(c.clone()),
+                    })
+                    .collect()
+            })
+            .collect();
+        let frames = rules
+            .iter()
+            .map(|s| {
+                s.frames
+                    .iter()
+                    .map(|(k, a)| {
+                        (
+                            *k,
+                            Placed {
+                                file: file(&a.art),
+                                size: a.size,
+                                offset: a.offset,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        SpritesAt {
+            anchor,
+            inputs,
+            frames,
+        }
+    }
+
+    /// The sprites of scene `s` this frame: each body showing an anchor's
+    /// picture, its inputs' values (`counters` answering a counter's
+    /// tests), and the bodies their claims and counts find.
+    pub(super) fn live(&self, s: &Scene, counters: Holds) -> Live {
+        let n = s.bodies.len();
+        let mut live = Live {
+            at: vec![None; n],
+            claimed: vec![false; n],
+        };
+        if self.inputs.is_empty() {
+            return live;
+        }
+        let is = |v: &[bool], pic: u32| v.get(pic as usize).copied().unwrap_or(false);
+        for (i, b) in s.bodies.iter().enumerate() {
+            let Some(d) = b else { continue };
+            let Some(k) = self.anchor.get(d.pic as usize).copied().flatten() else {
+                continue;
+            };
+            let mut values = Vec::new();
+            for input in &self.inputs[k] {
+                let v = match input {
+                    InputAt::Pose(v) => i64::from(is(v, d.pic)),
+                    InputAt::Counter(c) => counter_value(c, counters),
+                    InputAt::Find {
+                        pics,
+                        dx,
+                        y,
+                        left,
+                        count,
+                    } => {
+                        // The board's offset, not turned with the anchor.
+                        let dx = if d.flip_x { left.unwrap_or(*dx) } else { *dx };
+                        let mut ys = Vec::new();
+                        for (j, o) in s.bodies.iter().enumerate() {
+                            let Some(o) = o else { continue };
+                            if j == i
+                                || !is(pics, o.pic)
+                                || o.x != d.x + dx
+                                || !(y[0]..=y[1]).contains(&(o.y - d.y))
+                            {
+                                continue;
+                            }
+                            live.claimed[j] = true;
+                            ys.push(o.y);
+                        }
+                        ys.sort_unstable();
+                        ys.dedup();
+                        if *count {
+                            ys.len() as i64
+                        } else {
+                            i64::from(!ys.is_empty())
+                        }
+                    }
+                };
+                values.push(v);
+            }
+            live.at[i] = Some((k, values));
+        }
+        live
+    }
+
+    /// The depth body `i` is drawn at: its sprite's, 0 for a body that
+    /// anchors none.
+    pub(super) fn depth(rules: &[SpriteRule], live: &Live, i: usize) -> i64 {
+        live.at
+            .get(i)
+            .and_then(Option::as_ref)
+            .map_or(0, |(k, _)| rules[*k].depth)
+    }
+
+    /// The pictures of the parts of sprite `k` (anchored, its inputs'
+    /// values `values`), each with its point from the anchor's: its
+    /// `under` slots' (with `under`), or its other slots' (without), each
+    /// slot drawn whole, in order.
+    pub(super) fn parts(
+        &self,
+        rules: &[SpriteRule],
+        k: usize,
+        values: &[i64],
+        under: bool,
+    ) -> Vec<Part> {
+        let value = |name: &str| {
+            rules[k]
+                .inputs
+                .iter()
+                .position(|i| i.name == name)
+                .and_then(|j| values.get(j).copied())
+                .unwrap_or(0)
+        };
+        let mut out = Vec::new();
+        for slot in rules[k].slots.iter().filter(|s| s.under == under) {
+            self.slot_parts(rules, slot, [0, 0], &value, 1, &mut out);
+        }
+        out
+    }
+
+    /// One slot drawn whole from its parent's point `at`: its sprite's
+    /// `under` slots and the slot's own, its frame's picture, its other
+    /// slots.
+    fn slot_parts(
+        &self,
+        rules: &[SpriteRule],
+        slot: &Slot,
+        at: [i64; 2],
+        value: &dyn Fn(&str) -> i64,
+        depth: usize,
+        out: &mut Vec<Part>,
+    ) {
+        if depth > MAX_DEPTH || (!slot.on.is_empty() && slot.on.iter().all(|i| value(i) == 0)) {
+            return;
+        }
+        let Some(child) = rules.iter().position(|s| s.name == slot.child) else {
+            return;
+        };
+        let frame = match &slot.frame {
+            FrameBy::Fixed(k) => i64::from(*k),
+            FrameBy::Input(i) => value(i),
+        };
+        let here = [at[0] + slot.at[0], at[1] + slot.at[1]];
+        let inner = || rules[child].slots.iter().chain(&slot.slots);
+        for s in inner().filter(|s| s.under) {
+            self.slot_parts(rules, s, here, value, depth + 1, out);
+        }
+        if let Some((_, p)) = self.frames[child]
+            .iter()
+            .find(|(k, _)| i64::from(*k) == frame)
+        {
+            out.push((here, *p));
+        }
+        for s in inner().filter(|s| !s.under) {
+            self.slot_parts(rules, s, here, value, depth + 1, out);
+        }
+    }
+}
+
+/// A part's draw for a body drawn at `[ax, ay]` (window pixels) whose own
+/// picture is `bw` wide, mirrored with it when `flip_x`, in [`super::ART_SUB`]
+/// parts.
+pub(super) fn part_draw(
+    part: &Part,
+    d: &Draw,
+    ax: i64,
+    ay: i64,
+    bw: i64,
+    flip_x: bool,
+) -> super::ArtDraw {
+    let u = super::ART_SUB;
+    let ([lx, ly], p) = *part;
+    let x = if flip_x {
+        ax + bw - lx - p.offset[0] - p.size[0]
+    } else {
+        ax + lx + p.offset[0]
+    };
+    let mut e = super::ArtDraw::new(
+        super::Src::Art(p.file),
+        x * u,
+        (ay + ly + p.offset[1]) * u,
+        p.size[0] * u,
+        p.size[1] * u,
+    );
+    e.flip_x = flip_x;
+    e.flip_y = d.flip_y;
+    e
+}
