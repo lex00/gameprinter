@@ -19,7 +19,9 @@
 // be up and for its loop to come round to FROM, and records one pass of it
 // in the page (MediaRecorder on a canvas it draws both screens into, with
 // the sound tapped where it reaches the speakers). GP_FPS is the game's
-// frames a second (30). The file shows the person's ROM's pictures and
+// frames a second (30). GP_MBIT is the video's megabits a second (20): a
+// theme drawn at eight times the game is 4096 by 1920 for the two screens,
+// and 20 smears its fine patterns. The file shows the person's ROM's pictures and
 // sound: never commit it.
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -35,6 +37,7 @@ if (!out) {
   process.exit(2);
 }
 const fps = Number(process.env.GP_FPS || 30);
+const mbit = Number(process.env.GP_MBIT || 20);
 const [lo, hi] = [Number(from), Number(to)];
 const ms = Math.round(((hi - lo) / fps) * 1000);
 
@@ -82,7 +85,7 @@ try {
 // The model's first frames in a theme arrive after its pictures do.
 await p.waitForTimeout(Number(process.env.GP_SETTLE_MS || 6000));
 
-const started = await p.evaluate(async ({ ms, lo }) => {
+const started = await p.evaluate(async ({ ms, lo, mbit }) => {
   const a = document.getElementById("a");
   const frame = [...document.querySelectorAll("iframe")].find((f) => f.contentDocument?.getElementById("game"));
   const m = frame?.contentDocument.getElementById("game") ?? document.getElementById("b");
@@ -118,7 +121,7 @@ const started = await p.evaluate(async ({ ms, lo }) => {
     // A page that shows no frame number records from now.
     setTimeout(res, ms + 5000);
   });
-  const rec = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp9,opus", videoBitsPerSecond: 20_000_000 });
+  const rec = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp9,opus", videoBitsPerSecond: mbit * 1_000_000 });
   const chunks = [];
   rec.ondataavailable = (e) => chunks.push(e.data);
   window.__recDone = new Promise((res) => {
@@ -132,7 +135,7 @@ const started = await p.evaluate(async ({ ms, lo }) => {
   rec.start(1000);
   setTimeout(() => rec.stop(), ms);
   return `recording ${both.width}x${both.height} for ${ms} ms with ${stream.getAudioTracks().length} sound track(s), ${from}`;
-}, { ms, lo });
+}, { ms, lo, mbit });
 console.log(started);
 if (!started.startsWith("recording")) {
   await b.close();
