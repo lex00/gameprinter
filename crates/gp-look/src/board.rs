@@ -6558,6 +6558,50 @@ asset = "stage2"
         );
     }
 
+    /// A frame's left picture: facing left the beer's frame 3 is drawn
+    /// from `beer-3-left.png`, unmirrored, where the mirrored `beer-3.png`
+    /// was (its own offset moving it, here a pixel left); frames without one
+    /// are mirrored as before, and facing right the left picture is unused.
+    #[test]
+    fn a_sprites_left_frame_is_drawn_as_it_is_where_the_mirrored_frame_would_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = format!(
+            "{DRINKER}{SPRITES}#+ sprite_frame beer 3 left beer-3-left.png 48 32 1 0\n\
+             #+ sprite_frame mug 1 left mug-left.png 48 32 -32 0\n"
+        );
+        let s = |f: &str| f.to_owned();
+        let (draws, _, _) = drawn_art(&art, &rules, &drinker(true, &[0, 1, 2], true));
+        assert_eq!(
+            draws,
+            [
+                (s("guest.png"), 100, 100, true),
+                (s("beer-3-left.png"), 83, 100, false),
+                (s("mug-left.png"), 84, 100, false),
+            ]
+        );
+        let (draws, _, _) = drawn_art(&art, &rules, &drinker(true, &[0, 1], true));
+        assert_eq!(
+            draws,
+            [
+                (s("guest.png"), 100, 100, true),
+                (s("beer-2.png"), 84, 100, true),
+                (s("mug-left.png"), 84, 100, false),
+            ],
+            "frame 2 has no left picture"
+        );
+        let (draws, _, _) = drawn_art(&art, &rules, &drinker(false, &[0, 1, 2], true));
+        assert_eq!(
+            draws,
+            [
+                (s("guest.png"), 100, 100, false),
+                (s("beer-3.png"), 100, 100, false),
+                (s("mug.png"), 100, 100, false),
+            ],
+            "facing right"
+        );
+    }
+
     /// A part is off while its input is: with no glass beside him the mug
     /// (and the beer in it) is not drawn, and his bands are still claimed;
     /// with his glass and no band the mug is drawn and the beer's frame 0

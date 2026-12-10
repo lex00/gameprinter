@@ -28,6 +28,10 @@
 //! - `#+ sprite_frame NAME K ART W H DX DY`: the sprite's own picture in
 //!   its frame K (1 or more), placed from its point as a `pic` line places
 //!   its art. Frame 0, or one with no line, draws nothing of its own.
+//! - `#+ sprite_frame NAME K left ART W H DX DY`: frame K's picture while
+//!   the anchor faces left, drawn as it is (not mirrored) where frame K
+//!   mirrored would be, so a figure whose left side isn't its right side
+//!   mirrored draws true. Without one, frame K is mirrored.
 //! - `#+ sprite_slot PATH SLOT CHILD [under] [at DX DY] [on IN|IN...]
 //!   [frame IN|K]`: a slot named SLOT on PATH holding the sprite CHILD.
 //!   PATH is a sprite, or a slot of one (`guest/mug`, `guest/mug/beer`):
@@ -61,6 +65,9 @@ pub struct SpriteRule {
     pub inputs: Vec<Input>,
     /// `#+ sprite_frame`: each frame's number and its picture.
     pub frames: Vec<(u32, Sized)>,
+    /// `#+ sprite_frame NAME K left`: frame K's picture while the sprite
+    /// faces left, drawn as it is where frame K mirrored would be.
+    pub lefts: Vec<(u32, Sized)>,
     /// `#+ sprite_slot NAME ...`: its slots, in the order of their lines.
     pub slots: Vec<Slot>,
     /// Its `#+ sprite` line.
@@ -221,6 +228,7 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
                 anchors: Vec::new(),
                 inputs: Vec::new(),
                 frames: Vec::new(),
+                lefts: Vec::new(),
                 slots: Vec::new(),
                 line,
             });
@@ -264,6 +272,15 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
             }
             let art = sized(a, ww, h, dx, dy)?;
             sprites[s].frames.push((k, art));
+        }
+        ["sprite_frame", name, k, "left", a, ww, h, dx, dy] => {
+            let s = sprite(sprites, name)?;
+            let k: u32 = k.parse().map_err(|_| ())?;
+            if k == 0 || sprites[s].lefts.iter().any(|(n, _)| *n == k) {
+                return Err(());
+            }
+            let art = sized(a, ww, h, dx, dy)?;
+            sprites[s].lefts.push((k, art));
         }
         ["sprite_slot", path, name, child, rest @ ..] => {
             if !region_name(name) || !sprites.iter().any(|s| s.name == *child) {
@@ -364,6 +381,8 @@ pub(super) struct SpritesAt {
     inputs: Vec<Vec<InputAt>>,
     /// By sprite: each frame's number and its art.
     frames: Vec<Vec<(u32, Placed)>>,
+    /// By sprite: each frame's number and its art facing left.
+    lefts: Vec<Vec<(u32, Placed)>>,
 }
 
 /// A frame's sprites: by body, the sprite anchored on it and its inputs'
@@ -374,8 +393,9 @@ pub(super) struct Live {
     pub(super) claimed: Vec<bool>,
 }
 
-/// One picture of a sprite's parts, its point from the anchor's.
-pub(super) type Part = ([i64; 2], Placed);
+/// One picture of a sprite's parts: its point from the anchor's, and
+/// whether it is a frame's own picture facing left, drawn as it is.
+pub(super) type Part = ([i64; 2], Placed, bool);
 
 /// The value of counter `c`, by `holds`' answers: the largest V for which
 /// `c >= V` holds, 0 for a counter it holds nothing of.
@@ -438,28 +458,25 @@ impl SpritesAt {
                     .collect()
             })
             .collect();
-        let frames = rules
-            .iter()
-            .map(|s| {
-                s.frames
-                    .iter()
-                    .map(|(k, a)| {
-                        (
-                            *k,
-                            Placed {
-                                file: file(&a.art),
-                                size: a.size,
-                                offset: a.offset,
-                            },
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
+        let placed = |v: &[(u32, Sized)]| -> Vec<(u32, Placed)> {
+            v.iter()
+                .map(|(k, a)| {
+                    let p = Placed {
+                        file: file(&a.art),
+                        size: a.size,
+                        offset: a.offset,
+                    };
+                    (*k, p)
+                })
+                .collect()
+        };
+        let frames = rules.iter().map(|s| placed(&s.frames)).collect();
+        let lefts = rules.iter().map(|s| placed(&s.lefts)).collect();
         SpritesAt {
             anchor,
             inputs,
             frames,
+            lefts,
         }
     }
 
@@ -543,6 +560,7 @@ impl SpritesAt {
         k: usize,
         values: &[i64],
         under: bool,
+        left: bool,
     ) -> Vec<Part> {
         let value = |name: &str| {
             rules[k]
@@ -552,15 +570,29 @@ impl SpritesAt {
                 .and_then(|j| values.get(j).copied())
                 .unwrap_or(0)
         };
-        let mut out = Vec::new();
+        let mut shown = Vec::new();
         for slot in rules[k].slots.iter().filter(|s| s.under == under) {
-            self.slot_parts(rules, slot, [0, 0], &value, 1, &mut out);
+            self.slot_parts(rules, slot, [0, 0], &value, 1, &mut shown);
         }
-        out
+        // Each sprite in its frame: facing left, the frame's own left
+        // picture if it has one, else the frame's.
+        let pick = |v: &[(u32, Placed)], frame: i64| {
+            v.iter()
+                .find(|(n, _)| i64::from(*n) == frame)
+                .map(|(_, p)| *p)
+        };
+        shown
+            .into_iter()
+            .filter_map(|(at, child, frame)| {
+                let own = left.then(|| pick(&self.lefts[child], frame)).flatten();
+                own.map(|p| (at, p, true))
+                    .or_else(|| pick(&self.frames[child], frame).map(|p| (at, p, false)))
+            })
+            .collect()
     }
 
     /// One slot drawn whole from its parent's point `at`: its sprite's
-    /// `under` slots and the slot's own, its frame's picture, its other
+    /// `under` slots and the slot's own, its sprite in its frame, its other
     /// slots.
     fn slot_parts(
         &self,
@@ -569,7 +601,7 @@ impl SpritesAt {
         at: [i64; 2],
         value: &dyn Fn(&str) -> i64,
         depth: usize,
-        out: &mut Vec<Part>,
+        out: &mut Vec<([i64; 2], usize, i64)>,
     ) {
         if depth > MAX_DEPTH || (!slot.on.is_empty() && slot.on.iter().all(|i| value(i) == 0)) {
             return;
@@ -586,12 +618,7 @@ impl SpritesAt {
         for s in inner().filter(|s| s.under) {
             self.slot_parts(rules, s, here, value, depth + 1, out);
         }
-        if let Some((_, p)) = self.frames[child]
-            .iter()
-            .find(|(k, _)| i64::from(*k) == frame)
-        {
-            out.push((here, *p));
-        }
+        out.push((here, child, frame));
         for s in inner().filter(|s| !s.under) {
             self.slot_parts(rules, s, here, value, depth + 1, out);
         }
@@ -600,7 +627,7 @@ impl SpritesAt {
 
 /// A part's draw for a body drawn at `[ax, ay]` (window pixels) whose own
 /// picture is `bw` wide, mirrored with it when `flip_x`, in [`super::ART_SUB`]
-/// parts.
+/// parts. A frame's left picture takes the mirrored place unmirrored.
 pub(super) fn part_draw(
     part: &Part,
     d: &Draw,
@@ -610,7 +637,7 @@ pub(super) fn part_draw(
     flip_x: bool,
 ) -> super::ArtDraw {
     let u = super::ART_SUB;
-    let ([lx, ly], p) = *part;
+    let ([lx, ly], p, as_is) = *part;
     let x = if flip_x {
         ax + bw - lx - p.offset[0] - p.size[0]
     } else {
@@ -623,7 +650,7 @@ pub(super) fn part_draw(
         p.size[0] * u,
         p.size[1] * u,
     );
-    e.flip_x = flip_x;
+    e.flip_x = flip_x && !as_is;
     e.flip_y = d.flip_y;
     e
 }

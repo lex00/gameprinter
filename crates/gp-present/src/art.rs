@@ -1329,7 +1329,10 @@ impl ArtRules {
         // Last again, so a look without sprites numbers its files as it
         // did.
         for s in &self.sprites {
-            s.frames.iter().for_each(|(_, a)| add(&a.art));
+            s.frames
+                .iter()
+                .chain(&s.lefts)
+                .for_each(|(_, a)| add(&a.art));
         }
         out
     }
@@ -2825,7 +2828,7 @@ impl Painter {
             let anchored = live.at.get(i).and_then(Option::as_ref);
             let parts = |under: bool| {
                 anchored.map_or_else(Vec::new, |(k, values)| {
-                    art.sprites.parts(sprites, *k, values, under)
+                    art.sprites.parts(sprites, *k, values, under, flip_x)
                 })
             };
             let bw = own(d.pic)[0];
