@@ -86,6 +86,21 @@ pub(crate) fn pages_beside(exe: &Path) -> Option<PathBuf> {
     dir.join("mechanic").is_dir().then_some(dir)
 }
 
+/// A player module (crate::publish::PLAYERS) gp serve serves: the one
+/// published beside this gp when it has it, so the page and the players it
+/// calls are the same commit's, else `repo`'s target/play-web.
+pub(crate) fn player_file(repo: &Path, file: &str) -> PathBuf {
+    player_in(published_pages().as_deref(), repo, file)
+}
+
+/// [`player_file`] with the published page files `pages`.
+pub(crate) fn player_in(pages: Option<&Path>, repo: &Path, file: &str) -> PathBuf {
+    pages
+        .map(|d| d.join("play-web").join(file))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| repo.join(crate::publish::PLAY_WEB).join(file))
+}
+
 /// The folder `rel` of the page's files (`mechanic`, `editor/dist`): the
 /// one published with this gp when it has it, else `repo`'s. A published
 /// gp was built in the tool gate's tree, which holds whatever patch the

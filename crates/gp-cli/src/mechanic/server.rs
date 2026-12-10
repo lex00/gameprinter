@@ -76,9 +76,10 @@ pub(crate) fn repo_root() -> Result<PathBuf> {
     })
 }
 
-/// The player module: `$GP_PLAY_WASM`, else the repo's
-/// target/play-web/gp_play.wasm; for an arcade game,
-/// `$GP_ARCADE_PLAY_WASM`, else target/play-web/gp_arcade_play.wasm.
+/// The player module: `$GP_PLAY_WASM`, else gp_play.wasm published beside
+/// this gp or the repo's target/play-web/gp_play.wasm
+/// (crate::repo::player_file); for an arcade game, `$GP_ARCADE_PLAY_WASM`,
+/// else gp_arcade_play.wasm the same way.
 fn wasm_path(repo: &Path, platform: Platform) -> PathBuf {
     let (var, file) = match platform {
         Platform::Nes => ("GP_PLAY_WASM", "gp_play.wasm"),
@@ -86,7 +87,7 @@ fn wasm_path(repo: &Path, platform: Platform) -> PathBuf {
     };
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
-        .map_or_else(|| repo.join("target/play-web").join(file), PathBuf::from)
+        .map_or_else(|| crate::repo::player_file(repo, file), PathBuf::from)
 }
 
 /// The controls module the page and the screen page read their keys and gamepads

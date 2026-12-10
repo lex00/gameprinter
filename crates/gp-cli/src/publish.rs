@@ -172,6 +172,33 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
     let commit = git(&top, &["rev-parse", "HEAD"])?;
     let branch = git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let onto = (branch != "HEAD").then_some(branch.as_str());
+    // The players the page plays with, built from this commit's sources
+    // when target/play-web isn't, so they are published with the page that
+    // calls them.
+    let mut lines = Vec::new();
+    if let Some(source) = players_source(&top).map_err(|e| anyhow::anyhow!(e))? {
+        let built = ensure_players(&top, &source, |tree| {
+            for args in [&[][..], &["--arcade"][..]] {
+                eprintln!(
+                    "building the players: scripts/web/build-play.sh {}",
+                    args.join(" ")
+                );
+                let ok = std::process::Command::new("bash")
+                    .arg(tree.join(BUILD_PLAY))
+                    .args(args)
+                    .current_dir(tree)
+                    .status()
+                    .map_err(|e| format!("{BUILD_PLAY}: {e}"))?
+                    .success();
+                if !ok {
+                    return Err(format!("{BUILD_PLAY} {} failed", args.join(" ")));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| anyhow::anyhow!("{e}, so nothing is published"))?;
+        lines.extend(built);
+    }
     let line = publish(
         &paths.home,
         &std::env::current_exe()?,
@@ -179,9 +206,12 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
         &top,
         &top,
         onto,
-        &mut Vec::new(),
+        &mut lines,
     )?;
-    Ok(Outcome::ok(json!({"published": line.clone()}), line))
+    Ok(Outcome::ok(
+        json!({"published": line.clone(), "lines": lines}),
+        lines.join("\n"),
+    ))
 }
 
 /// Copies `binary` to `home/bin/gp-<commit>`, and the page's files from
@@ -315,6 +345,140 @@ pub(crate) fn ensure_editor(
     )))
 }
 
+/// The player modules the page plays with, as scripts/web/build-play.sh
+/// builds them into [`PLAY_WEB`]: the NES player, the arcade player (an
+/// arcade game's sound board among its exports) and the controls. gp serve
+/// serves the ones published beside it (crate::repo::player_file).
+pub(crate) const PLAYERS: [&str; 3] = ["gp_play.wasm", "gp_arcade_play.wasm", "gp_controls.wasm"];
+
+/// Where a tree's players are built, and the folder they are published in
+/// beside the page's files.
+pub(crate) const PLAY_WEB: &str = "target/play-web";
+
+/// The script that builds the players.
+const BUILD_PLAY: &str = "scripts/web/build-play.sh";
+
+/// The file in [`PLAY_WEB`] naming the sources its players were built
+/// from ([`players_source`]).
+const PLAYERS_BUILT_FROM: &str = "target/play-web/.built-from";
+
+/// The crates the players are built from: theirs and every crate they
+/// depend on by path, not their dev-dependencies.
+const PLAYER_CRATES: [&str; 3] = [
+    "crates/gp-play",
+    "crates/gp-arcade-play",
+    "crates/gp-controls",
+];
+
+/// The sources `tree`'s players are built from, at its HEAD: each folder
+/// of [`PLAYER_CRATES`] and the crates they depend on by path, the lock
+/// and [`BUILD_PLAY`], one `PATH HASH` line each (git's hash of it), in
+/// order. A change anywhere else builds nothing. None when `tree` has no
+/// [`BUILD_PLAY`].
+pub(crate) fn players_source(tree: &Path) -> std::result::Result<Option<String>, String> {
+    if !tree.join(BUILD_PLAY).is_file() {
+        return Ok(None);
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut todo: Vec<PathBuf> = PLAYER_CRATES.iter().map(PathBuf::from).collect();
+    while let Some(dir) = todo.pop() {
+        if dirs.contains(&dir) {
+            continue;
+        }
+        let toml = tree.join(&dir).join("Cargo.toml");
+        let text = fs::read_to_string(&toml).map_err(|e| format!("{}: {e}", toml.display()))?;
+        let doc: toml::Table =
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", toml.display()))?;
+        let mut deps: Vec<&toml::Value> = Vec::new();
+        for (k, v) in &doc {
+            if k == "dependencies" || k == "build-dependencies" {
+                deps.extend(v.as_table().into_iter().flat_map(|t| t.values()));
+            } else if k == "target" {
+                for t in v.as_table().into_iter().flat_map(|t| t.values()) {
+                    for key in ["dependencies", "build-dependencies"] {
+                        deps.extend(
+                            t.get(key)
+                                .and_then(|d| d.as_table())
+                                .into_iter()
+                                .flat_map(|d| d.values()),
+                        );
+                    }
+                }
+            }
+        }
+        for d in deps {
+            if let Some(path) = d.get("path").and_then(|p| p.as_str()) {
+                // Normal form, inside the tree: `crates/a/../b` is `crates/b`.
+                let mut out = PathBuf::new();
+                for c in dir.join(path).components() {
+                    match c {
+                        std::path::Component::ParentDir => {
+                            out.pop();
+                        }
+                        std::path::Component::CurDir => {}
+                        c => out.push(c),
+                    }
+                }
+                todo.push(out);
+            }
+        }
+        dirs.push(dir);
+    }
+    let mut parts: Vec<String> = dirs
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .chain(["Cargo.lock".to_owned(), BUILD_PLAY.to_owned()])
+        .collect();
+    parts.sort();
+    let mut lines = Vec::new();
+    for rel in parts {
+        let hash =
+            git(tree, &["rev-parse", &format!("HEAD:{rel}")]).map_err(|e| format!("{e:#}"))?;
+        lines.push(format!("{rel} {hash}"));
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+/// Makes sure `tree`'s [`PLAY_WEB`] holds the [`PLAYERS`] built from
+/// `source` ([`players_source`]): kept when its [`PLAYERS_BUILT_FROM`]
+/// names `source`, else `build` runs in `tree` ([`BUILD_PLAY`], NES and
+/// arcade), which must leave every player, and the folder is marked with
+/// `source`. A player built by hand, with no mark, is built again, since
+/// nothing says what it was built from: on 2026-12-09 gp serve served a
+/// gp_arcade_play.wasm built on 2026-12-03 beside a page of f56f64c7 that
+/// called its new exports, and a theme's scene tune played silent.
+pub(crate) fn ensure_players(
+    tree: &Path,
+    source: &str,
+    build: impl FnOnce(&Path) -> std::result::Result<(), String>,
+) -> std::result::Result<Option<String>, String> {
+    let mark = tree.join(PLAYERS_BUILT_FROM);
+    let all = || {
+        PLAYERS
+            .iter()
+            .all(|f| tree.join(PLAY_WEB).join(f).is_file())
+    };
+    if all() && fs::read_to_string(&mark).is_ok_and(|s| s.trim() == source.trim()) {
+        return Ok(Some(format!(
+            "the players kept: {PLAY_WEB} is built from these sources"
+        )));
+    }
+    // A build that stops half way leaves no mark, so the next one builds.
+    let _ = fs::remove_file(&mark);
+    build(tree)?;
+    if let Some(f) = PLAYERS
+        .iter()
+        .find(|f| !tree.join(PLAY_WEB).join(f).is_file())
+    {
+        return Err(format!("the players' build left no {PLAY_WEB}/{f}"));
+    }
+    fs::write(&mark, format!("{}\n", source.trim()))
+        .map_err(|e| format!("{}: {e}", mark.display()))?;
+    Ok(Some(format!(
+        "the players built into {PLAY_WEB} from their sources"
+    )))
+}
+
 /// The parts of [`PAGES`] `tree` must publish: mechanic/ when it has one,
 /// and editor/dist when it has the editor (editor/package.json) or a
 /// built one. The tool's own tree has both; a tree with neither has no page.
@@ -362,6 +526,19 @@ fn publish_pages(bin: &Path, short: &str, tree: &Path) -> Result<Option<String>>
         crate::serve::game::copy_tree(&from, &tmp.join(rel))
             .with_context(|| format!("copying {}", from.display()))?;
         copied.push(rel);
+    }
+    // The players, when they are marked as built from the tree's sources
+    // (ensure_players): a gp serve of this build serves these, never an
+    // older build left in the checkout. Unmarked ones aren't published,
+    // and gp serve reads the checkout's as before.
+    let play = tree.join(PLAY_WEB);
+    if tree.join(PLAYERS_BUILT_FROM).is_file() && PLAYERS.iter().all(|f| play.join(f).is_file()) {
+        fs::create_dir_all(tmp.join("play-web"))?;
+        for f in PLAYERS {
+            fs::copy(play.join(f), tmp.join("play-web").join(f))
+                .with_context(|| format!("copying {}", play.join(f).display()))?;
+        }
+        copied.push("play-web");
     }
     // A build of this commit published before: its files are the same
     // commit's, so the new copy replaces them.
@@ -746,6 +923,144 @@ mod tests {
         let pages = crate::repo::pages_beside(&bin.join("gp-0123456789ab")).unwrap();
         assert!(pages.join("editor/dist/index.html").is_file());
         assert!(pages.join("mechanic/screen.js").is_file());
+    }
+
+    /// The players gp serve hands the page are the ones published with
+    /// it, built from the commit's own sources: on 2026-12-09 a published
+    /// gp served a checkout's gp_arcade_play.wasm six days older than its
+    /// page, which called exports it hadn't got, and a scene's tune played
+    /// silent. An unmarked player (built by hand) is built again; marked
+    /// ones are kept while the sources of the player crates stay, built
+    /// again when one of them or a crate they depend on changes, not for
+    /// another crate; and the marked players are published beside the
+    /// build, where gp serve reads them before the checkout's.
+    #[test]
+    fn the_players_are_built_from_the_commit_and_served_from_beside_its_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        let write = |rel: &str, text: &str| {
+            let p = tree.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let krate = |name: &str, deps: &str| {
+            write(
+                &format!("crates/{name}/Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{name}\"\n[dependencies]\n{deps}\n[dev-dependencies]\ngp-tests = {{ path = \"../gp-tests\" }}\n"
+                ),
+            );
+            write(&format!("crates/{name}/src/lib.rs"), "");
+        };
+        krate("gp-play", "gp-nes = { path = \"../gp-nes\" }");
+        krate("gp-arcade-play", "gp-arcade = { path = \"../gp-arcade\" }");
+        krate("gp-controls", "");
+        krate("gp-nes", "");
+        krate("gp-arcade", "");
+        krate("gp-tests", "");
+        krate("gp-cli", "");
+        write("Cargo.lock", "");
+        write(BUILD_PLAY, "");
+        write("mechanic/screen.js", "page");
+        let commit = |msg: &str| {
+            git(&tree, &["add", "-A"]).unwrap();
+            git(
+                &tree,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    msg,
+                ],
+            )
+            .unwrap();
+        };
+        git(&tree, &["init", "-q"]).unwrap();
+        commit("one");
+
+        let builds = std::cell::Cell::new(0);
+        let build = |t: &Path| -> std::result::Result<(), String> {
+            builds.set(builds.get() + 1);
+            for f in PLAYERS {
+                fs::write(t.join(PLAY_WEB).join(f), format!("{f} {}", builds.get())).unwrap();
+            }
+            Ok(())
+        };
+        // Players built by hand, from no one knows what: built again.
+        fs::create_dir_all(tree.join(PLAY_WEB)).unwrap();
+        for f in PLAYERS {
+            fs::write(tree.join(PLAY_WEB).join(f), "old").unwrap();
+        }
+        let one = players_source(&tree).unwrap().unwrap();
+        assert!(one.contains("crates/gp-arcade "), "{one}");
+        assert!(
+            !one.contains("gp-tests") && !one.contains("gp-cli"),
+            "{one}"
+        );
+        let said = ensure_players(&tree, &one, build).unwrap().unwrap();
+        assert!(said.contains("built"), "{said}");
+        assert_eq!(builds.get(), 1);
+        assert!(
+            ensure_players(&tree, &one, build)
+                .unwrap()
+                .unwrap()
+                .contains("kept")
+        );
+        assert_eq!(builds.get(), 1, "the same sources build nothing");
+
+        write("crates/gp-cli/src/lib.rs", "// gp's own");
+        commit("two");
+        assert_eq!(
+            players_source(&tree).unwrap().unwrap(),
+            one,
+            "another crate's change"
+        );
+        write("crates/gp-arcade/src/lib.rs", "// the board");
+        commit("three");
+        let three = players_source(&tree).unwrap().unwrap();
+        assert_ne!(
+            three, one,
+            "a crate the arcade player is built from changed"
+        );
+        ensure_players(&tree, &three, build).unwrap();
+        assert_eq!(builds.get(), 2);
+        let failed = ensure_players(&tree, "other", |_| Err("cargo failed".into()));
+        assert_eq!(failed, Err("cargo failed".into()));
+        ensure_players(&tree, &three, build).unwrap();
+        assert_eq!(builds.get(), 3, "after a failed build the next one builds");
+
+        // Published beside the build; gp serve reads them before the
+        // checkout's.
+        let home = dir.path().join("home");
+        let exe = dir.path().join("exe");
+        fs::write(&exe, b"binary").unwrap();
+        let mut lines = Vec::new();
+        publish(
+            &home,
+            &exe,
+            "0123456789ab0123456789ab0123456789ab0123",
+            &tree,
+            &tree,
+            None,
+            &mut lines,
+        )
+        .unwrap();
+        assert!(lines[0].contains("mechanic, play-web"), "{lines:?}");
+        let pages = crate::repo::pages_beside(&home.join("bin/gp-0123456789ab")).unwrap();
+        let checkout = dir.path().join("checkout");
+        let served = crate::repo::player_in(Some(&pages), &checkout, "gp_arcade_play.wasm");
+        assert_eq!(
+            fs::read_to_string(&served).unwrap(),
+            "gp_arcade_play.wasm 3"
+        );
+        assert_eq!(
+            crate::repo::player_in(None, &checkout, "gp_arcade_play.wasm"),
+            checkout.join("target/play-web/gp_arcade_play.wasm"),
+            "a gp published without them reads the checkout's"
+        );
     }
 
     /// The page's files are published beside the build, are not a build

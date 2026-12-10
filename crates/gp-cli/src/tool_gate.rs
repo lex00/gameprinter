@@ -989,6 +989,11 @@ fn players(c: &Cx, lines: &mut Vec<String>) -> Result<()> {
             );
         }
     }
+    // Marked as built from the tree's sources, so they are published
+    // beside the build with the page (publish::ensure_players).
+    if let Some(source) = publish::players_source(&c.tree).map_err(|e| anyhow::anyhow!(e))? {
+        publish::ensure_players(&c.tree, &source, |_| Ok(())).map_err(|e| anyhow::anyhow!(e))?;
+    }
     lines.push(format!("the page's players built in {}", out.display()));
     Ok(())
 }

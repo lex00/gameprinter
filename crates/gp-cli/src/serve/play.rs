@@ -38,12 +38,12 @@ pub(super) fn routes() -> Vec<Route> {
     ]
 }
 
-/// `$VAR`, else the repo's target/play-web/FILE.
+/// `$VAR`, else FILE published beside this gp, else the repo's
+/// target/play-web/FILE (crate::repo::player_file).
 fn wasm_path(ctx: &Ctx, var: &str, file: &str) -> PathBuf {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map_or_else(
-        || ctx.repo.join("target/play-web").join(file),
-        PathBuf::from,
-    )
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| crate::repo::player_file(&ctx.repo, file), PathBuf::from)
 }
 
 fn serve_wasm(ctx: &Ctx, var: &str, file: &str, build: &str) -> Result<Response, Fail> {

@@ -562,9 +562,13 @@ fn opened(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// `rel` of the page's files in the checkout `dir`, where gp reads it:
-/// mechanic/ and editor/dist/ from the page files published beside this
-/// gp when it has them (crate::repo::page_files), the rest from `dir`.
+/// mechanic/, editor/dist/ and the players from the page files published
+/// beside this gp when it has them (crate::repo::page_files and
+/// player_file), the rest from `dir`.
 fn checkout_file(dir: &Path, rel: &str) -> PathBuf {
+    if let Some(file) = rel.strip_prefix("target/play-web/") {
+        return crate::repo::player_file(dir, file);
+    }
     for top in ["mechanic", "editor/dist"] {
         if let Some(rest) = rel.strip_prefix(top).and_then(|r| r.strip_prefix('/')) {
             return crate::repo::page_files(dir, top).join(rest);
