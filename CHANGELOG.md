@@ -2,6 +2,24 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.14
+
+A model's pose can say which byte of its table's rows is the colour bank (`bank_column`). A game's model that uses it is refused by gp 0.1.13 with an unknown field, so a page or an install on 0.1.13 can't lift such a game: update to this release.
+
+A theme can add scenes. A scene is a text file of layers and a roll of text in the theme's own letters. It plays from a line on the settings screen with the game held, or starts by itself when its `#+ scene_when` rule fires, for keyboard and gamepad play and on the screen page in MODEL ONLY. A scene's `tune LATCH=VALUE...` line plays a tune of the game on the arcade sound board for as long as the scene plays, and the game's sound goes on after it from where it was. `gp theme look starts` says whether each rule can start its scene.
+
+A pending page lists everything of a theme that waits for the owner's verdict (`gp theme pending GAME THEME`, and PENDING on the screen page), with APPROVE and KEEP APPROVED, and the verdicts are kept. `gp theme pose approve` enters approvals given in words and `gp theme pose unapprove` takes one off.
+
+A whole character is made in one run: `gp theme pose make --look-first CELL` makes one pose first, keeps it as the character's look and makes every other pose from it, sent as a hint sheet. A character can keep a ground of its own in magenta's place, and a pose's outline can be sent as a guide. The dry run prints notes to check against each original before paying.
+
+The scale a theme is drawn at is a pick on the settings screen. A theme names its own scale with `#+ draw_scale N`, `gp theme refit --scale N` makes a theme again at another scale, and an approval into a theme drawn at more pixels keeps the picked picture's detail.
+
+New theme rules: `#+ when COUNTER CMP VALUE` picks a picture by the model's counters, `#+ mask_sprite` names a board game's mask sprites, and `NAME*N+DX+DY` counts bodies at an exact offset.
+
+`gp self publish` builds the players the page calls and `gp serve` serves them from the published build, where it used to serve whatever was last built in the checkout.
+
+Also: the page draws a theme picked on the settings screen as soon as its pictures are read; `gp theme look check` counts pictures drawn by `with` and `recolor` lines and by every colour bank, and stands a pose on everything the theme draws for it; the paste clears a ground and a cast shadow by the ground's own colour; a fit changes only the lines of the poses it fits.
+
 ## gp 0.1.13
 
 Approving a pose no longer throws away work. After an approval lands, `gp serve` puts the repo's theme back on the game page, and it kept only what the waiting approval cards named, so other changes in the page's copy of the theme were lost. A copy now remembers the games commit it was made from, and keeps its own changes since: files the repo didn't touch, and its own lines in art.txt and made-from.txt. A picture changed on both sides stays the repo's, and the result names it.
