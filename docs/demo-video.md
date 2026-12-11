@@ -71,7 +71,7 @@ A card's first line is large and the rest small, in the theme's own letters. A l
 
 A recording's one screen larger than the video's frame (a theme drawn at six times a 256 by 224 game is 1344 high) is brought down to fit it.
 
-A shot's `swing` is the seconds a fade or a wipe takes to go from the theme to the original and back. A shot can also carry `[[part.bubble]]` tables (`at`, `for`, `x`, `y`, `text`, `tail`): a few words that pop up over the picture with a blip. `x` and `y` are where the tail points, as fractions of the game's picture; `tail` is `down-left` (the default), `down-right`, `up-left` or `up-right`. A shot's bubbles are drawn into one stream of whole-frame pictures and laid over the video once, since ffmpeg fails when two pictures are laid over a recording one after the other.
+A shot's `speed` (1 unless given, from 0.5 to 8) plays that many times as much of the recording in the shot's `length`, the sound faster with it at the same pitch: `speed = 3` with `length = 5` shows 15 seconds of the recording in 5. A shot's `swing` is the seconds a fade or a wipe takes to go from the theme to the original and back. A shot can also carry `[[part.bubble]]` tables (`at`, `for`, `x`, `y`, `text`, `tail`): a few words that pop up over the picture with a blip. `x` and `y` are where the tail points, as fractions of the game's picture; `tail` is `down-left` (the default), `down-right`, `up-left` or `up-right`. A shot's bubbles are drawn into one stream of whole-frame pictures and laid over the video once, since ffmpeg fails when two pictures are laid over a recording one after the other.
 
 ## Text
 

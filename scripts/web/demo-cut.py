@@ -252,7 +252,12 @@ def main():
             show = part.get("show", "theme")
             if show not in SHOWS:
                 die(f"part {n}: show is one of {', '.join(SHOWS)}")
-            inputs = ["-ss", f"{float(part.get('start', 0))}", "-t", f"{length}", "-i", at(part["file"])]
+            # A shot played faster: `speed` times as much of the recording
+            # in the same length, its sound faster with it at the same pitch.
+            speed = float(part.get("speed", 1))
+            if not 0.5 <= speed <= 8:
+                die(f"part {n}: speed is from 0.5 to 8")
+            inputs = ["-ss", f"{float(part.get('start', 0))}", "-t", f"{length * speed}", "-i", at(part["file"])]
             # Where the game's picture is in the frame, for a bubble's place:
             # x and y are fractions of it. Both screens side by side are
             # fitted inside the frame; one screen alone is shown as it is.
@@ -265,6 +270,8 @@ def main():
                 gw, gh = rw // 2, rh
             gx, gy = (W - gw) // 2, (H - gh) // 2
             graph = SHOWS[show].format(fps=fps, bw=gw, bh=gh, swing=part.get("swing", 4))
+            if speed != 1:
+                graph = graph.replace("[0:v]fps=", f"[0:v]setpts=PTS/{speed},fps=", 1)
             if gw > W or gh > H:
                 # A screen larger than the frame (a theme drawn at six
                 # times a 256 by 224 game) is brought down to fit it.
@@ -319,7 +326,13 @@ def main():
             blips(wav, times, length)
             inputs += ["-i", wav]
             b = len([x for x in inputs if x == "-i"]) - 1
-            graph += f";[0:a]aresample={RATE}:async=1,volume={part.get('volume', 1.0)}[ga];[ga][{b}:a]amix=inputs=2:duration=first:normalize=0[a]"
+            tempo = "".join(f",atempo={t}" for t in ([speed ** 0.5] * 2 if speed > 2 else [speed])) if speed != 1 else ""
+            # A recording has no sound packets while the game is silent. Each
+            # hole is filled where it is (async past 1 fills holes inside the
+            # stream, 1 only the start), and the part's sound is as long as
+            # its picture (the blips' length), or every later part's sound
+            # comes early.
+            graph += f";[0:a]aresample={RATE}:async=1000:first_pts=0{tempo},volume={part.get('volume', 1.0)},apad[ga];[{b}:a][ga]amix=inputs=2:duration=first:normalize=0[a]"
             graph += f";[{last}]scale={W}:{H}:flags=neighbor,setsar=1,format=yuv420p[vout]"
             run(["ffmpeg", "-v", "error", "-y"] + inputs + ["-filter_complex", graph, "-map", "[vout]", "-map", "[a]"] + enc + [dst])
         else:
