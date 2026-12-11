@@ -23,7 +23,7 @@
 // theme drawn at eight times the game is 4096 by 1920 for the two screens,
 // and 20 smears its fine patterns. The file shows the person's ROM's pictures and
 // sound: never commit it.
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -68,7 +68,15 @@ await ctx.addInitScript(() => {
     }
     return connect.call(this, to, ...rest);
   };
+  // How far ahead of the context's clock each piece of sound is queued.
+  const start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (when = 0, ...rest) {
+    if (window.__leads) window.__leads.push([performance.timeOrigin + performance.now(), when - this.context.currentTime]);
+    return start.call(this, when, ...rest);
+  };
 });
+writeFileSync(out, "");
+await ctx.exposeFunction("__piece", (b64) => appendFileSync(out, Buffer.from(b64, "base64")));
 const p = await ctx.newPage();
 const said = [];
 p.on("pageerror", (e) => said.push(String(e).slice(0, 200)));
@@ -84,8 +92,16 @@ try {
 }
 // The model's first frames in a theme arrive after its pictures do.
 await p.waitForTimeout(Number(process.env.GP_SETTLE_MS || 6000));
+// A long take (over two minutes) isn't waited round a whole pass for: the
+// page is loaded again, its pictures now in the browser's store, and the
+// recording starts as the clip does.
+const long = hi - lo > 3600 || !!process.env.GP_FIRST_PASS;
+if (long) {
+  await p.reload({ waitUntil: "load" });
+  await p.waitForFunction((id) => document.body.dataset.work === id, clip, { timeout: 180000 });
+}
 
-const started = await p.evaluate(async ({ ms, lo, mbit }) => {
+const started = await p.evaluate(async ({ ms, lo, mbit, long, clapOn }) => {
   const a = document.getElementById("a");
   const frame = [...document.querySelectorAll("iframe")].find((f) => f.contentDocument?.getElementById("game"));
   const m = frame?.contentDocument.getElementById("game") ?? document.getElementById("b");
@@ -96,9 +112,15 @@ const started = await p.evaluate(async ({ ms, lo, mbit }) => {
   both.height = h;
   const g = both.getContext("2d");
   g.imageSmoothingEnabled = false;
+  let clap = 0;
   const draw = () => {
     g.drawImage(a, 0, 0, w, h);
     g.drawImage(m, w, 0, w, h);
+    if (clap > 0) {
+      clap -= 1;
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, both.width, both.height);
+    }
     requestAnimationFrame(draw);
   };
   draw();
@@ -114,6 +136,7 @@ const started = await p.evaluate(async ({ ms, lo, mbit }) => {
     const tick = () => {
       const f = at();
       if (f >= 0 && f < last && f <= lo + 2) return res();
+      if (long && f >= 0 && f <= lo + 90) return res();
       last = f;
       requestAnimationFrame(tick);
     };
@@ -122,28 +145,62 @@ const started = await p.evaluate(async ({ ms, lo, mbit }) => {
     setTimeout(res, ms + 5000);
   });
   const rec = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp9,opus", videoBitsPerSecond: mbit * 1_000_000 });
-  const chunks = [];
-  rec.ondataavailable = (e) => chunks.push(e.data);
-  window.__recDone = new Promise((res) => {
-    rec.onstop = async () => {
-      const buf = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  // Each second's piece goes to the file as it comes (window.__piece, the
+  // script's own function), in order: a long take is many gigabytes, more
+  // than a page can hold or hand back in one piece.
+  let sent = Promise.resolve();
+  rec.ondataavailable = (e) => {
+    sent = sent.then(async () => {
+      const buf = new Uint8Array(await e.data.arrayBuffer());
       let s = "";
       for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      res(btoa(s));
-    };
+      await window.__piece(btoa(s));
+    });
+  };
+  window.__recDone = new Promise((res) => {
+    rec.onstop = () => sent.then(() => res(true));
   });
   rec.start(1000);
   setTimeout(() => rec.stop(), ms);
+  // GP_CLAP: a white picture and a beep at the same instant, twice, to
+  // measure how far the file's sound sits from its picture.
+  const tapList = taps.length ? taps : [...(window.__taps ?? [])];
+  (frame?.contentWindow ?? window).__leads = [];
+  window.__leadsOf = () => (frame?.contentWindow ?? window).__leads;
+  if (clapOn) {
+    const beep = () => {
+      clap = 4;
+      for (const t of tapList) {
+        const o = t.context.createOscillator();
+        o.frequency.value = 3000;
+        o.connect(t);
+        o.start();
+        o.stop(t.context.currentTime + 0.15);
+      }
+    };
+    setTimeout(beep, 3000);
+    setTimeout(beep, ms - 2000);
+  }
   return `recording ${both.width}x${both.height} for ${ms} ms with ${stream.getAudioTracks().length} sound track(s), ${from}`;
-}, { ms, lo, mbit });
+}, { ms, lo, mbit, long, clapOn: !!process.env.GP_CLAP });
 console.log(started);
 if (!started.startsWith("recording")) {
   await b.close();
   process.exit(1);
 }
 await p.waitForTimeout(ms + 2000);
-const bytes = Buffer.from(await p.evaluate(() => window.__recDone), "base64");
-writeFileSync(out, bytes);
+await p.evaluate(() => window.__recDone);
+const leadLog = await p.evaluate(() => window.__leadsOf?.() ?? []);
+if (process.env.GP_LEADS && leadLog.length) {
+  // Each second's middle lead, for a cut that moves the sound back by it.
+  const t0 = leadLog[0][0];
+  const bySecond = new Map();
+  for (const [t, l] of leadLog) bySecond.set(Math.floor((t - t0) / 1000), [...(bySecond.get(Math.floor((t - t0) / 1000)) ?? []), l]);
+  writeFileSync(process.env.GP_LEADS, [...bySecond].map(([sec, ls]) => `${sec} ${ls.sort((x, y) => x - y)[ls.length >> 1].toFixed(3)}`).join("\n") + "\n");
+}
+const leads = leadLog.map((l) => l[1]).sort((x, y) => x - y);
+if (leads.length) console.log(`the sound was queued ${leads[0].toFixed(3)} to ${leads[leads.length - 1].toFixed(3)} s ahead of its clock, ${leads[leads.length >> 1].toFixed(3)} in the middle (${leads.length} pieces): the sound trails the picture by that much`);
+const bytes = { length: statSync(out).size };
 console.log(`wrote ${out}: ${bytes.length} bytes, ${clip} frames ${lo} to ${hi} in ${pictures}`);
 if (said.length) console.log(`the page said: ${said.slice(0, 4).join(" ; ")}`);
 await b.close();
