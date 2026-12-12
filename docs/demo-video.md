@@ -73,6 +73,48 @@ A recording's one screen larger than the video's frame (a theme drawn at six tim
 
 A shot's `speed` (1 unless given, from 0.5 to 8) plays that many times as much of the recording in the shot's `length`, the sound faster with it at the same pitch: `speed = 3` with `length = 5` shows 15 seconds of the recording in 5. A shot's `swing` is the seconds a fade or a wipe takes to go from the theme to the original and back. A shot can also carry `[[part.bubble]]` tables (`at`, `for`, `x`, `y`, `text`, `tail`): a few words that pop up over the picture with a blip. `x` and `y` are where the tail points, as fractions of the game's picture; `tail` is `down-left` (the default), `down-right`, `up-left` or `up-right`. A shot's bubbles are drawn into one stream of whole-frame pictures and laid over the video once, since ffmpeg fails when two pictures are laid over a recording one after the other.
 
+## A video of whole clips
+
+```
+python3 scripts/web/demo-rooms.py PLAN.toml record
+python3 scripts/web/demo-rooms.py PLAN.toml sound
+python3 scripts/web/demo-rooms.py PLAN.toml cut
+python3 scripts/web/demo-sync-check.py OUT.mp4 WORK/plan.txt
+```
+
+For a video of long clips played whole, a room or a level each, where the cutter above makes short shots with words. Each clip part shows the theme's picture with a strip of the original game over it, a quarter of the picture wide and full height, that glides from one side to the other and back every `strip_period` seconds for the whole video, so the viewer sees the old art under the new everywhere in turn. Over the clip frames a part lists as `thin` (a bonus round, whose picture is one wide bar) the strip is half as wide. The owner asked for it on 2026-12-11 in place of the fade to the original: "an overlay strip that reveals the older game spanning 1/4 of the width of the screen and the full height", "maybe a thinner strip on bonus levels".
+
+```toml
+url = "http://127.0.0.1:7796/mechanic/GAME/screen.html"
+theme = "NAME"
+out = "video.mp4"          # paths are beside the plan unless they start at / or ~
+work = "work"              # recordings, parts and the sync test's plan
+size = [3840, 2160]        # as here unless given
+strip_period = 48
+
+[[part]]
+card = "opening.png"       # a still picture
+seconds = 7
+
+[[part]]
+clip = "GAME.CLIP.001"     # a corpus clip, recorded whole on its first pass
+frames = 2284              # the clip's frames
+thin = [[1674]]            # clip frames the strip is thin over: [from] to the end, or [from, to]
+board = "work/board.wav"   # optional: the game's own sound over the clip's frames
+
+[[part]]
+recording = "credits.webm" # a span of any other recording, shown whole, with no strip
+end = 82.2
+```
+
+`record` records each clip part that has no recording in `work` yet, two at a time (more at once has given empty recordings). A clip made again under the id it had is served as it was (issue 260): give it a new id. `browser` names the Chrome to record with (`GP_BROWSER`), and `mbit` the recording's megabits a second (80).
+
+`sound` is for a clip part with a `board` file. The page has played some levels without their tune or with a wrong one (issue 258), and nobody watching the picture can tell. The stage compares the recording's sound with the board's in 3 second windows and names the clips that match under 0.75 as a whole, or have 6 seconds with no match at all; `cut` takes those clips' sound from the board's file, at the recording's loudness and at the place the recording's own sound has. How the board's sound is made is the game's own affair: Tapper's auto-player writes it (`AUTOPLAY_AUDIO=FILE` with `--trace LOG FROM TO`, tapper/autoplay in the games repo).
+
+`cut` starts each clip a fifth of a second after its room is first drawn, takes its sound the recorder's logged lead plus 0.04 s later, and writes the video and `WORK/plan.txt`. Run the sync test on that plan before showing the video.
+
+The Last Call video of 2026-12-11 is made this way: four clips, each a room's last level and its bonus round, then the credits. Its plan is not in a repo: the video shows the person's ROM's pictures.
+
 ## Text
 
 A title card, a banner under a stage's name, a line about the original: each is a picture (a PNG drawn with a bitmap font, no smoothing) laid over the video with ffmpeg's `overlay` for a span of time. An ffmpeg built without freetype has no `drawtext`, and pictures keep the letters' edges hard either way.
