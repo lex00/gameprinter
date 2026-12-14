@@ -23,7 +23,7 @@
 // before this file runs, so a lift.js that fails to load is reported as
 // the ROM's message rather than stopping the page with no word.
 
-import { gamePageOf, linkSettings, profileNames, readLink, shareLink, themesSource } from "./share.js";
+import { gamePageOf, linkSettings, profileNames, readLink, shareLink, themesSource, versionsText } from "./share.js";
 import { whatIsThis } from "./what-is-this.js";
 import { capOf, capsOf, legendOf, playGroup } from "./keys.js";
 
@@ -382,7 +382,7 @@ const installing = ready.then(async () => {
     if (c.notice) notices.push(c.notice);
     const [ns, id] = c.record.name.split("/");
     const title = c.record.title || c.record.name;
-    const t = { id, name: c.record.name, title, own: ns === g.record.name.split("/")[0], files: await x.filesOf(c.record, "theme") };
+    const t = { id, name: c.record.name, title, version: c.record.version, own: ns === g.record.name.split("/")[0], files: await x.filesOf(c.record, "theme") };
     if (!t.files.size) {
       notOffered.push({ name: t.name, title, reason: "its package holds no theme", detail: `${c.record.name}@${c.record.version} holds no file under theme/, where the page reads a theme's look.txt` });
       continue;
@@ -402,6 +402,10 @@ const installing = ready.then(async () => {
   // lex00/THEME before a theme someone else made), then the rest as the
   // source offered them. The games site orders a game's themes the same way.
   themes.sort((a, b) => b.own - a.own);
+  // About says which versions these are, and the build that made the page.
+  const versions = versionsText(g.record, themes, page?.made_with);
+  $("about-versions").textContent = versions;
+  $("about-versions").hidden = !versions;
   say("");
   return { game: g.record, theme, themes, files, names, profile: settings.profile, notOffered, rechecked };
 });

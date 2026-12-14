@@ -3,7 +3,7 @@
 // page facts from its package. No browser and no ROM.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gamePageOf, linkSettings, packageRef, profileNames, readLink, registryAddress, rootKey, shareLink, sourcesOf, themesSource } from "./share.js";
+import { gamePageOf, linkSettings, packageRef, profileNames, readLink, registryAddress, rootKey, shareLink, sourcesOf, themesSource, versionsText } from "./share.js";
 
 const PROFILES = `format = "0.2.0"
 # A comment with name = "not_a_switch"
@@ -259,4 +259,16 @@ test("a package from before page.json is read from its lift's files, as the NES 
   assert.equal(f.rom.name, "Made Up: First");
   assert.deepEqual(f.rom.known, ["Made Up (A)"]);
   assert.deepEqual(f.rom.known_sha256, { "Made Up (A)": "ab".repeat(32) });
+});
+
+test("About's versions line names the game, its themes and the build, each only when known", () => {
+  const game = { name: "lex00/tapper", title: "Tapper", version: "0.1.19" };
+  const themes = [{ name: "lex00/last-call", title: "Last Call", version: "0.3.17" }, { name: "x/plain", title: "x/plain", version: "1.0.0" }];
+  assert.equal(
+    versionsText(game, themes, { version: "0.1.14", commit: "67fce7bd0000" }),
+    "Versions: the game is Tapper 0.1.19 (lex00/tapper); its themes are Last Call 0.3.17 (lex00/last-call), x/plain 1.0.0; the page was made with Game Printer 0.1.14 (67fce7bd0000).",
+  );
+  assert.equal(versionsText(game, [themes[0]]), "Versions: the game is Tapper 0.1.19 (lex00/tapper); its theme is Last Call 0.3.17 (lex00/last-call).");
+  assert.equal(versionsText({ name: "a/b", version: null }, [], { commit: "abc1234" }), "");
+  assert.equal(versionsText(null, [], { version: 7 }), "");
 });

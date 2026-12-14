@@ -2444,6 +2444,12 @@ async function gameByName(S) {
   check(/Made-up controls: the page check reads this line/.test(await howto.innerText()), "the how-to-play lines are its package's");
   check((await howto.innerText()).includes("<b>Not HTML</b>") && (await howto.locator("b").count()) === 0, "and its text is shown as text, never read as HTML");
   check((await p.locator("#about-mark").textContent()) === "Made Up Game is made up for the page check." && !anyOf(othersNames()).test(await p.locator("#about").textContent()), "the About lines are its own and name no other game");
+  const versions = (await p.locator("#about-versions").textContent()) ?? "";
+  const madeWith = page.made_with?.version;
+  check(
+    versions.startsWith("Versions: the game is ") && versions.includes(rec?.version ?? "\u0000") && (!madeWith || versions.includes(`Game Printer ${madeWith}`)),
+    `About says the game's version${madeWith ? ` and the build that made the page (Game Printer ${madeWith})` : ""}: ${versions}`,
+  );
   check((await p.evaluate(() => window.__page !== undefined)) && !(await p.locator("#game").getAttribute("src")), "nothing plays until a ROM is loaded");
   await S.shot("game-made-up.png");
   // A ROM that isn't its: refused by the lift, naming the game.

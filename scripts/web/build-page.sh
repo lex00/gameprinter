@@ -172,10 +172,21 @@ title="${GP_PAGE_TITLE:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load
 # package's play/, which a page reads to play the game by its name. The
 # how-to-play lines and the About line are the package's [page] `howto` and
 # `trademark` when it has them, else the page's own (index.html).
-python3 -I - "$out" "$title" "$out/game/lift/game.json" "$sources" "$repo/scripts/web/sources.toml" "${GP_PAGE_SOURCE:-registry}" "$game/package.toml" "${GP_PAGE_CONTENT:-}" "$repo/scripts/web/public/index.html" "$player" "$kind" "$platform" "$taken" "$gp" <<'EOF'
+# The build that makes the page, for its About ("Versions": page.js): gp's
+# version, and this checkout's commit when it is a git checkout.
+made_commit="$(git -C "$real" rev-parse --short=12 HEAD 2>/dev/null || true)"
+GP_PAGE_MADE_COMMIT="$made_commit" python3 -I - "$out" "$title" "$out/game/lift/game.json" "$sources" "$repo/scripts/web/sources.toml" "${GP_PAGE_SOURCE:-registry}" "$game/package.toml" "${GP_PAGE_CONTENT:-}" "$repo/scripts/web/public/index.html" "$player" "$kind" "$platform" "$taken" "$gp" <<'EOF'
 import html, json, os, re, subprocess, sys, tomllib
 out, title, game_file, registry, sources_file, source_name, package, content, index, player, kind, platform, taken_file, gp = sys.argv[1:]
 taken = json.load(open(taken_file))
+# page.json's `made_with`: {"version": gp's, "commit": the checkout's}, each
+# only when known.
+made_with = {}
+said_version = subprocess.run([gp, "--version"], capture_output=True, text=True).stdout.split()
+if len(said_version) == 2 and re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", said_version[1]):
+    made_with["version"] = said_version[1]
+if re.fullmatch(r"[0-9a-f]{7,40}", os.environ.get("GP_PAGE_MADE_COMMIT", "")):
+    made_with["commit"] = os.environ["GP_PAGE_MADE_COMMIT"]
 pkg = tomllib.load(open(package, "rb"))
 said = pkg.get("page", {})
 source = tomllib.load(open(sources_file, "rb"))[source_name]
@@ -233,6 +244,8 @@ if kind == "none":
         page["themes"] = themes
     if link_registry:
         page["link_registry"] = True
+    if made_with:
+        page["made_with"] = made_with
     open(f"{out}/page.json", "w").write(json.dumps(page, indent=1) + "\n")
     os.makedirs(f"{out}.facts", exist_ok=True)
     open(f"{out}.facts/page.json", "w").write(json.dumps(facts, indent=1) + "\n")
@@ -315,6 +328,8 @@ if themes:
     page["themes"] = themes
 if link_registry:
     page["link_registry"] = True
+if made_with:
+    page["made_with"] = made_with
 open(f"{out}/page.json", "w").write(json.dumps(page, indent=1) + "\n")
 r = page["rom"]
 facts = {

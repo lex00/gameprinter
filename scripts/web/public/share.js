@@ -344,3 +344,22 @@ export function gamePageOf(files, title) {
   if (facts.rom.game !== liftGame) throw new Error(`its page facts are for ${facts.rom.game}, but its lift is for ${liftGame}`);
   return facts;
 }
+
+// About's "Versions" line: the game's package and each theme's as the page
+// installed them, and the Game Printer build that made the page
+// (page.json's `made_with`). Each part is said only when known; "" when
+// nothing is.
+export function versionsText(game, themes = [], made = null) {
+  const one = (r) => (r?.version ? `${r.title || r.name} ${r.version}${r.title && r.title !== r.name ? ` (${r.name})` : ""}` : null);
+  const parts = [];
+  const g = one(game);
+  if (g) parts.push(`the game is ${g}`);
+  const t = themes.map(one).filter(Boolean);
+  if (t.length) parts.push(`${t.length === 1 ? "its theme is" : "its themes are"} ${t.join(", ")}`);
+  if (typeof made?.version === "string" && made.version) {
+    parts.push(`the page was made with Game Printer ${made.version}${typeof made.commit === "string" && made.commit ? ` (${made.commit})` : ""}`);
+  }
+  if (!parts.length) return "";
+  const text = parts.join("; ");
+  return `Versions: ${text}.`;
+}
