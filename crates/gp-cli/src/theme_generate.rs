@@ -2004,6 +2004,12 @@ impl Ledger {
         self.spent
     }
 
+    /// Appends a line for a call made outside a [`Runner`] (`gp theme pose
+    /// edit`), as [`Ledger::write`] does.
+    pub(crate) fn record(&mut self, e: Entry) -> Result<()> {
+        self.write(e)
+    }
+
     fn attempts(&self, key: &str) -> Option<&BTreeMap<u32, Attempt>> {
         self.attempts.get(key)
     }
@@ -3707,7 +3713,7 @@ fn turn(img: &Rgba, deg: u32) -> Rgba {
 /// union. With whether that is at least `least`. With `within` (a pose's
 /// figure box as shares of the piece, [`figure_region`]) only the cells
 /// whose middle is inside it count, in the piece and in the frame.
-fn outline_match(
+pub(crate) fn outline_match(
     piece: &Path,
     frame: &Path,
     least: f64,
@@ -3951,7 +3957,7 @@ fn estimate(calls: &[(Call, bool)], paid: u32, cap: u32, retries: u32) -> (Strin
 /// The run folder's lock: the process id of the run using it. A second
 /// run on the same folder would pay for the same calls, so it is refused
 /// while the first is alive.
-fn lock(run: &Path) -> Result<()> {
+pub(crate) fn lock(run: &Path) -> Result<()> {
     let f = run.join("run.lock");
     if let Ok(text) = fs::read_to_string(&f) {
         let pid = text.trim();
@@ -3970,7 +3976,7 @@ fn lock(run: &Path) -> Result<()> {
     Ok(())
 }
 
-fn unlock(run: &Path) {
+pub(crate) fn unlock(run: &Path) {
     let _ = fs::write(run.join("run.lock"), "free");
 }
 

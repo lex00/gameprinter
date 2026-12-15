@@ -243,6 +243,7 @@ mod theme_pose_banks;
 mod theme_pose_carry;
 mod theme_pose_codes;
 mod theme_pose_drift;
+mod theme_pose_edit;
 mod theme_pose_facts;
 mod theme_pose_make;
 mod theme_pose_part;

@@ -53,6 +53,84 @@ use crate::Outcome;
 
 #[derive(Subcommand)]
 pub enum PoseCmd {
+    /// Change one region of a pose's picture and leave the rest as it is
+    /// (GitHub issue 265). The region is boxes in the picture's pixels
+    /// (--box X,Y,W,H, once or more) or a mask file the picture's size
+    /// (--mask: white may change, black stays), less the ground the game
+    /// draws through unless --no-keep-ground. One paid call sends the
+    /// candidate named by --from (else the pose's picked picture, else its
+    /// newest), the mask and --words to a model that draws inside a mask,
+    /// and asks for --count results. gp pastes each result back through
+    /// the mask, so a pixel outside the region is the source's whatever
+    /// the model returned, and keeps it as a new candidate of the pose
+    /// whose line names the candidate it is an edit of, the mask (kept as
+    /// kept/SHA.png) and the task. Nothing is approved: the rounds wait on
+    /// the pending page. An approved pose needs --redo, the owner's word,
+    /// and keeps its approved picture until they approve another.
+    /// --dry-run prints the region's size and the credits and sends
+    /// nothing; --preview FILE writes the picture with the region tinted.
+    /// --result FILE takes in a picture a call already made (with --task
+    /// and --credits), with no call. It needs --yes, as gp theme generate
+    /// does.
+    Edit {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
+        theme: String,
+        /// The pose: a cell of the theme's sheet (R01).
+        cell: String,
+        /// The candidate to edit, by the start of its sha256.
+        #[arg(long, value_name = "SHAPREFIX")]
+        from: Option<String>,
+        /// A box of the region, in the candidate picture's pixels.
+        #[arg(long = "box", value_name = "X,Y,W,H")]
+        boxes: Vec<String>,
+        /// A mask the picture's size: white may change, black stays.
+        #[arg(long, value_name = "FILE", conflicts_with = "boxes")]
+        mask: Option<PathBuf>,
+        /// Let the model draw on the ground inside the region too.
+        #[arg(long)]
+        no_keep_ground: bool,
+        /// What the region should show, in a sentence or two.
+        #[arg(long, value_name = "TEXT")]
+        words: String,
+        /// The model: one that takes a mask.
+        #[arg(long, default_value = "ideogram_4_6", value_parser = crate::theme_pose_edit::MODELS)]
+        model: String,
+        /// medium or high.
+        #[arg(long, default_value = "medium", value_parser = ["medium", "high"])]
+        quality: String,
+        /// How many results the one call asks for, 1 to 8.
+        #[arg(long, default_value_t = 2)]
+        count: u32,
+        /// The owner said to make this approved pose again.
+        #[arg(long)]
+        redo: bool,
+        /// A picture a call already made, taken in with no call.
+        #[arg(long, value_name = "FILE", requires = "task")]
+        result: Option<PathBuf>,
+        /// The task that made --result.
+        #[arg(long, value_name = "ID")]
+        task: Option<String>,
+        /// What --result cost, in credits.
+        #[arg(long, value_name = "N")]
+        credits: Option<u32>,
+        /// Write the picture with the region tinted to this file.
+        #[arg(long, value_name = "FILE")]
+        preview: Option<PathBuf>,
+        /// The run folder, when it is not the home's.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// The service's address.
+        #[arg(long, default_value = crate::theme_runway::API, hide = true)]
+        api: String,
+        /// Print the region and the cost; send and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Yes to the cost.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Say where a pose's figure is in its original, for a pose whose
     /// original also holds something the game draws itself (an object above
     /// the figure that the prompt leaves out): X Y W H, a box in the pixels
@@ -1572,6 +1650,53 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             };
             crate::theme_pose_make::run(paths, &make, *dry_run, *yes)
         }
+        PoseCmd::Edit {
+            game,
+            theme,
+            cell,
+            from,
+            boxes,
+            mask,
+            no_keep_ground,
+            words,
+            model,
+            quality,
+            count,
+            redo,
+            result,
+            task,
+            credits,
+            preview,
+            run,
+            api,
+            dry_run,
+            yes,
+        } => crate::theme_pose_edit::run(
+            paths,
+            &crate::theme_pose_edit::Edit {
+                game,
+                theme,
+                cell,
+                from: from.as_deref(),
+                boxes,
+                mask: mask.as_deref(),
+                keep_ground: !*no_keep_ground,
+                words,
+                model,
+                quality,
+                count: *count,
+                redo: *redo,
+                result: result.as_deref(),
+                task: task.as_deref(),
+                credits: *credits,
+                preview: preview.as_deref(),
+                run: run.as_ref(),
+                api,
+                poll_ms: 4000,
+            },
+            *dry_run,
+            *yes,
+        ),
         PoseCmd::Approve {
             game,
             theme,

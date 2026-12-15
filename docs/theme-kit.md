@@ -1323,6 +1323,21 @@ gp theme pending GAME THEME --verdicts
 
 It lists only what gp can tell from its records. A picture shown outside the page, a fitted picture that differs from the approved one, a refit's output and a scene trial are not on it yet; the issue lists them as later slices.
 
+### One region of a pose
+
+When a pose is right but for one place (a hand, an eye), change that place and leave the rest, in place of making the whole picture again:
+
+```sh
+gp theme pose edit GAME THEME CELL --box X,Y,W,H --words "What the region should show." --preview region.png --dry-run
+gp theme pose edit GAME THEME CELL --box X,Y,W,H --words "What the region should show." --yes
+```
+
+`--box` is in the candidate picture's pixels and may be given more than once; `--mask FILE` gives the region as a picture of the same size instead (white may change, black stays). The candidate edited is the one `--from SHAPREFIX` names, else the pose's picked picture, else its newest. The ground the game draws through (the flat backdrop, and a hole of it inside the figure where the game draws a glass or a can) is kept out of the region unless `--no-keep-ground`. The dry run prints the region's size and the credits, and `--preview` writes the picture with the region tinted, so the region can be checked before a call is paid for.
+
+One call sends the candidate, the mask and the words to a model that draws inside a mask (`ideogram_4_6` by default, 6 credits a result at medium), and asks for `--count` results (2). gp pastes each result back through the mask itself, so a pixel outside the region is the source's whatever the model returned, and says how many pixels it put back. Each pasted picture is a new candidate of the pose: its line names the candidate it is an edit of (`edit_of`), the mask by hash (kept as `kept/SHA.png`), the boxes and the task. It waits on the pending page as any round does, and nothing is approved. An approved pose needs `--redo`, the owner's word, and keeps its approved picture until they approve another.
+
+Say the words about the picture, by its sides ("at the left side of the block"), not by the figure's own left and right. `--result FILE --task ID --credits N` takes in a picture a call already made, with no call.
+
 ### Approvals given in words
 
 An approval is the owner's pick of one candidate of a pose. They give it in the pose editor with APPROVE, or in words to whoever showed them the poses ("X01 and B02 are good, take the second X03"). `gp theme pose approve` enters the second kind. It decides nothing and needs the owner's word for every cell it is given.

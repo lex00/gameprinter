@@ -668,6 +668,13 @@ pub const TABLE: &[Row] = &[
     // generate has. --dry-run plans in memory, prints each pose's references,
     // prompt length and credits, and writes and sends nothing.
     r("theme pose make", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // One paid call that changes a region of a pose's picture: the
+    // candidate, a mask and words go to a model that draws inside a mask,
+    // and each result, pasted back through the mask, is a new candidate
+    // in the home's theme run. --dry-run prints the region and the
+    // credits and sends nothing. --result takes in a picture already
+    // made, with no call.
+    r("theme pose edit", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     // Writes the hint sheet's picture to the file named, and with --keep
     // or --drop the character's look in the home's theme run (and takes
     // "look": false off his poses' own references). No call.
