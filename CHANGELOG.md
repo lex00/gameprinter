@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.15
+
+A theme can draw a figure as one sprite whose parts are sprites too. Five new theme lines say it: `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_frame` and `#+ sprite_slot`. A part can sit inside a part to any depth, turns on and off by an input, and picks its frame from a count of the board's bodies beside the figure or from one of the model's counters, so a guest's glass and the beer in it can be parts of the guest in place of a picture for each count. A page built before these lines passes over them. `gp theme look check` reads them and names one the page can't read.
+
+The page asks for a theme's files 32 at a time. A theme of about 2,100 pictures had its requests refused by the browser when they were all started together, and with one picture missing the page played the game's own pictures.
+
+The play page's About says which versions it plays: the game's package, each theme's, and the Game Printer build that made the page.
+
+Also: the demo recorder's video quality can be set (`GP_MBIT`), it can record a clip's first pass and says how far the page queues its sound ahead; the demo cutter keeps each part's sound as long as its picture; and there is a sync check for a cut video and a script for a video of whole clips.
+
 ## gp 0.1.14
 
 A model's pose can say which byte of its table's rows is the colour bank (`bank_column`). A game's model that uses it is refused by gp 0.1.13 with an unknown field, so a page or an install on 0.1.13 can't lift such a game: update to this release.
