@@ -262,13 +262,13 @@ test("a package from before page.json is read from its lift's files, as the NES 
 });
 
 test("About's versions line names the game, its themes and the build, each only when known", () => {
-  const game = { name: "lex00/tapper", title: "Tapper", version: "0.1.19" };
-  const themes = [{ name: "lex00/last-call", title: "Last Call", version: "0.3.17" }, { name: "x/plain", title: "x/plain", version: "1.0.0" }];
+  const game = { name: "you/rooftop", title: "Rooftop", version: "0.1.19" };
+  const themes = [{ name: "you/dusk", title: "Dusk", version: "0.3.17" }, { name: "x/plain", title: "x/plain", version: "1.0.0" }];
   assert.equal(
     versionsText(game, themes, { version: "0.1.14", commit: "67fce7bd0000" }),
-    "Versions: the game is Tapper 0.1.19 (lex00/tapper); its themes are Last Call 0.3.17 (lex00/last-call), x/plain 1.0.0; the page was made with Game Printer 0.1.14 (67fce7bd0000).",
+    "Versions: the game is Rooftop 0.1.19 (you/rooftop); its themes are Dusk 0.3.17 (you/dusk), x/plain 1.0.0; the page was made with Game Printer 0.1.14 (67fce7bd0000).",
   );
-  assert.equal(versionsText(game, [themes[0]]), "Versions: the game is Tapper 0.1.19 (lex00/tapper); its theme is Last Call 0.3.17 (lex00/last-call).");
+  assert.equal(versionsText(game, [themes[0]]), "Versions: the game is Rooftop 0.1.19 (you/rooftop); its theme is Dusk 0.3.17 (you/dusk).");
   assert.equal(versionsText({ name: "a/b", version: null }, [], { commit: "abc1234" }), "");
   assert.equal(versionsText(null, [], { version: 7 }), "");
 });
