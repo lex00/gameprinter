@@ -3807,8 +3807,10 @@ date +%s > '{times}/just.end'
         assert_eq!(o.json["verdict"], "FAIL", "{}", o.text);
         assert_eq!(o.json["phase"], "tests", "{}", o.text);
         let why = o.json["why"].as_str().unwrap();
+        // The two fail in the order they end, as the runs line below does.
         assert!(
-            why.starts_with("cargo test failed (fails, y::breaks):"),
+            why.starts_with("cargo test failed (fails, y::breaks):")
+                || why.starts_with("cargo test failed (y::breaks, fails):"),
             "{why}"
         );
         assert!(
