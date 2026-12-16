@@ -16,3 +16,4 @@ module-worker.js
 resample.js
 scene-play.js
 theme-files.js
+board-boot.js

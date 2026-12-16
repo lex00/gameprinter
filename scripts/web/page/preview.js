@@ -102,6 +102,7 @@ import { LAYOUTS, openControls } from "./controls.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
+import { alignTurn, firstSends } from "./board-boot.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -709,9 +710,10 @@ class BoardSound {
   back() {
     if (this.x.gp_sound_back()) throw new Error(this.error());
   }
-  // The byte latch n (0 to 3) holds: the last the game wrote.
+  // The byte latch n (0 to 3) holds: the last the game wrote; null from a
+  // module built before it could say.
   latch(n) {
-    return this.x.gp_sound_latch(n);
+    return this.x.gp_sound_latch ? this.x.gp_sound_latch(n) : null;
   }
   // A hash of the board's state, in hex (gp_sound_hash), for the checks;
   // null from a module built before it.
@@ -1662,6 +1664,22 @@ async function main() {
         frame(heard, from = p) {
           if (boardSound) playBoard(heard, from);
           else if (heard) play();
+        },
+        // The byte the board's latch n holds, or null (no board, or one
+        // that can't say).
+        latch(n) {
+          return boardSound ? boardSound.latch(n) : null;
+        },
+        // One frame of the board with these [latch, byte] writes, nothing
+        // heard (board-boot.js's alignTurn after a boot).
+        send(writes) {
+          if (!boardSound || !writes.length) return;
+          try {
+            boardSound.frame(Uint8Array.from(writes.flat()));
+          } catch (e) {
+            console.warn(`gp: the board's sound stopped: ${e.message ?? e}`);
+            boardSound = null;
+          }
         },
         restart() {
           // A model's own sound is forgotten when its bundle is loaded
@@ -3897,10 +3915,21 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
   // only silence). So before a model that starts from a loaded state, the
   // still model plays the power-on with no button held and the board
   // hears its requests, with nothing heard; the still model then starts
-  // again where the watched one does.
+  // again where the watched one does. The power-on leaves the board's turn
+  // bit on latch 0 as it leaves it, not as the play before the state did:
+  // the still model first steps from the state to see the bytes its first
+  // sends write to latch 0, and after the boot the board is given the one
+  // before them, so the game's first send is news to it (board-boot.js,
+  // GitHub issue 258: a level's tune dropped, its effects heard).
   const BOOT_FRAMES = 240;
   const bootSound = () => {
     const from = start;
+    reset(still);
+    const sends = firstSends((i) => {
+      const [b, r] = steps[i] ?? [0, 0];
+      still.p.step(b, r);
+      return still.p.soundRequests();
+    });
     start = null;
     try {
       reset(still);
@@ -3908,6 +3937,7 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
         still.p.step(0, 0);
         sound.frame(false, still.p);
       }
+      sound.send(alignTurn(sends, sound.latch(0)));
     } finally {
       start = from;
     }

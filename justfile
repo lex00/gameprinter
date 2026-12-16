@@ -320,11 +320,12 @@ site-prose:
     cd site && ([ -f node_modules/.package-lock.json ] || npm ci --silent --no-audit --no-fund) && npm run --silent lint:prose && npm run --silent test:prose > /dev/null
 
 # The public page's share and theme-line tests, the game page's scale
-# and lanczos filter, its scenes, the theme files it reads, and the
+# and lanczos filter, its scenes, the theme files it reads, its sound
+# board started beside a loaded state, and the
 # mechanic page's pending page under node (no
 # browser, no game).
 page-tests:
-    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs mechanic/pending.test.mjs
+    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs scripts/web/page/board-boot.test.mjs mechanic/pending.test.mjs
 
 # The checks of a game against its ROM (its module's profiles and clips,
 # its corpus scored, its arcade player and web parity, its MAME captures)
