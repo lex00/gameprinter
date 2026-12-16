@@ -304,7 +304,8 @@ pub(crate) fn color(s: &str) -> Result<[u8; 4], String> {
 /// With no colour the backdrop is found as `gp theme fit` finds it
 /// (alpha, the key colours, or a flood from the edge over the edge's
 /// commonest colour); with one, every pixel within `near` of it (the
-/// distance in RGB) is cleared, inside the object too. `rim` then clears
+/// distance in RGB) is cleared, inside the object too, and a pixel that
+/// is wholly clear already stays so. `rim` then clears
 /// the object pixels beside the backdrop that are a mix of the two
 /// ([`strip_rim`]). With `rim` and no colour, or the colour and `near`
 /// 48, this is the first half of [`cut`].
@@ -332,7 +333,11 @@ pub(crate) fn key(
             let mut out = img.clone();
             let near = i32::try_from(near).unwrap_or(i32::MAX).min(442);
             for p in &mut out.pixels {
-                if near_color(*p, k, near) {
+                // A pixel an earlier step cleared stays clear, so a second
+                // `key` by a colour (a shadow the model drew on the
+                // backdrop) takes that colour out of a keyed picture and
+                // does not bring the backdrop back as solid black.
+                if near_color(*p, k, near) || p[3] == 0 {
                     *p = [0; 4];
                 } else {
                     p[3] = 255;
@@ -1507,6 +1512,20 @@ mod tests {
     /// wherever-it-is rule for the exact key does not take it) and on
     /// white, which is the plain flood. A step without the field gives
     /// the pixels it gave before, by `key` and by a record's step.
+    /// A `key` by a colour after another `key`: what the first cleared
+    /// stays clear, the colour named goes, and the rest is solid.
+    #[test]
+    fn a_second_key_by_a_colour_keeps_what_the_first_cleared() {
+        let mut img = Rgba::new(3, 1);
+        img.set(0, 0, [0, 0, 0, 0]);
+        img.set(1, 0, [170, 12, 100, 255]);
+        img.set(2, 0, [220, 140, 20, 200]);
+        let out = key(&img, Some([172, 12, 100]), 64, false, None);
+        assert_eq!(out.get(0, 0), [0; 4]);
+        assert_eq!(out.get(1, 0), [0; 4]);
+        assert_eq!(out.get(2, 0), [220, 140, 20, 255]);
+    }
+
     #[test]
     fn key_with_inside_clears_the_backdrop_a_ring_encloses_and_without_it_is_as_it_was() {
         let magenta = [255, 30, 255, 255];
