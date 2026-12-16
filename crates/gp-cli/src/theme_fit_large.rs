@@ -2805,7 +2805,12 @@ fn fit_large_locked(
         };
         missing.push(format!("{} ({})", p.id, built_not_drawn(&m, slot)));
     }
-    if drawn.is_empty()
+    // A pose whose every part another pose owns, each held beside its
+    // other parts by a `#+ with` line of its own, fits only those copies:
+    // that is a fit too (GitHub issue 261's whole figures, a head and legs
+    // each owned by another pose, were refused as nothing to fit).
+    let fitted_any = !drawn.is_empty() || !held_copies.is_empty();
+    if !fitted_any
         && kept_shared + kept_own == 0
         && let Some(ch) = &chosen
     {
@@ -2816,7 +2821,7 @@ fn fit_large_locked(
             sheets.display()
         );
     }
-    if drawn.is_empty() && kept_shared + kept_own == 0 {
+    if !fitted_any && kept_shared + kept_own == 0 {
         bail!(
             "nothing to fit: no filled grid in {} (each sheet's `out`){}",
             sheets.display(),
@@ -3289,6 +3294,19 @@ fn fit_large_locked(
         "fitted {n} game pictures into {} at scale {scale}: theme/art/, a `pic` line each in theme/art.txt, and theme/{MADE_FROM} naming the cell each came from",
         out.display()
     );
+    if !beside.is_empty() {
+        let _ = write!(
+            msg,
+            "\n{} fitted part{} held beside other pictures by `#+ with` lines: {}",
+            beside.len(),
+            if beside.len() == 1 { "" } else { "s" },
+            beside
+                .iter()
+                .map(|(n, held, ..)| format!("{n} with {}", held.join(" ")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     if !pieces.is_empty() {
         let _ = write!(
             msg,
