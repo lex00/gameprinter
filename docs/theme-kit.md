@@ -1338,6 +1338,10 @@ One call sends the candidate, the mask and the words to a model that draws insid
 
 Say the words about the picture, by its sides ("at the left side of the block"), not by the figure's own left and right. `--result FILE --task ID --credits N` takes in a picture a call already made, with no call.
 
+No model gp calls holds a palette. `--palette` holds the changed region to one after the call: `RRGGBB` colours separated by commas, or `source` (`source:N`) for the commonest 64 (N) colours of the picture edited. Each solid pixel of the region goes to the nearest colour, and the candidate's line keeps the palette and how many pixels moved.
+
+`gp theme models` lists the image models gp calls and what each takes: whether it changes a region by a mask, how many results one call gives, how many references and how long a prompt, its qualities, and what paid calls have shown of it. A command reads that table, so `gp theme pose edit` offers the models with a mask and refuses a `--count` above what the model gives.
+
 ### Approvals given in words
 
 An approval is the owner's pick of one candidate of a pose. They give it in the pose editor with APPROVE, or in words to whoever showed them the poses ("X01 and B02 are good, take the second X03"). `gp theme pose approve` enters the second kind. It decides nothing and needs the owner's word for every cell it is given.

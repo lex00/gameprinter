@@ -45,7 +45,9 @@ use crate::Outcome;
 use crate::theme_generate::{Entry, Ledger};
 use crate::theme_runway::{self as rw, Client};
 
-/// The models that take a mask through the API gp calls.
+/// The models that take a mask through the API gp calls: the rows of
+/// [`crate::theme_models::MODELS`] with a mask, which a test holds this
+/// list to (a command's choices are fixed when it is built).
 pub(crate) const MODELS: [&str; 2] = ["ideogram_4_6", "ideogram_4_5"];
 
 /// How far the ground kept out of a mask is grown, in pixels, so the soft
@@ -69,6 +71,10 @@ pub(crate) struct Edit<'a> {
     pub model: &'a str,
     pub quality: &'a str,
     pub count: u32,
+    /// Colours the changed region is held to after the call: `RRGGBB`
+    /// colours, or `source` or `source:N` for the commonest N colours of
+    /// the picture edited (64 when N is left out).
+    pub palette: Option<&'a str>,
     /// The owner said to make an approved pose again.
     pub redo: bool,
     /// A picture a call already made, taken in with no call.
@@ -174,7 +180,8 @@ pub(crate) fn mask_picture(mask: &[bool], width: u32, height: u32) -> Rgba {
 /// the reverse of gp's file and of every other provider read for issue
 /// 265, so it is flipped here and nowhere else.
 fn mask_for(model: &str, mask: &[bool], width: u32, height: u32) -> Rgba {
-    let flip = model.starts_with("ideogram");
+    let flip = crate::theme_models::of(model)
+        .is_some_and(|m| m.mask == crate::theme_models::Mask::BlackEdited);
     let sent: Vec<bool> = mask.iter().map(|on| *on != flip).collect();
     mask_picture(&sent, width, height)
 }
@@ -298,6 +305,8 @@ pub(crate) struct Kept {
     pub outline: Option<f64>,
     /// Pixels the model changed outside the mask, put back.
     pub put_back: usize,
+    /// Pixels of the region moved to a palette colour, when one was given.
+    pub snapped: Option<usize>,
 }
 
 /// What every result of one edit shares.
@@ -313,13 +322,19 @@ struct Plan<'a> {
     model: &'a str,
     quality: &'a str,
     each: u32,
+    palette: Option<&'a [[u8; 3]]>,
+    palette_said: &'a str,
     key: &'a str,
     task: &'a str,
 }
 
 /// Pastes a result back through the mask and keeps it as a candidate.
 fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
-    let (pasted, put_back) = paste_back(p.src, result, p.mask)?;
+    let (mut pasted, put_back) = paste_back(p.src, result, p.mask)?;
+    // A model holds no palette: gp snaps the region's colours itself.
+    let snapped = p
+        .palette
+        .map(|pal| crate::theme_models::snap(&mut pasted, pal, Some(p.mask)));
     let tmp = p.run.join("poses").join(format!(
         ".edit-{}-{}.png",
         pose::safe(p.cell),
@@ -351,6 +366,11 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
         format!("{}x{}", p.src.width, p.src.height),
     );
     settings.insert("put_back".to_owned(), put_back.to_string());
+    if let (Some(n), Some(pal)) = (snapped, p.palette) {
+        settings.insert("palette".to_owned(), p.palette_said.to_owned());
+        settings.insert("palette_colours".to_owned(), pal.len().to_string());
+        settings.insert("palette_snapped".to_owned(), n.to_string());
+    }
     let sent = pose::Sent {
         settings,
         references: vec![
@@ -389,6 +409,7 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
         round: c.round,
         outline: c.outline,
         put_back,
+        snapped,
     })
 }
 
@@ -511,8 +532,13 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
     if e.words.trim().is_empty() {
         bail!("--words: say what the region should show");
     }
-    if !(1..=8).contains(&e.count) {
-        bail!("--count {}: 1 to 8", e.count);
+    let most = crate::theme_models::of(e.model).map_or(1, |m| m.results);
+    if !(1..=most).contains(&e.count) {
+        bail!(
+            "--count {}: {} gives 1 to {most} results a call",
+            e.count,
+            e.model
+        );
     }
     if pose::approved(&run, e.cell) && !e.redo {
         bail!(
@@ -523,6 +549,21 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
     let (of, pic) = source(&run, e.cell, e.from)?;
     let src_png = fs::read(&pic)?;
     let src = Rgba::from_png(&src_png).map_err(|x| anyhow!("{}: {x}", pic.display()))?;
+    let palette: Option<Vec<[u8; 3]>> = match e.palette.map(str::trim) {
+        None => None,
+        Some(p) if p == "source" || p.starts_with("source:") => {
+            let n = match p.strip_prefix("source:") {
+                Some(n) => n
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| anyhow!("--palette {p}: source:N with N above 0"))?,
+                None => 64,
+            };
+            Some(crate::theme_models::palette_of(&src, n))
+        }
+        Some(p) => Some(crate::theme_models::palette(p)?),
+    };
     let boxes: Vec<[u32; 4]> = e.boxes.iter().map(|b| box_of(b)).collect::<Result<_>>()?;
     let ground = gp_mcp::layers::ground_of(&run, e.cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
     let mask = match e.mask {
@@ -653,6 +694,8 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         model: e.model,
         quality: e.quality,
         each,
+        palette: palette.as_deref(),
+        palette_said: e.palette.unwrap_or_default(),
         key: &key,
         task: &task,
     };
@@ -663,13 +706,16 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
     }
     for k in &kept {
         text.push_str(&format!(
-            "  round {}: {}{}; {} pixel(s) the model changed outside the region put back\n",
+            "  round {}: {}{}; {} pixel(s) the model changed outside the region put back{}\n",
             k.round,
             pose::sha12(&k.sha256),
             k.outline
                 .map(|o| format!(", outline {o:.2}"))
                 .unwrap_or_default(),
             k.put_back,
+            k.snapped
+                .map(|n| format!("; {n} of the region's pixels moved to the palette"))
+                .unwrap_or_default(),
         ));
     }
     text.push_str(&format!(
@@ -685,6 +731,12 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command's choices are the table's masked models.
+    #[test]
+    fn the_models_offered_are_the_tables_masked_ones() {
+        assert_eq!(MODELS.to_vec(), crate::theme_models::masked());
+    }
 
     /// A picture of magenta ground with a grey figure in the middle and a
     /// hole of ground inside the figure.
@@ -815,6 +867,7 @@ mod tests {
             model: "ideogram_4_6",
             quality: "medium",
             count: 2,
+            palette: None,
             redo: false,
             result: Some(&result),
             task: Some("t-1"),
@@ -848,6 +901,20 @@ mod tests {
         assert_eq!(pic.get(12, 12), [0, 200, 0, 255]);
         assert_eq!(pic.get(20, 12), src.get(20, 12));
         assert_eq!(pic.get(2, 2), src.get(2, 2));
+        // With a palette the region's pixels go to its nearest colour, and
+        // nothing outside the region does.
+        let snapped = Edit {
+            palette: Some("00ff00,ff0000"),
+            ..e.clone()
+        };
+        let o = run_edit(&paths, &snapped, false);
+        let all = pose::candidates(&run, "R01");
+        let c = &all[2];
+        assert_eq!(c.settings["palette"], "00ff00,ff0000", "{}", o.text);
+        assert!(c.settings["palette_snapped"].parse::<usize>().unwrap() > 0);
+        let pic = Rgba::load(&pose::picture(&run, "R01", &c.sha256)).unwrap();
+        assert_eq!(pic.get(12, 12), [0, 255, 0, 255]);
+        assert_eq!(pic.get(20, 12), src.get(20, 12));
         // Approved: refused without the owner's word.
         pose::approve(&run, "R01", Some(&of.sha256)).unwrap();
         let err = super::run(&paths, &e, false, true)

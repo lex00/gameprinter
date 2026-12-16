@@ -598,6 +598,7 @@ pub const TABLE: &[Row] = &[
     // Reads the poses' records and candidates in the home's theme run and
     // the element records in the theme's source folder, and lists what
     // waits for the owner's verdict; writes nothing.
+    r("theme models", J, Read),
     r("theme pending", J, Read),
     // Keeps a verdict the owner gave in chat as a line of verdicts.jsonl
     // in the home's theme run, outside any repo; approves nothing and

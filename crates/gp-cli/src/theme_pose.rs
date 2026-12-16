@@ -103,6 +103,13 @@ pub enum PoseCmd {
         /// How many results the one call asks for, 1 to 8.
         #[arg(long, default_value_t = 2)]
         count: u32,
+        /// Hold the changed region to a palette after the call, since no
+        /// model holds one: `RRGGBB` colours separated by commas, or
+        /// `source` (`source:N`) for the commonest 64 (N) colours of the
+        /// picture edited. Each solid pixel of the region goes to the
+        /// nearest colour.
+        #[arg(long, value_name = "COLOURS")]
+        palette: Option<String>,
         /// The owner said to make this approved pose again.
         #[arg(long)]
         redo: bool,
@@ -1662,6 +1669,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             model,
             quality,
             count,
+            palette,
             redo,
             result,
             task,
@@ -1685,6 +1693,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 model,
                 quality,
                 count: *count,
+                palette: palette.as_deref(),
                 redo: *redo,
                 result: result.as_deref(),
                 task: task.as_deref(),

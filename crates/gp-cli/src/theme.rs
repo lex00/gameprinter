@@ -518,6 +518,12 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_element::ElementCmd,
     },
+    /// The image models gp calls and what each takes (GitHub issue 265):
+    /// whether it changes a region by a mask, how many results a call
+    /// gives, how many references and how long a prompt it takes, its
+    /// qualities, and what paid calls have shown of it. Reads nothing and
+    /// makes no call.
+    Models,
     /// A pose's own settings in a theme's run folder (docs/theme-kit.md, "A
     /// pose's figure box"): where its figure is in its original.
     Pose {
@@ -1004,6 +1010,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
         ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
+        ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Pending {
             cmd:
