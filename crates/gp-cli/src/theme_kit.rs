@@ -1772,6 +1772,14 @@ pub fn kit(
         };
         let mut local = crate::theme_board_kit::local_of(&m, &kit, &seen, lifted.path())?;
         local.board_banks = crate::theme_board::read_banks(&sheet);
+        // Each figure the plays showed as one (GitHub issue 261): a pose
+        // of the model marked, any other added, so the sheets give it a
+        // cell of its own where no one cell draws all its pictures.
+        let together = crate::theme_board_kit::add_together(
+            &m,
+            &mut local.board_figures,
+            &crate::theme_board::read_together(&sheet),
+        );
         let ldir = local_dir(paths, &id);
         if gp_evidence::paths::enclosing_git_work_tree(&ldir).is_some() {
             bail!(
@@ -1828,6 +1836,43 @@ pub fn kit(
             text.push_str(&format!(
                 "\nfigures of {slot}: {} poses to draw whole, {mirrored} of them also cut flipped for the other side",
                 figs.len()
+            ));
+        }
+        // The figures the plays showed as one: each added, and each that
+        // has a cell only by it (other poses' cells draw its pictures, no
+        // one of them all).
+        let marked = together
+            .iter()
+            .filter(|t| t.3 == crate::theme_board_kit::Together::Marked)
+            .count();
+        if !together.is_empty() {
+            text.push_str(&format!(
+                "\nfigures the recorded plays showed as one: {marked} poses of the model marked, {} figures no pose declares added",
+                together.len() - marked
+            ));
+        }
+        let mut drawn: BTreeSet<&str> = BTreeSet::new();
+        for (slot, f) in crate::theme_sheet::figure_plan(Some(&local)).0 {
+            let pics: Vec<&str> = f
+                .parts
+                .iter()
+                .chain(&f.mirrored)
+                .map(|p| p.picture.as_str())
+                .collect();
+            let only_by_it = f.together && pics.iter().all(|p| drawn.contains(p));
+            drawn.extend(pics);
+            if !only_by_it {
+                continue;
+            }
+            let frames = together
+                .iter()
+                .find(|t| t.1.parts == f.parts)
+                .map_or(0, |t| t.2);
+            let parts: Vec<&str> = f.parts.iter().map(|p| p.picture.as_str()).collect();
+            text.push_str(&format!(
+                "\nfigure of {slot} the recorded plays showed as one in {frames} frames that no one cell draws, `{}`: {}; it gets a cell of its own in the sheets (gp theme sheet; gp theme pose codes adds it to a run that has sheets)",
+                f.pose,
+                parts.join(" ")
             ));
         }
         for (slot, pieces) in &local.board_pieces {

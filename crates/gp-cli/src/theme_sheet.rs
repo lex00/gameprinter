@@ -832,7 +832,7 @@ impl Planned<'_> {
 /// own slots then ask for no more. A pose drawn as another flipped is that
 /// one's `mirrored` parts, so it has no cell.
 pub(crate) fn figure_plan(local: Option<&Local>) -> (Vec<(&str, &FigureOf)>, BTreeSet<String>) {
-    let mut cells = Vec::new();
+    let mut cells: Vec<(&str, &FigureOf)> = Vec::new();
     let mut drawn: BTreeSet<String> = BTreeSet::new();
     for (slot, figs) in local.map(|l| &l.board_figures).into_iter().flatten() {
         for f in figs {
@@ -842,7 +842,29 @@ pub(crate) fn figure_plan(local: Option<&Local>) -> (Vec<(&str, &FigureOf)>, BTr
                 .chain(&f.mirrored)
                 .map(|p| &p.picture)
                 .collect();
-            if pics.iter().all(|p| drawn.contains(*p)) {
+            // A figure the plays showed as one (GitHub issue 261) has a
+            // cell though other poses' cells draw each of its pictures,
+            // unless one cell before it draws them all (colour banks
+            // aside): its parts are drawn to meet there, and a fit holds
+            // them to it by `#+ with`.
+            let plain = |o: &FigureOf| -> BTreeSet<String> {
+                o.parts
+                    .iter()
+                    .chain(&o.mirrored)
+                    .map(|p| {
+                        gp_look::board::split_banked(&p.picture)
+                            .map_or(p.picture.as_str(), |(b, _)| b)
+                            .to_owned()
+                    })
+                    .collect()
+            };
+            let skip = if f.together {
+                let mine = plain(f);
+                cells.iter().any(|(_, o)| mine.is_subset(&plain(o)))
+            } else {
+                pics.iter().all(|p| drawn.contains(*p))
+            };
+            if skip {
                 continue;
             }
             drawn.extend(pics.into_iter().cloned());
@@ -2171,6 +2193,7 @@ mod tests {
                             part("sprite-miner-10", 32, true),
                         ],
                         mirrored: Vec::new(),
+                        together: false,
                     },
                     FigureOf {
                         pose: "waving".into(),
@@ -2178,6 +2201,7 @@ mod tests {
                         size: [64, 32],
                         parts: wave.clone(),
                         mirrored: Vec::new(),
+                        together: false,
                     },
                 ],
             )]
@@ -2373,5 +2397,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GitHub issue 261: a pose of the model whose torso is one pose's and
+    /// whose legs are another's (a made-up porter's arm-out pose) gets no
+    /// cell while each picture has one, so its halves are made apart. Once
+    /// the kit marks it `together` (the plays showed it as one) it gets a
+    /// cell of its own; a marked pose whose pictures one cell draws does
+    /// not.
+    #[test]
+    fn a_pose_the_plays_showed_whole_gets_a_cell_though_two_cells_draw_its_pictures() {
+        let part = |p: &str, x: u32, y: u32| FigurePart {
+            picture: p.into(),
+            at: [x, y],
+            flip: false,
+        };
+        let figure = |pose: &str, parts: Vec<FigurePart>| FigureOf {
+            pose: pose.into(),
+            group: String::new(),
+            size: [64, 64],
+            parts,
+            mirrored: Vec::new(),
+            together: false,
+        };
+        let mut local = Local::default();
+        local.board_figures.insert(
+            "entity.porter".into(),
+            vec![
+                figure(
+                    "standing",
+                    vec![
+                        part("sprite-porter-43", 6, 0),
+                        part("sprite-limb-0f", 0, 32),
+                    ],
+                ),
+                figure(
+                    "walking",
+                    vec![
+                        part("sprite-porter-44", 32, 0),
+                        part("sprite-limb-45", 0, 32),
+                        part("sprite-limb-46", 32, 32),
+                    ],
+                ),
+                figure(
+                    "arm out",
+                    vec![
+                        part("sprite-porter-43", 22, 0),
+                        part("sprite-limb-45", 0, 32),
+                        part("sprite-limb-46", 32, 32),
+                    ],
+                ),
+                figure(
+                    "standing again",
+                    vec![
+                        part("sprite-porter-43", 6, 0),
+                        part("sprite-limb-0f", 0, 32),
+                    ],
+                ),
+            ],
+        );
+        let poses = |l: &Local| -> Vec<String> {
+            figure_plan(Some(l))
+                .0
+                .iter()
+                .map(|(_, f)| f.pose.clone())
+                .collect()
+        };
+        assert_eq!(poses(&local), ["standing", "walking"]);
+        for f in local.board_figures.get_mut("entity.porter").unwrap() {
+            f.together = true;
+        }
+        assert_eq!(poses(&local), ["standing", "walking", "arm out"]);
     }
 }

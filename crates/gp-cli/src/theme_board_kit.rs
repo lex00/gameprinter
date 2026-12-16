@@ -699,6 +699,15 @@ pub(crate) struct FigureOf {
     pub parts: Vec<FigurePart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrored: Vec<FigurePart>,
+    /// The recorded plays showed this figure as one (names.toml's
+    /// `[together]`, GitHub issue 261): a pose of the model whose pictures
+    /// they showed together, or one no pose declares, made of parts of the
+    /// model's figures that no one pose has all of. Unless one cell before
+    /// it draws all its pictures, it has a cell of its own though other
+    /// poses' cells draw each of them ([`add_together`],
+    /// `theme_sheet::figure_plan`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub together: bool,
 }
 
 /// A `rows` slot's table from the lift, read once.
@@ -808,6 +817,7 @@ fn figure_instances(
                     size,
                     parts: placed,
                     mirrored: Vec::new(),
+                    together: false,
                 },
             ));
         }
@@ -885,6 +895,239 @@ pub(crate) fn figures_of(m: &Model, lifted: &Path) -> Result<BTreeMap<String, Ve
         out.insert(entity_id(name, &e.core.role, &ids), list);
     }
     Ok(out)
+}
+
+/// By each entity that declares figures (feature `sprite.board.figures`):
+/// the entities its figures take parts of, itself among them.
+pub(crate) fn figure_entities(m: &Model) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for (name, e) in &m.entities {
+        let Some(b) = e
+            .core
+            .board_sprite
+            .as_ref()
+            .filter(|b| !b.figures.is_empty())
+        else {
+            continue;
+        };
+        let mut of: BTreeSet<String> = BTreeSet::from([name.clone()]);
+        for f in &b.figures {
+            of.extend(f.parts.iter().filter_map(|p| p.entity.clone()));
+        }
+        out.insert(name.clone(), of);
+    }
+    out
+}
+
+/// A figure's parts as names.toml's `[together]` keys it: each part's
+/// `PICTURE@X,Y` (`,flipped` after it for a part drawn flipped), the
+/// body's own first, by spaces.
+pub(crate) fn together_key(parts: &[FigurePart]) -> String {
+    parts
+        .iter()
+        .map(FigurePart::piece_arg)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A `[together]` key's parts ([`together_key`]); None for one that
+/// doesn't read.
+pub(crate) fn together_parts(key: &str) -> Option<Vec<FigurePart>> {
+    key.split_whitespace()
+        .map(|w| {
+            let (picture, at) = w.rsplit_once('@')?;
+            let mut it = at.split(',');
+            let x = it.next()?.parse().ok()?;
+            let y = it.next()?.parse().ok()?;
+            let flip = match it.next() {
+                None => false,
+                Some("flipped") => true,
+                Some(_) => return None,
+            };
+            Some(FigurePart {
+                picture: picture.to_owned(),
+                at: [x, y],
+                flip,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|v| v.len() > 1)
+}
+
+/// The figures one frame of the board shows (`gp theme look sheet`, GitHub
+/// issue 261), as [`together_key`]s: for each sprite of an entity that
+/// declares figures (`leads`, [`figure_entities`]), it and each sprite
+/// touching it (within a sprite's size across and down) of the same body
+/// or of another entity its figures take parts of. Each is placed from
+/// their box's top left; a figure whose own sprite the board draws flipped
+/// is given as it stands unflipped, so a figure facing either way is one.
+/// A sprite with nothing beside it is no figure.
+pub(crate) fn together_of(
+    drawn: &[gp_look::board::Drawn],
+    kind_names: &[String],
+    leads: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    let [sw, sh] = SPRITE_SIZE.map(i64::from);
+    let mut out = Vec::new();
+    for (i, d) in drawn.iter().enumerate() {
+        let Some(lead) = kind_names.get(d.kind) else {
+            continue;
+        };
+        let Some(takes) = leads.get(lead) else {
+            continue;
+        };
+        let near = |o: &gp_look::board::Drawn| {
+            (o.rect[0] - d.rect[0]).abs() <= sw && (o.rect[1] - d.rect[1]).abs() <= sh
+        };
+        let mut parts: Vec<(String, i64, i64, bool)> = Vec::new();
+        for (j, o) in drawn.iter().enumerate() {
+            let Some(e) = kind_names.get(o.kind) else {
+                continue;
+            };
+            let with = j == i
+                || (near(o)
+                    && if o.body == d.body {
+                        true
+                    } else {
+                        o.kind != d.kind && takes.contains(e)
+                    });
+            if with {
+                parts.push((
+                    gp_look::board::sprite_name(e, o.code),
+                    o.rect[0],
+                    o.rect[1],
+                    o.flags & 0x10 != 0,
+                ));
+            }
+        }
+        if parts.len() < 2 {
+            continue;
+        }
+        // Turned back when the body's own sprite is drawn flipped.
+        if d.flags & 0x10 != 0 {
+            for p in &mut parts {
+                p.1 = -p.1 - sw;
+                p.3 = !p.3;
+            }
+        }
+        let x0 = parts.iter().map(|p| p.1).min().unwrap_or(0);
+        let y0 = parts.iter().map(|p| p.2).min().unwrap_or(0);
+        let own = parts.remove(
+            parts
+                .iter()
+                .position(|p| p.0 == gp_look::board::sprite_name(lead, d.code))
+                .unwrap_or(0),
+        );
+        parts.sort_by(|a, b| (a.2, a.1, &a.0).cmp(&(b.2, b.1, &b.0)));
+        let placed: Vec<FigurePart> = std::iter::once(own)
+            .chain(parts)
+            .map(|(picture, x, y, flip)| FigurePart {
+                picture,
+                at: [(x - x0) as u32, (y - y0) as u32],
+                flip,
+            })
+            .collect();
+        out.push(together_key(&placed));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A picture's name with no colour bank (`NAME@BANK`'s NAME).
+fn unbanked(picture: &str) -> &str {
+    gp_look::board::split_banked(picture).map_or(picture, |(p, _)| p)
+}
+
+/// What [`add_together`] did with one figure the plays showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Together {
+    /// A pose of the model whose pictures the plays showed as one, marked.
+    Marked,
+    /// A figure no pose declares, added after the model's poses.
+    Added,
+}
+
+/// Marks and adds the figures the recorded plays showed as one (`together`,
+/// names.toml's `[together]` with the frames each showed in; GitHub issue
+/// 261: the board drew a torso of one pose over the legs of another, no
+/// cell held the two, so their pictures were made apart and did not meet).
+/// A pose of the model with the same pictures (colour banks aside) is
+/// marked `together`. Else one whose every part is a picture one of its
+/// body's figures has, and that no one pose (nor the parts it is cut for
+/// flipped) has all the pictures of, is added as a figure of its own,
+/// marked so, as the plays showed it, in its slot after the model's poses;
+/// one a pose draws only part of (a foot hidden for a frame) is that
+/// pose's. Each marked or added one is returned with its slot and frames,
+/// for the kit to say.
+pub(crate) fn add_together(
+    m: &Model,
+    figures: &mut BTreeMap<String, Vec<FigureOf>>,
+    together: &BTreeMap<String, u64>,
+) -> Vec<(String, FigureOf, u64, Together)> {
+    let ids = crate::theme_kit::names_of(m);
+    let slot_of = |entity: &str| {
+        m.entities
+            .get(entity)
+            .map(|e| entity_id(entity, &e.core.role, &ids))
+    };
+    let set = |ps: &[FigurePart]| -> BTreeSet<String> {
+        ps.iter().map(|p| unbanked(&p.picture).to_owned()).collect()
+    };
+    let mut out = Vec::new();
+    for (key, frames) in together {
+        let Some(parts) = together_parts(key) else {
+            continue;
+        };
+        let Some((entity, _)) = parts[0]
+            .picture
+            .strip_prefix("sprite-")
+            .and_then(|r| r.rsplit_once('-'))
+        else {
+            continue;
+        };
+        let Some(slot) = slot_of(entity) else {
+            continue;
+        };
+        let list = figures.entry(slot.clone()).or_default();
+        let mine = set(&parts);
+        let mut marked = false;
+        for f in list.iter_mut() {
+            if set(&f.parts) == mine || set(&f.mirrored) == mine {
+                if !f.together {
+                    f.together = true;
+                    out.push((slot.clone(), f.clone(), *frames, Together::Marked));
+                }
+                marked = true;
+            }
+        }
+        if marked {
+            continue;
+        }
+        let known: BTreeSet<String> = list
+            .iter()
+            .flat_map(|f| set(&f.parts).into_iter().chain(set(&f.mirrored)))
+            .collect();
+        let covered = list
+            .iter()
+            .any(|f| mine.is_subset(&set(&f.parts)) || mine.is_subset(&set(&f.mirrored)));
+        if covered || !mine.is_subset(&known) {
+            continue;
+        }
+        let w = parts.iter().map(|p| p.at[0]).max().unwrap_or(0) + SPRITE_SIZE[0];
+        let h = parts.iter().map(|p| p.at[1]).max().unwrap_or(0) + SPRITE_SIZE[1];
+        let f = FigureOf {
+            pose: "seen together in the recorded plays".to_owned(),
+            group: String::new(),
+            size: [w, h],
+            parts,
+            mirrored: Vec::new(),
+            together: true,
+        };
+        list.push(f.clone());
+        out.push((slot, f, *frames, Together::Added));
+    }
+    out
 }
 
 /// The local part of a board-drawn game's kit: from the names its recorded
@@ -1242,6 +1485,7 @@ pub(crate) fn figures_by_bank(
                         size: f.size,
                         parts: f.parts.iter().map(|p| in_bank(p, b)).collect(),
                         mirrored: f.mirrored.iter().map(|p| in_bank(p, b)).collect(),
+                        together: f.together,
                     });
                 }
             }
@@ -4949,6 +5193,7 @@ screen = "stage"
                 },
             ],
             mirrored: Vec::new(),
+            together: false,
         };
         let figs = figures_by_bank([("entity.player".to_owned(), vec![fig])].into(), &seen);
         let figs = &figs["entity.player"];
@@ -5131,5 +5376,155 @@ poses = [{ name = "tray", rows = "lights", column = 4, row = 1 }]"#,
             err.contains("figures[1]") && err.contains("same size"),
             "{err}"
         );
+    }
+
+    /// GitHub issue 261: a frame that shows one body's sprite of one pose
+    /// with parts of another pose (a made-up porter's legs of room 1 under
+    /// the head of room 2) is a figure no pose of the model draws. The
+    /// sheet's frames record it as one, facing either way alike; the kit
+    /// adds it as a figure `together`, not one a pose draws all or some of
+    /// nor one with a part no figure has; the sheet gives it a cell though
+    /// every picture of it is another pose's; and a fit holds each of its
+    /// parts to the other by `#+ with`, so its picture is drawn only there.
+    #[test]
+    fn a_figure_the_plays_show_from_two_poses_gets_a_cell_of_its_own() {
+        use crate::theme_board_kit::FigurePart;
+        use gp_look::board::Drawn;
+        let d = tempfile::tempdir().unwrap();
+        board_lift(d.path());
+        let m = Model::parse(&figure_model()).unwrap();
+        let kinds: Vec<String> = ["player", "head", "tray", "pot"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let leads = figure_entities(&m);
+        assert_eq!(
+            leads["player"].iter().collect::<Vec<_>>(),
+            ["head", "player", "tray"]
+        );
+        let sprite = |body: usize, kind: usize, x: i64, y: i64, code: u16, flags: u8| Drawn {
+            body,
+            extra: None,
+            kind,
+            entry: body,
+            rect: [x, y, 32, 32],
+            code,
+            flags,
+        };
+        // Room 1's legs (08) under room 2's head (30); a pot beside them
+        // is no part of any figure, and a head far off is another's.
+        let frame = |flags: u8| {
+            vec![
+                sprite(0, 0, 100, 132, 0x08, flags),
+                sprite(1, 1, 100, 100, 0x30, flags),
+                sprite(2, 3, 110, 120, 0x05, 0),
+                sprite(3, 1, 300, 300, 0x21, 0),
+            ]
+        };
+        let want = "sprite-player-08@0,32 sprite-head-30@0,0";
+        assert_eq!(together_of(&frame(0), &kinds, &leads), [want]);
+        assert_eq!(
+            together_of(&frame(0x10), &kinds, &leads),
+            [want],
+            "facing the other way it is the same figure"
+        );
+        // As names.toml keeps it, beside a figure a pose draws whole, one
+        // it draws some of, and one with a part no figure has.
+        let names = format!(
+            "[seen]\n\"sprite-player-08\" = 3\n\n[together]\n\"{want}\" = 12\n\"sprite-player-08@0,32 sprite-head-21@0,0 sprite-tray-09@32,16\" = 40\n\"sprite-player-08@0,32 sprite-head-21@0,0\" = 4\n\"sprite-player-08@0,32 sprite-tray-77@32,0\" = 2\n"
+        );
+        let together = crate::theme_board::together_in(&names);
+        assert_eq!(together.len(), 4);
+        let kit = crate::theme_kit::kit_of(&m, "cab");
+        let mut local = local_of(&m, &kit, &BTreeMap::new(), d.path()).unwrap();
+        let before = local.board_figures["entity.player"].len();
+        let added = add_together(&m, &mut local.board_figures, &together);
+        let part = |p: &str, x: u32, y: u32| FigurePart {
+            picture: p.to_owned(),
+            at: [x, y],
+            flip: false,
+        };
+        // `walking` and `resting` are poses the plays showed whole: marked.
+        // The legs under room 2's head are added; the legs beside a tray
+        // no figure has are not.
+        let how: Vec<(&str, &Together)> = added.iter().map(|a| (a.1.pose.as_str(), &a.3)).collect();
+        assert_eq!(
+            how,
+            [
+                ("resting", &Together::Marked),
+                ("walking", &Together::Marked),
+                ("seen together in the recorded plays", &Together::Added),
+            ],
+            "{added:?}"
+        );
+        let (slot, f, frames, _) = &added[2];
+        assert_eq!(
+            (slot.as_str(), *frames, f.together, f.size),
+            ("entity.player", 12, true, [32, 64])
+        );
+        assert_eq!(
+            f.parts,
+            [
+                part("sprite-player-08", 0, 32),
+                part("sprite-head-30", 0, 0)
+            ]
+        );
+        assert_eq!(local.board_figures["entity.player"].len(), before + 1);
+        // A second kit adds and marks nothing more.
+        assert!(add_together(&m, &mut local.board_figures, &together).is_empty());
+        // local.json keeps the marks.
+        let json = serde_json::to_string(&local.board_figures["entity.player"]).unwrap();
+        assert_eq!(json.matches("\"together\":true").count(), 3, "{json}");
+        // The sheet: the four cells of the model's poses, then this one,
+        // though `walking` and room 2 draw both its pictures; none for
+        // `resting`, marked or not, whose pictures one cell, `walking`,
+        // draws together.
+        let (cells, _) = crate::theme_sheet::figure_plan(Some(&local));
+        assert_eq!(cells.len(), 5);
+        assert!(cells.iter().all(|(_, f)| f.pose != "resting"));
+        assert!(cells[4].1.together);
+        assert_eq!(cells[4].1.parts, f.parts);
+        // The fit: each of its parts another pose's cell owns is held to
+        // this figure's other part, which that cell has not.
+        let cell = |name: &str, parts: Vec<FigurePart>| crate::theme_sheet::SheetCell {
+            cell: name.into(),
+            slot: "entity.player".into(),
+            label: "porter".into(),
+            frames: Vec::new(),
+            frame_names: Vec::new(),
+            rect: [0, 0, 300, 200],
+            body: [10, 20, 256, 128],
+            size: [64, 64],
+            anchor: String::new(),
+            baseline: 148,
+            pose: "walking".into(),
+            keep: None,
+            pictures: Vec::new(),
+            parts,
+            mirrored: Vec::new(),
+            member: None,
+            unworded: false,
+            only: Vec::new(),
+        };
+        let sheet: Vec<crate::theme_sheet::SheetCell> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, (_, f))| cell(&format!("A{:02}", i + 1), f.parts.clone()))
+            .collect();
+        let refs: Vec<&crate::theme_sheet::SheetCell> = sheet.iter().collect();
+        let owners = crate::theme_fit_large::picture_owners(&refs);
+        let mine = &sheet[4];
+        for (p, held) in [
+            ("sprite-player-08", "sprite-head-30"),
+            ("sprite-head-30", "sprite-player-08"),
+        ] {
+            let owner = &owners[p][0];
+            assert_ne!(owner, &mine.cell, "{p} is another pose's first");
+            assert_eq!(
+                crate::theme_fit_large::held_beside(mine, owner, &refs, p),
+                [held],
+                "{p} held to {held}"
+            );
+        }
     }
 }

@@ -82,6 +82,29 @@ pub(crate) fn read_seen(dir: &Path) -> Option<BTreeMap<String, u64>> {
     seen_of(&fs::read_to_string(dir.join(SEEN_FILE)).ok()?)
 }
 
+/// The figures a sheet recorded the frames showing as one (names.toml's
+/// `[together]`, [`crate::theme_board_kit::together_of`]), with the frames
+/// each showed in; none from a sheet written before it counted them.
+pub(crate) fn read_together(dir: &Path) -> BTreeMap<String, u64> {
+    fs::read_to_string(dir.join(SEEN_FILE))
+        .ok()
+        .map(|t| together_in(&t))
+        .unwrap_or_default()
+}
+
+/// [`read_together`] of a names.toml's text.
+pub(crate) fn together_in(text: &str) -> BTreeMap<String, u64> {
+    let Ok(t) = text.parse::<toml::Table>() else {
+        return BTreeMap::new();
+    };
+    t.get("together")
+        .and_then(|v| v.as_table())
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), u64::try_from(v.as_integer()?).ok()?)))
+        .collect()
+}
+
 /// [`read_seen`] of a names.toml's text.
 pub(crate) fn seen_of(text: &str) -> Option<BTreeMap<String, u64>> {
     let t: toml::Table = text.parse().ok()?;
@@ -458,6 +481,10 @@ pub(crate) fn sheet(
     // how-to-play) is drawn in the one it shows in most.
     let mut often: BTreeMap<String, BTreeMap<(usize, u8), u64>> = BTreeMap::new();
     let mut screens: BTreeMap<String, Rgba> = BTreeMap::new();
+    // Each figure a frame showed as one (GitHub issue 261), by its parts
+    // and their places, with the frames it showed in.
+    let leads = crate::theme_board_kit::figure_entities(&model);
+    let mut together: BTreeMap<String, u64> = BTreeMap::new();
     let runs = plays(&game_dir)?;
     if runs.is_empty() {
         bail!(
@@ -516,6 +543,9 @@ pub(crate) fn sheet(
                 continue;
             };
             frames += 1;
+            for k in crate::theme_board_kit::together_of(&pic.drawn, &kind_names, &leads) {
+                *together.entry(k).or_default() += 1;
+            }
             let mut names: Vec<String> = Vec::new();
             for d in &pic.drawn {
                 // The code's name, and its name in the colour bank this
@@ -603,6 +633,15 @@ pub(crate) fn sheet(
             let _ = writeln!(toml_text, "\"{n}\" = true");
         }
     }
+    // Each figure the frames showed as one: a body's sprite and the parts
+    // of its figures beside it, `PICTURE@X,Y` each (`gp theme kit` gives
+    // one no pose of the model draws a cell of its own).
+    if !together.is_empty() {
+        toml_text.push_str("\n[together]\n");
+        for (k, c) in &together {
+            let _ = writeln!(toml_text, "\"{k}\" = {c}");
+        }
+    }
     fs::write(out.join(SEEN_FILE), toml_text)?;
     let mut written = vec![SEEN_FILE.to_owned()];
     for (s, img) in &screens {
@@ -682,6 +721,7 @@ pub(crate) fn sheet(
             "frames": frames,
             "files": written,
             "seen": seen,
+            "together": together,
         }),
         text,
     ))

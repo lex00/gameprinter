@@ -491,7 +491,12 @@ pub fn part_figures(
 /// own `#+ with` rules names), and only when none does with the nearest
 /// touching body. So a part is taken for the figure its rule is written
 /// for while another body passes nearer to it (GitHub issue 262: a kicked
-/// mug falling past a bartender's legs took them from his torso).
+/// mug falling past a bartender's legs took them from his torso). Parts
+/// touching each other that one's rules name the other of, where no body
+/// that is no part fits them, are one figure, numbered by its first body:
+/// a figure whose every sprite a cell of its own draws under `#+ with`
+/// lines (GitHub issue 261: a torso held to the legs of another pose and
+/// the legs to it).
 #[must_use]
 pub fn part_figures_by(
     names_of: &[Vec<String>],
@@ -505,18 +510,70 @@ pub fn part_figures_by(
         .zip(boxes)
         .map(|(names, at)| names.len() == 1 && at.len() == 1 && held(&names[0]))
         .collect();
-    (0..names_of.len())
+    let touch = |b: usize, o: usize| {
+        let [x, y] = boxes[b][0];
+        boxes[o]
+            .iter()
+            .filter(|q| (q[0] - x).abs() <= sw && (q[1] - y).abs() <= sh)
+            .map(|q| (q[0] - x).pow(2) + (q[1] - y).pow(2))
+            .min()
+    };
+    let n = names_of.len();
+    // Each part's nearest touching body that is no part and that its own
+    // with rules name a picture of.
+    let fitting: Vec<Option<usize>> = (0..n)
+        .map(|b| {
+            if !part[b] {
+                return None;
+            }
+            (0..n)
+                .filter(|&o| o != b && !part[o] && fits(b, o))
+                .filter_map(|o| touch(b, o).map(|d| (d, o)))
+                .min()
+                .map(|(_, o)| o)
+        })
+        .collect();
+    // Parts touching each other whose with rules name each other's
+    // pictures are one figure, where no body that is no part holds them
+    // (a figure whose every sprite a cell of its own draws under `#+ with`
+    // lines: a torso held to its legs and the legs to the torso, GitHub
+    // issue 261): by the group's first body.
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for b in (0..n).filter(|&b| part[b]) {
+        for o in (0..n).filter(|&o| o != b && part[o]) {
+            if (fits(b, o) || fits(o, b)) && touch(b, o).is_some() {
+                let (rb, ro) = (root(&mut group, b), root(&mut group, o));
+                group[rb.max(ro)] = rb.min(ro);
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..n).map(|i| root(&mut group, i)).collect();
+    (0..n)
         .map(|b| {
             if !part[b] {
                 return b;
             }
-            let [x, y] = boxes[b][0];
-            (0..boxes.len())
+            if let Some(o) = fitting[b] {
+                return o;
+            }
+            let mates: Vec<usize> = (0..n)
+                .filter(|&o| o != b && part[o] && roots[o] == roots[b])
+                .collect();
+            if !mates.is_empty() {
+                return mates.iter().find_map(|&o| fitting[o]).unwrap_or(roots[b]);
+            }
+            (0..n)
                 .filter(|&o| o != b && !part[o])
-                .flat_map(|o| boxes[o].iter().map(move |q| (o, q)))
-                .filter(|(_, q)| (q[0] - x).abs() <= sw && (q[1] - y).abs() <= sh)
-                .min_by_key(|(o, q)| (!fits(b, *o), (q[0] - x).pow(2) + (q[1] - y).pow(2), *o))
-                .map_or(b, |(o, _)| o)
+                .filter_map(|o| touch(b, o).map(|d| (d, o)))
+                .min()
+                .map_or(b, |(_, o)| o)
         })
         .collect()
 }
@@ -6031,6 +6088,66 @@ asset = "stage2"
         let fits =
             |b: usize, o: usize| named[names_of[b][0].as_str()].contains(names_of[o][0].as_str());
         assert_eq!(part_figures_by(&names_of, &boxes, &held, &fits), [0, 0, 2]);
+    }
+
+    /// GitHub issue 261: a figure whose every sprite is held by `#+ with`
+    /// (a made-up hero's torso held to his legs and the legs to the torso,
+    /// as a fit writes them for a cell whose pictures other cells own) is
+    /// one figure: both with rules hold, with a pot falling nearer the legs
+    /// and with none, and the plain pictures draw each part apart.
+    #[test]
+    fn parts_held_to_each_other_are_one_figure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = "gp-art 1\nscale 2\n\
+            pic sprite-player-02 torso-plain.png 32 32 0 0\n\
+            pic sprite-player-03 pot.png 32 32 0 0\n\
+            pic sprite-player-01 legs-plain.png 32 32 0 0\n\
+            #+ with sprite-player-01 pic sprite-player-02 torso.png 32 32 0 0\n\
+            #+ with sprite-player-02 pic sprite-player-01 legs.png 32 32 0 0\n";
+        let body = |x: i64, y: i64, code: i64| gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(x),
+            y: gp_sim::Fx::from_int(y),
+            alive: true,
+            ext: [0, code << 8 | 0x03, 0, 0],
+            ..Default::default()
+        };
+        let files = |bodies: Vec<gp_sim::world::Body>| {
+            let n = bodies.len();
+            let w = World {
+                bodies,
+                ..World::default()
+            };
+            let mut theme = art.theme(rules).unwrap();
+            let t = art
+                .themed(&mut theme, &w, &vec![true; n], &vec![u32::MAX; n])
+                .unwrap();
+            let mut v: Vec<String> = t
+                .frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(k) => Some(theme.art.files[k as usize].clone()),
+                    _ => None,
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            files(vec![body(53, 191, 2), body(53, 183, 1)]),
+            ["legs.png", "torso.png"]
+        );
+        assert_eq!(
+            files(vec![body(53, 191, 2), body(53, 183, 1), body(53, 176, 3)]),
+            ["legs.png", "pot.png", "torso.png"],
+            "a pot nearer the legs takes neither"
+        );
+        assert_eq!(
+            files(vec![body(53, 191, 2), body(140, 183, 1)]),
+            ["legs-plain.png", "torso-plain.png"],
+            "apart, each is its own"
+        );
     }
 
     #[test]

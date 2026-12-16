@@ -275,4 +275,52 @@ mod tests {
         let again = plan(&run, &from, &slots).unwrap();
         assert!(again.text.is_none() && again.added.is_empty());
     }
+
+    /// GitHub issue 261: a figure the plays show from parts of two poses
+    /// (its cell's parts each another figure cell's) is a cell the run
+    /// lacks, and is added; the poses' own cells are not.
+    #[test]
+    fn a_figure_of_two_poses_parts_is_added_though_each_picture_has_a_cell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = tmp.path().join("run");
+        let from = tmp.path().join("fresh");
+        let figure = |name: &str, parts: &[(&str, [u32; 2])]| {
+            json!({"cell": name, "slot": "entity.porter", "pose": format!("pose {name}"),
+                "parts": parts.iter().map(|(p, at)| json!({"picture": p, "at": at})).collect::<Vec<_>>()})
+        };
+        let standing = figure(
+            "A01",
+            &[("sprite-porter-43", [0, 0]), ("sprite-limb-0f", [0, 32])],
+        );
+        let walking = figure(
+            "A02",
+            &[
+                ("sprite-porter-50", [32, 0]),
+                ("sprite-limb-45", [0, 32]),
+                ("sprite-limb-46", [32, 32]),
+            ],
+        );
+        sheets(
+            &run.join("sheets"),
+            &json!({"sheets": [{"id": "sheet-01", "image": "sheet-01.png", "cells": [standing, walking]}]}),
+        );
+        let kick = figure(
+            "A03",
+            &[
+                ("sprite-porter-43", [22, 0]),
+                ("sprite-limb-45", [0, 32]),
+                ("sprite-limb-46", [32, 32]),
+            ],
+        );
+        sheets(
+            &from,
+            &json!({"sheets": [{"id": "sheet-01", "image": "sheet-01.png", "cells": [standing, walking, kick]}]}),
+        );
+        let p = plan(&run, &from, &[]).unwrap();
+        assert_eq!(p.added.len(), 1, "{:?}", p.added);
+        assert_eq!(
+            (p.added[0].cell.as_str(), p.added[0].of.as_str()),
+            ("B03", "A03")
+        );
+    }
 }
