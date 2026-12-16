@@ -1002,7 +1002,11 @@ pub(crate) fn generate(
                     .collect(),
                 out: run.join("elements").join(id).join(format!("r{round}.png")),
                 paste: None,
-                credits,
+                // Each reference a call sends is charged too, as a pose's
+                // call is priced (seedream5.5: on 2026-12-15 two items'
+                // dry runs said 2 credits and their calls were charged 4
+                // and 3, with two references and one).
+                credits: credits + rw::reference_credits(model, found.len()),
                 slots: Vec::new(),
                 cells: Vec::new(),
             });
@@ -2378,7 +2382,7 @@ pub(crate) mod tests {
             "steps: key, cut, fit_box, pad -> art/barrel.png\n",
             "element:barrel#r1 ",
             "seedream5.5",
-            "1 call to make, 2 credits ($0.02).",
+            "1 call to make, 3 credits ($0.03).",
             "dry run: no call made\n",
         ] {
             assert!(o.text.contains(want), "{want}\nin\n{}", o.text);
@@ -2415,7 +2419,7 @@ pub(crate) mod tests {
         let c = &all[0];
         let sha = element::sha_of(&sent);
         assert_eq!((c.sha256.as_str(), c.round), (sha.as_str(), 1));
-        assert_eq!((c.model.as_str(), c.credits), ("seedream5.5", 2));
+        assert_eq!((c.model.as_str(), c.credits), ("seedream5.5", 3));
         assert_eq!(c.prompt, prompt());
         assert_eq!(c.settings["size"], "200x200");
         assert!(rw::ratios("seedream5.5").contains(&c.settings["ratio"].as_str()));
@@ -2462,7 +2466,7 @@ pub(crate) mod tests {
         let l = candidates(&f, "barrel", false, false).unwrap();
         assert!(
             l.text
-                .starts_with("barrel: 1 candidate\n  r1  seedream5.5  2 credits  "),
+                .starts_with("barrel: 1 candidate\n  r1  seedream5.5  3 credits  "),
             "{}",
             l.text
         );
@@ -3149,7 +3153,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (f, report, wide) = three(d.path());
         let line = format!(
-            "  r{}  seedream5.5  2 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2\n{HINT}",
+            "  r{}  seedream5.5  3 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+16 size +0,-16, iou 0.333  UNDER: iou 0.333 is under min_iou 0.800; its box moved or changed by 16 pixels, over max_box_shift 2\n{HINT}",
             wide.round,
             short(&wide.sha256)
         );
@@ -3282,7 +3286,7 @@ pub(crate) mod tests {
         let sha = element::sha_of(&holed());
         let with_hole = all.iter().find(|c| c.sha256 == sha).unwrap();
         let line = format!(
-            "  r{}  seedream5.5  2 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n{LEFT}",
+            "  r{}  seedream5.5  3 credits  {}  picture kept  built art/barrel.png 32x32  fit art/barrel.png: box +0,+0 size +0,+0, iou 1.000\n{LEFT}",
             with_hole.round,
             short(&sha)
         );
