@@ -325,6 +325,31 @@ async function apiText(path) {
 /** Says a clip waits for the page's server, away moving onto a new build. */
 const clipAway = (w) => note(`The page's server is away, moving onto a new build most likely: the clip waits for it (${Math.round(w / 1000)} s).`, 3000);
 
+// The model beside a clip taken with a lead: run on its own by
+// mechanic/clip-model.test.mjs, between the markers.
+// <clip-model>
+/** Where the model starts beside clip `c` ({start, frames, lead, upTo}):
+ * the original's frame it is made from (`frame`), the clip's frame that is
+ * (`from`), and the steps the original took before it (`before`). A clip
+ * taken from `lead` frames before its own start (&lead=N, GP_LEAD=N) plays
+ * those frames on the original alone: the model starts at the clip's own
+ * start, the frame gp clip score starts it from, and stands there until
+ * the clip reaches it. It was made from the original at the lead's first
+ * frame, which no score checks; on a level's end the state made there
+ * missed what ends the level, and the model stood on the level's screen
+ * all the clip while the original went on to the bonus round. */
+function clipModel(c) {
+  const from = Math.max(0, Math.min((c.frames ?? 1) - 1, c.lead ?? 0));
+  const before = from > 0 ? c.upTo[from - 1] ?? 0 : 0;
+  return { frame: c.start + from, from, before };
+}
+/** The model's step at the clip's frame `f`: 0 till the clip reaches the
+ * model's start, then the steps the original took since. */
+function modelStepAt(c, f) {
+  return Math.max(0, (c.upTo[f] ?? 0) - clipModel(c).before);
+}
+// </clip-model>
+
 // The model's start through a server that moves onto a new build: run on
 // its own by mechanic/reach.test.mjs, between the markers.
 // <reach>
@@ -838,16 +863,18 @@ async function startModelAtClip(mine) {
   try {
     // Both may be sent twice: through a server moving onto a new build.
     c.path ??= await reach(() => sendPath(c.log));
-    const r = await reach(() => api("api/rebuild/start", { path: c.path, frame: c.start, ...(model.ask ? { ask: model.ask } : {}) }));
+    // A lead's frames play on the original only (clipModel).
+    const m = clipModel(c);
+    const r = await reach(() => api("api/rebuild/start", { path: c.path, frame: m.frame, ...(model.ask ? { ask: model.ask } : {}) }));
     if (mine !== model.token || clip !== c) return;
-    const text = "gp-frames 1\n" + c.polled.map(framesLine).join("\n") + "\n";
+    const text = "gp-frames 1\n" + c.polled.slice(m.before).map(framesLine).join("\n") + "\n";
     let given;
     if (c.draws) {
-      const n = { base: r.original_frame ?? c.start, lags: 0, lines: [] };
-      for (const [f, polled] of c.frameDraws) drawLines(n, f, polled, c.draws.get(f) ?? []);
+      const n = { base: r.original_frame ?? m.frame, lags: 0, lines: [] };
+      for (const [f, polled] of c.frameDraws.slice(m.from)) drawLines(n, f, polled, c.draws.get(f) ?? []);
       given = { base: n.base, lines: c.soft + n.lines.join("") };
     }
-    modelPost({ gp: "load-state", state: r.state, text, frame: c.upTo[c.f] ?? 0, draws: given });
+    modelPost({ gp: "load-state", state: r.state, text, frame: modelStepAt(c, c.f), draws: given });
     model.on = true;
   } catch (e) {
     if (mine !== model.token || clip !== c) return;
@@ -1025,7 +1052,7 @@ async function openWorkClip(id, lo, hi, name, lead = 0) {
   // as its play reaches back, so a sound that begins just before the
   // clip's first frame is heard. Frames then count from the earlier start.
   const early = Math.max(0, Math.min(meta.start ?? 0, Math.round(Number(lead) || 0)));
-  await showClipLog({ key: `work/${id}`, n: null, mechanic: null, work: id, name: name ?? `THE CLIP YOUR AGENT REFINES: ${id.toUpperCase()}`, says: `corpus clip ${id}`, note: meta.name ?? "", start: (meta.start ?? 0) - early, frames: meta.frames + early, log: meta.log, draws: meta.draws ?? null, drawSites: meta.draw_sites ?? null }, lo);
+  await showClipLog({ key: `work/${id}`, n: null, mechanic: null, work: id, name: name ?? `THE CLIP YOUR AGENT REFINES: ${id.toUpperCase()}`, says: `corpus clip ${id}`, note: meta.name ?? "", start: (meta.start ?? 0) - early, frames: meta.frames + early, lead: early, log: meta.log, draws: meta.draws ?? null, drawSites: meta.draw_sites ?? null }, lo);
   // A window past the clip's end stops at its last frame. The clip shows
   // while its model loads (showClipLog awaits loadModel), so the person may
   // have stood it already (a sprite run clicked): it stays where they put
@@ -1219,7 +1246,7 @@ async function showClipLog(c, f) {
   clip = {
     // held: the person stood it at a frame (holdClip); nothing that started
     // before sets it playing again.
-    key: c.key, n, mechanic, work: c.work, loop: null, held: false, note: c.note, start, frames: length, log, pads, polled, upTo, snaps, f: 0, pos: length, playing: false, path: null,
+    key: c.key, n, mechanic, work: c.work, loop: null, held: false, note: c.note, start, frames: length, lead: c.lead ?? 0, log, pads, polled, upTo, snaps, f: 0, pos: length, playing: false, path: null,
     draws: clipDraws, frameDraws, soft: c.draws ? softOf(c.draws) : softLines(sites),
   };
   spriteRunsFor();
@@ -1250,7 +1277,7 @@ function seekClip(f, quiet) {
   while (c.pos < want) { player.step(1, c.pads[c.pos]); c.pos++; }
   c.f = f;
   putOriginal(1);
-  if (model.on) modelPost({ gp: "seek", frame: c.upTo[f] ?? 0 });
+  if (model.on) modelPost({ gp: "seek", frame: modelStepAt(c, f) });
   $("clip-scrub").value = String(f);
   $("clip-at").textContent = `frame ${f} of ${c.frames - 1}`;
   if (!quiet) report();
@@ -3565,7 +3592,7 @@ function report() {
     // on, or that throws, is read here (gp-mcp's screen.rs says it in words).
     model_step: model.at,
     model_steps: model.of,
-    model_asked: clip && model.on ? clip.upTo[clip.f] ?? 0 : null,
+    model_asked: clip && model.on ? modelStepAt(clip, clip.f) : null,
     model_error: model.error,
   };
   void api("api/screen", v).catch(() => undefined);

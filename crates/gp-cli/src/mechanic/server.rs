@@ -9010,6 +9010,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// The model beside a clip taken with a lead
+    /// (mechanic/clip-model.test.mjs): it starts at the clip's own start,
+    /// where gp clip score starts it, and stands there through the lead.
+    /// Skipped where there is no node.
+    #[test]
+    fn a_clips_lead_plays_on_the_original_alone() {
+        let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/clip-model.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
     /// With no mechanic named, the one open last, else the first row not
     /// done.
     #[test]
