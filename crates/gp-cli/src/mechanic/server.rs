@@ -5116,8 +5116,13 @@ fn screen_state(s: &Server) -> Result<Response> {
         .into_iter()
         .map(|(id, t)| (id, json!(t)))
         .collect();
+    // The page's staged copies of the game's themes behind the games
+    // checkout: each with no work of its own staged again (its stamp in
+    // `themes` then changes and the page draws the checkout's theme), the
+    // rest named with the command that stages them (GitHub issue 264).
+    let behind = crate::theme_look::restage::follow_checkout_now_and_then(&s.paths, &s.game);
     Ok(Response::json(
-        &json!({"ask": ask, "shown": shown, "work": work, "themes": themes}),
+        &json!({"ask": ask, "shown": shown, "work": work, "themes": themes, "themes_behind": behind}),
     ))
 }
 

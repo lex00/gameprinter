@@ -469,6 +469,264 @@ pub(crate) fn restage_copy(
     Ok(Outcome::ok(json, text))
 }
 
+/// A copy on the page staged as shipped from a games checkout's theme that
+/// has commits since (GitHub issue 264): the page draws the copy before
+/// the game's own `GAME/themes/ID`, and only the runner's restage after a
+/// gate card's landing ever staged it again, so with changes landing by
+/// plain commits it stayed as it was staged.
+#[derive(Debug)]
+pub(crate) struct Behind {
+    /// The theme's id on the page.
+    pub id: String,
+    /// The game it is of.
+    pub game: String,
+    /// `GAME/themes/ID` in the games checkout, the folder it was staged from.
+    pub src: PathBuf,
+    /// The checkout's commit it was staged at (`.staged.json`'s `commit`).
+    pub staged: String,
+    /// The commits since then that change the theme's folder.
+    pub since: usize,
+    /// The copy's files below `theme/` that differ from the staged commit's:
+    /// the person's own work (or a waiting approval's) the checkout lacks.
+    pub own: Vec<String>,
+}
+
+impl Behind {
+    /// The command that stages it again by hand.
+    pub(crate) fn command(&self) -> String {
+        format!(
+            "gp theme look stage {} --game {} --as-shipped",
+            self.src.display(),
+            self.game
+        )
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({"id": self.id, "game": self.game, "src": self.src, "staged": self.staged,
+            "since": self.since, "own": self.own, "command": self.command()})
+    }
+
+    /// In words, for `gp loop health` and the page.
+    pub(crate) fn words(&self) -> String {
+        let short = &self.staged[..self.staged.len().min(10)];
+        let what = if self.own.is_empty() {
+            "It holds no work of its own: gp serve stages it again by itself while its screen page is open, or".to_owned()
+        } else {
+            format!(
+                "It holds work of its own the checkout lacks ({}{}), so nothing stages it again by itself: commit that work to the checkout, or, to take the checkout's theme in its place and lose that work,",
+                self.own
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if self.own.len() > 5 {
+                    format!(" and {} more", self.own.len() - 5)
+                } else {
+                    String::new()
+                },
+            )
+        };
+        format!(
+            "The page's staged copy of {}'s theme {} (staged at {short}) is behind {}: {} commit{} since change it, and the page plays the copy. {what} run `{}`",
+            self.game,
+            self.id,
+            self.src.display(),
+            self.since,
+            if self.since == 1 { "" } else { "s" },
+            self.command()
+        )
+    }
+}
+
+/// The page's copies staged as shipped (of `game`, or of every game) whose
+/// games checkout theme has commits since they were staged. A copy whose
+/// stage kept no commit, or whose commit its checkout doesn't have, can't
+/// be told and is left out.
+pub(crate) fn behind(paths: &Paths, game: Option<&str>) -> Vec<Behind> {
+    let root = journeys::themes_root(&paths.home);
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(&root) else {
+        return out;
+    };
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for copy in dirs {
+        let Some(id) = copy.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if id.starts_with('.') || !copy.join("theme").is_dir() {
+            continue;
+        }
+        let Some(mark) = fs::read(copy.join(MARK))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            continue;
+        };
+        let of = mark["game"].as_str().unwrap_or("");
+        if mark["as_shipped"] != json!(true) || game.is_some_and(|g| g != of) {
+            continue;
+        }
+        let (Some(staged), Some(src)) = (mark["commit"].as_str(), mark["from"].as_str()) else {
+            continue;
+        };
+        let src = PathBuf::from(src);
+        if !src.join("theme").is_dir() {
+            continue;
+        }
+        let Some(since) = git_out(
+            &src,
+            &["rev-list", "--count", &format!("{staged}..HEAD"), "--", "."],
+        )
+        .and_then(|o| String::from_utf8_lossy(&o).trim().parse::<usize>().ok()) else {
+            continue;
+        };
+        if since == 0 {
+            continue;
+        }
+        let own = own_since(&src, staged, &copy.join("theme")).unwrap_or_else(|| vec!["?".into()]);
+        out.push(Behind {
+            id,
+            game: of.to_owned(),
+            src,
+            staged: staged.to_owned(),
+            since,
+            own,
+        });
+    }
+    out
+}
+
+/// The files below `copy` (a staged copy's `theme/`) that differ from
+/// `theme/` of `src` at commit `base`, look.txt aside (a stage sets its
+/// id): new, gone or changed. None when git can't say.
+fn own_since(src: &Path, base: &str, copy: &Path) -> Option<Vec<String>> {
+    use std::io::{Read as _, Write as _};
+    let listed = git_out(src, &["ls-tree", "-r", base, "--", "theme"])?;
+    // `MODE blob OID\ttheme/FILE`, the file below theme/ with its blob.
+    let blobs: BTreeMap<String, String> = String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|l| {
+            let (head, path) = l.split_once('\t')?;
+            let mut w = head.split_whitespace();
+            let (_, kind, oid) = (w.next()?, w.next()?, w.next()?);
+            let f = path.strip_prefix("theme/")?;
+            (kind == "blob").then(|| (f.to_owned(), oid.to_owned()))
+        })
+        .collect();
+    // The blobs' bytes in one `git cat-file --batch`, written from a
+    // thread of its own so a long answer never stops the asking.
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(src)
+        .args(["cat-file", "--batch"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let ask: String = blobs.values().map(|o| format!("{o}\n")).collect();
+    let mut stdin = child.stdin.take()?;
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(ask.as_bytes());
+    });
+    let mut all = Vec::new();
+    child.stdout.take()?.read_to_end(&mut all).ok()?;
+    let _ = writer.join();
+    if !child.wait().ok()?.success() {
+        return None;
+    }
+    let mut base_sha: BTreeMap<&str, String> = BTreeMap::new();
+    let mut at = 0;
+    for f in blobs.keys() {
+        let nl = all[at..].iter().position(|b| *b == b'\n')? + at;
+        let head = String::from_utf8_lossy(&all[at..nl]).into_owned();
+        let size: usize = head.split_whitespace().nth(2)?.parse().ok()?;
+        let body = all.get(nl + 1..nl + 1 + size)?;
+        base_sha.insert(f.as_str(), blob_sha(body));
+        at = nl + 1 + size + 1;
+    }
+    let in_copy: BTreeSet<String> = super::files_under(copy).into_iter().collect();
+    let mut own = Vec::new();
+    for f in in_copy.iter().chain(blobs.keys()).collect::<BTreeSet<_>>() {
+        if f == gp_present::looks::LOOK_FILE {
+            continue;
+        }
+        let mine = in_copy
+            .contains(f)
+            .then(|| fs::read(copy.join(f)).ok().map(|b| sha(&b)))
+            .flatten();
+        if mine.as_deref() != base_sha.get(f.as_str()).map(String::as_str) {
+            own.push(f.clone());
+        }
+    }
+    Some(own)
+}
+
+/// The page's copies of `game` behind its games checkout, each copy that
+/// holds no work of its own staged again from the checkout (as the
+/// runner's restage after a landing does, the copy as it was kept in
+/// `.restaged/ID`); those that hold some are left as they are. Each
+/// copy's state after, with `restaged` true or the error.
+pub(crate) fn follow_checkout(paths: &Paths, game: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for b in behind(paths, Some(game)) {
+        let mut v = b.json();
+        if b.own.is_empty() {
+            let Some(game_dir) = b.src.parent().and_then(Path::parent) else {
+                continue;
+            };
+            // The commits came through the checkout as the person or an
+            // agent made them; the page showed the checkout's own theme to
+            // anyone without the copy, unchecked, so the stage checks
+            // nothing more.
+            let checked = |_: &Path| {
+                Ok(Outcome::ok(
+                    json!({"findings": []}),
+                    "Staged again from the games checkout's commits.".into(),
+                ))
+            };
+            match restage_copy(paths, game_dir, &b.id, &[], &checked) {
+                Ok(o) if o.exit == 0 => v["restaged"] = json!(true),
+                Ok(o) => v["error"] = json!(o.text),
+                Err(e) => v["error"] = json!(format!("{e:#}")),
+            }
+        }
+        out.push(v);
+    }
+    out
+}
+
+/// How often gp serve looks again whether a game's copies are behind.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// [`follow_checkout`] for gp serve's screen page, which asks every
+/// second: run on a thread of its own at most every [`FOLLOW_EVERY`] for a
+/// game, and the last answer given meanwhile (empty before the first).
+pub(crate) fn follow_checkout_now_and_then(paths: &Paths, game: &str) -> Vec<Value> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Seen = BTreeMap<String, (Instant, bool, Vec<Value>)>;
+    static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let due = seen
+        .get(game)
+        .is_none_or(|(t, busy, _)| !busy && t.elapsed() >= FOLLOW_EVERY);
+    let last = seen.get(game).map(|s| s.2.clone()).unwrap_or_default();
+    if due {
+        seen.insert(game.to_owned(), (Instant::now(), true, last.clone()));
+        let (paths, game) = (paths.clone(), game.to_owned());
+        std::thread::spawn(move || {
+            let now = follow_checkout(&paths, &game);
+            SEEN.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(game, (Instant::now(), false, now));
+        });
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +995,100 @@ mod tests {
         assert_eq!(
             mark["commit"].as_str().unwrap(),
             git(&games, &["rev-parse", "HEAD"]).trim()
+        );
+    }
+
+    /// GitHub issue 264: a plain commit to the games checkout's theme (no
+    /// gate card, no runner) left the page playing the copy staged before
+    /// it, and nothing said so. Now the copy is named behind; with no work
+    /// of its own it is staged again from the checkout, and with some it
+    /// stays as it is and is named with the command that stages it.
+    #[test]
+    fn a_copy_behind_the_checkouts_commits_is_staged_again_unless_it_holds_own_work() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let paths = crate::test_paths(&home);
+        let gdir = games.join("rooftop");
+        let repo = gdir.join("themes/neon");
+        fs::create_dir_all(repo.join("theme/art")).unwrap();
+        fs::write(gdir.join(gp_model::MODEL_FILE), "").unwrap();
+        fs::write(
+            repo.join("package.toml"),
+            "[package]\nname = \"shop/neon\"\nversion = \"0.1.0\"\nkind = \"content\"\ntitle = \"Neon\"\nlicense = \"CC0-1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("theme/look.txt"),
+            "gp-look 1\nid neon\ntitle Neon\nart art.txt\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("theme/art.txt"),
+            "gp-art 1\npic hero art/hero.png 16 16 0 0\n",
+        )
+        .unwrap();
+        fs::write(repo.join("theme/art/hero.png"), b"hero one").unwrap();
+        git(&games, &["init", "-q", "-b", "main"]);
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "tip"]);
+        let game = super::super::game_of(&gdir).unwrap();
+        let ok = |_: &Path| Ok(Outcome::ok(json!({"findings": []}), "fine".into()));
+        assert_eq!(
+            stage(&paths, &repo, &game, true, false, &ok).unwrap().exit,
+            0
+        );
+        let copy = journeys::themes_root(&home).join("neon");
+        assert!(behind(&paths, Some("rooftop")).is_empty(), "just staged");
+
+        // A commit elsewhere in the checkout doesn't put it behind.
+        fs::write(gdir.join("notes.txt"), "a note").unwrap();
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "a note"]);
+        assert!(behind(&paths, Some("rooftop")).is_empty());
+
+        // A plain commit to the theme: behind, and nothing of the copy's own.
+        fs::write(repo.join("theme/art/hero.png"), b"hero two").unwrap();
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "hero two"]);
+        let b = behind(&paths, Some("rooftop"));
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!((b[0].id.as_str(), b[0].since), ("neon", 1));
+        assert!(b[0].own.is_empty(), "{b:?}");
+        assert!(behind(&paths, Some("another")).is_empty());
+        let done = follow_checkout(&paths, "rooftop");
+        assert_eq!(done[0]["restaged"], true, "{done:?}");
+        assert_eq!(
+            theme_files(&copy.join("theme")),
+            theme_files(&repo.join("theme"))
+        );
+        assert!(behind(&paths, None).is_empty(), "staged at the new tip");
+
+        // The copy's own work, then another commit: named, not staged.
+        fs::write(copy.join("theme/art/cook.png"), b"my cook").unwrap();
+        fs::write(repo.join("theme/art/hero.png"), b"hero three").unwrap();
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "hero three"]);
+        let b = behind(&paths, None);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0].own, ["art/cook.png"]);
+        let words = b[0].words();
+        assert!(
+            words.contains(&format!(
+                "gp theme look stage {} --game rooftop --as-shipped",
+                b[0].src.display()
+            )) && b[0].src.ends_with("rooftop/themes/neon"),
+            "{words}"
+        );
+        let done = follow_checkout(&paths, "rooftop");
+        assert!(done[0]["restaged"].is_null(), "{done:?}");
+        assert_eq!(
+            fs::read(copy.join("theme/art/hero.png")).unwrap(),
+            b"hero two"
+        );
+        assert_eq!(
+            fs::read(copy.join("theme/art/cook.png")).unwrap(),
+            b"my cook"
         );
     }
 

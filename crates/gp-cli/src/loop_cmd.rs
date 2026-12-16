@@ -2034,6 +2034,11 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     } else {
         lines.push("IDLE     No worker at work and nothing waits on the person: the quest log has no open item".into());
     }
+    // The page's staged theme copies behind the games checkout (GitHub
+    // issue 264): the page plays the copy, not what was committed since.
+    for b in crate::theme_look::restage::behind(paths, None) {
+        bad(&mut lines, &mut problems, b.words());
+    }
     json!({"lines": lines, "problems": problems})
 }
 
