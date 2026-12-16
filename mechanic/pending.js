@@ -40,11 +40,19 @@
 // is the older record's and keeps APPROVE, which builds from the steps as
 // they are (GitHub issue 244).
 //
+// EDIT A REGION (pose-region.js; GitHub issue 265) is under each waiting
+// picture of a pose and under its approved picture: the owner drags a box
+// over the place that is wrong and says what it should show, and one paid
+// call changes that place alone. Its results wait here as new rounds. A
+// pose with nothing waiting is opened by its label in the line under the
+// page's head (EDIT A REGION OF: A04).
+//
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
 
 import { poseAddress } from "./pose-refs.js";
 import { elementAddress } from "./pose-elements.js";
+import { openRegionTool } from "./pose-region.js";
 
 /** How often the page asks the route again, in ms. */
 export const EVERY_MS = 3000;
@@ -339,6 +347,7 @@ export function groupParts(g, theme, now = Date.now()) {
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
+      isApproved: !!p.approved?.sha256,
       keep: p.why === "remade" && p.approved?.sha256 ? keepRoute : null,
       before: beforeOf(p.sent_back_before, now),
     })),
@@ -431,6 +440,8 @@ const notes = new Map();
 const opened = new Set();
 let inFlight = 0;
 let redraw = () => {};
+/** The theme the page shows, for EDIT A REGION. */
+let pageTheme = "";
 
 function note(key, text, cls = "pend-note") {
   notes.set(key, { text, cls, until: Date.now() + 60_000 });
@@ -512,6 +523,52 @@ async function keepApproved(item, box, key) {
   }
 }
 
+/** EDIT A REGION under one picture of a pose. It is no verdict, so it stays
+ *  on while a verdict is in flight. */
+function regionButton(p, sha256, pictureSrc, label) {
+  const b = el("button", "btn s pend-region", "EDIT A REGION");
+  b.type = "button";
+  b.title = `Mark the place of ${label} that is wrong and say what it should show: one paid call changes that place and leaves the rest. Its results wait here as new rounds. Opening changes nothing`;
+  b.addEventListener("click", () => openRegionTool({
+    theme: pageTheme, cell: p.cell, sha256, picture: pictureSrc, label, approved: p.isApproved === true,
+    onMade: () => redraw(true),
+  }));
+  return b;
+}
+
+/** The line under the page's head that opens EDIT A REGION for a pose by
+ *  its label, for one with nothing waiting: its picked picture is read from
+ *  the pose's own route. */
+function regionOpener(theme) {
+  const form = el("form", "pend-region-open");
+  const input = el("input", "pend-region-cell");
+  input.placeholder = "A04";
+  input.size = 6;
+  input.setAttribute("aria-label", "The pose's label");
+  const go = el("button", "btn s", "OPEN");
+  go.type = "submit";
+  const says = el("span", "pend-said");
+  form.append(el("span", "pend-said", "EDIT A REGION OF:"), input, go, says);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const cell = input.value.trim().toUpperCase();
+    if (!cell) return;
+    says.textContent = "";
+    let v = null;
+    try {
+      const r = await fetch(`api/poses/${encodeURIComponent(cell)}?look=${encodeURIComponent(theme)}`);
+      v = r.ok ? await r.json() : null;
+    } catch { v = null; }
+    if (!v?.picked) { says.textContent = `${cell} HAS NO PICKED PICTURE HERE`; return; }
+    openRegionTool({
+      theme, cell, sha256: v.picked, label: cell, approved: v.approved === true,
+      picture: `api/poses/${encodeURIComponent(cell)}/${v.picked}.png?look=${encodeURIComponent(theme)}`,
+      onMade: () => redraw(true),
+    });
+  });
+  return form;
+}
+
 function drawItem(p, kind) {
   const key = `${kind}:${p.cell ?? p.id}`;
   const box = el("div", kind === "pose" ? "pend-pose" : "pend-pose pend-element");
@@ -560,6 +617,7 @@ function drawItem(p, kind) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
     }
+    if (kind === "pose" && r.there) f.append(regionButton(p, r.sha256, r.picture, r.label));
     if (kind === "element" && r.there && !r.notBuilt) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the elements panel's APPROVE does: its record's steps build it again and write it into the games repo's theme with the record. Your agent commits it`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
@@ -571,8 +629,9 @@ function drawItem(p, kind) {
     const f = figure("pend-approved", p.approved.label, img);
     if (kind === "pose") {
       const small = atGameSize(p.approved.picture, p.gameSize, original);
-      img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); };
-      f.append(small);
+      const edit = regionButton(p, p.seenApproved, p.approved.picture, p.approved.label);
+      img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); edit.remove(); };
+      f.append(small, edit);
     }
     row.append(f);
   }
@@ -642,6 +701,8 @@ export function start({ theme, game }) {
   if (!theme) { $("pending-says").textContent = "Say which theme: add &look=THEME to the address."; return; }
   const how = $("pending-how");
   if (how) how.textContent = APPROVE_SAYS;
+  pageTheme = theme;
+  if (how && !document.querySelector(".pend-region-open")) how.after(regionOpener(theme));
   let last = "";
   const ask = async (force = false) => {
     let r, text;

@@ -1715,6 +1715,24 @@ approved again after that in the pose editor, which keeps no verdict, is
 listed as APPROVED AGAIN, AFTER ITS APPROVAL WAS TAKEN OFF with when and
 the why, then when it was approved again, so the why stays in view.
 
+EDIT A REGION is under each waiting picture of a pose and under its
+approved picture (`pose-region.js`; GitHub issue 265). It opens a tool
+over the page: the owner drags a box over each place that is wrong (the
+boxes are lettered A, B, C on the picture), says what the place should
+show, and picks how many results. CHECK THE REGION AND COST posts to
+`api/poses/CELL/edit` with `"dry_run": true` and shows the cost and the
+picture with the region tinted, the part the game draws through left
+out; no call is made. MAKE is on only after a check of that very region
+and those very words: the press is the owner's yes to the cost shown,
+one paid call is made, and each result waits on the page as a new round.
+It is `gp theme pose edit` from the page (docs/theme-kit.md, "One region
+of a pose"), so a pixel outside the region stays the picture's own.
+Nothing is approved by it. For a pose that is approved the press is the
+owner's word to make it again (`"redo": true`); its approved picture
+stays in the theme until another is approved. A pose with nothing
+waiting is opened by its label in the line under the page's head (EDIT A
+REGION OF: A04, OPEN), which marks its picked picture.
+
 A pose or an element approved, with rounds made since its approval that
 wait (MADE AGAIN SINCE ITS APPROVAL), has KEEP APPROVED in its head: the
 owner's answer "keep what is approved" (2026-12-08, break-burst of Last

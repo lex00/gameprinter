@@ -659,6 +659,27 @@ body.pending-page main > :not(#pending) { display: none; }
 .pend-group-head .pend-head { margin: 0; }
 .pend-act.pend-approve { border-color: var(--ok); color: var(--ok); max-width: 220px; }
 .pend-mark { margin: 0; max-width: 220px; font: bold 12px var(--mono); }
+/* EDIT A REGION (pose-region.js): the button under a pose's picture, the
+   line that opens a pose by its label, and the tool over the page. */
+.pend-region { max-width: 220px; }
+.pend-region-open { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+.pend-region-cell { font: bold var(--f-s) var(--mono); text-transform: uppercase; background: var(--bg); color: var(--fg); border: 1px solid var(--muted); padding: 2px 6px; }
+.region-tool { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.82); display: flex; align-items: flex-start; justify-content: center; overflow: auto; padding: 24px; }
+.region-pane { background: var(--bg); border: 1px solid var(--fg); padding: 16px; display: flex; flex-direction: column; gap: 10px; max-width: 760px; }
+.region-head { margin: 0; font: bold 20px var(--mono); }
+.region-how, .region-says { margin: 0; font-size: var(--f-s); color: var(--muted); }
+.region-says { font: bold 13px var(--mono); color: var(--fg); min-height: 1.2em; }
+.region-stage { position: relative; align-self: flex-start; touch-action: none; cursor: crosshair; user-select: none; line-height: 0; }
+.region-pic { width: 640px; max-width: 100%; height: auto; display: block; }
+.region-marks { position: absolute; inset: 0; pointer-events: none; }
+.region-mark { position: absolute; box-sizing: border-box; border: 2px solid #ffe600; background: rgba(255, 230, 0, 0.22); }
+.region-ghost { border-style: dashed; }
+.region-letter { position: absolute; left: 2px; top: 2px; padding: 0 4px; font: bold 16px/1.2 var(--mono); background: #ffe600; color: #000; }
+.region-words { font: 14px var(--mono); background: var(--bg); color: var(--fg); border: 1px solid var(--muted); padding: 6px; width: 100%; box-sizing: border-box; }
+.region-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.region-count { font: bold var(--f-s) var(--mono); background: var(--bg); color: var(--fg); border: 1px solid var(--muted); padding: 2px 4px; }
+.region-make { border-color: var(--warn); color: var(--warn); }
+.region-preview { width: 320px; height: auto; align-self: flex-start; }
 .pend-ok { color: var(--ok); }
 .pend-bad { color: var(--bad); }
 .pend-note { margin: 2px 0 6px; font: bold 12px var(--mono); }

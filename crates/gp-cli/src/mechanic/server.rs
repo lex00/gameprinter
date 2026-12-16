@@ -1150,6 +1150,9 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             Ok(super::pending::route(&s.paths, &s.game, req))
         }
         ("GET" | "HEAD", "/pending.js") => page("pending.js", "text/javascript; charset=utf-8"),
+        ("GET" | "HEAD", "/pose-region.js") => {
+            page("pose-region.js", "text/javascript; charset=utf-8")
+        }
         // The pose editor's own modules: each reference's control and the
         // prompt's left-behind tags, and a pose cut into its parts.
         ("GET" | "HEAD", "/pose-refs.js") => page("pose-refs.js", "text/javascript; charset=utf-8"),
@@ -2412,6 +2415,80 @@ fn poses_route(
                     }
                 }
                 _ => Response::json(&show(cell)),
+            }
+        }
+        // One region of a candidate changed and the rest kept (GitHub
+        // issue 265): the pending page's EDIT A REGION. `{"sha256",
+        // "boxes": [[x, y, w, h]], "words", "count", "dry_run", "redo",
+        // "palette"}` is what `gp theme pose edit` takes, and this is that
+        // command: with `dry_run` it answers the cost and the picture with
+        // the region tinted and makes no call; without, the press is the
+        // owner's yes to the cost shown, one paid call is made, and each
+        // result waits as a new round. `redo` is the owner's word for a
+        // pose that is approved. Nothing is approved here.
+        ("POST", [cell, "edit"]) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let boxes: Vec<String> = v["boxes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| {
+                    let n: Vec<u64> = b.as_array()?.iter().filter_map(Value::as_u64).collect();
+                    (n.len() == 4).then(|| format!("{},{},{},{}", n[0], n[1], n[2], n[3]))
+                })
+                .collect();
+            if boxes.is_empty() {
+                return Response::error(
+                    400,
+                    "an edit names its region: {\"boxes\": [[x, y, w, h]]}",
+                );
+            }
+            let dry = v["dry_run"] == true;
+            let preview = run.join("poses").join(format!(
+                ".edit-preview-{}-{}.png",
+                pose::safe(cell),
+                std::process::id()
+            ));
+            let model = v["model"].as_str().unwrap_or("ideogram_4_6");
+            let e = crate::theme_pose_edit::Edit {
+                game,
+                theme,
+                cell,
+                from: v["sha256"].as_str(),
+                boxes: &boxes,
+                mask: None,
+                keep_ground: v["keep_ground"] != false,
+                words: v["words"].as_str().unwrap_or(""),
+                model,
+                quality: v["quality"].as_str().unwrap_or("medium"),
+                count: v["count"].as_u64().map_or(2, |n| n.min(8) as u32),
+                palette: v["palette"].as_str().filter(|p| !p.trim().is_empty()),
+                redo: v["redo"] == true,
+                result: None,
+                task: None,
+                credits: None,
+                preview: dry.then_some(preview.as_path()),
+                run: Some(&run),
+                api: crate::theme_runway::API,
+                poll_ms: 4000,
+            };
+            let out = crate::theme_pose_edit::run(paths, &e, dry, true);
+            let shown = fs::read(&preview).ok();
+            let _ = fs::remove_file(&preview);
+            match out {
+                Ok(o) => {
+                    let mut j = o.json;
+                    j["says"] = json!(o.text);
+                    if let Some(b) = shown {
+                        use base64::Engine as _;
+                        j["preview"] = json!(format!(
+                            "data:image/png;base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(b)
+                        ));
+                    }
+                    Response::json(&j)
+                }
+                Err(e) => Response::error(409, &format!("{e:#}")),
             }
         }
         ("POST", [cell, "approve"]) => {
