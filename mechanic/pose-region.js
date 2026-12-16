@@ -5,7 +5,7 @@
 // --words, and the route (api/poses/CELL/edit) runs that command. CHECK
 // first asks with `dry_run`: the cost, and the picture with the region
 // tinted as the model will be told it, with the part the game draws through
-// left out. MAKE is the owner's yes to that cost. Each result waits as a
+// left out. MAKE (PAID) is the owner's yes to that cost. Each result waits as a
 // new round on the pending page; nothing is approved here.
 //
 // The region is marked on the picture, never said in words of left and
@@ -115,7 +115,7 @@ export function openRegionTool(o) {
   for (const n of COUNTS) { const op = el("option", null, `${n} RESULT${n === 1 ? "" : "S"}`); op.value = String(n); op.selected = n === state.count; count.append(op); }
   const clear = el("button", "btn s", "CLEAR BOXES");
   const check = el("button", "btn s", "CHECK THE REGION AND COST");
-  const make = el("button", "btn s region-make", "MAKE");
+  const make = el("button", "btn s region-make", "MAKE (PAID)");
   const close = el("button", "btn s", "CLOSE");
   for (const b of [clear, check, make, close]) b.type = "button";
   check.title = "Shows what may change, tinted, and what the call would cost. Makes no call";
