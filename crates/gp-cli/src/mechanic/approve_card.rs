@@ -598,6 +598,31 @@ pub(crate) fn recipe_pictures(run: &Path, cell: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Writes the approved pose's record from the run into `src` (a theme's
+/// pose run in a checkout's working tree): its record's files and the
+/// pictures its recipe names that `src` lacks, never the original's own
+/// art. The paths written, below `src`.
+fn record_into(a: &Approval, src: &Path) -> Result<Vec<String>> {
+    let originals = originals(a.run);
+    let mut written = Vec::new();
+    for (from, to) in record_files(a.run, a.cell, a.sha)
+        .into_iter()
+        .chain(recipe_pictures(a.run, a.cell))
+    {
+        let at = src.join(&to);
+        let bytes = fs::read(a.run.join(&from))?;
+        if is_original(&a.run.join(&from), &originals) || fs::read(&at).is_ok_and(|b| b == bytes) {
+            continue;
+        }
+        if let Some(d) = at.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::write(&at, bytes)?;
+        written.push(to);
+    }
+    Ok(written)
+}
+
 /// Raises the approval's model gate card: `{ask, patch, files, after,
 /// holds}` (`holds`, the cards it took back and holds), or null when the
 /// approval changed nothing the repo doesn't have.
@@ -612,16 +637,30 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         .context("the game's folder isn't in its git checkout")?
         .to_string_lossy()
         .replace('\\', "/");
-    if a.copy
-        .canonicalize()
-        .is_ok_and(|c| c.starts_with(root.canonicalize().unwrap_or(root.clone())))
-    {
-        bail!("the approval was fitted into a games checkout itself, not a copy");
-    }
     let theme_rel = format!("{rel}/themes/{}", a.theme);
     let src_rel = gp_mcp::pose::source_run(Path::new(&format!("{rel}/themes/{}-src", a.theme)))
         .to_string_lossy()
         .replace('\\', "/");
+    // The theme the page shows is the checkout's own (staged as shipped):
+    // the fit wrote its pictures there, and no patch could bring them a
+    // second time. The pose's record goes beside them, into the checkout's
+    // working tree, so one commit there lands the approval (GitHub issue
+    // 266: such an approval left the record in the home alone, and no
+    // command carried a pose approved again with another picture).
+    if a.copy
+        .canonicalize()
+        .is_ok_and(|c| c.starts_with(root.canonicalize().unwrap_or(root.clone())))
+    {
+        let written = record_into(a, &root.join(&src_rel))?;
+        return Ok(json!({
+            "in_checkout": true,
+            "written": written,
+            "note": format!(
+                "{} was fitted into the games checkout itself, and its record was written beside it under {src_rel}. No patch: commit the checkout's changes of {theme_rel} and {src_rel} to land it.",
+                a.cell
+            ),
+        }));
+    }
     if !root.join(&theme_rel).join("theme").is_dir() {
         bail!("{theme_rel} isn't in the games repo, so the approval stays in your copy only");
     }
@@ -1357,6 +1396,72 @@ mod tests {
             merge_lines("art.txt", repo, before, after),
             "gp-art 1\npic hat art/hat.png 8 8 0 0\nroom sign\npic cook art/cook.png 16 16 0 0\npic cook@1 art/cook-bank1.png 16 16 0 0\n"
         );
+    }
+
+    /// GitHub issue 266: a theme staged as shipped is the checkout's own,
+    /// so the fit wrote there and no patch can bring it. The approval's
+    /// record is written beside it in the checkout's working tree (its
+    /// record, its candidates and the picked picture, never the
+    /// original's), no card is raised, and a pose approved again with
+    /// another picture gets the new pick there too.
+    #[test]
+    fn an_approval_fitted_into_the_checkout_writes_its_record_there() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let gdir = games.join("rooftop");
+        let theme = gdir.join("themes/neon");
+        fs::create_dir_all(theme.join("theme/art")).unwrap();
+        fs::write(gdir.join("model.toml"), "").unwrap();
+        fs::write(theme.join("theme/art.txt"), "gp-art 1\n").unwrap();
+        sh(&games, &["init", "-q"]);
+        sh(&games, &["add", "-A"]);
+        sh(&games, &["commit", "-q", "-m", "tip"]);
+        let before = Before::of(&theme);
+
+        let run = gp_mcp::pose::run_dir(&home, "rooftop", "neon");
+        fs::create_dir_all(gp_mcp::pose::original_path(&run, "R01").parent().unwrap()).unwrap();
+        fs::write(gp_mcp::pose::original_path(&run, "R01"), b"the original").unwrap();
+        let src = gp_mcp::pose::source_run(&gdir.join("themes/neon-src"));
+        let mut picks = Vec::new();
+        for words in ["the cook, redrawn", "the cook, his hand changed"] {
+            let pick = d.path().join("pick.png");
+            fs::write(&pick, words).unwrap();
+            let made = gp_mcp::pose::Made {
+                model: "seedream5.5",
+                credits: 2,
+                outline: None,
+                prompt: "draw the cook",
+                refs: vec!["orig".into()],
+            };
+            let c = gp_mcp::pose::add_candidate(&run, "R01", &pick, &made).unwrap();
+            gp_mcp::pose::approve(&run, "R01", Some(&c.sha256)).unwrap();
+            let a = Approval {
+                home: &home,
+                game: "rooftop",
+                game_dir: &gdir,
+                theme: "neon",
+                copy: &theme,
+                before: &before,
+                run: &run,
+                cell: "R01",
+                sha: &c.sha256,
+            };
+            let v = raise(&a).unwrap();
+            assert_eq!(v["in_checkout"], true, "{v}");
+            assert!(v["ask"].is_null() && v["patch"].is_null(), "{v}");
+            assert_eq!(gp_mcp::pose::read(&src, "R01").unwrap().picked, c.sha256);
+            assert_eq!(
+                fs::read(src.join(format!("kept/{}.png", c.sha256))).unwrap(),
+                words.as_bytes()
+            );
+            assert!(src.join("poses/R01.candidates.jsonl").is_file());
+            picks.push(c.sha256);
+        }
+        assert_ne!(picks[0], picks[1]);
+        assert!(!src.join("poses/R01/original.png").exists());
+        // No card waits, and nothing was written to the home's approvals.
+        assert!(waiting(&home, "rooftop").is_empty());
     }
 
     /// The measure of row approve-writes-into-the-repo-theme: on a made-up

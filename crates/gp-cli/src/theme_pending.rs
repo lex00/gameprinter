@@ -1379,7 +1379,7 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
         "approved, not landed yet",
         &|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true),
         &format!(
-            "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch, gp theme pose land {game} {theme} --write. The message names whose word it was and where it was given (on the pending page)."
+            "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch and the record not there, gp theme pose land {game} {theme} --write (it carries a pose the source has with the same picture or not at all, never one approved again with another: that comes by its card's patch, or from an approval of a theme staged as shipped, which writes the record into the checkout itself). The message names whose word it was and where it was given (on the pending page)."
         ),
     );
     section(
@@ -1395,7 +1395,7 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
     section(
         "approved and landed",
         &|j| !j.taken_off && !j.kept && j.entered && j.landed == Some(true),
-        "",
+        "Landed says the games checkout's source has the record. An approval of a theme staged as shipped writes it and the fitted pictures there with no commit: git status in the checkout says whether one is owed.",
     );
     section(
         "approval taken off, not landed yet",

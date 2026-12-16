@@ -4959,10 +4959,13 @@ fn pose_approve(
         cell,
         sha: &c.sha256,
     };
-    Ok((
-        super::approve_card::raise(&a).unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
-        not_written,
-    ))
+    // A card that could not be raised is said where the one who lands
+    // reads it, not in the page's reply alone (GitHub issue 266).
+    let card = super::approve_card::raise(&a).unwrap_or_else(|e| {
+        eprintln!("approve {cell}: the approval is entered, but nothing brings it into the games checkout: {e:#}");
+        json!({"error": format!("{e:#}")})
+    });
+    Ok((card, not_written))
 }
 
 /// Where an approval's card brings it: the games checkout's folder of the
