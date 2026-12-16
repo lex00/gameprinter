@@ -1022,8 +1022,10 @@ pub(crate) fn inside(p: &str) -> bool {
         && !p.split('/').any(|x| x == ".." || x.is_empty())
 }
 
-/// The file an input's `from` names: `theme:FILE` and `element:ID#FILE`
-/// are the theme's file as it is now, `pose:CELL@SHA` a picture of the
+/// The file an input's `from` names: `theme:FILE` is the theme's file as
+/// it is now, `element:ID#FILE` the file element ID writes as it is now
+/// (the theme's, or the source's unshipped copy when only that is there:
+/// [`output_file`], GitHub issue 263), `pose:CELL@SHA` a picture of the
 /// pose's the source folder keeps, `file:PATH` a file of the source
 /// folder.
 pub(crate) fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
@@ -1032,7 +1034,7 @@ pub(crate) fn from_file(f: &Folders, from: &str) -> Result<PathBuf, String> {
     match kind {
         "theme" if inside(rest) => Ok(f.theme.join(rest)),
         "element" => match rest.split_once('#') {
-            Some((_, file)) if inside(file) => Ok(f.theme.join(file)),
+            Some((_, file)) if inside(file) => Ok(output_file(f, file)),
             _ => Err(bad()),
         },
         "file" if inside(rest) => Ok(f.src.join(rest)),
@@ -6869,5 +6871,39 @@ mod tests {
             let e = from_file(&f, bad).unwrap_err();
             assert!(e.contains("is not element:ID#FILE"), "{bad}: {e}");
         }
+    }
+
+    /// An `element:ID#FILE` input whose output is kept unshipped (under
+    /// the source's elements/unshipped, GitHub issue 263) is read from
+    /// there, and a record that takes it builds; the theme's file is read
+    /// first when there is one, and `theme:FILE` stays the theme's.
+    #[test]
+    fn an_element_input_kept_unshipped_is_read_from_the_source() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (theme, src) = made_up(d.path());
+        let f = Folders {
+            theme: theme.clone(),
+            src: src.clone(),
+        };
+        // The lamp's output moved under the source, as approve keeps an
+        // output nothing in art.txt draws.
+        let kept = unshipped_path(&f, "art/lamp.png");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::rename(theme.join("art/lamp.png"), &kept).unwrap();
+        assert_eq!(from_file(&f, "element:lamp#art/lamp.png").unwrap(), kept);
+        assert_eq!(
+            from_file(&f, "theme:art/lamp.png").unwrap(),
+            theme.join("art/lamp.png")
+        );
+        let o = run(&build_cmd(&theme, &src, &["door"], false), &p).unwrap();
+        assert!(!o.text.contains("not built"), "{}", o.text);
+        assert!(o.text.contains("door: art/door.png"), "{}", o.text);
+        // With a file in the theme too, the theme's is read.
+        png(&theme.join("art/lamp.png"), 8, 5, [9, 9, 9, 255]);
+        assert_eq!(
+            from_file(&f, "element:lamp#art/lamp.png").unwrap(),
+            theme.join("art/lamp.png")
+        );
     }
 }
