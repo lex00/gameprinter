@@ -453,7 +453,10 @@ pub(super) fn stage_then(
     let now = journeys::now_ms();
     // The commit the folder's repo was at, so a restage can tell the copy's
     // own changes from the repo's (restage.rs, carry_own).
-    let mut mark = json!({"from": src.root, "game": game_name(game), "package": to_be.name,
+    // The folder whole, not as the command named it from where it ran: gp
+    // serve reads the mark from a folder of its own (restage.rs, behind).
+    let from = std::path::absolute(&src.root).unwrap_or_else(|_| src.root.clone());
+    let mut mark = json!({"from": from, "game": game_name(game), "package": to_be.name,
         "as_shipped": as_shipped, "set_aside": set_aside, "at_ms": now});
     if let Some(c) = head_of(&src.root) {
         mark["commit"] = json!(c);

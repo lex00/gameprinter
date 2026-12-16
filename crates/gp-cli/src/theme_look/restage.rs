@@ -571,7 +571,7 @@ pub(crate) fn behind(paths: &Paths, game: Option<&str>) -> Vec<Behind> {
         let (Some(staged), Some(src)) = (mark["commit"].as_str(), mark["from"].as_str()) else {
             continue;
         };
-        let src = PathBuf::from(src);
+        let src = from_folder(src, crate::theme_template::games_root().as_deref());
         if !src.join("theme").is_dir() {
             continue;
         }
@@ -596,6 +596,17 @@ pub(crate) fn behind(paths: &Paths, game: Option<&str>) -> Vec<Behind> {
         });
     }
     out
+}
+
+/// The folder a mark's `from` names. A stage made before 2026-12-15 kept
+/// the folder as its command named it, often `GAME/themes/NAME` said from
+/// the games checkout: such a one is read below `games`.
+fn from_folder(from: &str, games: Option<&Path>) -> PathBuf {
+    let p = PathBuf::from(from);
+    match games {
+        Some(g) if p.is_relative() && !p.join("theme").is_dir() => g.join(p),
+        _ => p,
+    }
 }
 
 /// The files below `copy` (a staged copy's `theme/`) that differ from
@@ -1003,6 +1014,23 @@ mod tests {
     /// it, and nothing said so. Now the copy is named behind; with no work
     /// of its own it is staged again from the checkout, and with some it
     /// stays as it is and is named with the command that stages it.
+    #[test]
+    fn a_marks_folder_named_from_the_games_checkout_is_read_below_it() {
+        let games = Path::new("/somewhere/games");
+        assert_eq!(
+            from_folder("rooftop/themes/alook", Some(games)),
+            games.join("rooftop/themes/alook")
+        );
+        assert_eq!(
+            from_folder("/abs/rooftop/themes/alook", Some(games)),
+            Path::new("/abs/rooftop/themes/alook")
+        );
+        assert_eq!(
+            from_folder("rooftop/themes/alook", None),
+            Path::new("rooftop/themes/alook")
+        );
+    }
+
     #[test]
     fn a_copy_behind_the_checkouts_commits_is_staged_again_unless_it_holds_own_work() {
         let d = tempfile::tempdir().unwrap();
