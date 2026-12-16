@@ -483,6 +483,22 @@ pub fn part_figures(
     boxes: &[Vec<[i64; 2]>],
     held: &dyn Fn(&str) -> bool,
 ) -> Vec<usize> {
+    part_figures_by(names_of, boxes, held, &|_, _| false)
+}
+
+/// [`part_figures`], where a part goes with the nearest touching body
+/// `fits` (`fits(part, body)`: that body shows a picture one of the part's
+/// own `#+ with` rules names), and only when none does with the nearest
+/// touching body. So a part is taken for the figure its rule is written
+/// for while another body passes nearer to it (GitHub issue 262: a kicked
+/// mug falling past a bartender's legs took them from his torso).
+#[must_use]
+pub fn part_figures_by(
+    names_of: &[Vec<String>],
+    boxes: &[Vec<[i64; 2]>],
+    held: &dyn Fn(&str) -> bool,
+    fits: &dyn Fn(usize, usize) -> bool,
+) -> Vec<usize> {
     let [sw, sh] = SPRITE_SIZE.map(i64::from);
     let part: Vec<bool> = names_of
         .iter()
@@ -499,10 +515,31 @@ pub fn part_figures(
                 .filter(|&o| o != b && !part[o])
                 .flat_map(|o| boxes[o].iter().map(move |q| (o, q)))
                 .filter(|(_, q)| (q[0] - x).abs() <= sw && (q[1] - y).abs() <= sh)
-                .min_by_key(|(o, q)| ((q[0] - x).pow(2) + (q[1] - y).pow(2), *o))
+                .min_by_key(|(o, q)| (!fits(b, *o), (q[0] - x).pow(2) + (q[1] - y).pow(2), *o))
                 .map_or(b, |(o, _)| o)
         })
         .collect()
+}
+
+/// By the picture a `#+ with` rule draws: every picture its lines name
+/// that the figure shows (counted `NAME*N` or not; not one counted at an
+/// offset, `NAME*N+DX`, which any figure's bodies may show), each a plain
+/// name or a banked one as written.
+#[must_use]
+pub fn with_names(
+    rules: &gp_present::art::ArtRules,
+) -> BTreeMap<&str, std::collections::BTreeSet<&str>> {
+    let mut out: BTreeMap<&str, std::collections::BTreeSet<&str>> = BTreeMap::new();
+    for o in &rules.with_figure {
+        out.entry(o.rule.build()).or_default().extend(
+            o.pictures
+                .iter()
+                .zip(&o.at)
+                .filter(|(_, at)| at.is_none())
+                .map(|(p, _)| p.as_str()),
+        );
+    }
+    out
 }
 
 /// A board sprite's picture name in one colour bank
@@ -2542,7 +2579,23 @@ impl BoardArt {
                 )
             })
             .collect();
-        let mut figure = part_figures(&names_of, &boxes, &|name| with_rules.contains(name));
+        // A part goes with a touching figure that shows a picture one of
+        // its own `with` rules names, before a nearer one that shows none
+        // (GitHub issue 262).
+        let named_with = with_names(&theme.art.rules);
+        let fits = |b: usize, o: usize| {
+            names_of[b]
+                .first()
+                .and_then(|p| named_with.get(p.as_str()))
+                .is_some_and(|want| {
+                    names_of[o].iter().any(|n| {
+                        want.contains(n.as_str())
+                            || split_banked(n).is_some_and(|(plain, _)| want.contains(plain))
+                    })
+                })
+        };
+        let mut figure =
+            part_figures_by(&names_of, &boxes, &|name| with_rules.contains(name), &fits);
         for (b, _, d, o) in &more {
             bodies.push(Some(*d));
             order.push(*o);
@@ -5892,6 +5945,92 @@ asset = "stage2"
             [0, 1, 2, 3, 4, 5],
             "with no with rule every body is its own figure"
         );
+    }
+
+    /// A part goes with the touching figure its own `#+ with` rule names,
+    /// though another body passes nearer to it (GitHub issue 262): a
+    /// made-up hero's legs (picture 1, drawn by `#+ with` his torso,
+    /// picture 2) under his torso, and a falling pot (picture 3) passing
+    /// nearer the legs than the torso is. The legs keep the with rule's
+    /// picture on every frame the torso touches them, the same drawn alone
+    /// or in a row; once the torso no longer touches them, the pot's figure
+    /// has them and their plain picture is drawn. By nearness alone (no
+    /// rule asked) the pot took them, which is what the theme showed.
+    #[test]
+    fn a_part_goes_with_the_figure_its_with_rule_names_though_another_is_nearer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, _) = two_bodies(dir.path());
+        let rules = "gp-art 1\nscale 2\n\
+            pic sprite-player-02 torso.png 32 32 0 0\n\
+            pic sprite-player-03 pot.png 32 32 0 0\n\
+            pic sprite-player-01 legs-plain.png 32 32 0 0\n\
+            #+ with sprite-player-02 pic sprite-player-01 legs.png 32 32 0 0\n";
+        // Board pixels: x = 2 * X - 6, y = 100 - 2 * (Y - 191).
+        let body = |x: i64, y: i64, code: i64| gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(x),
+            y: gp_sim::Fx::from_int(y),
+            alive: true,
+            ext: [0, code << 8 | 0x03, 0, 0],
+            ..Default::default()
+        };
+        // The torso at (100, 100), the legs 16 below; the pot far off,
+        // then 14 and 16 below the legs (nearer them than the torso), then
+        // with the torso gone far off.
+        let frames = [
+            vec![body(53, 191, 2), body(53, 183, 1), body(120, 191, 3)],
+            vec![body(53, 191, 2), body(53, 183, 1), body(53, 176, 3)],
+            vec![body(53, 191, 2), body(53, 183, 1), body(53, 175, 3)],
+            vec![body(140, 191, 2), body(53, 183, 1), body(53, 174, 3)],
+        ];
+        let legs = |theme: &mut BoardTheme, bodies: &[gp_sim::world::Body], frame: u64| {
+            let w = World {
+                bodies: bodies.to_vec(),
+                frame,
+                ..World::default()
+            };
+            let t = art.themed(theme, &w, &[true; 3], &[u32::MAX; 3]).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .filter_map(|d| match d.src {
+                    gp_present::art::Src::Art(k) => Some(theme.art.files[k as usize].clone()),
+                    _ => None,
+                })
+                .filter(|f| f.starts_with("legs"))
+                .collect::<Vec<_>>()
+        };
+        let mut theme = art.theme(rules).unwrap();
+        let seen: Vec<Vec<String>> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, b)| legs(&mut theme, b, 10 + i as u64))
+            .collect();
+        assert_eq!(
+            seen,
+            [["legs.png"], ["legs.png"], ["legs.png"], ["legs-plain.png"]],
+            "the legs are the torso's while it touches them"
+        );
+        let mut fresh = art.theme(rules).unwrap();
+        assert_eq!(
+            legs(&mut fresh, &frames[2], 40),
+            ["legs.png"],
+            "drawn alone, the same"
+        );
+        // By nearness alone the pot (body 2) has them.
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let names_of = vec![
+            names(&["sprite-player-02"]),
+            names(&["sprite-player-01"]),
+            names(&["sprite-player-03"]),
+        ];
+        let boxes = vec![vec![[100, 100]], vec![[100, 116]], vec![[100, 130]]];
+        let held = |n: &str| n == "sprite-player-01";
+        assert_eq!(part_figures(&names_of, &boxes, &held), [0, 2, 2]);
+        let theme = art.theme(rules).unwrap();
+        let named = with_names(&theme.art.rules);
+        let fits =
+            |b: usize, o: usize| named[names_of[b][0].as_str()].contains(names_of[o][0].as_str());
+        assert_eq!(part_figures_by(&names_of, &boxes, &held, &fits), [0, 0, 2]);
     }
 
     #[test]
