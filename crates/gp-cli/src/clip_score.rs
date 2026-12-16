@@ -305,6 +305,19 @@ impl CorpusClip {
             )
         })
     }
+
+    /// A short name for what the clip plays now: the BLAKE3 of its input
+    /// from power-on and its start, 16 hex digits. Anything kept from a
+    /// clip by its ID is kept under this too, so a clip made again under
+    /// the same ID (GitHub issue 260) is never served from what its old
+    /// input made.
+    pub(crate) fn input_key(&self) -> Result<String> {
+        let (log, start) = self.log()?;
+        let mut h = blake3::Hasher::new();
+        h.update(log.to_text().as_bytes());
+        h.update(&(start as u64).to_le_bytes());
+        Ok(h.finalize().to_hex()[..16].to_owned())
+    }
 }
 
 /// The corpus clip `spec` names in the game's corpus. A sealed clip is

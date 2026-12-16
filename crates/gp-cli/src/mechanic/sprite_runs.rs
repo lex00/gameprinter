@@ -10,9 +10,10 @@
 //! so it runs off the page's thread: the first ask starts it and answers
 //! `scanning`, and the page asks again until it answers `done` (or
 //! `failed`, with why). Its lines are kept in
-//! `$GP_HOME/work/screen-sprites/GAME/MODEL/CLIP.jsonl`, by the clip and the
-//! model's version, so opening the list twice scans once, a new server
-//! finds them, and a changed model scans again.
+//! `$GP_HOME/work/screen-sprites/GAME/MODEL/CLIP.INPUT.jsonl`, by the clip,
+//! its input and the model's version, so opening the list twice scans
+//! once, a new server finds them, and a changed model or a clip made again
+//! under the same ID scans again.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -96,15 +97,19 @@ fn picture_scan(paths: &Paths, a: &Asked) -> Result<()> {
     Ok(())
 }
 
-/// The file a clip's scan on a model version is kept in.
-fn kept(paths: &Paths, game: &str, model: &str, id: &str) -> PathBuf {
+/// The file a clip's scan on a model version is kept in, named by the
+/// clip's ID and what it plays now (`input`,
+/// [`crate::clip_score::CorpusClip::input_key`]): a clip made again under
+/// the same ID scans again. Until GitHub issue 260 it was the ID alone, and
+/// the page got the runs of the clip's old input.
+fn kept(paths: &Paths, game: &str, model: &str, id: &str, input: &str) -> PathBuf {
     let model = if model.is_empty() { "none" } else { model };
     paths
         .home
         .join("work/screen-sprites")
         .join(game)
         .join(model)
-        .join(format!("{id}.jsonl"))
+        .join(format!("{id}.{input}.jsonl"))
 }
 
 /// The route. `game` is the server's game, `rb` what it knows of the
@@ -122,11 +127,15 @@ pub(crate) fn route(
     let Some(rb) = rb else {
         return Ok(Response::error(404, "no games checkout: no corpus"));
     };
-    if crate::clip_score::corpus_clip(&rb.game, id).is_err() {
+    let Ok(clip) = crate::clip_score::corpus_clip(&rb.game, id) else {
         return Ok(Response::error(404, "no such corpus clip"));
-    }
+    };
+    let input = match clip.input_key() {
+        Ok(k) => k,
+        Err(e) => return Ok(Response::error(404, &format!("{e:#}"))),
+    };
     let model = crate::progress_measure::model_key(&rb.game);
-    let file = kept(paths, game, &model, id);
+    let file = kept(paths, game, &model, id, &input);
     let short = &model[..model.len().min(8)];
     if let Ok(text) = fs::read_to_string(&file) {
         let (frames, list) = runs_of(&text)?;
@@ -244,4 +253,98 @@ pub(crate) fn runs_of(text: &str) -> Result<(usize, Vec<Value>)> {
         i = j + 1;
     }
     Ok((lines.len(), out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A made-up game's corpus with one clip, `rooftop.run.001`, whose own
+    /// presses are `own`.
+    fn corpus(game: &std::path::Path, own: &str) {
+        fs::create_dir_all(game.join("inputs")).unwrap();
+        fs::write(
+            game.join("corpus.toml"),
+            "[corpus]\nformat = \"1.0.0\"\nname = \"rooftop\"\nversion = \"0.1.0\"\nrecipes = \"b3:0\"\n\n\
+             [target]\ngame = \"rooftop\"\nrom = \"00\"\n\n\
+             [[clip]]\nid = \"rooftop.run.001\"\nname = \"a run\"\nsource = \"played\"\n\
+             start = \"inputs/a.start.presses\"\npresses = \"inputs/a.presses\"\nframes = 10\n",
+        )
+        .unwrap();
+        fs::write(
+            game.join("inputs/a.start.presses"),
+            "gp-presses 0\nframes 20\n",
+        )
+        .unwrap();
+        fs::write(game.join("inputs/a.presses"), own).unwrap();
+    }
+
+    /// GitHub issue 260: a clip made again under the same ID, with other
+    /// input, is scanned again; the runs of its old input are not served.
+    /// The scan here writes a run of the frame the clip's own presses
+    /// first press on, so the two inputs give two answers.
+    #[test]
+    fn a_clip_made_again_under_its_id_is_scanned_again() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            store: d.path().join("home/store"),
+            roms: d.path().join("home/roms"),
+            home: d.path().join("home"),
+        };
+        let game = d.path().join("rooftop");
+        corpus(&game, "gp-presses 0\nframes 10\nleft@2-4\n");
+        fs::write(game.join(gp_model::MODEL_FILE), "a model").unwrap();
+        let rb = Rebuild {
+            game: game.clone(),
+            module: None,
+            follows: false,
+            rom: None,
+            assets: None,
+        };
+        let scans = Arc::new(AtomicUsize::new(0));
+        let n = scans.clone();
+        let runs = Arc::new(SpriteRuns::with(Arc::new(
+            move |_: &Paths, a: &Asked| -> Result<()> {
+                n.fetch_add(1, Ordering::SeqCst);
+                let own = fs::read_to_string(a.game.join("inputs/a.presses"))?;
+                let f: u64 = own
+                    .split('@')
+                    .nth(1)
+                    .and_then(|s| s.split('-').next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let line = json!({"frame": f, "original": [], "model": [],
+                    "missing": [[0x2a, [8, 16, 16, 16]]], "extra": []});
+                fs::write(&a.out, format!("{line}\n"))?;
+                Ok(())
+            },
+        )));
+        let done = || -> Value {
+            for _ in 0..500 {
+                let r =
+                    route(&runs, &paths, "rooftop", Some(&rb), Some("rooftop.run.001")).unwrap();
+                assert_eq!(r.status, 200);
+                let v: Value = serde_json::from_slice(&r.body).unwrap();
+                if v["state"] != "scanning" {
+                    return v;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the scan never ended");
+        };
+        let first = done();
+        assert_eq!(first["runs"][0]["from"], 2, "{first}");
+        assert_eq!(done()["runs"], first["runs"]);
+        assert_eq!(scans.load(Ordering::SeqCst), 1, "asked again: no scan");
+        // Made again under the same ID: other presses, same model.
+        fs::write(
+            game.join("inputs/a.presses"),
+            "gp-presses 0\nframes 10\nleft@6-8\n",
+        )
+        .unwrap();
+        let again = done();
+        assert_eq!(scans.load(Ordering::SeqCst), 2, "the new input is scanned");
+        assert_eq!(again["runs"][0]["from"], 6, "{again}");
+    }
 }

@@ -89,12 +89,17 @@ fn start_dir(run: &Run) -> PathBuf {
     run.dir.join("generated").join("starts")
 }
 
-/// The player at a start: its state bytes and picture, made once and kept.
+/// The player at a start: its state bytes and picture, made once and kept
+/// under the clip's ID and what it plays now
+/// ([`crate::clip_score::CorpusClip::input_key`]), so a clip made again
+/// under the same ID gets its new start (GitHub issue 260).
 fn made_start(ctx: &Ctx, run: &Run, id: &str) -> Result<(PathBuf, PathBuf), Fail> {
     if !is_name(id) {
         return Err(Fail::not_found("no such start"));
     }
-    let key = crate::clipset::file_key(id);
+    let c = crate::clip_score::corpus_clip(&run.game, id)
+        .map_err(|e| Fail::not_found(format!("{e:#}")))?;
+    let key = format!("{}.{}", crate::clipset::file_key(id), c.input_key()?);
     let dir = start_dir(run);
     let (state, png) = (
         dir.join(format!("{key}.state")),
@@ -103,7 +108,7 @@ fn made_start(ctx: &Ctx, run: &Run, id: &str) -> Result<(PathBuf, PathBuf), Fail
     if state.is_file() && png.is_file() {
         return Ok((state, png));
     }
-    let (log, at) = clip_log(run, id)?;
+    let (log, at) = c.log()?;
     let rom = rom_of(ctx, run)?;
     let mut head = log.clone();
     head.frames.truncate(at);
