@@ -611,10 +611,39 @@ fn from_folder(from: &str, games: Option<&Path>) -> PathBuf {
 
 /// The files below `copy` (a staged copy's `theme/`) that differ from
 /// `theme/` of `src` at commit `base`, look.txt aside (a stage sets its
-/// id): new, gone or changed. None when git can't say.
+/// id): new, gone or changed, and not as the checkout's HEAD has them
+/// either. A file the checkout has committed since, such as an approval's
+/// picture written into the copy before its commit (GitHub issue 269), is
+/// the checkout's, so staging again loses nothing of it. None when git
+/// can't say.
 fn own_since(src: &Path, base: &str, copy: &Path) -> Option<Vec<String>> {
+    let at_base = theme_blobs(src, base)?;
+    let at_head = theme_blobs(src, "HEAD")?;
+    let in_copy: BTreeSet<String> = super::files_under(copy).into_iter().collect();
+    let mut own = Vec::new();
+    for f in in_copy.iter().chain(at_base.keys()).collect::<BTreeSet<_>>() {
+        if f == gp_present::looks::LOOK_FILE {
+            continue;
+        }
+        let mine = in_copy
+            .contains(f)
+            .then(|| fs::read(copy.join(f)).ok().map(|b| sha(&b)))
+            .flatten();
+        let mine = mine.as_deref();
+        if mine != at_base.get(f.as_str()).map(String::as_str)
+            && mine != at_head.get(f.as_str()).map(String::as_str)
+        {
+            own.push(f.clone());
+        }
+    }
+    Some(own)
+}
+
+/// Each file below `theme/` of `src` at `rev`, with the hash of its bytes
+/// (an LFS pointer by its oid). None when git can't say.
+fn theme_blobs(src: &Path, rev: &str) -> Option<BTreeMap<String, String>> {
     use std::io::{Read as _, Write as _};
-    let listed = git_out(src, &["ls-tree", "-r", base, "--", "theme"])?;
+    let listed = git_out(src, &["ls-tree", "-r", rev, "--", "theme"])?;
     // `MODE blob OID\ttheme/FILE`, the file below theme/ with its blob.
     let blobs: BTreeMap<String, String> = String::from_utf8_lossy(&listed)
         .lines()
@@ -648,31 +677,17 @@ fn own_since(src: &Path, base: &str, copy: &Path) -> Option<Vec<String>> {
     if !child.wait().ok()?.success() {
         return None;
     }
-    let mut base_sha: BTreeMap<&str, String> = BTreeMap::new();
+    let mut out = BTreeMap::new();
     let mut at = 0;
     for f in blobs.keys() {
         let nl = all[at..].iter().position(|b| *b == b'\n')? + at;
         let head = String::from_utf8_lossy(&all[at..nl]).into_owned();
         let size: usize = head.split_whitespace().nth(2)?.parse().ok()?;
         let body = all.get(nl + 1..nl + 1 + size)?;
-        base_sha.insert(f.as_str(), blob_sha(body));
+        out.insert(f.clone(), blob_sha(body));
         at = nl + 1 + size + 1;
     }
-    let in_copy: BTreeSet<String> = super::files_under(copy).into_iter().collect();
-    let mut own = Vec::new();
-    for f in in_copy.iter().chain(blobs.keys()).collect::<BTreeSet<_>>() {
-        if f == gp_present::looks::LOOK_FILE {
-            continue;
-        }
-        let mine = in_copy
-            .contains(f)
-            .then(|| fs::read(copy.join(f)).ok().map(|b| sha(&b)))
-            .flatten();
-        if mine.as_deref() != base_sha.get(f.as_str()).map(String::as_str) {
-            own.push(f.clone());
-        }
-    }
-    Some(own)
+    Some(out)
 }
 
 /// The page's copies of `game` behind its games checkout, each copy that
@@ -1117,6 +1132,26 @@ mod tests {
         assert_eq!(
             fs::read(copy.join("theme/art/cook.png")).unwrap(),
             b"my cook"
+        );
+
+        // GitHub issue 269: the copy's work committed to the checkout as
+        // it is (an approval writes its picture into the copy, then the
+        // checkout commits it), then another commit to the theme. The
+        // copy holds nothing the checkout lacks: it is staged again.
+        fs::write(repo.join("theme/art/cook.png"), b"my cook").unwrap();
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "the approval"]);
+        fs::write(repo.join("theme/art/hero.png"), b"hero four").unwrap();
+        git(&games, &["add", "-A"]);
+        git(&games, &["commit", "-q", "-m", "hero four"]);
+        let b = behind(&paths, None);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(b[0].own.is_empty(), "{b:?}");
+        let done = follow_checkout(&paths, "rooftop");
+        assert_eq!(done[0]["restaged"], true, "{done:?}");
+        assert_eq!(
+            theme_files(&copy.join("theme")),
+            theme_files(&repo.join("theme"))
         );
     }
 

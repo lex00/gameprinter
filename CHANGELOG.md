@@ -12,7 +12,7 @@ Fitting a theme: a figure the recorded plays show from parts of two poses gets a
 
 `gp author`, a prototype whose only mode was a dry run, is gone. The docs no longer promise commands that were never built (`gp record --model`, `gp mechanic status`, `read` and `check`, `gp package rederive`), and they say what is built: `--recording` on `gp interp translate`, `moments` and `slots`, and `assets_export` as a finished tool rather than a prototype.
 
-Also: an `element:ID#FILE` input reads the source's unshipped copy when the theme has none; an approval of a theme staged as shipped writes the pose's record into the games checkout; a staged theme's mark keeps its folder whole; and gp serve stages a theme's page copy again when the games checkout has newer commits to the theme and the copy holds no work of its own.
+Also: an `element:ID#FILE` input reads the source's unshipped copy when the theme has none; an approval of a theme staged as shipped writes the pose's record into the games checkout; a staged theme's mark keeps its folder whole; and gp serve stages a theme's page copy again when the games checkout has newer commits to the theme and the copy holds no work of its own, counting a file the checkout has since committed (such as an approval's picture) as the checkout's.
 
 ## gp 0.1.15
 
