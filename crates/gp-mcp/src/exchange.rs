@@ -1,16 +1,15 @@
-//! The external-editor round trip, minimal form
+//! The external-editor round trip
 //! (docs/research/agent-sprite-editor.md, "External editors"):
-//! `assets_export` writes one entity's sprite for a pixel editor, and
-//! `assets_edit`'s `load` op reads the file the editor saved back through
-//! every check an agent's edit gets (readiness, critic, body checks, the
-//! simulation digests, history and undo).
+//! `assets_export` writes one entity's sprite set for a pixel editor, and
+//! `assets_edit`'s `import` (a folder) or `load` (one file) reads what the
+//! editor saved back through every check an agent's edit gets (readiness,
+//! critic, body checks, the simulation digests, history and undo).
 //!
 //! The files are an indexed PNG in the sprite's own colors with index 0
 //! transparent, a GIMP palette (`.gpl`, which Pixelorama, LibreSprite and
 //! Aseprite all import) and a JSON sidecar saying what the picture is in
-//! the model. The layout is provisional: the image format config (another
-//! lane) will name sheet layout, scale, palette format and frame tags, and
-//! this module will read it instead of fixing them here.
+//! the model. The whole set's layout (sheet, scale, palette format, frame
+//! tags) is the image format config's (docs/formats/image-config.md).
 
 use std::fs;
 use std::path::{Path, PathBuf};

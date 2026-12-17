@@ -16,7 +16,6 @@ mod assets_open;
 mod assets_proposal;
 mod assets_stub;
 mod attest;
-mod author;
 mod behave;
 mod bench;
 mod bench_clips;
@@ -728,14 +727,6 @@ enum Cmd {
     /// Each non-exact clip of a scored run, its detector class and its
     /// proposals for the model's numbers. Never writes the model.
     Solve(solve::SolveArgs),
-    /// A prototype of the authoring API: a proposer edits a base
-    /// template's mechanic parameters from a short request, gp's checks
-    /// verify each proposal (schema, mechanics, the public tier, reach, a
-    /// playthrough, difficulty against a target, the asked-for feel), the
-    /// failures feed the next proposal, and one log row is written
-    /// (docs/author.md). The proposer is scripted; only `--dry-run` is
-    /// built.
-    Author(author::AuthorArgs),
     /// A decision model plays a level, by search from savestates: it
     /// orders the moves, the emulator says which work
     /// (docs/research/laya-level-play.md).
@@ -2105,7 +2096,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Interp {
             cmd: InterpCmd::Draws(a),
         } => interp_draws::run(a, &gp_evidence::Paths::from_env()?),
-        Cmd::Author(a) => author::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Farm(a) => farm::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::FarmTopdown(a) => farm::topdown::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Host { cmd } => host::run(cmd, &gp_evidence::Paths::from_env()?),

@@ -10,7 +10,7 @@
 //! | `route_frames`, `climb_frames_min`, `throw_to_drum_median`, `jump_window_median`, `leave_by_ladder_share`, `ladders`, `gaps`' parts... (every number `gp level measure` prints) | `gp level verify` on a girder stage of a game with a level kit |
 //! | `run_frames` | The playthrough: the frames a run with every enemy in takes to the goal (`gp level verify` on a tile stage, `gp interp reach`) |
 //! | `difficulty_bits` | `gp level difficulty`: the run's inputs scored by how early or late each may come (gp_interp::difficulty) |
-//! | `airtime`, `rise`, `walk_distance`, `run_distance` | The jump's envelope (gp_interp::reach::envelope), the numbers `gp author`'s feel check compares |
+//! | `airtime`, `rise`, `walk_distance`, `run_distance` | The jump's envelope (gp_interp::reach::envelope) |
 //!
 //! A target is held on every stage that measures its name. A name no stage
 //! measures is said, with the names that are measured, and the result is
@@ -35,7 +35,7 @@ pub(crate) const ON_DEMAND: &[&str] = &[
 ];
 
 /// What the result says of the feel the person asked for.
-pub(crate) const FEEL: &str = "the feel you asked for, in your words, is not measured: no tool here turns words like \"floatier\" or \"tense\" into a number. The jump's numbers (airtime, rise, walk_distance, run_distance), which gp author's feel check compares, and difficulty_bits can be held with --target";
+pub(crate) const FEEL: &str = "the feel you asked for, in your words, is not measured: no tool here turns words like \"floatier\" or \"tense\" into a number. The jump's numbers (airtime, rise, walk_distance, run_distance) and difficulty_bits can be held with --target";
 
 /// How far from the target a measure may be.
 #[derive(Debug, Clone, Copy, PartialEq)]

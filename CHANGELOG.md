@@ -10,6 +10,8 @@ The screen page starts the model beside a clip taken with a lead at the clip's o
 
 Fitting a theme: a figure the recorded plays show from parts of two poses gets a cell of its own; a part held by a `#+ with` rule goes with the figure its rule names before a nearer one; a pose made only of parts other poses own is fitted as held copies; and a key step by a colour leaves clear what an earlier step cleared.
 
+`gp author`, a prototype whose only mode was a dry run, is gone. The docs no longer promise commands that were never built (`gp record --model`, `gp mechanic status`, `read` and `check`, `gp package rederive`), and they say what is built: `--recording` on `gp interp translate`, `moments` and `slots`, and `assets_export` as a finished tool rather than a prototype.
+
 Also: an `element:ID#FILE` input reads the source's unshipped copy when the theme has none; an approval of a theme staged as shipped writes the pose's record into the games checkout; a staged theme's mark keeps its folder whole; and gp serve stages a theme's page copy again when the games checkout has newer commits to the theme and the copy holds no work of its own.
 
 ## gp 0.1.15

@@ -36,7 +36,7 @@ The ledger gives everything game-printer had that wasn't here yet a wave.
 | 4 | gp-track, gp-coverage, gp-gaps, gp-sprites, gp-imagefmt and their commands; sound capture, compare and fidelity | Landed |
 | 5 | gp-extract, gp-derive, gp-validate; model derive, validate, blind and propose; dataset rom; mechanic harvest, leads and sweep | Landed |
 | 6 | The arcade counterparts on gp-arcade: recording, instruction traces, an access log with the PC, the Z80 disassembler and code map, the sprite list and tilemap, AY logs, MAME `.inp` import | Landed |
-| 7 | The farms, the store commands, gp-host, gp-mcp, the capture-run loop, `gp author` | Landed |
+| 7 | The farms, the store commands, gp-host, gp-mcp, the capture-run loop | Landed |
 | E | The editor (`editor/`) and the rest of `gp serve` | Landed |
 
 Dropped on record: the Bevy generator and export, `gp loop`, other games' code (SMB, SMB2, MM2, SMB Remastered), Rivet Rodeo and its paper theme. Rivet Rodeo, the open version of Donkey Kong, was deleted by the owner on 2026-11-11; a JU ROM now plays JU's own game.

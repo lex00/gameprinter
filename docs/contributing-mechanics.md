@@ -15,12 +15,12 @@ Each step says what exists in gameprinter and what doesn't yet.
 | Step | Exists | Not here yet |
 |---|---|---|
 | Setup and your ROM | `just setup`, `gp roms add`, `gp roms scan` | |
-| Seeing what a game is missing | `gp mechanic queue GAME`, `gp mechanic leads GAME`, `gp dataset rom`, `gp dataset gaps` | `gp mechanic status GAME`: the game's mechanics, each known, estimated or missing |
+| Seeing what a game is missing | `gp mechanic queue GAME`, `gp mechanic leads GAME`, `gp dataset rom`, `gp dataset gaps` | |
 | Starting in one command | `gp mechanic start GAME [MECHANIC] [--prompt TEXT]`: the session folder, the page on this machine, and the line to give your agent | A save point near the mechanic to start from |
 | Playing and recording | Free play, F5 and F8 save points, and the controller's left and right triggers for save and load; clips as recipes from a save point | A record button of its own on the controller (R or the right bumper records) |
 | Saying what a clip shows | A note on each clip, handed off with the controller's A or Enter; the agent's words over the paused game, with choices picked with the controller (`gp mechanic say GAME MECHANIC TEXT --choice ... --show CLIP`) | |
-| The agent's answer | `gp mechanic show` (the session and whose turn it is), `gp mechanic wait`, `gp mechanic say`; `gp mechanic probe`; `gp element inputs` for the routine behind a wrong byte | `gp mechanic read CLIP`: the rules over one clip, giving what is now known and what is estimated |
-| Checking and sending | `gp clip score GAME SESSION`, `gp mechanic probe GAME`, `gp corpus import GAME`, `gp model gate GAME`, the pre-commit hook, `gp dataset grade` | `gp mechanic check` |
+| The agent's answer | `gp mechanic show` (the session and whose turn it is), `gp mechanic wait`, `gp mechanic say`; `gp mechanic probe`; `gp element inputs` for the routine behind a wrong byte | |
+| Checking and sending | `gp clip score GAME SESSION`, `gp mechanic probe GAME`, `gp corpus import GAME`, `gp model gate GAME`, the pre-commit hook, `gp dataset grade` | |
 
 ## 1. Setup
 
@@ -124,8 +124,6 @@ The probes run the mechanic's measures again from their recipes, the clip scores
 | The model change, when the mechanic is a new option or a fixed number | |
 
 Anyone with the same ROM makes the same clips again from the recipes and gets the same rows.
-
-Not here yet: `gp mechanic check GAME MECHANIC`, which was to replay every clip of the session from its recipe and check that the rows still hold in one command.
 
 ### Probe recipes
 

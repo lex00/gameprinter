@@ -51,7 +51,7 @@ The MCP tool `validate` runs the same command on a copy, unless `baselines` name
 | Every number `gp level measure` prints (`route_frames`, `climb_frames_min`, `climb_frames_median`, `jump_window_median`, `throw_to_drum_median`, `leave_by_ladder_share`, `ladders`, `broken`, `rollers`, ...) | `gp level verify` on a girder stage of a game with a level kit |
 | `run_frames` | The playthrough: frames a run with every enemy in takes to the goal (a tile stage's `gp level verify`, `gp interp reach`) |
 | `difficulty_bits` | `gp level difficulty`'s score of the run's inputs, measured only when a target names it |
-| `airtime`, `rise`, `walk_distance`, `run_distance` | The jump's envelope (`gp_interp::reach::envelope`), the numbers `gp author`'s feel check compares, measured only when a target names them |
+| `airtime`, `rise`, `walk_distance`, `run_distance` | The jump's envelope (`gp_interp::reach::envelope`), measured only when a target names them |
 
 `difficulty_bits` and the jump's numbers come from the reach search, which moves a platformer's player on tiles, so a stage of girders and ladders (Donkey Kong's four) doesn't get them: on Donkey Kong they read as not measured, with that reason, rather than as the reach search's wrong numbers for a jump the game's own code makes.
 
