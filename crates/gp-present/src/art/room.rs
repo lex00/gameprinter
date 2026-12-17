@@ -84,6 +84,14 @@
 //!   A piece larger than a cell is not squeezed into each cell: it repeats
 //!   from the screen's top left as a fill's does, so one painting (a
 //!   field, a sky) carries on under a room's edges.
+//!   The cut is at the game's own pixels, so at a large scale its edge
+//!   steps a game pixel at a time. With the word `edge=art` among the
+//!   tests, the piece's own picture gives the edge: it is laid on those
+//!   pixels and on every pixel one game pixel round them (the screen's,
+//!   whatever cell or class), and its picture's clear pixels cut it there,
+//!   as finely as the art is drawn. For a piece whose picture is clear
+//!   outside the shape (a bar painted on a clear ground); an opaque one
+//!   would cover a game pixel more than the original draws.
 //! - `#+ room_scroll PIECE DX EVERY`: every draw of that piece in the room
 //!   (a `room_fill`'s, a `room_mask`'s, a `room_at`'s, a `room_box`'s or a
 //!   `room_run`'s) slides sideways as the game plays: `DX` stage pixels
@@ -155,8 +163,10 @@ pub enum Lay {
     Box(String),
     /// A piece at each cell, offset in screen pixels.
     At(String, [i64; 2]),
-    /// A piece on each cell's pixels that pass the tests.
-    Mask(String, Vec<Test>),
+    /// A piece on each cell's pixels that pass the tests, and with
+    /// `edge=art` (true) on those within one game pixel of them too, its
+    /// picture's own clear pixels giving the edge.
+    Mask(String, Vec<Test>, bool),
     /// A piece at each cell, offset in screen pixels, its picture chosen
     /// each frame (`#+ room_react`).
     React(React, [i64; 2]),
@@ -362,7 +372,7 @@ impl Place {
     #[must_use]
     pub fn pieces(&self) -> Vec<&str> {
         match &self.lay {
-            Lay::Fill(p) | Lay::Box(p) | Lay::At(p, _) | Lay::Mask(p, _) => p.split('|').collect(),
+            Lay::Fill(p) | Lay::Box(p) | Lay::At(p, _) | Lay::Mask(p, ..) => p.split('|').collect(),
             Lay::Run(r) => r.iter().flatten().flat_map(|p| p.split('|')).collect(),
             Lay::React(r, _) => r.pieces(),
         }
@@ -591,13 +601,18 @@ impl RoomRules {
                 let lay = match (*k, pieces) {
                     ("room_fill", [p]) if *p != "-" => Lay::Fill((*p).to_owned()),
                     ("room_box", [p]) if *p != "-" => Lay::Box((*p).to_owned()),
-                    ("room_mask", [p, tests @ ..]) if *p != "-" && !tests.is_empty() => Lay::Mask(
-                        (*p).to_owned(),
-                        tests
+                    ("room_mask", [p, tests @ ..]) if *p != "-" => {
+                        let edge = tests.contains(&"edge=art");
+                        let tests: Vec<Test> = tests
                             .iter()
+                            .filter(|t| **t != "edge=art")
                             .map(|t| Test::parse(t).ok_or(()))
-                            .collect::<Result<_, _>>()?,
-                    ),
+                            .collect::<Result<_, _>>()?;
+                        if tests.is_empty() || tests.len() + usize::from(edge) != pieces.len() - 1 {
+                            return Err(());
+                        }
+                        Lay::Mask((*p).to_owned(), tests, edge)
+                    }
                     ("room_at", [p, dx, dy]) if *p != "-" => Lay::At(
                         (*p).to_owned(),
                         [dx.parse().map_err(|_| ())?, dy.parse().map_err(|_| ())?],
@@ -844,6 +859,101 @@ fn rects(grid: &[bool], cols: usize, rows: usize) -> Vec<[usize; 4]> {
     out
 }
 
+/// A `#+ room_mask ... edge=art` rule's draws: the piece `p` (its number
+/// and size in stage pixels) on the pixels of `grid`'s cells that pass
+/// `tests` and on every pixel of the screen one game pixel round them
+/// (beside or corner to corner), so its picture's own clear pixels make
+/// the edge at the art's scale rather than the cut at the game's. Each
+/// rectangle of those pixels is a draw cut to it: a `large` piece repeated
+/// from the screen's top left over it, as a fill's is, else the piece on
+/// each cell it crosses, at the cell, as the game-pixel mask lays it.
+/// `side` is a cell's side in stage pixels.
+fn mask_by_art(
+    cells: &Cells,
+    grid: &[bool],
+    tests: &[Test],
+    (p, [tw, th]): (u32, [i64; 2]),
+    large: bool,
+    side: i64,
+) -> Vec<StageDraw> {
+    let (cols, rows) = (cells.cols, cells.rows);
+    // The game's pixels on a cell's side, from the first cell laid on.
+    let k = grid
+        .iter()
+        .zip(&cells.cells)
+        .find(|(on, _)| **on)
+        .map_or(0, |(_, c)| (c.colors.len() as f64).sqrt() as usize);
+    if k == 0 {
+        return Vec::new();
+    }
+    let (gw, gh) = (cols * k, rows * k);
+    let mut pass = vec![false; gw * gh];
+    for (i, c) in cells.cells.iter().enumerate() {
+        if !grid.get(i).copied().unwrap_or(false) || c.colors.len() != k * k {
+            continue;
+        }
+        let (x0, y0) = ((i % cols) * k, (i / cols) * k);
+        for r in 0..k {
+            let sr = if c.flip[1] { k - 1 - r } else { r };
+            for col in 0..k {
+                let sc = if c.flip[0] { k - 1 - col } else { col };
+                if tests.iter().all(|t| t.holds(c.colors[sr * k + sc])) {
+                    pass[(y0 + r) * gw + x0 + col] = true;
+                }
+            }
+        }
+    }
+    // Grown by one game pixel every way.
+    let mut grown = vec![false; gw * gh];
+    for y in 0..gh {
+        for x in 0..gw {
+            if !pass[y * gw + x] {
+                continue;
+            }
+            for gy in y.saturating_sub(1)..(y + 2).min(gh) {
+                for gx in x.saturating_sub(1)..(x + 2).min(gw) {
+                    grown[gy * gw + gx] = true;
+                }
+            }
+        }
+    }
+    let at = |v: usize| v as i64 * side / k as i64;
+    let mut out = Vec::new();
+    for [x0, y0, x1, y1] in rects(&grown, gw, gh) {
+        let (x0, y0, x1, y1) = (at(x0), at(y0), at(x1), at(y1));
+        let clip = [x0, y0, x1 - x0, y1 - y0];
+        if large {
+            let mut ty = y0.div_euclid(th) * th;
+            while ty < y1 {
+                let mut tx = x0.div_euclid(tw) * tw;
+                while tx < x1 {
+                    let mut d = StageDraw::piece(p, tx, ty, tw, th);
+                    d.clip = Some(clip);
+                    out.push(d);
+                    tx += tw;
+                }
+                ty += th;
+            }
+            continue;
+        }
+        // The cells it crosses, each its own draw cut to its part.
+        let mut cy = y0.div_euclid(side) * side;
+        while cy < y1 {
+            let mut cx = x0.div_euclid(side) * side;
+            while cx < x1 {
+                let (a, b) = (x0.max(cx), y0.max(cy));
+                let (c, e) = (x1.min(cx + side), y1.min(cy + side));
+                let mut d = StageDraw::piece(p, cx, cy, side, side);
+                d.clip = Some([a, b, c - a, e - b]);
+                out.push(d);
+                cx += side;
+            }
+            cy += side;
+        }
+    }
+    out
+}
+
 /// One of a piece name's alternatives (`a|b|c`), each as likely, by
 /// `seed`: the same name and seed pick the same one, so a room drawn on
 /// several screens shows the same piece on each.
@@ -986,7 +1096,7 @@ pub fn build_seeded(st: &StageRules, r: &RoomRules, cells: &Cells, seed: u64) ->
                     }
                 }
             }
-            Lay::Mask(p, tests) => {
+            Lay::Mask(p, tests, edge) => {
                 let Some((p, [tw, th])) = piece(p) else {
                     continue;
                 };
@@ -994,6 +1104,11 @@ pub fn build_seeded(st: &StageRules, r: &RoomRules, cells: &Cells, seed: u64) ->
                 // one repeats from the screen's top left, as a fill does,
                 // so one painting runs unbroken under a room's edges.
                 let large = tw != side || th != side || scrolled(p);
+                if *edge {
+                    out.draws
+                        .extend(mask_by_art(cells, grid, tests, (p, [tw, th]), large, side));
+                    continue;
+                }
                 for (i, _) in grid.iter().enumerate().filter(|(_, c)| **c) {
                     let c = &cells.cells[i];
                     // The cell's pixels as a square, row by row, in the
@@ -1169,6 +1284,103 @@ mod tests {
         // The wall is 64 by 64: its tile that holds the cell, at its own size.
         assert_eq!((d.x, d.y), (z.div_euclid(64) * 64, z.div_euclid(64) * 64));
         assert_eq!(d.clip, Some([z, z, z, z / 2]));
+    }
+
+    /// With `edge=art` a mask's piece is laid on its pixels and on every
+    /// pixel one game pixel round them, so the picture's own clear pixels,
+    /// finer than a game pixel at the art's scale, cut its edge (GitHub
+    /// issue 246); without it the cut is the game's pixels, stepped.
+    #[test]
+    fn a_rooms_mask_by_art_leaves_its_edge_to_the_picture() {
+        let mut sc = screen();
+        // Cell 9 (column 1, row 1), 4 by 4 pixels: red on and below the
+        // diagonal, a slope the original draws in steps of a pixel.
+        sc.cells[9].tile = 7;
+        sc.cells[9].colors = (0..16)
+            .map(|i| {
+                if i % 4 <= i / 4 {
+                    [200, 40, 30]
+                } else {
+                    [90, 90, 90]
+                }
+            })
+            .collect();
+        let z = sc.size * 2;
+        // A game pixel of the cell, in stage pixels: 8 at scale 2.
+        let g = z / 4;
+        // The game pixels (screen-wide) the draws' clips cover, and how
+        // many times over.
+        let cover = |draws: &[StageDraw]| {
+            let mut set = std::collections::BTreeSet::new();
+            let mut area = 0;
+            for d in draws {
+                let [x, y, w, h] = d.clip.unwrap();
+                assert!(
+                    x % g == 0 && y % g == 0 && w % g == 0 && h % g == 0,
+                    "{d:?}"
+                );
+                for gy in y / g..(y + h) / g {
+                    for gx in x / g..(x + w) / g {
+                        set.insert((gx, gy));
+                        area += 1;
+                    }
+                }
+            }
+            (set, area)
+        };
+        // The slope's pixels, screen-wide (cell 9's top left is 4, 4).
+        let slope: std::collections::BTreeSet<(i64, i64)> = (0..4)
+            .flat_map(|r| (0..=r).map(move |c| (4 + c, 4 + r)))
+            .collect();
+        let grown: std::collections::BTreeSet<(i64, i64)> = slope
+            .iter()
+            .flat_map(|&(x, y)| {
+                (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+            })
+            .collect();
+        // At the game's pixels: just the slope's.
+        let (st, r) = rules(&["room s", "room_cells c tile=7", "room_mask c cell r>g+100"]);
+        let (set, _) = cover(&build(&st, &r, &sc).stage.draws);
+        assert_eq!(set, slope);
+        // By the art: a game pixel more each way, into the cells round it,
+        // each pixel drawn once, the piece at the cell it lies in.
+        for piece in ["cell", "wall"] {
+            let line = format!("room_mask c {piece} r>g+100 edge=art");
+            let (st, r) = rules(&["room s", "room_cells c tile=7", &line]);
+            assert_eq!(
+                r.places[0].lay,
+                Lay::Mask(piece.into(), vec![Test::parse("r>g+100").unwrap()], true)
+            );
+            let draws = build(&st, &r, &sc).stage.draws;
+            let (set, area) = cover(&draws);
+            assert_eq!(set, grown, "{piece}");
+            if piece == "cell" {
+                assert_eq!(area, grown.len());
+                for d in &draws {
+                    let [x, y, ..] = d.clip.unwrap();
+                    assert_eq!(
+                        (d.x, d.y, d.w),
+                        (x.div_euclid(z) * z, y.div_euclid(z) * z, z)
+                    );
+                }
+            }
+        }
+        // The word once, and with a test beside it.
+        let mut rooms = Vec::new();
+        for l in ["room s", "room_cells c"] {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            RoomRules::line(&mut rooms, Some(&st), &w, 1).unwrap();
+        }
+        for bad in [
+            "room_mask c cell edge=art",
+            "room_mask c cell r>g+1 edge=art edge=art",
+        ] {
+            let w: Vec<&str> = bad.split_whitespace().collect();
+            assert!(
+                RoomRules::line(&mut rooms, Some(&st), &w, 3).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     /// `#+ room_front` keeps its boxes of cells, and the built room gives

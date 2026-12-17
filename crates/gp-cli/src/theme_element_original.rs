@@ -159,7 +159,7 @@ fn narrowed(p: &Place, piece: &str) -> Place {
         Lay::Fill(n) => Lay::Fill(one(n)),
         Lay::Box(n) => Lay::Box(one(n)),
         Lay::At(n, d) => Lay::At(one(n), *d),
-        Lay::Mask(n, t) => Lay::Mask(one(n), t.clone()),
+        Lay::Mask(n, t, e) => Lay::Mask(one(n), t.clone(), *e),
         Lay::Run(r) => Lay::Run([0, 1, 2].map(|i| r[i].as_ref().map(one))),
         Lay::React(r, d) => Lay::React(r.clone(), *d),
     };
