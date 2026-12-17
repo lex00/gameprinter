@@ -57,7 +57,7 @@ const LAB_DERIVE: &[&str] = &["dataset", "validate"];
 
 /// Lab commands of wave 7 of the port from game-printer: the store, the
 /// farms, the authoring prototype, the host and the MCP server.
-const LAB_W7: &[&str] = &["author", "farm", "farm-topdown", "host", "mcp", "store"];
+const LAB_W7: &[&str] = &["farm", "farm-topdown", "host", "mcp", "store"];
 
 /// Lab commands of wave 9 of the port from game-printer, on a line of their
 /// own as the other waves' are.

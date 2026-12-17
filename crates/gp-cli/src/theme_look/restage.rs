@@ -621,7 +621,11 @@ fn own_since(src: &Path, base: &str, copy: &Path) -> Option<Vec<String>> {
     let at_head = theme_blobs(src, "HEAD")?;
     let in_copy: BTreeSet<String> = super::files_under(copy).into_iter().collect();
     let mut own = Vec::new();
-    for f in in_copy.iter().chain(at_base.keys()).collect::<BTreeSet<_>>() {
+    for f in in_copy
+        .iter()
+        .chain(at_base.keys())
+        .collect::<BTreeSet<_>>()
+    {
         if f == gp_present::looks::LOOK_FILE {
             continue;
         }

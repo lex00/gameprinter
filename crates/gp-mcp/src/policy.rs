@@ -754,7 +754,6 @@ pub const TABLE: &[Row] = &[
     r("agent state", S, Read),
     r("agent tell", S, Write),
     r("agent tells", S, Read),
-    r("author", J, Write),
     r("baseline check", D, Read),
     r("bench", D, Read),
     r("bench clips", D, Write),
