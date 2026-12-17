@@ -21,10 +21,15 @@ function clock() {
         const due = [...timers].filter(([, [at]]) => at <= to).sort((a, b) => a[1][0] - b[1][0])[0];
         if (!due) break;
         timers.delete(due[0]);
-        now = due[1][0];
+        now = Math.max(now, due[1][0]);
         due[1][1]();
       }
       now = to;
+    },
+    // The page's thread busy for `ms`: time passes and no timer fires
+    // until the next pass, as a browser's would.
+    block(ms) {
+      now += ms;
     },
   };
 }
@@ -58,6 +63,32 @@ test("a load that stops says the last step it reached", async () => {
   assert.equal(await outcome(w.done), "the model stopped loading: nothing came for 30 s after the theme was drawn");
   // A late ready changes nothing.
   w.ready();
+});
+
+test("a timer held back by a busy page doesn't count the busy time as silence", async () => {
+  // GitHub issue 250: the frame decodes a large theme on the page's thread
+  // for 40 s after its art is loaded; its next word waits behind the
+  // timer, which fires late. The load goes on and is ready.
+  const c = clock();
+  const w = waitForModel(() => {}, c);
+  w.step("script");
+  w.step("assets-loaded");
+  c.block(40000);
+  c.pass(0);
+  w.step("stills");
+  c.pass(1000);
+  w.ready();
+  assert.equal(await outcome(w.done), "ready");
+});
+
+test("a load that stops after a busy spell still fails, 30 s on", async () => {
+  const c = clock();
+  const w = waitForModel(() => {}, c);
+  w.step("assets-loaded");
+  c.block(40000);
+  c.pass(0);
+  c.pass(30000);
+  assert.equal(await outcome(w.done), "the model stopped loading: nothing came for 30 s after its art was loaded");
 });
 
 test("a page whose script never ran is loaded again, then says so", async () => {

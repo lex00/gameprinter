@@ -61,6 +61,9 @@ export function neverRanWords(ms) {
  * Before, a frame was loaded once, and one loaded while gp serve moved
  * onto a new build said "sent nothing for 30 s" (a screen page,
  * 2026-11-27). */
+/** How late a timer may fire before the page is taken to have been busy. */
+const LATE = 1000;
+
 export function waitForModel(start, { within = 30000, again = 2000, retry = 60000, timer = setTimeout, clear = clearTimeout, now = Date.now } = {}) {
   let last = null;
   let t = null;
@@ -96,9 +99,21 @@ export function waitForModel(start, { within = 30000, again = 2000, retry = 6000
     }, again);
     return true;
   };
+  // A timer that fires more than LATE ms after its time fired late because
+  // the page's thread was busy (the preview's frame shares it: a large
+  // theme's pictures decoded at 8x), and the preview's next word may wait
+  // behind it in the same queue. The silence counts only while the page
+  // could hear: the limit starts again from now (GitHub issue 250, a
+  // screen page of 2026-12-07 that said "nothing came for 30 s after its
+  // art was loaded" at 8x).
   const arm = () => {
     clear(t);
+    const due = now() + within;
     t = timer(() => {
+      if (now() - due > LATE) {
+        arm();
+        return;
+      }
       if (last === null && restart()) return;
       end(() => reject(new Error(stoppedWords(last, within))));
     }, within);
