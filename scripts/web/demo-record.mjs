@@ -21,12 +21,15 @@
 // the sound tapped where it reaches the speakers). GP_FPS is the game's
 // frames a second (30). GP_MBIT is the video's megabits a second (20): a
 // theme drawn at eight times the game is 4096 by 1920 for the two screens,
-// and 20 smears its fine patterns. The file shows the person's ROM's pictures and
-// sound: never commit it.
+// and 20 smears its fine patterns. At the end the file is written again with
+// its length and checked (demo-check.mjs): frames missing, a late first
+// picture or 5 s of silence are named with NOT WHOLE, and it exits 1. The
+// file shows the person's ROM's pictures and sound: never commit it.
 import { appendFileSync, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
+import { finish } from "./demo-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { chromium } = await import(join(here, "node_modules/playwright-core/index.mjs"));
@@ -200,7 +203,16 @@ if (process.env.GP_LEADS && leadLog.length) {
 }
 const leads = leadLog.map((l) => l[1]).sort((x, y) => x - y);
 if (leads.length) console.log(`the sound was queued ${leads[0].toFixed(3)} to ${leads[leads.length - 1].toFixed(3)} s ahead of its clock, ${leads[leads.length >> 1].toFixed(3)} in the middle (${leads.length} pieces): the sound trails the picture by that much`);
-const bytes = { length: statSync(out).size };
-console.log(`wrote ${out}: ${bytes.length} bytes, ${clip} frames ${lo} to ${hi} in ${pictures}`);
 if (said.length) console.log(`the page said: ${said.slice(0, 4).join(" ; ")}`);
 await b.close();
+// The file written again with its length, and checked (demo-check.mjs):
+// a recording missing frames, late in its picture or silent for a stretch
+// says so and exits 1.
+const check = finish(out, ms, 30);
+const bytes = { length: statSync(out).size };
+console.log(`wrote ${out}: ${bytes.length} bytes, ${clip} frames ${lo} to ${hi} in ${pictures}`);
+if (!check) console.log("not checked: no ffmpeg");
+else {
+  for (const line of check.says) console.log(check.whole ? line : `NOT WHOLE: ${line}`);
+  if (!check.whole) process.exitCode = 1;
+}

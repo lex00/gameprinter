@@ -8810,6 +8810,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// The demo recorder's check of a recording
+    /// (scripts/web/demo-check.test.mjs; GitHub issue 255): missing frames,
+    /// a late first picture and a silent stretch are each named. Skipped
+    /// where there is no node.
+    #[test]
+    fn the_demo_recorder_says_whether_a_recording_is_whole() {
+        let test =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/demo-check.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
     /// The wait for the model's frame (mechanic/model-load.test.mjs): its
     /// time limit runs from the preview's last step, and a load that stops
     /// says the step it reached. Skipped where there is no node.

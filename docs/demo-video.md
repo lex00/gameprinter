@@ -14,6 +14,8 @@ node scripts/web/demo-record.mjs http://127.0.0.1:7796/mechanic/GAME/screen.html
 
 The script opens the screen page with `?work=CLIP&from=FROM&to=TO&pictures=PICTURES&view=side`. That link option sets the corpus clip up on the screens, its frames played in a loop, as a gate card's LOOK AT IT does, and sets `document.body.dataset.work` to the clip's id once it is up. The script then draws the original's screen and the model's into one canvas, the original on the left, waits for the loop to come round to its first frame, and records one pass with `MediaRecorder`, the sound tapped where the page sends it to the speakers.
 
+At the end the file is written again with its length (its pieces are written as they come, so it had none: `ffprobe` said N/A), and checked (`scripts/web/demo-check.mjs`): the frames in it against the frames asked, the first picture's time, and the sound, which may be silent (under -60 dB) for no 5 s stretch. A fault is printed as `NOT WHOLE: ...` and the script exits 1; a good recording prints `whole: ...`.
+
 Both screens are in each picture of the one file, so they can't drift apart. Everything a demo shows of a clip is cut from it:
 
 | Shot | From the file |
