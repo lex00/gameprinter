@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.16
+
+A pose's picture can be changed in one region and left as it is everywhere else. `gp theme pose edit` takes the region and words for what it should show, and can hold the change to a palette; the pending page has EDIT A REGION, where you mark the place on the picture and say what goes there. Its paid button says what it costs, as the page's other paid buttons do. `gp theme models` lists what each image model takes, and an item's dry run prices each reference its call sends.
+
+The screen page starts the model beside a clip taken with a lead at the clip's own start, where `gp clip score` starts it, and plays the lead's frames on the original alone. It starts a board's sound where the loaded state's next send is news to it. gp serve keeps what it makes from a corpus clip under the clip's input as well as its ID, so a clip made again under the same ID is served as it now is.
+
+Fitting a theme: a figure the recorded plays show from parts of two poses gets a cell of its own; a part held by a `#+ with` rule goes with the figure its rule names before a nearer one; a pose made only of parts other poses own is fitted as held copies; and a key step by a colour leaves clear what an earlier step cleared.
+
+Also: an `element:ID#FILE` input reads the source's unshipped copy when the theme has none; an approval of a theme staged as shipped writes the pose's record into the games checkout; a staged theme's mark keeps its folder whole; and gp serve stages a theme's page copy again when the games checkout has newer commits to the theme and the copy holds no work of its own.
+
 ## gp 0.1.15
 
 A theme can draw a figure as one sprite whose parts are sprites too. Five new theme lines say it: `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_frame` and `#+ sprite_slot`. A part can sit inside a part to any depth, turns on and off by an input, and picks its frame from a count of the board's bodies beside the figure or from one of the model's counters, so a guest's glass and the beer in it can be parts of the guest in place of a picture for each count. A page built before these lines passes over them. `gp theme look check` reads them and names one the page can't read.
