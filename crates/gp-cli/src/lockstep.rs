@@ -194,6 +194,7 @@ pub(crate) fn run_resumed_on<O: crate::screen::Shows>(
         sound: true,
         stop_at_split: false,
         watch: if values { watch.to_vec() } else { Vec::new() },
+        frame_before: None,
     };
     let screens = probe
         .as_mut()

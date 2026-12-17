@@ -87,6 +87,18 @@ impl Gfx {
 }
 
 impl Gfx {
+    /// Whether the sprite picture `code` (as [`SpriteEntry::code`]) is
+    /// blank: no pixel of it claims its spot in [`draw`], so a sprite
+    /// showing it changes nothing on the screen.
+    pub fn sprite_blank(&self, code: u16) -> bool {
+        if self.sprites.is_empty() {
+            return false;
+        }
+        self.sprites[usize::from(code) % self.sprites.len()]
+            .iter()
+            .all(|p| p & 0x0f == 0)
+    }
+
     /// The graphics ROMs' bytes from the decoded tiles and sprites, the
     /// inverse of [`Gfx::decode`]: (gfx1, gfx2). A lift's round trip
     /// packs its pictures back through this and compares with the chips.

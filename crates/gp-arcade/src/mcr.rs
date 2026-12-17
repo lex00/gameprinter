@@ -1115,6 +1115,11 @@ impl Mcr {
         (&self.pens, &self.pens_palette)
     }
 
+    /// The graphics ROMs, decoded: the board's tiles and sprite pictures.
+    pub fn gfx(&self) -> &Gfx {
+        &self.gfx
+    }
+
     /// Which pixels of the last frame a sprite drew, rows from the top:
     /// the screen measure's sprite mask.
     pub fn sprite_mask(&self) -> Vec<bool> {

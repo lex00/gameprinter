@@ -385,6 +385,7 @@ pub fn check<O: Runtime, M: gp_runtime::QueryValues>(
                     sound: false,
                     stop_at_split: false,
                     watch: Vec::new(),
+                    frame_before: None,
                 },
             )?;
             let theirs = detect(&ls, Side::Original, clocks);

@@ -1419,11 +1419,13 @@ pub fn run<O: Runtime, M: gp_runtime::QueryValues>(
     catalog: &Catalog,
 ) -> Result<(Outcome, Lockstep), String> {
     run_with(
-        original, model, spec, mapping, start, scenario, tolerance, catalog, None,
+        original, model, spec, mapping, start, scenario, tolerance, catalog, None, None,
     )
 }
 
-/// [`run`] with the screen measure, when `screens` draws the pictures.
+/// [`run`] with the screen measure, when `screens` draws the pictures,
+/// and the original's frame before the start translated when it is known
+/// ([`lockstep::Options::frame_before`]).
 #[allow(clippy::too_many_arguments)]
 pub fn run_with<O: Runtime, M: gp_runtime::QueryValues>(
     original: &O,
@@ -1435,9 +1437,20 @@ pub fn run_with<O: Runtime, M: gp_runtime::QueryValues>(
     tolerance: &[Fx],
     catalog: &Catalog,
     screens: Option<&mut dyn lockstep::Screens<O, M>>,
+    frame_before: Option<&World>,
 ) -> Result<(Outcome, Lockstep), String> {
     run_stopping(
-        original, model, spec, mapping, start, scenario, tolerance, catalog, screens, false,
+        original,
+        model,
+        spec,
+        mapping,
+        start,
+        scenario,
+        tolerance,
+        catalog,
+        screens,
+        frame_before,
+        false,
     )
 }
 
@@ -1456,6 +1469,7 @@ pub fn run_stopping<O: Runtime, M: gp_runtime::QueryValues>(
     tolerance: &[Fx],
     catalog: &Catalog,
     screens: Option<&mut dyn lockstep::Screens<O, M>>,
+    frame_before: Option<&World>,
     stop: bool,
 ) -> Result<(Outcome, Lockstep), String> {
     let inputs = scenario.inputs()?;
@@ -1466,6 +1480,7 @@ pub fn run_stopping<O: Runtime, M: gp_runtime::QueryValues>(
         values: true,
         stop_at_split: stop,
         watch: Vec::new(),
+        frame_before: frame_before.cloned(),
         ..Options::default()
     };
     let ls =

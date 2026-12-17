@@ -197,6 +197,13 @@ pub struct Options {
     /// field of an entity, `entities.timer[10].ext[0]` or
     /// `entities.timer[*].ext[0]` ([`watch_original`]).
     pub watch: Vec<String>,
+    /// With `from`, for a run whose original already stands at `from` (a
+    /// start from the original's snapshot, which never plays the frame
+    /// before it): the original's frame just before, translated
+    /// ([`frame_before_start`]), for the screens' sprite lag at the start
+    /// ([`Screens::before_start`]). A run that plays up to `from` takes it
+    /// itself.
+    pub frame_before: Option<World>,
 }
 
 /// One mapped path over the run.
@@ -904,7 +911,10 @@ fn run<O: Runtime, M: QueryValues>(
     // The original's frame just before `opts.from`, translated, with its
     // frame: for the screens' sprite lag at the start
     // ([`Screens::before_start`]).
-    let mut before_start: Option<(u64, World)> = None;
+    let mut before_start: Option<(u64, World)> = opts
+        .from
+        .zip(opts.frame_before.clone())
+        .map(|(f, w)| (f.wrapping_sub(1), w));
     let mut check = |out: &mut Lockstep,
                      original: &O,
                      model: &mut M,
@@ -1816,6 +1826,50 @@ pub fn lockstep_from_with<O: Runtime, M: QueryValues>(
         s.notes.clone_from(&start.notes);
     }
     Ok(ls)
+}
+
+/// The original's frame just before a start (`before`, one frame behind
+/// `start`), translated as the start's is onto a power-on world at the
+/// model's frame before `model_frame`, for a run from a snapshot of the
+/// start ([`Options::frame_before`]): a board whose sprites are a frame
+/// late draws the start frame's sprites from it (issue 251). None when it
+/// doesn't translate or isn't in the start's scene: in another level, or
+/// with another set of kinds of body (the screen before a level's first
+/// frame, with nothing set up yet), the game set its objects up within
+/// the start frame, before its sprite RAM was given them.
+pub fn frame_before_start<O: Runtime>(
+    before: &O,
+    start: &O,
+    spec: &Spec,
+    mapping: &Mapping,
+    model_frame: u64,
+) -> Option<World> {
+    if before.frame() + 1 != start.frame() {
+        return None;
+    }
+    let translated = |o: &O, frame: u64| {
+        let mut base = World::power_on(spec);
+        base.frame = frame;
+        translate::from_original(o, spec, &base, mapping)
+            .ok()
+            .map(|t| t.world)
+    };
+    let at = translated(start, model_frame)?;
+    let w = translated(before, model_frame.saturating_sub(1))?;
+    same_scene(&w, &at).then_some(w)
+}
+
+/// Whether two worlds a frame apart are in one scene: the same level, and
+/// the same kinds of body alive in it ([`frame_before_start`]).
+pub(crate) fn same_scene(a: &World, b: &World) -> bool {
+    let kinds = |w: &World| {
+        w.bodies
+            .iter()
+            .filter(|b| b.alive)
+            .map(|b| b.kind)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    a.level == b.level && kinds(a) == kinds(b)
 }
 
 /// The distance past which a measure has drifted apart, from its units,

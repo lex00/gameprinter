@@ -514,6 +514,13 @@ pub(crate) struct Taken {
     pub log: String,
 }
 
+/// The file of the original's snapshot a frame before a start's
+/// snapshot `snap` ([`take`]): `stem.before.snap` beside `stem.snap`.
+/// Empty when the start has none.
+pub(crate) fn before_snapshot(snap: &Path) -> PathBuf {
+    snap.with_extension("before.snap")
+}
+
 /// The original at frame `frame` of `log_text`, its snapshot kept at
 /// `stem.snap` with `stem.json` saying the frames; made once, read after.
 pub(crate) fn take(
@@ -531,6 +538,7 @@ pub(crate) fn take(
         .and_then(|b| serde_json::from_slice::<Taken>(&b).ok())
         && t.log == log_hash
         && home.join(&t.snapshot).is_file()
+        && before_snapshot(&home.join(&t.snapshot)).is_file()
     {
         return Ok(t);
     }
@@ -552,8 +560,12 @@ pub(crate) fn take(
     .map_err(anyhow::Error::msg)?;
     let at = usize::try_from(found.frame()).unwrap_or(usize::MAX);
     let mut o = original.fork();
+    // The original a frame before, kept beside the start: a board whose
+    // sprites are a frame late shows the start frame's from it (issue 251).
+    let mut before = None;
     for (k, i) in inputs[..at.min(inputs.len())].iter().enumerate().skip(from) {
         if k + 1 == at {
+            before = Some(o.snapshot());
             o.set_video(true);
         }
         o.step(std::slice::from_ref(i))
@@ -571,6 +583,13 @@ pub(crate) fn take(
     }
     let snap = with_ext(stem, "snap");
     fs::write(&snap, o.snapshot())?;
+    let before_file = before_snapshot(&snap);
+    match before {
+        Some(b) => fs::write(&before_file, b)?,
+        // A start the scan's lead didn't step to has no frame before:
+        // an empty file says so, and the start isn't taken again for it.
+        None => fs::write(&before_file, [])?,
+    }
     let t = Taken {
         frame: o.frame(),
         model_frame,

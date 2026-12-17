@@ -689,7 +689,7 @@ impl Screens<OriginalRuntime, Model> for Watch {
                 shown.backdrop = o.rgb.first().copied().unwrap_or_default();
                 let t = a.mcr();
                 let ram: Vec<u8> = (0..0x200u16).map(|i| t.peek(0xe800 + i)).collect();
-                (arcade_sprites(&ram), None)
+                (arcade_sprites(&ram, t.gfx()), None)
             }
         };
         if let Some(apart) = &mut self.apart {
@@ -701,13 +701,19 @@ impl Screens<OriginalRuntime, Model> for Watch {
             ]);
         }
         if let Some(lines) = &mut self.sprites {
+            // The model's entries of a blank picture are left out as the
+            // original's sprites of one are ([`arcade_sprites`]).
+            let board = match (original, &shown.board) {
+                (OriginalRuntime::Arcade(a), Some(b)) => Some(drawn_entries(b, a.mcr().gfx())),
+                _ => shown.board.clone(),
+            };
             lines.push(sprite_line(
                 shown.frame,
                 &o,
                 &m,
                 &sprites,
                 &shown.bodies,
-                shown.board.as_deref(),
+                board.as_deref(),
             ));
         }
         let found = classify(
@@ -796,12 +802,17 @@ fn wrapped(start: i64, len: i64, span: i64) -> Vec<(i64, i64)> {
 /// with no priority bit (attr 0). The board draws a sprite at its place
 /// modulo the bitmap's 512 pixels, so one placed past an edge (x -6) shows
 /// at the other one as well (506 to 511, and 0 to 25): such a sprite is a
-/// box for each piece.
-fn arcade_sprites(sprite_ram: &[u8]) -> Vec<Oam> {
+/// box for each piece. A sprite of a blank picture (`gfx`) is left out.
+fn arcade_sprites(sprite_ram: &[u8], gfx: &gp_arcade::video::Gfx) -> Vec<Oam> {
     let unit = i64::from(gp_arcade::video::UNIT);
     let size = 16 * unit;
     let mut out = Vec::new();
     for s in gp_arcade::video::sprite_list(sprite_ram) {
+        // A blank picture draws nothing (issue 251): a sprite of it isn't
+        // shown, though another's pixels fall in its box.
+        if gfx.sprite_blank(s.code) {
+            continue;
+        }
         let (x, y) = (i64::from(s.x) * unit, i64::from(s.y) * unit);
         for (py, h) in wrapped(y, size, BOARD_WRAP) {
             for &(px, w) in &wrapped(x, size, BOARD_WRAP) {
@@ -815,6 +826,17 @@ fn arcade_sprites(sprite_ram: &[u8]) -> Vec<Oam> {
         }
     }
     out
+}
+
+/// The board entries `board` (picture code and box) whose picture draws
+/// something on an arcade board with graphics `gfx`: a blank one changes
+/// nothing on the screen ([`arcade_sprites`]).
+fn drawn_entries(board: &[(u16, [i64; 4])], gfx: &gp_arcade::video::Gfx) -> Vec<(u16, [i64; 4])> {
+    board
+        .iter()
+        .filter(|(c, _)| !gfx.sprite_blank(*c))
+        .copied()
+        .collect()
 }
 
 fn sprites_of(oam: &[u8; 256], tall: bool) -> Vec<Oam> {
@@ -1951,6 +1973,41 @@ mod tests {
         );
     }
 
+    /// Graphics whose every sprite picture draws: one pixel of each set.
+    fn drawn_gfx() -> gp_arcade::video::Gfx {
+        let mut sprite = [0u8; 1024];
+        sprite[0] = 1;
+        gp_arcade::video::Gfx {
+            tiles: Vec::new(),
+            sprites: vec![sprite; 256],
+        }
+    }
+
+    /// A sprite of a blank picture draws nothing, so it isn't one of the
+    /// original's sprites, though another's pixels fall in its box: it
+    /// isn't missing from the model's (issue 251, where the board parked
+    /// picture 0 at the screen's left edge under a mug).
+    #[test]
+    fn a_blank_arcade_sprite_is_not_shown() {
+        let mut gfx = drawn_gfx();
+        gfx.sprites[0] = [0; 1024];
+        let mut ram = [0u8; 0x200];
+        // Picture 0 and picture 0x2A at the same place, (8, 12).
+        ram[..4].copy_from_slice(&[235, 0, 0, 7]);
+        ram[4..8].copy_from_slice(&[235, 0, 0x2a, 7]);
+        let sprites = arcade_sprites(&ram, &gfx);
+        let tiles: Vec<u16> = sprites.iter().map(|s| s.tile).collect();
+        assert_eq!(tiles, vec![0x2a]);
+        let o = frame(&[(10, 12, false)], 0);
+        let board = [(0x2au16, [8i64, 12, 32, 32])];
+        let line = sprite_line(0, &o, &o, &sprites, &[], Some(&board));
+        assert!(line.missing.is_empty(), "{:?}", line.missing);
+        // Nor is the model's board entry of it one of the model's.
+        let board = drawn_entries(&[(0, [8, 12, 32, 32]), board[0]], &gfx);
+        let line = sprite_line(0, &o, &o, &sprites, &[], Some(&board));
+        assert!(line.extra.is_empty(), "{:?}", line.extra);
+    }
+
     /// A made-up arcade sprite RAM with one sprite (picture 0x2A) placed
     /// over the original's sprite pixels: the box is the board's sprite,
     /// named by its picture, where an arcade original had no sprite table
@@ -1961,7 +2018,7 @@ mod tests {
         // y, flags, picture, x: placed at (7 - 3, 241 - 235) = (4, 6) in
         // the game's units, (8, 12) on the screen.
         ram[..4].copy_from_slice(&[235, 0, 0x2a, 7]);
-        let sprites = arcade_sprites(&ram);
+        let sprites = arcade_sprites(&ram, &drawn_gfx());
         assert_eq!(sprites.len(), 1);
         assert_eq!((sprites[0].rect, sprites[0].tile), ([8, 12, 32, 32], 0x2a));
         let o = frame(&[(10, 12, false)], 0);
@@ -2002,7 +2059,7 @@ mod tests {
         // (-6, 388) on the screen.
         ram[..4].copy_from_slice(&[47, 0, 0x51, 0]);
         ram[4..8].copy_from_slice(&[47, 0, 0x52, 253]);
-        let sprites = arcade_sprites(&ram);
+        let sprites = arcade_sprites(&ram, &drawn_gfx());
         let boxes: Vec<(u16, [i64; 4])> = sprites.iter().map(|s| (s.tile, s.rect)).collect();
         assert_eq!(
             boxes,

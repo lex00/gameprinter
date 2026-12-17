@@ -303,6 +303,34 @@ impl Bench {
         (o.frame() == start.frame).then_some(o)
     }
 
+    /// The original's frame just before a start with a snapshot,
+    /// translated ([`lockstep::frame_before_start`]) with the model's
+    /// frame at the start `model_frame` and loaded into the model: from
+    /// the snapshot [`crate::clipset::take`] keeps beside the start's. None for a start with no snapshot, or
+    /// none kept a frame before it, or one in another scene.
+    fn frame_before(&self, own: &StartAt, model_frame: u64) -> Option<gp_sim::World> {
+        let snap = own.snapshot.as_deref()?;
+        let bytes = fs::read(crate::clipset::before_snapshot(Path::new(snap))).ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        let mut before = OriginalRuntime::of_rom(&self.rom).ok()?;
+        before.restore(&bytes).ok()?;
+        let start = self.snapshot_of(own)?;
+        let w = lockstep::frame_before_start(
+            &before,
+            &start,
+            &self.hosted.spec,
+            &self.mapping,
+            model_frame,
+        )?;
+        // As the model holds it once loaded, as the start's state is: a
+        // load sets what the hooks keep of a body (its sprite RAM entry).
+        let mut m = self.hosted.open().ok()?;
+        m.load_state(&w.canonical()).ok()?;
+        Some(m.world().clone())
+    }
+
     /// The original standing at `frame`: from the start's snapshot when
     /// it has one there, else the input played to it.
     fn original_from(&self, start: Option<&StartAt>, frame: u64) -> Result<OriginalRuntime> {
@@ -532,6 +560,21 @@ impl Shared {
 #[derive(Default)]
 struct Mine {
     originals: BTreeMap<(String, u64), (OriginalRuntime, Start)>,
+    /// The original's frame before each start with a snapshot, translated
+    /// ([`Bench::frame_before`]), by the snapshot and the model's frame.
+    befores: BTreeMap<(String, u64), Option<gp_sim::World>>,
+}
+
+impl Mine {
+    /// [`Bench::frame_before`] for scenario `s`'s start `st`, taken once.
+    fn frame_before(&mut self, sb: &Bench, s: &Scenario, st: &Started) -> Option<gp_sim::World> {
+        let own = s.start.as_ref()?;
+        let snap = own.snapshot.clone()?;
+        self.befores
+            .entry((snap, st.frame))
+            .or_insert_with(|| sb.frame_before(own, st.frame))
+            .clone()
+    }
 }
 
 /// Scores scenarios against `model`, each its own result, cached unless
@@ -559,7 +602,7 @@ pub(crate) fn score_each(
             &b.base_key(),
             text.as_bytes(),
             &b.lifted_bytes,
-            b"screen 1",
+            b"screen 2",
             b"stretches 2",
         ]),
         art: std::sync::OnceLock::new(),
@@ -827,6 +870,7 @@ fn taped_one(
         }
         Ok(())
     };
+    let before = mine.frame_before(sb, s, st);
     let run = |o: &Original, start: &Start| -> Result<Ran> {
         let mut interp = b.open()?;
         if let Some(d) = &draws {
@@ -851,6 +895,7 @@ fn taped_one(
             probe
                 .as_mut()
                 .map(|p| p as &mut dyn gp_interp::lockstep::Screens<_, _>),
+            before.as_ref(),
             stop,
         )
         .map_err(anyhow::Error::msg)?;
@@ -969,7 +1014,7 @@ where
     let shared = Shared {
         catalog: gp_interp::mechanics::catalog(model, &b.hosted.exts),
         tolerance,
-        base: key(&[&b.base_key(), text.as_bytes(), &b.lifted_bytes, b"screen 1"]),
+        base: key(&[&b.base_key(), text.as_bytes(), &b.lifted_bytes, b"screen 2"]),
         art: std::sync::OnceLock::new(),
         names: SpecNames::default(),
     };
@@ -1044,7 +1089,6 @@ where
     } else {
         None
     };
-    let (o, start) = &mine.originals[&at];
     let mut interp = b.hosted.open()?;
     if let Some(d) = draws {
         interp = interp.with_draws(d)?;
@@ -1056,6 +1100,8 @@ where
         .pictures(model, &spec, b)
         .map_err(|e| anyhow::anyhow!("the screen measure can't be taken: {e}"))?;
     let mut probe = make(art);
+    let before = mine.frame_before(sb, s, st);
+    let (o, start) = &mine.originals[&at];
     let (r, _) = scenario::run_with(
         o,
         &mut interp,
@@ -1068,6 +1114,7 @@ where
         probe
             .as_mut()
             .map(|p| p as &mut dyn gp_interp::lockstep::Screens<_, _>),
+        before.as_ref(),
     )
     .map_err(anyhow::Error::msg)?;
     Ok((r, probe))

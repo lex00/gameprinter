@@ -84,6 +84,7 @@ pub(crate) fn whole(
             sound: false,
             stop_at_split: false,
             watch: Vec::new(),
+            frame_before: None,
         },
     )
     .map_err(anyhow::Error::msg)

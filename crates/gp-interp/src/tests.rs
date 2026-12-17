@@ -2199,6 +2199,7 @@ fn run_lockstep(
         sound: false,
         stop_at_split: false,
         watch: Vec::new(),
+        frame_before: None,
     };
     crate::lockstep::lockstep(
         &mut AsRam(original),
@@ -2229,6 +2230,7 @@ fn a_lockstep_starts_the_draws_at_the_original_frame_it_starts_on() {
         sound: false,
         stop_at_split: false,
         watch: Vec::new(),
+        frame_before: None,
     };
     let ls = crate::lockstep::lockstep(
         &mut AsRam(load()),
@@ -2331,6 +2333,7 @@ fn an_unmeasured_case_leaves_its_field_uncompared() {
         sound: false,
         stop_at_split: false,
         watch: Vec::new(),
+        frame_before: None,
     };
     let ls = crate::lockstep::lockstep(
         &mut AsRam(original),
@@ -2415,6 +2418,7 @@ fn resync_puts_the_model_back_and_free_run_drifts() {
         sound: false,
         stop_at_split: false,
         watch: Vec::new(),
+        frame_before: None,
     };
     let spec = model.spec().clone();
     let upto = crate::lockstep::lockstep(
@@ -3433,6 +3437,7 @@ fn a_present_path_loads_the_animation_not_the_world() {
         sound: false,
         stop_at_split: false,
         watch: Vec::new(),
+        frame_before: None,
     };
     let mut seen = AnimationSeen::default();
     crate::lockstep::lockstep_with(
@@ -3530,6 +3535,69 @@ fn a_run_from_a_frame_gives_the_screens_the_original_frame_before_it() {
             "the hero moves on the start frame"
         );
     }
+}
+
+/// A run whose original already stands at its start (a start from the
+/// original's snapshot) never plays the frame before it, so the screens
+/// get the frame before it is told of (`Options::frame_before`): the
+/// original a frame behind, translated by `frame_before_start` (issue
+/// 251: else the start frame's sprites were drawn from the start's own
+/// bodies, a frame ahead of the board's). An original not a frame behind,
+/// or a frame before in another scene, gives none.
+#[test]
+fn a_run_from_a_snapshot_gives_the_screens_the_frame_before_it_is_told() {
+    let mapping = crate::mapping::Mapping::parse(RAM_MAPPING).unwrap();
+    let at = |frames: usize| {
+        let mut rt = load();
+        rt.step(&lockstep_input()[..frames]).unwrap();
+        AsRam(rt)
+    };
+    let spec = load().spec().clone();
+    let (before, start) = (at(9), at(10));
+    let w = crate::lockstep::frame_before_start(&before, &start, &spec, &mapping, 10).unwrap();
+    let base = gp_sim::World::power_on(&spec);
+    let translated = |o: &AsRam| {
+        crate::translate::from_original(o, &spec, &base, &mapping)
+            .unwrap()
+            .world
+    };
+    assert_eq!(w.bodies, translated(&before).bodies);
+    assert_ne!(w.bodies, translated(&start).bodies, "the hero moves");
+    assert!(crate::lockstep::frame_before_start(&at(8), &start, &spec, &mapping, 10).is_none());
+
+    let mut model = load();
+    let mut seen = BeforeSeen {
+        wants: true,
+        got: Vec::new(),
+    };
+    let opts = crate::lockstep::Options {
+        mode: crate::lockstep::Mode::Free,
+        from: Some(10),
+        frame_before: Some(w.clone()),
+        ..Default::default()
+    };
+    let out = crate::lockstep::lockstep_with(
+        &mut at(10),
+        &mut model,
+        &spec,
+        &mapping,
+        &lockstep_input()[10..],
+        &opts,
+        Some(&mut seen),
+    )
+    .unwrap();
+    assert_eq!(out.start.unwrap().original_frame, 10);
+    assert_eq!(seen.got.len(), 1, "once, at the start");
+    assert_eq!(seen.got[0].bodies, w.bodies);
+
+    // Another scene: another level, or a kind of body gone.
+    assert!(crate::lockstep::same_scene(&w, &translated(&start)));
+    let mut other = w.clone();
+    other.level += 1;
+    assert!(!crate::lockstep::same_scene(&other, &w));
+    let mut other = w.clone();
+    other.bodies.iter_mut().for_each(|b| b.alive = false);
+    assert!(!crate::lockstep::same_scene(&other, &w));
 }
 
 #[test]
