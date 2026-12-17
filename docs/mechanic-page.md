@@ -760,7 +760,12 @@ original read the pad, kept in the start cache beside the original's
 snapshot: a model that counts its own frames, such as a boot that waits
 so many of them, goes on with the original wherever it joins. A clip
 that starts at frame 0 (a whole power-on) starts the model as it opens,
-with no frame of the original before it. The server moves itself onto
+with no frame of the original before it. A clip that starts before the
+game is in play (the boot, a title screen) has the model join at the
+first frame after its start that the model stands for (`later`, as gp
+clip score takes a clip's start), standing there till the clip reaches
+it; one that never reaches play says THE GAME ISN'T IN PLAY IN THIS
+CLIP, with no error. The server moves itself onto
 a new build in place, and a request sent in that moment can't reach it:
 while the model builds and starts, the screen page sends such a request
 again every second for up to a minute, saying it waits for the server,

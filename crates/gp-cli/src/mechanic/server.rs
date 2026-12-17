@@ -1679,6 +1679,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                     &s.rom,
                     v["path"].as_str().context("path")?,
                     v["frame"].as_u64().context("frame")?,
+                    v["later"].as_bool().unwrap_or(false),
                 ) {
                     Ok(v) => Ok(Response::json(&v)),
                     Err(e) => Ok(Response::error(409, &format!("{e:#}"))),

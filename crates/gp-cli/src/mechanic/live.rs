@@ -478,12 +478,23 @@ pub(crate) fn profiles(paths: &Paths, game: &str, rb: &Rebuild) -> Result<Value>
 /// Until 2026-11-19 it stood at its first frame wherever it started, so
 /// one started in the boot waited the whole boot again and trailed the
 /// original on the screen page by as many frames as it joined late.
+///
+/// With `later` (a clip's start, mechanic/screen.js startModelAtClip) the
+/// start is the first frame the model stands for at or after `frame`, as
+/// far as the play goes, as gp clip score takes a clip's: a clip that
+/// starts in the boot or on a title screen has the model join where the
+/// game is in play (`original_frame` says where), and one that never
+/// reaches play says `"started": false`. Until 2026-12-17 the play was cut
+/// at `frame` for a clip too, and a clip from the boot showed the person an
+/// error in place of the model
+/// (trouble-the-page-showed-the-person-an-error-the-f8e37c).
 pub(crate) fn start(
     paths: &Paths,
     rb: &Rebuild,
     rom: &[u8],
     path: &str,
     frame: u64,
+    later: bool,
 ) -> Result<Value> {
     use gp_interp::lockstep::{Mode, Options};
     if !has_model(rb) {
@@ -499,7 +510,9 @@ pub(crate) fn start(
     if at > log.frames.len() {
         bail!("the play has {} frames, not {frame}", log.frames.len());
     }
-    log.frames.truncate(at);
+    if !later {
+        log.frames.truncate(at);
+    }
     let inputs = crate::run::frames(&log);
     let spec = source.spec.clone();
     let opts = Options {
@@ -521,6 +534,12 @@ pub(crate) fn start(
         p,
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if later && ls.start.is_none() {
+        return Ok(json!({
+            "started": false,
+            "why": format!("the game isn't in play at or after frame {frame} of the play"),
+        }));
+    }
     let s = ls.start.ok_or_else(|| {
         anyhow::anyhow!(
             "the original never reached a frame the model stands for at frame {frame} (the mapping's start doesn't hold, or the frame was one the game didn't read the pad on)"

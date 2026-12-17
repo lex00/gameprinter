@@ -337,9 +337,19 @@ const clipAway = (w) => note(`The page's server is away, moving onto a new build
  * the clip reaches it. It was made from the original at the lead's first
  * frame, which no score checks; on a level's end the state made there
  * missed what ends the level, and the model stood on the level's screen
- * all the clip while the original went on to the bonus round. */
+ * all the clip while the original went on to the bonus round.
+ *
+ * A clip that starts before the game is in play (the boot, a title
+ * screen) has no state of the model at its start: the server takes the
+ * model's start at the first frame after it that the model stands for
+ * (api/rebuild/start with `later`), and `c.joined` is that frame of the
+ * original's. The model starts there and stands at it till the clip
+ * reaches it. Until 2026-12-17 the page asked for the clip's own start
+ * alone, and a clip from the boot showed an error in place of the model
+ * (trouble-the-page-showed-the-person-an-error-the-f8e37c). */
 function clipModel(c) {
-  const from = Math.max(0, Math.min((c.frames ?? 1) - 1, c.lead ?? 0));
+  const lead = Math.max(0, Math.min((c.frames ?? 1) - 1, c.lead ?? 0));
+  const from = c.joined == null ? lead : Math.max(lead, Math.min(c.frames ?? 1, c.joined - c.start));
   const before = from > 0 ? c.upTo[from - 1] ?? 0 : 0;
   return { frame: c.start + from, from, before };
 }
@@ -864,9 +874,20 @@ async function startModelAtClip(mine) {
     // Both may be sent twice: through a server moving onto a new build.
     c.path ??= await reach(() => sendPath(c.log));
     // A lead's frames play on the original only (clipModel).
-    const m = clipModel(c);
-    const r = await reach(() => api("api/rebuild/start", { path: c.path, frame: m.frame, ...(model.ask ? { ask: model.ask } : {}) }));
+    c.joined = null;
+    const asked = clipModel(c);
+    // later: a clip from before the game is in play takes the model's
+    // start at the first frame after it the model stands for.
+    const r = await reach(() => api("api/rebuild/start", { path: c.path, frame: asked.frame, later: true, ...(model.ask ? { ask: model.ask } : {}) }));
     if (mine !== model.token || clip !== c) return;
+    const joined = r.started === false ? null : r.original_frame ?? asked.frame;
+    if (joined == null || joined - c.start >= c.frames) {
+      // The game isn't in play anywhere in the clip: no model to show.
+      model.say = "THE GAME ISN'T IN PLAY IN THIS CLIP: NO MODEL TO SHOW";
+      return;
+    }
+    c.joined = joined;
+    const m = clipModel(c);
     const text = "gp-frames 1\n" + c.polled.slice(m.before).map(framesLine).join("\n") + "\n";
     let given;
     if (c.draws) {

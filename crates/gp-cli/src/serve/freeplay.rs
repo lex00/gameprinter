@@ -919,17 +919,19 @@ fn start_state(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fa
     // The branch kept as a path, so the start comes from the start cache
     // the mechanic page shares.
     let (sha, _) = crate::mechanic::paths::put_path(&ctx.paths.home, &log.to_text())?;
-    let s = match crate::mechanic::live::start(&ctx.paths, &run.rebuild(ctx), &rom, &sha, si.at) {
-        Ok(s) => s,
-        // Not yet: the start is taken a frame or more after `at`, and the
-        // branch doesn't reach it, or the game isn't under way. The page
-        // asks again as it plays on.
-        Err(e) => {
-            return Ok(Response::json(
-                &json!({"asked": si.at, "ready": false, "why": format!("{e:#}")}),
-            ));
-        }
-    };
+    let s =
+        match crate::mechanic::live::start(&ctx.paths, &run.rebuild(ctx), &rom, &sha, si.at, false)
+        {
+            Ok(s) => s,
+            // Not yet: the start is taken a frame or more after `at`, and the
+            // branch doesn't reach it, or the game isn't under way. The page
+            // asks again as it plays on.
+            Err(e) => {
+                return Ok(Response::json(
+                    &json!({"asked": si.at, "ready": false, "why": format!("{e:#}")}),
+                ));
+            }
+        };
     Ok(Response::json(&json!({
         "asked": si.at,
         "ready": true,

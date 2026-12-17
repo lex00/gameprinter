@@ -38,6 +38,24 @@ test("a clip's lead plays on the original alone: the model starts at the clip's 
   assert.deepEqual(read.map((_, f) => modelStepAt(c, f)), [0, 0, 0, 1, 2, 2, 3]);
 });
 
+// The screen page showed a clip that starts at frame 94, in the boot: the
+// model has no state there, and the page showed "The model can't start at
+// the clip's start" in place of it. The server now takes the start at the
+// first frame the game is in play (`joined`), and the model joins there.
+test("a clip that starts before the game is in play starts the model where the game is", () => {
+  const read = [false, false, true, true, false, true];
+  const c = { ...clipOf(94, 0, read), joined: 97 };
+  assert.deepEqual(clipModel(c), { frame: 97, from: 3, before: 1 });
+  // It stands at its start till the clip reaches it, then takes each step
+  // the original takes from there.
+  assert.deepEqual(read.map((_, f) => modelStepAt(c, f)), [0, 0, 0, 1, 1, 2]);
+});
+
+test("a start the server took inside a clip's lead is the clip's own start", () => {
+  const c = { ...clipOf(12165, 3, [true, false, true, true, true]), joined: 12166 };
+  assert.deepEqual(clipModel(c), { frame: 12168, from: 3, before: 2 });
+});
+
 test("a lead longer than the clip stops at its last frame", () => {
   const c = clipOf(50, 9, [true, true]);
   assert.deepEqual(clipModel(c), { frame: 51, from: 1, before: 1 });
