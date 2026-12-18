@@ -6,7 +6,7 @@ An actor is anything a theme draws from the board's sprites and gives pictures t
 |---|---|
 | `name` | Its name, the file's too: lower-case letters, digits, `-` and `_` |
 | `identity` | The prompt layers' character whose face and look stay the same in every pose. Left out for an actor with none (a mug) |
-| `sprites` | The board's sprites that are it, each `NAME@BANK` by the kit's names. A sprite in a bank is one actor's: two actors that list the same one are a problem |
+| `sprites` | The board's sprites that are it, each `NAME@BANK` by the kit's names, besides those its pictures draw (a pose's `[draws]`, an element's `pic` lines) and its figures' anchors, which are its own without being listed (`actor::resolve`). A sprite in a bank is one actor's: two actors that have the same one are a problem |
 | `shares` | Sprites several actors draw (a drinking arm), each drawn by the actor whose body draws it. Each actor that draws one lists it here |
 | `like` | The actor it is a recolour of: a bank sibling that differs only in colour, with no call of its own |
 | `pictures` | Its picture records by id: the poses' cells, the elements |

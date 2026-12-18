@@ -8,8 +8,11 @@
 //! - `identity`: the prompt layers' character whose face and look stay the
 //!   same in every pose (a guest has one, a mug none).
 //! - `sprites`: the board's sprites that are it, each `NAME@BANK` by the
-//!   kit's names. A sprite in a bank is one actor's: no two actors list
-//!   the same one ([`problems`]).
+//!   kit's names. Each fact is held once: the sprites its pictures draw
+//!   (a pose's `[draws]`, an element's `pic` lines) and its figures'
+//!   anchors are its own without being listed, and [`resolve`] adds them
+//!   to what the record lists. A sprite in a bank is one actor's: no two
+//!   actors have the same one ([`problems`]).
 //! - `shares`: sprites several actors draw (a drinking arm): resolved per
 //!   instance by the actor whose body is drawing it, so each actor that
 //!   draws one lists it here and none in `sprites`.
@@ -46,7 +49,9 @@ pub struct Actor {
     /// that stay the same in every pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
-    /// The board's sprites that are it, `NAME@BANK`.
+    /// The board's sprites that are it, `NAME@BANK`, besides those its
+    /// pictures and figures name: [`resolve`] adds those, so a record
+    /// lists here only a sprite no picture of it draws.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sprites: Vec<String>,
     /// Sprites several actors draw, each drawn by the actor whose body
@@ -215,6 +220,60 @@ pub fn read_all(src: &Path) -> (Vec<Actor>, Vec<String>) {
         }
     }
     (out, bad)
+}
+
+/// The board's sprites picture `id` of the theme whose source folder is
+/// `src` draws: a pose's `[draws]`, else an element's `pic` lines.
+pub fn picture_sprites(src: &Path, id: &str) -> Vec<String> {
+    let pose = src
+        .join("pose-run")
+        .join("poses")
+        .join(format!("{id}.toml"));
+    if let Ok(t) = fs::read_to_string(&pose) {
+        return crate::picture::read_pose_text(&t)
+            .ok()
+            .and_then(|p| p.draws)
+            .map(|d| d.sprites().into_iter().map(str::to_owned).collect())
+            .unwrap_or_default();
+    }
+    crate::element::read(src, id)
+        .map(|e| {
+            e.outputs
+                .iter()
+                .flat_map(|o| o.feeds.iter())
+                .filter_map(|f| f.strip_prefix("pic "))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Each actor's sprites made whole: what its record lists, the sprites
+/// its pictures draw and its figures' anchors, less those it shares, each
+/// once in the order found.
+pub fn resolve(actors: &mut [Actor], src: &Path) {
+    for a in actors.iter_mut() {
+        let mut all: Vec<String> = a.sprites.clone();
+        for id in &a.pictures {
+            all.extend(picture_sprites(src, id));
+        }
+        for f in &a.figures {
+            all.extend(f.anchors.iter().cloned());
+        }
+        let mut seen = BTreeSet::new();
+        a.sprites = all
+            .into_iter()
+            .filter(|s| !a.shares.contains(s) && seen.insert(s.clone()))
+            .collect();
+    }
+}
+
+/// Every actor of the theme with its sprites made whole ([`resolve`]),
+/// and a line for each file that can't be read as one.
+pub fn read_resolved(src: &Path) -> (Vec<Actor>, Vec<String>) {
+    let (mut actors, bad) = read_all(src);
+    resolve(&mut actors, src);
+    (actors, bad)
 }
 
 /// Writes an actor's record.
@@ -718,6 +777,31 @@ pic sprite-frog-1f@0 art/frog-1f.png 16 16 0 0
         actors[0].sprites.clear();
         actors[0].shares.push("sprite-frog-1f@0".into());
         assert!(problems(&actors).is_empty(), "{:?}", problems(&actors));
+    }
+
+    #[test]
+    fn an_actors_sprites_are_its_pictures_and_figures_less_what_it_shares() {
+        let d = tempfile::tempdir().unwrap();
+        let poses = d.path().join("pose-run/poses");
+        fs::create_dir_all(&poses).unwrap();
+        let cell =
+            serde_json::json!({"cell": "R01", "pictures": ["sprite-frog-1e@0", "sprite-arm-24@0"]});
+        let p = crate::picture::draws_only(
+            "R01",
+            crate::picture::Draws::from_cell("sheet-01", &cell).unwrap(),
+        );
+        fs::write(
+            poses.join("R01.toml"),
+            crate::picture::text(Kind::Pose, &p).unwrap(),
+        )
+        .unwrap();
+        let mut actors = frog();
+        actors[1].sprites.clear();
+        actors[1].shares = vec!["sprite-arm-24@0".into()];
+        write(d.path(), &actors[1]).unwrap();
+        let (got, bad) = read_resolved(d.path());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(got[0].sprites, ["sprite-frog-1e@0", "sprite-frog-1f@0"]);
     }
 
     #[test]

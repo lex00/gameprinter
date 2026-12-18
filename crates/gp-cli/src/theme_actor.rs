@@ -97,7 +97,7 @@ fn places(w: &Where) -> Result<Places> {
 pub(crate) fn actors_of_run(run: &Path) -> Vec<Actor> {
     let source = gp_mcp::pose::linked_source(run).unwrap_or_else(|| run.to_owned());
     match source.parent() {
-        Some(src) => actor::read_all(src).0,
+        Some(src) => actor::read_resolved(src).0,
         None => Vec::new(),
     }
 }
@@ -177,13 +177,19 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
     // The elements whose `pic` lines draw sprites no character does.
     let (elements, _) = gp_theme_records::element::read_all(src);
     let mut fed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // A sprite a character draws is the character's, and the element
+    // shares it.
+    let mut fed_shared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in &elements {
         for o in &e.outputs {
             for f in &o.feeds {
-                if let Some(s) = f.strip_prefix("pic ")
-                    && !drawn_by.contains_key(s)
-                {
-                    fed.entry(e.id.clone()).or_default().insert(s.to_owned());
+                if let Some(s) = f.strip_prefix("pic ") {
+                    let to = if drawn_by.contains_key(s) {
+                        &mut fed_shared
+                    } else {
+                        &mut fed
+                    };
+                    to.entry(e.id.clone()).or_default().insert(s.to_owned());
                 }
             }
         }
@@ -199,10 +205,11 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
         while actors.iter().any(|a| a.name == name) {
             name.push_str("-item");
         }
-        let (shared, own): (Vec<String>, Vec<String>) = sprites
+        let (mut shared, own): (Vec<String>, Vec<String>) = sprites
             .iter()
             .cloned()
             .partition(|s| fed_by[s.as_str()] > 1);
+        shared.extend(fed_shared.remove(id).into_iter().flatten());
         actors.push(Actor {
             name,
             sprites: own,
@@ -302,8 +309,20 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                 let _ = write!(text, "\n  problem: {x}");
             }
             if w.write {
+                // Each fact once: a sprite its pictures or figures name is
+                // not listed again in the record.
                 for a in &actors {
-                    actor::write(&p.src, a).map_err(anyhow::Error::msg)?;
+                    let mut bare = a.clone();
+                    bare.sprites.clear();
+                    let mut one = [bare.clone()];
+                    actor::resolve(&mut one, &p.src);
+                    bare.sprites = a
+                        .sprites
+                        .iter()
+                        .filter(|s| !one[0].sprites.contains(s))
+                        .cloned()
+                        .collect();
+                    actor::write(&p.src, &bare).map_err(anyhow::Error::msg)?;
                 }
             }
             let ok = problems.is_empty() && differs.is_empty();
@@ -315,7 +334,7 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
         }
         ActorCmd::Lines { at, check } => {
             let p = places(at)?;
-            let (actors, bad) = actor::read_all(&p.src);
+            let (actors, bad) = actor::read_resolved(&p.src);
             if let Some(b) = bad.first() {
                 bail!("{b}");
             }
@@ -343,7 +362,7 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
         }
         ActorCmd::Check(w) => {
             let p = places(w)?;
-            let (actors, bad) = actor::read_all(&p.src);
+            let (actors, bad) = actor::read_resolved(&p.src);
             let mut problems = bad;
             problems.extend(actor::problems(&actors));
             let text = if problems.is_empty() {
