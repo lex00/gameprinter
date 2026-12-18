@@ -204,6 +204,7 @@ mod template_font;
 mod template_original;
 mod testroms;
 mod theme;
+mod theme_actor;
 mod theme_apng;
 mod theme_approve;
 mod theme_board;

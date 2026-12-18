@@ -193,6 +193,40 @@ pub(crate) struct Make<'a> {
     /// In a `look_first` run: take off each pose's own wording of a
     /// shared part (its record's `replace`), so the theme's layers say it.
     pub drop_replaced: bool,
+    /// The actor the poses are made for (`--actor`; GitHub issue 169): a
+    /// cell that draws a sprite the actor does not is a problem, so a pose
+    /// made for an actor can't land in another actor's bank.
+    pub actor: Option<&'a gp_theme_records::actor::Actor>,
+    /// Every actor of the theme, to name whose a sprite is.
+    pub actors: &'a [gp_theme_records::actor::Actor],
+}
+
+/// The problems of making the cells of `spec` for `actor`: each cell whose
+/// picture draws a sprite that is not the actor's.
+pub(crate) fn actor_problems(
+    run: &Path,
+    spec: &BTreeMap<String, CellSpec>,
+    actor: &gp_theme_records::actor::Actor,
+    all: &[gp_theme_records::actor::Actor],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for cell in spec.keys() {
+        let draws = std::fs::read_to_string(pose::record_path(run, cell))
+            .ok()
+            .and_then(|t| gp_theme_records::picture::read_pose_text(&t).ok())
+            .and_then(|p| p.draws);
+        let Some(d) = draws else {
+            out.push(format!(
+                "{cell}: its record names no sprites ([draws]), so it can't be held to actor {}",
+                actor.name
+            ));
+            continue;
+        };
+        if let Err(e) = actor.holds(&d.sprites(), all) {
+            out.push(format!("{cell}: {e}"));
+        }
+    }
+    out
 }
 
 /// How much of a `--look-first` run is made.
@@ -376,6 +410,9 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         .unwrap_or_default();
     let credits = args.as_ref().map_or(0, call_credits);
     let limit = rw::prompt_limit(&model);
+    if let Some(a) = m.actor {
+        problems.extend(actor_problems(run, m.spec, a, m.actors));
+    }
     let key = format!("character:{}", m.character);
     let had = layers::read(run);
     if had.is_none() {

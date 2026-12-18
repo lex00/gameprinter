@@ -171,6 +171,8 @@ fn make<'a>(spec: &'a BTreeMap<String, CellSpec>) -> Make<'a> {
         stage: Stage::Whole,
         phase: Phase::Plain,
         drop_replaced: false,
+        actor: None,
+        actors: &[],
     }
 }
 

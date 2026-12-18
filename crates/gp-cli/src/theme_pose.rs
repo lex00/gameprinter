@@ -582,8 +582,20 @@ pub enum PoseCmd {
         /// $GP_HOME/work/theme-runs/GAME/THEME).
         theme: String,
         /// The character's name, as the theme's prompt layers keep it.
-        #[arg(long, value_name = "NAME")]
+        #[arg(
+            long,
+            value_name = "NAME",
+            required_unless_present = "actor",
+            default_value = ""
+        )]
         character: String,
+        /// The actor the poses are made for, in place of --character
+        /// (GitHub issue 169): its identity is the character, and a cell
+        /// whose picture draws a sprite that is not the actor's is a
+        /// problem, so a pose can't land in another actor's bank. Its
+        /// record is GAME/themes/THEME-src/actors/NAME.toml.
+        #[arg(long, value_name = "NAME", conflicts_with = "character")]
+        actor: Option<String>,
         /// What the character is, features and colours, in a sentence or
         /// two with nothing of a pose: saved as the character's layer.
         /// Needed for a character the theme does not keep yet; "" takes
@@ -1658,6 +1670,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             game,
             theme,
             character,
+            actor,
             describe,
             look_features,
             spec,
@@ -1676,10 +1689,35 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let text = std::fs::read_to_string(spec)
                 .map_err(|e| anyhow!("reading the spec {}: {e}", spec.display()))?;
             let spec = crate::theme_pose_make::spec_of(&text)?;
+            let actors = match actor {
+                Some(_) => crate::theme_actor::actors_of_run(&gp_mcp::pose::run_dir(
+                    &paths.home,
+                    game,
+                    theme,
+                )),
+                None => Vec::new(),
+            };
+            let the_actor = match actor {
+                Some(n) => Some(actors.iter().find(|a| &a.name == n).ok_or_else(|| {
+                    anyhow!(
+                        "the theme has no actor {n} (its record would be {game}/themes/{theme}-src/actors/{n}.toml): gp theme actor import {game} {theme} makes them"
+                    )
+                })?),
+                None => None,
+            };
+            let who = match the_actor {
+                Some(a) => a.identity.clone().ok_or_else(|| {
+                    anyhow!(
+                        "actor {} has no identity (no character of the prompt layers), so it has no poses to make",
+                        a.name
+                    )
+                })?,
+                None => character.clone(),
+            };
             let make = crate::theme_pose_make::Make {
                 game,
                 theme,
-                character,
+                character: &who,
                 describe: describe.as_deref(),
                 look_features: look_features.as_deref(),
                 spec: &spec,
@@ -1698,6 +1736,8 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 },
                 phase: crate::theme_pose_make::Phase::Plain,
                 drop_replaced: *drop_replaced,
+                actor: the_actor,
+                actors: &actors,
             };
             crate::theme_pose_make::run(paths, &make, *dry_run, *yes)
         }

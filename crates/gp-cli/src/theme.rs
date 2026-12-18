@@ -510,10 +510,14 @@ pub enum ThemeCmd {
     /// theme with none there, from its run folder in the home, and the
     /// output says so. Writes nothing.
     Catalogue(crate::theme_catalogue::CatalogueArgs),
-    /// Take a theme's record files one format version on: today, give
-    /// every record with no format line this gp's (`format = "KIND N"`, the
-    /// first line of a TOML record, the first field of a JSON record or
-    /// line), no other byte changed. The record files are the poses'
+    /// Take a theme's record files to the format version this gp writes:
+    /// give every record with no format line version 1's (`format = "KIND
+    /// N"`, the first line of a TOML record, the first field of a JSON
+    /// record or line), no other byte changed, and rewrite a pose's and an
+    /// element's version 1 record as the one picture record (version 2),
+    /// a pose's with its cell of the sheets as `[draws]`, a cell with no
+    /// record as a picture of its draws alone, and the sheets' plan with
+    /// only its sheets (GitHub issue 206). The record files are the poses'
     /// records and candidates, the elements' records and candidates and
     /// the ledgers in GAME/themes/THEME and GAME/themes/THEME-src. Without
     /// --write it lists what it would change and writes nothing. A file
@@ -532,6 +536,15 @@ pub enum ThemeCmd {
     Element {
         #[command(subcommand)]
         cmd: crate::theme_element::ElementCmd,
+    },
+    /// A theme's actors (GitHub issue 169): each a thing of its own the
+    /// theme draws from sprites, with the board's sprites that are it,
+    /// its pictures, its depth and its figures (art.txt's `#+ sprite`
+    /// lines are made from them). Import them from a theme, print or check
+    /// the lines made from them, and check them.
+    Actor {
+        #[command(subcommand)]
+        cmd: crate::theme_actor::ActorCmd,
     },
     /// The image models gp calls and what each takes (GitHub issue 265):
     /// whether it changes a region by a mask, how many results a call
@@ -1027,6 +1040,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Migrate(args) => crate::theme_migrate::migrate(args, paths),
         ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
+        ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Pending {

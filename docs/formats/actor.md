@@ -1,0 +1,20 @@
+# Actor records (`gp-actor 1`)
+
+An actor is anything a theme draws from the board's sprites and gives pictures to: a guest, the server, a mug, a tap (GitHub issue 169). Its record is `GAME/themes/NAME-src/actors/ACTOR.toml`. The code is `crates/gp-theme-records/src/actor.rs`; the commands are `gp theme actor import`, `lines` and `check` (`crates/gp-cli/src/theme_actor.rs`).
+
+| Field | What it holds |
+|---|---|
+| `name` | Its name, the file's too: lower-case letters, digits, `-` and `_` |
+| `identity` | The prompt layers' character whose face and look stay the same in every pose. Left out for an actor with none (a mug) |
+| `sprites` | The board's sprites that are it, each `NAME@BANK` by the kit's names. A sprite in a bank is one actor's: two actors that list the same one are a problem |
+| `shares` | Sprites several actors draw (a drinking arm), each drawn by the actor whose body draws it. Each actor that draws one lists it here |
+| `like` | The actor it is a recolour of: a bank sibling that differs only in colour, with no call of its own |
+| `pictures` | Its picture records by id: the poses' cells, the elements |
+| `depth` | One number for the actor. A figure's `depth` (a behaviour, such as drinking) adds to it; ties fall to the board's order |
+| `[[figure]]` | A sprite of its own with nested parts: `name`, `depth`, `anchors` (the board's sprites it is drawn in place of; none for a part another figure's slot holds), `[[figure.input]]`, `[[figure.depth_on]]`, `[[figure.frame]]` (its own frames, `left` for facing left) and `[[figure.slot]]` |
+
+art.txt's `#+ sprite` lines ([the theme format](theme.md)) are made from the actors by `gp_theme_records::actor::art_lines`: every part first, then every anchored figure, each figure's depths with its actor's added. `gp theme actor lines GAME THEME --check` holds the lines made to art.txt's, sprite by sprite.
+
+`gp theme actor import GAME THEME` makes the actors from a theme as it is: one for each character of its poses (the sprites its cells' `[draws]` name; a sprite two characters draw is in both one's `shares`), one for each element whose `pic` lines draw sprites no character does, and each art.txt figure on the actor that draws its anchor (a part on the one actor whose figures hold it, else on an actor of its own). Without `--write` it lists them.
+
+`gp theme pose make --actor ACTOR` makes the actor's poses: its identity is the character, and a cell whose picture draws a sprite that is not the actor's is a problem, so a pose made for one actor can't land in another's bank.

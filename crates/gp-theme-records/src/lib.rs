@@ -13,6 +13,7 @@
 //! - [`actor`]: an actor, a thing of its own the theme draws from sprites
 //!   (GitHub issue 169), and the art.txt lines made from it.
 
+pub mod actor;
 pub mod element;
 pub mod picture;
 pub mod pose;

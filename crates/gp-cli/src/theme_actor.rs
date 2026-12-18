@@ -1,0 +1,428 @@
+//! `gp theme actor` (GitHub issue 169): a theme's actors, each a thing of
+//! its own the theme draws from sprites (gp-theme-records' `actor`).
+//!
+//! - `import GAME THEME`: makes the actors from what the theme keeps now:
+//!   one for each character of its poses (the sprites its cells draw), one
+//!   for each element that feeds a `pic` line of sprites no character
+//!   draws, and each `#+ sprite` figure of art.txt on the actor that draws
+//!   its anchor (a part on the one actor whose figures hold it, or on an
+//!   actor of its own). Without `--write` it lists them and writes
+//!   nothing.
+//! - `lines GAME THEME`: art.txt's sprite lines made from the actors, and
+//!   with `--check` where they differ from art.txt's, sprite by sprite
+//!   (exit 1). The function that makes them is
+//!   `gp_theme_records::actor::art_lines`.
+//! - `check GAME THEME`: the actors' problems (a sprite in a bank two
+//!   actors list, an anchor its actor does not draw, a slot holding no
+//!   figure).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow, bail};
+use clap::{Args, Subcommand};
+use gp_theme_records::actor::{self, Actor, Figure};
+use serde_json::json;
+
+use crate::Outcome;
+
+#[derive(Subcommand)]
+pub enum ActorCmd {
+    /// Make the theme's actors from its poses, elements and art.txt's
+    /// `#+ sprite` lines: one actor a character of the poses (the sprites
+    /// its cells draw; a sprite two characters draw is in both one's
+    /// shares), one an element whose `pic` lines draw sprites no
+    /// character does, and each figure on the actor that draws its
+    /// anchor. Without --write it lists them and writes nothing; with it,
+    /// it writes GAME/themes/THEME-src/actors/NAME.toml, over any there.
+    Import(Where),
+    /// art.txt's sprite lines made from the theme's actors. With --check,
+    /// each sprite whose lines differ from art.txt's, and exit 1 when one
+    /// does.
+    Lines {
+        #[command(flatten)]
+        at: Where,
+        #[arg(long)]
+        check: bool,
+    },
+    /// The theme's actors and their problems: a sprite in a bank two
+    /// actors list as theirs, a figure's anchor its actor does not draw, a
+    /// slot holding a figure no actor has. Exit 1 when there is one.
+    Check(Where),
+}
+
+#[derive(Args)]
+pub struct Where {
+    /// The game, by its folder's name in the games checkout.
+    pub game: String,
+    /// The theme: GAME/themes/THEME and its source GAME/themes/THEME-src.
+    pub theme: String,
+    /// The games checkout (default: $GP_GAMES_DIR, else one found at,
+    /// above or beside the working folder).
+    #[arg(long, value_name = "DIR")]
+    pub games: Option<PathBuf>,
+    /// Write (import only).
+    #[arg(long)]
+    pub write: bool,
+}
+
+struct Places {
+    src: PathBuf,
+    art: PathBuf,
+}
+
+fn places(w: &Where) -> Result<Places> {
+    let games = crate::roms_cmd::games_dir(w.games.as_deref()).ok_or_else(|| {
+        anyhow!(
+            "no games checkout found: give it with --games ({})",
+            crate::roms_cmd::games_looked(w.games.as_deref())
+        )
+    })?;
+    let themes = games.join(&w.game).join("themes");
+    let src = themes.join(format!("{}-src", w.theme));
+    if !src.is_dir() {
+        bail!("{} is not there", src.display());
+    }
+    Ok(Places {
+        src,
+        art: themes.join(&w.theme).join("theme").join("art.txt"),
+    })
+}
+
+/// The actors of the theme whose pose run is `run` (a home's run folder
+/// linked to its source, or the source's own `pose-run`), from the
+/// source's `actors` folder.
+pub(crate) fn actors_of_run(run: &Path) -> Vec<Actor> {
+    let source = gp_mcp::pose::linked_source(run).unwrap_or_else(|| run.to_owned());
+    match source.parent() {
+        Some(src) => actor::read_all(src).0,
+        None => Vec::new(),
+    }
+}
+
+/// A name an actor can have, made from `s`.
+fn actor_name(s: &str) -> String {
+    let n: String = s
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if n.is_empty() { "actor".to_owned() } else { n }
+}
+
+/// The actors made from the theme as it is: see [`ActorCmd::Import`].
+pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
+    // The characters of the poses, by the sprites their cells draw.
+    let poses = src.join("pose-run").join("poses");
+    let mut by_char: BTreeMap<String, (BTreeSet<String>, Vec<String>)> = BTreeMap::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(&poses)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    for f in files {
+        let Ok(text) = fs::read_to_string(&f) else {
+            continue;
+        };
+        let Ok(p) = gp_theme_records::picture::read_pose_text(&text) else {
+            continue;
+        };
+        let Some(draws) = &p.draws else {
+            continue;
+        };
+        let who = p.next.as_ref().and_then(|n| {
+            n.layers
+                .as_ref()
+                .map(|l| l.character.clone())
+                .filter(|c| !c.is_empty())
+                .or_else(|| (!n.character.is_empty()).then(|| n.character.clone()))
+        });
+        let Some(who) = who else {
+            continue;
+        };
+        let e = by_char.entry(actor_name(&who)).or_default();
+        e.0.extend(draws.sprites().into_iter().map(str::to_owned));
+        e.1.push(p.id.clone());
+    }
+    let mut actors: Vec<Actor> = Vec::new();
+    let mut drawn_by: BTreeMap<String, usize> = BTreeMap::new();
+    for (sprites, _) in by_char.values() {
+        for s in sprites {
+            *drawn_by.entry(s.clone()).or_default() += 1;
+        }
+    }
+    for (name, (sprites, cells)) in &by_char {
+        let (shared, own): (Vec<String>, Vec<String>) =
+            sprites.iter().cloned().partition(|s| drawn_by[s] > 1);
+        actors.push(Actor {
+            name: name.clone(),
+            identity: Some(name.clone()),
+            sprites: own,
+            shares: shared,
+            pictures: cells.clone(),
+            ..Actor::default()
+        });
+    }
+    // The elements whose `pic` lines draw sprites no character does.
+    let (elements, _) = gp_theme_records::element::read_all(src);
+    let mut fed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for e in &elements {
+        for o in &e.outputs {
+            for f in &o.feeds {
+                if let Some(s) = f.strip_prefix("pic ")
+                    && !drawn_by.contains_key(s)
+                {
+                    fed.entry(e.id.clone()).or_default().insert(s.to_owned());
+                }
+            }
+        }
+    }
+    let mut fed_by: BTreeMap<&str, usize> = BTreeMap::new();
+    for v in fed.values() {
+        for s in v {
+            *fed_by.entry(s).or_default() += 1;
+        }
+    }
+    for (id, sprites) in &fed {
+        let mut name = actor_name(id);
+        while actors.iter().any(|a| a.name == name) {
+            name.push_str("-item");
+        }
+        let (shared, own): (Vec<String>, Vec<String>) = sprites
+            .iter()
+            .cloned()
+            .partition(|s| fed_by[s.as_str()] > 1);
+        actors.push(Actor {
+            name,
+            sprites: own,
+            shares: shared,
+            pictures: vec![id.clone()],
+            ..Actor::default()
+        });
+    }
+    // art.txt's figures, each on the actor that draws its anchor.
+    let figures = actor::figures_from_art(art).map_err(|e| anyhow!("art.txt {e}"))?;
+    let mut parts: Vec<Figure> = Vec::new();
+    for f in figures {
+        if f.anchors.is_empty() {
+            parts.push(f);
+            continue;
+        }
+        let first = f.anchors[0].clone();
+        match actors.iter_mut().find(|a| a.draws(&first)) {
+            Some(a) => a.figures.push(f),
+            None => {
+                let name = actor_name(&f.name);
+                actors.push(Actor {
+                    name,
+                    sprites: f.anchors.clone(),
+                    figures: vec![f],
+                    ..Actor::default()
+                });
+            }
+        }
+    }
+    // A part on the one actor whose figures hold it, else an actor of its
+    // own.
+    for p in parts {
+        let holders: Vec<usize> = actors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                a.figures
+                    .iter()
+                    .any(|f| f.slots.iter().any(|s| s.child == p.name))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match holders.as_slice() {
+            [one] => actors[*one].figures.insert(0, p),
+            _ => {
+                let mut name = actor_name(&p.name);
+                while actors.iter().any(|a| a.name == name) {
+                    name.push_str("-part");
+                }
+                actors.push(Actor {
+                    name,
+                    figures: vec![p],
+                    ..Actor::default()
+                });
+            }
+        }
+    }
+    actors.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(actors)
+}
+
+pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
+    match cmd {
+        ActorCmd::Import(w) => {
+            let p = places(w)?;
+            let art = fs::read_to_string(&p.art)
+                .map_err(|e| anyhow!("reading {}: {e}", p.art.display()))?;
+            let actors = import(&p.src, &art)?;
+            let problems = actor::problems(&actors);
+            let differs = actor::differs(&actors, &art);
+            let mut text = format!(
+                "{} actors of {}/{} ({} with an identity, {} figures){}",
+                actors.len(),
+                w.game,
+                w.theme,
+                actors.iter().filter(|a| a.identity.is_some()).count(),
+                actors.iter().map(|a| a.figures.len()).sum::<usize>(),
+                if w.write {
+                    ", written"
+                } else {
+                    ", not written (give --write)"
+                }
+            );
+            for a in &actors {
+                let _ = write!(
+                    text,
+                    "\n  {}: {} sprites, {} shared, {} pictures, {} figures",
+                    a.name,
+                    a.sprites.len(),
+                    a.shares.len(),
+                    a.pictures.len(),
+                    a.figures.len()
+                );
+            }
+            for x in problems.iter().chain(&differs) {
+                let _ = write!(text, "\n  problem: {x}");
+            }
+            if w.write {
+                for a in &actors {
+                    actor::write(&p.src, a).map_err(anyhow::Error::msg)?;
+                }
+            }
+            let ok = problems.is_empty() && differs.is_empty();
+            Ok(Outcome {
+                json: json!({"actors": actors.len(), "written": w.write, "problems": problems, "differs": differs}),
+                text,
+                exit: u8::from(!ok),
+            })
+        }
+        ActorCmd::Lines { at, check } => {
+            let p = places(at)?;
+            let (actors, bad) = actor::read_all(&p.src);
+            if let Some(b) = bad.first() {
+                bail!("{b}");
+            }
+            let lines = actor::art_lines(&actors);
+            if !*check {
+                return Ok(Outcome::ok(json!({"lines": lines}), lines.join("\n")));
+            }
+            let art = fs::read_to_string(&p.art)
+                .map_err(|e| anyhow!("reading {}: {e}", p.art.display()))?;
+            let d = actor::differs(&actors, &art);
+            let text = if d.is_empty() {
+                format!(
+                    "the {} sprite lines made from {} actors are art.txt's, sprite by sprite",
+                    lines.len(),
+                    actors.len()
+                )
+            } else {
+                format!("{} sprites differ:\n  {}", d.len(), d.join("\n  "))
+            };
+            Ok(Outcome {
+                json: json!({"lines": lines.len(), "differs": d}),
+                text,
+                exit: u8::from(!d.is_empty()),
+            })
+        }
+        ActorCmd::Check(w) => {
+            let p = places(w)?;
+            let (actors, bad) = actor::read_all(&p.src);
+            let mut problems = bad;
+            problems.extend(actor::problems(&actors));
+            let text = if problems.is_empty() {
+                format!("{} actors, no problem", actors.len())
+            } else {
+                format!("{} actors:\n  {}", actors.len(), problems.join("\n  "))
+            };
+            Ok(Outcome {
+                json: json!({"actors": actors.len(), "problems": problems}),
+                text,
+                exit: u8::from(!problems.is_empty()),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gp_theme::record_format::Kind;
+    use gp_theme_records::picture::{Draws, Picture};
+
+    /// A made-up theme source: two characters' poses, a shared cell, and
+    /// an art.txt with one figure and its part.
+    fn source() -> (tempfile::TempDir, String) {
+        let d = tempfile::tempdir().unwrap();
+        let poses = d.path().join("pose-run/poses");
+        fs::create_dir_all(&poses).unwrap();
+        let pose = |id: &str, who: &str, sprites: &[&str]| {
+            let r = gp_theme_records::pose::Record {
+                cell: id.into(),
+                layers: Some(gp_theme_records::pose::PoseLayers {
+                    character: who.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let cell = json!({"cell": id, "pictures": sprites});
+            let p = Picture::from_pose(&r, Draws::from_cell("sheet-01", &cell)).unwrap();
+            fs::write(
+                poses.join(format!("{id}.toml")),
+                gp_theme_records::picture::text(Kind::Pose, &p).unwrap(),
+            )
+            .unwrap();
+        };
+        pose("R01", "frog", &["sprite-frog-1f@0", "sprite-arm-24@0"]);
+        pose("R02", "toad", &["sprite-frog-1f@1", "sprite-arm-24@0"]);
+        let art = "gp-art 1\n#+ sprite cup\n#+ sprite_frame cup 1 art/cup.png 16 16 0 0\n#+ sprite frog-sip depth 1\n#+ sprite_anchor frog-sip sprite-frog-1f@0\n#+ sprite_slot frog-sip mug cup at 16 0\n".to_owned();
+        (d, art)
+    }
+
+    #[test]
+    fn import_makes_an_actor_a_character_and_its_lines_are_art_txts() {
+        let (d, art) = source();
+        let actors = import(d.path(), &art).unwrap();
+        let names: Vec<&str> = actors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["frog", "toad"]);
+        let frog = &actors[0];
+        assert_eq!(frog.sprites, ["sprite-frog-1f@0"]);
+        // Both draw the arm: each shares it.
+        assert_eq!(frog.shares, ["sprite-arm-24@0"]);
+        assert_eq!(actors[1].shares, ["sprite-arm-24@0"]);
+        // The figure and its part are the frog's.
+        assert_eq!(frog.figures.len(), 2);
+        assert!(actor::problems(&actors).is_empty());
+        assert!(actor::differs(&actors, &art).is_empty());
+        // A pose for the frog can't land in the toad's bank.
+        assert!(frog.holds(&["sprite-frog-1f@1"], &actors).is_err());
+        // gp theme pose make --actor holds each cell to it.
+        let run = d.path().join("pose-run");
+        let spec: BTreeMap<String, crate::theme_pose_make::CellSpec> = ["R01", "R02"]
+            .into_iter()
+            .map(|c| (c.to_owned(), crate::theme_pose_make::CellSpec::default()))
+            .collect();
+        let p = crate::theme_pose_make::actor_problems(&run, &spec, frog, &actors);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with("R02: it draws sprite-frog-1f@1, which is actor toad's"),
+            "{p:?}"
+        );
+    }
+}

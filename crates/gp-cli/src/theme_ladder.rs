@@ -28,7 +28,9 @@ pub(crate) const KIND: &str = "rom theme";
 const STAGES: [(&str, &str); 12] = [
     ("catalogue", "Catalogue"),
     ("look", "Look"),
-    ("characters", "Characters"),
+    // Actors (GitHub issue 169): the key stays `characters` until the
+    // stage counts actors in place of characters.
+    ("characters", "Actors"),
     ("recipes", "Recipes"),
     ("items", "Items"),
     ("blocks", "Building blocks"),
