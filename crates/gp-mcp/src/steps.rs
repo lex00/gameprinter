@@ -94,7 +94,8 @@ pub struct Runner {
     pub fail_tries: u32,
     /// The most all the workers' runs of a day spend, in dollars, counted
     /// from the runs ledger: past it the runner starts no worker that day
-    /// (`gp loop set --day-spend`); 0 for no cap.
+    /// (`gp loop set --day-spend`); 0 for the default cap (gp-cli's
+    /// serve/runner_limits.rs, 100 dollars).
     pub day_spend_usd: f64,
     /// The machine's 1-minute load over which the runner starts no new
     /// worker (`gp loop set --max-load`); 0 for the machine's cores.

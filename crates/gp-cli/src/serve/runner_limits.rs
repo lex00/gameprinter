@@ -8,8 +8,9 @@
 //!   that trouble row, so no worker takes it up until the trouble row is
 //!   done or the row is set next again. The tries are counted from the runs
 //!   ledger (crate::worker_runs), from the step's last give-up on.
-//! - A day's spend: past `day_spend_usd` over all the runs of the day in the
-//!   ledger, the runner starts no worker until the next day.
+//! - A day's spend: past `day_spend_usd` (100 dollars when it is 0, GitHub
+//!   issue 190) over all the runs of the day in the ledger, the runner
+//!   starts no worker until the next day.
 //! - The machine's load: over `max_load` (the cores when 0), read as gp
 //!   worker env reads it (crate::worker::Load), the runner starts no new
 //!   worker.
@@ -252,6 +253,23 @@ fn park_on(home: &Path, game: &str, row: &str, trouble: &str) -> Result<()> {
     })
 }
 
+/// The day's cap on the workers' runs when loop.toml names none (its
+/// `day_spend_usd` is 0), in dollars of Claude Code's API-price estimate
+/// (GitHub issue 190: from 2026-11-26 to 2026-12-05 the workers logged
+/// about 1,300 dollars over 777 runs, most on gp's own tools and trouble
+/// rows, with no cap).
+pub(crate) const DAY_SPEND_DEFAULT_USD: f64 = 100.0;
+
+/// The day's cap the runner holds to, in dollars: loop.toml's
+/// `day_spend_usd`, or [`DAY_SPEND_DEFAULT_USD`] when it is 0.
+pub(crate) fn day_cap(r: &Runner) -> f64 {
+    if r.day_spend_usd > 0.0 {
+        r.day_spend_usd
+    } else {
+        DAY_SPEND_DEFAULT_USD
+    }
+}
+
 /// What the day's runs in ledger `lines` spent, in dollars: every line of
 /// the same day as `now_ms` (UTC, as gp loop stats counts days).
 pub(crate) fn day_spend(lines: &[Value], now_ms: u64) -> f64 {
@@ -277,14 +295,12 @@ pub(crate) fn held(
     cores: usize,
     now_ms: u64,
 ) -> Option<String> {
-    if r.day_spend_usd > 0.0 {
-        let spent = day_spend(lines, now_ms);
-        if spent >= r.day_spend_usd {
-            return Some(format!(
-                "the day's runs spent {spent:.2} dollars, at the day's cap of {} (gp loop set --day-spend): no worker starts until tomorrow (UTC)",
-                r.day_spend_usd
-            ));
-        }
+    let cap = day_cap(r);
+    let spent = day_spend(lines, now_ms);
+    if spent >= cap {
+        return Some(format!(
+            "the day's runs spent {spent:.2} dollars (Claude Code's API-price estimate, not a charge), at the day's cap of {cap} (gp loop set --day-spend): no worker starts until tomorrow (UTC)"
+        ));
     }
     let ceiling = if r.max_load > 0.0 {
         r.max_load
@@ -314,11 +330,7 @@ pub(crate) fn held_now(home: &Path) -> Option<String> {
         return Some(why);
     }
     let r = gp_mcp::steps::settings(home).runner;
-    let lines = if r.day_spend_usd > 0.0 {
-        crate::worker_runs::lines_of(&crate::worker_runs::ledger(home))
-    } else {
-        Vec::new()
-    };
+    let lines = crate::worker_runs::lines_of(&crate::worker_runs::ledger(home));
     let l = crate::worker::Load::now(home);
     held(&r, &lines, l.load, l.cores, gp_mcp::asks::now_ms()).or_else(|| {
         crate::trouble::live_home(home)
@@ -518,7 +530,7 @@ mod tests {
     }
 
     /// A day's ledger over the cap starts no worker and says why; runs of
-    /// the day before don't count, and no cap holds nothing.
+    /// the day before don't count, and a cap of 0 is the default cap.
     #[test]
     fn a_days_ledger_over_the_cap_starts_no_worker() {
         let day = 86_400_000u64;
@@ -542,7 +554,12 @@ mod tests {
         r.day_spend_usd = 11.0;
         assert_eq!(held(&r, &lines, 0.0, 8, now), None);
         r.day_spend_usd = 0.0;
+        assert_eq!(day_cap(&r), DAY_SPEND_DEFAULT_USD);
         assert_eq!(held(&r, &lines, 0.0, 8, now), None);
+        let over =
+            vec![json!({"at_ms": now - 60_000, "result": {"cost_usd": DAY_SPEND_DEFAULT_USD}})];
+        let why = held(&r, &over, 0.0, 8, now).expect("held by the default cap");
+        assert!(why.contains("not a charge"), "{why}");
     }
 
     /// A load over the ceiling starts no worker: the cores by default, the

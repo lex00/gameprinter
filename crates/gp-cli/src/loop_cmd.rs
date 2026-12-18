@@ -39,7 +39,9 @@ pub enum LoopCmd {
     /// said to be not measured past that), the workers' trees and
     /// branches left, how the last day's workers ended, the open rows with no
     /// target, whether the installed agent takes the flags the runner gives a
-    /// worker, and, when nothing runs, what the loop waits on. Each problem says how to fix it. Then each game's
+    /// worker, the workers' usage today and over 7 days (API-price
+    /// estimates) split into game rows and gp's rows, how many rows are
+    /// about gp and how many about the games, and, when nothing runs, what the loop waits on. Each problem says how to fix it. Then each game's
     /// scoreboard (GAME/scoreboard.toml's lines: the game state,
     /// background and sprites matched, and how each moved), as gp serve
     /// last measured it. Exits 1 on a problem. Reads only.
@@ -196,9 +198,10 @@ pub enum LoopCmd {
         /// for no limit.
         #[arg(long, value_name = "N")]
         fail_tries: Option<u32>,
-        /// The most all the workers' runs of a day spend, in dollars, from
-        /// the runs ledger: past it the runner starts no worker until the
-        /// next day (UTC); 0 for no cap (the default).
+        /// The most all the workers' runs of a day spend, in dollars of
+        /// Claude Code's API-price estimate, from the runs ledger: past it
+        /// the runner starts no worker until the next day (UTC); 0 for the
+        /// default, 100.
         #[arg(long, value_name = "DOLLARS")]
         day_spend: Option<f64>,
         /// The machine's 1-minute load over which the runner starts no new
@@ -365,7 +368,10 @@ fn limits_text(r: &gp_mcp::steps::Runner) -> String {
         if r.day_spend_usd > 0.0 {
             format!("at most {} dollars", r.day_spend_usd)
         } else {
-            "no cap on dollars".to_owned()
+            format!(
+                "at most {} dollars (the default)",
+                crate::serve::runner_limits::DAY_SPEND_DEFAULT_USD
+            )
         },
         if r.max_load > 0.0 {
             r.max_load.to_string()
@@ -1512,6 +1518,18 @@ fn tools_share_line(
     ))
 }
 
+/// The workers' usage today and over the last 7 days, split into game
+/// rows and gp's tools and trouble rows, against the day's cap
+/// (crate::worker_runs::usage_line, GitHub issue 190): a USAGE line, no
+/// problem; the cap's hold is the HELD line's.
+fn usage_health_line(home: &std::path::Path, r: &gp_mcp::steps::Runner, now: u64) -> String {
+    let lines = crate::worker_runs::lines_of(&crate::worker_runs::ledger(home));
+    let cap = crate::serve::runner_limits::day_cap(r);
+    match crate::worker_runs::usage_line(&lines, now, cap) {
+        Ok(l) | Err(l) => format!("USAGE    {l}"),
+    }
+}
+
 /// How many published builds a port run may be behind before gp loop
 /// health says so (issue 176: a game's workers were pinned eight builds
 /// back).
@@ -2028,6 +2046,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     {
         lines.push(crate::serve::runner_limits::health_line(&why));
     }
+    lines.push(usage_health_line(home, &s.runner, now));
     if s.runner.max_workers == 0 {
         bad(
             &mut lines,

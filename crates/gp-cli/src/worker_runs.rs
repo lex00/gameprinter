@@ -490,6 +490,86 @@ pub(crate) fn day_of(ms: u64) -> String {
     crate::game_new::date_of_days((ms / 86_400_000) as i64)
 }
 
+/// What a ledger line's run worked on, for the day's usage (GitHub issue
+/// 190): `gp` for a row of gp's own work (a tools step, a row of the
+/// tools log, a trouble row), `game` for a game's row, `other` for a step
+/// of no row (the engine's own).
+pub(crate) fn usage_kind(l: &Value) -> &'static str {
+    let Some(row) = l["row"].as_str() else {
+        return if l["repo"] == json!("tools") {
+            "gp"
+        } else {
+            "other"
+        };
+    };
+    let (game, name) = row.split_once('/').unwrap_or(("", row));
+    if l["repo"] == json!("tools")
+        || game == crate::trouble::TOOLS_LOG
+        || name.starts_with("trouble-")
+    {
+        "gp"
+    } else {
+        "game"
+    }
+}
+
+/// The runs' estimated cost in ledger `lines` from day `from` to day `to`
+/// (UTC, both kept), split by [`usage_kind`]: `[game, gp, other]`, in
+/// dollars.
+pub(crate) fn usage(lines: &[Value], from_ms: u64, to_ms: u64) -> [f64; 3] {
+    let (from, to) = (day_of(from_ms), day_of(to_ms));
+    let mut out = [0.0; 3];
+    for l in lines {
+        let Some(at) = l["at_ms"].as_u64() else {
+            continue;
+        };
+        let day = day_of(at);
+        if day < from || day > to {
+            continue;
+        }
+        let cost = l["result"]["cost_usd"].as_f64().unwrap_or(0.0);
+        let i = match usage_kind(l) {
+            "game" => 0,
+            "gp" => 1,
+            _ => 2,
+        };
+        out[i] += cost;
+    }
+    out
+}
+
+/// gp loop health's line of the workers' usage at `now_ms`, today and the
+/// last 7 days (today among them), each split into game rows, gp's tools
+/// and trouble rows and other steps, against the day's `cap`: Claude
+/// Code's API-price estimate of each run's tokens, which on a subscription
+/// is no bill (GitHub issue 190). Err when today is at the cap.
+pub(crate) fn usage_line(lines: &[Value], now_ms: u64, cap: f64) -> Result<String, String> {
+    let split = |u: [f64; 3]| {
+        format!(
+            "{:.2} dollars (game rows {:.2}, gp's tools and trouble rows {:.2}, other steps {:.2})",
+            u.iter().sum::<f64>(),
+            u[0],
+            u[1],
+            u[2]
+        )
+    };
+    let today = usage(lines, now_ms, now_ms);
+    let week = usage(lines, now_ms.saturating_sub(6 * 86_400_000), now_ms);
+    let spent: f64 = today.iter().sum();
+    let says = format!(
+        "Workers' usage, Claude Code's API-price estimates of their tokens and not charges: today {} of the day's cap of {cap}; the last 7 days {}",
+        split(today),
+        split(week)
+    );
+    if spent >= cap {
+        Err(format!(
+            "{says}. The runner starts no worker until tomorrow (UTC)"
+        ))
+    } else {
+        Ok(says)
+    }
+}
+
 /// `gp loop stats`: the numbers of the last `days` days up to `now_ms`,
 /// in all and for each day that has a run or a landing.
 pub(crate) fn report(
@@ -596,6 +676,33 @@ pub(crate) fn metrics_of(day: &Value) -> Vec<(String, f64, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+
+    /// GitHub issue 190: the usage is split into game rows, gp's rows and
+    /// other steps, today and the last 7 days, each an estimate; at the
+    /// cap the line is an Err.
+    #[test]
+    fn the_usage_is_split_into_game_and_gp_rows() {
+        let day = 86_400_000u64;
+        let now = 20_000 * day + 3_600_000;
+        let line = |at: u64, row: Option<&str>, repo: &str, cost: f64| json!({"at_ms": at, "row": row, "repo": repo, "result": {"cost_usd": cost}});
+        let lines = vec![
+            line(now - 60_000, Some("rooftop/jump"), "games", 2.0),
+            line(now - 60_000, Some("rooftop/fix-tool"), "tools", 3.0),
+            line(now - 60_000, Some("tools/fix-loop"), "games", 1.0),
+            line(now - 60_000, Some("rooftop/trouble-x-abcdef"), "games", 0.5),
+            line(now - 60_000, None, "games", 0.25),
+            line(now - 3 * day, Some("rooftop/jump"), "games", 10.0),
+            line(now - 8 * day, Some("rooftop/jump"), "games", 100.0),
+        ];
+        assert_eq!(usage(&lines, now, now), [2.0, 4.5, 0.25]);
+        assert_eq!(usage(&lines, now - 6 * day, now), [12.0, 4.5, 0.25]);
+        let ok = usage_line(&lines, now, 100.0).unwrap();
+        assert!(ok.contains("not charges"), "{ok}");
+        assert!(ok.contains("today 6.75 dollars (game rows 2.00, gp's tools and trouble rows 4.50, other steps 0.25)"), "{ok}");
+        assert!(ok.contains("the last 7 days 16.75 dollars"), "{ok}");
+        let held = usage_line(&lines, now, 5.0).unwrap_err();
+        assert!(held.contains("no worker until tomorrow"), "{held}");
+    }
     use super::*;
 
     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":120000,"num_turns":12,"total_cost_usd":1.5,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":800,"cache_creation_input_tokens":100},"permission_denials":[{"tool_name":"Bash"},{"tool_name":"Bash"}]}"#;
