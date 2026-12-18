@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -418,4 +418,16 @@ test("earlier rounds of a pose fold under its newest, and a pose of one round fo
   assert.equal(earlierHead([{ label: "keg R3", folded: false }, { label: "keg R1", folded: true }, { label: "keg R2", folded: true }]), "2 EARLIER ROUNDS, FOLDED UNDER keg R3");
   const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.match(src, /\(r\.folded \? foldRow : row\)\.append\(f\)/, "a folded round is drawn in the fold");
+});
+
+test("a pose of a two-bank figure shows the other bank's version beside its candidates; a theme with no banks shows none", () => {
+  const g = structuredClone(reply.groups[0]);
+  g.poses[0].banks = [{ cell: "Z01", bank: 1, approved: true, picked: SHA("z"), picture: "api/poses/Z01/thumb.png?look=alook" }];
+  const [y01, y02] = groupParts(g, "alook").poses;
+  assert.deepEqual(y01.banks, [{ cell: "Z01", label: "Z01 · BANK 1 · APPROVED", picture: "api/poses/Z01/thumb.png?look=alook", editor: "?page=poses&look=alook&pose=Z01" }]);
+  assert.deepEqual(y02.banks, []);
+  assert.deepEqual(bankParts([{ cell: "Z02", bank: 0, approved: false }], "alook"),
+    [{ cell: "Z02", label: "Z02 · BANK 0", picture: "api/poses/Z02/thumb.png?look=alook", editor: "?page=poses&look=alook&pose=Z02" }]);
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /for \(const b of p\.banks \?\? \[\]\)/, "the page draws each bank's version in the pose's row");
 });

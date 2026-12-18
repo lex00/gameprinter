@@ -47,6 +47,9 @@
 // pose with nothing waiting is opened by its label in the line under the
 // page's head (EDIT A REGION OF: A04).
 //
+// A pose drawn in several colour banks shows each other bank's version of it
+// (its own cell) beside its candidates (GitHub issue 247).
+//
 // A pose's or an element's earlier rounds fold under its newest, in a strip
 // the owner opens (GitHub issue 247).
 //
@@ -319,6 +322,18 @@ export function agentNoteWords(note) {
   return n ? `YOUR AGENT SAYS: ${n}` : null;
 }
 
+/** The same pose in the board's other colour banks, each its own cell, as
+ *  the game draws it now (GitHub issue 247); empty for a theme with no
+ *  banks. */
+export function bankParts(banks, theme) {
+  return (banks ?? []).map((b) => ({
+    cell: b.cell,
+    label: `${b.cell} · BANK ${b.bank}${b.approved ? " · APPROVED" : ""}`,
+    picture: b.picture ?? `api/poses/${encodeURIComponent(b.cell)}/thumb.png?look=${encodeURIComponent(theme)}`,
+    editor: poseAddress(theme, b.cell),
+  }));
+}
+
 /** The fold under a pose's or an element's newest round: how many earlier
  *  rounds it holds, or null when there are none (GitHub issue 247). */
 export function earlierHead(rounds) {
@@ -373,6 +388,7 @@ export function groupParts(g, theme, now = Date.now()) {
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
       isApproved: !!p.approved?.sha256,
+      banks: bankParts(p.banks, theme),
       keep: p.why === "remade" && p.approved?.sha256 ? keepRoute : null,
       before: beforeOf(p.sent_back_before, now),
     })),
@@ -673,6 +689,15 @@ function drawItem(p, kind) {
       f.append(small, edit);
     }
     row.append(f);
+  }
+  for (const b of p.banks ?? []) {
+    const a = el("a", "pend-bank");
+    a.href = b.editor;
+    a.title = `${b.cell}, this pose in another colour bank, as the game draws it now; opens it in the pose workspace`;
+    const img = picture(b.picture, b.label, "on-key");
+    img.onerror = () => img.replaceWith(el("p", "pend-gone", "NO PICTURE YET"));
+    a.append(img);
+    row.append(figure("pend-approved pend-bank-of", b.label, a));
   }
   box.append(row);
   return box;

@@ -254,6 +254,96 @@ pub struct Pose {
     /// replaced: what the newer round was made to answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_back_before: Option<Said>,
+    /// The same pose in the board's other colour banks: the run's other
+    /// cells of its sprite codes, each in its bank (GitHub issue 247).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub banks: Vec<BankVersion>,
+}
+
+/// One colour bank's version of a pose: its own cell of the run's sheets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BankVersion {
+    pub cell: String,
+    pub bank: u8,
+    pub approved: bool,
+    /// Its picked picture, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
+}
+
+/// Each cell of the run's sheets drawn in a colour bank, with its pose
+/// as the same pose in every bank (its slot and its pictures, each with
+/// its place, with no bank in their names) and its bank.
+fn banked_cells(run: &Path) -> BTreeMap<String, (crate::theme_pose_banks::Key, u8)> {
+    use gp_look::board::split_banked;
+    let v: serde_json::Value = gp_theme_records::sheets::read_text(&pose::real(
+        &run.join("sheets").join(crate::theme_sheet::SHEETS_FILE),
+    ))
+    .ok()
+    .and_then(|t| serde_json::from_str(&t).ok())
+    .unwrap_or_default();
+    let mut out = BTreeMap::new();
+    let cells = v["sheets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s["cells"].as_array().into_iter().flatten());
+    for c in cells {
+        let Some(cell) = c["cell"].as_str() else {
+            continue;
+        };
+        let pics = crate::theme_pose_banks::pictures_of(c);
+        let Some(bank) = pics
+            .iter()
+            .find_map(|(n, _)| split_banked(n).map(|(_, b)| b))
+        else {
+            continue;
+        };
+        let mut key: Vec<(String, String)> = pics
+            .into_iter()
+            .map(|(n, at)| {
+                (
+                    split_banked(&n).map_or(n.clone(), |(b, _)| b.to_owned()),
+                    at,
+                )
+            })
+            .collect();
+        key.sort();
+        out.insert(
+            cell.to_owned(),
+            (
+                (c["slot"].as_str().unwrap_or_default().to_owned(), key),
+                bank,
+            ),
+        );
+    }
+    out
+}
+
+/// The other banks' versions of `cell`, by bank.
+fn bank_versions(
+    run: &Path,
+    banked: &BTreeMap<String, (crate::theme_pose_banks::Key, u8)>,
+    cell: &str,
+) -> Vec<BankVersion> {
+    let Some((key, own)) = banked.get(cell) else {
+        return Vec::new();
+    };
+    let mut out: Vec<BankVersion> = banked
+        .iter()
+        .filter(|(c, (k, b))| c.as_str() != cell && k == key && b != own)
+        .map(|(c, (_, bank))| {
+            let r = pose::read(run, c);
+            BankVersion {
+                cell: c.clone(),
+                bank: *bank,
+                approved: r.as_ref().is_some_and(|r| r.approved),
+                picked: r.map(|r| r.picked).filter(|p| !p.is_empty()),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.bank.cmp(&b.bank).then_with(|| a.cell.cmp(&b.cell)));
+    out
 }
 
 /// An element that waits, with its pictures oldest first.
@@ -789,6 +879,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
         .filter(|l| !l.is_empty())
         .collect();
 
+    let banked = banked_cells(run);
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut approved_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut waiting: Vec<Pose> = Vec::new();
@@ -1039,6 +1130,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             continue;
         }
         waiting.push(Pose {
+            banks: bank_versions(run, &banked, &cell),
             bank: bank_of(&character),
             cell,
             why,
@@ -1396,6 +1488,21 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 approved(&x.approved),
                 before(&x.sent_back_before)
             ));
+            if !x.banks.is_empty() {
+                let b: Vec<String> = x
+                    .banks
+                    .iter()
+                    .map(|b| {
+                        format!(
+                            "{} (bank {}{})",
+                            b.cell,
+                            b.bank,
+                            if b.approved { ", approved" } else { "" }
+                        )
+                    })
+                    .collect();
+                t.push_str(&format!("    in the other banks: {}\n", b.join(", ")));
+            }
             rounds(&mut t, &x.items);
         }
         for x in &g.elements {
@@ -2064,6 +2171,67 @@ pub mod tests {
                     sha(0)
                 ),
             ],
+            "{t}"
+        );
+    }
+
+    /// A pose the board draws in two colour banks is two cells of the
+    /// run's sheets with the same pictures but their banks; a waiting pose
+    /// lists the other bank's cell, approved or not, with its picked
+    /// picture, and a pose of one bank lists none (GitHub issue 247).
+    #[test]
+    fn a_pose_lists_its_other_banks_versions() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        std::fs::create_dir_all(run.join("sheets")).unwrap();
+        let cell = |c: &str, bank: u8| {
+            json!({"cell": c, "slot": "guest", "pose": "guest: waiting",
+                "parts": [{"picture": format!("sprite-guest-a@{bank}"), "at": [0, 0]},
+                          {"picture": format!("sprite-guest-b@{bank}"), "at": [0, 16]}]})
+        };
+        std::fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [
+                {"cells": [cell("Y01", 2), cell("Y02", 2)]},
+                {"cells": [cell("Z01", 1), {"cell": "Z02", "slot": "other", "pictures": [["sprite-other@1"]]}]},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let z = made(&run, "Z01", 900);
+        record(&run, "Z01", "guest", Some((&z, 950)));
+        let p = list(&run, Some(&src));
+        let guest = p.groups.iter().find(|g| g.name == "guest").unwrap();
+        // Y02 has Y01's pictures in the same bank: no other bank's
+        // version of it.
+        let y01 = &guest.poses[0];
+        assert_eq!(y01.cell, "Y01");
+        assert_eq!(
+            y01.banks,
+            [BankVersion {
+                cell: "Z01".into(),
+                bank: 1,
+                approved: true,
+                picked: Some(z.clone()),
+            },]
+        );
+        let host = p.groups.iter().find(|g| g.name == "host").unwrap();
+        assert!(
+            host.poses[0].banks.is_empty(),
+            "H01 has no cell in the sheets"
+        );
+        let v = to_json(&p, "agame", "alook");
+        let g = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "guest")
+            .unwrap();
+        assert_eq!(g["poses"][0]["banks"][0]["cell"], "Z01");
+        assert!(host.poses[0].banks.is_empty());
+        let t = text(&p, "agame", "alook");
+        assert!(
+            t.contains("  Y01: not approved\n    in the other banks: Z01 (bank 1, approved)\n"),
             "{t}"
         );
     }

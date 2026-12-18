@@ -160,6 +160,12 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
             x["original"] = json!(pose_url(&cell, "original.png"));
             x["approve"] = json!(pose_url(&cell, "approve"));
             x["game_size"] = json!(pose::original_size(run, &cell).map(|[w, h]| [w / 4, h / 4]));
+            // The pose in the other colour banks, as the game draws each
+            // now (GitHub issue 247).
+            for b in x["banks"].as_array_mut().into_iter().flatten() {
+                let c = b["cell"].as_str().unwrap_or_default().to_owned();
+                b["picture"] = json!(pose_url(&c, "thumb.png"));
+            }
             if let Some(sha) = x["approved"]["sha256"].as_str().map(str::to_owned) {
                 x["approved"]["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
             }
