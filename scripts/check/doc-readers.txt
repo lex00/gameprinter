@@ -37,6 +37,7 @@ crates/gp-cli/tests/schema_mapping.rs
 crates/gp-cli/tests/scripted_scenes_doc.rs
 crates/gp-evidence/src/baseline.rs
 crates/gp-evidence/src/registry.rs
+crates/gp-mcp/src/ladders.rs
 crates/gp-mcp/src/policy.rs
 crates/gp-mcp/src/prompts.rs
 crates/gp-mcp/src/tests.rs

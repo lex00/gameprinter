@@ -3878,7 +3878,9 @@ mod publish_script_tests {
             .arg(&script)
             .arg(&game)
             .arg(&play)
-            .arg(d.path().join("registry"))
+            // A git: target is a registry others read, so its record is
+            // written; a plain folder is a scratch one and gets none.
+            .arg(format!("git:{}", d.path().join("registry").display()))
             .args(extra)
             .env("GP", &gp)
             .env("GP_HOME", d.path().join("home"))

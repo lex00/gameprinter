@@ -7717,7 +7717,7 @@ pub(crate) mod tests {
         fs::write(&f, json!({"rows": [{"mechanic": "walk"}]}).to_string()).unwrap();
         let v: Value = serde_json::from_str(&get(&srv, "/api/rebuild/scores").1).unwrap();
         assert_eq!(v["status"], Value::Null, "{v}");
-        assert!(v["why"].as_str().unwrap().contains("gp next"), "{v}");
+        assert!(v["why"].as_str().unwrap().contains("gp progress --next"), "{v}");
     }
 
     /// The stage a clip passes through, read from observe.toml's `[level]`.
