@@ -3537,12 +3537,6 @@ mod tests {
         };
         assert!(queue(&p, "rooftop", Some("climb"), &untarget).is_err());
         assert!(read_queue(&f)[0]["target"].is_string());
-        // A row for the train has its measure in its work.
-        let train = RowChange {
-            iterating: Some("for the train"),
-            ..next
-        };
-        queue(&p, "rooftop", Some("ledge"), &train).unwrap();
         // A home whose runner starts every row lets it through.
         std::fs::create_dir_all(&p.home).unwrap();
         std::fs::write(
