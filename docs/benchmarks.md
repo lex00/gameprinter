@@ -42,11 +42,11 @@ These grade the ROM-only tools on a game whose answer key is known. game-printer
 
 | game-printer's stage | Here |
 |---|---|
-| The run: `gp capture start`, `grid --mode batch`, `generate --start`, `background` | `gp corpus score` on a copy of the package: every clip made again from the ROM and scored on the hand-written model |
-| The code matrix: `gp clips matrix --labels rom`, once per seed | `gp corpus reduce` (the untaken branch ways, the clips any cover needs) and `gp capture dense --seed S` for each of the bench file's seeds |
-| The grid: `gp capture grid --code` and `--drive N` | The dense clips of each seed |
+| The run: `capture start`, `grid --mode batch`, `generate --start`, `background` | `gp corpus score` on a copy of the package: every clip made again from the ROM and scored on the hand-written model |
+| The code matrix: `clips matrix --labels rom`, once per seed | `gp corpus reduce` (the untaken branch ways, the clips any cover needs) and `gp capture dense --seed S` for each of the bench file's seeds |
+| The grid: `capture grid --code` and `--drive N` | The dense clips of each seed |
 | A wrong model | The corpus scored on the model with the bench file's `[wrong_model]` change, `--reuse` of the real score |
-| Mutants: `gp capture prune --mutants` | `gp model mutants`' mutants, each scored on the corpus with `gp corpus score --model M --reuse --stop-at-worse` (a clip the real model played exactly stops at its first split, and the pass starts no more clips after its first worse one). At most 20 are scored, spread over the kinds and over each kind's list; the bench file's `[bench] mutants = N` sets another cap, `mutants = "all"` scores every one made, and `--mutants N` (or `--mutants all`) wins over both. Only the ones scored are made and written to the work folder's mutants.toml, and the report says how many the model has (`made`), how many were scored (`chosen`), where the cap came from and how many presentation mutants were left out (`presentation_left_out`) |
+| Mutants: `capture prune --mutants` | `gp model mutants`' mutants, each scored on the corpus with `gp corpus score --model M --reuse --stop-at-worse` (a clip the real model played exactly stops at its first split, and the pass starts no more clips after its first worse one). At most 20 are scored, spread over the kinds and over each kind's list; the bench file's `[bench] mutants = N` sets another cap, `mutants = "all"` scores every one made, and `--mutants N` (or `--mutants all`) wins over both. Only the ones scored are made and written to the work folder's mutants.toml, and the report says how many the model has (`made`), how many were scored (`chosen`), where the cap came from and how many presentation mutants were left out (`presentation_left_out`) |
 
 The cap is there because a model with large tables has a mutant for every number in them, each scored on the whole corpus: a 40,000-line model once made millions and wrote a mutants file of 3.4 GB. Each scored mutant takes a minute or more on a large model, so the default of 20 ends within the hour.
 
@@ -63,7 +63,7 @@ The headline estimates the share of the made mutants the corpus catches from the
 | Stage | game-printer | Here |
 |---|---|---|
 | 0. Static harvest | The bench file's `static_command` | The same (Donkey Kong's and Tapper's: `gp model static {rom} --model {model}`, which writes the stage's mapping.toml too, with the addresses the harvest names); `gp model derive` and source or labels files refused |
-| 1. Clip generation | The capture run and `gp clips matrix` | `gp capture dense` on the stage's package |
+| 1. Clip generation | The capture run and `clips matrix` (game-printer's) | `gp capture dense` on the stage's package |
 | 2. Trace harvest | `gp model propose` on the run's recordings | `gp model propose` on recordings of the first `recordings` corpus clips (`gp clip log`, then `gp record`) |
 | 3. Refinement | `gp solve --check` and `gp model refine --lockstep` on each baseline | Rounds of `gp solve --check` and `gp model refine --lockstep` on the corpus |
 

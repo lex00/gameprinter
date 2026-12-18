@@ -261,7 +261,8 @@ check-web: build mosshop
     @echo "just check-web: passed"
 
 # check's lanes. The Rust lane: the words lint (scripts/check/words.sh:
-# no ported game named in the tools, the skills' rules), clippy, the generated files, Moss Hop's
+# no ported game named in the tools, every gp command the docs name is
+# gp's, the skills' rules), clippy, the generated files, Moss Hop's
 # baselines and model, the originals and the repo's own script checks.
 _check-rust:
     scripts/check/step.sh words bash scripts/check/words.sh

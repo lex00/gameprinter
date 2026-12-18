@@ -34,7 +34,7 @@ The module, as the design says, is `gp-sim`, the interpreter core, `gp-present` 
 | Starts and checkpoints | `gp-cli/src/scenario.rs:437`, `gp-interp/src/starts.rs`, `carry.rs` | `load-state`, `canonical-state`, `fork` (`moments.rs:101` clones the interpreter) |
 | Other lockstep drivers | `moments.rs`, `refine_lockstep.rs:198`, `progress_measure.rs`, `odds.rs`, `mechanic/live.rs:321`, `mechanic/rebuild.rs:279`, `bench_scratch.rs:215,274`, `serve/lockstep.rs`, `serve/remastered.rs:644`, `validate.rs:405` | The lockstep's calls |
 | World readers, decoding `canonical-state` on the host | `show.rs:167,224`, `point.rs:496,547`, `generate.rs:711-775` (already decodes at 772), `validate.rs:915`, `picture.rs:240`, `theme.rs:1464-1522`, `serve/themes.rs:248`, `serve/variants.rs:117`, `serve/corpus.rs:1384`, `mechanic/rebuild.rs:57`, the screen measure `gp-cli/src/screen.rs` (`model_frame`, `Probe`) | `canonical-state` per frame (about 6 KB for Donkey Kong OE, measured below) |
-| `gp model trace` | `model_trace.rs:55` | `query` on the view of a state |
+| game-printer's `model trace` | `model_trace.rs:55` | `query` on the view of a state |
 
 The screen measure and every presentation reader run `gp-present` on the host, over a decoded world. No hook runs in `gp-present`, so nothing has to cross; the module's own `gp-present` is for the page. Whether a host's `gp-present` and a module's agree is the open question below.
 

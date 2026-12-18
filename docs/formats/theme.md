@@ -276,7 +276,7 @@ The takes are in a folder of their own because of what a page from before them d
 
 | Runtime | Where it looks | What it writes |
 |---|---|---|
-| Bevy build | `assets/themes/<id>/` (the build's own), `themes/<id>/` beside the executable, and `themes/<id>/` in its data folder (docs/generator.md) | `gp gen bevy` draws each theme in the template's `themes/` as a look, and `original` when the assets were lifted from a ROM (`[source] how = "rom"`) and the stack draws a theme |
+| Bevy build | `assets/themes/<id>/` (the build's own), `themes/<id>/` beside the executable, and `themes/<id>/` in its data folder (docs/generator.md) | game-printer's `gen bevy` drew each theme in the template's `themes/` as a look, and `original` when the assets were lifted from a ROM (`[source] how = "rom"`) and the stack draws a theme |
 | Web preview | `themes/index.json` beside its bundle, which a static host serves: `{"themes": [{"id": ..., "title": ...}]}`, then each `themes/<id>/look.txt` | `gp-web-prep` the same as the generator; the public page's in-browser lift draws the template's themes on the visitor's lifted art |
 
 A runtime also lists the themes published for its game and downloads a chosen one's look into a cache: the same folder layout in the Bevy build's data folder, with `package.txt` naming its package, and the browser's Cache Storage in the web preview ([theme publishing](../theme-publishing.md#in-the-game)).
@@ -586,7 +586,7 @@ The thresholds are first guesses, set so Moss Hop's two themes pass and a theme 
 | `gp theme video` and the editor's preview | The same pictures, composed on the CPU (`gp_theme::compose`) from the interpreter's world each frame |
 | `gp video` | A recording's picture through `*` rules, screen particles and the overlay, after the frame is checked against the recording |
 
-The proofs that a theme can't change the simulation: `gp theme video` prints the digest of the per-frame state hashes, which `crates/gp-cli/tests/themes.rs` holds equal to `gp interp run`'s with each Moss Hop theme; the same test holds the generated sim crate byte for byte equal with and without a theme. `just check-cycle` also runs `gp gen conform --themes` (the themed Bevy build against the interpreter, every frame) and `just web-mosshop themes` (both web builds with the theme, every frame's hash in the browser).
+The proofs that a theme can't change the simulation: `gp theme video` prints the digest of the per-frame state hashes, which `crates/gp-cli/tests/themes.rs` holds equal to `gp interp run`'s with each Moss Hop theme; the same test holds the generated sim crate byte for byte equal with and without a theme. game-printer's `just check-cycle` also ran `gen conform --themes` (the themed Bevy build against the interpreter, every frame) and `just web-mosshop themes` (both web builds with the theme, every frame's hash in the browser).
 
 ## Moss Hop's themes
 

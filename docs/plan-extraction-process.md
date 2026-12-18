@@ -64,7 +64,7 @@ Each stage should leave less for the next. The more stage 0 settles, the fewer c
 | Stage 0: elements found | 0 of 8 (entity kinds, tile kinds and counters), none named |
 | Stage 0: built statically | 0 of 284 (0%) |
 | Stage 0: open facts | None listed by a tool; all 279 the start lacks are open |
-| Stage 1: clip generation | `gp capture start` and `generate` fail ("no such input"), and `gp clips matrix` needs a state mapping: 0 recipes, 0 frames. No tool ties a recipe's trace to a model fact, so no recipe is credited with one. On the hand-written model and mapping, `gp bench clips` gives the measures below |
+| Stage 1: clip generation | game-printer's `capture start` and `generate` fail ("no such input"), and `clips matrix` needs a state mapping: 0 recipes, 0 frames. No tool ties a recipe's trace to a model fact, so no recipe is credited with one. On the hand-written model and mapping, `gp bench clips` gives the measures below |
 | Stage 2: trace harvest | `gp model propose` runs and writes nothing: it measures only mechanics the model already names. `gp element inputs` needs a scored clip and a state mapping |
 | Stage 3: refinement | `gp solve` and `gp model refine --lockstep` both need a state mapping; 1 round, nothing changed, 0 of 8 baselines exact |
 | Steps a person or an LLM did | The model's shape, the state mapping and the baselines' presses: without them nothing after stage 0 runs |
@@ -103,7 +103,7 @@ The measure is how many of each kind some clip catches, and which code branch th
 
 On Donkey Kong JU's corpus this catches the same mutants on the same clips as scoring each clip in full, about 9 times faster (docs/benchmarks.md has the check).
 
-Donkey Kong JU, measured on 2026-11-05 with `gp model mutants templates/donkey-kong-ju` and `gp capture prune --mutants` on the corpus's 179 clips (116,443 frames as the run's clips give them), every clip played exactly by the model:
+Donkey Kong JU, measured on 2026-11-05 with `gp model mutants templates/donkey-kong-ju` and game-printer's `capture prune --mutants` on the corpus's 179 clips (116,443 frames as the run's clips give them), every clip played exactly by the model:
 
 | Kind | Made | Caught | Couldn't be made |
 |---|---|---|---|
@@ -141,7 +141,7 @@ Round 1 fills cells with recording windows and a seeded random search aimed at a
 
 ### Phase 2, stage 0: the static harvest
 
-`gp model static ROM --assets MAP` (lane m3/static-harvest) builds what Moss Hop's code settles without running it, from the ROM and the asset map only. The reader is `gp_nes::harvest`: an abstract interpretation of every routine from the vectors, each call followed in its caller's state, on the shared code map `gp_nes::codemap` that `gp clips matrix --labels rom` also uses. Rules for patterns NES games share (a frame counter, a controller read, a state byte, slot arrays, tile probes, 16-bit speeds) turn its events into elements, dispatch, state machines, constants, mapping rows and model facts. Each fact cites its instructions, and each open fact names the routine and bytes that decide it. `--grade games/mosshop/static-key.toml` grades it (`crates/gp-cli/src/static_grade.rs`, the grader the bench's stage 0 calls); the key names the harvest's names (`slots_20`, `state_05`, `s0` to `s3`) in the real model's terms and is read by the grader only.
+`gp model static ROM --assets MAP` (lane m3/static-harvest) builds what Moss Hop's code settles without running it, from the ROM and the asset map only. The reader is `gp_nes::harvest`: an abstract interpretation of every routine from the vectors, each call followed in its caller's state, on the shared code map `gp_nes::codemap` that game-printer's `clips matrix --labels rom` also used. Rules for patterns NES games share (a frame counter, a controller read, a state byte, slot arrays, tile probes, 16-bit speeds) turn its events into elements, dispatch, state machines, constants, mapping rows and model facts. Each fact cites its instructions, and each open fact names the routine and bytes that decide it. `--grade games/mosshop/static-key.toml` grades it (`crates/gp-cli/src/static_grade.rs`, the grader the bench's stage 0 calls); the key names the harvest's names (`slots_20`, `state_05`, `s0` to `s3`) in the real model's terms and is read by the grader only.
 
 Each round graded against Moss Hop's source, 2026-10-31. Numbers are the real model's 36 behaviour numbers, as `gp bench scratch` counts them. Shape facts are its other leaves the harvest states (65 in the model). Wall time is the harvest alone, debug build; the whole command takes 0.14 s.
 

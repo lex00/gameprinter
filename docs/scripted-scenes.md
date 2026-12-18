@@ -19,7 +19,7 @@ A scene is found from a clip that shows it and the code that ran in it, with the
 | Where each value comes from | The instruction before each write, in the same listing. `LDA #imm` is an immediate, `LDA $D200,X` a row of a table, `LDA $0310` another slot's field, `INC` and `ADC #imm` a change of the field by an amount | The step's source, by address |
 | The order | The first frame on which each write and each wait's branch ran, from the listing over the window. Two writes in one frame keep the order of their addresses along the routine's path | The order of `scenes.NAME.steps` |
 
-A write in the window to a byte the mapping names no field for (a sound request, a screen tile) is listed apart as unexplained. It is either a field the mapping is missing, a part of the scene this design doesn't play yet ("Limits"), or the game's other work going on during the scene. `gp scene find` (build row scene-find) does the whole of this table in one run and prints a draft of the steps.
+A write in the window to a byte the mapping names no field for (a sound request, a screen tile) is listed apart as unexplained. It is either a field the mapping is missing, a part of the scene this design doesn't play yet ("Limits"), or the game's other work going on during the scene. `gp scene find` (planned, #39; build row scene-find) does the whole of this table in one run and prints a draft of the steps.
 
 ## The steps
 
@@ -83,7 +83,7 @@ The fields a step writes are an actor's `x`, `y`, `vx`, `vy`, `facing`, `shown` 
 
 How the package scan buckets a scene: `routine` and `pc` are reference keys, `imm` is a string of addresses only (reference too), `code` and `table` name asset slots whose recipe lifts them (from the ROM), and the rest is ours. A scene written this way adds no needs-rewrite item. A scene with the ROM's numbers typed in would be needs rewrite, as a hook with them is.
 
-Each step is a fact with evidence: `evidence."scenes.demo.steps[2]"` gives the clip, the frames and the listing's line it came from, `observed` when `gp scene find` drafted it.
+Each step is a fact with evidence: `evidence."scenes.demo.steps[2]"` gives the clip, the frames and the listing's line it came from, `observed` when `gp scene find` (planned, #39) drafted it.
 
 ## The scene player
 
@@ -109,12 +109,12 @@ The player is the interpreter's own code, so a scene plays the same in the nativ
 | `gp model check` | An actor whose entity isn't in the model, a `while` state no machine has, a `then` event the model doesn't declare, a field no actor has, a `table` column the slot doesn't have. With `--assets`, an `imm` address outside every span of the scene's `code` slots |
 | The scene's clips in the corpus, scored exact (`gp corpus score`) | Any frame of the scene the model draws differently: the screen measure compares the whole picture |
 | `gp picture GAME --run RUN --clip ID --sprites DIR` over each of the scene's clips | Per frame, the original's sprites and the model's bodies: `missing` (a sprite of the original no actor covers) and `extra` (an actor over no sprite), with the runs of frames each holds for. A scene passes when no frame of its window has either. This is what names a step's error by where it shows: an actor that walks one frame late is `extra` on one side of its path and `missing` on the other for a frame at each of its stops |
-| `gp scene check` (build row scene-check) | Each step against the original: the frame its `pc` ran on in the original (from the listing) beside the frame the player ran the step on. A wait one frame long or short shows here as the step after it moving by a frame, before any picture differs |
+| `gp scene check` (planned, #39; build row scene-check) | Each step against the original: the frame its `pc` ran on in the original (from the listing) beside the frame the player ran the step on. A wait one frame long or short shows here as the step after it moving by a frame, before any picture differs |
 | The package scan in the gate | That the scene added no needs-rewrite item, before and after the patch as for any change ([package scan](package-scan.md), "In the gate") |
 
 ## The MCP tool
 
-`scene_find` is read only. It runs `gp scene find --json` through the server's own gp, as `moments` and the others run theirs ([mcp](mcp.md)), and writes nothing. The agent puts the draft into the model by hand or with `model_edit`, and runs `gp model check`.
+`scene_find` is read only. It runs `gp scene find --json` (planned, #39) through the server's own gp, as `moments` and the others run theirs ([mcp](mcp.md)), and writes nothing. The agent puts the draft into the model by hand or with `model_edit`, and runs `gp model check`.
 
 Its request:
 
@@ -167,7 +167,7 @@ Every part is optional and a named feature, so no version bumps ([model](model.m
 | `scenes.demo.then` | The model event fired after the last step |
 | `scenes.demo.code` | The `table` slots that lift the routine's code, which `imm` values are read from |
 | `scenes.demo.actors.cat.entity` | The entity an actor is a body of |
-| `scenes.demo.actors.cat.slot` | The original's object slot the actor is, for a start in the middle and for `gp scene find` |
+| `scenes.demo.actors.cat.slot` | The original's object slot the actor is, for a start in the middle and for `gp scene find` (planned, #39) |
 | `scenes.demo.actors.cat.free` | The actor keeps its own components |
 | `scenes.demo.steps[*].pc` | The instruction each step models, by address |
 | `scenes.demo.steps[*].set` | A write: `actor`, `field`, and `from` or `add` |
@@ -190,7 +190,7 @@ Each row waits on the one before it (`--waits-on`), but scene-find and scene-mcp
 | scene-player | The `scenes` system in `gp-sim`, the canonical state's scene words, and the record `core.scene` | `cargo test -p gp-sim scenes::tests` (on a made-up game, a scene of a set, a wait of 3 frames, a wait until with `each`, and a copy from another actor: the bodies' x and y frame by frame are the expected list, and `then` fires on the last step's frame) |
 | scene-lift-sources | `imm`, `table` and `row_from` read from the lift as the interpreter compiles the model | `cargo test -p gp-interp scene_sources` (a made-up lift's code slot and table: each value read at its address, and an `imm` outside every code span refused by name) |
 | scene-mapping | The state mapping's `[[scenes]]`, so a start in the middle of a scene loads its step and wait | `cargo test -p gp-interp mapping::tests::a_start_mid_scene_loads_its_step` (a made-up mapping and RAM: the start is at the step the step byte's case names, with the wait's count) |
-| scene-find | `gp scene find ROM --clips SET --only CLIP --frames A..B [--routine ADDR]`, the draft from the code listing | `cargo test -p gp-cli --bin gp scene_find` (a made-up 6502 program that waits 8 frames on a counter and writes a slot's x from an immediate and from a table: the draft has the wait and both sets in order, each with its `pc` and source address) |
-| scene-mcp-tool | The MCP tool `scene_find` over `gp scene find --json` | `cargo test -p gp-mcp scene_find` (the tool is listed with its schema and an arm in `call`, and on the same made-up program its reply has the steps and no ROM value) |
-| scene-check | `gp scene check`, each step's frame in the original beside the model's | `cargo test -p gp-cli --bin gp scene_check` (a made-up scene with a wait a frame short is named by the `pc` of the step after it; the right one passes) |
+| scene-find | `gp scene find ROM --clips SET --only CLIP --frames A..B [--routine ADDR]` (planned, #39), the draft from the code listing | `cargo test -p gp-cli --bin gp scene_find` (a made-up 6502 program that waits 8 frames on a counter and writes a slot's x from an immediate and from a table: the draft has the wait and both sets in order, each with its `pc` and source address) |
+| scene-mcp-tool | The MCP tool `scene_find` over `gp scene find --json` (planned, #39) | `cargo test -p gp-mcp scene_find` (the tool is listed with its schema and an arm in `call`, and on the same made-up program its reply has the steps and no ROM value) |
+| scene-check | `gp scene check` (planned, #39), each step's frame in the original beside the model's | `cargo test -p gp-cli --bin gp scene_check` (a made-up scene with a wait a frame short is named by the `pc` of the step after it; the right one passes) |
 | scene-first-port | In the games repo, the first game with a scene hook moves it into `scenes` and drops the hook | `gp corpus score` on that game's scene clips, every clip exact, and `gp model mechanics` on its model listing one hook fewer and no new debt; `gp picture --sprites` over the scene's clips with no frame of `missing` or `extra` |

@@ -91,7 +91,7 @@ Checksums come in several forms. NesCartDB gives the SHA-1 and CRC32 of PRG and 
 
 The package's `[[rom.entry]]` gives the same `id`, `sha256` and `platform`, the entry's `role` (`scored` for the ROM the corpus is scored on, `play` for one the package only loads to play), its asset map and that map's pins.
 
-Not here yet: `gp sources list`, the registry printed. `gp assets find` finds a known game's assets in a new dump of it by content and prints a draft entry. For a new dump of a game you have, you can also compare it with the one you have (`gp roms diff --summary`, with `--cpu` when its program sits elsewhere) and write its entry and asset map from what the diff says.
+`gp assets find` finds a known game's assets in a new dump of it by content and prints a draft entry. For a new dump of a game you have, you can also compare it with the one you have (`gp roms diff --summary`, with `--cpu` when its program sits elsewhere) and write its entry and asset map from what the diff says.
 
 ## Arcade romsets
 

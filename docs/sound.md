@@ -79,7 +79,7 @@ game-printer's registry held Super Mario Bros.' decoder (`smb`, from SMBDIS.ASM'
 
 | Runtime | How it plays |
 |---|---|
-| Bevy (`gp gen bevy`) | The generator renders each bound song (one pass and one loop) and effect into `assets/sound/<slot>/<name>.wav` through the APU synthesizer, or through a theme's sound bank when its restyled-audio layer maps the slot's role. The render crate's `sound` module, built with the `audio` feature, plays the level's song on loop and each effect once with Bevy's audio. `play` has the feature by default; the headless builds and the Linux container build without it, since it needs the platform's audio libraries (game-printer's generator page) |
+| Bevy (game-printer's `gen bevy`) | The generator renders each bound song (one pass and one loop) and effect into `assets/sound/<slot>/<name>.wav` through the APU synthesizer, or through a theme's sound bank when its restyled-audio layer maps the slot's role. The render crate's `sound` module, built with the `audio` feature, plays the level's song on loop and each effect once with Bevy's audio. `play` has the feature by default; the headless builds and the Linux container build without it, since it needs the platform's audio libraries (game-printer's generator page) |
 | A theme's sound per role | The theme's file for each sound role, rendered to `assets/sound/roles/<role>.wav`, played on the role's cue by `gp_present::sound::RolePlayer` in both runtimes, in place of the model's own sound ([theme format](formats/theme.md#sound-replacements)). A large-art look can give a role more takes, `sound/takes/<role>.<n>.wav`: each start plays the next in turn (below) |
 | Web preview | `gp-web-prep` writes `assets/sound.json` (the cues, the song sets, and the roles a theme replaces); the wasm module runs the same `Director`, `gp_sound::player` and `gp_sound::synth` after every step (`gp_load_sound`, `gp_audio`), and `preview.js` queues each frame's 735 samples as a WebAudio buffer once a key is pressed |
 
@@ -105,7 +105,7 @@ A model can keep a game's sound driver as state instead of binding songs: its ho
 | Web preview | `Preview::step` takes the hooks' writes before each tick and the synthesizer plays them in place of the cues' player from the first frame that has any. `gp-web-prep` writes an empty `assets/sound.json` for a model with hooks that binds no sound, so the page turns audio on |
 | `gp interp run --apu-log FILE` | The writes as an untimed APU log, every write at cycle 0 of its frame; `gp sound render FILE --out FILE.wav` plays it |
 | Bevy | The render crate's `sound` module, with the `audio` feature: `game_sim::ApuWrites` holds each tick's writes (worked out in the tick's first system, on the world before it, as the interpreter does), and from the first tick with any the synthesizer makes its 735 samples, streamed to one Bevy audio player (`ApuStream`, a source that never ends and plays silence while nothing waits; at most a fifth of a second waits, older samples are dropped). The cues' music stops then, as in the web preview. A muted channel plays at gain 0 |
-| `gp gen conform` | `headless --apu-hashes FILE` writes each tick's writes' BLAKE3 (register, value, in order) a line a tick, and the suite compares them with the interpreter's `hook_apu` on every frame of every input, as it does the state hashes. A run whose states agree and whose writes don't says from which frame |
+| game-printer's `gen conform` | `headless --apu-hashes FILE` writes each tick's writes' BLAKE3 (register, value, in order) a line a tick, and the suite compares them with the interpreter's `hook_apu` on every frame of every input, as it does the state hashes. A run whose states agree and whose writes don't says from which frame |
 
 Donkey Kong's `dk_sound` is one (`ext/src/sound.rs` in the `donkey-kong` package). It is stepped from the original's driver bytes at each NMI. Its writes equal the driver's writes in the recording's APU log, in order. They do on 7190 of 7190 frames of the user's play (recording ad8352d8c24f) and 5220 of 5220 of run 5658S (76c9bb11a914). Its `apu` also gives the game's own `$4015` writes that change what sounds: the channels turned off while no song plays on the title and in the attract demo ($C8F8, $CE85), which keep the demo silent.
 
@@ -134,18 +134,6 @@ Donkey Kong, measured straight through (free mode, with the original's draws) on
 | The 121 clips of the mechanic sessions with `gp clip score --all` | 77927 | 76342 | 77646 |
 
 Every channel agrees on every frame of 117 of the 121 clips, and of all 109 whose mapped state agrees on every frame straight through. The other 4 (climb-ladder 008 to 010 and hammer 030) are clips whose mapped state splits straight through too. On the user's play the 6 frames whose writes differ hold writes that change no channel, the first the model's `$4015 = $0F` on its first frame.
-
-### Hearing Super Mario Bros.' 1-1 music
-
-The model binds the overworld song to `w1_1`, the end-of-level song to `game.level_end`, and the stomp and coin effects to `enemy.stomped` and `item.collected` (`templates/smb1-ntsc-prg0/model.toml`, `[present.sound]`; the slots name their capture recipe, recording `782c557d` frames 1 to 2,400). With the ROM in `$GP_ROM_DIR` and the store's recordings:
-
-```sh
-gp sound capture --recording 782c557d --frames 1..2400 --name smb-1-1 --level w1_1 --template smb1-ntsc-prg0
-gp gen bevy templates/smb1-ntsc-prg0 -o $GP_HOME/work/gen/smb1 --assets $GP_HOME/work/assets/smb1-ntsc-prg0
-cd $GP_HOME/work/gen/smb1 && cargo run --locked -p game --bin play
-```
-
-and for the web preview, `scripts/web/build-preview.sh OUT templates/smb1-ntsc-prg0 $GP_HOME/work/assets/smb1-ntsc-prg0` builds the page with `assets/sound.json` (gp-web-prep reads the capture under `$GP_HOME`); serve OUT on localhost ([web](web.md)), open `index.html` and press a key to start the sound. `gp sound render <capture>/songs.json --song areamusicqueue_0x01 --out 1-1.wav` writes the song alone.
 
 ## Sound banks and themes
 

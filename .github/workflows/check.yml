@@ -160,8 +160,9 @@ jobs:
       - name: Words alone, the prose lint
         if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'rust'
         run: just --no-deps site-prose
-      # The words lint (scripts/check/words.sh, GitHub issue 193): game
-      # names and the skills' rules. No build: a few seconds.
+      # The words lint (scripts/check/words.sh, GitHub issues 193 and 185):
+      # game names, the gp commands the docs name (from CLI.md, with no gp
+      # built), the skills' rules. No build: a few seconds.
       - name: Words alone, the words lint
         if: steps.changed.outputs.kind == 'docs' && matrix.lane == 'rust'
         run: bash scripts/check/words.sh

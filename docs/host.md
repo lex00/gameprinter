@@ -154,7 +154,7 @@ The roadmap sets three targets, kept as metrics so a regression shows (`gp_host:
 | `first_link_s` | The fork starts | The first playable link answers (placeholder art, the original game) | 120 s | 60 s |
 | `tweak_s` | A model edit is sent | Its effect read back from a preview run | 5 s | 1 s |
 | `tweak_link_s` | A model edit is sent | The rebuilt link answers | 30 s | 10 s |
-| `rom_to_preview_s` | `gp capture start` is given a ROM | The run's first interpreter preview is built ([watching capture live](capture-live.md)) | 60 s | 20 s |
+| `rom_to_preview_s` | game-printer's `capture start` is given a ROM | The run's first interpreter preview is built ([watching capture live](capture-live.md)) | 60 s | 20 s |
 
 The POC loop measures them with its own clock around the MCP calls and the host's job record, so they are tool time and not a model's thinking time. It sums the calls an agent has to wait for and leaves out the checks the script makes of its own. In game-printer, `just capture-mosshop` measured `rom_to_preview_s` on a fresh `$GP_HOME`. `gp host speed` holds them to the budgets and exits 1 when one is over. In game-printer it also recorded each as a run metric (`speed.plan_s` and so on) for its metrics database; gameprinter's records none. The host also keeps a log of its own timings (`build_s`, `scenarios_s`) at `GET /api/speed`.
 

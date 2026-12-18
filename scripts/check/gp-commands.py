@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Every gp command the repo's words name is one gp has (GitHub issue 185).
+
+Reads each backticked `gp ...` span, and each line of a fenced code block
+that starts with `gp `, in docs/ (docs/guides/ with it), skills/, plugin/,
+the site's pages (site/src/content/) and AGENTS.md. The words after `gp`
+must lead through gp's command tree: a group's next word is one of its
+subcommands, and the first word is a command's. With the commands' flags
+at hand (`--commands FILE`, the JSON of `gp --json self commands`, or a gp
+to run as $GP_CHECK_BIN or `--gp GP`), each `--flag` in the span is one of
+the command's own or a global flag. Without them (a push of words alone,
+where nothing is built), the commands are read from CLI.md, which `gp self
+docs --check` holds to gp's tree in the full check, and flags aren't held.
+
+It also holds every format word a doc names (`gp-art 1`, `gp-element 1`)
+to one the code reads: the same words in a source file under crates/.
+
+Planned work lives in GitHub issues: a doc names no command gp lacks, and
+links the issue instead.
+
+    scripts/check/gp-commands.py [--commands FILE | --gp GP] [--root DIR] [FILE...]
+
+Exit 0 when every name holds, 1 with each one that doesn't (FILE:LINE: the
+span: why), 2 on a usage error. `--self-test` runs its own checks.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# Commands gp has today that an issue deletes later: the check passes on
+# them while they exist, and the issue's landing removes them from the words
+# with the command. Each with the issue that deletes it.
+TO_REMOVE_LATER = {
+    "model gate": "#195",
+}
+
+# Commands deleted in epic #170 (no longer in the tree), for the record:
+# the words were cut with them. A doc that names one fails like any other.
+DELETED = [
+    "tool gate",
+    "loop train",
+    "loop hand-in",
+    "loop hand-out",
+    "theme pose land",
+]
+
+# Where the words are, from the repo's root.
+SCAN = ["docs", "skills", "plugin", "site/src/content", "AGENTS.md"]
+# Left out: docs/research/, the dated reports of what was found or
+# proposed then, which name commands as they were (game-printer's, or
+# planned); they are records, not how gp works now. docs/shape.md too:
+# issue 116's landings as read on one day, its commands as they were then.
+SKIP = ["docs/research/", "docs/shape.md"]
+SUFFIXES = {".md", ".mdx", ".json", ".txt"}
+
+# The format words a doc may name: `gp-NAME N`.
+FORMAT = re.compile(r"`(gp-[a-z][a-z0-9-]*) (\d+)`")
+
+GLOBALS = {"json", "help", "version", "quiet", "verbose"}
+
+
+def is_word(w):
+    return bool(re.fullmatch(r"[a-z][a-z0-9-]*", w))
+
+
+class Tree:
+    """gp's commands: each runnable path with its flags (None when not
+    known), and every group (a proper prefix of a path)."""
+
+    def __init__(self, commands, globals_=None):
+        self.flags = dict(commands)
+        self.groups = set()
+        for p in self.flags:
+            parts = p.split(" ")
+            for i in range(1, len(parts)):
+                self.groups.add(" ".join(parts[:i]))
+        self.globals = set(GLOBALS) | set(globals_ or [])
+
+    @classmethod
+    def from_json(cls, v):
+        cmds = {}
+        for c in v.get("commands", []):
+            cmds[c["path"]] = {a["long"] for a in c.get("args", []) if a.get("long")}
+        t = cls(cmds)
+        t.groups |= {g["path"] for g in v.get("groups", [])}
+        return t
+
+    @classmethod
+    def from_cli_md(cls, text):
+        paths = re.findall(r"^\| `gp ([^`]+)` \|", text, re.M)
+        return cls({p: None for p in paths})
+
+    def known(self, path):
+        return path in self.flags or path in self.groups
+
+
+# A line that says one of these names a command as history, not as one
+# gp has: "`gp sound export` was removed on 2026-11-13", "game-printer's
+# `gp capture start`". Its spans are not held.
+HISTORY = ("removed", "game-printer")
+# A line that links the GitHub issue planning what it names (`#185`,
+# issue 185, an issues/185 address): planned work lives in issues, and the
+# doc names it with its link.
+ISSUE = re.compile(r"(#\d{1,4}\b|[Ii]ssue \d{1,4}\b|/issues/\d+)")
+
+
+def spans(text):
+    """Each (line, words) a text names gp with: a backticked `gp ...`, or a
+    code block's line that starts with `gp `; not on a line of history
+    ([`HISTORY`])."""
+    out = []
+    fenced = False
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if (any(h in line for h in HISTORY) or ISSUE.search(line)) and not s.startswith("```"):
+            continue
+        if s.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            s = s.lstrip("$ ").strip()
+            if s.startswith("gp "):
+                out.append((n, s[3:]))
+            continue
+        for m in re.finditer(r"`gp ([^`]+)`", line):
+            out.append((n, m.group(1)))
+    return out
+
+
+def faults(words, tree):
+    """What is wrong with the words after one `gp`: a command gp hasn't, or
+    a flag the command hasn't (when the tree knows its flags)."""
+    # A quoted value is one value, whatever it holds (`--clip-agent
+    # "claude --model sonnet"`).
+    toks = re.sub(r'"[^"]*"|\'[^\']*\'', "VALUE", words).split()
+    out = []
+    path = []
+    i = 0
+    # Global flags before the command (`gp --json corpus score`).
+    while i < len(toks) and toks[i].startswith("-"):
+        i += 1
+    while i < len(toks):
+        w = toks[i].rstrip(",.;:)'\"")
+        if not is_word(w):
+            break
+        cand = " ".join(path + [w])
+        if tree.known(cand) or w == "help":
+            path.append(w)
+            i += 1
+            continue
+        here = " ".join(path)
+        if not path or (here in tree.groups and here not in tree.flags):
+            out.append(f"gp {cand}: no such command")
+        break
+    if out or not path:
+        return out
+    here = " ".join(path)
+    own = tree.flags.get(here)
+    if own is None:
+        return out
+    for t in toks[i:]:
+        if t.lstrip("[(").startswith("--"):
+            f = t.lstrip("[(")[2:].split("=")[0].rstrip(",.;:)'\"]|")
+            if f and f not in own and f not in tree.globals:
+                out.append(f"gp {here} --{f}: gp {here} takes no --{f}")
+    return out
+
+
+def files(root, named):
+    if named:
+        return [root / f for f in named]
+    out = []
+    for s in SCAN:
+        p = root / s
+        if p.is_file():
+            out.append(p)
+        elif p.is_dir():
+            for f in sorted(p.rglob("*")):
+                rel = f.relative_to(root).as_posix()
+                if any(rel.startswith(k) for k in SKIP):
+                    continue
+                if f.is_file() and f.suffix in SUFFIXES and "node_modules" not in f.parts:
+                    out.append(f)
+    return out
+
+
+def code_text(root):
+    parts = []
+    for f in sorted((root / "crates").rglob("*.rs")):
+        if "target" in f.parts:
+            continue
+        parts.append(f.read_text(errors="replace"))
+    return "\n".join(parts)
+
+
+def check(root, tree, named=()):
+    bad = []
+    code = None
+    for f in files(root, named):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        rel = f.relative_to(root) if f.is_absolute() else f
+        for n, words in spans(text):
+            for why in faults(words, tree):
+                bad.append(f"{rel}:{n}: `gp {words}`: {why}")
+        for n, line in enumerate(text.splitlines(), 1):
+            for m in FORMAT.finditer(line):
+                if code is None:
+                    code = code_text(root)
+                word = f"{m.group(1)} {m.group(2)}"
+                if word not in code:
+                    bad.append(f"{rel}:{n}: `{word}`: no source file under crates/ reads this format word")
+    return bad
+
+
+def load_tree(root, args):
+    if "--commands" in args:
+        v = json.loads(Path(args[args.index("--commands") + 1]).read_text())
+        return Tree.from_json(v)
+    gp = None
+    if "--gp" in args:
+        gp = args[args.index("--gp") + 1]
+    elif os.environ.get("GP_CHECK_BIN") and Path(os.environ["GP_CHECK_BIN"]).is_file():
+        gp = os.environ["GP_CHECK_BIN"]
+    if gp:
+        out = subprocess.run([gp, "--json", "self", "commands"], capture_output=True, text=True, check=True)
+        return Tree.from_json(json.loads(out.stdout))
+    return Tree.from_cli_md((root / "CLI.md").read_text())
+
+
+def self_test(root):
+    tree = Tree(
+        {"corpus score": {"run", "reuse"}, "model gate": {"patch", "dry-run"}, "serve": {"port"}},
+    )
+    assert faults("corpus score g --run g", tree) == [], "a command gp has"
+    assert faults("--json corpus score g", tree) == [], "a global flag first"
+    assert faults("serve --port 7796", tree) == []
+    assert faults("corpus", tree) == [], "a group alone"
+    assert faults("frobnicate it", tree) == ["gp frobnicate: no such command"], "a made-up command"
+    assert faults("corpus scroe g", tree) == ["gp corpus scroe: no such command"]
+    assert faults("corpus score g --rnu g", tree) == ["gp corpus score --rnu: gp corpus score takes no --rnu"]
+    assert faults("corpus score GAME", tree) == [], "a placeholder"
+    md = Tree.from_cli_md("| `gp corpus score` | x |\n| `gp serve` | y |\n")
+    assert faults("corpus score g --anything", md) == [], "no flags known from CLI.md"
+    assert faults("corpus prune", md) == ["gp corpus prune: no such command"]
+    got = spans("Run `gp corpus score g` and `gp-cli`.\n```sh\n$ gp serve --port 1\n```\n")
+    assert got == [(1, "corpus score g"), (3, "serve --port 1")], got
+    assert spans("`gp sound export` was removed on 2026-11-13.\n") == [], "history"
+    assert spans("`gp scene find` is planned (#39).\n") == [], "an issue's link"
+    for name in TO_REMOVE_LATER:
+        assert name not in DELETED
+    print("gp-commands: self-test passed")
+
+
+def main(argv):
+    root = Path(__file__).resolve().parents[2]
+    if "--root" in argv:
+        root = Path(argv[argv.index("--root") + 1]).resolve()
+    if "--self-test" in argv:
+        self_test(root)
+        return 0
+    named = []
+    skip = False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a in ("--commands", "--gp", "--root"):
+            skip = True
+            continue
+        if a.startswith("-"):
+            print(f"gp-commands: no option {a}", file=sys.stderr)
+            return 2
+        named.append(a)
+    tree = load_tree(root, argv)
+    for name, issue in TO_REMOVE_LATER.items():
+        if not tree.known(name):
+            print(f"gp-commands: gp {name} is gone ({issue}): take it off TO_REMOVE_LATER", file=sys.stderr)
+            return 1
+    bad = check(root, tree, named)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        print(f"gp-commands: {len(bad)} name(s) of a command, flag or format gp doesn't have: fix the words or link the issue that plans it", file=sys.stderr)
+        return 1
+    print("gp-commands: every gp command, flag and format word the words name is gp's")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

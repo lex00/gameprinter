@@ -1,6 +1,8 @@
 # Roadmap
 
-As of 2026-11-12. This replaces game-printer's ROADMAP.md, whose last version froze game and tool work on 2026-11-08 for the migration research. The research was adopted that day ([docs/evaluation.md](docs/evaluation.md), section 7), and the work since has been the migration into this repo and `lex00/games`, then the port of what game-printer had. This page says what is done and what is left. It gives no dates.
+As of 2026-11-12, and kept as that day's record: planned work lives in GitHub issues (lex00/gameprinter; the epic of December 2026 is #170), and a doc names a command gp lacks only beside the issue that plans it (`scripts/check/gp-commands.py`, GitHub issue 185). What this page lists as left may be built since: Wave T's gaps were worked on through November, and the commands each needs are in CLI.md when built.
+
+The rest of this paragraph is as written then. This replaces game-printer's ROADMAP.md, whose last version froze game and tool work on 2026-11-08 for the migration research. The research was adopted that day ([docs/evaluation.md](docs/evaluation.md), section 7), and the work since has been the migration into this repo and `lex00/games`, then the port of what game-printer had. This page says what is done and what is left. It gives no dates.
 
 The full lists behind it are the port ledger and its three audits, kept outside the repo under `~/.gameprinter/notes/audit/` (`PORT-LEDGER.md`, `libraries.md`, `commands-pages.md`, `around.md`).
 
@@ -41,7 +43,7 @@ The ledger gives everything game-printer had that wasn't here yet a wave.
 
 Dropped on record: the Bevy generator and export, `gp loop`, other games' code (SMB, SMB2, MM2, SMB Remastered), Rivet Rodeo and its paper theme. Rivet Rodeo, the open version of Donkey Kong, was deleted by the owner on 2026-11-11; a JU ROM now plays JU's own game.
 
-## Left
+## Left, as of 2026-11-12
 
 ### Wave 8: old features folded into what replaced them
 

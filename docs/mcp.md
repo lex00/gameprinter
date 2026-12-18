@@ -427,7 +427,7 @@ The quest-log row mcp-audit held the server against what a person and a worker d
 | Scripted clips | `gp corpus import` through `gp_run` (a write) | Already reachable; corpus.toml's `[import.script]` is the game's, not an agent's |
 | Structured results | The runner's worker | A worker's alone; nothing for the server |
 | MCP forms | `gp_run`, `template_fork` | Already said |
-| The skills name only commands gp has | The prompts | element-extraction names `gp dataset export --hf` (removed 2026-11-13) and level-design `gp assets pack --base` (no such flag). A worker can edit the skills in `skills/` now (row loop-workers-cant-edit-skills); the fix is the row skills-name-gone-commands, and `the_prompts_are_the_plugins_files` checks only `port` and `porter` until it lands |
+| The skills name only commands gp has | The prompts | Held: they name none gp lacks, and `scripts/check/gp-commands.py` (in the words lint, GitHub issue 185) holds every backticked `gp ...` of the docs, skills, plugin, site and AGENTS.md to gp's commands and flags |
 
 ## Measurements
 

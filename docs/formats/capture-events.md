@@ -71,7 +71,7 @@ A play session (game-printer's docs/show.md, "show the AI what it's missing") is
 | `play.annotated` | pipeline | `mark`, `annotation`, `recording`, `from`, `to` |
 | `play.error` | pipeline | `message` |
 | `show.start` | pipeline | `marks`, `template` |
-| `show.mark` | pipeline | `mark`, `from`, `to`, `note`, `summary`, `missing` (lines), `model`, `original` (each side's findings as `gp show explain` gives them), `recording` |
+| `show.mark` | pipeline | `mark`, `from`, `to`, `note`, `summary`, `missing` (lines), `model`, `original` (each side's findings as game-printer's `show explain` gave them), `recording` |
 | `show.end` | pipeline | `ms`, `marks`, `has_code`, `no_code_why`, `model_error` |
 | `show.preview` | pipeline | `status` (`building`, `ok`, `skipped`, `failed`), and `url` and `run` when ok, `why` otherwise |
 | `show.skipped` | pipeline | `why` |
