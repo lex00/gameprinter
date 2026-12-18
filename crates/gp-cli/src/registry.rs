@@ -320,7 +320,7 @@ pub enum RegistryCmd {
     /// themes from yours, so yours holds no game. Prints the repo's raw
     /// address (https://raw.githubusercontent.com/OWNER/REPO/BRANCH), which
     /// the public page takes as r= and your own page as its second registry
-    /// of themes (GP_PAGE_THEMES_URL), and says whether the checkout has
+    /// of themes (gp page build --themes), and the share link; says whether the checkout has
     /// commits GitHub doesn't have yet. Writes nothing; asks git what origin
     /// holds. Without DIR it gives the first step. docs/host-your-own.md.
     ///

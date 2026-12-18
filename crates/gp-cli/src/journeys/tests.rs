@@ -134,16 +134,12 @@ fn a_theme_walks_its_six_steps_with_whose_turn_each_is() {
         "{}",
         a.next.says
     );
+    assert!(a.next.says.contains(crate::registry_host::THEME_SHARING));
     assert_eq!(
         a.facts["share"]["link"],
-        "https://gameprinter.intentius.workers.dev/p?g=lex00/moss-hop&c=local/neon"
+        "https://gameprinter.intentius.workers.dev/p?g=lex00/moss-hop&c=local/neon&r=YOUR_REGISTRY"
     );
-    assert!(
-        a.facts["share"]["request"]["where"]
-            .as_str()
-            .unwrap()
-            .contains("gp-registry")
-    );
+    assert_eq!(a.facts["share"]["host"]["tool"], "host_your_own");
     // The steps list: done, now, later, with whose turn.
     let states: Vec<&str> = a.steps.iter().map(|s| s.state).collect();
     assert_eq!(states, ["done", "done", "done", "done", "done", "now"]);

@@ -269,7 +269,7 @@ Ask your agent for a different picture or a new sound in your theme, or a differ
 
 ## Get it in the game
 
-Keep your theme in a repo of your own, with its pictures in Git LFS, and publish it to a registry of your own. A registry here is a public GitHub repo of static files that `gp registry` writes. The project's registry, [`lex00/gp-registry`](https://github.com/lex00/gp-registry), holds the project's own games and themes and doesn't take other people's themes. [Host your theme](../host-your-own/) covers every step up to the link you share. Or ask your AI agent to help you host your theme yourself: it walks you through it over `gp mcp` and asks before each step that writes to GitHub.
+A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. Keep your theme in a repo of your own, with its pictures in Git LFS, and publish it to that registry. A registry here is a public GitHub repo of static files that `gp registry` writes. The project's registry, [`lex00/gp-registry`](https://github.com/lex00/gp-registry), holds the project's own games and themes and doesn't take other people's themes. [Host your theme](../host-your-own/) covers every step up to the link you share. Or ask your AI agent to help you host your theme yourself: it walks you through it over `gp mcp` and asks before each step that writes to GitHub.
 
 Your link names your registry with `r=`. The page at [gameprinter.intentius.workers.dev](https://gameprinter.intentius.workers.dev) then lists your theme in its Theme settings next to Original (the ROM's own art) and Turnips. The game itself still comes from the project's registry, so yours only needs your theme:
 

@@ -261,10 +261,13 @@ export function mountJourney(box, kind, name, nav) {
       }
       case "T6": {
         const s = f.share ?? {};
-        b.append(el("p", "", "Other people play your theme from the public page once it is published there. Publishing is done by the people who keep the list of themes: you send them a request. Nothing is published from this page."));
+        // One policy for sharing a theme (gp's registry_host::THEME_SHARING):
+        // from a registry of the person's own, by a link that names it.
+        if (s.sharing) b.append(el("p", "", s.sharing));
+        b.append(el("p", "", "Nothing is published from this page."));
         if (s.link) {
           const p = el("p", "jr-link");
-          p.append("The share link, once it is published: ");
+          p.append("The share link, once your registry holds it (YOUR_REGISTRY is its address): ");
           const a = el("a", "", s.link);
           a.href = s.link;
           a.target = "_blank";
@@ -272,27 +275,10 @@ export function mountJourney(box, kind, name, nav) {
           p.append(a);
           b.append(p);
         } else if (s.why) b.append(el("p", "muted", `No share link yet: ${s.why}.`));
-        if (s.request) {
-          b.append(el("h3", "", "The request to send"));
-          const p = el("p", "jr-link");
-          p.append("Open ");
-          const a = el("a", "", s.request.where);
-          a.href = s.request.where;
-          a.target = "_blank";
-          a.rel = "noopener";
-          p.append(a, ", put this as its title, and the words under it as its text. Your theme's folder needs to be online first, where people can see it (your agent can help).");
-          b.append(p, el("pre", "jr-said", s.request.title));
-          const t = el("textarea", "jr-request");
-          t.readOnly = true;
-          t.value = s.request.body;
-          t.setAttribute("aria-label", "The request's text");
-          b.append(t);
-          const c = el("button", "btn jr-btn", "COPY THE TEXT");
-          c.type = "button";
-          c.addEventListener("click", async () => {
-            try { await navigator.clipboard.writeText(`${s.request.title}\n\n${s.request.body}`); c.textContent = "COPIED"; } catch (e) { t.select(); }
-          });
-          b.append(c);
+        if (s.host) {
+          b.append(el("h3", "", "Host it"));
+          b.append(el("p", "", `Ask your agent to host your theme with ${s.host.tool}: it walks every step and asks before each one that writes to GitHub. On the command line:`));
+          b.append(el("pre", "jr-said", s.host.cli));
         }
         break;
       }

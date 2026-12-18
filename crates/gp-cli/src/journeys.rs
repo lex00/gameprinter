@@ -37,9 +37,15 @@ use crate::next::{Act, Answer, Running, StageId, Step, VERSION, Who, Yes, step};
 /// The public page that plays a published game and its published themes
 /// (docs/web.md: `/p?g=NS/NAME&c=NS/THEME`).
 pub(crate) const PUBLIC_PAGE: &str = "https://gameprinter.intentius.workers.dev";
-/// Where a theme is asked to be published today: an issue on the registry
-/// the public page reads (site docs, themes.md, "Get it in the game").
-pub(crate) const REGISTRY_ISSUES: &str = "https://github.com/lex00/gp-registry/issues/new";
+
+/// The theme journey's share step, in the words of the one policy for
+/// sharing a theme (crate::registry_host::THEME_SHARING, #187).
+pub(crate) fn share_step() -> String {
+    format!(
+        "Share it: {} Your agent hosts it with host_your_own (gp registry host on the command line), and the share link then opens the game in your theme. Nothing is published from this page.",
+        crate::registry_host::THEME_SHARING
+    )
+}
 
 const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
@@ -1058,7 +1064,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
         _ => steps.push(
             step(
                 Who::Person,
-                "Share it: send the request on this page to the registry, and once it is published, the share link opens the game in your theme. Nothing is published from this page.",
+                share_step(),
             )
             .page("the share step"),
         ),
@@ -1341,22 +1347,20 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
     }
 }
 
-/// The share link and the publish request of a theme, as words to send:
-/// nothing is sent from here.
+/// The share link of a theme and how to host it, as words: nothing is
+/// sent from here. The link names the person's registry with r= (decision
+/// 13 of #170); its address comes from host_your_own once the registry is
+/// on GitHub.
 pub(crate) fn share(f: &ThemeFacts) -> Value {
     let (Some(theme), Some(game)) = (&f.package, &f.game_package) else {
         return json!({"link": null, "why": "a share link needs the theme's and the game's package names, and one of them isn't known"});
     };
-    let game_title = f.from.as_ref().map_or(game.as_str(), |g| g.title.as_str());
     json!({
-        "link": format!("{PUBLIC_PAGE}/p?g={game}&c={theme}"),
-        "request": {
-            "where": REGISTRY_ISSUES,
-            "title": format!("Publish the theme {theme} for {game}"),
-            "body": format!(
-                "Please publish my theme {} ({theme}) for {game_title} ({game}).\n\nIts repo: LINK TO YOUR REPO\n\nIt passes gp theme look check with no problems, and I played it in the game with gp theme look play.\n",
-                f.title
-            ),
+        "sharing": crate::registry_host::THEME_SHARING,
+        "link": crate::registry_host::share_link(game, theme, "YOUR_REGISTRY"),
+        "host": {
+            "tool": "host_your_own",
+            "cli": format!("gp registry host REGISTRY_DIR --theme {theme} --game {game}"),
         },
     })
 }

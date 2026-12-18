@@ -230,10 +230,11 @@ if home_url:
     if not re.fullmatch(r"https://[^\s]+", home_url):
         sys.exit(f"build-page.sh: GP_PAGE_HOME must be an https address, not {home_url}")
     source["home"] = home_url
-# GP_PAGE_LINK_REGISTRY=1 builds a page that also takes themes from the
-# registry a link names (r=). Off by default: the page plays only its own
-# registries' themes.
-link_registry = os.environ.get("GP_PAGE_LINK_REGISTRY", "") == "1"
+# A page also takes themes from the registry a link names (r=): one policy
+# for sharing a theme (decision 13 of gameprinter #170, issue 187), so the
+# public page plays a theme from its maker's own registry.
+# GP_PAGE_LINK_REGISTRY=0 builds one that plays only its own registries'.
+link_registry = os.environ.get("GP_PAGE_LINK_REGISTRY", "1") != "0"
 themes = None
 themes_url = os.environ.get("GP_PAGE_THEMES_URL", "")
 if themes_url:

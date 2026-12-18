@@ -2,9 +2,9 @@
 //! person's own (docs/host-your-own.md), step by step, from `gp --json
 //! registry host` (crates/gp-cli/src/registry_host.rs): a repo for the
 //! registry, the registry in it, their namespace, their theme, the check
-//! from outside, and a page of their own, which offers their themes beside
-//! the project's games (the project's public page plays only its own
-//! registry's themes). Like `next` it reads and starts
+//! from outside, the link on the public page (which takes a link's
+//! registry, r=), and a page of their own (gp page build and deploy).
+//! Like `next` it reads and starts
 //! nothing: every step's commands run through `gp_run`, where each publish
 //! (grant, publish and reindex, which commit and push) asks the person
 //! first ([`policy::publish_words`]).
@@ -22,7 +22,7 @@ use crate::{Config, Reply, policy, run_gp};
 pub fn host_description() -> &'static str {
     static D: LazyLock<String> = LazyLock::new(|| {
         format!(
-            "The road to a registry and a page of the person's own, the way the owner hosts lex00/gp-registry and the public page (docs/host-your-own.md), step by step from gp registry host: 1 make a public GitHub repo for the registry and clone it (the person, or you with gh and their yes), 2 make it a registry (registry init git:DIR), 3 grant their namespace (registry grant), 4 publish their theme and list it (registry publish and reindex), 5 check it from outside as a browser reads it (registry check on the raw address), 6 open the public page with their registry as r= (link): the page installs the game from its own registry as always and offers the themes their registry lists for it beside its own, so their registry holds no game, 7 optionally build and deploy a page of their own with their registry as its second registry of themes (the games repo's page/release-check.sh --no-roms with GP_PAGE_THEMES_URL, then its page/deploy.sh, or pages.sh for GitHub Pages, where games with a module can't run). Gives stage (which step is now), stands (one sentence), next, steps (each with done, who, says, the commands in cli, and asks_first), raw (the registry's raw address, for r= and for a page's GP_PAGE_THEMES_URL) and link. Reads only: run each step's commands through gp_run and call this again after each. Every step with asks_first writes to the outside world (a public repo, a commit pushed, an upload): tell the person exactly what and where and ask first; {}. registry is the checkout's folder; leave it out before there is one.",
+            "The road to a registry and a page of the person's own, the way the owner hosts lex00/gp-registry and the public page (docs/host-your-own.md), step by step from gp registry host. A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. The steps: 1 make a public GitHub repo for the registry and clone it (the person, or you with gh and their yes), 2 make it a registry (registry init git:DIR), 3 grant their namespace (registry grant), 4 publish their theme and list it (registry publish and reindex), 5 check it from outside as a browser reads it (registry check on the raw address), 6 share the link (link: the public page with g=, c= and r=, their registry, which holds no game), 7 optionally a page of their own: gp page build PAGE_DIR --themes RAW --content THEME (from the page this gp carries, no checkout, no ROM), then gp page deploy PAGE_DIR --worker NAME to their Cloudflare account; a game they made goes in one folder with its registry (gp game share, then gp page build PAGE_DIR --registry DIR --game NAME). Gives stage (which step is now), stands (one sentence), next, steps (each with done, who, says, the commands in cli, and asks_first), raw (the registry's raw address, for r= and for gp page build --themes) and link. Reads only: run each step's commands through gp_run and call this again after each. Every step with asks_first writes to the outside world (a public repo, a commit pushed, an upload): tell the person exactly what and where and ask first; {}. registry is the checkout's folder; leave it out before there is one.",
             policy::publish_words()
         )
     });

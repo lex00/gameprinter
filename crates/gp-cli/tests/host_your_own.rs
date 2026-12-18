@@ -118,7 +118,7 @@ fn a_registry_of_your_own_from_an_empty_repo_to_the_link() {
     assert!(says.contains("isn't on GitHub"), "{h}");
     let h = host(&gh);
     assert_eq!(h["stage"]["n"], 2, "{h}");
-    assert_eq!(h["steps"].as_array().unwrap().len(), 6, "{h}");
+    assert_eq!(h["steps"].as_array().unwrap().len(), 7, "{h}");
     let raw = "https://raw.githubusercontent.com/acme/harbor-registry/main";
     assert_eq!(h["raw"], raw);
 
@@ -176,9 +176,20 @@ fn a_registry_of_your_own_from_an_empty_repo_to_the_link() {
         !w.path("acme-registry/index/test").exists(),
         "the registry holds no game"
     );
+    // Decision 13 of #170: the public page takes a link's registry, so the
+    // road gives the link that plays the theme there, naming this registry.
+    assert_eq!(
+        h["link"],
+        format!(
+            "https://gameprinter.intentius.workers.dev/p?g=test/made-up&c=acme/harbor-lights&r={raw}"
+        ),
+        "{h}"
+    );
+    // The page of one's own is built and deployed from the same folder.
+    let own = h["steps"][6]["cli"].to_string();
     assert!(
-        h.get("link").is_none(),
-        "no link to the project's page, which reads only its own registry: {h}"
+        own.contains("gp page build PAGE_DIR") && own.contains("gp page deploy PAGE_DIR"),
+        "{own}"
     );
     assert_eq!(h["themes"]["url"], raw, "{h}");
     // The theme list for the game reads as the page reads it, with no game

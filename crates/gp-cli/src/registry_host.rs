@@ -1,15 +1,16 @@
-//! `gp registry host`: a registry of your own on GitHub, whose themes a
-//! page offers beside its own registry's (docs/host-your-own.md).
+//! `gp registry host`: a registry of your own on GitHub, whose themes the
+//! public page plays from a link that names it (docs/host-your-own.md).
 //!
 //! It reads a registry's checkout and says where the road to hosting it
 //! stands, step by step, as `next` does for a port: the repo, the registry
-//! in it, the namespace, the theme, the check from outside, and a page of
-//! your own (the project's public page plays only its own registry's themes). A page always installs games from its
-//! own registry and takes only themes from yours, so yours holds no game.
-//! It prints the repo's raw address, which your own page takes as its registry of themes
-//! and a page of your own as its second registry of themes
-//! (`GP_PAGE_THEMES_URL`). It writes nothing; it asks git what the remote
-//! holds.
+//! in it, the namespace, the theme, the check from outside, the link on
+//! the public page, and optionally a page of your own. One policy for
+//! sharing a theme ([`THEME_SHARING`], decision 13 of #170): the public
+//! page takes a link's registry (`r=`) and installs games from its own,
+//! so yours holds no game. It prints the repo's raw address, which the
+//! link names as `r=` and a page of your own takes as its second registry
+//! of themes (`gp page build --themes`). It writes nothing; it asks git
+//! what the remote holds.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +20,20 @@ use gp_package::registry::{Catalog, Folder, Target, grants};
 use serde_json::{Value, json};
 
 use crate::Outcome;
+
+/// How a theme is shared, in the words every place that describes it
+/// quotes: the host road, the theme journey's share step, host_your_own's
+/// description, the site's pages and the docs (a test holds them to it).
+pub(crate) const THEME_SHARING: &str = "A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always.";
+
+/// The link the public page plays `theme` for `game` by, from the registry
+/// at `raw` (share.js's shape: slashes and colons as they are).
+pub(crate) fn share_link(game: &str, theme: &str, raw: &str) -> String {
+    format!(
+        "{}/p?g={game}&c={theme}&r={raw}",
+        crate::journeys::PUBLIC_PAGE
+    )
+}
 
 /// `OWNER/REPO` of a GitHub remote address: https, ssh or scp-like.
 pub(crate) fn github_of(url: &str) -> Option<(String, String)> {
@@ -267,16 +282,27 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: false,
         },
         Step {
-            name: "A page of your own",
+            name: "Share the link",
             who: "person",
             done: None,
-            says: format!("The project's public page plays only its own registry's themes, so yours go on a page of your own: build the page with your registry as its registry of themes ({game_s} still comes from the project's registry) and put it on your own free Cloudflare worker (it uploads, so it asks first). Then share your page's link. GitHub Pages works only for games with no module: it can't send the headers the page needs. A game you made with its own pictures goes in this registry too, with a page whose registry it is: gp game share writes both, and you push the registry and upload the page (docs/host-your-own.md, \"A game with its own pictures\")."),
+            says: format!(
+                "{THEME_SHARING} Open the link, see {game_s} in your theme, and send it to whoever you like. GitHub's raw host can take five minutes to show a new file."
+            ),
+            cli: vec![share_link(&game_s, theme_s, &raw_s)],
+            asks_first: false,
+        },
+        Step {
+            name: "A page of your own (if you want one)",
+            who: "person",
+            done: None,
+            says: format!(
+                "Optional: a page of your own, built from the page this gp carries (no checkout, no ROM), with your registry as its second registry of themes and {theme_s} as the look it opens in, uploaded to your own free Cloudflare account (it uploads, so it asks first). GitHub Pages works only for games with no module: it can't send the headers the page needs. A game you made with its own pictures goes in a registry beside its page in one folder: gp game share makes the registry, and gp page build --registry puts it in the page's folder (docs/host-your-own.md, \"A game with its own pictures\")."
+            ),
             cli: vec![
-                format!("GP_PAGE_THEMES_URL={raw_s} GP_PAGE_CONTENT={theme_s} page/release-check.sh --no-roms --game GAME_DIR (in the games repo)"),
-                "page/deploy.sh --no-roms --worker NAME --subdomain YOUR_SUBDOMAIN (in the games repo)".into(),
-                "scripts/web/pages.sh PAGE_DIR OUT (GitHub Pages)".into(),
-                format!("gp game share COPY_DIR --registry {dir_s} --namespace {ns_s} --source {raw_s} --page PAGE_DIR (a game of your own)"),
-                "npx wrangler@4.157.0 deploy --assets PAGE_DIR --name NAME --compatibility-date 2026-11-01 (its page)".into(),
+                format!("gp page build PAGE_DIR --themes {raw_s} --content {theme_s}"),
+                "gp page deploy PAGE_DIR --worker NAME --dry-run".into(),
+                "gp page deploy PAGE_DIR --worker NAME".into(),
+                format!("gp page build PAGE_DIR --registry REGISTRY_DIR --game {ns_s}/GAME (a game of your own, after gp game share)"),
             ],
             asks_first: true,
         },
@@ -318,7 +344,11 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
         Some(r) => {
             text.push(format!("Your registry's address: {r}"));
             text.push(format!(
-                "  as your own page's registry of themes: GP_PAGE_THEMES_URL={r}"
+                "  the link on the public page: {}",
+                share_link(&game_s, theme_s, r)
+            ));
+            text.push(format!(
+                "  as your own page's registry of themes: gp page build PAGE_DIR --themes {r}"
             ));
         }
         None => {
@@ -331,6 +361,8 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
         "next": next.json(now, now),
         "steps": steps.iter().enumerate().map(|(i, s)| s.json(i + 1, now)).collect::<Vec<_>>(),
         "raw": raw,
+        "link": raw.as_ref().map(|r| share_link(&game_s, theme_s, r)),
+        "sharing": THEME_SHARING,
         "themes": raw.as_ref().map(|r| json!({"name": f.name.clone().unwrap_or_else(|| repo.clone()), "url": r})),
         "facts": {
             "dir": f.dir, "git": f.git, "origin": f.origin,
