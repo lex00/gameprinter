@@ -863,7 +863,6 @@ pub const TABLE: &[Row] = &[
     r("host serve", J, Rule::Refuse(SERVE)),
     r("host speed", D, Read),
     r("input-log check", S, Read),
-    r("input-log fork", S, Write),
     r("input-log generate", S, Write),
     r("interp baselines", J, Write),
     r("interp compare", S, Read),

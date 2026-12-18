@@ -7,7 +7,8 @@
 //! briefs, the install and hosting guides). Every other command is
 //! hidden: it still runs, `gp self commands` lists it marked hidden, and
 //! CLI.md and `gp --help` leave it out. A skill's words alone don't make
-//! a command public.
+//! a command public. A command nothing reaches is deleted, and goes on
+//! scripts/check/gp-commands.py's DELETED.
 //!
 //! Each row names the command, who reaches it and the file that shows it
 //! (a `games:` file is in the games checkout, which isn't here to read).
@@ -44,8 +45,6 @@ pub(crate) enum By {
     /// The same job as the public command the row names, kept under its
     /// old name (game-printer's).
     Alias,
-    /// Nothing reaches it: it goes with issue 204's prune.
-    Nothing,
 }
 
 impl By {
@@ -68,7 +67,6 @@ impl By {
             By::Skill => "skill",
             By::Doc => "doc",
             By::Alias => "alias",
-            By::Nothing => "nothing",
         }
     }
 }
@@ -107,7 +105,6 @@ pub(crate) const REACH: &[Reach] = &[
     r("noop", Test, "crates/gp-cli/src/ladder.rs"),
     r("input-log check", Doc, "site/src/content/docs/improve.md"),
     r("input-log generate", Mcp, "crates/gp-mcp/src/refine.rs"),
-    r("input-log fork", Nothing, ""),
     r("metrics time", Doc, "docs/formats/run-manifest.md"),
     r("metrics record", Repo, "justfile"),
     r("metrics check", Doc, "docs/formats/run-manifest.md"),
@@ -1048,7 +1045,7 @@ mod tests {
     fn a_hidden_command_s_row_names_a_file_that_names_it() {
         let mut wrong = Vec::new();
         for r in REACH.iter().filter(|r| !r.by.public()) {
-            if matches!(r.by, By::Alias | By::Nothing | By::Games) {
+            if matches!(r.by, By::Alias | By::Games) {
                 continue;
             }
             match std::fs::read_to_string(root().join(r.at)) {

@@ -59,6 +59,8 @@ DELETED = [
     "theme publish",
     "theme fetch",
     "theme list",
+    # Issue 204's prune: commands nothing reached.
+    "input-log fork",
 ]
 
 # Where the words are, from the repo's root.
