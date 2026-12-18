@@ -56,4 +56,10 @@ done
 rm -rf "$a"
 [ -f "$b/package.toml" ] || fail "clearing one staging touched the other"
 
-echo "test-publish-stage: facts read whole or refused by key, the script stops on an empty fact, and each staging has a folder of its own"
+# 5. A staging that fails part way leaves no folder behind.
+before=$(find "$work/target" -maxdepth 1 -name 'publish-stage.*' | wc -l)
+if stage_package "$game" "$work/no-play" "$work/target" > /dev/null 2>&1; then fail "a staging with no play/ passed"; fi
+after=$(find "$work/target" -maxdepth 1 -name 'publish-stage.*' | wc -l)
+[ "$before" = "$after" ] || fail "a failed staging left its folder in the root"
+
+echo "test-publish-stage: a failed staging leaves no folder; facts read whole or refused by key, the script stops on an empty fact, and each staging has a folder of its own"

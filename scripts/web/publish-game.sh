@@ -82,17 +82,21 @@ PY
 
 # stage_package GAME_DIR PLAY_DIR ROOT: the package staged in a new folder
 # of its own under ROOT, whose path it prints. Two publishes at once never
-# share one.
+# share one. A staging that fails takes its folder away: the caller has no
+# path to remove then.
 stage_package() {
   local game="$1" play="$2" root="$3" stage t
   local own=()
-  mkdir -p "$root"
+  mkdir -p "$root" || return 1
   stage="$(mktemp -d "$root/publish-stage.XXXXXX")" || return 1
   for t in "$game"/themes/*/package.toml; do
     [ -f "$t" ] && own+=(--exclude "/themes/$(basename "$(dirname "$t")")")
   done
-  rsync -a --exclude target --exclude .DS_Store --exclude "/themes/*-src" ${own[@]+"${own[@]}"} "$game/" "$stage/" || return 1
-  rsync -a "$play/" "$stage/play/" || return 1
+  if ! rsync -a --exclude target --exclude .DS_Store --exclude "/themes/*-src" ${own[@]+"${own[@]}"} "$game/" "$stage/" \
+    || ! rsync -a "$play/" "$stage/play/"; then
+    rm -rf "$stage"
+    return 1
+  fi
   echo "$stage"
 }
 
