@@ -1411,16 +1411,23 @@ mod tests {
         // profile's lock gives the child a copy of it until the child execs,
         // so a call can find its own lock held a moment after the last
         // call let it go (one run in three of the whole suite). Each call
-        // waits until no one else holds the profiles it should clear.
-        let settle = || {
-            for lock in [debug.join(".cargo-lock"), page.join(".cargo-lock")] {
-                for _ in 0..200 {
-                    let f = fs::File::open(&lock).unwrap();
-                    if f.try_lock().is_ok() {
-                        break;
+        // waits until no one else holds the profiles it should clear, the
+        // last one the busy profile too
+        // (old-objects-test-skips-the-held-profiles-lock). The wait unlocks
+        // what it locked itself: that frees a child's copy too, where a drop
+        // leaves it held.
+        let settle = |profiles: &[&Path]| {
+            for profile in profiles {
+                let f = fs::File::open(profile.join(".cargo-lock")).unwrap();
+                let free = (0..1000).any(|_| {
+                    let got = f.try_lock().is_ok();
+                    if !got {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
+                    got
+                });
+                assert!(free, "{} is still locked", profile.display());
+                f.unlock().unwrap();
             }
         };
         // u1 of two builds, and u2 once; u3 has a link that stays.
@@ -1442,7 +1449,7 @@ mod tests {
             busy.join("deps").display()
         )];
         // Listed, and nothing removed.
-        settle();
+        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, false), (want.clone(), skip.clone()));
         assert!(old.iter().chain(&kept).all(|p| p.is_file()));
         assert_eq!(
@@ -1454,7 +1461,7 @@ mod tests {
             )
         );
         // Removed, and nothing more to remove.
-        settle();
+        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, true), (want, skip.clone()));
         for p in &old {
             assert!(!p.exists(), "{}", p.display());
@@ -1462,11 +1469,18 @@ mod tests {
         for p in &kept {
             assert!(p.is_file(), "{}", p.display());
         }
-        settle();
+        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, true), (Vec::new(), skip));
-        // The build over, its old set goes too.
+        // The build over, its old set goes too, though a child another test
+        // started has a copy of the lock for a moment more.
+        let copy = held.try_clone().unwrap();
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(copy);
+        });
         drop(held);
-        settle();
+        settle(&[&debug, &page, &busy]);
+        child.join().unwrap();
         let (gone, skipped) = old_objects(&co, true);
         assert_eq!((gone.len(), gone[0].bytes), (1, 10));
         assert!(skipped.is_empty(), "{skipped:?}");
