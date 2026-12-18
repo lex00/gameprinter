@@ -55,6 +55,38 @@ pub fn land(repo: &Path, onto: &str, tip: &str, commit: &str) -> Result<()> {
     }
 }
 
+/// What `git diff` is asked for a patch, so a person's own diff settings
+/// (an external diff, a text conversion, other prefixes) cannot change
+/// the patch.
+pub const DIFF: [&str; 6] = [
+    "diff",
+    "--binary",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// git's output as the bytes it wrote. A patch is kept so: trimming it
+/// takes the last hunk's blank context line, and `git apply` then calls
+/// the patch corrupt.
+pub fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("git {} in {} didn't run", args.join(" "), dir.display()))?;
+    if !o.status.success() {
+        bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(o.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

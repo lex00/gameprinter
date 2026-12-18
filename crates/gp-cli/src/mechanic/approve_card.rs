@@ -265,37 +265,7 @@ fn at(run: &Path, rel: &str) -> PathBuf {
     gp_mcp::pose::real(&run.join(rel))
 }
 
-/// What `git diff` is asked for a patch, so a person's own diff settings
-/// (an external diff, a text conversion, other prefixes) cannot change
-/// the patch.
-pub(crate) const DIFF: [&str; 6] = [
-    "diff",
-    "--binary",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-];
-
-/// git's output as the bytes it wrote. A patch is kept so: trimming it
-/// takes the last hunk's blank context line, and `git apply` then calls
-/// the patch corrupt.
-pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let o = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .with_context(|| format!("git {} in {} didn't run", args.join(" "), dir.display()))?;
-    if !o.status.success() {
-        bail!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr).trim()
-        );
-    }
-    Ok(o.stdout)
-}
+pub(crate) use gp_cli_kit::git::{DIFF, git_bytes};
 
 /// How long the runner holds an approval's card before it runs it, so
 /// approvals made close together go in one card.
@@ -490,22 +460,7 @@ pub(crate) fn layer_files(run: &Path) -> Vec<String> {
 /// The tag of a reference that is the original game's own sprite.
 const ORIG: &str = "orig";
 
-/// Every record of the run folder `run`, by its file's name.
-pub(crate) fn records(run: &Path) -> Vec<gp_mcp::pose::Record> {
-    let mut names: Vec<String> = fs::read_dir(gp_mcp::pose::real_dir(&run.join("poses")))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|n| n.strip_suffix(".toml").map(str::to_owned))
-        .collect();
-    names.sort();
-    names
-        .iter()
-        .filter_map(|n| gp_mcp::pose::read(run, n))
-        .collect()
-}
-
+pub(crate) use crate::theme_pose_editor::records;
 /// The sha256 of each picture a record of the run names as the original
 /// game's own art: a reference of an approved recipe tagged `orig`, or
 /// one made from the original ([`gp_mcp::pose::SentRef::of_the_original`]).

@@ -54,7 +54,7 @@ mod demo;
 pub(crate) mod detect;
 pub(crate) mod elements;
 mod evidence;
-pub(crate) mod http;
+pub(crate) use gp_cli_kit::mechanic_http as http;
 mod import;
 pub(crate) mod live;
 #[cfg(test)]

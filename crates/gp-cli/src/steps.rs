@@ -737,7 +737,7 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
     // stage of the theme's ladder, derived now (crate::theme_ladder).
     if let Some(dir) = &dir {
         let t = std::time::Instant::now();
-        out.extend(crate::theme_ladder::answers(paths, dir, &all));
+        out.extend(crate::theme_ladder_loop::answers(paths, dir, &all));
         if timing {
             eprintln!("answers: theme ladders {:?}", t.elapsed());
         }

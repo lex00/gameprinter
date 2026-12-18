@@ -922,18 +922,7 @@ pub(crate) fn restart_words(
     })
 }
 
-/// Every server heartbeat on the home (gp_mcp::steps::beat).
-pub(crate) fn beats(home: &Path) -> Vec<Value> {
-    fs::read_dir(gp_mcp::steps::loop_dir(home))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| gp_mcp::steps::is_beat_name(&e.file_name().to_string_lossy()))
-        .filter_map(|e| fs::read(e.path()).ok())
-        .filter_map(|b| serde_json::from_slice(&b).ok())
-        .collect()
-}
-
+pub(crate) use gp_cli_kit::servers::beats;
 /// gp serve starting: a restart by hand is filed (not one a server that
 /// moved itself started, with RELOADED_ENV set).
 pub(crate) fn serve_started(paths: &Paths, games: Option<&Path>, port: u16) {

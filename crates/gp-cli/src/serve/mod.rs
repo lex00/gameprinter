@@ -205,20 +205,7 @@ pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     Ok(Outcome::ok(json!({}), String::new()))
 }
 
-/// Another gp serve that runs for the home (one-serve-per-home): the pid of
-/// a heartbeat (gp_mcp::steps::beat) other than `own`'s whose process has
-/// run since it beat (a pid given again to a newer process isn't it).
-pub(crate) fn other_server(
-    beats: &[Value],
-    own: u64,
-    alive_since: impl Fn(u64, u64) -> bool,
-) -> Option<u64> {
-    beats.iter().find_map(|b| {
-        let pid = b["pid"].as_u64().filter(|&p| p != 0 && p != own)?;
-        alive_since(pid, b["at_ms"].as_u64().unwrap_or(0)).then_some(pid)
-    })
-}
-
+pub(crate) use gp_cli_kit::servers::other_server;
 /// Why a gp serve may not start on `home`, naming the one that runs there;
 /// None when none does.
 pub(crate) fn second_server_words(home: &Path) -> Option<String> {

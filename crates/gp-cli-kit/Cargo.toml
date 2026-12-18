@@ -13,14 +13,35 @@ test-support = []
 
 [dependencies]
 anyhow = "1.0.104"
+blake3 = "1.8.7"
 # zip's deflate backend, as gp-arcade picks it.
+clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.10"
+gp-arcade = { version = "0.1.0", path = "../gp-arcade" }
+gp-assets = { version = "0.1.0", path = "../gp-assets" }
 gp-evidence = { version = "0.1.0", path = "../gp-evidence" }
+gp-exts = { version = "0.1.0", path = "../gp-exts" }
+gp-interp = { version = "0.1.0", path = "../gp-interp" }
+gp-look = { version = "0.1.0", path = "../gp-look" }
+gp-mcp = { version = "0.1.0", path = "../gp-mcp" }
+gp-model = { version = "0.1.0", path = "../gp-model" }
+gp-module = { version = "0.1.0", path = "../gp-module" }
+gp-nes = { version = "0.1.0", path = "../gp-nes" }
+gp-package = { version = "0.1.0", path = "../gp-package" }
+gp-present = { version = "0.1.0", path = "../gp-present" }
+gp-runtime = { version = "0.1.0", path = "../gp-runtime" }
+gp-sim = { version = "0.1.0", path = "../gp-sim" }
 hex = "0.4.3"
+png = "0.18.1"
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tempfile = "3.27.0"
+toml = "1.1.8"
 zip = { version = "=9.1.2", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+gp-theme = { version = "0.1.0", path = "../gp-theme" }
 
 [lints]
 workspace = true

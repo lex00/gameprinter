@@ -30,9 +30,10 @@ use gp_cli_kit::chrome;
 mod chunks;
 mod claims;
 mod cli_doc;
+mod cli_host;
 mod cli_reach;
 mod cli_tree;
-mod clip;
+use gp_cli_kit::clip;
 mod clip_check;
 mod clip_play;
 mod clip_presses;
@@ -80,7 +81,7 @@ mod harvest;
 mod hints;
 mod hook_closure;
 mod host;
-mod hosted;
+use gp_cli_kit::hosted;
 mod in_progress;
 mod index_cmd;
 mod interp;
@@ -89,7 +90,6 @@ mod interp_draws;
 mod journeys;
 mod labels;
 mod labels_propose;
-mod ladder;
 mod land;
 mod laya;
 mod leads;
@@ -130,7 +130,7 @@ mod oracle;
 mod oracle_board;
 mod oracle_captures;
 mod oracle_mame;
-mod original;
+use gp_cli_kit::original;
 mod package;
 mod page_cmd;
 mod picture;
@@ -164,7 +164,7 @@ mod rom_extract;
 mod rom_grade;
 mod romclean;
 mod romdiff;
-mod roms;
+use gp_cli_kit::roms;
 mod roms_cmd;
 mod rule_refine;
 mod run;
@@ -179,7 +179,7 @@ mod scene_nes;
 mod schemas;
 mod scoreboard;
 mod scorecard;
-mod screen;
+use gp_cli_kit::screen;
 mod sealed;
 mod search;
 mod self_check;
@@ -205,78 +205,12 @@ mod template_extract;
 mod template_font;
 mod template_original;
 mod testroms;
-mod theme;
-mod theme_actor;
-mod theme_apng;
-mod theme_approve;
-mod theme_board;
-mod theme_board_kit;
-mod theme_build;
-mod theme_catalogue;
-mod theme_coverage;
-mod theme_element;
-mod theme_element_grow;
-mod theme_element_item;
-mod theme_element_original;
-mod theme_element_place;
-mod theme_element_repoint;
-mod theme_fit;
-mod theme_fit_dry;
-mod theme_fit_large;
-mod theme_frame_checks;
-mod theme_frame_words;
-mod theme_generate;
-mod theme_geometry;
-mod theme_grade;
-mod theme_hint;
-mod theme_kit;
-mod theme_ladder;
-mod theme_look;
-mod theme_look_cut;
-mod theme_look_item;
-mod theme_migrate;
-mod theme_models;
-mod theme_ops;
-mod theme_original;
-mod theme_paint;
-mod theme_paper;
-mod theme_pending;
-mod theme_picture;
-mod theme_picture_hand;
-mod theme_pieces;
-mod theme_play;
-mod theme_pose;
-mod theme_pose_approve;
-mod theme_pose_banks;
-mod theme_pose_calls;
-mod theme_pose_codes;
-mod theme_pose_edit;
-mod theme_pose_facts;
-mod theme_pose_guide;
-mod theme_pose_make;
-mod theme_pose_part;
-mod theme_pose_refs;
-mod theme_pose_sheet;
-mod theme_pose_unapprove;
-mod theme_prompts;
-mod theme_proof;
-mod theme_refit;
-mod theme_regenerate;
-mod theme_run;
-mod theme_runway;
-mod theme_script;
-mod theme_serve;
-mod theme_sheet;
-mod theme_slots;
-mod theme_snap;
-mod theme_sound;
-mod theme_style;
-mod theme_take;
-mod theme_template;
-mod theme_verdict;
-mod theme_verdicts;
-mod theme_where;
-mod theme_words;
+mod theme_ladder_loop;
+#[cfg(test)]
+mod theme_look_restage_tests;
+mod theme_look_starts;
+#[cfg(test)]
+mod theme_pose_make_tests;
 mod tool_preflight;
 mod tool_release;
 mod trace;
@@ -302,6 +236,17 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 pub use gp_cli_kit::Outcome;
+// The theme commands, at their old paths (crates/gp-theme-cli).
+use gp_theme_cli::{
+    ladder, theme, theme_actor, theme_apng, theme_build, theme_catalogue, theme_coverage,
+    theme_element, theme_element_grow, theme_element_item, theme_element_original,
+    theme_element_place, theme_fit, theme_fit_large, theme_frame_checks, theme_generate,
+    theme_hint, theme_kit, theme_ladder, theme_look, theme_pending, theme_picture_hand, theme_play,
+    theme_pose, theme_pose_edit, theme_pose_editor, theme_pose_make, theme_pose_sheet, theme_refit,
+    theme_runway, theme_serve, theme_sheet, theme_snap, theme_template, theme_verdicts,
+};
+#[cfg(test)]
+use gp_theme_cli::{theme_board, theme_ops, theme_pose_refs, theme_prompts};
 
 #[derive(Parser)]
 #[command(name = "gp", version = env!("GP_VERSION_LINE"), about = "Game Printer")]
@@ -2238,6 +2183,8 @@ fn first_word(name: &str) -> &str {
 }
 
 fn main() -> ExitCode {
+    // What the crates under gp-cli call of it (crate::cli_host).
+    cli_host::install();
     // The commands no one but gp, the repo or the tests runs are hidden
     // from --help (crate::cli_reach, issue 204); each still runs.
     let matches = cli_reach::hide(<Cli as clap::CommandFactory>::command()).get_matches();
@@ -2314,5 +2261,8 @@ fn main() -> ExitCode {
 /// (gp_cli_kit::test_paths).
 #[cfg(test)]
 pub(crate) fn test_paths(home: &std::path::Path) -> gp_evidence::Paths {
+    // A test that makes a home may reach what the crates under gp-cli
+    // call of it.
+    cli_host::install();
     gp_cli_kit::test_paths(home)
 }

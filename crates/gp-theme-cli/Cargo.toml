@@ -1,0 +1,49 @@
+[package]
+name = "gp-theme-cli"
+description = "The gp theme commands: the command half of themes, under gp-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The helpers gp-cli's own tests share with this crate's.
+test-support = ["gp-cli-kit/test-support"]
+
+[dependencies]
+gp-cli-kit = { version = "0.1.0", path = "../gp-cli-kit" }
+anyhow = "1.0.104"
+base64 = "0.23.1"
+blake3 = "1.8.7"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+gp-assets = { version = "0.1.0", path = "../gp-assets" }
+gp-contract = { version = "0.1.0", path = "../gp-contract" }
+gp-evidence = { version = "0.1.0", path = "../gp-evidence" }
+gp-explore = { version = "0.1.0", path = "../gp-explore" }
+gp-interp = { version = "0.1.0", path = "../gp-interp" }
+gp-look = { version = "0.1.0", path = "../gp-look" }
+gp-mcp = { version = "0.1.0", path = "../gp-mcp" }
+gp-model = { version = "0.1.0", path = "../gp-model" }
+gp-theme = { version = "0.1.0", path = "../gp-theme" }
+gp-theme-records = { version = "0.1.0", path = "../gp-theme-records" }
+gp-web-lift = { version = "0.1.0", path = "../gp-web-lift" }
+gp-web-registry = { version = "0.1.0", path = "../gp-web-registry" }
+gp-package = { version = "0.1.0", path = "../gp-package" }
+gp-present = { version = "0.1.0", path = "../gp-present" }
+gp-runtime = { version = "0.1.0", path = "../gp-runtime" }
+gp-sim = { version = "0.1.0", path = "../gp-sim" }
+gp-metrics = { version = "0.1.0", path = "../gp-metrics" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+hex = "0.4.3"
+png = "0.18.1"
+tempfile = "3.27.0"
+toml = "1.1.8"
+
+[dev-dependencies]
+gp-cli-kit = { version = "0.1.0", path = "../gp-cli-kit", features = ["test-support"] }
+
+[lints]
+workspace = true

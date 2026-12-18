@@ -1622,7 +1622,7 @@ pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Out
             args.run.is_none(),
             "--run names a game's gp serve run; a theme's ladder ({game}/{theme}) reads the theme's own run folder"
         );
-        return crate::theme_ladder::run(paths, game, theme, args.next);
+        return crate::theme_ladder_loop::run(paths, game, theme, args.next);
     }
     let template = args.template.as_deref().or(args.subject.as_deref());
     if args.next {

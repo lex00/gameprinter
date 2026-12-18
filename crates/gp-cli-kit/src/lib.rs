@@ -4,10 +4,28 @@
 //! re-exports each at its old path.
 
 pub mod chrome;
+pub mod clip;
+pub mod clipsets;
+pub mod dates;
+pub mod editors;
 pub mod files;
+pub mod frames;
+pub mod games;
 pub mod git;
 pub mod host;
+pub mod hosted;
+pub mod http;
+pub mod inputs;
+pub mod journeys;
+pub mod keys;
+pub mod mechanic_http;
+pub mod original;
+pub mod packages;
 pub mod pool;
+pub mod roms;
+pub mod screen;
+pub mod servers;
+pub mod templates;
 
 use serde_json::Value;
 

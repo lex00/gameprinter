@@ -48,9 +48,9 @@ gp-mcp = { version = "0.1.0", path = "../gp-mcp" }
 gp-model = { version = "0.1.0", path = "../gp-model" }
 gp-theme = { version = "0.1.0", path = "../gp-theme" }
 gp-theme-records = { version = "0.1.0", path = "../gp-theme-records" }
+gp-theme-cli = { version = "0.1.0", path = "../gp-theme-cli" }
 gp-web-lift = { version = "0.1.0", path = "../gp-web-lift" }
 gp-web-registry = { version = "0.1.0", path = "../gp-web-registry" }
-gp-module = { version = "0.1.0", path = "../gp-module" }
 gp-nes = { version = "0.1.0", path = "../gp-nes" }
 gp-play = { version = "0.1.0", path = "../gp-play" }
 gp-package = { version = "0.1.0", path = "../gp-package" }
@@ -94,6 +94,7 @@ wit-parser = "0.262.0"
 [dev-dependencies]
 # test_paths, which gp-cli's tests share with the crates beside it.
 gp-cli-kit = { version = "0.1.0", path = "../gp-cli-kit", features = ["test-support"] }
+gp-theme-cli = { version = "0.1.0", path = "../gp-theme-cli", features = ["test-support"] }
 
 [build-dependencies]
 blake3 = "1.8.7"

@@ -1,0 +1,666 @@
+//! `gp theme build GAME THEME` (GitHub issues 208 and 207): a theme's
+//! built files made from its records (gp-theme-records' `build`).
+//!
+//! - Without a flag it makes art.txt from the actors, the rooms and the
+//!   theme's own lines, and look.txt from the package, and says what
+//!   would change; `--write` writes them. The art folders are not made:
+//!   each file art.txt draws must be there, and the build names one that
+//!   is not.
+//! - `--check` makes them and compares them with the theme's, and exits 1
+//!   when one differs, a drawn file is missing, or a side file
+//!   (made-from.txt, frame-checks.txt) is back. The games repo's commit
+//!   hook runs it on each theme a commit touches. A theme with no build
+//!   plan passes: nothing builds it yet.
+//! - `--take` cuts the theme's art.txt and side files onto its records:
+//!   each line on the record it is about, the plan keeping their order,
+//!   refused unless the records make the same bytes again. With `--write`
+//!   it writes the records and takes the side files away. A tool that
+//!   wrote art.txt or a side file (a fit in the theme itself) is taken
+//!   onto the records this way.
+//!
+//! The side facts are read through [`side_text`]: the file where a theme
+//! still has it, else the lines its records hold, so every reader of
+//! made-from.txt and frame-checks.txt reads the same facts once the files
+//! are gone. [`put_side_files`] writes them into a copy of the theme (the
+//! page's), whose tools read and write them as files.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::Args;
+use gp_theme_records::actor::{self, Actor};
+use gp_theme_records::behaviour::{self, Behaviour};
+use gp_theme_records::build::{self, Records, Stream};
+use gp_theme_records::room::{self, Room};
+use gp_theme_records::theme::{self, Settings};
+use serde_json::json;
+
+use crate::Outcome;
+
+#[derive(Args)]
+pub struct BuildArgs {
+    /// The game, by its folder's name in the games checkout.
+    pub game: String,
+    /// The theme: GAME/themes/THEME and its source GAME/themes/THEME-src.
+    pub theme: String,
+    /// The games checkout (default: $GP_GAMES_DIR, else one found at,
+    /// above or beside the working folder).
+    #[arg(long, value_name = "DIR")]
+    pub games: Option<PathBuf>,
+    /// Make the built files and compare them with the theme's: exit 1
+    /// when one differs, a file art.txt draws is missing, or
+    /// made-from.txt or frame-checks.txt is there. Writes nothing.
+    #[arg(long, conflicts_with_all = ["take", "write"])]
+    pub check: bool,
+    /// Cut the theme's art.txt, made-from.txt and frame-checks.txt onto
+    /// its records (actors, rooms, the theme's settings), refused unless
+    /// the records make the same bytes again. Without --write it says
+    /// what it would put where.
+    #[arg(long)]
+    pub take: bool,
+    /// Write: the built art.txt and look.txt, or with --take the records
+    /// (and the side files taken away).
+    #[arg(long)]
+    pub write: bool,
+}
+
+/// A theme's folders.
+pub(crate) struct Folders {
+    /// GAME/themes/THEME.
+    pub root: PathBuf,
+    /// Its `theme/` folder, the built package's files.
+    pub dir: PathBuf,
+    /// GAME/themes/THEME-src.
+    pub src: PathBuf,
+}
+
+/// The folders of the theme whose `theme/` folder is `dir`, when its
+/// source folder is beside it.
+pub(crate) fn folders_of(dir: &Path) -> Option<Folders> {
+    if dir.file_name()? != "theme" {
+        return None;
+    }
+    let root = dir.parent()?.to_path_buf();
+    let name = root.file_name()?.to_str()?.to_owned();
+    let src = root.parent()?.join(format!("{name}-src"));
+    src.is_dir().then(|| Folders {
+        root,
+        dir: dir.to_path_buf(),
+        src,
+    })
+}
+
+/// A theme's records as a build reads them.
+pub(crate) struct Loaded {
+    pub settings: Settings,
+    /// As their files hold them.
+    pub actors: Vec<Actor>,
+    /// With their sprites made whole (actor::resolve), to find whose a
+    /// sprite is.
+    pub resolved: Vec<Actor>,
+    pub rooms: Vec<Room>,
+    /// The actors' behaviours (`THEME-src/behaviours`): their lines are
+    /// made from them.
+    pub behaviours: Vec<Behaviour>,
+}
+
+pub(crate) fn load(src: &Path) -> Result<Loaded> {
+    let settings = theme::read(src).map_err(anyhow::Error::msg)?;
+    let (actors, bad) = actor::read_all(src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let mut resolved = actors.clone();
+    actor::resolve(&mut resolved, src);
+    let (rooms, bad) = room::read_all(src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let (behaviours, bad) = behaviour::read_all(src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    Ok(Loaded {
+        settings,
+        actors,
+        resolved,
+        rooms,
+        behaviours,
+    })
+}
+
+impl Loaded {
+    /// A stream made from the records; None when the plan doesn't build
+    /// it.
+    pub(crate) fn built(&self, s: Stream) -> Result<Option<String>> {
+        build::assemble(
+            s,
+            &Records {
+                plan: &self.settings.build,
+                actors: &self.actors,
+                rooms: &self.rooms,
+                behaviours: &self.behaviours,
+            },
+        )
+        .map_err(|p| {
+            anyhow!(
+                "{} can't be made from the records: {}",
+                s.file(),
+                p.join("; ")
+            )
+        })
+    }
+}
+
+fn side_stream(file: &str) -> Option<Stream> {
+    Stream::ALL
+        .into_iter()
+        .find(|s| s.is_side() && s.file() == file)
+}
+
+/// The text of side file `file` (made-from.txt, frame-checks.txt) of the
+/// theme folder `dir`: the file where it is there, else the lines the
+/// theme's records hold of it. NotFound when neither has it.
+pub fn side_text(dir: impl AsRef<Path>, file: &str) -> io::Result<String> {
+    let dir = dir.as_ref();
+    match fs::read_to_string(dir.join(file)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        r => return r,
+    }
+    let gone = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{} is not there, and no record of the theme holds its lines",
+                dir.join(file).display()
+            ),
+        )
+    };
+    let (Some(s), Some(f)) = (side_stream(file), folders_of(dir)) else {
+        return Err(gone());
+    };
+    let l = load(&f.src).map_err(|e| io::Error::other(e.to_string()))?;
+    l.built(s)
+        .map_err(|e| io::Error::other(e.to_string()))?
+        .ok_or_else(gone)
+}
+
+/// Writes into the copy's theme folder `to` each side file the theme
+/// folder `from` has only on its records, so the copy's tools read and
+/// write it as a file.
+pub(crate) fn put_side_files(from: &Path, to: &Path) -> Result<()> {
+    if folders_of(from).is_none() {
+        return Ok(());
+    }
+    for s in Stream::ALL.into_iter().filter(|s| s.is_side()) {
+        if from.join(s.file()).exists() || to.join(s.file()).exists() {
+            continue;
+        }
+        if let Ok(t) = side_text(from, s.file()) {
+            fs::write(to.join(s.file()), t)
+                .with_context(|| format!("writing {}", to.join(s.file()).display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// What a take puts where.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    /// Each stream cut, with its lines and chunks.
+    pub streams: Vec<(Stream, usize, usize)>,
+    /// The actors that hold lines, and the rooms.
+    pub actors: usize,
+    pub rooms: Vec<String>,
+    /// The theme's own art.txt lines that are rules: the exceptions.
+    pub exceptions: Vec<String>,
+    /// Record files written and side files taken away.
+    pub written: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+/// The first line where `made` differs from `have`, in words.
+fn first_difference(file: &str, made: &str, have: &str) -> Option<String> {
+    if made == have {
+        return None;
+    }
+    let (m, h): (Vec<&str>, Vec<&str>) = (made.split('\n').collect(), have.split('\n').collect());
+    let at = m
+        .iter()
+        .zip(&h)
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| m.len().min(h.len()));
+    Some(format!(
+        "{file}: line {} is {:?}, the records make {:?}",
+        at + 1,
+        h.get(at).copied().unwrap_or("(the end)"),
+        m.get(at).copied().unwrap_or("(the end)")
+    ))
+}
+
+/// Cuts the theme's built files in `f` onto its records; with `write`,
+/// writes them and takes the side files away. Refused, writing nothing,
+/// when the records cut would not make the same bytes.
+pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
+    let l = load(&f.src)?;
+    let mut have: BTreeSet<String> = l.rooms.iter().map(|r| r.name.clone()).collect();
+    let mut texts: Vec<(Stream, String)> = Vec::new();
+    let art_path = f.dir.join(Stream::Art.file());
+    let art =
+        fs::read_to_string(&art_path).with_context(|| format!("reading {}", art_path.display()))?;
+    let art_cut = build::cut(
+        Stream::Art,
+        &art,
+        &l.resolved,
+        &l.behaviours,
+        have.clone(),
+        &Default::default(),
+    )
+    .map_err(|e| anyhow!("{}: {e}", art_path.display()))?;
+    have.extend(build::new_rooms(&art_cut, &have));
+    let named = art_cut.named.clone();
+    let mut cuts = vec![(Stream::Art, art_cut)];
+    texts.push((Stream::Art, art));
+    for s in Stream::ALL.into_iter().filter(|s| s.is_side()) {
+        let text = match side_text(&f.dir, s.file()) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => bail!("{e}"),
+        };
+        let c = build::cut(s, &text, &l.resolved, &l.behaviours, have.clone(), &named)
+            .map_err(|e| anyhow!("{}: {e}", s.file()))?;
+        cuts.push((s, c));
+        texts.push((s, text));
+    }
+    let mut settings = l.settings.clone();
+    let mut actors = l.actors.clone();
+    let mut rooms = l.rooms.clone();
+    build::apply(&cuts, &mut settings.build, &mut actors, &mut rooms);
+    let mut taken = Taken::default();
+    let after = Loaded {
+        settings,
+        actors,
+        resolved: Vec::new(),
+        rooms,
+        behaviours: l.behaviours.clone(),
+    };
+    for ((s, text), (_, c)) in texts.iter().zip(&cuts) {
+        let made = after.built(*s)?.unwrap_or_default();
+        if let Some(d) = first_difference(s.file(), &made, text) {
+            bail!("the records cut from it don't make it again, so nothing is written: {d}");
+        }
+        taken
+            .streams
+            .push((*s, text.lines().count(), c.order.len()));
+    }
+    taken.actors = after
+        .actors
+        .iter()
+        .filter(|a| !(a.art.is_empty() && a.made_from.is_empty() && a.frame_checks.is_empty()))
+        .count();
+    taken.rooms = after.rooms.iter().map(|r| r.name.clone()).collect();
+    taken.exceptions = after
+        .settings
+        .build
+        .exceptions()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if !write {
+        return Ok(taken);
+    }
+    if after.settings != l.settings {
+        theme::write(&f.src, &after.settings).map_err(anyhow::Error::msg)?;
+        taken.written.push(theme::path(&f.src));
+    }
+    for a in &after.actors {
+        if l.actors.iter().any(|b| b == a) {
+            continue;
+        }
+        taken
+            .written
+            .push(actor::write(&f.src, a).map_err(anyhow::Error::msg)?);
+    }
+    for r in &after.rooms {
+        if l.rooms.iter().any(|b| b == r) {
+            continue;
+        }
+        let empty = r.art.is_empty()
+            && r.made_from.is_empty()
+            && r.frame_checks.is_empty()
+            && r.planes.is_empty();
+        if empty {
+            let p = room::path(&f.src, &r.name);
+            if p.is_file() {
+                fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+                taken.removed.push(p);
+            }
+            continue;
+        }
+        taken
+            .written
+            .push(room::write(&f.src, r).map_err(anyhow::Error::msg)?);
+    }
+    for s in Stream::ALL.into_iter().filter(|s| s.is_side()) {
+        let p = f.dir.join(s.file());
+        if p.is_file() {
+            fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+            taken.removed.push(p);
+        }
+    }
+    Ok(taken)
+}
+
+/// Takes what a tool wrote into the theme `root` (GAME/themes/THEME, a
+/// worktree's) onto its records, when the theme is built from them; a
+/// theme with no build plan is left as it is.
+pub fn take_written(root: &Path) -> Result<()> {
+    let Some(f) = folders_of(&root.join("theme")) else {
+        return Ok(());
+    };
+    if theme::read(&f.src)
+        .map_err(anyhow::Error::msg)?
+        .build
+        .is_empty()
+    {
+        return Ok(());
+    }
+    take(&f, true).map(|_| ())
+}
+
+/// The look.txt made for the theme: its id, the package's title and
+/// art.txt.
+fn built_look(f: &Folders, id: &str) -> String {
+    let title = fs::read_to_string(f.root.join("package.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("package")?.get("title")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| id.to_owned());
+    gp_present::looks::Look {
+        id: id.to_owned(),
+        title,
+        art: Some(Stream::Art.file().to_owned()),
+        ..gp_present::looks::Look::default()
+    }
+    .write()
+}
+
+/// The files art.txt draws that the theme folder doesn't have.
+fn missing_files(dir: &Path, art: &str) -> Vec<String> {
+    gp_present::art::ArtRules::read(art)
+        .map(|r| r.files())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !dir.join(p).is_file())
+        .collect()
+}
+
+fn places(a: &BuildArgs) -> Result<Folders> {
+    let games = gp_cli_kit::games::games_dir(a.games.as_deref()).ok_or_else(|| {
+        anyhow!(
+            "no games checkout found: give it with --games ({})",
+            gp_cli_kit::games::games_looked(a.games.as_deref())
+        )
+    })?;
+    let dir = games
+        .join(&a.game)
+        .join("themes")
+        .join(&a.theme)
+        .join("theme");
+    if !dir.is_dir() {
+        bail!("{} is not there", dir.display());
+    }
+    folders_of(&dir).ok_or_else(|| {
+        anyhow!(
+            "{} has no source folder {}-src beside it",
+            dir.display(),
+            a.theme
+        )
+    })
+}
+
+pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
+    let f = places(a)?;
+    let at = format!("{}/{}", a.game, a.theme);
+    if a.take {
+        let t = take(&f, a.write)?;
+        let mut text = format!(
+            "{at}: {} onto the records",
+            if a.write {
+                "taken"
+            } else {
+                "would be taken (give --write)"
+            }
+        );
+        for (s, lines, chunks) in &t.streams {
+            let _ = write!(text, "\n  {}: {lines} lines in {chunks} places", s.file());
+        }
+        let _ = write!(
+            text,
+            "\n  {} actors hold lines, {} rooms: {}\n  {} lines of art.txt no record makes yet (the theme's own, in its settings' [build]):",
+            t.actors,
+            t.rooms.len(),
+            t.rooms.join(" "),
+            t.exceptions.len()
+        );
+        for e in &t.exceptions {
+            let _ = write!(text, "\n    {e}");
+        }
+        for p in &t.written {
+            let _ = write!(text, "\n  wrote {}", p.display());
+        }
+        for p in &t.removed {
+            let _ = write!(text, "\n  took away {}", p.display());
+        }
+        return Ok(Outcome::ok(
+            json!({
+                "theme": at,
+                "written": a.write,
+                "streams": t.streams.iter().map(|(s, l, c)| json!({"file": s.file(), "lines": l, "places": c})).collect::<Vec<_>>(),
+                "actors": t.actors,
+                "rooms": t.rooms,
+                "exceptions": t.exceptions,
+                "wrote": t.written,
+                "removed": t.removed,
+            }),
+            text,
+        ));
+    }
+    let l = load(&f.src)?;
+    let Some(art) = l.built(Stream::Art)? else {
+        return Ok(Outcome::ok(
+            json!({"theme": at, "plan": false}),
+            format!(
+                "{at} has no build plan: nothing builds it yet (gp theme build {} {} --take cuts its art.txt onto its records)",
+                a.game, a.theme
+            ),
+        ));
+    };
+    let look = built_look(&f, &a.theme);
+    let mut problems = Vec::new();
+    let mut changes = Vec::new();
+    for (file, made) in [
+        (Stream::Art.file(), &art),
+        (gp_present::looks::LOOK_FILE, &look),
+    ] {
+        let have = fs::read_to_string(f.dir.join(file)).unwrap_or_default();
+        if let Some(d) = first_difference(file, made, &have) {
+            changes.push(file.to_owned());
+            problems.push(d);
+        }
+    }
+    for s in Stream::ALL.into_iter().filter(|s| s.is_side()) {
+        if f.dir.join(s.file()).is_file() {
+            problems.push(format!(
+                "{} is there: its facts are the records' (gp theme build {} {} --take --write takes it onto them)",
+                s.file(),
+                a.game,
+                a.theme
+            ));
+        }
+    }
+    for m in missing_files(&f.dir, &art) {
+        problems.push(format!("art.txt draws {m}, which the theme does not have"));
+    }
+    let wrote = a.write && !a.check;
+    if wrote {
+        for file in &changes {
+            let made = if file == Stream::Art.file() {
+                &art
+            } else {
+                &look
+            };
+            fs::write(f.dir.join(file), made)
+                .with_context(|| format!("writing {}", f.dir.join(file).display()))?;
+        }
+    }
+    let exceptions = l.settings.build.exceptions().len();
+    let mut text = if a.check {
+        if problems.is_empty() {
+            format!(
+                "{at}: art.txt and look.txt are what the records make ({exceptions} lines of art.txt are the theme's own)"
+            )
+        } else {
+            format!("{at}: the built files are not what the records make")
+        }
+    } else if changes.is_empty() {
+        format!("{at}: art.txt and look.txt are what the records make; nothing to write")
+    } else if wrote {
+        format!("{at}: wrote {}", changes.join(" and "))
+    } else {
+        format!("{at}: would write {} (give --write)", changes.join(" and "))
+    };
+    for p in &problems {
+        let _ = write!(text, "\n  {p}");
+    }
+    let failed = a.check && !problems.is_empty();
+    Ok(Outcome {
+        json: json!({"theme": at, "plan": true, "changes": changes, "problems": problems, "written": wrote, "exceptions": exceptions}),
+        text,
+        exit: u8::from(failed),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Moss Hop theme with an actor and its source folder, art.txt and
+    /// made-from.txt as a fit leaves them.
+    fn theme(d: &Path) -> Folders {
+        let root = d.join("mosshop").join("themes").join("dusk");
+        let dir = root.join("theme");
+        let src = d.join("mosshop").join("themes").join("dusk-src");
+        fs::create_dir_all(dir.join("art")).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(d.join("mosshop").join("roms.toml"), "").unwrap();
+        fs::write(dir.join("art/hop.png"), b"png").unwrap();
+        fs::write(
+            root.join("package.toml"),
+            "[package]\nname = \"me/dusk\"\ntitle = \"Dusk\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("look.txt"),
+            "gp-look 1\nid dusk\ntitle Dusk\nart art.txt\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("art.txt"),
+            "gp-art 1\nscale 4\n# the frog\npic sprite-frog-01 art/hop.png 32 32 0 0\npic letter-A art/hop.png 16 16 0 0\n#+ room screen_pond\n#+ room_cells t01 tile=0x01\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("made-from.txt"),
+            "gp-made-from 1\nsheets sheets.json\ncell sheet-01 F01 sprite-frog-01\n",
+        )
+        .unwrap();
+        actor::write(
+            &src,
+            &Actor {
+                name: "frog".into(),
+                sprites: vec!["sprite-frog-01".into()],
+                ..Actor::default()
+            },
+        )
+        .unwrap();
+        folders_of(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_take_puts_the_lines_on_the_records_and_the_side_facts_read_the_same_after() {
+        let d = tempfile::tempdir().unwrap();
+        let f = theme(d.path());
+        let made = fs::read_to_string(f.dir.join("made-from.txt")).unwrap();
+        // A dry run writes nothing.
+        let t = take(&f, false).unwrap();
+        assert!(t.written.is_empty() && f.dir.join("made-from.txt").is_file());
+        assert_eq!(t.exceptions, vec!["gp-art 1", "scale 4"]);
+        assert_eq!(t.rooms, vec!["screen_pond", "text"]);
+        take(&f, true).unwrap();
+        assert!(!f.dir.join("made-from.txt").exists());
+        assert!(room::path(&f.src, "text").is_file());
+        let frog =
+            actor::from_text(&fs::read_to_string(actor::path(&f.src, "frog")).unwrap()).unwrap();
+        assert_eq!(frog.made_from[0].lines, "cell sheet-01 F01 sprite-frog-01");
+        assert_eq!(side_text(&f.dir, "made-from.txt").unwrap(), made);
+        assert_eq!(
+            side_text(&f.dir, "frame-checks.txt").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        // A copy of the theme gets the file back.
+        let copy = d.path().join("copy").join("theme");
+        fs::create_dir_all(&copy).unwrap();
+        put_side_files(&f.dir, &copy).unwrap();
+        assert_eq!(
+            fs::read_to_string(copy.join("made-from.txt")).unwrap(),
+            made
+        );
+    }
+
+    #[test]
+    fn the_check_holds_art_txt_to_the_records_and_fails_on_a_hand_edit() {
+        let d = tempfile::tempdir().unwrap();
+        let f = theme(d.path());
+        let games = d.path().to_path_buf();
+        let args = |check: bool, take: bool, write: bool| BuildArgs {
+            game: "mosshop".into(),
+            theme: "dusk".into(),
+            games: Some(games.clone()),
+            check,
+            take,
+            write,
+        };
+        let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
+        // No plan yet: the check passes, nothing builds the theme.
+        assert_eq!(run(&args(true, false, false), &paths).unwrap().exit, 0);
+        run(&args(false, true, true), &paths).unwrap();
+        let ok = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(ok.exit, 0, "{}", ok.text);
+        let art = fs::read_to_string(f.dir.join("art.txt")).unwrap();
+        fs::write(f.dir.join("art.txt"), art.replace("32 32 0 0", "32 32 2 0")).unwrap();
+        let bad = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(bad.exit, 1);
+        assert!(bad.text.contains("art.txt: line 4"), "{}", bad.text);
+        // A build writes it back as the records make it.
+        run(&args(false, false, true), &paths).unwrap();
+        assert_eq!(fs::read_to_string(f.dir.join("art.txt")).unwrap(), art);
+        // A side file written again by a tool fails the check until taken.
+        fs::write(
+            f.dir.join("frame-checks.txt"),
+            "gp-frame-checks 1\nsprite-frog-01 F01 abc ok\n",
+        )
+        .unwrap();
+        assert_eq!(run(&args(true, false, false), &paths).unwrap().exit, 1);
+        take_written(&f.root).unwrap();
+        assert_eq!(run(&args(true, false, false), &paths).unwrap().exit, 0);
+        assert_eq!(
+            side_text(&f.dir, "frame-checks.txt").unwrap(),
+            "gp-frame-checks 1\nsprite-frog-01 F01 abc ok\n"
+        );
+    }
+}

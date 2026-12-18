@@ -27,9 +27,9 @@ crates/gp-cli/src/replay.rs
 crates/gp-cli/src/repo_checks.rs
 crates/gp-cli/src/rom_dataset.rs
 crates/gp-cli/src/serve/runner.rs
-crates/gp-cli/src/theme_kit.rs
-crates/gp-cli/src/theme_look.rs
-crates/gp-cli/src/theme_look/ship.rs
+crates/gp-theme-cli/src/theme_kit.rs
+crates/gp-theme-cli/src/theme_look.rs
+crates/gp-theme-cli/src/theme_look/ship.rs
 crates/gp-cli/src/tool_preflight.rs
 crates/gp-cli/tests/host_your_own.rs
 crates/gp-cli/tests/release_builds.rs

@@ -10,15 +10,7 @@ use anyhow::{Context as _, Result, bail};
 use gp_evidence::Paths;
 use serde_json::{Value, json};
 
-/// A name a session's folder may have: lower-case letters, digits, dashes
-/// (and underscores, which some old sessions have).
-pub(crate) fn name_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
+pub(crate) use gp_cli_kit::journeys::name_ok;
 /// `$GP_HOME/mechanics/GAME`, the game's sessions and quest log.
 pub(crate) fn game_dir(paths: &Paths, game: &str) -> Result<PathBuf> {
     if !name_ok(game) {

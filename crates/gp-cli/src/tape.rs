@@ -842,6 +842,16 @@ impl Runtime for Original {
     }
 }
 
+impl crate::screen::Shows for Original {
+    fn shown(&self) -> gp_present::raster::Frame {
+        self.picture()
+    }
+
+    fn draw(&mut self) {
+        Original::draw(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

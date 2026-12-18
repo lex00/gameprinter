@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gp_evidence::frame_hashes::{self, FrameHash};
-use gp_evidence::{Hash, InputLog, Paths};
+use gp_evidence::{Hash, Paths};
 use gp_interp::lockstep::Mode;
 use gp_interp::mapping::{MAPPING_FILE, Mapping, show};
 use gp_interp::{Bundle, Lifted};
@@ -30,41 +30,7 @@ use crate::Outcome;
 use crate::hosted::{self, Source};
 use crate::mechanics::model_file;
 
-#[derive(clap::Args)]
-#[group(required = true, multiple = false)]
-pub struct InputArgs {
-    /// The input log to play.
-    #[arg(long)]
-    pub input: Option<PathBuf>,
-    /// A baseline whose holds give the input.
-    #[arg(long)]
-    pub baseline: Option<PathBuf>,
-    /// A recording in the store (an ID prefix) whose input log to play.
-    #[arg(long, value_name = "ID")]
-    pub recording: Option<String>,
-}
-
-impl InputArgs {
-    pub(crate) fn read(&self, paths: &Paths) -> Result<InputLog> {
-        match (&self.input, &self.baseline, &self.recording) {
-            (Some(p), _, _) => InputLog::parse(
-                &fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
-            )
-            .map_err(|e| anyhow!("{}: {e}", p.display())),
-            (None, Some(b), _) => gp_evidence::baseline::Baseline::load(b)
-                .with_context(|| format!("reading {}", b.display()))?
-                .input()
-                .map_err(|e| anyhow!("{}: {e}", b.display())),
-            (None, None, Some(id)) => {
-                let o = crate::open::Opened::new(paths, id)?;
-                let bytes = o.store.get(&o.manifest.input_log)?;
-                InputLog::parse(&String::from_utf8_lossy(&bytes))
-                    .map_err(|e| anyhow!("recording {}: {e}", o.short()))
-            }
-            (None, None, None) => bail!("give --input, --baseline or --recording"),
-        }
-    }
-}
+pub use gp_cli_kit::inputs::InputArgs;
 
 #[derive(clap::Args)]
 pub struct RunArgs {

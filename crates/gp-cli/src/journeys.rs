@@ -49,28 +49,11 @@ pub(crate) fn share_step() -> String {
 
 const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
-    Theme,
-    New,
-}
-
-impl Kind {
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Kind::Theme => "theme",
-            Kind::New => "new",
-        }
-    }
-    pub(crate) fn parse(s: &str) -> Option<Kind> {
-        match s {
-            "theme" => Some(Kind::Theme),
-            "new" => Some(Kind::New),
-            _ => None,
-        }
-    }
-}
+#[cfg(test)]
+pub(crate) use gp_cli_kit::journeys::note_check;
+pub(crate) use gp_cli_kit::journeys::{
+    Kind, copies_root, copy_of, is_name, look_dir, now_ms, read, record_dir, themes_root, write,
+};
 
 /// What a copy came from: a game of the games checkout, a person's new
 /// game (for a theme of it), or a template or nothing (for a new game).
@@ -107,57 +90,6 @@ pub(crate) struct Copy {
     pub record: Value,
 }
 
-/// A name a copy or a route may take: no separators, not hidden.
-pub(crate) fn is_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && !s.starts_with('.')
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-pub(crate) fn themes_root(home: &Path) -> PathBuf {
-    home.join("work").join("themes")
-}
-
-pub(crate) fn copies_root(home: &Path) -> PathBuf {
-    home.join("work").join("mcp")
-}
-
-pub(crate) fn record_dir(home: &Path, kind: Kind, name: &str) -> PathBuf {
-    home.join("work")
-        .join("journeys")
-        .join(kind.word())
-        .join(name)
-}
-
-fn read_json(p: &Path) -> Value {
-    fs::read(p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null)
-}
-
-/// A file of the copy's journey folder (`journey.json`, `check.json` ...),
-/// or null.
-pub(crate) fn read(home: &Path, kind: Kind, name: &str, file: &str) -> Value {
-    read_json(&record_dir(home, kind, name).join(file))
-}
-
-/// Writes a file of the copy's journey folder, whole.
-pub(crate) fn write(home: &Path, kind: Kind, name: &str, file: &str, v: &Value) -> Result<()> {
-    let d = record_dir(home, kind, name);
-    fs::create_dir_all(&d)?;
-    let tmp = d.join(format!(".{file}.tmp{}", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
-    fs::rename(&tmp, d.join(file))?;
-    Ok(())
-}
-
-pub(crate) fn now_ms() -> u64 {
-    gp_mcp::asks::now_ms()
-}
-
 fn mtime_ms(p: &Path) -> u64 {
     fs::metadata(p)
         .and_then(|m| m.modified())
@@ -192,18 +124,6 @@ pub(crate) fn newest(dir: &Path) -> u64 {
     let mut best = 0;
     walk(dir, 0, &mut 0, &mut best);
     best
-}
-
-/// A theme folder's theme/ folder (where look.txt is), if it is one.
-pub(crate) fn look_dir(dir: &Path) -> Option<PathBuf> {
-    let look = gp_present::looks::LOOK_FILE;
-    if dir.join("theme").join(look).is_file() {
-        Some(dir.join("theme"))
-    } else if dir.join(look).is_file() {
-        Some(dir.to_owned())
-    } else {
-        None
-    }
 }
 
 /// A template.toml's `[template] key`.
@@ -428,78 +348,6 @@ pub(crate) fn remember(home: &Path, kind: Kind, name: &str) {
 
 // ---------------------------------------------------------------------
 // What the commands leave for the journey.
-
-/// The copy of `kind` a folder is, by its name, when it is one in this
-/// home's own place for that kind.
-fn copy_of(home: &Path, kind: Kind, dir: &Path) -> Option<String> {
-    let root = match kind {
-        Kind::Theme => themes_root(home),
-        Kind::New => copies_root(home),
-    };
-    let root = root.canonicalize().ok()?;
-    let dir = dir.canonicalize().ok()?;
-    // A theme/ folder named for its theme stands for the theme.
-    let dir = if kind == Kind::Theme && dir.file_name().is_some_and(|n| n == "theme") {
-        dir.parent()?.to_owned()
-    } else {
-        dir
-    };
-    (dir.parent()? == root)
-        .then(|| dir.file_name()?.to_str().map(str::to_owned))
-        .flatten()
-        .filter(|n| is_name(n))
-}
-
-/// `gp theme look check` on a theme copy: its result, for the journey.
-pub(crate) fn note_check(home: &Path, dir: &Path, json: &Value) {
-    let Some(name) = copy_of(home, Kind::Theme, dir) else {
-        return;
-    };
-    let findings = json["findings"].as_array().cloned().unwrap_or_default();
-    let problems: Vec<&Value> = findings
-        .iter()
-        .filter(|f| f["level"] == json!("problem"))
-        .collect();
-    let first = problems.first().map(|f| {
-        let at = match (f["file"].as_str(), f["line"].as_u64()) {
-            (Some(file), Some(l)) => format!(" ({file} line {l})"),
-            (Some(file), None) => format!(" ({file})"),
-            _ => String::new(),
-        };
-        format!("{}{at}", f["message"].as_str().unwrap_or(""))
-    });
-    let all_to_draw = !problems.is_empty()
-        && problems.iter().all(|f| {
-            f["group"] == json!("kit")
-                && f["message"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("still to draw"))
-        });
-    let _ = write(
-        home,
-        Kind::Theme,
-        &name,
-        "check.json",
-        &json!({
-            "at_ms": now_ms(),
-            "ok": json["ok"],
-            "problems": json["problems"],
-            "warnings": json["warnings"],
-            "first": first,
-            "all_to_draw": all_to_draw,
-            "findings": findings,
-        }),
-    );
-}
-
-/// `gp theme look play` on a theme copy: served or pictured.
-pub(crate) fn note_play(home: &Path, dir: &Path, v: Value) {
-    if let Some(name) = copy_of(home, Kind::Theme, dir) {
-        let mut v = v;
-        v["at_ms"] = json!(now_ms());
-        let _ = write(home, Kind::Theme, &name, "play.json", &v);
-    }
-}
 
 /// `gp level verify` on a new game: whether its stage passed.
 pub(crate) fn note_verify(paths: &gp_evidence::Paths, game: &Path, r: &Result<crate::Outcome>) {

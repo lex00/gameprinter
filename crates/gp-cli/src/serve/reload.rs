@@ -91,13 +91,7 @@ impl Drop for Answering {
     }
 }
 
-/// This server's own file, which `gp loop health` reads.
-pub(crate) fn file(home: &Path, pid: u32) -> PathBuf {
-    gp_mcp::steps::loop_dir(home)
-        .join("serve")
-        .join(format!("{pid}.json"))
-}
-
+pub(crate) use gp_cli_kit::servers::file;
 fn write(home: &Path, v: &Value) {
     let f = file(home, std::process::id());
     if let Some(d) = f.parent() {

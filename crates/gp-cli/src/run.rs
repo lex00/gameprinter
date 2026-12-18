@@ -5,26 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use gp_evidence::Store;
 use gp_evidence::baseline::Baseline;
 use gp_evidence::source::identify_nes;
-use gp_evidence::{InputLog, Store};
-use gp_runtime::InputFrame;
 use serde_json::json;
 
 use crate::Outcome;
 
-pub(crate) fn frames(input: &InputLog) -> Vec<InputFrame> {
-    input
-        .frames
-        .iter()
-        .map(|f| InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        })
-        .collect()
-}
-
+pub(crate) use gp_cli_kit::frames::frames;
 /// `gp baseline check`: each baseline recorded into a temporary store and
 /// its frame hashes, lag frames and RAM checks held to what it expects. A
 /// baseline's ROM is `--rom`, else the built-in test ROM for its own

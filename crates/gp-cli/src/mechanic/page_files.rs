@@ -177,7 +177,7 @@ fn leftovers(root: &Path) -> Vec<String> {
             "s.page.join(\"refine\")",
         ),
         (
-            "crates/gp-cli/src/theme_serve.rs",
+            "crates/gp-theme-cli/src/theme_serve.rs",
             "themes",
             "at.page.join(\"themes\")",
         ),

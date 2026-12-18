@@ -139,16 +139,7 @@ fn run_reads(m: &mut crate::hosted::Model, names: &SpecNames) -> Result<Option<R
     Ok(m.take_reads()?.map(|r| ReadSet::of(&r, names)))
 }
 
-pub(crate) fn key(parts: &[&[u8]]) -> String {
-    let mut k = Vec::new();
-    for p in parts {
-        k.extend_from_slice(&(p.len() as u64).to_le_bytes());
-        k.extend_from_slice(p);
-    }
-    let h = Hash::of(&k).to_string();
-    h[h.len() - 16..].to_owned()
-}
-
+pub(crate) use gp_cli_kit::keys::key;
 fn read_cache<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
     fs::read(file)
         .ok()
@@ -758,17 +749,7 @@ fn tape_file(b: &Bench, sb: &Bench, st: &Started, s: &Scenario) -> Result<PathBu
     )))
 }
 
-/// What a tape's key holds of the ROM: an NES image's bytes, or an
-/// arcade romset's identity, so any zip of the same chips shares tapes.
-pub(crate) fn rom_key(rom: &[u8]) -> Vec<u8> {
-    if gp_arcade::romset::looks_like_zip(rom)
-        && let Ok(sha) = crate::roms::sha256_of(rom)
-    {
-        return format!("romset {sha}").into_bytes();
-    }
-    rom.to_vec()
-}
-
+pub(crate) use gp_cli_kit::roms::rom_key;
 /// The original's random draws over a scenario, from its start (mapping
 /// feature `draws.score`): what the rebuild takes at its draw sites in
 /// place of its own generator's, so a clip makes the original's random

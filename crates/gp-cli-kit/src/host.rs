@@ -2,10 +2,24 @@
 //! implements [`Cli`] and installs it ([`install`]) before it runs a
 //! command, so a crate under it reaches the CLI without a cycle.
 
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use anyhow::Result;
+
 /// What gp-cli does for the crates under it.
-pub trait Cli: Send + Sync {}
+pub trait Cli: Send + Sync {
+    /// A game package's module built from this gp's kit, or reused, and
+    /// what was done in words (gp-cli's module::built_for).
+    fn module_built_for(&self, home: &Path, dir: &Path) -> Result<Option<(PathBuf, String)>>;
+
+    /// A recording's input log, from the store (gp-cli's open::Opened).
+    fn recording_input(
+        &self,
+        paths: &gp_evidence::Paths,
+        id: &str,
+    ) -> Result<gp_evidence::InputLog>;
+}
 
 static CLI: OnceLock<&'static dyn Cli> = OnceLock::new();
 
