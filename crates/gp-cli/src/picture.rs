@@ -290,6 +290,47 @@ fn sprite_line(
     }
 }
 
+/// Whether a run of `--sprites` gaps (lines `i` to `j`) is the model a
+/// frame apart from the original, in any game (GitHub issue 289, issue
+/// 42): 1 when on each of its frames the model's sprites are where the
+/// original's were the frame before, and not where they are now (a
+/// frame behind, as a hook that makes up for the board's sprite lag on
+/// top of gp's own draws), -1 the other way (a frame ahead). Sprites are
+/// matched by place, within 4 pixels, one for one. A frame whose
+/// neighbour was not compared is passed over. None when the run isn't,
+/// or no frame of it could be held to its neighbour.
+fn frame_shift(lines: &[SpriteLine], i: usize, j: usize) -> Option<i64> {
+    let same = |m: &[(String, [i64; 4])], o: &[(u16, [i64; 4])]| {
+        let near = |a: [i64; 4], b: [i64; 4]| (a[0] - b[0]).abs() <= 4 && (a[1] - b[1]).abs() <= 4;
+        if m.len() != o.len() || m.is_empty() {
+            return false;
+        }
+        let mut used = vec![false; o.len()];
+        m.iter().all(|(_, mr)| {
+            let at = (0..o.len()).find(|&k| !used[k] && near(*mr, o[k].1));
+            at.inspect(|&k| used[k] = true).is_some()
+        })
+    };
+    let line = |k: usize, d: i64| {
+        let n = k.checked_add_signed(d as isize)?;
+        lines
+            .get(n)
+            .filter(|l| l.frame == lines[k].frame.wrapping_add_signed(d))
+    };
+    [1i64, -1].into_iter().find(|&d| {
+        let held: Vec<bool> = (i..=j)
+            .filter_map(|k| {
+                let o = line(k, -d)?;
+                Some(
+                    !same(&lines[k].model, &lines[k].original)
+                        && same(&lines[k].model, &o.original),
+                )
+            })
+            .collect();
+        !held.is_empty() && held.iter().all(|h| *h)
+    })
+}
+
 /// The runs of `--sprites` frames with a missing or an extra sprite, as
 /// report lines: the frames, how many each side shows and an example of
 /// each kind of gap.
@@ -347,6 +388,15 @@ fn sprite_runs(lines: &[SpriteLine]) -> Vec<String> {
                 r[0],
                 r[1]
             );
+        }
+        match frame_shift(lines, i, j) {
+            Some(1) => s.push_str(
+                "; the model's sprites are the original's of the frame before: drawn a frame behind (a hook that makes up for the board's sprite lag by hand, which gp already draws?)",
+            ),
+            Some(_) => s.push_str(
+                "; the model's sprites are the original's of the frame after: drawn a frame ahead (a sprite lag the board has and the model does not?)",
+            ),
+            None => {}
         }
         out.push(s);
         i = j + 1;
@@ -1952,6 +2002,50 @@ mod tests {
             got,
             vec![("placed elsewhere".into(), "hero: 1 px further right".into())]
         );
+    }
+
+    /// GitHub issue 289 (issue 42): in any game, a run of sprite gaps in
+    /// which the model draws each sprite where the original had it the
+    /// frame before is named a frame behind (a hook that makes up for the
+    /// board's lag by hand, which gp already draws), and the other way a
+    /// frame ahead.
+    #[test]
+    fn a_sprite_moving_a_frame_apart_is_named_behind_or_ahead() {
+        // A made-up sprite that moves 8 pixels a frame; the model draws
+        // it where the original had it `late` frames before.
+        let lines = |late: i64| -> Vec<SpriteLine> {
+            (10..20u64)
+                .map(|f| {
+                    let at = |n: i64| [n * 8, 40, 16, 16];
+                    let o = vec![(0x51u16, at(f as i64))];
+                    let m = vec![("051".to_owned(), at(f as i64 - late))];
+                    let gap = late != 0;
+                    SpriteLine {
+                        frame: f,
+                        missing: if gap { o.clone() } else { Vec::new() },
+                        extra: if gap { m.clone() } else { Vec::new() },
+                        original: o,
+                        model: m,
+                    }
+                })
+                .collect()
+        };
+        let behind = sprite_runs(&lines(1));
+        assert_eq!(behind.len(), 1, "{behind:?}");
+        assert!(behind[0].contains("drawn a frame behind"), "{behind:?}");
+        assert_eq!(frame_shift(&lines(1), 0, 9), Some(1));
+        let ahead = sprite_runs(&lines(-1));
+        assert!(ahead[0].contains("drawn a frame ahead"), "{ahead:?}");
+        // Two frames apart is no frame's shift, and the same is no run.
+        let two = sprite_runs(&lines(2));
+        assert!(
+            !two[0].contains("a frame behind") && !two[0].contains("a frame ahead"),
+            "{two:?}"
+        );
+        assert_eq!(frame_shift(&lines(2), 0, 9), None);
+        assert!(sprite_runs(&lines(0)).is_empty());
+        // A run of one frame with neither neighbour compared: no claim.
+        assert_eq!(frame_shift(&lines(1)[4..5], 0, 0), None);
     }
 
     #[test]
