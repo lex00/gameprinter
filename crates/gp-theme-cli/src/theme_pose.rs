@@ -1252,6 +1252,50 @@ fn bytes_of(run: &std::path::Path, cells: &[String]) -> Vec<(PathBuf, Option<Vec
         .collect()
 }
 
+/// Refuses, naming them, when a record of `cells` that a write in the
+/// theme's source would change is modified or staged in its games
+/// checkout already: [`landed`] commits the records by path, and the
+/// person's own edits would go into gp's commit unseen. A write in the
+/// home alone, or a source in no checkout, is never refused.
+fn refuse_dirty(p: &Place, cells: &[String]) -> Result<()> {
+    if p.place == crate::theme_catalogue::PLACE_HOME || cells.is_empty() {
+        return Ok(());
+    }
+    let Ok(root) = crate::git::git(&p.run, &["rev-parse", "--show-toplevel"]) else {
+        return Ok(());
+    };
+    let root = PathBuf::from(root.trim());
+    let mut args = vec![
+        "status".to_owned(),
+        "--porcelain".to_owned(),
+        "--untracked-files=no".to_owned(),
+        "--".to_owned(),
+    ];
+    args.extend(
+        cells
+            .iter()
+            .map(|c| pose::record_path(&p.run, c).to_string_lossy().into_owned()),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = crate::git::git(&root, &args).unwrap_or_default();
+    let dirty: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if dirty.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "nothing was written: {} in {} {} changes of its own not committed, which gp's commit of the records would take in unseen: commit or put back {} first",
+        dirty.join(", "),
+        root.display(),
+        if dirty.len() == 1 { "has" } else { "have" },
+        if dirty.len() == 1 { "it" } else { "them" }
+    )
+}
+
 /// Keeps the home's records of `cells` the same as the source's in what
 /// `set` copies, and lands the records written in the theme's source: a
 /// commit of them by path in the games checkout, or the command that
@@ -2131,6 +2175,9 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let seed = seeded(paths, game, theme, src.as_ref());
             let at_place = place_of(paths, game, theme, src.as_ref(), *write)?;
             let run = at_place.run.clone();
+            if *write {
+                refuse_dirty(&at_place, cells)?;
+            }
             let before = bytes_of(&run, cells);
             // A decision the home's record keeps and the source's does
             // not (taken out of the checkout before it landed, or removed
@@ -2324,6 +2371,16 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let before = bytes_of(&run, &every);
             // What the source does not record, the home may still.
             let also: Vec<&std::path::Path> = at_place.home.iter().map(PathBuf::as_path).collect();
+            if *write {
+                // The records it would fill, held to the checkout first.
+                let would: Vec<String> = pose::recipe_fill_from(&run, &also, false)
+                    .map_err(|e| anyhow!("{e}"))?
+                    .into_iter()
+                    .filter(|f| !f.filled.is_empty())
+                    .map(|f| f.cell)
+                    .collect();
+                refuse_dirty(&at_place, &would)?;
+            }
             let all = pose::recipe_fill_from(&run, &also, *write).map_err(|e| anyhow!("{e}"))?;
             let mut text = fill_text(&all, *write);
             let mut l = Landed::default();
@@ -2447,6 +2504,62 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
 
 #[cfg(test)]
 mod tests {
+    /// GitHub issue 276: a record with the person's uncommitted edits,
+    /// modified or staged, is refused before a write, named; a clean one,
+    /// and a write in the home, pass.
+    #[test]
+    fn a_record_with_uncommitted_edits_is_refused_before_a_write() {
+        use super::*;
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path().canonicalize().unwrap();
+        let run = top.join("agame/themes/alook-src/pose-run");
+        let rec = |c: &str| pose::record_path(&run, c);
+        std::fs::create_dir_all(rec("R01").parent().unwrap()).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        for c in ["R01", "R02", "R03"] {
+            std::fs::write(rec(c), "a").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "records"]);
+        let p = Place {
+            run: run.clone(),
+            home: None,
+            place: crate::theme_catalogue::PLACE_SOURCE,
+            home_only: String::new(),
+        };
+        let all = ["R01".to_owned(), "R02".to_owned(), "R03".to_owned()];
+        assert!(refuse_dirty(&p, &all).is_ok());
+        std::fs::write(rec("R01"), "mine").unwrap();
+        std::fs::write(rec("R02"), "staged").unwrap();
+        git(&["add", "--", rec("R02").to_str().unwrap()]);
+        let e = refuse_dirty(&p, &all).unwrap_err().to_string();
+        assert!(e.contains("R01.toml") && e.contains("R02.toml"), "{e}");
+        assert!(!e.contains("R03"), "{e}");
+        assert!(e.starts_with("nothing was written"), "{e}");
+        assert!(refuse_dirty(&p, &["R03".to_owned()]).is_ok());
+        let home = Place {
+            place: crate::theme_catalogue::PLACE_HOME,
+            ..p
+        };
+        assert!(refuse_dirty(&home, &all).is_ok());
+    }
+
     use super::*;
 
     /// GitHub issue 101: `gp theme pose keep` lists what it would write
