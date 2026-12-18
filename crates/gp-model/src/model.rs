@@ -1883,6 +1883,53 @@ pub struct Present {
     /// again ($CC34).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<Hidden>,
+    /// Feature `present.board.sprites_lag`: how an arcade board's picture
+    /// stands to the model's state, for the levels drawn by the board
+    /// (`levels.*.present.board`). Without it, the board's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<PresentBoard>,
+}
+
+/// How an arcade board's picture stands to the model's state, for every
+/// level the board draws (docs/formats/board-art.md). Presentation only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PresentBoard {
+    /// Feature `present.board.sprites_lag`: the frames the board's sprites
+    /// are behind its state, 0 or 1. A game that copies its objects into
+    /// sprite RAM as a frame starts, before it moves them, shows each
+    /// frame's objects as they stood a frame before while its tile layer
+    /// is the frame's own: 1, the default. 0 for a game that copies them
+    /// after it moves them, so a frame's sprites are its own bodies.
+    #[serde(default = "one_frame")]
+    pub sprites_lag: u32,
+}
+
+impl Default for PresentBoard {
+    fn default() -> Self {
+        Self {
+            sprites_lag: one_frame(),
+        }
+    }
+}
+
+impl PresentBoard {
+    /// Whether the board's sprites are a frame behind its state: the
+    /// model's `present.board.sprites_lag`, or the default (1) when it
+    /// gives none.
+    #[must_use]
+    pub fn sprites_lag_of(model: &Model) -> bool {
+        model
+            .present
+            .as_ref()
+            .and_then(|p| p.board.as_ref())
+            .map_or(one_frame(), |b| b.sprites_lag)
+            > 0
+    }
+}
+
+fn one_frame() -> u32 {
+    1
 }
 
 /// Bodies not drawn while one of the rule states holds and every counter

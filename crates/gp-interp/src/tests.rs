@@ -3537,6 +3537,95 @@ fn a_run_from_a_frame_gives_the_screens_the_original_frame_before_it() {
     }
 }
 
+/// A run stepped up to its start (`from`, no snapshot) translates the
+/// original's frame before itself, and hands it over as a start from a
+/// snapshot does (`frame_before_start`, issue 42): loaded as the start is,
+/// so what the hooks' `loaded` derive is in it, on a copy of the model,
+/// which plays on as it would with no screens asking; and only in the
+/// start's scene (`loaded_frame_before`).
+#[test]
+fn a_run_stepped_to_its_start_hands_over_the_frame_before_loaded_in_its_scene() {
+    let mapping = crate::mapping::Mapping::parse(RAM_MAPPING).unwrap();
+    let opts = crate::lockstep::Options {
+        mode: crate::lockstep::Mode::Free,
+        from: Some(10),
+        ..Default::default()
+    };
+    let deriving = || {
+        let mut rt = load();
+        rt.edit_spec(|s| {
+            let p = s
+                .kinds
+                .iter_mut()
+                .find(|k| k.role == gp_sim::spec::Role::Player)
+                .unwrap();
+            p.ext = Some("derives".into());
+            Ok(())
+        })
+        .unwrap();
+        let mut exts = gp_sim::Exts::new();
+        exts.insert("derives".into(), Box::new(Derives));
+        rt.with_exts(std::sync::Arc::new(exts))
+    };
+    let run = |seen: Option<&mut BeforeSeen>| {
+        let mut model = deriving();
+        let spec = model.spec().clone();
+        let out = crate::lockstep::lockstep_with(
+            &mut AsRam(load()),
+            &mut model,
+            &spec,
+            &mapping,
+            &lockstep_input(),
+            &opts,
+            seen.map(|s| s as &mut dyn crate::lockstep::Screens<AsRam, Interp>),
+        )
+        .unwrap();
+        (out, model.canonical_state())
+    };
+    let mut seen = BeforeSeen {
+        wants: true,
+        got: Vec::new(),
+    };
+    let (out, end) = run(Some(&mut seen));
+    assert_eq!(seen.got.len(), 1, "once, at the start");
+    let spec = deriving().spec().clone();
+    let player = |w: &gp_sim::World| {
+        *w.bodies
+            .iter()
+            .find(|b| spec.kinds[b.kind].role == gp_sim::spec::Role::Player)
+            .unwrap()
+    };
+    let before = player(&seen.got[0]);
+    assert_eq!(
+        before.ext[1],
+        before.ext[0] + 7,
+        "loaded: the hook derived it"
+    );
+    let start = gp_sim::World::from_canonical(&spec, &out.start.unwrap().state).unwrap();
+    assert_ne!(
+        before.x,
+        player(&start).x,
+        "the hero moves on the start frame"
+    );
+    // The model's own run is the same as with no screens.
+    let (plain, plain_end) = run(None);
+    assert_eq!(end, plain_end);
+    assert_eq!(out.frames, plain.frames);
+
+    // Another scene gives none: another level, or a kind of body gone.
+    let model = deriving();
+    let mut m = model.clone();
+    m.load_state(&start.canonical()).unwrap();
+    let w = seen.got[0].clone();
+    assert!(crate::lockstep::loaded_frame_before(&m, &spec, w.clone()).is_some());
+    let mut other = w.clone();
+    other.level += 1;
+    assert!(crate::lockstep::loaded_frame_before(&m, &spec, other).is_none());
+    let mut other = w;
+    other.bodies.iter_mut().for_each(|b| b.alive = false);
+    assert!(crate::lockstep::loaded_frame_before(&m, &spec, other).is_none());
+}
+
 /// A run whose original already stands at its start (a start from the
 /// original's snapshot) never plays the frame before it, so the screens
 /// get the frame before it is told of (`Options::frame_before`): the

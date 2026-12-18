@@ -481,6 +481,12 @@ pub const FEATURES: &[Feature] = &[
         &["levels.*.present.board"],
     ),
     core(
+        "present.board.sprites_lag",
+        "",
+        "The frames an arcade board's sprites are behind its state (1 by default, as a game that copies its objects into sprite RAM before it moves them shows; 0 for one that copies them after)",
+        &["present.board.sprites_lag"],
+    ),
+    core(
         "level.board.looks",
         "",
         "A level drawn by an arcade board with other looks, a screen and colours each, chosen by the model's counters as the frame is drawn",

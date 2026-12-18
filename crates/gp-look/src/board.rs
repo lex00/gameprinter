@@ -53,6 +53,11 @@ pub struct BoardArt {
     /// bytes that draw it there ([`video::sprite_bytes`]). Otherwise they
     /// are the sprite RAM's bytes as they are.
     board_units: bool,
+    /// Whether the board's sprites are a frame behind its state (the
+    /// model's `present.board.sprites_lag`, 1 by default): drawn from the
+    /// frame before's bodies by whoever draws frames in turn
+    /// ([`SpriteLag`]).
+    sprites_lag: bool,
     /// The romset the lift was made from (`source.toml`), None when it
     /// doesn't say: a theme's rooms are built on the sets they name.
     set: Option<String>,
@@ -1188,6 +1193,7 @@ impl BoardArt {
                 .map(|l| (l.spawns.len(), l.drop_removed))
                 .collect(),
             board_units: false,
+            sprites_lag: gp_model::model::PresentBoard::sprites_lag_of(model),
             // The romset the lift is of, as its `source.toml` says; a lift
             // without one (or one the page didn't hand over) says none.
             set: read_file(gp_assets::arcade::SOURCE_FILE)
@@ -1218,6 +1224,14 @@ impl BoardArt {
     #[must_use]
     pub fn board_units(&self) -> bool {
         self.board_units
+    }
+
+    /// Whether the board's sprites are a frame behind its state (the
+    /// model's `present.board.sprites_lag`), so a frame played in turn
+    /// draws its sprites from the frame before's bodies ([`SpriteLag`]).
+    #[must_use]
+    pub fn sprites_lag(&self) -> bool {
+        self.sprites_lag
     }
 
     /// Whether the board draws level `level` (the spec's index).
@@ -1745,13 +1759,18 @@ impl SpriteLag {
     /// The world and shown bodies to draw `w`'s frame with on `art`: `w`
     /// with the frame before's bodies and their `shown`; with no frame
     /// before, `w` as [`BoardArt::own_frame`] gives it; None to draw `w`
-    /// and `shown` as they are.
+    /// and `shown` as they are. A board whose sprites aren't behind its
+    /// state (`present.board.sprites_lag = 0`) draws every frame from its
+    /// own bodies, as [`BoardArt::own_frame`] gives them.
     pub fn lagged(
         &mut self,
         art: &BoardArt,
         w: &World,
         shown: &[bool],
     ) -> Option<(World, Vec<bool>)> {
+        if !art.sprites_lag {
+            return art.own_frame(w).map(|w| (w, shown.to_vec()));
+        }
         let seen = self.now.as_ref().map(|n| n.0);
         if seen != Some(w.frame) {
             let start = self.start.take();
@@ -3278,6 +3297,70 @@ y = 191
         assert!(lag.lagged(&art, &f10, &[false]).is_none());
         let (lw, shown) = lag.lagged(&art, &f11, &[true]).unwrap();
         assert_eq!((lw.bodies[0].x, shown), (f10.bodies[0].x, vec![false]));
+    }
+
+    /// A board whose sprites aren't behind its state (the model's
+    /// `present.board.sprites_lag = 0`) draws every frame played in turn
+    /// from its own bodies, a loaded start told its frame before too; with
+    /// none given, or 1, a frame late (issue #42).
+    #[test]
+    fn a_board_with_no_sprite_lag_draws_each_frames_own_bodies() {
+        let dir = tempfile::tempdir().unwrap();
+        lift(dir.path());
+        let model = Model::parse(MODEL).unwrap();
+        let lifted = gp_interp::Lifted::read_dir(dir.path(), &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let lagged = BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap();
+        assert!(lagged.sprites_lag(), "the default is a frame late");
+        let with = |n: u32| {
+            let text = format!("{MODEL}\n[present.board]\nsprites_lag = {n}\n");
+            let model = Model::parse(&text).unwrap();
+            let said = gp_model::validate::validate(&model);
+            assert!(
+                !said.iter().any(|p| p.path.contains("sprites_lag")
+                    && p.message != "no evidence covers this fact"),
+                "{said:?}"
+            );
+            assert!(model.features_used().contains("present.board.sprites_lag"));
+            BoardArt::load(&model, &spec, dir.path()).unwrap().unwrap()
+        };
+        assert!(with(1).sprites_lag());
+        let two = Model::parse(&format!("{MODEL}\n[present.board]\nsprites_lag = 2\n")).unwrap();
+        assert!(
+            gp_model::validate::validate(&two)
+                .iter()
+                .any(|p| p.path == "present.board.sprites_lag"
+                    && p.message != "no evidence covers this fact"),
+            "0 or 1 frames"
+        );
+        let own = with(0);
+        assert!(!own.sprites_lag());
+        let mut w = World::power_on(&spec);
+        w.bodies.push(gp_sim::world::Body {
+            x: gp_sim::Fx::from_int(53),
+            y: gp_sim::Fx::from_int(191),
+            alive: true,
+            ext: [0, 0x0203, 0, 0],
+            ..Default::default()
+        });
+        let at = |x: i64, frame: u64| {
+            let mut w = w.clone();
+            w.frame = frame;
+            w.bodies[0].x = gp_sim::Fx::from_int(x);
+            w
+        };
+        let (f9, f10, f11) = (at(53, 9), at(93, 10), at(133, 11));
+        let drawn = |art: &BoardArt, lag: &mut SpriteLag, w: &World| {
+            lag.lagged(art, w, &[true])
+                .map_or(w.bodies[0].x, |(l, _)| l.bodies[0].x)
+        };
+        for (art, behind) in [(&lagged, true), (&own, false)] {
+            let mut lag = SpriteLag::default();
+            lag.before_start(f9.bodies.clone(), vec![true]);
+            let want = |before: &World, now: &World| if behind { before } else { now }.bodies[0].x;
+            assert_eq!(drawn(art, &mut lag, &f10), want(&f9, &f10));
+            assert_eq!(drawn(art, &mut lag, &f11), want(&f10, &f11));
+        }
     }
 
     /// A loaded start told its frame before (row

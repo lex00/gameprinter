@@ -5683,6 +5683,17 @@
       "additionalProperties": false,
       "description": "How the game is shown. Presentation only: the simulation never reads\nit, and a theme may replace any of it.",
       "properties": {
+        "board": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PresentBoard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `present.board.sprites_lag`: how an arcade board's picture\nstands to the model's state, for the levels drawn by the board\n(`levels.*.present.board`). Without it, the board's defaults."
+        },
         "cells": {
           "anyOf": [
             {
@@ -5754,6 +5765,20 @@
             }
           ],
           "description": "What plays: music by level and by rule state, sound effects by\nevent. Since core 0.4.3."
+        }
+      },
+      "type": "object"
+    },
+    "PresentBoard": {
+      "additionalProperties": false,
+      "description": "How an arcade board's picture stands to the model's state, for every\nlevel the board draws (docs/formats/board-art.md). Presentation only.",
+      "properties": {
+        "sprites_lag": {
+          "default": 1,
+          "description": "Feature `present.board.sprites_lag`: the frames the board's sprites\nare behind its state, 0 or 1. A game that copies its objects into\nsprite RAM as a frame starts, before it moves them, shows each\nframe's objects as they stood a frame before while its tile layer\nis the frame's own: 1, the default. 0 for a game that copies them\nafter it moves them, so a frame's sprites are its own bodies.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"

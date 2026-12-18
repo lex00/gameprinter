@@ -750,7 +750,10 @@ impl<O: Shows> Screens<O, Model> for Probe {
     }
 
     fn wants_frame_before_start(&self) -> bool {
-        self.art.board_art.is_some()
+        self.art
+            .board_art
+            .as_ref()
+            .is_some_and(gp_look::board::BoardArt::sprites_lag)
     }
 
     fn before_start(&mut self, before: &gp_sim::World) {

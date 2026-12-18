@@ -958,7 +958,19 @@ fn run<O: Runtime, M: QueryValues>(
                     sc.animation(model, &animation_of(original, full)?);
                     // Only the frame right before this one: a start that
                     // came later (`from` not a compared frame) has none.
-                    if let Some((_, w)) = before_start.take().filter(|(f, _)| f + 1 == of) {
+                    // One the run translated itself, stepping up to
+                    // `from`, is the raw translation: it is loaded as
+                    // the start is and kept only in the start's scene, as
+                    // a frame before told of is ([`frame_before_start`]).
+                    let told = opts.frame_before.is_some();
+                    if let Some((_, w)) = before_start.take().filter(|(f, _)| f + 1 == of)
+                        && sc.wants_frame_before_start()
+                        && let Some(w) = if told {
+                            Some(w)
+                        } else {
+                            loaded_frame_before(model, spec, w)
+                        }
+                    {
                         sc.before_start(&w);
                     }
                 }
@@ -1857,6 +1869,27 @@ pub fn frame_before_start<O: Runtime>(
     let at = translated(start, model_frame)?;
     let w = translated(before, model_frame.saturating_sub(1))?;
     same_scene(&w, &at).then_some(w)
+}
+
+/// The original's frame just before a start the run stepped up to,
+/// `before` (its raw translation), as [`frame_before_start`] gives one
+/// for a start from a snapshot: None when it isn't in the scene of the
+/// start `model` was just loaded with ([`same_scene`]), else loaded as
+/// the start is (the hooks' `loaded`, which set what they keep of a body,
+/// such as its sprite RAM entry), on a copy of the model, so the run's
+/// own model is not touched.
+pub(crate) fn loaded_frame_before<M: Runtime>(
+    model: &M,
+    spec: &Spec,
+    before: World,
+) -> Option<World> {
+    let start = World::from_canonical(spec, &model.canonical_state()).ok()?;
+    if !same_scene(&before, &start) {
+        return None;
+    }
+    let mut copy = model.fork();
+    copy.load_state(&before.canonical()).ok()?;
+    World::from_canonical(spec, &copy.canonical_state()).ok()
 }
 
 /// Whether two worlds a frame apart are in one scene: the same level, and

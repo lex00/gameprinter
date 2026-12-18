@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-155 features.
+156 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -72,6 +72,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `sprite.board.poses` |  | A body's poses named in the model, each the picture codes a column of a rows table holds, grouped by its rows and with a toggled code, so a theme kit names each code by its pose | `entities.*.board_sprite.poses` |
 | `sprite.board.figures` |  | A figure the board draws as several sprites, each of its poses the poses of its parts at their places, one of them drawn as another flipped, so a theme kit asks for each pose whole and cuts it into its parts | `entities.*.board_sprite.figures` |
 | `level.board` |  | A level drawn as an arcade board draws its picture: its background tile layer from a whole screen, in the board's colours | `levels.*.present.board` |
+| `present.board.sprites_lag` |  | The frames an arcade board's sprites are behind its state (1 by default, as a game that copies its objects into sprite RAM before it moves them shows; 0 for one that copies them after) | `present.board.sprites_lag` |
 | `level.board.looks` |  | A level drawn by an arcade board with other looks, a screen and colours each, chosen by the model's counters as the frame is drawn | `levels.*.present.board.looks` |
 | `level.board.looks.clear` |  | A look of a level drawn by an arcade board whose tile layer is cleared, as a program clears video RAM for an interlude, with the counters and strings still drawn over it | `levels.*.present.board.looks.clear` |
 | `level.board.looks.sprites_off` |  | A look of a level drawn by an arcade board that draws no sprite, as a program blanks the screen while its objects stay in RAM | `levels.*.present.board.looks.sprites_off` |

@@ -1920,6 +1920,15 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 }
             }
         }
+        // Feature `present.board.sprites_lag`.
+        if let Some(b) = &pr.board
+            && b.sprites_lag > 1
+        {
+            c.add(
+                "present.board.sprites_lag",
+                "the board's sprites are 0 or 1 frames behind its state",
+            );
+        }
         for (i, sc) in pr.screens.iter().enumerate() {
             let at = format!("present.screens[{i}]");
             if let Some(layout) = &sc.layout {
