@@ -481,6 +481,7 @@ pub(crate) fn prepare(paths: &Paths, a: &Start, port: u16) -> Result<(Arc<Server
     server.set = set.clone();
     server.sets = sets;
     if let Some(games) = crate::roms_cmd::games_dir(a.games) {
+        server.games = games.clone();
         let game_dir = games.join(a.game);
         let mut rb = super::review::Rebuild::new(paths, &game_dir, a.game, a.module);
         rb.rom = Some((server.rom.clone(), server.rom_sha.clone()));
@@ -680,6 +681,9 @@ pub(crate) struct Server {
     reload: std::sync::atomic::AtomicBool,
     /// The corpus clips' sprite runs being scanned for the screen page.
     sprite_runs: Arc<super::sprite_runs::SpriteRuns>,
+    /// The games checkout, where the scoreboard's lines are read; empty
+    /// without one.
+    games: PathBuf,
 }
 
 impl Server {
@@ -701,6 +705,7 @@ impl Server {
             sets: Vec::new(),
             reload: std::sync::atomic::AtomicBool::new(false),
             sprite_runs: Arc::default(),
+            games: PathBuf::new(),
         }
     }
 
@@ -1023,6 +1028,12 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
     }
     // RECORD VIDEO's pieces and its end (super::play_video, GitHub issue 257).
     if let Some(r) = super::play_video::route(&s.paths.home, &s.game, req) {
+        return Ok(r);
+    }
+    // The asks, the loop's steps and the scoreboard, which the screen page
+    // asks for at gp serve's addresses: answered here as gp serve answers
+    // them, for the page on its own server (GitHub issue 276).
+    if let Some(r) = crate::serve::page_read(&s.paths, &s.repo, &s.games, s.port, req) {
         return Ok(r);
     }
     match (req.method.as_str(), req.path.as_str()) {
@@ -7417,6 +7428,70 @@ pub(crate) mod tests {
     fn post(srv: &Server, target: &str, body: Value) -> (u16, Value) {
         let (s, _, b) = call(srv, "POST", target, Some(body));
         (s, serde_json::from_str(&b).unwrap_or(json!(b)))
+    }
+
+    /// GitHub issue 276: the page on its own server asks for the asks, the
+    /// loop's steps and the game's scoreboard at gp serve's addresses, and
+    /// each is answered as gp serve answers it.
+    #[test]
+    fn the_own_server_answers_the_asks() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        crate::serve::runner::test_card(
+            d.path(),
+            1,
+            gp_mcp::asks::now_ms() - 1000,
+            "mosshop",
+            "walk",
+            json!({"state": "open", "short": "K7Q2"}),
+        );
+        let (s, body) = get(&srv, "/api/asks");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let card = v["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "ask-1")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(card["short"], "K7Q2", "{card}");
+        assert_eq!(card["row"], "mosshop/walk", "{card}");
+        assert!(card["buttons"].is_array(), "{card}");
+    }
+
+    #[test]
+    fn the_own_server_answers_the_steps() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let (s, body) = get(&srv, "/api/steps");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        for k in ["open", "workers", "workers_kept", "settings", "runner"] {
+            assert!(v.get(k).is_some(), "{k}: {v}");
+        }
+        assert!(v["open"].is_array(), "{v}");
+        assert!(v["runner"]["says"].is_string(), "{v}");
+    }
+
+    #[test]
+    fn the_own_server_answers_the_scoreboard() {
+        let d = tempfile::tempdir().unwrap();
+        let mut srv = server(d.path());
+        let games = d.path().join("games");
+        fs::create_dir_all(games.join("mosshop")).unwrap();
+        fs::write(games.join("mosshop").join(gp_model::MODEL_FILE), "").unwrap();
+        srv.games = games;
+        let (s, body) = get(&srv, "/api/scoreboard/mosshop");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["game"], "mosshop", "{v}");
+        assert!(v["lines"].is_array() && v["done_ms"].is_array(), "{v}");
+        let (s, body) = get(&srv, "/api/scoreboard/nogame");
+        assert_eq!(s, 404, "{body}");
+        assert!(body.contains("no game nogame in the games checkout"), "{body}");
+        // Only the reads: a write to them is not this server's.
+        let (s, _) = post(&srv, "/api/steps/s1/wrong", json!({"why": "x"}));
+        assert_eq!(s, 404);
     }
 
     fn log(frames: &[&str]) -> String {

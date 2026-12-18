@@ -346,6 +346,43 @@ impl Ctx {
     }
 }
 
+/// The reads the screen page asks gp serve for, answered by `gp mechanic
+/// start --own-server` the same way: the asks (`GET /api/asks`), the
+/// loop's steps (`GET /api/steps`) and a game's scoreboard (`GET
+/// /api/scoreboard/GAME`), from this gp's own handlers on the home and the
+/// games checkout `games`. None for any other request (GitHub issue 276).
+pub(crate) fn page_read(
+    paths: &Paths,
+    repo: &Path,
+    games: &Path,
+    port: u16,
+    req: &Request,
+) -> Option<Response> {
+    const READS: [&str; 3] = ["/api/asks", "/api/steps", "/api/scoreboard/{game}"];
+    if req.method != "GET" && req.method != "HEAD" {
+        return None;
+    }
+    let route = asks::routes()
+        .into_iter()
+        .chain(steps::routes())
+        .filter(|r| READS.contains(&r.path))
+        .find_map(|r| matches(r.path, &req.path).map(|p| (r, p)));
+    let (route, params) = route?;
+    let ctx = Ctx {
+        paths: paths.clone(),
+        repo: repo.to_path_buf(),
+        editor: None,
+        games: games.to_path_buf(),
+        modules: HashMap::new(),
+        routes: Vec::new(),
+        port,
+    };
+    Some(match (route.handler)(&ctx, req, &params) {
+        Ok(r) => r,
+        Err(f) => Response::error(f.status, &f.message),
+    })
+}
+
 /// The gameprinter checkout: the working folder or one above it that holds
 /// `editor/` and `scripts/web/`, else the checkout gp was built from, else
 /// the files a released gp carries. With none of them, the working folder.

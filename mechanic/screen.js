@@ -1569,6 +1569,15 @@ function drawReview(lines) {
   }
 }
 
+/** At ?review=LEVEL with no scoreboard to read: the review says why. */
+function reviewCannot(why) {
+  if (review.level === null) return;
+  $("review").hidden = false;
+  $("review-head").textContent = `LEVEL ${review.level}: NO REVIEW`;
+  $("review-clips").replaceChildren(el("li", "", `The level's clips come from the scoreboard, and ${why}.`));
+  review.key = "";
+}
+
 /** The level's clips, the one shown marked, each with what differs. */
 function drawReviewClips() {
   if (review.level === null) return;
@@ -3577,12 +3586,15 @@ async function refreshScoreboard() {
   const game = session?.game ?? URL_GAME;
   if (!game) return;
   let v = null;
+  let why = null;
   try {
     const r = await fetch(`/api/scoreboard/${encodeURIComponent(game)}`);
     if (r.ok) v = await r.json();
-  } catch (e) { /* the next look */ }
+    else why = `the server answered ${r.status} for the scoreboard: ${(await r.text()).slice(0, 200)}`;
+  } catch (e) { why = `the scoreboard couldn't be asked for: ${e.message ?? e}`; }
   const lines = v?.lines ?? [];
   if (v) { board = v; drawProgress(); drawAgentsHead(); drawReview(lines); }
+  else if (why) reviewCannot(why);
   const key = JSON.stringify([v?.error ?? null, lines, v?.held_out ?? [], v?.playable ?? null]);
   if (key === scoreDrawn) return;
   scoreDrawn = key;
