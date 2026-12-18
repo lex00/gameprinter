@@ -2043,6 +2043,11 @@ pub struct Entry {
     pub provider: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unit: String,
+    /// The seed the call sent, on its `submitted` line (GitHub issue
+    /// 287): a run that takes up the task later gives its candidate this
+    /// seed, not one it picked itself. A line from before has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 }
 
 /// The service a ledger line's call went to when the line says none.
@@ -2067,6 +2072,8 @@ pub(crate) fn unmade_line(run: &Path, call: &str, u: &gp_mcp::pose::Unmade) {
 #[derive(Debug, Clone, Default)]
 struct Attempt {
     task: Option<String>,
+    /// The seed its `submitted` line says it sent.
+    seed: Option<u64>,
     est: u32,
     status: Option<String>,
     credits: Option<u32>,
@@ -2196,7 +2203,10 @@ impl Ledger {
         let before = a.held();
         match e.event.as_str() {
             "submitting" => a.est = e.credits_est,
-            "submitted" => a.task.clone_from(&e.task),
+            "submitted" => {
+                a.task.clone_from(&e.task);
+                a.seed = e.seed;
+            }
             "rejected" => a.rejected = true,
             "ended" => {
                 a.status.clone_from(&e.status);
@@ -2396,6 +2406,11 @@ pub struct Pass {
     /// and 177).
     #[serde(skip)]
     pub made: BTreeMap<String, (String, String, u32)>,
+    /// The seed each call the ledger had submitted already (taken up, not
+    /// sent again) was sent with, by its id: None for a line that kept
+    /// none (GitHub issue 287).
+    #[serde(skip)]
+    pub sent_seeds: BTreeMap<String, Option<u64>>,
 }
 
 struct Live {
@@ -2587,6 +2602,12 @@ impl Runner<'_> {
             next_attempt.insert(i, next);
             match st {
                 State::Done if !again.contains(&c.id) => {
+                    let seed = self
+                        .ledger
+                        .attempts(key)
+                        .and_then(|a| a.values().rev().find(|x| x.task.is_some()))
+                        .and_then(|x| x.seed);
+                    out.sent_seeds.insert(c.id.clone(), seed);
                     self.results.insert(c.id.clone(), c.out.clone());
                     if let Some(t) = self
                         .ledger
@@ -2598,6 +2619,12 @@ impl Runner<'_> {
                     finished.insert(c.id.clone());
                 }
                 State::Live(t, attempt) if !again.contains(&c.id) => {
+                    let seed = self
+                        .ledger
+                        .attempts(key)
+                        .and_then(|a| a.get(&attempt))
+                        .and_then(|x| x.seed);
+                    out.sent_seeds.insert(c.id.clone(), seed);
                     self.say(format!("{}: continuing task {t}", c.id));
                     live.push(Live {
                         call: i,
@@ -2680,6 +2707,7 @@ impl Runner<'_> {
                         refusals = 0;
                         let mut e = self.entry(c, &key, attempt, "submitted");
                         e.task = Some(task.clone());
+                        e.seed = c.seed.filter(|_| seeded(&c.model));
                         self.ledger.write(e)?;
                         self.say(format!(
                             "{}: task {task} on {} ({} credits; {} of {} spent or held)",
@@ -5380,6 +5408,13 @@ fn paid_run_locked(
         log: Vec::new(),
     };
     let first = runner.pass(&calls, again)?;
+    // A call taken up from the ledger was sent before, with the seed its
+    // submitted line kept: the seed picked above was never sent.
+    for c in &mut calls {
+        if let Some(seed) = first.sent_seeds.get(&c.id) {
+            c.seed = *seed;
+        }
+    }
     // Each enhanced frame against its piece: the new figure has to keep
     // the original's outline, since the game lays other pictures (a
     // glass, a hand, the counter) against it.
@@ -8213,6 +8248,102 @@ mod tests {
         let now = Rgba::load(&out).unwrap();
         assert_eq!(now.get(6, 6), [255, 0, 0, 255], "the art is the palette's");
         assert_eq!(now.get(0, 0), [255, 0, 255, 255], "the ground stays");
+    }
+
+    /// GitHub issue 287: a call the ledger holds as submitted is taken up,
+    /// not sent again, and its candidate keeps the seed its submitted line
+    /// says was sent; an older line that kept no seed gives the candidate
+    /// none, never the seed this run picked and didn't send.
+    #[test]
+    fn a_call_taken_up_from_the_ledger_keeps_the_seed_it_was_sent_with() {
+        fn resumed(kept: Option<u64>) -> (Option<String>, usize) {
+            let game = tempfile::tempdir().unwrap();
+            let sheets = manifest_dir();
+            let home = tempfile::tempdir().unwrap();
+            let run_dir = home.path().join("run");
+            fs::create_dir_all(run_dir.join("pieces")).unwrap();
+            let (api, said) = fake_runway();
+            #[derive(clap::Parser)]
+            struct Cli {
+                #[command(flatten)]
+                a: GenerateArgs,
+            }
+            let mut a = <Cli as clap::Parser>::parse_from([
+                "gp",
+                game.path().to_str().unwrap(),
+                "--style",
+                "paper",
+                "--enhance",
+                "--no-fit",
+                "--yes",
+            ])
+            .a;
+            a.api.clone_from(&api);
+            a.poll_ms = 1;
+            a.concurrency = 1;
+            let pf = run_dir.join("pieces").join("R01.png");
+            fs::write(&pf, Rgba::new(8, 8).png()).unwrap();
+            let call = Call {
+                id: "enhance:R01".into(),
+                kind: "cell".into(),
+                model: "gen4_image".into(),
+                ratio: "1024:1024".into(),
+                quality: None,
+                background: None,
+                prompt: "Redraw @orig.".into(),
+                seed: None,
+                refs: vec![("orig".into(), Source::File(pf.clone()))],
+                out: run_dir.join("R01.enhanced.png"),
+                paste: None,
+                credits: 2,
+                slots: Vec::new(),
+                cells: vec!["R01".into()],
+            };
+            // The run before was cut off with the call submitted.
+            let key = format!("{}@{}", call.id, call.hash(&BTreeMap::new()));
+            let mut ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+            let line = |event: &str| Entry {
+                event: event.into(),
+                call: call.id.clone(),
+                key: key.clone(),
+                model: call.model.clone(),
+                credits_est: 2,
+                ..Default::default()
+            };
+            ledger.record(line("submitting")).unwrap();
+            ledger
+                .record(Entry {
+                    task: Some("t9".into()),
+                    seed: kept,
+                    ..line("submitted")
+                })
+                .unwrap();
+            let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+            let client = Client::new(&api, rw::Key::new("test-key-12345", "the test").unwrap());
+            let manifest = Manifest::read(sheets.path(), "high").unwrap();
+            let o = paid_run(
+                &a,
+                game.path(),
+                &run_dir,
+                sheets.path(),
+                &manifest,
+                vec![call],
+                ledger,
+                10,
+                "",
+                2,
+                &BTreeSet::new(),
+                &client,
+            )
+            .unwrap();
+            let made = gp_mcp::pose::candidates(&run_dir, "R01");
+            assert_eq!(made.len(), 1, "{}", o.text);
+            assert_eq!(made[0].task, "t9");
+            let posts = said.try_iter().filter(|l| l.starts_with("POST")).count();
+            (made[0].settings.get("seed").cloned(), posts)
+        }
+        assert_eq!(resumed(Some(4242)), (Some("4242".to_owned()), 0));
+        assert_eq!(resumed(None), (None, 0));
     }
 
     /// GitHub issue 114: a pose's candidate made by a paid run keeps what
