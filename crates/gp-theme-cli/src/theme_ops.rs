@@ -2675,7 +2675,7 @@ mod tests {
             [4, 4],
             &[Shape::RoundedRect {
                 at: [0, 0, 4, 4],
-                radius: 1,
+                radius: 2,
                 color: RED.into(),
             }],
         )
