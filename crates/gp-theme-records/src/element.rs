@@ -3,7 +3,7 @@
 //! "Elements"; docs/formats/element.md; GitHub issue 101).
 //!
 //! One file an element, `GAME/themes/NAME-src/elements/ID.toml`, format
-//! `gp-element 1`: where its pixels came from (`[source]`, one of four
+//! `gp-element 2` (the picture record, [`crate::picture`]): where its pixels came from (`[source]`, one of four
 //! kinds), the steps that turn them into the theme's files (`[[step]]`, a
 //! closed set, one of which runs a kept script), the files it writes with
 //! their sha256 (`[[output]]`), the approval, and for an adopted record
@@ -20,10 +20,12 @@ use serde::{Deserialize, Serialize};
 
 use gp_theme::record_format::{self, Kind};
 
-use crate::layers::LayerVersion;
+use crate::pose::LayerVersion;
 
-/// The record format this reads and writes, the file's first line.
-pub const FORMAT: &str = "gp-element 1";
+/// The record format this writes, the file's first line: version 2 is the
+/// one picture record ([`crate::picture`]; GitHub issue 206), and version 1,
+/// this record as it was before, still reads.
+pub const FORMAT: &str = "gp-element 2";
 /// What a field says when nothing recorded it. A field is never left out.
 pub const UNKNOWN: &str = "unknown";
 /// The picture an output or a step takes when it is the source's own.
@@ -1037,7 +1039,8 @@ pub fn id_ok(id: &str) -> bool {
 /// the fields' fixed order. Reading that text and writing it again gives
 /// the same bytes.
 pub fn to_text(r: &Record) -> Result<String, String> {
-    let body = toml::to_string(r).map_err(|e| format!("{}: {e}", r.id))?;
+    let p = crate::picture::Picture::from_element(r);
+    let body = toml::to_string(&p).map_err(|e| format!("{}: {e}", r.id))?;
     Ok(format!("format = \"{FORMAT}\"\n{body}"))
 }
 
@@ -1046,7 +1049,15 @@ pub fn to_text(r: &Record) -> Result<String, String> {
 /// line this gp does not read; a record with none is version 1
 /// (gp_theme::record_format).
 pub fn from_text(text: &str) -> Result<Record, String> {
-    record_format::read_toml(Kind::Element, text)
+    let (n, t) = record_format::toml_table(Kind::Element, text)?;
+    if n == 1 {
+        return t
+            .try_into::<Record>()
+            .map_err(|e| e.to_string().trim_end().to_owned());
+    }
+    t.try_into::<crate::picture::Picture>()
+        .map_err(|e| e.to_string().trim_end().to_owned())?
+        .element()
 }
 
 /// A record's text with a `[kept]` table added at its end, where the
@@ -1873,8 +1884,7 @@ pub fn add_candidate(
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
     let line = record_format::json_line(Kind::ElementCandidate, &c)?;
-    gp_evidence::jsonl::append(&f, &line)
-        .map_err(|e| format!("writing {}: {e}", f.display()))?;
+    gp_evidence::jsonl::append(&f, &line).map_err(|e| format!("writing {}: {e}", f.display()))?;
     Ok(c)
 }
 
@@ -2209,7 +2219,7 @@ mod tests {
             assert_eq!(problems(r), Vec::<String>::new(), "{}", r.id);
             let text = to_text(r).unwrap();
             assert!(
-                text.starts_with("format = \"gp-element 1\"\nid = "),
+                text.starts_with("format = \"gp-element 2\"\nid = "),
                 "{text}"
             );
             let back = from_text(&text).unwrap();
@@ -2800,7 +2810,7 @@ color = \"ffffff\"
             "{}",
             err("id = \"x\"\n")
         );
-        let other = good.replace("gp-element 1", "gp-element 9");
+        let other = good.replace("gp-element 2", "gp-element 9");
         assert!(err(&other).contains("gp-element 9"), "{}", err(&other));
         let extra = good.replace("id = \"door\"", "id = \"door\"\ncolour = \"red\"");
         assert!(err(&extra).contains("colour"), "{}", err(&extra));

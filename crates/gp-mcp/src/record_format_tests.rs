@@ -22,7 +22,8 @@ fn a_pose_record_is_written_with_its_line_and_an_old_one_still_reads() {
     };
     pose::write(run, &r).unwrap();
     let text = fs::read_to_string(pose::record_path(run, "R01")).unwrap();
-    assert!(text.starts_with("format = \"gp-pose 1\"\n"), "{text}");
+    // Written as the picture record (GitHub issue 206).
+    assert!(text.starts_with("format = \"gp-pose 2\"\n"), "{text}");
     assert_eq!(pose::read(run, "R01").unwrap(), r);
     // One written before the line.
     fs::write(
@@ -40,7 +41,7 @@ fn a_pose_record_of_an_unknown_version_is_not_read() {
     fs::create_dir_all(run.join("poses")).unwrap();
     fs::write(
         pose::record_path(run, "R01"),
-        "format = \"gp-pose 2\"\ncell = \"R01\"\napproved = true\n",
+        "format = \"gp-pose 3\"\ncell = \"R01\"\napproved = true\n",
     )
     .unwrap();
     assert_eq!(pose::read(run, "R01"), None);

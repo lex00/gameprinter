@@ -140,10 +140,11 @@ pub(crate) struct Drawn {
 /// The pictures a cell is drawn with, from the run's sheets: its
 /// `pictures` and its parts' pictures, each once.
 pub(crate) fn pictures_of(run: &Path, cell: &str) -> Vec<String> {
-    let sheets: Value = std::fs::read_to_string(pose::real(&run.join("sheets/sheets.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let sheets: Value =
+        gp_theme_records::sheets::read_text(&pose::real(&run.join("sheets/sheets.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
     let mut out: Vec<String> = Vec::new();
     for c in sheets["sheets"]
         .as_array()
@@ -1116,7 +1117,7 @@ mod tests {
         assert_eq!(pose::candidates(&m.run, "Y01"), cands);
         let text = std::fs::read_to_string(pose::record_path(&m.run, "Y01")).unwrap();
         assert!(
-            text.contains("approved = false") && text.contains("[unapproved]"),
+            !text.contains("[approved]") && text.contains("[unapproved]"),
             "{text}"
         );
         let v = theme_verdicts::read(&m.run);

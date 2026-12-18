@@ -335,7 +335,11 @@ fn cells_of(run: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-        .filter_map(|e| toml::from_str::<pose::Record>(&fs::read_to_string(e.path()).ok()?).ok())
+        .filter_map(|e| {
+            gp_theme_records::picture::read_pose(&fs::read_to_string(e.path()).ok()?)
+                .ok()
+                .flatten()
+        })
         .map(|r| r.cell)
         .filter(|c| !c.is_empty())
         .collect();
@@ -348,7 +352,8 @@ fn cells_of(run: &Path) -> Vec<String> {
 fn sheet_cells(run: &Path) -> Result<BTreeMap<String, Cell>, String> {
     let f = gp_mcp::pose::real(&run.join("sheets").join("sheets.json"));
     let v: Value = serde_json::from_str(
-        &fs::read_to_string(&f).map_err(|_| format!("{} is not there", f.display()))?,
+        &gp_theme_records::sheets::read_text(&f)
+            .map_err(|_| format!("{} is not there", f.display()))?,
     )
     .map_err(|e| format!("{}: {e}", f.display()))?;
     let mut out = BTreeMap::new();

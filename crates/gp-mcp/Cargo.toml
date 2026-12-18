@@ -23,6 +23,7 @@ gp-sim = { version = "0.1.0", path = "../gp-sim" }
 gp-sound = { version = "0.1.0", path = "../gp-sound", features = ["schema"] }
 gp-sound-bank = { version = "0.1.0", path = "../gp-sound-bank" }
 gp-theme = { version = "0.1.0", path = "../gp-theme" }
+gp-theme-records = { version = "0.1.0", path = "../gp-theme-records" }
 png = "=0.18.1"
 # The official Rust MCP SDK (modelcontextprotocol/rust-sdk), server side
 # and stdio only: no HTTP, auth or macros (docs/mcp.md).

@@ -332,7 +332,7 @@ fn larger_sheets_of(
 ) -> Result<(String, BTreeMap<String, u32>)> {
     let f = pose::real(&run.join("sheets").join(crate::theme_sheet::SHEETS_FILE));
     let mut v: Value = serde_json::from_str(
-        &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
+        &gp_theme_records::sheets::read_text(&f).map_err(|e| anyhow::anyhow!("reading {e}"))?,
     )
     .with_context(|| format!("{}", f.display()))?;
     let mut times = BTreeMap::new();

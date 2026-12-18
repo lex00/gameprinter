@@ -25,7 +25,7 @@ pub mod critic;
 pub mod edit;
 pub mod edit_log;
 pub mod editor_trip;
-pub mod element;
+pub use gp_theme_records::element;
 pub mod elicit;
 pub mod exchange;
 pub mod follow;

@@ -314,7 +314,7 @@ impl Manifest {
     pub fn load(dir: &Path) -> Result<Self> {
         let f = gp_mcp::pose::real(&dir.join(SHEETS_FILE));
         let m: Self = serde_json::from_str(
-            &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
+            &gp_theme_records::sheets::read_text(&f).map_err(|e| anyhow::anyhow!("reading {e}"))?,
         )
         .with_context(|| format!("{}", f.display()))?;
         if m.format != SHEETS_FORMAT {
@@ -1083,7 +1083,12 @@ pub(crate) fn refresh_parts(
     }
     // The file as it is, but for the changed cells' parts and keep boxes.
     let f = gp_mcp::pose::real(&sheets.join(SHEETS_FILE));
-    let mut v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f)?)?;
+    // Where the cells are the pictures' `[draws]` (GitHub issue 206), each
+    // changed cell is written into its picture, and the file stays.
+    let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f)?)?;
+    let in_draws = gp_theme_records::sheets::cells_from_draws(&raw);
+    let mut v: serde_json::Value =
+        gp_theme_records::sheets::read(&f).map_err(|e| anyhow::anyhow!(e))?;
     for (si, ci, fig, keep) in &changed {
         let Some(cell) = v["sheets"][*si]["cells"][*ci].as_object_mut() else {
             bail!("{}: sheet {si} cell {ci} is not a cell", f.display());
@@ -1098,8 +1103,18 @@ pub(crate) fn refresh_parts(
             Some(k) => cell.insert("keep".into(), json!(k)),
             None => cell.remove("keep"),
         };
+        if in_draws {
+            let sheet = v["sheets"][*si]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            gp_theme_records::sheets::set_cell(&f, &sheet, &v["sheets"][*si]["cells"][*ci])
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
     }
-    fs::write(&f, serde_json::to_string_pretty(&v)?)?;
+    if !in_draws {
+        fs::write(&f, serde_json::to_string_pretty(&v)?)?;
+    }
     for name in &names {
         let safe = gp_mcp::pose::safe(name);
         for old in [

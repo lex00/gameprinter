@@ -44,11 +44,13 @@ pub enum Kind {
     Card,
     /// A row of a game's quest log, `$GP_HOME/mechanics/GAME/queue.json`.
     Row,
+    /// A theme's own settings, `THEME-src/theme.toml`.
+    Theme,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Pose,
         Kind::PoseCandidate,
         Kind::Element,
@@ -58,6 +60,7 @@ impl Kind {
         Kind::Room,
         Kind::Card,
         Kind::Row,
+        Kind::Theme,
     ];
 
     /// The kind's name, the format line's first word.
@@ -72,12 +75,19 @@ impl Kind {
             Kind::Room => "gp-room",
             Kind::Card => "gp-card",
             Kind::Row => "gp-row",
+            Kind::Theme => "gp-theme",
         }
     }
 
-    /// The version this gp writes, the newest it reads.
+    /// The version this gp writes, the newest it reads. Version 2 of a
+    /// pose's and an element's record is the one picture record
+    /// (gp-theme-records' `picture`; GitHub issue 206), the same type for
+    /// both; `gp theme migrate` rewrites a version 1 record to it.
     pub fn current(self) -> u32 {
-        1
+        match self {
+            Kind::Pose | Kind::Element => 2,
+            _ => 1,
+        }
     }
 
     /// The kind a name is, when it is one.
@@ -85,9 +95,14 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// The format line's value this gp writes: `gp-pose 1`.
+    /// The format line's value this gp writes: `gp-pose 2`.
     pub fn line(self) -> String {
-        format!("{} {}", self.name(), self.current())
+        self.line_of(self.current())
+    }
+
+    /// The format line's value of version `n`: `gp-pose 1`.
+    pub fn line_of(self, n: u32) -> String {
+        format!("{} {n}", self.name())
     }
 
     /// Whether a record of the kind is a file of lines, one record a line.
@@ -182,8 +197,32 @@ pub fn read_toml<T: DeserializeOwned>(kind: Kind, text: &str) -> Result<T, Strin
 
 /// A record's text as TOML: the format line, then the record.
 pub fn toml_text<T: Serialize>(kind: Kind, r: &T) -> Result<String, String> {
+    toml_text_of(kind, kind.current(), r)
+}
+
+/// A record's text as TOML at version `n` of its kind: the format line,
+/// then the record. For a writer that keeps an older version of a record
+/// it can't yet write as the current one.
+pub fn toml_text_of<T: Serialize>(kind: Kind, n: u32, r: &T) -> Result<String, String> {
     let body = toml::to_string(r).map_err(|e| e.to_string())?;
-    Ok(format!("{KEY} = \"{}\"\n{body}", kind.line()))
+    Ok(format!("{KEY} = \"{}\"\n{body}", kind.line_of(n)))
+}
+
+/// A TOML record's text as its version and its table with the format line
+/// taken out: for a reader that reads each version as its own type.
+pub fn toml_table(kind: Kind, text: &str) -> Result<(u32, toml::Table), String> {
+    let mut t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+    let n = match t.remove(KEY) {
+        None => version(kind, None)?,
+        Some(toml::Value::String(f)) => version(kind, Some(&f))?,
+        Some(other) => {
+            return Err(format!(
+                "its format is {other}, not a string `KIND N`; this gp reads {}",
+                kind.line()
+            ));
+        }
+    };
+    Ok((n, t))
 }
 
 /// A JSON record (or one line of a file of them) read as `T`, its format
@@ -217,7 +256,9 @@ fn with_json_format(kind: Kind, line: &str) -> String {
 /// The kind of a record file by where it is in a game's or a theme's
 /// folder (`path` relative to it, or whole): a pose's record or
 /// candidates in a `poses` folder, an element's record or candidates in an
-/// `elements` folder, and a ledger (`ledger.jsonl`, `ledger-*.jsonl`).
+/// `elements` folder, an actor's record in an `actors` folder, a theme's
+/// settings (`theme.toml` in a `-src` folder), and a ledger
+/// (`ledger.jsonl`, `ledger-*.jsonl`).
 /// None for any other file.
 pub fn kind_of(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_str()?;
@@ -236,6 +277,8 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "poses" if record => Some(Kind::Pose),
         "elements" if cand => Some(Kind::ElementCandidate),
         "elements" if record => Some(Kind::Element),
+        "actors" if record => Some(Kind::Actor),
+        p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),
         _ => None,
     }
 }
@@ -316,8 +359,9 @@ fn toml_format(text: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// A record file's text taken one version on: today, from version 1 with
-/// no line to version 1 with it. Every record with no format line gets
+/// A record file's text given its format line: from version 1 with no
+/// line to version 1 with it (a later version's rewrite, such as a pose's
+/// or an element's record to the picture record, is gp-theme-records'). Every record with no format line gets
 /// this gp's, as the first line of a TOML record and the first field of a
 /// JSON one, and no other byte changes. None when nothing changes. A
 /// record this gp refuses is an error naming it, and nothing is changed.
@@ -339,7 +383,7 @@ pub fn migrate_text(kind: Kind, text: &str) -> Result<Option<String>, String> {
             let at = text.len() - text.trim_start().len();
             let (lead, body) = text.split_at(at);
             let rest = &body[1..];
-            let field = format!("\"{KEY}\": \"{}\"", kind.line());
+            let field = format!("\"{KEY}\": \"{}\"", kind.line_of(1));
             let sep = if rest.trim_start().starts_with('}') {
                 ""
             } else {
@@ -354,7 +398,7 @@ pub fn migrate_text(kind: Kind, text: &str) -> Result<Option<String>, String> {
                 _ => format!("{lead}{{{field}{sep}{rest}"),
             }));
         }
-        return Ok(Some(format!("{KEY} = \"{}\"\n{text}", kind.line())));
+        return Ok(Some(format!("{KEY} = \"{}\"\n{text}", kind.line_of(1))));
     }
     let mut out = String::with_capacity(text.len() + found.missing.len() * 32);
     for (i, l) in text.split_inclusive('\n').enumerate() {
@@ -434,7 +478,10 @@ mod tests {
             round: 3,
         };
         let t = toml_text(Kind::Pose, &m).unwrap();
-        assert!(t.starts_with("format = \"gp-pose 1\"\n"), "{t}");
+        assert!(t.starts_with("format = \"gp-pose 2\"\n"), "{t}");
+        let one = toml_text_of(Kind::Pose, 1, &m).unwrap();
+        assert!(one.starts_with("format = \"gp-pose 1\"\n"), "{one}");
+        assert_eq!(toml_table(Kind::Pose, &one).unwrap().0, 1);
         assert_eq!(read_toml::<Made>(Kind::Pose, &t).unwrap(), m);
         let j = json_line(Kind::PoseCandidate, &m).unwrap();
         assert!(j.starts_with(r#"{"format":"gp-pose-candidate 1","#), "{j}");
@@ -478,8 +525,8 @@ mod tests {
             e.starts_with("line 2:") && e.contains("\"gp-ledger 9\""),
             "{e}"
         );
-        let e = migrate_text(Kind::Element, "format = \"gp-element 2\"\nid = \"x\"\n").unwrap_err();
-        assert!(e.contains("\"gp-element 2\""), "{e}");
+        let e = migrate_text(Kind::Element, "format = \"gp-element 3\"\nid = \"x\"\n").unwrap_err();
+        assert!(e.contains("\"gp-element 3\""), "{e}");
     }
 
     #[test]

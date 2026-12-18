@@ -127,7 +127,8 @@ fn name_of(pose: &str) -> Option<(&str, &str)> {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn plan(run: &Path, ctx: &BankCtx, most: &BTreeMap<String, u8>) -> Result<Plan> {
     let file = gp_mcp::pose::real(&run.join("sheets").join(SHEETS_FILE));
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    let text =
+        gp_theme_records::sheets::read_text(&file).map_err(|e| anyhow::anyhow!("reading {e}"))?;
     let mut v: Value =
         serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
     let Some(banks) = ctx.banks.as_ref() else {
@@ -444,7 +445,7 @@ pub(crate) fn write(run: &Path, plan: &Plan) -> Result<()> {
         }
     }
     let f = gp_mcp::pose::real(&sheets.join(SHEETS_FILE));
-    fs::write(&f, text).with_context(|| format!("writing {}", f.display()))?;
+    gp_theme_records::sheets::write_text(&f, &text).map_err(|e| anyhow::anyhow!(e))?;
     for m in plan.moved.iter().filter(|m| m.recut) {
         let safe = gp_mcp::pose::safe(&m.cell);
         for old in [

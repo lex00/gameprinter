@@ -1,8 +1,10 @@
 # Element records (`gp-element 1`)
 
+Version 2 of an element's record is the one [picture record](picture.md) (GitHub issue 206): the same tables as below, with the format line `gp-element 2`. A version 1 record still reads, and `gp theme migrate` rewrites it.
+
 An element is one picture of a theme that is not a pose's, or one group of pictures made together: a wall, a lamp, a row of floor tiles, a flat swatch. Its record says where its pixels came from, the steps that turn them into the theme's files, and each file's sha256, so the picture can be made again later or, where it can't, so the record says that plainly ([the theme kit](../theme-kit.md#elements), GitHub issue 101). A pose's picture has the pose's own record and recipe instead ([An approved pose's recipe](../theme-kit.md#an-approved-poses-recipe)).
 
-The Rust types in `crates/gp-mcp/src/element.rs` are the definition. `gp theme element check`, `show`, `adopt`, `keep`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`), and `original` cuts the game's own picture of an output (`crates/gp-cli/src/theme_element_original.rs`; "An output's original", below). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
+The Rust types in `crates/gp-theme-records/src/element.rs` are the definition (version 2 is written as `crates/gp-theme-records/src/picture.rs`). `gp theme element check`, `show`, `adopt`, `keep`, `build` and `new` read and write it (`crates/gp-cli/src/theme_element.rs`), and `generate`, `candidates` and `approve` make a prompt record's picture on a model and take it into the theme (`crates/gp-cli/src/theme_element_item.rs`), and `original` cuts the game's own picture of an output (`crates/gp-cli/src/theme_element_original.rs`; "An output's original", below). `build` and `check` run a record: its steps are functions in `crates/gp-cli/src/theme_ops.rs`, and a script step is run by `crates/gp-cli/src/theme_script.rs`, only when the command is given `--run-scripts`.
 
 ## Where it lives
 

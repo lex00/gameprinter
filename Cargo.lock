@@ -1145,6 +1145,7 @@ dependencies = [
  "gp-sound-bank",
  "gp-sprites",
  "gp-theme",
+ "gp-theme-records",
  "gp-track",
  "gp-validate",
  "gp-web-lift",
@@ -1393,6 +1394,7 @@ dependencies = [
  "gp-sound",
  "gp-sound-bank",
  "gp-theme",
+ "gp-theme-records",
  "png",
  "rmcp",
  "schemars",
@@ -1557,6 +1559,19 @@ dependencies = [
  "gp-sound",
  "png",
  "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "gp-theme-records"
+version = "0.1.0"
+dependencies = [
+ "gp-evidence",
+ "gp-theme",
  "serde",
  "serde_json",
  "sha2 0.11.1",

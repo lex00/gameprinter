@@ -4243,7 +4243,7 @@ mod tests {
             &p,
         )
         .unwrap();
-        assert!(s.text.starts_with("cup: adopted source, no steps, 1 output\n\nformat = \"gp-element 1\"\nid = \"cup\"\n"), "{}", s.text);
+        assert!(s.text.starts_with("cup: adopted source, no steps, 1 output\n\nformat = \"gp-element 2\"\nid = \"cup\"\n"), "{}", s.text);
         assert!(s.text.contains("why = \"lost\""), "{}", s.text);
         assert_eq!(s.json["record"]["output"][0]["file"], "art/cup.png");
         let none = ElementCmd::Show {

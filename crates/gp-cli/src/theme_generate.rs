@@ -1174,7 +1174,7 @@ impl Manifest {
     pub fn read(dir: &Path, quality: &str) -> Result<Self> {
         let file = gp_mcp::pose::real(&dir.join("sheets.json"));
         let v: Value = serde_json::from_str(
-            &fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?,
+            &gp_theme_records::sheets::read_text(&file).map_err(|e| anyhow!("reading {e}"))?,
         )
         .with_context(|| format!("{}", file.display()))?;
         let format = v["format"].as_str().unwrap_or("");

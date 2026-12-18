@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::pose;
 
+pub use gp_theme_records::pose::{LayerVersion, PoseLayers};
+
 /// The parts of a composed prompt, in the order a theme sends them unless
 /// its file says another.
 pub const SLOTS: [&str; 11] = [
@@ -222,32 +224,6 @@ pub struct Layers {
     pub theme: Theme,
     pub scenes: BTreeMap<String, Scene>,
     pub characters: BTreeMap<String, Words>,
-}
-
-/// A pose's own part of its prompt, `[layers]` in its record.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PoseLayers {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub scene: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub character: String,
-    /// The pose sentence.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub pose: String,
-    /// The pose's own additions, sent last.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub extra: String,
-    /// The thing in this pose that the game draws itself (its glass):
-    /// with a name, the pose sends the theme's `game_draws` words about it;
-    /// empty, that part is not sent.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub game_draws: String,
-    /// Shared parts this pose doesn't send.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub off: Vec<String>,
-    /// Shared parts this pose words for itself, by slot.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub replace: BTreeMap<String, String>,
 }
 
 /// One part of a composed prompt.
@@ -951,15 +927,6 @@ pub fn holds(p: &PoseLayers, key: &str, sent: &[String]) -> bool {
             }
             _ => true,
         }
-}
-
-/// One shared layer a prompt was composed from, by the sha256 of its words
-/// then: the `sha256` of that save in the layers' history
-/// ([`Version::sha256`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayerVersion {
-    pub layer: String,
-    pub sha256: String,
 }
 
 /// The shared layers the prompt a pose composes takes words from, each
@@ -2745,7 +2712,7 @@ mod tests {
         assert_eq!(pose::read(&run, "R01").unwrap(), r);
         let text = fs::read_to_string(pose::record_path(&run, "R01")).unwrap();
         assert!(
-            text.contains("[layers]") && text.contains("[recipe]"),
+            text.contains("[next.layers]") && text.contains("[next.recipe]"),
             "{text}"
         );
         fs::write(

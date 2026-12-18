@@ -47,6 +47,7 @@ gp-look = { version = "0.1.0", path = "../gp-look" }
 gp-mcp = { version = "0.1.0", path = "../gp-mcp" }
 gp-model = { version = "0.1.0", path = "../gp-model" }
 gp-theme = { version = "0.1.0", path = "../gp-theme" }
+gp-theme-records = { version = "0.1.0", path = "../gp-theme-records" }
 gp-web-lift = { version = "0.1.0", path = "../gp-web-lift" }
 gp-web-registry = { version = "0.1.0", path = "../gp-web-registry" }
 gp-module = { version = "0.1.0", path = "../gp-module" }

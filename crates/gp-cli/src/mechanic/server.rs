@@ -2945,7 +2945,7 @@ fn pose_character(run: &Path, cell: &str) -> String {
 
 /// The cells of the run's sheets, in their order.
 fn sheet_cells(run: &Path) -> Vec<String> {
-    fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+    gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .map(|v| {
@@ -3116,7 +3116,7 @@ fn art_dir(theme: &Path) -> PathBuf {
 /// Whether a cell of the run's sheets is a part of its picture (its
 /// `only` boxes, written by `gp theme pose part`).
 pub(crate) fn is_part(run: &Path, cell: &str) -> bool {
-    fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+    gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .is_some_and(|v| {
@@ -3135,9 +3135,10 @@ pub(crate) fn is_part(run: &Path, cell: &str) -> bool {
 /// A pose's game pictures, as the run's sheets name them: its figure's
 /// parts (the first its body), then its grid's pictures.
 fn pose_pictures(run: &Path, cell: &str) -> Vec<String> {
-    let Some(sheets) = fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    let Some(sheets) =
+        gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     else {
         return Vec::new();
     };
@@ -3517,19 +3518,20 @@ fn ref_files(run: &Path) -> Vec<String> {
 /// it flipped) and a part's size, the board's sprite. Null parts for a
 /// pose of one picture or none.
 pub(crate) fn pose_parts(run: &Path, cell: &str) -> (Value, Value) {
-    let parts = fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|sheets| {
-            sheets["sheets"]
-                .as_array()?
-                .iter()
-                .flat_map(|s| s["cells"].as_array().into_iter().flatten())
-                .find(|c| c["cell"].as_str() == Some(cell))
-                .map(|c| c["parts"].clone())
-        })
-        .filter(|p| p.as_array().is_some_and(|a| !a.is_empty()))
-        .unwrap_or(Value::Null);
+    let parts =
+        gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|sheets| {
+                sheets["sheets"]
+                    .as_array()?
+                    .iter()
+                    .flat_map(|s| s["cells"].as_array().into_iter().flatten())
+                    .find(|c| c["cell"].as_str() == Some(cell))
+                    .map(|c| c["parts"].clone())
+            })
+            .filter(|p| p.as_array().is_some_and(|a| !a.is_empty()))
+            .unwrap_or(Value::Null);
     (parts, json!(gp_look::board::SPRITE_SIZE))
 }
 
@@ -3670,7 +3672,8 @@ fn pose_now(run: &Path, theme_dir: &Path, cell: &str) -> Option<Vec<u8>> {
         }
     }
     let sheets: Value = serde_json::from_str(
-        &fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json"))).ok()?,
+        &gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+            .ok()?,
     )
     .ok()?;
     let c = sheets["sheets"]
@@ -3761,7 +3764,8 @@ pub(crate) fn pose_thumb(run: &Path, cell: &str) -> Option<Vec<u8>> {
         }
     }
     let sheets: Value = serde_json::from_str(
-        &fs::read_to_string(gp_mcp::pose::real(&run.join("sheets/sheets.json"))).ok()?,
+        &gp_theme_records::sheets::read_text(&gp_mcp::pose::real(&run.join("sheets/sheets.json")))
+            .ok()?,
     )
     .ok()?;
     for s in sheets["sheets"].as_array()? {

@@ -1676,9 +1676,12 @@ mod tests {
             "made-with seedream5.5\ncell sheet-01 R01 sprite-cook-0f\n"
         );
         let src = wt.join("rooftop/themes/neon-src/pose-run");
-        let rec: toml::Table =
-            toml::from_str(&fs::read_to_string(src.join("poses/R01.toml")).unwrap()).unwrap();
-        assert_eq!(rec["approved"].as_bool(), Some(true));
+        let rec = gp_theme_records::picture::read_pose(
+            &fs::read_to_string(src.join("poses/R01.toml")).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(rec.approved);
         // Row last-call-pose-cards-keep-picked-picture: the picked picture
         // is kept where the repo keeps every approved pose's, kept/SHA.png,
         // and not a second time among the pose's candidates.

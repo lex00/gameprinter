@@ -124,7 +124,7 @@ pub(crate) struct Places {
 pub(crate) fn sheet_cells(sheets: &Path) -> Result<Vec<Cell>> {
     let f = gp_mcp::pose::real(&sheets.join("sheets.json"));
     let v: Value = serde_json::from_str(
-        &fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?,
+        &gp_theme_records::sheets::read_text(&f).map_err(|e| anyhow::anyhow!("reading {e}"))?,
     )
     .with_context(|| format!("{}", f.display()))?;
     let mut out = Vec::new();
