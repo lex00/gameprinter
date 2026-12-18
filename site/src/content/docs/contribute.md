@@ -16,7 +16,7 @@ just check
 
 Every change has to pass `just check`. It builds the tool, runs the tests and checks everything against Moss Hop, our own test game. It needs no ROM. You'll need [cc65](../install/) for it.
 
-Run it again after your change, then open a pull request. If you changed a `gp` command, regenerate `CLI.md` with `gp self docs`.
+Run it again after your change, then open a pull request. If you changed a `gp` command, regenerate `CLI.md` with `gp self docs`. A new command needs a row in `crates/gp-cli/src/cli_reach.rs` saying what reaches it: a ladder step, an MCP tool, the page or a person's setup makes it public, and anything else leaves it hidden.
 
 ## How changes land
 

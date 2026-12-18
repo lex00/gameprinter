@@ -358,7 +358,7 @@ const SERVE: &str = "it serves a page until stopped, and a home has one gp serve
 
 /// Every gp command, with its road and rule. Sorted by path.
 pub const TABLE: &[Row] = &[
-    // Making and playing games (the public set).
+    // Making and playing games.
     r("assets find", J, Write),
     r("assets hash", S, Write),
     r("assets lift", J, Write),
@@ -788,7 +788,7 @@ pub const TABLE: &[Row] = &[
     r("theme verdict migrate", J, Write),
     r("theme video", J, Write),
     r("theme words frame", J, Write),
-    // Research, tests and the workflow's own tools (the lab set).
+    // Research, tests and the workflow's own tools.
     r("agent approve", S, Write),
     r("agent attempt", S, Write),
     r("agent bench", D, Write),
