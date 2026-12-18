@@ -488,8 +488,18 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 for line in sweep.unanswered_lines() {
                     eprintln!("gp serve: the worktree sweep: {line}");
                 }
-                // The branches of trees that went another way (crate::trees).
-                crate::trees::prune_branches(&home, &repos, gp_mcp::asks::now_ms(), false);
+                // The branches of trees that went another way (crate::trees);
+                // one holding commits main lacks stays, named here.
+                let pruned =
+                    crate::trees::prune_branches(&home, &repos, gp_mcp::asks::now_ms(), false);
+                for k in &pruned.kept {
+                    eprintln!(
+                        "gp serve: the branch sweep: loop/{} in {}: kept, it {}",
+                        k["id"].as_str().unwrap_or(""),
+                        k["repo"].as_str().unwrap_or(""),
+                        k["why"].as_str().unwrap_or("")
+                    );
+                }
                 std::thread::sleep(TREES_EVERY);
             }
         });

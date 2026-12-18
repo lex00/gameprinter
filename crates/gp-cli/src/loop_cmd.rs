@@ -738,7 +738,8 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             if let Some(l) = crate::trees::words(&branches, *dry_run) {
                 o.text = format!("{}\n{l}", o.text);
             }
-            o.json["branches"] = json!(branches);
+            o.json["branches"] = json!(branches.gone);
+            o.json["branches_kept"] = json!(branches.kept);
             // The build folders nothing used in --days days (GitHub issue
             // 191); the retired home's are --retired's when it is given. A test's home
             // in the temp folder has no checkout or gate of its own.

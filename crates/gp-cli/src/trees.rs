@@ -62,16 +62,32 @@ pub(crate) fn branches(repo: &Path) -> Vec<String> {
     .collect()
 }
 
+/// How many commits branch `branch` of checkout `repo` holds that main
+/// lacks; a commit main holds by another hash (a cherry-pick, a rebase)
+/// counts as merged (git cherry). Err with git's answer when git can't say
+/// (no `main` ref, a damaged repo): the caller keeps the branch then
+/// (GitHub issue 283, as crate::builds::unmerged_commits does for a tree).
+pub(crate) fn commits_main_lacks(repo: &Path, branch: &str) -> Result<usize, String> {
+    let out = git(repo, &["cherry", "main", branch])
+        .map_err(|e| e.lines().next().unwrap_or("").trim().to_owned())?;
+    Ok(out.lines().filter(|l| l.starts_with('+')).count())
+}
+
+/// What [`prune_branches`] did: the branches deleted (or, dry, to be
+/// deleted), each `{"repo", "id"}`, and those kept only because they hold
+/// commits main lacks or git couldn't say, each `{"repo", "id", "why"}`.
+#[derive(Debug, Default)]
+pub(crate) struct Pruned {
+    pub gone: Vec<Value>,
+    pub kept: Vec<Value>,
+}
+
 /// Deletes, or with `dry_run` lists, each `loop/ID` branch in `repos`
-/// whose tree is gone, unless its worker is at work or a card of its step
-/// still waits (open, holding a yes or running). Gives each as `{"repo",
-/// "id"}`.
-pub(crate) fn prune_branches(
-    home: &Path,
-    repos: &[PathBuf],
-    now: u64,
-    dry_run: bool,
-) -> Vec<Value> {
+/// whose tree is gone, unless its worker is at work, a card of its step
+/// still waits (open, holding a yes or running), or the branch holds
+/// commits main lacks or git can't say ([`commits_main_lacks`]): those stay and are
+/// named in [`Pruned::kept`] (GitHub issue 283).
+pub(crate) fn prune_branches(home: &Path, repos: &[PathBuf], now: u64, dry_run: bool) -> Pruned {
     let workers = gp_mcp::steps::workers(home);
     let asks = gp_mcp::asks::all(home);
     let kept = |id: &str| {
@@ -86,12 +102,25 @@ pub(crate) fn prune_branches(
                         || a["state"] == json!("running"))
             })
     };
-    let mut gone = Vec::new();
+    let mut out = Pruned::default();
     for repo in repos {
         let mut pruned = false;
         for id in branches(repo) {
             if kept(&id) {
                 continue;
+            }
+            match commits_main_lacks(repo, &branch_of(&id)) {
+                Ok(0) => {}
+                Ok(n) => {
+                    out.kept.push(json!({"repo": repo, "id": id,
+                        "why": format!("holds {n} commit(s) main lacks")}));
+                    continue;
+                }
+                Err(why) => {
+                    out.kept.push(json!({"repo": repo, "id": id,
+                        "why": format!("git can't say whether it holds commits main lacks ({why})")}));
+                    continue;
+                }
             }
             // Git refuses to delete a branch it still lists a worktree
             // for, and a tree whose folder was removed by hand is listed
@@ -102,23 +131,33 @@ pub(crate) fn prune_branches(
                 pruned = true;
             }
             if dry_run || git(repo, &["branch", "-D", &branch_of(&id)]).is_ok() {
-                gone.push(json!({"repo": repo, "id": id}));
+                out.gone.push(json!({"repo": repo, "id": id}));
             }
         }
     }
-    gone
+    out
 }
 
-/// [`prune_branches`]' outcome as a line a person reads; None when no
-/// branch went.
-pub(crate) fn words(gone: &[Value], dry_run: bool) -> Option<String> {
-    (!gone.is_empty()).then(|| {
-        format!(
+/// [`prune_branches`]' outcome as lines a person reads: how many went, and
+/// each branch kept for its commits; None when nothing went or was kept.
+pub(crate) fn words(p: &Pruned, dry_run: bool) -> Option<String> {
+    let mut lines = Vec::new();
+    if !p.gone.is_empty() {
+        lines.push(format!(
             "{} {} worker branch(es) (loop/STEP) whose worktree is gone",
             if dry_run { "Would delete" } else { "Deleted" },
-            gone.len()
-        )
-    })
+            p.gone.len()
+        ));
+    }
+    for k in &p.kept {
+        lines.push(format!(
+            "Kept loop/{} in {}: its worktree is gone, but it {}",
+            k["id"].as_str().unwrap_or(""),
+            k["repo"].as_str().unwrap_or(""),
+            k["why"].as_str().unwrap_or("")
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The workers' branches in checkout `repo` that hold commits `main`
@@ -132,8 +171,7 @@ pub(crate) fn unmerged(repo: &Path, at_work: impl Fn(&str) -> bool) -> Vec<(Stri
         .into_iter()
         .filter(|id| !at_work(id))
         .filter_map(|id| {
-            let out = git(repo, &["cherry", "main", &branch_of(&id)]).ok()?;
-            let n = out.lines().filter(|l| l.starts_with('+')).count();
+            let n = commits_main_lacks(repo, &branch_of(&id)).ok()?;
             (n > 0).then_some((id, n))
         })
         .collect()
@@ -176,7 +214,9 @@ pub(crate) fn health_line(home: &Path, repos: &[PathBuf]) -> Result<String, Stri
     let due_trees = crate::builds::ended_worktrees(home, &none).len();
     let late_trees =
         crate::builds::ended_worktrees_after(home, &none, crate::builds::TREE_LATE).len();
-    let late_branches = prune_branches(home, repos, gp_mcp::asks::now_ms(), true).len();
+    let late_branches = prune_branches(home, repos, gp_mcp::asks::now_ms(), true)
+        .gone
+        .len();
     health_words(trees(home), branches, due_trees, late_trees, late_branches)
 }
 
@@ -260,10 +300,12 @@ mod tests {
         )
         .unwrap();
         let repos = std::slice::from_ref(&repo);
-        let dry = prune_branches(&home, repos, now, true);
+        let dry = prune_branches(&home, repos, now, true).gone;
         assert_eq!(dry.len(), 1);
         assert_eq!(branches(&repo).len(), 4, "a dry run deletes nothing");
-        let v = prune_branches(&home, repos, now, false);
+        let p = prune_branches(&home, repos, now, false);
+        assert!(p.kept.is_empty(), "{:?}", p.kept);
+        let v = &p.gone;
         assert_eq!(v.len(), 1);
         assert_eq!(v[0]["id"], gone);
         let mut left = branches(&repo);
@@ -271,10 +313,57 @@ mod tests {
         assert_eq!(left, [tree, waits, live]);
         assert!(git(&repo, &["rev-parse", "--verify", "loop/not-a-step"]).is_ok());
         assert_eq!(
-            words(&v, false).unwrap(),
+            words(&p, false).unwrap(),
             "Deleted 1 worker branch(es) (loop/STEP) whose worktree is gone"
         );
-        assert_eq!(words(&[], false), None);
+        assert_eq!(words(&Pruned::default(), false), None);
+    }
+
+    /// GitHub issue 283: a branch whose tree is gone but which holds a
+    /// commit main lacks stays and is named; so does one git can't answer
+    /// for (no `main` ref). A branch at main's tip still goes.
+    #[test]
+    fn a_branch_with_commits_main_lacks_or_no_answer_stays() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+        fs::create_dir_all(&repo).unwrap();
+        git_t(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_t(&repo, &["add", "."]);
+        git_t(&repo, &["commit", "-qm", "first"]);
+        let (ahead, even) = ("s00000000ee01", "s00000000ee02");
+        git_t(&repo, &["branch", &branch_of(even), "main"]);
+        git_t(&repo, &["checkout", "-q", "-b", &branch_of(ahead)]);
+        fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git_t(&repo, &["add", "."]);
+        git_t(&repo, &["commit", "-qm", "unmerged"]);
+        git_t(&repo, &["checkout", "-q", "main"]);
+        let repos = std::slice::from_ref(&repo);
+        let now = gp_mcp::asks::now_ms();
+        let p = prune_branches(&home, repos, now, false);
+        assert_eq!(p.gone.len(), 1);
+        assert_eq!(p.gone[0]["id"], even);
+        assert_eq!(p.kept.len(), 1);
+        assert_eq!(p.kept[0]["id"], ahead);
+        assert_eq!(branches(&repo), [ahead]);
+        let w = words(&p, false).unwrap();
+        assert!(
+            w.contains(&format!("Kept loop/{ahead}")) && w.contains("holds 1 commit(s) main lacks"),
+            "{w}"
+        );
+
+        // With no main ref git can't say: the branch stays, named.
+        git_t(&repo, &["checkout", "-q", "--detach"]);
+        git_t(&repo, &["branch", "-D", "main"]);
+        let p = prune_branches(&home, repos, now, false);
+        assert!(p.gone.is_empty(), "{:?}", p.gone);
+        assert_eq!(p.kept.len(), 1);
+        assert!(
+            p.kept[0]["why"].as_str().unwrap().contains("git can't say"),
+            "{:?}",
+            p.kept
+        );
+        assert_eq!(branches(&repo), [ahead]);
     }
 
     /// Issue 52: gp loop health counts the trees and branches left, a
