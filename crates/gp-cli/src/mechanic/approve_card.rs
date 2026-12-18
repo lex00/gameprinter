@@ -385,9 +385,12 @@ fn drop_old_picks(wt: &Path, src_rel: &str, base: &str, cell: &str, sha: &str) -
     let Ok(text) = fs::read_to_string(src.join(format!("poses/{c}.toml"))) else {
         return Ok(());
     };
-    let old = toml::from_str::<toml::Table>(&text)
+    // The record's pose view: its picked picture is `[approved]`'s or
+    // `[next]`'s in a gp-pose 2 record, a top-level `picked` in version 1.
+    let old = gp_theme_records::picture::read_pose(&text)
         .ok()
-        .and_then(|t| t.get("picked")?.as_str().map(str::to_owned))
+        .flatten()
+        .map(|r| r.picked)
         .unwrap_or_default();
     if old.is_empty() || old == sha {
         return Ok(());
