@@ -478,11 +478,16 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 // look writes the heartbeat. The runner's own list of
                 // workers goes with it, read again before each removal: a
                 // step is on it before its worker's tree is made.
-                crate::builds::remove_ended_worktrees(
+                // A tree git can't answer for stays, named here (GitHub
+                // issue 283).
+                let sweep = crate::builds::remove_ended_worktrees(
                     &home,
                     &running_ids,
                     crate::builds::TREES_A_PASS,
                 );
+                for line in sweep.unanswered_lines() {
+                    eprintln!("gp serve: the worktree sweep: {line}");
+                }
                 // The branches of trees that went another way (crate::trees).
                 crate::trees::prune_branches(&home, &repos, gp_mcp::asks::now_ms(), false);
                 std::thread::sleep(TREES_EVERY);

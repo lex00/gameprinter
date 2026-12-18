@@ -210,6 +210,18 @@ pub(crate) fn ended_worktrees_after(
     live: &BTreeSet<String>,
     idle: Duration,
 ) -> Vec<PathBuf> {
+    ended_and_unanswered(home, live, idle).0
+}
+
+/// [`ended_worktrees_after`]'s trees, and the trees it keeps only because
+/// git couldn't say whether their branch holds unmerged commits, each with
+/// git's answer ([`unmerged_commits`]): such a tree stays, and the sweep
+/// names it (GitHub issue 283).
+pub(crate) fn ended_and_unanswered(
+    home: &Path,
+    live: &BTreeSet<String>,
+    idle: Duration,
+) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let now = gp_mcp::asks::now_ms();
     let idle_ms = idle.as_millis() as u64;
     let cards: Vec<String> = gp_mcp::asks::all(home)
@@ -235,11 +247,19 @@ pub(crate) fn ended_worktrees_after(
         .filter_map(|p| fs::read_to_string(p).ok())
         .collect();
     let trees = gp_mcp::steps::loop_dir(home).join("trees");
+    let unanswered = std::cell::RefCell::new(Vec::new());
     let used = |id: &str| {
         let path = format!("trees/{id}");
         cards.iter().any(|c| c.contains(id))
             || pointers.iter().any(|t| t.contains(&path))
-            || unmerged_commits(home, &trees.join(id))
+            || match unmerged_commits(home, &trees.join(id)) {
+                Ok(n) => n,
+                // Git couldn't say: the tree stays, its branch with it.
+                Err(why) => {
+                    unanswered.borrow_mut().push((trees.join(id), why));
+                    true
+                }
+            }
     };
     let workers = gp_mcp::steps::workers(home);
     let recorded: BTreeSet<&str> = workers
@@ -282,7 +302,10 @@ pub(crate) fn ended_worktrees_after(
     );
     out.sort();
     out.dedup();
-    out
+    let mut unanswered = unanswered.into_inner();
+    unanswered.sort();
+    unanswered.dedup();
+    (out, unanswered)
 }
 
 /// Whether worktree `tree` is one of gameprinter's (it has crates/gp-cli)
@@ -290,10 +313,11 @@ pub(crate) fn ended_worktrees_after(
 /// branch (crate::in_progress) holds: a tools worker's change, which
 /// lands as a commit on its branch (docs/landing.md, "A commit lands it") and
 /// is not merged yet. Removing the tree would delete its branch with it.
-/// False when git can't say.
-pub(crate) fn unmerged_commits(home: &Path, tree: &Path) -> bool {
+/// Err with git's answer when git can't say (no `main` ref, a damaged
+/// tree): the caller keeps the tree then (GitHub issue 283).
+pub(crate) fn unmerged_commits(home: &Path, tree: &Path) -> Result<bool, String> {
     if !tree.join("crates").join("gp-cli").is_dir() {
-        return false;
+        return Ok(false);
     }
     let mut args = vec!["rev-list", "--count", "HEAD", "--not", "main"];
     let progress =
@@ -301,19 +325,21 @@ pub(crate) fn unmerged_commits(home: &Path, tree: &Path) -> bool {
     if let Some(b) = &progress {
         args.push(b);
     }
-    std::process::Command::new("git")
+    let o = std::process::Command::new("git")
         .args(&args)
         .current_dir(tree)
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<u64>()
-                .ok()
-        })
-        .is_some_and(|n| n > 0)
+        .map_err(|e| format!("git didn't run: {e}"))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        let first = err.lines().next().unwrap_or("").trim();
+        return Err(format!("git rev-list failed: {first}"));
+    }
+    String::from_utf8_lossy(&o.stdout)
+        .trim()
+        .parse::<u64>()
+        .map(|n| n > 0)
+        .map_err(|e| format!("git rev-list's count didn't read: {e}"))
 }
 
 /// The git folder a worktree's `.git` file names, as `gitdir: DIR`.
@@ -396,27 +422,55 @@ fn remove_tree(home: &Path, tree: &Path) -> u64 {
     n
 }
 
+/// What one pass of the sweep did: the trees removed, and those kept
+/// because git couldn't say whether their branch holds unmerged commits,
+/// each with git's answer.
+#[derive(Debug, Default)]
+pub(crate) struct Sweep {
+    pub gone: Vec<PathBuf>,
+    pub unanswered: Vec<(PathBuf, String)>,
+}
+
+impl Sweep {
+    /// The trees kept because git couldn't say, a line each.
+    pub(crate) fn unanswered_lines(&self) -> Vec<String> {
+        self.unanswered
+            .iter()
+            .map(|(t, why)| {
+                format!(
+                    "{}: kept, git can't say whether its branch holds unmerged commits ({why})",
+                    t.display()
+                )
+            })
+            .collect()
+    }
+}
+
 /// gp serve's sweep, every few minutes: removes up to `max` of the trees
 /// [`ended_worktrees`] lists. Each is looked up again just before it
 /// goes, so a card raised or a worker started on its step since the list
-/// was made keeps it. The trees removed.
+/// was made keeps it. The trees removed, and those kept because git
+/// couldn't answer for them.
 pub(crate) fn remove_ended_worktrees(
     home: &Path,
     live: &dyn Fn() -> BTreeSet<String>,
     max: usize,
-) -> Vec<PathBuf> {
-    let due = ended_worktrees(home, &live());
-    let mut gone = Vec::new();
+) -> Sweep {
+    let (due, unanswered) = ended_and_unanswered(home, &live(), TREE_IDLE);
+    let mut sweep = Sweep {
+        unanswered,
+        ..Sweep::default()
+    };
     for tree in due.into_iter().take(max) {
         if !ended_worktrees(home, &live()).contains(&tree) {
             continue;
         }
         remove_tree(home, &tree);
         if !tree.exists() {
-            gone.push(tree);
+            sweep.gone.push(tree);
         }
     }
-    gone
+    sweep
 }
 
 /// The work/regenerate folders: the home's, and the gate's home's when
@@ -712,7 +766,11 @@ pub(crate) fn clean(
     gate_cache: Option<&Path>,
 ) -> (Vec<Clear>, Vec<String>) {
     let mut done = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = Sweep {
+        unanswered: ended_and_unanswered(home, live, TREE_IDLE).1,
+        ..Sweep::default()
+    }
+    .unanswered_lines();
     let trees = gp_mcp::steps::loop_dir(home).join("trees");
     for c in clearable(home, live, None, gate_cache) {
         // A tree something began to use since the list was made stays.
@@ -937,6 +995,82 @@ mod tests {
     /// points into it, its branch holds a tools worker's commit main
     /// doesn't, or it ended a minute ago. On 2026-12-01 three cards'
     /// patches were lost with their trees.
+    /// A tree of gameprinter whose branch holds a commit, in a checkout
+    /// with no `main` ref: git can't say whether the commit is merged, so
+    /// the sweep keeps the tree and its branch and names it (GitHub issue
+    /// 283).
+    #[test]
+    fn a_tree_git_cant_answer_for_is_kept_and_named() {
+        if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let home = tmp("tree-unanswered");
+        let tools = home.join("tools");
+        let git = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {o:?}");
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        fs::create_dir_all(tools.join("crates/gp-cli")).unwrap();
+        fs::write(tools.join("crates/gp-cli/Cargo.toml"), "").unwrap();
+        git(&tools, &["init", "-q", "-b", "main"]);
+        git(&tools, &["add", "crates"]);
+        git(&tools, &["commit", "-q", "-m", "crates"]);
+        let trees = gp_mcp::steps::loop_dir(&home).join("trees");
+        let workers = gp_mcp::steps::workers_dir(&home);
+        fs::create_dir_all(&workers).unwrap();
+        let id = "s0000000000d1";
+        let t = trees.join(id);
+        let branch = format!("loop/{id}");
+        git(
+            &tools,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                &t.to_string_lossy(),
+                "main",
+            ],
+        );
+        fs::write(t.join("b.txt"), "b").unwrap();
+        git(&t, &["add", "b.txt"]);
+        git(&t, &["commit", "-q", "-m", "b"]);
+        let ended = gp_mcp::asks::now_ms() - 7 * 60 * 60 * 1000;
+        let w = serde_json::json!({"state": "done", "last_ms": ended, "step": {"id": id}});
+        fs::write(workers.join(format!("{id}.json")), w.to_string()).unwrap();
+        // No main ref: git rev-list HEAD --not main fails.
+        git(&tools, &["branch", "-m", "main", "trunk"]);
+        assert!(unmerged_commits(&home, &t).is_err());
+
+        let none = BTreeSet::new;
+        assert!(ended_worktrees(&home, &none()).is_empty());
+        let sweep = remove_ended_worktrees(&home, &none, TREES_A_PASS);
+        assert!(sweep.gone.is_empty(), "{sweep:?}");
+        let lines = sweep.unanswered_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(id) && lines[0].contains("kept"),
+            "{lines:?}"
+        );
+        assert!(t.join("b.txt").is_file(), "the tree is kept");
+        let branches = git(&tools, &["branch", "--list", "loop/*"]);
+        assert!(branches.contains(id), "its branch is kept: {branches}");
+        // gp loop clean names it too and leaves it.
+        let (done, skipped) = clean(&home, &none(), None, None);
+        assert!(!done.iter().any(|c| c.path == t), "{done:?}");
+        assert!(skipped.iter().any(|l| l.contains(id)), "{skipped:?}");
+        assert!(t.is_dir());
+        let _ = fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn an_ended_workers_tree_is_removed_and_its_patches_kept() {
         if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
@@ -1032,12 +1166,16 @@ mod tests {
             "what is due"
         );
         // A pass removes only so many.
-        let first = remove_ended_worktrees(&home, &live, 1);
+        let first = remove_ended_worktrees(&home, &live, 1).gone;
         assert_eq!(first, vec![trees.join(ended)]);
         assert!(trees.join(game_row).exists(), "the next pass's");
-        let rest = remove_ended_worktrees(&home, &live, TREES_A_PASS);
+        let rest = remove_ended_worktrees(&home, &live, TREES_A_PASS).gone;
         assert_eq!(rest.len(), 2, "{rest:?}");
-        assert!(remove_ended_worktrees(&home, &live, TREES_A_PASS).is_empty());
+        assert!(
+            remove_ended_worktrees(&home, &live, TREES_A_PASS)
+                .gone
+                .is_empty()
+        );
 
         let branches = git(&tools, &["branch", "--list", "loop/*"])
             + &git(&games, &["branch", "--list", "loop/*"]);
@@ -1068,7 +1206,7 @@ mod tests {
         // The card answered and used, its tree is due as any other.
         fs::remove_file(asks.join("c1.json")).unwrap();
         assert_eq!(
-            remove_ended_worktrees(&home, &live, TREES_A_PASS),
+            remove_ended_worktrees(&home, &live, TREES_A_PASS).gone,
             vec![trees.join(carded)]
         );
         assert!(
