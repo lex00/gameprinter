@@ -383,7 +383,7 @@ The owner's `work` branch, pushed to `main`, is the one line that publishes gp; 
 
 gp serve moves onto a newly published build only when that build contains the commit it runs (`serve::reload::lacks_own_commit`, by git in the checkout gp was built from, else by the publish log). One that doesn't is a failed move, kept in `work/loop/serve-move.json`, and the server stays on its build.
 
-`gp loop health` has one line a repo against origin/main as last fetched: for gameprinter its local main, its `work` branch and the published gp; for the games checkout its local main and `work`. Local main ahead or behind, `work` with commits origin/main lacks (nothing lands on a side branch), and the published gp ahead, or behind by more than words (.md files and docs/), are a PROBLEM naming each (issue 171: on 2026-12-05 local main was 2 ahead and 8 behind while health compared with local main only, and a games fix sat on the games repo's `work` alone).
+`gp loop health` has one line a repo against origin/main as last fetched: for gameprinter its local main, its `work` branch, the published gp and the release worktree `$GP_HOME/work/release-main` when it is there (its HEAD ahead or behind, or dirty, is a PROBLEM too; issue 289); for the games checkout its local main and `work`. Local main ahead or behind, `work` with commits origin/main lacks (nothing lands on a side branch), and the published gp ahead, or behind by more than words (.md files and docs/), are a PROBLEM naming each (issue 171: on 2026-12-05 local main was 2 ahead and 8 behind while health compared with local main only, and a games fix sat on the games repo's `work` alone).
 
 ## Holding a game's work
 

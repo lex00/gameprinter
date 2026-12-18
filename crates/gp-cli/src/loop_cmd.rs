@@ -1698,12 +1698,16 @@ fn words_only(repo: &std::path::Path, a: &str, b: &str) -> bool {
 /// ahead or behind, work holding commits origin/main lacks (nothing lands
 /// on a side branch), or the published gp ahead, or behind by more than
 /// words (issue 171: on 2026-12-05 local main was 2 ahead and 8 behind,
-/// and health compared with local main only). None when the repo has no
-/// origin/main.
+/// and health compared with local main only). With `release`, the release
+/// worktree (`$GP_HOME/work/release-main`, crate::release_tree) too: its
+/// HEAD ahead or behind origin/main, or changes not committed, is drift
+/// (issue 289, the line of 171's acceptance that named it). None when the
+/// repo has no origin/main.
 fn drift_line(
     name: &str,
     repo: &std::path::Path,
     published: Option<&str>,
+    release: Option<&std::path::Path>,
 ) -> Option<Result<String, String>> {
     let git = |args: &[&str]| crate::git::git(repo, args).ok();
     let origin = git(&["rev-parse", "--verify", "-q", "refs/remotes/origin/main"])?;
@@ -1754,6 +1758,11 @@ fn drift_line(
             }
         }
     }
+    if let Some(r) = release {
+        let (line, drifts) = release_drift(r, &origin);
+        drift |= drifts;
+        said.push(line);
+    }
     if said.is_empty() {
         return None;
     }
@@ -1770,6 +1779,52 @@ fn drift_line(
     } else {
         Ok(words)
     })
+}
+
+/// The release worktree `r` against `origin` (a commit), in words, and
+/// whether it drifts: its HEAD (its branch named) ahead or behind, or
+/// files changed and not committed.
+fn release_drift(r: &std::path::Path, origin: &str) -> (String, bool) {
+    let git = |args: &[&str]| crate::git::git(r, args).ok();
+    let what = format!("the release worktree {}", r.display());
+    let Some(branch) = git(&["rev-parse", "--abbrev-ref", "HEAD"]) else {
+        return (format!("{what} isn't a git checkout git can read"), true);
+    };
+    let on = if branch == "HEAD" {
+        "a detached HEAD".to_owned()
+    } else {
+        branch
+    };
+    let mut parts = Vec::new();
+    let mut drift = false;
+    match ahead_behind(r, "HEAD", origin) {
+        Some((0, 0)) => parts.push(format!("its {on} is origin/main")),
+        Some((a, b)) => {
+            drift = true;
+            parts.push(match (a, b) {
+                (a, 0) => format!("its {on} is {a} ahead"),
+                (0, b) => format!("its {on} is {b} behind"),
+                (a, b) => format!("its {on} is {a} ahead and {b} behind"),
+            });
+        }
+        None => {
+            drift = true;
+            parts.push(format!("its {on} can't be compared with origin/main"));
+        }
+    }
+    let changed = git(&["status", "--porcelain"]).map(|s| s.lines().count());
+    match changed {
+        Some(0) => parts.push("clean".to_owned()),
+        Some(n) => {
+            drift = true;
+            parts.push(format!("dirty ({n} file(s) changed)"));
+        }
+        None => {
+            drift = true;
+            parts.push("its status can't be read".to_owned());
+        }
+    }
+    (format!("{what}: {}", parts.join(", ")), drift)
 }
 
 /// Two or more gp serve on one home (one-serve-per-home), as a problem's
@@ -2043,14 +2098,17 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                     .strip_prefix("gp-")
                     .map(str::to_owned)
             });
-        match drift_line("gameprinter", &repo, published.as_deref()) {
+        // The release worktree's main too, when it is there (issue 289).
+        let release = crate::release_tree::dir(home);
+        let release = release.join(".git").exists().then_some(release.as_path());
+        match drift_line("gameprinter", &repo, published.as_deref(), release) {
             Some(Ok(l)) => ok(&mut lines, l),
             Some(Err(p)) => bad(&mut lines, &mut problems, p),
             None => {}
         }
     }
     if let Some(g) = crate::roms_cmd::games_dir(games_dir).filter(|g| g.join(".git").exists()) {
-        match drift_line("games", &g, None) {
+        match drift_line("games", &g, None, None) {
             Some(Ok(l)) => ok(&mut lines, l),
             Some(Err(p)) => bad(&mut lines, &mut problems, p),
             None => {}
@@ -3028,14 +3086,14 @@ mod tests {
             git(&["rev-parse", "HEAD"])
         };
         assert_eq!(
-            drift_line("gameprinter", repo, None),
+            drift_line("gameprinter", repo, None, None),
             None,
             "no origin/main"
         );
         let one = commit("src/one.rs");
         git(&["update-ref", "refs/remotes/origin/main", &one]);
         git(&["branch", "work"]);
-        let l = drift_line("gameprinter", repo, Some(&one))
+        let l = drift_line("gameprinter", repo, Some(&one), None)
             .unwrap()
             .unwrap();
         assert!(l.starts_with("gameprinter against origin/main"), "{l}");
@@ -3044,14 +3102,14 @@ mod tests {
         // Words on origin/main past the published build: no drift.
         let words = commit("docs/a.md");
         git(&["update-ref", "refs/remotes/origin/main", &words]);
-        let l = drift_line("gameprinter", repo, Some(&one))
+        let l = drift_line("gameprinter", repo, Some(&one), None)
             .unwrap()
             .unwrap();
         assert!(l.contains("behind by words alone"), "{l}");
         // Code on origin/main the published build lacks is drift.
         let code = commit("src/two.rs");
         git(&["update-ref", "refs/remotes/origin/main", &code]);
-        let p = drift_line("gameprinter", repo, Some(&one))
+        let p = drift_line("gameprinter", repo, Some(&one), None)
             .unwrap()
             .unwrap_err();
         assert!(
@@ -3060,7 +3118,7 @@ mod tests {
         );
         // Local main and work ahead of origin/main, origin/main past them.
         git(&["update-ref", "refs/remotes/origin/main", &words]);
-        let p = drift_line("gameprinter", repo, Some(&code))
+        let p = drift_line("gameprinter", repo, Some(&code), None)
             .unwrap()
             .unwrap_err();
         assert!(p.contains("local main is 1 ahead"), "{p}");
@@ -3071,15 +3129,72 @@ mod tests {
         git(&["checkout", "-q", "work"]);
         commit("src/work.rs");
         git(&["checkout", "-q", "main"]);
-        let p = drift_line("games", repo, None).unwrap().unwrap_err();
+        let p = drift_line("games", repo, None, None).unwrap().unwrap_err();
         assert!(p.contains("work has 1 commit(s) origin/main lacks"), "{p}");
         assert!(!p.contains("publish gp"), "{p}");
         let other = commit("src/other.rs");
         git(&["update-ref", "refs/remotes/origin/main", &other]);
         git(&["reset", "-q", "--hard", &words]);
         commit("src/diverged.rs");
-        let p = drift_line("games", repo, None).unwrap().unwrap_err();
+        let p = drift_line("games", repo, None, None).unwrap().unwrap_err();
         assert!(p.contains("local main is 1 ahead and 2 behind"), "{p}");
+    }
+
+    /// Issue 289: the drift line says the release worktree's main against
+    /// origin/main, and makes a PROBLEM of it ahead, behind or dirty.
+    #[test]
+    fn health_says_the_release_worktrees_drift() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| crate::git::git(dir, args).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.invalid"]);
+        git(&repo, &["config", "user.name", "drift test"]);
+        let commit = |dir: &std::path::Path, file: &str| {
+            std::fs::write(dir.join(file), file).unwrap();
+            git(dir, &["add", file]);
+            git(dir, &["commit", "-q", "-m", file]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        let one = commit(&repo, "one.rs");
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &one]);
+        git(&repo, &["checkout", "-q", "-b", "work"]);
+        let release = d.path().join("home/work/release-main");
+        git(
+            &repo,
+            &["worktree", "add", "-q", &release.to_string_lossy(), "main"],
+        );
+        let line = |r| drift_line("gameprinter", &repo, None, Some(r)).unwrap();
+        let l = line(&release).unwrap();
+        assert!(
+            l.contains(&format!(
+                "the release worktree {}: its main is origin/main, clean",
+                release.display()
+            )),
+            "{l}"
+        );
+        // Dirty.
+        std::fs::write(release.join("one.rs"), "changed").unwrap();
+        let p = line(&release).unwrap_err();
+        assert!(
+            p.contains("its main is origin/main, dirty (1 file(s) changed)"),
+            "{p}"
+        );
+        git(&release, &["checkout", "-q", "--", "one.rs"]);
+        // A commit on it: ahead.
+        commit(&release, "two.rs");
+        let p = line(&release).unwrap_err();
+        assert!(p.contains("its main is 1 ahead, clean"), "{p}");
+        // origin/main moved on past it: behind.
+        let three = git(&release, &["rev-parse", "HEAD"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &three]);
+        git(&release, &["reset", "-q", "--hard", &one]);
+        let p = line(&release).unwrap_err();
+        assert!(p.contains("its main is 1 behind, clean"), "{p}");
+        // Without it the line says nothing of it.
+        let l = drift_line("gameprinter", &repo, None, None);
+        assert!(!format!("{l:?}").contains("release worktree"), "{l:?}");
     }
 
     /// one-serve-per-home: two servers on a home are a problem naming each
