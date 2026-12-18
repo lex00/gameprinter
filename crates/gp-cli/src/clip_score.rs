@@ -131,6 +131,32 @@ pub enum ClipCmd {
         #[arg(long, requires = "mask")]
         at: Option<u64>,
     },
+    /// Measure the screens of a game's clips after a commit and hold them
+    /// to the scoreboard: the picture check on each clip a change can move
+    /// (with --since REV, the game's files changed from REV to the working
+    /// tree; else every clip), each clip's background and sprites against
+    /// its line's kept measure, what moved printed. Exits 1 when a clip's
+    /// screen fell or couldn't be measured. A clip that held or rose is
+    /// kept as the board's measure; one that fell isn't, unless --accept.
+    /// Needs the ROM: the games repo's `just screens` runs it.
+    Check {
+        /// The game's package folder (games/GAME).
+        game: PathBuf,
+        /// Only the clips the game's files changed since this revision
+        /// (and the working tree's changes) can move.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only these clips of the corpus, by their IDs.
+        #[arg(long, num_args = 1..)]
+        clips: Vec<String>,
+        /// The game's built module (default: the picture check builds it
+        /// from the game's hooks).
+        #[arg(long)]
+        module: Option<PathBuf>,
+        /// Keep every clip's measure as the board's, a fall too.
+        #[arg(long)]
+        accept: bool,
+    },
     /// Score corpus clips on a model: each clip's lockstep from its start,
     /// straight through and with resync, both with the original's random
     /// draws when the state mapping sets `score_draws`. Prints the frames
@@ -193,6 +219,20 @@ pub(crate) fn run(cmd: &ClipCmd, paths: &Paths) -> Result<Outcome> {
             rom,
         } => log_cmd(paths, game, clip, out.as_deref(), rom.as_deref()),
         ClipCmd::Feasible { game, clips } => crate::feasible::run(game, clips),
+        ClipCmd::Check {
+            game,
+            since,
+            clips,
+            module,
+            accept,
+        } => crate::clip_check::run(
+            paths,
+            game,
+            since.as_deref(),
+            clips,
+            module.as_deref(),
+            *accept,
+        ),
         ClipCmd::Screen {
             game,
             clip,

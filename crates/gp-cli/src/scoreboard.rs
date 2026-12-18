@@ -107,13 +107,28 @@ fn field<'a>(t: &'a toml::Table, k: &str) -> &'a str {
     t.get(k).and_then(toml::Value::as_str).unwrap_or("")
 }
 
-/// The board's lines, or None when the game has no scoreboard file. A line
-/// whose clip the corpus doesn't have is an error that names it.
+/// The board's lines, or None when the game has neither a scoreboard file
+/// nor a corpus. A line whose clip the corpus doesn't have is an error that
+/// names it.
+///
+/// Every clip of the corpus has a line: the file's lines first, in its
+/// order, then a default line for each clip no line of the file measures,
+/// named by the clip's ID, in the corpus's order ([`default_lines`]). The
+/// file holds only the lines that differ from the default: a name a
+/// target reads, an `own_draws` measure, a line the owner is asked to
+/// look at (a default line is a test line, `confirm = false`).
 pub(crate) fn lines(game_dir: &Path) -> Option<Result<Vec<Line>, String>> {
     let f = game_dir.join(FILE);
-    let text = std::fs::read_to_string(&f).ok()?;
+    let text = match std::fs::read_to_string(&f) {
+        Ok(t) => t,
+        Err(_) if game_dir.join(crate::corpus_score::FILE).is_file() => String::new(),
+        Err(_) => return None,
+    };
     Some((|| {
         let b: BoardFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+        if b.line.is_empty() && !game_dir.join(crate::corpus_score::FILE).is_file() {
+            return Ok(Vec::new());
+        }
         let clips = corpus_clips(game_dir)?;
         let mut out = Vec::new();
         for l in b.line {
@@ -147,8 +162,30 @@ pub(crate) fn lines(game_dir: &Path) -> Option<Result<Vec<Line>, String>> {
                 confirm: l.confirm,
             });
         }
+        out.extend(default_lines(&clips, &out));
         Ok(out)
     })())
+}
+
+/// The default lines: one for each clip of the corpus that no line of
+/// `named` measures, named by its ID, measured on its pictures and never
+/// asked of the owner (a test line). Clips with no ID are left out.
+fn default_lines(clips: &[toml::Table], named: &[Line]) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    for c in clips {
+        let id = field(c, "id");
+        if id.is_empty() || named.iter().any(|l| l.clip == id) || out.iter().any(|l| l.clip == id) {
+            continue;
+        }
+        out.push(Line {
+            name: id.to_owned(),
+            clip: id.to_owned(),
+            level: field(c, "level").to_owned(),
+            own_draws: false,
+            confirm: false,
+        });
+    }
+    out
 }
 
 /// The gate's status for the game, or Null.
@@ -435,7 +472,7 @@ fn pct(f: [u64; 2]) -> f64 {
 
 /// How `now` moved from `before`, as frames matched of frames: up, down or
 /// same; empty with no measure before.
-fn moved(now: [u64; 2], before: Option<[u64; 2]>) -> &'static str {
+pub(crate) fn moved(now: [u64; 2], before: Option<[u64; 2]>) -> &'static str {
     let Some(b) = before else { return "" };
     // Each as a share of its own frames, so a longer clip compares too.
     let (a, z) = (
@@ -825,7 +862,7 @@ pub(crate) fn refresh_held(
 }
 
 /// Runs the picture check on one clip and reads its numbers.
-fn measure(
+pub(crate) fn measure(
     gp: &Path,
     games: &Path,
     game: &str,
@@ -1729,7 +1766,14 @@ level = "field"
     fn a_line_names_its_clip_or_takes_its_level_s_first() {
         let d = games();
         let g = d.path().join("hop");
-        assert!(lines(&g).is_none(), "no file, no board");
+        // No file: a default line for each clip of the corpus.
+        let all = lines(&g).unwrap().unwrap();
+        assert_eq!(
+            all.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["hop.title.001", "hop.l1.001", "hop.l2.001"]
+        );
+        assert!(all.iter().all(|l| !l.confirm && !l.own_draws), "{all:?}");
+        assert_eq!(all[1].level, "field");
         board_file(
             d.path(),
             "[[line]]\nname = \"the title\"\nlevel = \"title\"\n\n[[line]]\nname = \"level 2\"\nclip = \"hop.l2.001\"\n",
@@ -1752,7 +1796,15 @@ level = "field"
                     own_draws: false,
                     confirm: true,
                 },
-            ]
+                Line {
+                    name: "hop.l1.001".into(),
+                    clip: "hop.l1.001".into(),
+                    level: "field".into(),
+                    own_draws: false,
+                    confirm: false,
+                },
+            ],
+            "the clip no line names has its default line"
         );
         board_file(
             d.path(),
@@ -1992,9 +2044,11 @@ level = "field"
         });
         let b = board(h, d.path(), "hop").unwrap();
         assert!(b["error"].is_null(), "{}", b["error"]);
-        assert_eq!(b["lines"].as_array().map(Vec::len), Some(2), "{b}");
+        assert_eq!(b["lines"].as_array().map(Vec::len), Some(3), "{b}");
         assert_eq!(b["lines"][0]["confirm"], json!(true), "unmarked asks");
         assert_eq!(b["lines"][1]["confirm"], json!(false), "the test line");
+        assert_eq!(b["lines"][2]["clip"], json!("hop.title.001"));
+        assert_eq!(b["lines"][2]["confirm"], json!(false), "a default line");
         assert_eq!(
             ask_looks(h, d.path(), "hop"),
             vec!["confirm-level-1"],
@@ -2038,7 +2092,7 @@ level = "field"
                 ..Numbers::default()
             })
         });
-        assert_eq!(runs, 1);
+        assert_eq!(runs, 3, "the title and the two clips' default lines");
         // Measured and current: nothing to do again.
         refresh(h, d.path(), &gp, |_, _| panic!("measured again"));
         let b = board(h, d.path(), "hop").unwrap();
@@ -2200,12 +2254,28 @@ level = "field"
             &g.join("corpus.toml"),
             &format!("{corpus}\n[[clip]]\nid = \"hop.more.001\"\nframes = 100\nlevel = \"more\"\n"),
         );
+        // The added clip's default line is the one out of date.
+        assert_eq!(order(), ["hop.more.001"]);
+        refresh(h, d.path(), &gp, |_, l| {
+            assert_eq!(l.name, "hop.more.001", "{} measured again", l.name);
+            Ok(numbers(l))
+        });
         assert!(order().is_empty(), "{:?}", order());
-        refresh(h, d.path(), &gp, |_, l| panic!("{} measured again", l.name));
         // A landing of the model: the near-full lines not locked first,
         // then the rest, the locked one last.
         status("m2");
-        assert_eq!(order(), ["near", "own", "far", "half", "new", "locked"]);
+        assert_eq!(
+            order(),
+            [
+                "near",
+                "own",
+                "far",
+                "half",
+                "new",
+                "hop.more.001",
+                "locked"
+            ]
+        );
         // Another landing while the first line is measured: it starts again
         // from the first on the new keys, and measures nothing on a key
         // already out of date after it.
@@ -2219,7 +2289,16 @@ level = "field"
         });
         assert_eq!(
             measured,
-            ["near", "near", "own", "far", "half", "new", "locked"]
+            [
+                "near",
+                "near",
+                "own",
+                "far",
+                "half",
+                "new",
+                "hop.more.001",
+                "locked"
+            ]
         );
         assert!(order().is_empty());
     }
@@ -2281,7 +2360,7 @@ level = "field"
                 }
             })
         });
-        assert_eq!(asked, vec![false, true]);
+        assert_eq!(asked, vec![false, true, false, false], "then the defaults");
         let b = board(h, d.path(), "hop").unwrap();
         let (pic, own) = (&b["lines"][0], &b["lines"][1]);
         assert_eq!(pic["background"]["matched"], json!(90));
