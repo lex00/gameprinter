@@ -57,6 +57,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::theme_verdicts::{self, Kind, Verdict};
 
+pub mod refits;
+
 /// How long a judged pose stays listed once it is landed, in ms.
 pub(crate) const LANDED_SHOWN_MS: u64 = 24 * 3600 * 1000;
 
@@ -472,12 +474,57 @@ pub struct Group {
     /// What the owner approved by a verdict, newest first: the page's
     /// folded strip at the group's foot.
     pub judged: Vec<Judged>,
+    /// Its approved poses' pictures fitted again and waiting, old beside
+    /// new ([`refits`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refits: Vec<Refit>,
+}
+
+/// A refit round as the list carries it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Refit {
+    pub id: String,
+    pub cell: String,
+    /// `CELL REFIT n`.
+    pub label: String,
+    pub round: u32,
+    pub at_ms: u64,
+    /// The agent's why.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    pub files: Vec<refits::Change>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<Said>,
+}
+
+impl Refit {
+    fn of(r: &refits::Round) -> Self {
+        Refit {
+            id: r.line.id.clone(),
+            cell: r.line.cell.clone(),
+            label: format!("{} REFIT {}", r.line.cell, r.number),
+            round: r.number,
+            at_ms: r.line.at_ms,
+            words: r.line.words.clone(),
+            files: r.line.files.clone(),
+            sent_back: r
+                .verdict
+                .as_ref()
+                .filter(|v| v.kind == "sent_back")
+                .map(|v| Said {
+                    at_ms: v.at_ms,
+                    words: v.words.clone(),
+                    by: v.by.clone(),
+                    taken_off: false,
+                }),
+        }
+    }
 }
 
 impl Group {
     /// Whether anything of it waits, sent back or not.
     fn open(&self) -> bool {
-        !self.poses.is_empty() || !self.elements.is_empty()
+        !self.poses.is_empty() || !self.elements.is_empty() || !self.refits.is_empty()
     }
 
     fn items(&self) -> impl Iterator<Item = &Item> {
@@ -574,6 +621,7 @@ impl Pending {
             "elements": self.elements(),
             "element_pictures": self.pictures(false),
             "sent_back": self.sent_back(),
+            "refits": self.groups.iter().flat_map(|g| &g.refits).filter(|r| r.sent_back.is_none()).count(),
             "approved_not_landed": self.judged().filter(|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true)).count(),
         })
     }
@@ -626,6 +674,20 @@ impl Pending {
                 }
             }
         }
+        for r in self.groups.iter().flat_map(|g| &g.refits) {
+            if let Some(said) = &r.sent_back {
+                back.push(json!({
+                    "what": "refit",
+                    "of": r.cell,
+                    "labels": [r.label],
+                    "sha256s": r.files.iter().map(|c| &c.new).collect::<Vec<_>>(),
+                    "words": said.words,
+                    "at_ms": said.at_ms,
+                    "by": said.by,
+                    "taken_off": false,
+                }));
+            }
+        }
         json!({
             "approved_not_landed": approved(&|j| j.entered && j.what == "pose" && j.landed != Some(true)),
             "approved_landed": approved(&|j| j.entered && j.landed == Some(true)),
@@ -633,6 +695,7 @@ impl Pending {
             "approved_not_entered": approved(&|j| !j.entered),
             "taken_off": pick(&|j| j.taken_off),
             "kept_approved": pick(&|j| j.kept),
+            "approved_refits": pick(&|j| j.what == "refit"),
             "sent_back": back,
         })
     }
@@ -1242,6 +1305,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             elements: Vec::new(),
             approved: Vec::new(),
             judged: Vec::new(),
+            refits: Vec::new(),
         });
         g.poses.push(p);
     }
@@ -1256,8 +1320,67 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             elements: Vec::new(),
             approved: Vec::new(),
             judged: Vec::new(),
+            refits: Vec::new(),
         });
         g.judged.push(j);
+    }
+    // The refit rounds that wait, under their pose's character, and those
+    // approved in the last day in its judged strip.
+    for r in refits::rounds(run) {
+        let who = pose::read(run, &r.line.cell)
+            .map(|x| character_of(&x))
+            .unwrap_or_default();
+        let g = groups.entry(who.clone()).or_insert_with(|| Group {
+            kind: "character",
+            bank: bank_of(&who),
+            name: who,
+            newest_ms: 0,
+            last_verdict_ms: 0,
+            poses: Vec::new(),
+            elements: Vec::new(),
+            approved: Vec::new(),
+            judged: Vec::new(),
+            refits: Vec::new(),
+        });
+        match &r.verdict {
+            Some(v) if v.kind == "approved" => {
+                if now.saturating_sub(v.at_ms) < LANDED_SHOWN_MS {
+                    g.judged.push(Judged {
+                        of: r.line.cell.clone(),
+                        what: "refit",
+                        label: format!("{} REFIT {}", r.line.cell, r.number),
+                        round: r.number,
+                        sha256: r
+                            .line
+                            .files
+                            .first()
+                            .map(|c| c.new.clone())
+                            .unwrap_or_default(),
+                        at_ms: v.at_ms,
+                        by: v.by.clone(),
+                        words: v.words.clone(),
+                        entered: true,
+                        landed: None,
+                        not_written: Vec::new(),
+                        patch: String::new(),
+                        taken_off: false,
+                        kept: false,
+                        turned_down: Vec::new(),
+                        taken_off_before: None,
+                        unshipped: Vec::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for r in refits::waiting(run) {
+        let who = pose::read(run, &r.line.cell)
+            .map(|x| character_of(&x))
+            .unwrap_or_default();
+        if let Some(g) = groups.get_mut(&who) {
+            g.refits.push(Refit::of(&r));
+        }
     }
     for g in groups.values_mut() {
         g.approved = approved_of.remove(&g.name).unwrap_or_default();
@@ -1382,7 +1505,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
 
     let mut out: Vec<Group> = groups
         .into_values()
-        .filter(|g| !g.poses.is_empty() || !g.judged.is_empty())
+        .filter(|g| !g.poses.is_empty() || !g.judged.is_empty() || !g.refits.is_empty())
         .collect();
     if !elements.is_empty() || !elements_judged.is_empty() {
         out.push(Group {
@@ -1395,6 +1518,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             elements,
             approved: Vec::new(),
             judged: elements_judged,
+            refits: Vec::new(),
         });
     }
     for g in &mut out {
@@ -1410,7 +1534,12 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
         g.elements.sort_by(|a, b| a.id.cmp(&b.id));
         g.judged
             .sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.of.cmp(&b.of)));
-        g.newest_ms = g.items().map(|i| i.made_ms).max().unwrap_or(0);
+        g.newest_ms = g
+            .items()
+            .map(|i| i.made_ms)
+            .chain(g.refits.iter().map(|r| r.at_ms))
+            .max()
+            .unwrap_or(0);
         g.last_verdict_ms = g.judged.iter().map(|j| j.at_ms).max().unwrap_or(0);
     }
     // The groups with something waiting first, then those only judged; the
@@ -1634,6 +1763,33 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
             ));
             rounds(&mut t, &x.items);
         }
+        for r in &g.refits {
+            t.push_str(&format!(
+                "  {}: its approved picture fitted again, old beside new, {}{}\n",
+                r.label,
+                when(r.at_ms),
+                if r.words.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (the agent: \"{}\")", r.words)
+                }
+            ));
+            for c in &r.files {
+                t.push_str(&format!(
+                    "    {}  old {}  new {}\n",
+                    c.file,
+                    pose::sha12(&c.old),
+                    pose::sha12(&c.new)
+                ));
+            }
+            if let Some(b) = &r.sent_back {
+                t.push_str(&format!(
+                    "      sent back {}{}\n",
+                    said(b),
+                    quoted(&b.words)
+                ));
+            }
+        }
         if !g.judged.is_empty() {
             t.push_str("  judged:\n");
             for j in &g.judged {
@@ -1698,6 +1854,14 @@ fn judged_line(j: &Judged) -> String {
         };
         return format!(
             "{} kept approved {when}{}; turned down {down}; {state}  {}",
+            j.label,
+            quoted(&j.words),
+            j.sha256
+        );
+    }
+    if j.what == "refit" {
+        return format!(
+            "{} approved {when}{}, its new pictures written into the theme here; the games checkout's copy is the agent's to land  {}",
             j.label,
             quoted(&j.words),
             j.sha256
@@ -1792,6 +1956,11 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
             t.push_str(&format!("  {then}\n"));
         }
     };
+    section(
+        "refits approved, written into the theme in the home",
+        &|j| j.what == "refit",
+        "Land them: copy each file the round names from the home's theme into the games checkout's theme, then commit.",
+    );
     section(
         "approved, not landed yet",
         &|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true),
@@ -2144,7 +2313,7 @@ pub mod tests {
         let v = to_json(&p, "agame", "alook");
         assert_eq!(
             v["counts"],
-            json!({"poses": 3, "pose_pictures": 4, "elements": 2, "element_pictures": 2, "sent_back": 0, "approved_not_landed": 0})
+            json!({"poses": 3, "pose_pictures": 4, "elements": 2, "element_pictures": 2, "sent_back": 0, "approved_not_landed": 0, "refits": 0})
         );
         assert_eq!(v["groups"][2]["poses"][0]["why"], "open");
         assert_eq!(v["groups"][1]["poses"][0]["why"], "look");

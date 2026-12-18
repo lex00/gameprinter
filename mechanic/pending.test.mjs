@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -138,7 +138,7 @@ test("the page has the parts pending.js draws into; APPROVE on a round and KEEP 
   assert.ok(!/generate|remake/.test(js.replace(/\/\/.*$/gm, "")), "the page asks for no picture to be made");
   const code = js.replace(/\/\/.*$/gm, "").replace(/\/\*\*[\s\S]*?\*\//g, "");
   assert.ok(!/SEND BACK"|APPROVE ALL|sent-back/.test(code), "no SEND BACK, no APPROVE ALL SHOWN (owner 2026-12-08: a single approve)");
-  assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 2, "one APPROVE on a pose's round, one on an element's");
+  assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 3, "one APPROVE on a pose's round, one on an element's, one on a refit round's (GitHub issue 247)");
   assert.ok(code.includes('if (kind === "element" && r.there && !r.notBuilt) {'), "an element's APPROVE only on a round its steps built");
   assert.equal((code.match(/approveRound\(p, r, f, box, key\)/g) ?? []).length, 2, "both through the one press, in flight and redrawn alike");
   assert.equal((code.match(/button\("KEEP"/g) ?? []).length, 1, "one KEEP (the verdict kind keep, GitHub issue 209), on a pose or element approved and made again");
@@ -448,4 +448,34 @@ test("a candidate the theme holds a fit of shows the fitted pictures and their f
   const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.match(src, /drawFit\(f, r\.fit\)/, "the page draws a round's fit beside it");
   assert.match(src, /drawFit\(f, p\.approved\.fit\)/, "and the approved picture's");
+});
+
+test("a refit round shows the theme's picture beside the new one, with APPROVE, and a send-back says so", () => {
+  const g = structuredClone(reply.groups[0]);
+  g.refits = [{
+    id: "Y03-5", cell: "Y03", label: "Y03 REFIT 1", round: 1, at_ms: Date.UTC(2026, 11, 8, 19, 24), words: "the left half cut again",
+    verdict: "api/pending/refit?look=alook",
+    files: [{ file: "sprites/guest-a.png", old: SHA("5"), new: SHA("6"),
+      old_picture: `api/pending/refit/${SHA("5")}.png?look=alook`, new_picture: `api/pending/refit/${SHA("6")}.png?look=alook` }],
+  }];
+  const now = Date.UTC(2026, 11, 8, 20, 0);
+  const [r] = groupParts(g, "alook", now).refits;
+  assert.equal(r.label, "Y03 REFIT 1");
+  assert.equal(r.words, "YOUR AGENT SAYS: the left half cut again");
+  assert.deepEqual(r.files, [{
+    file: "sprites/guest-a.png",
+    old: { label: "NOW IN THE THEME · sprites/guest-a.png", picture: `api/pending/refit/${SHA("5")}.png?look=alook` },
+    new: { label: "Y03 REFIT 1 · sprites/guest-a.png", picture: `api/pending/refit/${SHA("6")}.png?look=alook` },
+  }]);
+  assert.equal(r.sentBack, null);
+  assert.deepEqual(refitBody(r), { id: "Y03-5", kind: "approved", by: "page" });
+  assert.deepEqual(refitBody(r, "sent_back", "the seam"), { id: "Y03-5", kind: "sent_back", by: "page", words: "the seam" });
+  g.refits[0].sent_back = { at_ms: now, words: "the seam shows", by: "chat" };
+  assert.match(groupParts(g, "alook", now).refits[0].sentBack, /^SENT BACK \d\d:\d\d IN CHAT: "the seam shows"$/);
+  assert.deepEqual(groupParts(reply.groups[0], "alook").refits, [], "a group with none has none");
+  assert.equal(countWords({ counts: { poses: 0, elements: 0, refits: 1 } }), "1 REFIT WAIT FOR YOUR VERDICT");
+  const j = judgedParts({ what: "refit", label: "Y03 REFIT 1", entered: true, at_ms: now, by: "page" }, now);
+  assert.equal(j.state, "WRITTEN INTO THE THEME HERE: YOUR AGENT LANDS IT IN THE GAMES REPO AND COMMITS");
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /for \(const r of parts\.refits\) poses\.append\(drawRefit\(r\)\)/, "the page draws each round");
 });

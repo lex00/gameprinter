@@ -7,6 +7,8 @@
 //! |---|---|
 //! | `GET api/pending` | The list: its counts and groups, newest first, each pose with its original, its waiting pictures, its approved one, its size in the game and what an approval's paste would cut; each character's approved poses |
 //! | `GET api/pending/cut/CELL/SHA.png` | What the paste would cut from a candidate: the figure on grey with the pixels it clears inside the figure in yellow |
+//! | `GET api/pending/refit/SHA.png` | A refit round's picture, old or new, as the run keeps it |
+//! | `POST api/pending/refit` | `{"id", "kind": "approved" or "sent_back", "words"}`: the owner's verdict on a refit round (crate::theme_pending::refits); an approval writes its new pictures into the theme, refused with nothing written when the theme's picture changed since |
 //! | `GET api/pending/fit/CELL/K.png` | The K-th picture the theme's fit made from CELL's picked candidate (a candidate's `fit`) |
 //! | `POST api/pending/sent-back` | `{"cell" or "element", "sha256s", "words"}`: the owner sends the pictures back with their words, a line in `RUN/verdicts.jsonl` (crate::theme_verdicts); no call is made |
 //! | `POST api/pending/keep-approved` | `{"cell" or "element", "sha256s", "seen_approved", "words"}`: KEEP APPROVED, the owner keeps what is approved and turns down the rounds made since that the page showed: a `[[turned_down]]` table in the record (the home's pose record and the source's copy with the same approval; an element's record in the games checkout) and a `kept_approved` line in `RUN/verdicts.jsonl`. It approves nothing and changes no picture. Refused, with nothing written, when the approved picture is not the one the page showed or a picture shown no longer waits |
@@ -172,7 +174,8 @@ pub(crate) fn view(
             x["game_size"] = json!(pose::original_size(run, &cell).map(|[w, h]| [w / 4, h / 4]));
             // The pose in the other colour banks, as the game draws each
             // now (GitHub issue 247).
-            for b in x["banks"].as_array_mut().into_iter().flatten() {
+            let banks = x.get_mut("banks").and_then(Value::as_array_mut);
+            for b in banks.into_iter().flatten() {
                 let c = b["cell"].as_str().unwrap_or_default().to_owned();
                 b["picture"] = json!(pose_url(&c, "thumb.png"));
             }
@@ -219,12 +222,25 @@ pub(crate) fn view(
                 i["built"] = json!(format!("api/elements/{id}/built/{sha}.png{q}"));
             }
         }
+        // A refit round's pictures, old and new, as the run keeps them.
+        let rounds = g.get_mut("refits").and_then(Value::as_array_mut);
+        for r in rounds.into_iter().flatten() {
+            r["verdict"] = json!(format!("api/pending/refit{q}"));
+            for c in r["files"].as_array_mut().into_iter().flatten() {
+                for (k, to) in [("old", "old_picture"), ("new", "new_picture")] {
+                    let sha = part(c[k].as_str().unwrap_or_default());
+                    c[to] = json!(format!("api/pending/refit/{sha}.png{q}"));
+                }
+            }
+        }
         // The judged strip: each picture's address, on the route of its
         // kind.
         for j in g["judged"].as_array_mut().into_iter().flatten() {
             let of = j["of"].as_str().unwrap_or_default().to_owned();
             let sha = part(j["sha256"].as_str().unwrap_or_default());
-            j["picture"] = json!(if j["what"] == "element" {
+            j["picture"] = json!(if j["what"] == "refit" {
+                format!("api/pending/refit/{sha}.png{q}")
+            } else if j["what"] == "element" {
                 format!("api/elements/{}/{sha}.png{q}", part(&of))
             } else {
                 pose_url(&of, &format!("{sha}.png"))
@@ -290,6 +306,33 @@ fn keep_approved(run: &Path, src: Option<&Path>, body: &[u8]) -> Response {
     }
 }
 
+/// `POST api/pending/refit`: the owner's verdict on a refit round,
+/// `{"id", "kind": "approved" or "sent_back", "words"}`; an approval
+/// writes its new pictures into the theme (crate::theme_pending::refits).
+fn refit(run: &Path, body: &[u8]) -> Response {
+    let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let (Some(id), Some(kind)) = (b["id"].as_str(), b["kind"].as_str()) else {
+        return Response::error(
+            400,
+            "a verdict on a refit names it and says it: {\"id\", \"kind\"}",
+        );
+    };
+    let by = b["by"]
+        .as_str()
+        .filter(|b| *b == "page" || *b == "chat")
+        .unwrap_or("page");
+    match crate::theme_pending::refits::verdict(
+        run,
+        id,
+        kind,
+        b["words"].as_str().unwrap_or_default(),
+        by,
+    ) {
+        Ok(v) => Response::json(&json!({"verdict": v})),
+        Err(e) => Response::error(409, &e),
+    }
+}
+
 /// The routes on a run folder and a source folder. `rest` is the path
 /// after `/api/pending`.
 pub(crate) fn route_in(
@@ -310,6 +353,7 @@ pub(crate) fn route_in(
         return match parts[..] {
             ["sent-back"] => sent_back(run, src, &req.body),
             ["keep-approved"] => keep_approved(run, src, &req.body),
+            ["refit"] => refit(run, &req.body),
             _ => Response::error(404, "no such pending route"),
         };
     }
@@ -330,6 +374,16 @@ pub(crate) fn route_in(
             match fitted {
                 Some(b) => Response::bytes("image/png", b),
                 None => Response::error(404, &format!("{cell} has no fitted picture {file}")),
+            }
+        }
+        ["refit", file] if file.ends_with(".png") => {
+            let sha = file.trim_end_matches(".png");
+            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Response::error(404, &format!("no refit picture {sha}"));
+            }
+            match std::fs::read(crate::theme_pending::refits::picture(run, sha)) {
+                Ok(b) => Response::bytes("image/png", b),
+                Err(_) => Response::error(404, &format!("no refit picture {sha}")),
             }
         }
         ["cut", cell, file] if file.ends_with(".png") => {
@@ -554,6 +608,107 @@ mod tests {
             .find(|g| g["name"] == "guest")
             .unwrap();
         assert!(guest["poses"][1]["approved"].get("fit").is_none());
+    }
+
+    /// A refit round of an approved pose waits on the list as a round, old
+    /// beside new, with both pictures on the route; APPROVE writes the new
+    /// picture into the theme and puts it in the judged strip; a send-back
+    /// needs words (GitHub issues 247 and 253).
+    #[test]
+    fn a_refit_round_is_shown_and_judged_on_the_route() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = crate::theme_pending::tests::made_up(d.path());
+        let art = d.path().join("theme");
+        std::fs::create_dir_all(art.join("sprites")).unwrap();
+        let png = |c: u8| {
+            let mut img = Rgba::new(4, 4);
+            img.pixels.fill([c, 1, 1, 255]);
+            img.png()
+        };
+        std::fs::write(art.join("sprites/guest-a.png"), png(1)).unwrap();
+        let new = d.path().join("new.png");
+        std::fs::write(&new, png(2)).unwrap();
+        let r = crate::theme_pending::refits::put(
+            &run,
+            &art,
+            "Y03",
+            &[("sprites/guest-a.png".into(), new)],
+            "the half cut again",
+        )
+        .unwrap();
+        let call = |method: &str, rest: &str, body: Value| {
+            let req = Request {
+                method: method.into(),
+                path: format!("/api/pending{rest}"),
+                body: serde_json::to_vec(&body).unwrap(),
+                ..Request::default()
+            };
+            route_in(&run, Some(&src), Some(&art), "agame", "alook", &req)
+        };
+        let v: Value = serde_json::from_slice(&call("GET", "", Value::Null).body).unwrap();
+        assert_eq!(v["counts"]["refits"], 1);
+        let guest = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "guest")
+            .unwrap();
+        let round = &guest["refits"][0];
+        assert_eq!(round["label"], "Y03 REFIT 1");
+        assert_eq!(round["words"], "the half cut again");
+        assert_eq!(round["verdict"], "api/pending/refit?look=alook");
+        let c = &round["files"][0];
+        let (old, newsha) = (c["old"].as_str().unwrap(), c["new"].as_str().unwrap());
+        assert_eq!(
+            c["old_picture"],
+            format!("api/pending/refit/{old}.png?look=alook")
+        );
+        assert_eq!(
+            c["new_picture"],
+            format!("api/pending/refit/{newsha}.png?look=alook")
+        );
+        let got = call("GET", &format!("/refit/{newsha}.png"), Value::Null);
+        assert_eq!((got.status, got.body), (200, png(2)));
+        assert_eq!(call("GET", "/refit/nothex.png", Value::Null).status, 404);
+
+        let id = r.line.id.clone();
+        assert_eq!(
+            call("POST", "/refit", json!({"id": id, "kind": "sent_back"})).status,
+            409
+        );
+        assert_eq!(
+            call("POST", "/refit", json!({"kind": "approved"})).status,
+            400
+        );
+        let ok = call(
+            "POST",
+            "/refit",
+            json!({"id": id, "kind": "approved", "by": "page"}),
+        );
+        assert_eq!(ok.status, 200);
+        assert_eq!(
+            std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
+            png(2)
+        );
+        let v: Value = serde_json::from_slice(&call("GET", "", Value::Null).body).unwrap();
+        let guest = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "guest")
+            .unwrap();
+        assert!(guest.get("refits").is_none());
+        let j = guest["judged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["what"] == "refit")
+            .unwrap();
+        assert_eq!(j["label"], "Y03 REFIT 1");
+        assert_eq!(
+            j["picture"],
+            format!("api/pending/refit/{newsha}.png?look=alook")
+        );
     }
 
     /// The route wants a theme by a name a folder may have.

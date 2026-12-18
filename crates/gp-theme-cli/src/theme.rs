@@ -113,6 +113,19 @@ pub enum PendingCmd {
         /// beside it. It goes in RUN/notes.jsonl, not among the verdicts.
         #[arg(long, num_args = 2, value_names = ["TARGET", "NOTE"])]
         note: Vec<String>,
+        /// Put pictures of an approved pose fitted again with no paid call
+        /// (a half cut again by the fit) on the pending list as a round,
+        /// old beside new, in place of writing them into the theme: CELL,
+        /// then FILE=PICTURE (FILE its path in the theme's art folder).
+        /// Several for one CELL make one round. The owner approves it on
+        /// the page, which writes them into the theme, or sends it back
+        /// (--sent-back CELL covers it).
+        #[arg(long, num_args = 2, value_names = ["CELL", "FILE=PICTURE"])]
+        refit: Vec<String>,
+        /// With --refit: why the pictures were fitted again, the agent's
+        /// words.
+        #[arg(long, value_name = "WORDS", requires = "refit")]
+        refit_why: Option<String>,
         /// The owner's words for the approvals and keeps, as they gave
         /// them.
         #[arg(long, value_name = "WORDS")]
@@ -1004,6 +1017,8 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
                     sent_back,
                     keep_approved,
                     note,
+                    refit,
+                    refit_why,
                     words,
                     run,
                     src,
@@ -1019,6 +1034,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
             sent_back,
             keep_approved,
             note,
+            (refit, refit_why.as_deref()),
             words.as_deref(),
         ),
         ThemeCmd::Pending {

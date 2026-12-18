@@ -397,6 +397,7 @@ pub(crate) fn say(
     sent_back: &[String],
     keep: &[String],
     notes: &[String],
+    (refit, refit_why): (&[String], Option<&str>),
     words: Option<&str>,
 ) -> Result<Outcome> {
     let run = run
@@ -417,14 +418,53 @@ pub(crate) fn say(
         .collect();
     let noted = crate::theme_pending::check_notes(&run, src.as_deref(), &pairs)
         .map_err(|e| anyhow::anyhow!("nothing was kept:\n  {e}"))?;
-    let (lines, wrote) =
-        if approved.is_empty() && sent_back.is_empty() && keep.is_empty() && !noted.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            say_in(&run, src.as_deref(), approved, sent_back, keep, words)?
-        };
+    let verdicts_said = !(approved.is_empty() && sent_back.is_empty() && keep.is_empty());
+    let (lines, mut wrote) = if !verdicts_said && (!noted.is_empty() || !refit.is_empty()) {
+        (Vec::new(), Vec::new())
+    } else {
+        say_in(&run, src.as_deref(), approved, sent_back, keep, words)?
+    };
     crate::theme_pending::write_notes(&run, &noted).map_err(anyhow::Error::msg)?;
     let mut t = String::new();
+    // Refit rounds, each pose's files one round (GitHub issues 247, 253).
+    if !refit.is_empty() {
+        let Some(into) = crate::theme_pose_editor::approve_target(paths, game, theme).0 else {
+            bail!(
+                "{theme}: no theme folder of {game} in this home to fit into, so no refit round was put"
+            );
+        };
+        let art = crate::theme_pose_editor::art_dir(&into);
+        let mut by_cell: Vec<(String, Vec<(String, PathBuf)>)> = Vec::new();
+        for pair in refit.chunks(2) {
+            let [cell, fp] = pair else {
+                bail!("--refit takes a cell and FILE=PICTURE");
+            };
+            let Some((file, pic)) = fp.split_once('=') else {
+                bail!("--refit {cell} {fp}: say FILE=PICTURE");
+            };
+            match by_cell.iter_mut().find(|(c, _)| c == cell) {
+                Some((_, v)) => v.push((file.to_owned(), PathBuf::from(pic))),
+                None => by_cell.push((cell.clone(), vec![(file.to_owned(), PathBuf::from(pic))])),
+            }
+        }
+        for (cell, files) in &by_cell {
+            let r = crate::theme_pending::refits::put(
+                &run,
+                &art,
+                cell,
+                files,
+                refit_why.unwrap_or_default(),
+            )
+            .map_err(|e| anyhow::anyhow!("{cell}: no refit round was put:\n  {e}"))?;
+            t.push_str(&format!(
+                "{cell} REFIT {}: put on the pending list, old beside new ({} file{}); nothing in the theme changed\n",
+                r.number,
+                r.line.files.len(),
+                if r.line.files.len() == 1 { "" } else { "s" }
+            ));
+        }
+        wrote.push(crate::theme_pending::refits::path(&run));
+    }
     for n in &noted {
         let label = format!("{}{} R{}", n.cell, n.element, n.round);
         if n.note.is_empty() {
@@ -541,6 +581,8 @@ pub(crate) fn say_in(
         Err(problems) => bail!("nothing was kept:\n  {}", problems.join("\n  ")),
     }
     let pending = crate::theme_pending::list(run, src);
+    // The refit rounds a send-back covers, written with the others.
+    let mut refits_back: Vec<(String, String)> = Vec::new();
     for pair in sent_back.chunks(2) {
         let [cell, w] = pair else {
             bail!("--sent-back takes a cell and the owner's words");
@@ -548,12 +590,25 @@ pub(crate) fn say_in(
         if w.trim().is_empty() {
             bail!("{cell}: say the owner's words with --sent-back {cell} \"WORDS\"");
         }
+        // A refit round of the pose waiting, not sent back yet (GitHub
+        // issue 253): the send-back covers it too.
+        let refit = pending
+            .groups
+            .iter()
+            .flat_map(|g| &g.refits)
+            .filter(|r| &r.cell == cell && r.sent_back.is_none())
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>();
+        refits_back.extend(refit.iter().map(|id| (id.clone(), w.trim().to_owned())));
         let Some(p) = pending
             .groups
             .iter()
             .flat_map(|g| &g.poses)
             .find(|p| &p.cell == cell)
         else {
+            if !refit.is_empty() {
+                continue;
+            }
             bail!(
                 "{cell} has no round waiting for the owner's verdict, so there is nothing to send back"
             );
@@ -605,6 +660,13 @@ pub(crate) fn say_in(
     }
     for v in &out {
         append(run, v)?;
+    }
+    for (id, w) in &refits_back {
+        crate::theme_pending::refits::verdict(run, id, "sent_back", w, "chat")
+            .map_err(anyhow::Error::msg)?;
+    }
+    if !refits_back.is_empty() {
+        wrote.push(crate::theme_pending::refits::path(run));
     }
     Ok((out, wrote))
 }

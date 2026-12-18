@@ -47,6 +47,12 @@
 // pose with nothing waiting is opened by its label in the line under the
 // page's head (EDIT A REGION OF: A04).
 //
+// A refit round (`gp theme pending say --refit`) is an approved pose's pictures
+// fitted again with no paid call, put here in place of the theme: the picture
+// the theme has now beside the new one, with APPROVE, which writes the new
+// ones into the theme (api/pending/refit). A send-back given in chat shows on
+// it (GitHub issues 247 and 253).
+//
 // Where the theme holds a fit of a candidate (the picture its pose picked),
 // the pictures that fit made and its frame checks' faults are under it
 // (GitHub issue 247).
@@ -93,15 +99,16 @@ const plural = (n, one, many = `${one}S`) => `${n} ${n === 1 ? one : many}`;
  *  the agent after the owner's verdicts. */
 export function countWords(v) {
   const c = v?.counts ?? {};
-  const poses = c.poses ?? 0, elements = c.elements ?? 0;
+  const poses = c.poses ?? 0, elements = c.elements ?? 0, refits = c.refits ?? 0;
   const after = [];
   if (c.sent_back) after.push(`${c.sent_back} SENT BACK`);
   if (c.approved_not_landed) after.push(`${c.approved_not_landed} APPROVED, NOT LANDED YET`);
   const tail = after.length ? ` · ${after.join(" · ")}` : "";
-  if (poses + elements === 0) return `NOTHING WAITS FOR YOUR VERDICT${tail}`;
+  if (poses + elements + refits === 0) return `NOTHING WAITS FOR YOUR VERDICT${tail}`;
   const parts = [];
   if (poses) parts.push(`${plural(poses, "POSE")} (${plural(c.pose_pictures ?? 0, "CANDIDATE")})`);
   if (elements) parts.push(`${plural(elements, "OTHER PICTURE")} (${plural(c.element_pictures ?? 0, "CANDIDATE")})`);
+  if (refits) parts.push(plural(refits, "REFIT"));
   return `${parts.join(" AND ")} WAIT FOR YOUR VERDICT${tail}`;
 }
 
@@ -210,7 +217,8 @@ export function judgedParts(j, now = Date.now()) {
     };
   }
   let state;
-  if (!j.entered) state = "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT";
+  if (j.what === "refit") state = "WRITTEN INTO THE THEME HERE: YOUR AGENT LANDS IT IN THE GAMES REPO AND COMMITS";
+  else if (!j.entered) state = "APPROVED, NOT ENTERED YET: YOUR AGENT ENTERS IT";
   else if (j.what === "element" && j.unshipped?.length) state = `ITS RECORD IS WRITTEN INTO THE GAMES REPO; ${j.unshipped.join(", ")} ${j.unshipped.length === 1 ? "IS" : "ARE"} KEPT UNDER THE THEME'S SOURCE (elements/unshipped), NOT IN THE THEME, SINCE NOTHING DRAWS ${j.unshipped.length === 1 ? "IT" : "THEM"}: YOUR AGENT COMMITS IT`;
   else if (j.what === "element") state = "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT";
   else if (j.landed === true) state = "LANDED IN THE GAMES REPO";
@@ -350,6 +358,32 @@ export function fitParts(fit) {
   }));
 }
 
+/** A refit round: an approved pose's pictures fitted again with no paid
+ *  call, old beside new, waiting for the owner's verdict before they go
+ *  into the theme (GitHub issues 247 and 253). */
+export function refitParts(r, theme, now = Date.now()) {
+  return {
+    id: r.id,
+    cell: r.cell,
+    label: r.label,
+    editor: poseAddress(theme, r.cell),
+    verdict: r.verdict ?? `api/pending/refit?look=${encodeURIComponent(theme)}`,
+    made: stamp(r.at_ms, now),
+    words: r.words ? `YOUR AGENT SAYS: ${r.words}` : null,
+    files: (r.files ?? []).map((c) => ({
+      file: c.file,
+      old: { label: `NOW IN THE THEME · ${c.file}`, picture: c.old_picture },
+      new: { label: `${r.label} · ${c.file}`, picture: c.new_picture },
+    })),
+    sentBack: sentBackOf(r.sent_back, now),
+  };
+}
+
+/** What the body of APPROVE on a refit round says. */
+export function refitBody(r, kind = "approved", words = "") {
+  return { id: r.id, kind, by: "page", ...(words ? { words } : {}) };
+}
+
 /** The fold under a pose's or an element's newest round: how many earlier
  *  rounds it holds, or null when there are none (GitHub issue 247). */
 export function earlierHead(rounds) {
@@ -440,6 +474,7 @@ export function groupParts(g, theme, now = Date.now()) {
     },
   };
   for (const x of [...parts.poses, ...parts.elements]) x.earlier = earlierHead(x.rounds);
+  parts.refits = (g.refits ?? []).map((r) => refitParts(r, theme, now));
   return parts;
 }
 
@@ -734,6 +769,50 @@ function drawItem(p, kind) {
   return box;
 }
 
+/** A refit round on the page, old beside new, with APPROVE. */
+function drawRefit(r) {
+  const key = `refit:${r.id}`;
+  const box = el("div", "pend-pose pend-refit");
+  box.dataset.cell = r.cell;
+  const head = el("div", "pend-pose-head");
+  const link = el("a", "btn s link", "OPEN IN THE EDITOR");
+  link.href = r.editor;
+  head.append(el("span", "pend-cell", r.label), el("span", "tag", "ITS APPROVED PICTURE FITTED AGAIN"), link);
+  box.append(head);
+  if (r.words) box.append(el("p", "pend-said pend-agent", r.words));
+  const n = noteOf(key);
+  if (n) box.append(n);
+  const row = el("div", "pend-row");
+  for (const c of r.files) {
+    row.append(figure("pend-approved", c.old.label, picture(c.old.picture, c.old.label, "on-key px")));
+    row.append(figure("pend-round", c.new.label, picture(c.new.picture, c.new.label, "on-key px")));
+  }
+  box.append(row);
+  if (r.made) box.append(el("p", "pend-said", `PUT ${r.made}`));
+  if (r.sentBack) box.append(el("p", "pend-mark pend-bad", r.sentBack));
+  else {
+    box.append(button(`APPROVE ${r.label}`, `Writes the new pictures of ${r.label} into the theme here, in place of those it has now. Your agent lands them in the games repo and commits`, async () => {
+      setBusy(true);
+      held.add(key);
+      let res;
+      try { res = await postJson(r.verdict, refitBody(r)); } catch (e) { res = { ok: false, status: 0, v: { error: String(e?.message ?? e) } }; }
+      setBusy(false);
+      if (res.ok) {
+        for (const b of box.querySelectorAll("button.pend-act")) b.remove();
+        box.classList.add("pend-done");
+        box.append(el("p", "pend-mark pend-ok", `APPROVED ${clock(res.v.verdict?.at_ms ?? Date.now())} · WRITTEN INTO THE THEME`));
+        opened.add(box.closest(".pend-group")?.dataset.key ?? "");
+        setTimeout(() => { held.delete(key); redraw(true); }, 1500);
+      } else {
+        note(key, refusedWords(res.status, res.v), "pend-note pend-bad");
+        held.delete(key);
+        redraw(true);
+      }
+    }, "pend-approve"));
+  }
+  return box;
+}
+
 function drawJudged(parts) {
   const d = el("details", "pend-judged");
   d.open = opened.has(parts.key);
@@ -763,6 +842,7 @@ function drawGroup(g, theme) {
   const poses = el("div", "pend-poses");
   for (const p of parts.poses) poses.append(drawItem(p, "pose"));
   for (const e of parts.elements) poses.append(drawItem(e, "element"));
+  for (const r of parts.refits) poses.append(drawRefit(r));
   body.append(poses);
   if (parts.context) {
     const c = el("aside", "pend-context");
@@ -776,7 +856,7 @@ function drawGroup(g, theme) {
     }
     body.append(c);
   }
-  if (parts.poses.length || parts.elements.length) s.append(body);
+  if (parts.poses.length || parts.elements.length || parts.refits.length) s.append(body);
   if (parts.judged) s.append(drawJudged(parts));
   return s;
 }
