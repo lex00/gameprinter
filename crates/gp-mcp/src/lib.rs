@@ -43,6 +43,7 @@ pub mod page_headers;
 pub mod place;
 pub mod policy;
 pub mod pose;
+pub mod pose_hand;
 pub mod proc;
 pub mod progressive;
 pub mod prompts;

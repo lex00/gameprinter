@@ -1870,6 +1870,126 @@ pub(crate) fn nudge(
     ))
 }
 
+/// Keeps a picture a person gave (`origin` `uploaded`) or brought back from
+/// a pixel editor (`edited`, `from` the candidate it was opened from) as a
+/// candidate of a prompt record, as a call's result is kept (GitHub issues
+/// 142 and 157): its bytes in `elements/kept`, its outputs built by the
+/// record's steps beside it, and a line with no call and no cost. With
+/// `write` false it says what it would keep and writes nothing. No call is
+/// made, and the record and the theme stay as they are.
+pub(crate) fn add_by_hand(
+    f: &Folders,
+    id: &str,
+    bytes: &[u8],
+    origin: &str,
+    from: &str,
+    file: &str,
+    write: bool,
+) -> Result<Outcome> {
+    let (r, _) = prompt_record(f, id)?;
+    let img = Rgba::from_png(bytes).map_err(|e| anyhow!("that is no PNG gp reads: {e}"))?;
+    let sha = element::sha_of(bytes);
+    let all = element::candidates(&f.src, id);
+    if let Some(c) = all.iter().find(|c| c.sha256 == sha) {
+        return Ok(Outcome::ok(
+            json!({"element": id, "candidate": c.sha256, "round": c.round, "written": false, "same": true}),
+            format!(
+                "{id}: that picture is candidate r{} {} already\n",
+                c.round,
+                short(&c.sha256)
+            ),
+        ));
+    }
+    let mut settings = BTreeMap::new();
+    settings.insert("size".to_owned(), format!("{}x{}", img.width, img.height));
+    let (mut outputs, mut not_built, mut fit) = (Vec::new(), String::new(), None);
+    match build_from(&r, &img, None) {
+        Ok(pics) => {
+            let dir = element::built_dir(&f.src, id, &sha);
+            for (out, pic) in &pics {
+                let png = pic.png();
+                if write {
+                    let to = dir.join(out);
+                    if let Some(d) = to.parent() {
+                        fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+                    }
+                    fs::write(&to, &png).with_context(|| to.display().to_string())?;
+                }
+                outputs.push(element::BuiltOutput {
+                    file: out.clone(),
+                    size: [pic.width, pic.height],
+                    sha256: element::sha_of(&png),
+                });
+            }
+            fit = fit_of(f, &r, &pics);
+        }
+        Err(e) => not_built = e,
+    }
+    let c = Candidate {
+        made_ms: now_ms(),
+        settings,
+        gp: gp_mcp::pose::GP_VERSION.to_owned(),
+        outputs,
+        not_built,
+        steps_sha: element::steps_sha(&r),
+        fit,
+        origin: origin.to_owned(),
+        from: from.to_owned(),
+        file: file.to_owned(),
+        ..Candidate::default()
+    };
+    let mut text = format!(
+        "{id}: a picture {} by {}, {origin}{}\n",
+        img.width,
+        img.height,
+        if file.is_empty() {
+            String::new()
+        } else {
+            format!(" ({file})")
+        }
+    );
+    for o in &c.outputs {
+        text.push_str(&format!(
+            "  {}: {}x{} {}\n",
+            o.file,
+            o.size[0],
+            o.size[1],
+            short(&o.sha256)
+        ));
+    }
+    if !c.not_built.is_empty() {
+        text.push_str(&format!(
+            "  its steps made nothing of it: {}\n",
+            c.not_built
+        ));
+    }
+    let c = if write {
+        let kept = element::add_candidate(&f.src, id, bytes, c).map_err(|e| anyhow!("{e}"))?;
+        text.push_str(&format!(
+            "written: candidate r{} {}, with no call; APPROVE takes it\n",
+            kept.round,
+            short(&kept.sha256)
+        ));
+        kept
+    } else {
+        text.push_str("nothing was written: give --write\n");
+        Candidate { sha256: sha, ..c }
+    };
+    Ok(Outcome::ok(
+        json!({
+            "element": id,
+            "candidate": c.sha256,
+            "round": c.round,
+            "origin": origin,
+            "outputs": c.outputs,
+            "not_built": c.not_built,
+            "fit": c.fit,
+            "written": write,
+        }),
+        text,
+    ))
+}
+
 pub(crate) fn approve(
     f: &Folders,
     id: &str,

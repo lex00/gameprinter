@@ -4561,6 +4561,16 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
                 c.prompt = r;
             }
         }
+        // The marks a person left on the pose's last candidate (gp theme
+        // picture mark; GitHub issue 142) go after its words.
+        for c in &mut calls {
+            if let Some(cell) = c.id.strip_prefix("enhance:").filter(|c| !c.contains('#'))
+                && let Some(w) = gp_mcp::pose_hand::open_words(&run, cell)
+            {
+                eprintln!("{cell}: with the marks of its open request for changes");
+                c.prompt.push_str(&w);
+            }
+        }
     }
     // A pieces file's own refs are named by the person who wrote it.
     if pieces.is_some() {

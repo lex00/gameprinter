@@ -18,6 +18,7 @@
 //! | `GET api/elements/ID/original-outline.png` | That picture's silhouette, black on white |
 //! | `POST api/elements/ID/references` | One change to what the record's call sends: `{"remove": TAG}`, or `{"output", "orig": BOOL}` or `{"output", "outline": BOOL}` |
 //! | `POST api/elements/ID/generate` | `{"words", "models", "count"}`: `gp theme element generate --yes` |
+//! | `POST api/elements/ID/upload` | `{"png": BASE64, "name"}`: `gp theme picture upload --png FILE --write` |
 //! | `POST api/elements/ID/nudge` | `{"sha256", "by": [DX, DY], "scale": PERCENT}`: `gp theme element nudge --candidate SHA --by DX,DY --scale PERCENT --write` |
 //! | `POST api/elements/ID/grow` | `{"sha256"}`: `gp theme element grow --to-fit SHA --copy PAGECOPY --write` |
 //! | `POST api/elements/ID/approve` | `{"sha256"}`: `gp theme element approve --candidate SHA --write`; the pending page adds `"by": "page"` and `seen_approved`, which refuse a stale press and keep the verdict |
@@ -792,6 +793,29 @@ pub(crate) fn route_in(
             },
             Err(e) => Response::error(409, &e),
         },
+        // A PNG of the person's as a candidate, with no call (GitHub issues
+        // 142 and 157): `gp theme picture upload --write`.
+        ["upload"] if post => {
+            use base64::Engine as _;
+            let b = body();
+            let data = b["png"].as_str().unwrap_or_default();
+            let data = data.split_once(";base64,").map_or(data, |(_, d)| d);
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim()) else {
+                return Response::error(400, "say the picture as {\"png\": BASE64, \"name\"}");
+            };
+            let name = b["name"].as_str().unwrap_or("");
+            match item::add_by_hand(f, id, &bytes, "uploaded", "", name, true) {
+                Ok(o) => match element::read(&f.src, id) {
+                    Ok(r) => {
+                        let mut v = show(paths, f, game, theme, &r);
+                        v["uploaded_now"] = json!({"candidate": o.json["candidate"], "says": o.text});
+                        Response::json(&v)
+                    }
+                    Err(e) => Response::error(409, &e),
+                },
+                Err(e) => Response::error(409, &format!("{e:#}")),
+            }
+        }
         ["nudge"] if post => {
             let b = body();
             let Some(sha) = b["sha256"].as_str() else {

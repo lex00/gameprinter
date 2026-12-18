@@ -131,6 +131,7 @@ fn find_in(
     let names: &[&str] = match editor {
         "pixelorama" => &["pixelorama", "Pixelorama"],
         "libresprite" => &["libresprite", "LibreSprite"],
+        "aseprite" => &["aseprite", "Aseprite"],
         _ => return None,
     };
     if let Some(path) = path {
@@ -150,6 +151,12 @@ fn find_in(
             home.join("Applications/Pixelorama.app/Contents/MacOS/Pixelorama"),
             PathBuf::from("/usr/bin/pixelorama"),
             PathBuf::from("/usr/local/bin/pixelorama"),
+        ],
+        "aseprite" => vec![
+            PathBuf::from("/Applications/Aseprite.app/Contents/MacOS/aseprite"),
+            home.join("Applications/Aseprite.app/Contents/MacOS/aseprite"),
+            home.join("Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite"),
+            PathBuf::from("/usr/bin/aseprite"),
         ],
         _ => vec![
             PathBuf::from("/Applications/LibreSprite.app/Contents/MacOS/libresprite"),

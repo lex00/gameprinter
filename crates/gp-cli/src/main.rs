@@ -241,6 +241,7 @@ mod theme_paint;
 mod theme_paper;
 mod theme_pending;
 mod theme_picture;
+mod theme_picture_hand;
 mod theme_pieces;
 mod theme_play;
 mod theme_pose;

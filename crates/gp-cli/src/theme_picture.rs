@@ -157,10 +157,15 @@ pub enum PictureCmd {
         #[arg(long, default_value_t = 2000, hide = true)]
         poll_ms: u64,
     },
+    /// A candidate changed by hand, with no call (GitHub issue 142):
+    /// nudge, upload, edit, edited and mark.
+    #[command(flatten)]
+    Hand(crate::theme_picture_hand::HandCmd),
 }
 
 pub(crate) fn run(cmd: &PictureCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
+        PictureCmd::Hand(h) => crate::theme_picture_hand::run(h, paths),
         PictureCmd::Propose {
             dir,
             game,

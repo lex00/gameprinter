@@ -454,10 +454,12 @@ function drawOriginal(v, o) {
 function drawNudge(v) {
   const bar = $("element-nudge");
   const c = (v.candidates ?? []).find((x) => x.sha256 === picked);
-  bar.hidden = v.kind !== "prompt" || !c || !pickable(c);
+  // A prompt record shows the bar with no candidate too, for its UPLOAD.
+  bar.hidden = v.kind !== "prompt";
+  const can = !!c && pickable(c);
   const o = (v.outputs ?? []).find((x) => x.file === output) ?? v.outputs?.[0];
-  $("element-nudge-says").textContent = nudgeWords(c, nudgeStep(o));
-  for (const b of bar.querySelectorAll("button")) b.disabled = nudging || v.making?.state === "making" || (b.dataset.nudge === "reset" && !c?.nudge);
+  $("element-nudge-says").textContent = nudgeWords(can ? c : null, nudgeStep(o));
+  for (const b of bar.querySelectorAll("button")) b.disabled = nudging || v.making?.state === "making" || (b.dataset.nudge && !can) || (b.dataset.nudge === "reset" && !c?.nudge);
 }
 
 /** One press: the whole nudge posted, the element drawn again from the reply. */
@@ -686,6 +688,20 @@ export function init(editor) {
   }
   $("element-close").addEventListener("click", () => void visit(null));
   for (const b of $("element-nudge").querySelectorAll("button[data-nudge]")) b.addEventListener("click", () => void nudge(b.dataset.nudge));
+  // UPLOAD: a PNG of the person's as a candidate, with no call (GitHub
+  // issues 142 and 157).
+  $("element-upload").addEventListener("click", () => $("element-upload-file").click());
+  $("element-upload-file").addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file || !open) return;
+    const r = new FileReader();
+    r.onload = async () => {
+      const v = await post("upload", { png: String(r.result), name: file.name });
+      if (v) { if (v.uploaded_now?.candidate) picked = v.uploaded_now.candidate; render(v); says(String(v.uploaded_now?.says ?? "").trim().split("\n").pop()); }
+    };
+    r.readAsDataURL(file);
+  });
   $("element-generate").addEventListener("click", async () => {
     if (!open || shown?.kind !== "prompt") return;
     says("starting...");

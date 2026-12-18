@@ -220,6 +220,8 @@
             <button type="button" class="btn s quiet" data-nudge="smaller" title="Scales the picked candidate's picture 2% smaller about its middle, kept on its line. No call is made">SMALLER</button>
             <button type="button" class="btn s quiet" data-nudge="bigger" title="Scales the picked candidate's picture 2% bigger about its middle, kept on its line. No call is made">BIGGER</button>
             <button type="button" class="btn s quiet" data-nudge="reset" title="Puts the picked candidate back where the record's steps put it">RESET</button>
+            <button type="button" id="element-upload" class="btn s quiet" title="Keeps a PNG of yours as a new candidate, built by the record's steps, with no call (gp theme picture upload). Nothing is approved">UPLOAD</button>
+            <input type="file" id="element-upload-file" accept="image/png" hidden>
             <p id="element-nudge-says"></p>
           </div>
           <ol id="element-candidates"></ol>

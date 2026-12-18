@@ -140,6 +140,20 @@ The large-art themes the page plays (`theme/look.txt`, `theme/art.txt` and PNGs,
 
 Not built yet: the picture placed on a still of the game (the stage drawn by tile kind, or with the lifted art when a ROM is here); the card shows the pictures on their own. A proposal is a whole PNG the agent wrote; the deterministic operations above (`recolor`, `flip` and the rest) work on a model's tiles, not on a theme's PNGs.
 
+## A theme picture's candidate by hand
+
+A pose or an element of a ported game's theme is changed by hand with no call (issue #142). Each change is a new candidate beside the ones calls made, with an `origin` that says how it was made; nothing is approved until the person presses APPROVE. The pose workspace (`?page=poses&look=THEME&pose=CELL`) has the buttons in its bar beside GENERATE and APPROVE, and each calls the command of its name, which an agent runs through `gp_run` (crates/gp-cli/src/theme_picture_hand.rs).
+
+| Button | Command | What it keeps |
+|---|---|---|
+| NUDGE (LEFT, RIGHT, UP, DOWN, SMALLER, BIGGER, RESET) | `gp theme picture nudge GAME THEME CELL --candidate SHA --by DX,DY --scale N --write` | A pose: a new candidate, origin `nudge`, its line naming the candidate it was made from (`from`) and the nudge as a `nudge` step, so it is made again from there with no call. A press moves one game pixel or scales 2%, and the nudge is the whole of it from that source. An element: the candidate's own nudge, as `gp theme element nudge` |
+| UPLOAD | `gp theme picture upload GAME THEME ID --png FILE --write` | A new candidate, origin `uploaded`, with the file's name. An element's is built by its record's steps, as a call's result is (this is the element import of #157) |
+| EDIT IN (Pixelorama, Aseprite, LibreSprite) | `gp theme picture edit GAME THEME ID --candidate SHA --open` | The candidate's picture and `gp-edit.json` in `$GP_HOME/work/picture-edits/GAME/THEME/ID-SHA/`, the editor started on it when it is installed (found as `gp assets open` finds it; nothing is downloaded) |
+| BRING IT BACK | `gp theme picture edited DIR --write` | The saved picture as a new candidate, origin `edited`, naming the candidate it was opened from and the editor. A picture not saved since is refused |
+| MARK, then SEND | `gp theme picture mark GAME THEME CELL --candidate SHA --mark "X,Y: NOTE" --mark "X,Y,W,H: NOTE" --write` | A request for changes: numbered points and boxes on the candidate, each with a note, as a line of `poses/CELL.marks.jsonl` in the pose's run. The pose's next call sends their words after its prompt ("Change these on the last picture of this figure..."), until a call has made a candidate since. TAKE BACK (`--clear`) drops it |
+
+The marks file's lines have the shape of the run's verdict lines (`at_ms`, `kind: "request_changes"`, `cell`, `pictures`, `words`, `by`) with `marks` and `size` added, so the one verdict type (#209) takes them in. A hand candidate costs nothing and makes no line in the ledger. An approval of a nudged or edited pose keeps its source's call as the recipe; an uploaded one has none.
+
 ## External editors
 
 `gp assets open <copy-or-template> <entity> --editor pixelorama` is the round trip with a pixel editor:

@@ -1255,6 +1255,19 @@ pub struct Candidate {
     pub code: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// A candidate made by hand with no call (GitHub issue 142; origin
+    /// `nudge` or `edited`): the candidate it was made from, by its
+    /// sha256. Its call's fields are that one's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// What was done to `from` to make it, in order, so it is made again
+    /// from `from` with no call ([`crate::pose_hand::HandStep`]).
+    #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::pose_hand::HandStep>,
+    /// An uploaded picture's file name as it was given, or the pixel
+    /// editor an edited one came back from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 impl Candidate {
@@ -1441,6 +1454,7 @@ pub fn committed(rel: &str) -> bool {
         ["poses", f] => {
             f.ends_with(".toml")
                 || f.ends_with(".candidates.jsonl")
+                || f.ends_with(crate::pose_hand::MARKS_SUFFIX)
                 || f.ends_with(".refs.json")
                 || *f == "enhance.json"
         }
@@ -2134,6 +2148,9 @@ pub fn add_unmade(run: &Path, cell: &str, u: &Unmade) -> Result<bool, String> {
         },
         code: u.code.clone(),
         reason: u.reason.clone(),
+        from: String::new(),
+        steps: Vec::new(),
+        file: String::new(),
     };
     let f = candidates_path(run, cell);
     let line = serde_json::to_string(&c).map_err(|e| e.to_string())? + "\n";
@@ -2264,6 +2281,9 @@ pub fn add_candidate_sent(
         outcome: OUTCOME_MADE.to_owned(),
         code: String::new(),
         reason: String::new(),
+        from: String::new(),
+        steps: Vec::new(),
+        file: String::new(),
     };
     let f = candidates_path(run, cell);
     if let Some(d) = f.parent() {

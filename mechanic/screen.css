@@ -508,6 +508,17 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #pose-bar.locked #pose-generate, #pose-bar.locked #pose-approve, #pose-bar.locked #pose-approve-why { display: none; }
 #pose-bar.locked #pose-models { order: 4; }
 #pose-bar.locked:not(.models-open) #pose-models { display: none; }
+/* A candidate changed by hand (pose-hand.js; GitHub issue 142): the bar's
+   group at the work size, the nudge row and the mark view under the stage. */
+#pose-hand { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+#pose-bar.locked #pose-hand { display: none; }
+#pose-nudge, #pose-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
+#pose-nudge[hidden], #pose-marks[hidden] { display: none; }
+#pose-nudge-says { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
+#pose-mark-view { max-height: 256px; max-width: 100%; cursor: crosshair; border: 1px solid var(--rule); }
+#pose-mark-list { flex-basis: 100%; margin: 0; padding-left: 1.5em; font-size: 12px; }
+#pose-mark-words { flex: 1 1 16em; }
+#pose-marks-open { font-size: 12px; color: var(--pick); white-space: pre-line; }
 #pose-bar.locked #pose-making { order: 5; }
 #pose-bar.locked .ask { order: 6; }
 #pose-models-fold { max-width: 40ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

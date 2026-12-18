@@ -1870,6 +1870,18 @@ pub struct Candidate {
     /// the record's source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<Nudge>,
+    /// How it was made, when no call made it (GitHub issue 142):
+    /// `uploaded` (a picture a person gave) or `edited` (a candidate
+    /// brought back from a pixel editor). Empty for a call's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// An edited candidate's source, by its sha256.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// An uploaded picture's file name as given, or the editor an edited
+    /// one came back from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 /// An element's candidates file.

@@ -313,6 +313,11 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     ("theme element keep", &["write"]),
     ("theme element repoint", &["write"]),
     ("theme pose keep", &["write"]),
+    // Without --write each says what it would keep and writes nothing.
+    ("theme picture edited", &["write"]),
+    ("theme picture mark", &["write"]),
+    ("theme picture nudge", &["write"]),
+    ("theme picture upload", &["write"]),
 ];
 
 /// Whether a call of `path` writes nothing by its flags: it gives a flag
@@ -629,7 +634,21 @@ pub const TABLE: &[Row] = &[
     // they gave it.
     r("theme pending say", J, Write),
     r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
+    // Writes a candidate's picture and gp-edit.json into the home's work
+    // area (picture-edits/); with --open it starts the person's pixel
+    // editor on it, when installed. No call, nothing in the theme.
+    r("theme picture edit", J, Write),
+    // With --write keeps a picture saved in a pixel editor as a new
+    // candidate (the pose's run, or the element's candidates in the
+    // theme's source folder) with no call; nothing is approved.
+    r("theme picture edited", J, Write),
     r("theme picture list", J, Read),
+    // With --write adds a request for changes to the pose's marks file in
+    // its run; the next call's words take it in. No call.
+    r("theme picture mark", J, Write),
+    // With --write keeps a moved and scaled candidate (a pose's new line,
+    // an element's nudge) with no call; nothing is approved.
+    r("theme picture nudge", J, Write),
     r("theme picture propose", J, Read),
     // A picture made again from its record is a paid call (GitHub issue
     // 179): asked first, after its dry run's cost.
@@ -640,6 +659,9 @@ pub const TABLE: &[Row] = &[
     ),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
+    // With --write keeps a PNG given as a new candidate with no call;
+    // nothing is approved.
+    r("theme picture upload", J, Write),
     // Enters approvals the owner gave for poses they were shown, each
     // through the running gp serve's approve route: the pick is a verdict
     // whose judge is the person, written as they gave it. With --land it

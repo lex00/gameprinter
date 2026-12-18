@@ -44,6 +44,7 @@ import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 import * as remake from "./pose-remake.js";
 import * as elements from "./pose-elements.js";
+import * as hand from "./pose-hand.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -917,6 +918,8 @@ function render(v) {
     w.textContent = why;
     u.after(w);
   }
+  // NUDGE, UPLOAD, EDIT IN and MARK (pose-hand.js) follow the pick.
+  hand.render();
 }
 
 // The figure box the server last gave for the pose shown: the four fields
@@ -1540,6 +1543,19 @@ remake.init({
   relist: () => list(),
 });
 $("pose-remake-open").addEventListener("click", () => { if (open) void visit(open, false, { remake: "new" }); });
+
+// A candidate changed by hand, with no call (pose-hand.js; GitHub issue
+// 142): its buttons in the bar, beside GENERATE and APPROVE.
+hand.init({
+  api,
+  shown: () => shown,
+  open: () => open,
+  picked: () => picked ?? shown?.picked ?? withPicture(shown).at(-1)?.sha256 ?? null,
+  pick: (sha) => { picked = sha; },
+  post,
+  render: (v) => render(v),
+  says: (text) => { $("pose-making").textContent = text; },
+});
 
 // Room pieces and other pictures (pose-elements.js): the theme's element
 // records, in the rail and in a panel of their own.

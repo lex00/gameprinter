@@ -495,6 +495,9 @@ export function withPicture(v) {
 /** The line under a candidate: its model, round, credits and outline
  *  score, and for a pruned one that its picture is gone. */
 export function candidateWords(c) {
+  // A candidate made by hand, with no call (GitHub issue 142).
+  const hand = { nudge: "NUDGED", uploaded: "UPLOADED", edited: "EDITED" }[c.origin];
+  if (hand) return `${hand}${c.file ? ` (${c.file})` : ""} · round ${c.round} · no call${c.from ? ` · from ${c.from.slice(0, 8)}` : ""}`;
   const made = `${c.model} · round ${c.round} · ${c.credits} cr · outline ${c.outline == null ? "-" : `${Math.round(c.outline * 100)}%`}`;
   return c.pruned ? `${made} · PICTURE PRUNED: its words are kept` : made;
 }

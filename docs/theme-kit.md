@@ -1094,7 +1094,8 @@ Every paid call of a pose that ended, picture or none, leaves a line in its pose
 | Field | What |
 |---|---|
 | `call`, `attempt` | The call's key in the ledger and its attempt: one call |
-| `origin` | What made it: `generate` (gp theme generate and the pose editor's GENERATE), `make` (gp theme pose make), `remake` (the editor's REMAKE), `edit` (gp theme pose edit), or `backfill` for a line written later from the ledger |
+| `origin` | What made it: `generate` (gp theme generate and the pose editor's GENERATE), `make` (gp theme pose make), `remake` (the editor's REMAKE), `edit` (gp theme pose edit), or `backfill` for a line written later from the ledger. With no call (gp theme picture; [sprite-editing.md](sprite-editing.md#a-theme-pictures-candidate-by-hand)): `nudge`, `uploaded` or `edited` |
+| `from`, `step`, `file` | A hand candidate's source by its sha256 (`nudge`, `edited`), what was done to it (`[{"op": "nudge", "by": [DX, DY], "scale": N}]`), and an upload's file name or the editor an edit came back from |
 | `outcome` | `made` (the line is a picture's), `refused` (the model refused it: a safety or moderation code) or `failed` (it ended with no picture otherwise). A line from before has none and is a made one |
 | `code`, `reason` | A refused or failed call's code and the service's own words |
 

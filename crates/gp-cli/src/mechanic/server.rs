@@ -1153,6 +1153,8 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         (_, p) if p == "/api/elements" || p.starts_with("/api/elements/") => {
             Ok(super::elements::route(&s.paths, &s.game, req))
         }
+        // A candidate changed by hand (GitHub issue 142).
+        ("GET" | "HEAD", "/pose-hand.js") => page("pose-hand.js", "text/javascript; charset=utf-8"),
         ("GET" | "HEAD", "/pose-elements.js") => {
             page("pose-elements.js", "text/javascript; charset=utf-8")
         }
@@ -2034,6 +2036,9 @@ fn poses_route(
         if let Some(s) = &seeded {
             v["seeded"] = json!(s.words());
         }
+        // The pose's open request for changes (gp theme picture mark;
+        // GitHub issue 142): its marks and the words its next call adds.
+        v["marks"] = crate::theme_picture_hand::open_view(&run, cell);
         v
     };
     match (method, parts.as_slice()) {
@@ -2675,6 +2680,26 @@ fn poses_route(
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} has no picture yet")),
         },
+        // A candidate changed by hand, with no call (GitHub issue 142):
+        // each the `gp theme picture` command named, with --write.
+        (
+            "POST",
+            [
+                cell,
+                what @ ("nudge" | "upload" | "pixel-edit" | "pixel-back" | "marks"),
+            ],
+        ) => {
+            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            match hand_route(paths, game, theme, &run, cell, what, &v) {
+                Ok(o) => {
+                    let mut out = show(cell);
+                    out["hand"] = o.json;
+                    out["hand"]["says"] = json!(o.text);
+                    Response::json(&out)
+                }
+                Err(e) => Response::error(409, &format!("{e:#}")),
+            }
+        }
         ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
             match fs::read(pose::picture(&run, cell, sha)) {
@@ -2683,6 +2708,124 @@ fn poses_route(
             }
         }
         _ => Response::error(404, "no such pose route"),
+    }
+}
+
+/// One of the pose editor's hand changes (GitHub issue 142), as the `gp
+/// theme picture` command of the same name runs it with --write:
+///
+/// - `nudge` (`{"sha256", "by": [DX, DY], "scale": PERCENT}`, in the
+///   candidate picture's pixels): `gp theme picture nudge`.
+/// - `upload` (`{"png": BASE64 or a data URL, "name"}`): `gp theme picture
+///   upload`.
+/// - `pixel-edit` (`{"sha256", "editor"}`): `gp theme picture edit
+///   --open`, its folder in the reply's `dir`.
+/// - `pixel-back` (`{"dir"}`): `gp theme picture edited`.
+/// - `marks` (`{"sha256", "marks": [{"at": [X, Y]} or {"box": [X, Y, W,
+///   H]}, with "note"], "words"}`, or `{"clear": true}`): `gp theme picture
+///   mark`.
+fn hand_route(
+    paths: &Paths,
+    game: &str,
+    theme: &str,
+    run: &Path,
+    cell: &str,
+    what: &str,
+    v: &Value,
+) -> anyhow::Result<crate::Outcome> {
+    use crate::theme_picture_hand as hand;
+    let sha = v["sha256"].as_str().filter(|s| !s.is_empty());
+    match what {
+        "nudge" => {
+            let n = |i: usize| {
+                v["by"][i]
+                    .as_i64()
+                    .and_then(|x| i32::try_from(x).ok())
+                    .unwrap_or(0)
+            };
+            let scale = v["scale"]
+                .as_u64()
+                .and_then(|x| u32::try_from(x).ok())
+                .unwrap_or(100);
+            hand::pose_nudge(run, cell, sha, [n(0), n(1)], scale, true)
+        }
+        "upload" => {
+            use base64::Engine as _;
+            let data = v["png"].as_str().unwrap_or_default();
+            let data = data.split_once(";base64,").map_or(data, |(_, b)| b);
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data.trim())
+                .map_err(|e| anyhow::anyhow!("say the picture as {{\"png\": BASE64}}: {e}"))?;
+            let name = v["name"].as_str().unwrap_or("");
+            hand::pose_add(
+                run,
+                cell,
+                &bytes,
+                gp_mcp::pose_hand::ORIGIN_UPLOADED,
+                None,
+                name,
+                true,
+            )
+        }
+        "pixel-edit" => {
+            let editor = v["editor"].as_str().unwrap_or("pixelorama");
+            let mut o = hand::edit_out(paths, game, theme, cell, sha, editor, None, None)?;
+            let dir = std::path::PathBuf::from(o.json["dir"].as_str().unwrap_or_default());
+            let opened = hand::open_editor(&dir)?;
+            o.text.push_str(&opened);
+            o.json["opened"] = json!(opened);
+            Ok(o)
+        }
+        "pixel-back" => {
+            let dir = v["dir"].as_str().unwrap_or_default();
+            // Only a folder `edit` wrote under the home's work area.
+            let root = paths.home.join("work").join("picture-edits");
+            let dir = Path::new(dir);
+            if dir.as_os_str().is_empty()
+                || !dir.starts_with(&root)
+                || dir
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                anyhow::bail!("say the folder EDIT IN wrote, under {}", root.display());
+            }
+            hand::edited(paths, dir, None, true)
+        }
+        _ => {
+            if v["clear"] == true {
+                return hand::mark_clear(run, cell, "page", true);
+            }
+            let marks = v["marks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, m)| {
+                    let nums = |k: &str| -> Option<Vec<u32>> {
+                        m[k].as_array().map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_u64().and_then(|x| u32::try_from(x).ok()))
+                                .collect()
+                        })
+                    };
+                    gp_mcp::pose_hand::Mark {
+                        n: i as u32 + 1,
+                        at: nums("at").and_then(|a| <[u32; 2]>::try_from(a).ok()),
+                        area: nums("box").and_then(|a| <[u32; 4]>::try_from(a).ok()),
+                        note: m["note"].as_str().unwrap_or("").to_owned(),
+                    }
+                })
+                .collect();
+            hand::mark(
+                run,
+                cell,
+                sha,
+                marks,
+                v["words"].as_str().unwrap_or(""),
+                "page",
+                true,
+            )
+        }
     }
 }
 
