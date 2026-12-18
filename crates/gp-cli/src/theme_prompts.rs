@@ -574,7 +574,10 @@ mod tests {
         } else {
             assert_eq!(done.json["home_only_poses"], json!(approved));
             assert!(
-                done.text.ends_with("This change is in the home's run folder only: gp theme pose drift hilltop chalk lists it, and the next approval or gp theme pose land hilltop chalk carries it into the theme's source.\n"),
+                done.text.ends_with(&format!(
+                    "{}\n",
+                    gp_mcp::pose::home_only_words("hilltop", "chalk")
+                )),
                 "{}",
                 done.text
             );

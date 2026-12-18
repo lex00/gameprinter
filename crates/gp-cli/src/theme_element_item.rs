@@ -1316,7 +1316,7 @@ pub(crate) fn generate(
     for c in calls.iter().filter(|c| pass.done.contains(&c.id)) {
         let bytes = fs::read(&c.out).with_context(|| c.out.display().to_string())?;
         let sha = element::sha_of(&bytes);
-        let (key, task) = pass.made.get(&c.id).cloned().unwrap_or_default();
+        let (key, task, _) = pass.made.get(&c.id).cloned().unwrap_or_default();
         let mut settings = BTreeMap::new();
         settings.insert("ratio".to_owned(), c.ratio.clone());
         if let Some(q) = &c.quality {

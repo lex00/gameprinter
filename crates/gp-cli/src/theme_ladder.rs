@@ -951,8 +951,8 @@ pub(crate) fn derive(
     let v = crate::theme_catalogue::read(paths, g, t, &theme_dir, &src, run)?;
     let cat: Cat = serde_json::from_value(v).context("reading the catalogue's JSON")?;
     let mut l = ladder(g, t, &cat);
-    // How far the home's run and the copy in the theme's source are apart
-    // (GitHub issue 129). A note only: no stage's count reads it.
+    // The home's run when it is not linked to the theme's source (GitHub
+    // issues 129 and 141). A note only: no stage's count reads it.
     let home = pose::run_dir(&paths.home, g, t);
     // The source is read though the home has approved more: one line.
     if run.is_none()
@@ -960,12 +960,6 @@ pub(crate) fn derive(
         && let Some(words) = pose::source_behind_words(&pose::source_run(&src), &home)
     {
         l.read.push(words);
-    }
-    if run.is_none()
-        && let Some(note) = crate::theme_pose_drift::ladder_note(&home, &pose::source_run(&src))
-        && let Some(s) = l.stages.iter_mut().find(|s| s.key == "recipes")
-    {
-        s.notes.push(note);
     }
     Ok(l)
 }

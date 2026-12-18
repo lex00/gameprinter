@@ -1379,7 +1379,7 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
         "approved, not landed yet",
         &|j| !j.taken_off && !j.kept && j.entered && j.what == "pose" && j.landed != Some(true),
         &format!(
-            "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch and the record not there, gp theme pose land {game} {theme} --write (it carries a pose the source has with the same picture or not at all, never one approved again with another: that comes by its card's patch, or from an approval of a theme staged as shipped, which writes the record into the checkout itself). The message names whose word it was and where it was given (on the pending page)."
+            "Land and commit them in the games checkout: git apply --index the newest card patch listed (a card holds the theme's earlier cards not run yet; the loop's runner lands a card it holds by itself), then commit; with no patch and the record not there, the run is not linked to the theme's source: gp theme pose move {game} {theme} --write copies it there, and a commit lands it. The message names whose word it was and where it was given (on the pending page)."
         ),
     );
     section(
@@ -1412,7 +1412,7 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
     section(
         "kept approved, the rounds made since turned down",
         &|j| j.kept,
-        "Nothing waits on the agent for them but a commit: the records named by gp theme pending say or the page (THEME-src/elements/ID.toml, THEME-src/pose-run/poses/CELL.toml) are written in the games checkout. A pose written in the home alone lands with gp theme pose land.",
+        "Nothing waits on the agent for them but a commit: the records named by gp theme pending say or the page (THEME-src/elements/ID.toml, THEME-src/pose-run/poses/CELL.toml) are written in the games checkout. A pose written in the home alone lands once gp theme pose move copies the run into the source.",
     );
     let back = v["sent_back"].as_array().cloned().unwrap_or_default();
     if !back.is_empty() {

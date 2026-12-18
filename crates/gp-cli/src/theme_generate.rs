@@ -161,6 +161,12 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub try_layer: Option<String>,
+    /// Set by the pose editor, never by a flag: what made the call, kept in
+    /// its candidate's line as `origin` (`generate`, `make`, `remake`;
+    /// GitHub issue 177). Unset: `generate`.
+    #[arg(skip)]
+    #[serde(skip)]
+    pub origin: Option<String>,
     /// Set by the pose editor's GENERATE, never by a flag: the options the
     /// run keeps as its own (`poses/enhance.json`) are left as they are,
     /// since this call's are one pose's (its look, its face, its cell),
@@ -417,6 +423,34 @@ pub fn enhance_args_path(run: &Path) -> PathBuf {
     gp_mcp::pose::real(&run.join("poses").join("enhance.json"))
 }
 
+/// For a run linked to its theme's source (GitHub issue 141), the game's
+/// folder and the theme's folder in the games checkout the source is in:
+/// GAME and GAME/themes/THEME of GAME/themes/THEME-src/pose-run. The run's
+/// kept options name the folders of the machine that made them; a linked
+/// run fits and cuts in the checkout it is linked to, so the page's copy of
+/// the theme is no store of its own. None for a run not linked, or a
+/// source not laid out so.
+pub(crate) fn linked_folders(run: &Path) -> Option<(PathBuf, PathBuf)> {
+    let src = gp_mcp::pose::linked_source(run)?;
+    let src_dir = src.parent()?;
+    let theme = src_dir.file_name()?.to_str()?.strip_suffix("-src")?;
+    let themes = src_dir.parent()?;
+    let game = themes.parent()?;
+    let theme_dir = themes.join(theme);
+    (themes.file_name()? == "themes" && theme_dir.join("theme").is_dir())
+        .then(|| (game.to_path_buf(), theme_dir))
+}
+
+/// The run's kept options with a linked run's folders in place of those
+/// they name ([`linked_folders`]).
+pub(crate) fn in_linked_folders(run: &Path, mut a: GenerateArgs) -> GenerateArgs {
+    if let Some((game, theme)) = linked_folders(run) {
+        a.game = game;
+        a.theme = Some(theme);
+    }
+    a
+}
+
 /// The options the run folder's last enhance run was made with, its
 /// paths made whole, so gp serve can make one pose again from anywhere.
 fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -> Result<()> {
@@ -484,6 +518,7 @@ fn original_setup(run: &Path, cell: &str) -> Result<(GenerateArgs, PathBuf, Mani
     let a: GenerateArgs = fs::read_to_string(&f)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
+        .map(|a| in_linked_folders(run, a))
         .ok_or_else(|| {
             format!(
                 "{cell}: its original can't be cut yet. The run keeps no options of an enhance run ({}), which say the game and the theme the piece is cut through: make a first round of this theme with gp theme generate --enhance",
@@ -769,6 +804,8 @@ pub(crate) fn sent_with(
         call: key.to_owned(),
         task: task.to_owned(),
         figure_box,
+        attempt: 0,
+        origin: String::new(),
     }
 }
 
@@ -1802,6 +1839,31 @@ pub struct Entry {
     /// The run's credits spent or held so far, with this line.
     #[serde(default)]
     pub spent: u32,
+    /// The service the call went to, and the unit its cost is counted in
+    /// (GitHub issue 177). A line from before has neither: Runway's, in
+    /// credits.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+}
+
+/// The service a ledger line's call went to when the line says none.
+pub const PROVIDER: &str = "runway";
+/// The unit of a ledger line's cost when the line says none.
+pub const UNIT: &str = "credits";
+
+/// Keeps a pose's paid call that ended with no picture as a line of its
+/// candidates file (gp_mcp::pose::add_unmade), when `call` is a pose's
+/// (`enhance:CELL`, `edit:CELL`). A line that can't be written is said and
+/// stops nothing: the ledger has the call.
+pub(crate) fn unmade_line(run: &Path, call: &str, u: &gp_mcp::pose::Unmade) {
+    let Some(cell) = crate::theme_pose_calls::pose_of_call(call) else {
+        return;
+    };
+    if let Err(e) = gp_mcp::pose::add_unmade(run, cell, u) {
+        eprintln!("{call}: its line in the pose's candidates was not written: {e}");
+    }
 }
 
 /// An attempt as the ledger leaves it.
@@ -1841,6 +1903,9 @@ pub struct Ledger {
     /// Whether this run has looked at turning the file out
     /// ([`Ledger::turn`]): once, before its first line.
     turned: bool,
+    /// What makes this run's calls, for the line of a call that made no
+    /// picture ([`gp_mcp::pose::Candidate::origin`]); empty: from the call.
+    pub(crate) origin: String,
 }
 
 /// The size past which the file a ledger appends to is turned out into a
@@ -1904,6 +1969,7 @@ impl Ledger {
             spent: 0,
             unfinished: false,
             turned: false,
+            origin: String::new(),
         };
         // Every file of the ledger, the parts turned out of it first.
         let text = gp_mcp::pose::ledger_text_of(file);
@@ -1986,6 +2052,12 @@ impl Ledger {
     fn write(&mut self, mut e: Entry) -> Result<()> {
         self.apply(&e);
         e.spent = self.spent;
+        if e.provider.is_empty() {
+            PROVIDER.clone_into(&mut e.provider);
+        }
+        if e.unit.is_empty() {
+            UNIT.clone_into(&mut e.unit);
+        }
         if !self.turned {
             self.turned = true;
             self.turn(std::time::SystemTime::now())?;
@@ -2003,6 +2075,34 @@ impl Ledger {
         f.write_all(line.as_bytes())?;
         self.unfinished = false;
         f.sync_data()?;
+        // A pose's paid call that ended with no picture leaves its line in
+        // the pose's candidates (GitHub issue 177); one that made a
+        // picture leaves it when the picture is kept.
+        if e.event == "ended"
+            && e.status.as_deref() != Some("SUCCEEDED")
+            && let Some(run) = self.file.parent()
+        {
+            let code = e.failure_code.clone().unwrap_or_default();
+            unmade_line(
+                run,
+                &e.call,
+                &gp_mcp::pose::Unmade {
+                    call: e.key.clone(),
+                    attempt: e.attempt,
+                    task: e.task.clone().unwrap_or_default(),
+                    model: e.model.clone(),
+                    credits: e.credits.unwrap_or(0),
+                    outcome: gp_mcp::pose::unmade_outcome(&code).to_owned(),
+                    code: if code.is_empty() {
+                        e.status.clone().unwrap_or_default()
+                    } else {
+                        code
+                    },
+                    reason: e.note.clone().unwrap_or_default(),
+                    origin: self.origin.clone(),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -2099,10 +2199,11 @@ pub struct Pass {
     pub failed: Vec<(String, String)>,
     pub blocked: Vec<String>,
     pub stopped: Option<String>,
-    /// Each call made, by its id: its key in the ledger and the service's
-    /// task, for the candidate's line (GitHub issue 114).
+    /// Each call made, by its id: its key in the ledger, the service's
+    /// task and the attempt, for the candidate's line (GitHub issues 114
+    /// and 177).
     #[serde(skip)]
-    pub made: BTreeMap<String, (String, String)>,
+    pub made: BTreeMap<String, (String, String, u32)>,
 }
 
 struct Live {
@@ -2518,13 +2619,31 @@ impl Runner<'_> {
                         Ok(()) => {
                             self.tasks.insert(c.id.clone(), task.clone());
                             self.say(format!("{}: done, {}", c.id, c.out.display()));
-                            out.made.insert(c.id.clone(), (key.clone(), task.clone()));
+                            out.made
+                                .insert(c.id.clone(), (key.clone(), task.clone(), attempt));
                             out.done.push(c.id.clone());
                             finished.insert(c.id.clone());
                         }
                         Err(err) => {
-                            out.failed
-                                .push((c.id.clone(), self.client.redact(&format!("{err:#}"))));
+                            let why = self.client.redact(&format!("{err:#}"));
+                            // A paid call with no picture leaves its line
+                            // all the same (GitHub issue 177).
+                            unmade_line(
+                                &self.run,
+                                &c.id,
+                                &gp_mcp::pose::Unmade {
+                                    call: key.clone(),
+                                    attempt,
+                                    task: task.clone(),
+                                    model: c.model.clone(),
+                                    credits: cost.unwrap_or(c.credits),
+                                    outcome: gp_mcp::pose::OUTCOME_FAILED.to_owned(),
+                                    code: "NOT_DOWNLOADED".to_owned(),
+                                    reason: why.clone(),
+                                    origin: String::new(),
+                                },
+                            );
+                            out.failed.push((c.id.clone(), why));
                             lost.insert(c.id.clone());
                         }
                     }
@@ -4507,7 +4626,8 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             ),
         ));
     }
-    let ledger = Ledger::open(&gp_mcp::pose::ledger_file(&run))?;
+    let mut ledger = Ledger::open(&gp_mcp::pose::ledger_file(&run))?;
+    ledger.origin = a.origin.clone().unwrap_or_default();
     // --again makes a finished or failed call again. One whose task was
     // submitted and never ended or downloaded (the run was cut off under
     // it: gp serve moved onto a new build mid-call) is not made again: its
@@ -5059,8 +5179,10 @@ pub(crate) fn paid_run(
                     prompt: &c.prompt,
                     refs: c.refs.iter().map(|(t, _)| t.clone()).collect(),
                 };
-                let (key, task) = first.made.get(&c.id).cloned().unwrap_or_default();
-                let sent = sent_with(run, cell, c, a.try_layer.as_deref(), &key, &task);
+                let (key, task, attempt) = first.made.get(&c.id).cloned().unwrap_or_default();
+                let mut sent = sent_with(run, cell, c, a.try_layer.as_deref(), &key, &task);
+                sent.attempt = attempt;
+                sent.origin = a.origin.clone().unwrap_or_default();
                 if let Err(e) =
                     gp_mcp::pose::add_candidate_sent(run, cell, &c.out, &made, Some(&sent))
                 {

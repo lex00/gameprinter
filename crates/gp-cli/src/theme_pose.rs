@@ -20,9 +20,13 @@
 //!   as they are into their records, with what it was decided against
 //!   (docs/theme-kit.md, "A pose kept as approved"; GitHub issue 101;
 //!   gp_mcp::pose::keep), and `keep --remove` takes it back.
-//! - `drift` lists what differs between the run folder and the copy of
-//!   it in the theme's source folder (crate::theme_pose_drift; GitHub
-//!   issue 129). It writes nothing.
+//! - `move` copies a theme's run folder's text into the pose run its
+//!   source folder keeps in the games checkout and links the run to it,
+//!   so the run has one store and a commit of the checkout lands its
+//!   changes (gp_mcp::pose::move_to_source; GitHub issue 141).
+//! - `calls` holds the run's ledger to its poses' candidates files, and
+//!   `backfill` writes the lines the ledger says are owed
+//!   (crate::theme_pose_calls; GitHub issue 177).
 //! - `refs` makes each picture of the original the records name again
 //!   from the player's ROM and compares it by sha256 (GitHub issue 129;
 //!   crate::theme_pose_refs).
@@ -304,8 +308,8 @@ pub enum PoseCmd {
     /// decision out of each pose's record instead, in both places, and
     /// out of the home's alone when the source keeps none for the same
     /// picked picture. A decision reaches the source only through this
-    /// command's patch: no approval and no gp theme pose land carries a
-    /// [kept] table the source's record lacks. Without --write it
+    /// command's patch: no approval carries a [kept] table the source's
+    /// record lacks. Without --write it
     /// writes nothing: it lists what it would write. The decision is the
     /// owner's, so from a tool --write needs the person's yes. No call is
     /// made and no picture is touched. After --write the output names the
@@ -352,83 +356,81 @@ pub enum PoseCmd {
         #[arg(long, value_name = "DIR")]
         src: Option<PathBuf>,
     },
-    /// List what differs between a theme's run folder in the home, which
-    /// is working space, and the pose run the theme's source folder keeps
-    /// in the games checkout (GAME/themes/THEME-src/pose-run), which is
-    /// the truth. For every pose with a record in either place: each
-    /// field of the record that differs, with both values shortened (the
-    /// [kept] table's fields among them), or the one place that has the
-    /// record. A record only the home has is a difference when the pose
-    /// is approved there, and work in progress, counted apart, when not.
-    /// Each kept picture a record of one place names that the other
-    /// place lacks, with the poses whose records name it. A pose's picked
-    /// picture counts as in the home at poses/CELL/SHA.png or
-    /// kept/SHA.png. A picture of the original's shape (orig, outline)
-    /// that only the home has is expected and no difference, since the
-    /// source keeps none and gp theme pose refs makes each again from
-    /// your ROM; one the source keeps is a difference of its own kind. A
-    /// kept picture that no record of its place names is no difference:
-    /// those one place alone has are counted in a line for each place,
-    /// and each place's are listed with what else names them, a
-    /// candidates' line, the ledger, a pose's refs.json or an element
-    /// record's input. ledger.jsonl, plan.json, sheets/sheets.json and the
-    /// prompt layers' files as whole files: the same, differing, or
-    /// missing from one place. A kept picture that is a Git LFS pointer
-    /// and no picture is named, with git lfs pull. The end says what gp
-    /// theme pose land would carry. Exits 0 and says no difference when
-    /// there is none, else 1 with the list. Writes nothing. --run and
-    /// --src that name the same folder are refused.
-    Drift {
+    /// Make the theme's run one store (GitHub issue 141): copy the text of
+    /// its run folder in the home ($GP_HOME/work/theme-runs/GAME/THEME:
+    /// the pose records, the candidates' lines, each pose's references and
+    /// frame, the characters, the prompt layers, the ledger, the plan and
+    /// the sheets' manifest) into the pose run the theme's source folder
+    /// keeps in the games checkout (GAME/themes/THEME-src/pose-run), with
+    /// each picture a person ruled on (a pose's picked picture, a picture
+    /// of a verdict given with words) as kept/SHA.png, and link the run to
+    /// it. From then on every command and the pose editor read and write
+    /// that text in the games checkout, and a commit there lands it; an
+    /// approval in the pose editor is a commit of its own. The other
+    /// candidates' pictures stay in the home. A file the source lacks is
+    /// copied, a file of lines (.jsonl) is the longer when one is the
+    /// start of the other, and any other difference is listed and nothing
+    /// is written, for a person to join the two; with --take-newer such a
+    /// file is the newer of the two: the home's by when it was last
+    /// written, the source's by its last commit (or when it was last
+    /// written, with changes not committed), and the output names each
+    /// and the side taken. Git keeps the source's either way. The home's files are
+    /// left where they are: the output lists those nothing reads once the
+    /// run is linked. Without --write it writes nothing. No call is made.
+    Move {
         /// The game, by its folder's name in the games checkout.
         game: String,
-        /// The theme, by its name (its run folder is
-        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        /// The theme, by its name.
+        theme: String,
+        /// Copy and link. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// Decide each file that differs by the newer of the two.
+        #[arg(long)]
+        take_newer: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src
+        /// in the games checkout.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+    },
+    /// Hold a theme run's ledger to its poses' candidates files (GitHub
+    /// issue 177): every paid call of a pose that ended (gp theme generate,
+    /// the pose editor's GENERATE and REMAKE, gp theme pose make and edit)
+    /// is named by a line of its pose's candidates, a picture made or a
+    /// refusal or failure with the service's code and reason. Says the
+    /// count of finished calls, candidates and refusals, each call no line
+    /// names and each line of a call the ledger has not finished. Exits 1
+    /// when the count does not hold. Writes nothing.
+    Calls {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
         theme: String,
         /// A copy of the theme's run folder to read in place of
         /// $GP_HOME/work/theme-runs/GAME/THEME.
         #[arg(long, value_name = "DIR")]
         run: Option<PathBuf>,
-        /// The theme's source folder, whose pose-run is compared, in
-        /// place of GAME/themes/THEME-src in the games checkout.
-        #[arg(long, value_name = "DIR")]
-        src: Option<PathBuf>,
     },
-    /// Carry into the theme's source what the home's run folder has
-    /// that the source lacks and a landing may bring, as one patch for
-    /// the games checkout: the record of each pose that both places have
-    /// approved with the same picked picture and whose records differ
-    /// (the home's record, with the decision table [kept] as the source
-    /// has it, since a decision reaches the source only through gp theme
-    /// pose keep), the run's whole files that differ (ledger.jsonl,
-    /// plan.json, sheets/sheets.json and the prompt layers; a file of
-    /// lines that only grows is carried when the source's is the start
-    /// of the home's, and is left for a person when neither is the start
-    /// of the other), and each picture those records name that the
-    /// source lacks, as kept/SHA.png. Never a picture of the original's
-    /// shape (orig, outline). A pose approved in the home that the
-    /// source has no record of is a new approval, carried whole: its
-    /// record, candidates, refs and frame, and its picked picture. A pose
-    /// the source has unapproved, approved with another picture, or
-    /// unlocked in the home is left. Without --write it writes nothing
-    /// and lists what it would carry, which is what gp theme pose drift
-    /// counts as carryable. With --write it writes the patch below the
-    /// home, in work/theme-decisions/GAME/THEME, made against the games
-    /// checkout's HEAD in a worktree of its own, so the checkout itself
-    /// is not changed, and prints the git commands that land it (apply,
-    /// commit): a commit lands it. No call is made.
-    Land {
+    /// Write the candidates' lines a theme run's ledger says are owed
+    /// (GitHub issue 177): for each picture a pose's call downloaded, its
+    /// line gets the call, attempt, origin and outcome when it lacks them,
+    /// or is added when there is none (marked pruned when the run no longer
+    /// has the picture); for each call that ended with no picture, a line
+    /// with its code and reason. No line is taken away and no word of one
+    /// changes. Without --write it writes nothing: it lists what it would
+    /// write. No call is made.
+    Backfill {
         /// The game, by its folder's name in the games checkout.
         game: String,
-        /// The theme, by its name (its run folder is
-        /// $GP_HOME/work/theme-runs/GAME/THEME).
+        /// The theme, by its name.
         theme: String,
-        /// Write the patch. Without it, a list only.
+        /// Write the lines. Without it, a list only.
         #[arg(long)]
         write: bool,
-        /// The theme's source folder, in place of GAME/themes/THEME-src
-        /// in the games checkout.
+        /// A copy of the theme's run folder to write in place of
+        /// $GP_HOME/work/theme-runs/GAME/THEME.
         #[arg(long, value_name = "DIR")]
-        src: Option<PathBuf>,
+        run: Option<PathBuf>,
     },
     /// Make again, from your own ROM, each picture of the original the
     /// poses' records name, and prove it by hash. A record names the
@@ -677,8 +679,8 @@ pub enum PoseCmd {
     /// --large then writes each cell's picture under its own pic NAME@K
     /// line. The list names every cell and part it renames. A second run
     /// finds nothing to do. It changes sheets/sheets.json in the run
-    /// folder, which gp theme pose drift names and gp theme pose land
-    /// carries. No call is made.
+    /// folder: in the games checkout for a run linked to its source (gp
+    /// theme pose move), where a commit lands it. No call is made.
     Banks {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -1151,9 +1153,11 @@ fn place_of(
     let home_there = std::fs::exists(&home).unwrap_or(false);
     let src = src_of(game, theme, src);
     if let Some(src) = src.as_ref().filter(|s| pose::has_source_run(s)) {
+        // A run linked to the source has one copy of its records.
+        let linked = pose::linked_source(&home).is_some();
         return Ok(Place {
             run: pose::source_run(src),
-            home: home_there.then_some(home),
+            home: (home_there && !linked).then_some(home),
             place: crate::theme_catalogue::PLACE_SOURCE,
             home_only: String::new(),
         });
@@ -1228,9 +1232,8 @@ fn bytes_of(run: &std::path::Path, cells: &[String]) -> Vec<(PathBuf, Option<Vec
 /// Keeps the home's records of `cells` the same as the source's in what
 /// `set` copies, and says how the records written in the theme's source
 /// land: the patch of them against the checkout's HEAD, written below the
-/// home, and the commands. The run's whole files that differ from the
-/// source's come with them (crate::theme_pose_carry), when the checkout's
-/// HEAD has them. For a write in the home alone it says only that.
+/// home, and the commands. For a write in the home alone it says only
+/// that.
 /// `before` is the source's records as they were, which are put back when
 /// the home's record cannot be written.
 #[allow(clippy::too_many_arguments)]
@@ -1312,7 +1315,7 @@ fn landed(
             .push_str("the home has no run folder of the theme, so nothing was written there\n"),
     }
     // The landing: the records are files of the games repo.
-    let mut files: Vec<PathBuf> = cells.iter().map(|c| pose::record_path(&p.run, c)).collect();
+    let files: Vec<PathBuf> = cells.iter().map(|c| pose::record_path(&p.run, c)).collect();
     let Ok(root) = crate::gate::git(&p.run, &["rev-parse", "--show-toplevel"]) else {
         l.text
             .push_str("the theme's source is in no git checkout, so there is nothing to land\n");
@@ -1330,57 +1333,6 @@ fn landed(
                 .replace('\\', "/"),
         )
     };
-    // The run's whole files that differ come with the records, when the
-    // checkout's HEAD has them: the patch is git's diff against HEAD, and
-    // a file git does not track yet has none.
-    if let Some(home) = &p.home {
-        use crate::theme_pose_carry as carry;
-        let mut later = Vec::new();
-        // Read before any is written, as carry_whole does.
-        let stands: Vec<(String, carry::Whole)> = carry::whole_files(home, &p.run)
-            .into_iter()
-            .map(|f| {
-                let w = carry::whole(home, &p.run, &f);
-                (f, w)
-            })
-            .collect();
-        for (f, stand) in stands {
-            match stand {
-                carry::Whole::Same => {}
-                carry::Whole::Left(why) => l.left.push(why),
-                carry::Whole::Carry => {
-                    let to = p.run.join(&f);
-                    let tracked = to.is_file()
-                        && rel_of(&to).is_some_and(|r| {
-                            crate::gate::git(&root, &["cat-file", "-e", &format!("HEAD:{r}")])
-                                .is_ok()
-                        });
-                    if tracked {
-                        std::fs::copy(home.join(&f), &to)?;
-                        files.push(to);
-                        l.files.push(f);
-                    } else {
-                        later.push(f);
-                    }
-                }
-            }
-        }
-        if !l.files.is_empty() {
-            l.text.push_str(&format!(
-                "with them, the run's whole files that differ from the source's: {}\n",
-                l.files.join(", ")
-            ));
-        }
-        if !later.is_empty() {
-            l.text.push_str(&format!(
-                "not in the games repo yet, so left for an approval or gp theme pose land {game} {theme}: {}\n",
-                later.join(", ")
-            ));
-        }
-        for why in &l.left {
-            l.text.push_str(&format!("not carried: {why}\n"));
-        }
-    }
     let rels: Vec<String> = files.iter().filter_map(rel_of).collect();
     let mut args: Vec<&str> = crate::mechanic::approve_card::DIFF.to_vec();
     args.extend(["HEAD", "--"]);
@@ -1600,12 +1552,104 @@ pub(crate) fn prune_text(p: &pose::Prune) -> String {
 }
 
 /// What a prune that marked lines says of where they are (GitHub issue
-/// 129): the candidates' lines are the home's, and the drift check does
-/// not compare them.
+/// 141): in the home's run folder, which is not linked to the theme's
+/// source.
 pub(crate) fn prune_home_only_words(game: &str, theme: &str) -> String {
-    format!(
-        "The lines marked pruned are in the home's run folder only: gp theme pose drift {game} {theme} does not compare candidates' lines, and a pose's next approval carries its candidates' file into the theme's source."
-    )
+    pose::home_only_words(game, theme)
+}
+
+/// `gp theme pose move`: the home's run folder of the theme copied into
+/// the pose run its source keeps, and linked to it
+/// (gp_mcp::pose::move_to_source). Exits 1 when files differ and nothing
+/// was written.
+fn move_run(
+    paths: &Paths,
+    game: &str,
+    theme: &str,
+    src: Option<&PathBuf>,
+    write: bool,
+    take_newer: bool,
+) -> Result<Outcome> {
+    let home = pose::run_dir(&paths.home, game, theme);
+    let Some(src) = src_of(game, theme, src) else {
+        bail!(
+            "no games checkout was found, so the theme's source was not looked for and nothing was written: run it in the games checkout, set GP_GAMES_DIR, or give --src"
+        );
+    };
+    if !src.is_dir() {
+        bail!(
+            "{} is not there: the theme has no source folder in the games checkout",
+            src.display()
+        );
+    }
+    let source = pose::source_run(&src);
+    if let Some(at) = pose::linked_source(&home) {
+        return Ok(Outcome::ok(
+            json!({"linked": at, "written": false}),
+            format!(
+                "{} is linked already, to {}: it has one store, and nothing was written\n",
+                home.display(),
+                at.display()
+            ),
+        ));
+    }
+    if !home.is_dir() {
+        bail!("{} is not there: no run of that theme", home.display());
+    }
+    let newer = |rel: &str| -> Option<bool> {
+        let (h, s) = (home.join(rel), source.join(rel));
+        let mtime = |f: &std::path::Path| {
+            std::fs::metadata(f)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+        };
+        let dir = s.parent()?;
+        let name = s.file_name()?.to_str()?;
+        let changed = crate::gate::git(dir, &["status", "--porcelain", "--", name])
+            .is_ok_and(|o| !o.trim().is_empty());
+        let src_time = if changed {
+            mtime(&s)
+        } else {
+            crate::gate::git(dir, &["log", "-1", "--format=%ct", "--", name])
+                .ok()
+                .and_then(|o| o.trim().parse::<u64>().ok())
+                .or_else(|| mtime(&s))
+        };
+        Some(mtime(&h)? > src_time?)
+    };
+    let m = if take_newer {
+        pose::move_to_source_taking(&home, &source, write, &newer)
+    } else {
+        pose::move_to_source(&home, &source, write)
+    }
+    .map_err(|e| anyhow!(e))?;
+    let mut text = m.words();
+    text.push('\n');
+    if !m.unused.is_empty() {
+        text.push_str(&format!(
+            "the home's files {} unused once the run is linked, below {}:\n",
+            if m.written { "now" } else { "that would be" },
+            home.display()
+        ));
+        for f in &m.unused {
+            text.push_str(&format!("  {f}\n"));
+        }
+    }
+    if m.written {
+        text.push_str(&format!(
+            "next: commit {} in the games checkout\n",
+            source.display()
+        ));
+    } else if m.differs.is_empty() {
+        text.push_str("nothing was written: give --write\n");
+    }
+    let mut o = Outcome::ok(json!(m), text);
+    if !m.differs.is_empty() {
+        o.exit = 1;
+    }
+    Ok(o)
 }
 
 pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
@@ -1870,12 +1914,41 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 *write,
             )
         }
-        PoseCmd::Drift {
+        PoseCmd::Move {
             game,
             theme,
-            run,
+            write,
+            take_newer,
             src,
-        } => crate::theme_pose_drift::run(paths, game, theme, run.as_ref(), src.as_ref()),
+        } => move_run(paths, game, theme, src.as_ref(), *write, *take_newer),
+        PoseCmd::Calls { game, theme, run } => {
+            let run = run
+                .clone()
+                .unwrap_or_else(|| pose::run_dir(&paths.home, game, theme));
+            let c = crate::theme_pose_calls::check(&run);
+            let mut o = Outcome::ok(json!(c), c.text());
+            if !c.holds() {
+                o.exit = 1;
+            }
+            Ok(o)
+        }
+        PoseCmd::Backfill {
+            game,
+            theme,
+            write,
+            run,
+        } => {
+            let run = run
+                .clone()
+                .unwrap_or_else(|| pose::run_dir(&paths.home, game, theme));
+            let b = crate::theme_pose_calls::backfill(&run, *write)?;
+            let after = crate::theme_pose_calls::check(&run);
+            let mut text = b.text();
+            if *write {
+                text.push_str(&after.text());
+            }
+            Ok(Outcome::ok(json!({"backfill": b, "check": after}), text))
+        }
         PoseCmd::Show {
             game,
             theme,
@@ -2165,12 +2238,6 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             )?;
             Ok(with_seed(o, seed))
         }
-        PoseCmd::Land {
-            game,
-            theme,
-            write,
-            src,
-        } => crate::theme_pose_carry::land(paths, game, theme, src.as_ref(), *write),
         PoseCmd::RecipeFill {
             game,
             theme,
@@ -2616,7 +2683,10 @@ mod tests {
         assert!(o.text.contains("1 picture of older candidates removed"));
         // The lines it marked are approved poses', in the home alone.
         assert!(
-            o.text.ends_with("The lines marked pruned are in the home's run folder only: gp theme pose drift mosshop hilltop does not compare candidates' lines, and a pose's next approval carries its candidates' file into the theme's source.\n"),
+            o.text.ends_with(&format!(
+                "{}\n",
+                pose::home_only_words("mosshop", "hilltop")
+            )),
             "{}",
             o.text
         );
@@ -3175,22 +3245,6 @@ mod tests {
         );
     }
 
-    /// The source's copy of a run as an approval lands it: every file of
-    /// the home's run, with each pose's picked picture under `kept/` and
-    /// no candidate's picture under the pose.
-    fn as_landed(home: &std::path::Path, src_run: &std::path::Path) {
-        copy_dir(home, src_run);
-        std::fs::create_dir_all(src_run.join("kept")).unwrap();
-        for cell in ["R01", "R02"] {
-            let r = pose::read(src_run, cell).unwrap();
-            std::fs::rename(
-                pose::picture(src_run, cell, &r.picked),
-                src_run.join("kept").join(format!("{}.png", r.picked)),
-            )
-            .unwrap();
-        }
-    }
-
     fn sh(dir: &std::path::Path, line: &str) {
         let o = std::process::Command::new("sh")
             .arg("-c")
@@ -3203,306 +3257,6 @@ mod tests {
             "{line}: {}",
             String::from_utf8_lossy(&o.stderr)
         );
-    }
-
-    fn drift_in(paths: &Paths, src: &std::path::Path) -> Outcome {
-        super::run(
-            &PoseCmd::Drift {
-                game: G.into(),
-                theme: T.into(),
-                run: None,
-                src: Some(src.to_owned()),
-            },
-            paths,
-        )
-        .unwrap()
-    }
-
-    fn land_in(paths: &Paths, src: &std::path::Path, write: bool) -> Outcome {
-        super::run(
-            &PoseCmd::Land {
-                game: G.into(),
-                theme: T.into(),
-                write,
-                src: Some(src.to_owned()),
-            },
-            paths,
-        )
-        .unwrap()
-    }
-
-    /// GitHub issue 129: a home with no run folder of a theme is made
-    /// from the pose run the theme's source keeps. The readers and the
-    /// editor's own calls accept it, the picked picture is where the home
-    /// reads a candidate's, the command that made it says so once, a
-    /// second call copies nothing, the drift check reads no difference,
-    /// and a file the home has is never written over.
-    #[test]
-    fn a_home_with_no_run_is_made_from_the_source_once_and_reads_no_difference() {
-        let d = tempfile::tempdir().unwrap();
-        let (paths, _games, src, home) = laid_out(d.path());
-        let src_run = pose::source_run(&src);
-        as_landed(&home, &src_run);
-        std::fs::write(src_run.join("poses/R01.making.json"), "{}").unwrap();
-        std::fs::write(src_run.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
-        std::fs::remove_dir_all(&home).unwrap();
-        let listing = |dir: &std::path::Path| {
-            let mut all = Vec::new();
-            let mut todo = vec![dir.to_path_buf()];
-            while let Some(p) = todo.pop() {
-                for e in std::fs::read_dir(&p).unwrap().flatten() {
-                    if e.path().is_dir() {
-                        todo.push(e.path());
-                    } else {
-                        all.push((e.path(), std::fs::read(e.path()).unwrap()));
-                    }
-                }
-            }
-            all.sort();
-            all
-        };
-        let source_was = listing(&src_run);
-
-        // A command that works on the home makes it, and says so once.
-        let o = keep_in(&paths, &src, &["R02"], false, false);
-        assert!(
-            o.text.contains(&format!(
-                "The home's run folder {} was made from the theme's source {}: ",
-                home.display(),
-                src_run.display()
-            )) && o.text.contains("the picked pictures of 2 poses put where the pose editor reads them. The source keeps no picture of the original's shape (orig, outline): gp theme pose refs with --write makes them again from your ROM."),
-            "{}",
-            o.text
-        );
-        assert_eq!(o.json["seeded"]["picked"], json!(["R01", "R02"]));
-        let o = keep_in(&paths, &src, &["R02"], false, false);
-        assert!(!o.text.contains("was made from"), "{}", o.text);
-        assert_eq!(o.json.get("seeded"), None);
-        assert!(!pose::seed_home(&home, &src_run).unwrap().made());
-        // Nothing was written in the source.
-        assert_eq!(listing(&src_run), source_was);
-
-        // The home as the readers and the editor take it.
-        for cell in ["R01", "R02"] {
-            let r = pose::read(&home, cell).unwrap();
-            assert!(r.approved);
-            assert!(pose::picture(&home, cell, &r.picked).is_file(), "{cell}");
-            assert_eq!(
-                pose::own_picture(&home, cell),
-                Some(pose::picture(&home, cell, &r.picked))
-            );
-            assert_eq!(pose::show(&home, cell)["approved"], true);
-        }
-        assert_eq!(
-            pose::read(&home, "R02"),
-            pose::read(&src_run, "R02"),
-            "the record is the source's"
-        );
-        assert!(!home.join("poses/R01.making.json").exists());
-        assert_eq!(
-            pose::recipe_check(&home).len(),
-            pose::recipe_check(&src_run).len()
-        );
-        let o = super::run(
-            &PoseCmd::Show {
-                game: G.into(),
-                theme: T.into(),
-                cell: "R02".into(),
-                run: None,
-            },
-            &paths,
-        )
-        .unwrap();
-        assert!(o.text.starts_with("R02: approved, "), "{}", o.text);
-
-        // No difference right after it, and nothing to carry.
-        let o = drift_in(&paths, &src);
-        assert_eq!(o.exit, 0, "{}", o.text);
-        assert!(o.text.starts_with("no difference between"), "{}", o.text);
-        let o = land_in(&paths, &src, true);
-        assert!(o.text.contains("nothing to carry"), "{}", o.text);
-        assert_eq!(o.json["written"], false);
-
-        // A file the home has stays as it is.
-        std::fs::remove_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("ledger.jsonl"), "mine\n").unwrap();
-        let s = pose::seed_home(&home, &src_run).unwrap();
-        assert!(s.made() && !s.copied.contains(&"ledger.jsonl".to_owned()));
-        assert_eq!(
-            std::fs::read_to_string(home.join("ledger.jsonl")).unwrap(),
-            "mine\n"
-        );
-        // A kept picture whose bytes are not its name's is left out.
-        std::fs::remove_dir_all(&home).unwrap();
-        let bad = format!("kept/{}.png", "7".repeat(64));
-        std::fs::write(src_run.join(&bad), "version https://git-lfs\n").unwrap();
-        let s = pose::seed_home(&home, &src_run).unwrap();
-        assert_eq!(s.skipped, std::slice::from_ref(&bad));
-        assert!(!home.join(&bad).exists());
-        assert!(
-            s.words().contains(" 1 kept picture of the source was left out, since the bytes are not the picture the name says"),
-            "{}",
-            s.words()
-        );
-    }
-
-    /// GitHub issues 129 and 128: `gp theme pose land` carries what the
-    /// drift check counts as carryable in one patch for the games
-    /// checkout, and the checkout itself is not changed. A record of the
-    /// same approval, the whole files and the pictures those records name
-    /// come. A decision the home alone keeps does not, and a ledger
-    /// neither side of which is the start of the other is left and named.
-    #[test]
-    fn land_carries_what_the_drift_check_counts_in_one_patch_and_leaves_the_checkout() {
-        let d = tempfile::tempdir().unwrap();
-        let (paths, games, src, home) = laid_out(d.path());
-        let src_run = pose::source_run(&src);
-        copy_dir(&home, &src_run);
-        std::fs::write(src_run.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
-        std::fs::write(src_run.join("plan.json"), "{\"n\": 1}\n").unwrap();
-        git(&games, &["init", "-q"]);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "tip"]);
-
-        // The home since: a fuller recipe for R02, a longer ledger, another
-        // plan, sheets the source lacks, and a decision for R01.
-        let mut r2 = pose::read(&home, "R02").unwrap();
-        r2.approved_recipe.as_mut().unwrap().gp = "9.9.9".into();
-        pose::write(&home, &r2).unwrap();
-        std::fs::write(home.join("ledger.jsonl"), "{\"call\":1}\n{\"call\":2}\n").unwrap();
-        std::fs::write(home.join("plan.json"), "{\"n\": 2}\n").unwrap();
-        std::fs::create_dir_all(home.join("sheets")).unwrap();
-        std::fs::write(home.join("sheets/sheets.json"), "{\"sheets\": []}\n").unwrap();
-        pose::keep(
-            &home,
-            &["R01".to_owned()],
-            "owner",
-            "2026-12-02",
-            "It reads well.",
-            true,
-        )
-        .unwrap();
-        let picked = |c: &str| pose::read(&home, c).unwrap().picked;
-
-        // A ledger neither of which is the start of the other is left.
-        std::fs::write(src_run.join("ledger.jsonl"), "{\"call\":7}\n").unwrap();
-        let o = land_in(&paths, &src, false);
-        assert!(
-            !o.json["files"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("ledger.jsonl"))
-        );
-        assert!(
-            o.text.contains("not carried: ledger.jsonl: the home's and the theme's source's each have lines the other lacks, and neither is the start of the other. It is not written over: a person joins the two\n"),
-            "{}",
-            o.text
-        );
-        std::fs::write(src_run.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
-
-        // Without --write: the list, which the drift check gives too.
-        let o = land_in(&paths, &src, false);
-        assert_eq!(o.json["written"], false);
-        assert_eq!(o.json["records"], json!(["R02"]));
-        assert_eq!(
-            o.json["files"],
-            json!(["ledger.jsonl", "plan.json", "sheets/sheets.json"])
-        );
-        let mut pics = vec![picked("R01"), picked("R02")];
-        pics.sort();
-        let mut got: Vec<String> = o.json["pictures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p.as_str().unwrap().to_owned())
-            .collect();
-        got.sort();
-        assert_eq!(got, pics);
-        assert!(
-            o.text.contains("would carry the record of R02: approved with the same picture in both places, and the two records differ\n")
-                && o.text.ends_with("would be carried into the theme's source; nothing was written: give --write\n"),
-            "{}",
-            o.text
-        );
-        assert!(!paths.home.join("work/theme-decisions").exists());
-        let dr = drift_in(&paths, &src);
-        for k in ["records", "files", "left"] {
-            assert_eq!(dr.json["carryable"][k], o.json[k], "{k}");
-        }
-
-        // With --write: one patch, the git commands that land it (no
-        // gate), and a checkout that is as it was.
-        let o = land_in(&paths, &src, true);
-        let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
-        assert!(patch.starts_with(paths.home.join("work/theme-decisions/agame/alook")));
-        assert!(
-            patch
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("land-")
-        );
-        let next = o.json["next"].clone();
-        assert!(
-            next[0]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!(" apply --index {}", patch.display()))
-                && next[1].as_str().unwrap().contains(" commit -m '"),
-            "{next}"
-        );
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&games)
-            .args(["status", "--porcelain"])
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&status.stdout), "");
-        assert_eq!(
-            pose::read(&src_run, "R02")
-                .unwrap()
-                .approved_recipe
-                .unwrap()
-                .gp,
-            pose::UNKNOWN
-        );
-        for e in std::fs::read_dir(patch.parent().unwrap())
-            .unwrap()
-            .flatten()
-        {
-            assert!(!e.file_name().to_string_lossy().starts_with(".tree-"));
-        }
-
-        // The patch on the tip.
-        git(&games, &["apply", "--binary", &patch.to_string_lossy()]);
-        assert_eq!(
-            pose::read(&src_run, "R02")
-                .unwrap()
-                .approved_recipe
-                .unwrap()
-                .gp,
-            "9.9.9"
-        );
-        // The decision is the home's alone and stays there.
-        assert!(pose::read(&home, "R01").unwrap().kept.is_some());
-        assert_eq!(pose::read(&src_run, "R01").unwrap().kept, None);
-        for f in ["ledger.jsonl", "plan.json", "sheets/sheets.json"] {
-            assert_eq!(
-                std::fs::read(src_run.join(f)).unwrap(),
-                std::fs::read(home.join(f)).unwrap(),
-                "{f}"
-            );
-        }
-        for p in &pics {
-            assert!(src_run.join("kept").join(format!("{p}.png")).is_file());
-        }
-        let o = land_in(&paths, &src, false);
-        assert!(o.text.contains("nothing to carry"), "{}", o.text);
-        // What is left is the decision, which the drift check names.
-        let dr = drift_in(&paths, &src);
-        assert_eq!(dr.json["records"]["differ"][0]["cell"], "R01");
-        assert_eq!(dr.json["carryable"]["records"], json!([]));
     }
 
     /// GitHub issue 129: a decision taken back does not return. A
@@ -3526,10 +3280,6 @@ mod tests {
         sh(d.path(), o.json["next"][0].as_str().unwrap());
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert!(pose::read(&home, "R02").unwrap().kept.is_some());
-        // No landing carries it: not land, which is the approval's rule.
-        let c = crate::theme_pose_carry::carry(&home, &src_run, None, false, true).unwrap();
-        assert_eq!(c.records, Vec::<String>::new());
-        assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         // --remove clears the home's, though the source keeps none.
         let o = keep_in(&paths, &src, &["R02"], true, true);
         assert_eq!(o.json["home_alone"], json!(["R02"]));
@@ -3560,88 +3310,6 @@ mod tests {
                 .unwrap()
                 .ends_with(" checkout -- agame/themes/alook-src/pose-run/poses/R02.toml")
         );
-    }
-
-    /// GitHub issue 129: the patch a write makes is git's own bytes. A
-    /// diff whose last hunk ends in a blank context line applies to the
-    /// tip, where a trimmed one is corrupt. The run's whole files that
-    /// differ come in the same patch, and the printed commands work from
-    /// a folder whose name needs quoting.
-    #[test]
-    fn a_patch_keeps_gits_bytes_and_carries_the_whole_files_from_a_path_that_needs_quoting() {
-        let d = tempfile::tempdir().unwrap();
-        let at = d.path().join("it's here");
-        std::fs::create_dir_all(&at).unwrap();
-        let (paths, games, src, home) = laid_out(&at);
-        let src_run = pose::source_run(&src);
-        copy_dir(&home, &src_run);
-        // The changed line is three lines above a blank one, which is the
-        // last line of context of the patch's last hunk.
-        std::fs::create_dir_all(src_run.join("sheets")).unwrap();
-        std::fs::write(
-            src_run.join("sheets/sheets.json"),
-            "a\nb\nc\n\nd\ne\nf\ng\n",
-        )
-        .unwrap();
-        std::fs::write(src_run.join("ledger.jsonl"), "{\"call\":1}\n").unwrap();
-        git(&games, &["init", "-q"]);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "tip"]);
-        std::fs::create_dir_all(home.join("sheets")).unwrap();
-        std::fs::write(home.join("sheets/sheets.json"), "A\nb\nc\n\nd\ne\nf\ng\n").unwrap();
-        std::fs::write(home.join("ledger.jsonl"), "{\"call\":1}\n{\"call\":2}\n").unwrap();
-        // A whole file git does not track yet is left for a landing.
-        std::fs::write(home.join("plan.json"), "{}\n").unwrap();
-
-        let o = keep_in(&paths, &src, &["R02"], false, true);
-        assert_eq!(
-            o.json["files"],
-            json!(["ledger.jsonl", "sheets/sheets.json"])
-        );
-        assert!(
-            o.text.contains("with them, the run's whole files that differ from the source's: ledger.jsonl, sheets/sheets.json\n")
-                && o.text.contains("not in the games repo yet, so left for an approval or gp theme pose land agame alook: plan.json\n"),
-            "{}",
-            o.text
-        );
-        assert!(!src_run.join("plan.json").exists());
-        let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
-        let bytes = std::fs::read(&patch).unwrap();
-        assert!(
-            bytes.ends_with(b"\n c\n \n"),
-            "{}",
-            String::from_utf8_lossy(&bytes)
-        );
-        // The commands as printed: the checkout takes all three files
-        // back out, and the patch then applies to the tip.
-        let next: Vec<String> = o.json["next"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| n.as_str().unwrap().to_owned())
-            .collect();
-        assert!(next[0].contains("'\\''"), "{}", next[0]);
-        for f in ["ledger.jsonl", "poses/R02.toml", "sheets/sheets.json"] {
-            assert!(
-                next[0].contains(&format!("agame/themes/alook-src/pose-run/{f}")),
-                "{f}"
-            );
-        }
-        sh(d.path(), &next[0]);
-        assert_eq!(
-            std::fs::read_to_string(src_run.join("sheets/sheets.json")).unwrap(),
-            "a\nb\nc\n\nd\ne\nf\ng\n"
-        );
-        git(&games, &["apply", "--binary", &patch.to_string_lossy()]);
-        assert_eq!(
-            std::fs::read(src_run.join("sheets/sheets.json")).unwrap(),
-            std::fs::read(home.join("sheets/sheets.json")).unwrap()
-        );
-        assert!(pose::read(&src_run, "R02").unwrap().kept.is_some());
-        assert!(next[1].starts_with(&format!(
-            "gp model gate {} --patch ",
-            super::quoted(&games.canonicalize().unwrap().join(G).to_string_lossy())
-        )));
     }
 
     /// GitHub issue 129: recipe-fill takes what the home's record of the
@@ -3745,7 +3413,7 @@ mod tests {
         std::fs::remove_dir_all(&src_run).unwrap();
         copy_dir(&home, &src_run);
         std::fs::remove_file(pose::record_path(&src_run, "R02")).unwrap();
-        let line = "the theme's source has 1 approved pose and the home's run folder has 2: the source is what is read, and 1 approved in the home only is not counted until its approval lands (gp theme pose drift lists them)";
+        let line = "the theme's source has 1 approved pose and the home's run folder has 2: the source is what is read, and 1 approved in the home only is not counted until the run is moved into the source (gp theme pose move GAME THEME --write)";
         let o = check_in(&paths, &src);
         assert_eq!(o.json["place"], "source");
         assert_eq!(o.json["poses"].as_array().unwrap().len(), 1);

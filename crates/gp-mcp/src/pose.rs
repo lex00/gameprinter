@@ -1726,6 +1726,72 @@ pub fn set_pose_line(
     Ok(r)
 }
 
+/// The reference rule for a pose of a ported game's character, in the one
+/// sentence `gp theme pose make`, the pose editor's GENERATE and REMAKE
+/// say when they refuse a call, and both skills quote (GitHub issue 177).
+pub const REFERENCE_RULE: &str = "A pose of a character sends @orig and @outline, and every pose but the character's look pose also sends @look, the look pose's picture.";
+
+/// The references [`REFERENCE_RULE`] gives a pose: `orig` and `outline`,
+/// and `look` when the pose takes its look from another pose.
+pub fn rule_refs(sends_look: bool) -> Vec<String> {
+    let mut w = vec!["orig".to_owned(), "outline".to_owned()];
+    if sends_look {
+        w.push("look".to_owned());
+    }
+    w
+}
+
+/// Holds the references a pose's call would send (`sent`, by tag) to
+/// [`REFERENCE_RULE`], before any call is paid for: Err names the tags it
+/// lacks, with the rule. `sends_look` is whether the pose is one of its
+/// character's that takes its look from the look pose. More references
+/// than the rule's are no breach of it.
+pub fn check_reference_rule(cell: &str, sent: &[String], sends_look: bool) -> Result<(), String> {
+    let lacks: Vec<String> = rule_refs(sends_look)
+        .into_iter()
+        .filter(|t| !sent.contains(t))
+        .map(|t| format!("@{t}"))
+        .collect();
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{cell}: its call would send {}, without {}. {REFERENCE_RULE} No call was made",
+        if sent.is_empty() {
+            "no reference".to_owned()
+        } else {
+            sent.iter()
+                .map(|t| format!("@{t}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        lacks.join(" and ")
+    ))
+}
+
+/// [`check_reference_rule`] for pose `cell` of a run, whose call would send
+/// `sent`: a pose of a character (its record's, or a layered pose's)
+/// sends `@look` when its character keeps a look pose that is another
+/// pose. A pose of no character is held to no rule.
+pub fn check_pose_reference_rule(run: &Path, cell: &str, sent: &[String]) -> Result<(), String> {
+    let other = |look: &str| {
+        let l = look.trim();
+        !l.is_empty() && l != cell
+    };
+    let sends_look = if let Some(c) = character_of(run, cell) {
+        c.look.as_deref().is_some_and(other)
+    } else {
+        match crate::layers::of(run, cell) {
+            Some((l, _, p)) if !p.character.is_empty() => l
+                .characters
+                .get(&p.character)
+                .is_some_and(|c| other(&c.look)),
+            _ => return Ok(()),
+        }
+    };
+    check_reference_rule(cell, sent, sends_look)
+}
+
 /// One result made for a pose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -1775,6 +1841,46 @@ pub struct Candidate {
     /// gp's version when the call was made.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub gp: String,
+    /// The call's attempt in the ledger: with `call`, the one call the
+    /// line is of (GitHub issue 177).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempt: u32,
+    /// What made the call: `generate` (gp theme generate and the pose
+    /// editor's GENERATE), `make` (gp theme pose make), `remake` (the
+    /// editor's REMAKE), `edit` (gp theme pose edit), or `backfill` for a
+    /// line written later from the ledger. Empty on a line from before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// How the call ended: `made` (a picture, this line's), `refused`
+    /// (the model refused it, with its code and reason) or `failed` (it
+    /// ended with no picture otherwise). Empty on a line from before,
+    /// which is a made one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    /// A refused or failed call's code and the service's reason.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+impl Candidate {
+    /// Whether the line is a picture's: made, or from before `outcome`.
+    pub fn is_made(&self) -> bool {
+        self.outcome.is_empty() || self.outcome == OUTCOME_MADE
+    }
+}
+
+/// A candidate line's `outcome` for a call that made a picture.
+pub const OUTCOME_MADE: &str = "made";
+/// For a call the model refused (a safety or moderation code).
+pub const OUTCOME_REFUSED: &str = "refused";
+/// For a call that ended with no picture otherwise.
+pub const OUTCOME_FAILED: &str = "failed";
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -2022,7 +2128,21 @@ pub struct Moved {
     /// Files that differ with neither side the other's start, each with
     /// why. With any of these nothing is written.
     pub differs: Vec<String>,
-    /// Whether anything was written (the files moved and the run linked).
+    /// Files that differed and were decided by the caller's rule (see
+    /// [`move_to_source_taking`]), each with the side taken: `FILE (the
+    /// home's)` or `FILE (the source's)`.
+    pub decided: Vec<String>,
+    /// The pictures a person ruled on that the source lacks, by sha256:
+    /// each pose's picked picture, and each picture of a verdict a person
+    /// gave with words (the run's `verdicts.jsonl`). They go to the
+    /// source's `kept/SHA.png`, which Git LFS keeps. The other candidates'
+    /// pictures stay in the home.
+    pub pictures: Vec<String>,
+    /// The home's files the source now keeps, which nothing reads once the
+    /// run is linked, by their paths below the run folder. They are left
+    /// where they are: whoever retires them moves them.
+    pub unused: Vec<String>,
+    /// Whether anything was written (the files copied and the run linked).
     pub written: bool,
 }
 
@@ -2031,23 +2151,28 @@ impl Moved {
     pub fn words(&self) -> String {
         let n = |v: &[String]| v.len();
         let mut t = format!(
-            "{} of the home's run folder {} into the theme's source {}: {} file(s) the source lacked, {} file(s) of lines the home had more of, and {} the same in both (the home's copy {}).",
+            "{} of the home's run folder {} into the theme's source {}: {} file(s) the source lacked, {} file(s) of lines the home had more of, {} the same in both, and {} picture(s) a person ruled on, as kept/SHA.png. The home's copies are left where they are, and {} of them {} unused once the run is linked.",
             if self.written {
-                "Moved the text"
+                "Copied the text"
             } else {
-                "It would move the text"
+                "It would copy the text"
             },
             self.home.display(),
             self.source.display(),
             n(&self.moved),
             n(&self.grown),
             n(&self.dropped),
-            if self.written {
-                "taken away"
-            } else {
-                "to be taken away"
-            },
+            n(&self.pictures),
+            n(&self.unused),
+            if self.written { "are" } else { "would be" },
         );
+        if !self.decided.is_empty() {
+            t.push_str(&format!(
+                " {} file(s) that differed were decided by the newer: {}.",
+                n(&self.decided),
+                self.decided.join(", ")
+            ));
+        }
         if !self.differs.is_empty() {
             t.push_str(&format!(
                 " Nothing was written: {} file(s) differ and neither is the other's start, for a person to join: {}.",
@@ -2055,23 +2180,77 @@ impl Moved {
                 self.differs.join("; ")
             ));
         } else if self.written {
-            t.push_str(" The run is linked: its text is read and written in the source from now on, and the pictures stay in the home.");
+            t.push_str(" The run is linked: its text is read and written in the source from now on, so a commit of the games checkout lands it, and the candidates' pictures stay in the home.");
         }
         t
     }
 }
 
+/// The sha256 of each picture of the run a person ruled on: each pose's
+/// picked picture, and each picture of a line of the run's
+/// `verdicts.jsonl` that has a pose (`cell`) and the person's words.
+fn ruled_pictures(run: &Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut put = |cell: &str, sha: &str| {
+        if is_sha256(sha) && !out.iter().any(|(_, s)| s == sha) {
+            out.push((cell.to_owned(), sha.to_owned()));
+        }
+    };
+    for cell in cells_of(run) {
+        if let Some(r) = read(run, &cell) {
+            put(&r.cell, &r.picked);
+        }
+    }
+    for l in fs::read_to_string(run.join("verdicts.jsonl"))
+        .unwrap_or_default()
+        .lines()
+    {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        let (Some(cell), Some(words)) = (v["cell"].as_str(), v["words"].as_str()) else {
+            continue;
+        };
+        if words.trim().is_empty() {
+            continue;
+        }
+        for p in v["pictures"].as_array().into_iter().flatten() {
+            if let Some(sha) = p["sha256"].as_str() {
+                put(cell, sha);
+            }
+        }
+    }
+    out
+}
+
 /// Makes a home's run folder a linked one (GitHub issue 141): every file
-/// of it that is text the source keeps ([`committed`]) is moved into the
-/// source's pose run, and the run is linked ([`link_source`]). Pictures
-/// and scratch stay where they are. A file the source lacks is moved; one
-/// the same in both leaves only the source's; a file of lines that only
-/// grow (`.jsonl`) is the longer of the two when one is the start of the
-/// other. Any other file that differs, and a file of lines where each
-/// side has lines the other lacks, is listed in `differs`, and then
-/// nothing at all is written: a person joins them first. With `write`
-/// false it only says what it would do. A run already linked is left.
+/// of it that is text the source keeps ([`committed`]) is copied into the
+/// source's pose run, with each picture a person ruled on that the source
+/// lacks as `kept/SHA.png`, and the run is linked ([`link_source`]). The
+/// home's copies stay where they are and are listed in `unused`: nothing
+/// reads them once the run is linked. The other pictures and scratch stay
+/// in the home. A file the source lacks is copied; one the same in both
+/// is left; a file of lines that only grow (`.jsonl`) is the longer of the
+/// two when one is the start of the other. Any other file that differs,
+/// and a file of lines where each side has lines the other lacks, is
+/// listed in `differs`, and then nothing at all is written: a person joins
+/// them first. With `write` false it only says what it would do. A run
+/// already linked is left.
 pub fn move_to_source(home_run: &Path, source_run: &Path, write: bool) -> Result<Moved, String> {
+    move_to_source_taking(home_run, source_run, write, &|_| None)
+}
+
+/// [`move_to_source`], with `take` deciding a file that differs (its path
+/// below the run folder): Some(true) takes the home's, Some(false) keeps
+/// the source's, None leaves it in `differs`. A file decided is listed in
+/// `decided` with the side taken; the home's taken is copied as a file the
+/// source lacked is.
+pub fn move_to_source_taking(
+    home_run: &Path,
+    source_run: &Path,
+    write: bool,
+    take: &dyn Fn(&str) -> Option<bool>,
+) -> Result<Moved, String> {
     let mut m = Moved {
         home: home_run.to_path_buf(),
         source: source_run.to_path_buf(),
@@ -2103,29 +2282,67 @@ pub fn move_to_source(home_run: &Path, source_run: &Path, write: bool) -> Result
             m.grown.push(rel);
         } else if rel.ends_with(".jsonl") && theirs.starts_with(&mine) {
             m.dropped.push(rel);
-        } else if rel.ends_with(".jsonl") {
-            m.differs.push(format!(
-                "{rel}: the home's and the source's each have lines the other lacks"
-            ));
         } else {
-            m.differs
-                .push(format!("{rel}: the home's and the source's differ"));
+            match take(&rel) {
+                Some(true) => {
+                    m.decided.push(format!("{rel} (the home's)"));
+                    m.grown.push(rel);
+                }
+                Some(false) => {
+                    m.decided.push(format!("{rel} (the source's)"));
+                    m.dropped.push(rel);
+                }
+                None if rel.ends_with(".jsonl") => m.differs.push(format!(
+                    "{rel}: the home's and the source's each have lines the other lacks"
+                )),
+                None => m
+                    .differs
+                    .push(format!("{rel}: the home's and the source's differ")),
+            }
         }
     }
+    // The pictures a person ruled on, from where the home has them.
+    let mut pictures: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (cell, sha) in ruled_pictures(home_run) {
+        let to = source_run.join("kept").join(format!("{sha}.png"));
+        if file_sha(&to).as_deref() == Some(sha.as_str()) {
+            continue;
+        }
+        let from = [
+            home_run.join("kept").join(format!("{sha}.png")),
+            picture(home_run, &cell, &sha),
+        ]
+        .into_iter()
+        .find(|f| file_sha(f).as_deref() == Some(sha.as_str()));
+        if let Some(from) = from {
+            m.pictures.push(sha);
+            pictures.push((from, to));
+        }
+    }
+    m.unused = m
+        .moved
+        .iter()
+        .chain(&m.grown)
+        .chain(&m.dropped)
+        .cloned()
+        .collect();
+    m.unused.sort();
     if !write || !m.differs.is_empty() {
         return Ok(m);
     }
-    for rel in m.moved.iter().chain(&m.grown) {
-        let (h, s) = (home_run.join(rel), source_run.join(rel));
+    let put = |h: &Path, s: &Path| -> Result<(), String> {
         if let Some(d) = s.parent() {
             fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        fs::copy(&h, &s).map_err(|e| format!("copying {} to {}: {e}", h.display(), s.display()))?;
+        fs::copy(h, s)
+            .map(|_| ())
+            .map_err(|e| format!("copying {} to {}: {e}", h.display(), s.display()))
+    };
+    for rel in m.moved.iter().chain(&m.grown) {
+        put(&home_run.join(rel), &source_run.join(rel))?;
     }
-    // Only once every file is in the source is the home's taken away.
-    for rel in m.moved.iter().chain(&m.grown).chain(&m.dropped) {
-        let h = home_run.join(rel);
-        fs::remove_file(&h).map_err(|e| format!("{}: {e}", h.display()))?;
+    for (h, s) in &pictures {
+        put(h, s)?;
     }
     link_source(home_run, source_run)?;
     m.written = true;
@@ -2157,17 +2374,21 @@ pub fn approved_count(run: &Path) -> usize {
 }
 
 /// One line for a reader of the source's pose run when the home's run
-/// has more approved poses than the source: the source is still what is
-/// read, and the line says what it lacks. None when it lacks none.
+/// has more approved poses than the source and is not linked to it: the
+/// source is still what is read, and the line says what it lacks and the
+/// command that makes the two one. None when it lacks none, and for a
+/// linked run, which has one copy.
 pub fn source_behind_words(source_run: &Path, home_run: &Path) -> Option<String> {
+    if linked_source(home_run).is_some() {
+        return None;
+    }
     let (s, h) = (approved_count(source_run), approved_count(home_run));
     (h > s).then(|| {
         format!(
-            "the theme's source has {s} approved pose{} and the home's run folder has {h}: the source is what is read, and {} approved in the home only {} not counted until {} (gp theme pose drift lists them)",
+            "the theme's source has {s} approved pose{} and the home's run folder has {h}: the source is what is read, and {} approved in the home only {} not counted until the run is moved into the source (gp theme pose move GAME THEME --write)",
             if s == 1 { "" } else { "s" },
             h - s,
             if h - s == 1 { "is" } else { "are" },
-            if h - s == 1 { "its approval lands" } else { "their approvals land" },
         )
     })
 }
@@ -2187,19 +2408,22 @@ pub struct Seeded {
     /// have the sha256 their names say (a Git LFS pointer not written as
     /// its picture), by their paths.
     pub skipped: Vec<String>,
+    /// Whether the home's run folder was linked to the source, whose text
+    /// it then reads and writes (GitHub issue 141).
+    pub linked: bool,
 }
 
 impl Seeded {
     /// Whether anything was copied.
     pub fn made(&self) -> bool {
-        !self.copied.is_empty() || !self.picked.is_empty()
+        self.linked || !self.copied.is_empty() || !self.picked.is_empty()
     }
 
     /// What was done, in a sentence a command says once.
     pub fn words(&self) -> String {
         let n = self.copied.len();
         let mut t = format!(
-            "The home's run folder {} was made from the theme's source {}: {n} file{} copied, and the picked picture{} of {} pose{} put where the pose editor reads {}. The source keeps no picture of the original's shape (orig, outline): gp theme pose refs with --write makes them again from your ROM.",
+            "The home's run folder {} was made from the theme's source {} and linked to it, so the run's text is read and written in the source: {n} picture{} copied, and the picked picture{} of {} pose{} put where the pose editor reads {}. The source keeps no picture of the original's shape (orig, outline): gp theme pose refs with --write makes them again from your ROM.",
             self.home.display(),
             self.source.display(),
             if n == 1 { "" } else { "s" },
@@ -2252,13 +2476,14 @@ fn is_sha256(s: &str) -> bool {
 }
 
 /// Makes a theme's run folder in the home from the pose run its source
-/// keeps (GitHub issue 129): the home is working space, and a machine
-/// that never made the theme's poses has none. Only when the home's run
-/// folder is absent or has no `poses/` folder, and the source has pose
-/// records. Every file of the source's pose run is copied to the same
-/// path in the home: the records, the candidates' lines, each pose's
-/// references and frame, the prompt layers, `refs/`, `style/`, `sheets/`,
-/// the ledger, the plan and the kept pictures. Each pose's picked picture,
+/// keeps (GitHub issues 129 and 141): a machine that never made the
+/// theme's poses has none. Only when the home's run folder is absent or
+/// has no `poses/` folder and is not linked, and the source has pose
+/// records. The run is linked to the source ([`link_source`]), so its
+/// text (records, candidates' lines, references, frames, layers, ledger,
+/// plan) is read and written there and is never copied. The source's
+/// other files, `refs/`, `style/` pictures and the kept pictures, are
+/// copied to the same path in the home, and each pose's picked picture,
 /// which the source keeps as `kept/SHA.png`, is also put at
 /// `poses/CELL/SHA.png`, where the home's code reads a candidate's
 /// picture. A file the home has is never written over, nothing is ever
@@ -2274,6 +2499,7 @@ pub fn seed_home(home_run: &Path, source_run: &Path) -> Result<Seeded, String> {
         ..Seeded::default()
     };
     if poses(home_run).is_dir()
+        || linked_source(home_run).is_some()
         || !poses(source_run).is_dir()
         || home_run.starts_with(source_run)
         || source_run.starts_with(home_run)
@@ -2293,7 +2519,13 @@ pub fn seed_home(home_run: &Path, source_run: &Path) -> Result<Seeded, String> {
     };
     for rel in files_below(source_run) {
         let name = rel.rsplit('/').next().unwrap_or(&rel);
-        if name.ends_with(".making.json") || name == "run.lock" || name.starts_with('.') {
+        // The run's text stays in the source alone: the home is linked to
+        // it below (GitHub issue 141).
+        if name.ends_with(".making.json")
+            || name == "run.lock"
+            || name.starts_with('.')
+            || committed(&rel)
+        {
             continue;
         }
         let from = source_run.join(&rel);
@@ -2325,6 +2557,8 @@ pub fn seed_home(home_run: &Path, source_run: &Path) -> Result<Seeded, String> {
             s.picked.push(r.cell);
         }
     }
+    link_source(home_run, source_run)?;
+    s.linked = true;
     Ok(s)
 }
 
@@ -2352,22 +2586,18 @@ pub fn sha12(s: &str) -> &str {
 }
 
 /// What a write of an approved pose's record in the home alone says
-/// (GitHub issue 129): the theme's source is the truth, and this change
-/// is not in it yet.
+/// (GitHub issue 141): the run is not linked to the theme's source, so the
+/// change is not in the games checkout.
 pub fn home_only_words(game: &str, theme: &str) -> String {
     format!(
-        "This change is in the home's run folder only: gp theme pose drift {game} {theme} lists it, and the next approval or gp theme pose land {game} {theme} carries it into the theme's source."
+        "This change is in the home's run folder only, which is not linked to the theme's source: gp theme pose move {game} {theme} --write copies the run into the source, and from then on every change is written there for a commit to land."
     )
 }
 
 /// [`home_only_words`] for a change of a pose's approval or of its
-/// picked picture, which `gp theme pose land` leaves: it carries a
-/// record only when both places have the pose approved with the same
-/// picture.
+/// picked picture.
 pub fn home_only_approval_words(game: &str, theme: &str) -> String {
-    format!(
-        "This change is in the home's run folder only: gp theme pose drift {game} {theme} lists it, and the pose's next approval in the pose editor carries it into the theme's source (gp theme pose land carries a record only when both places have the pose approved with the same picture)."
-    )
+    home_only_words(game, theme)
 }
 
 fn poses(run: &Path) -> PathBuf {
@@ -2378,7 +2608,8 @@ pub fn record_path(run: &Path, cell: &str) -> PathBuf {
     real(&poses(run).join(format!("{}.toml", safe(cell))))
 }
 
-fn candidates_path(run: &Path, cell: &str) -> PathBuf {
+/// `poses/CELL.candidates.jsonl`: the lines of the pose's calls.
+pub fn candidates_path(run: &Path, cell: &str) -> PathBuf {
     real(&poses(run).join(format!("{}.candidates.jsonl", safe(cell))))
 }
 
@@ -2420,8 +2651,18 @@ pub fn approved(run: &Path, cell: &str) -> bool {
     read(run, cell).is_some_and(|r| r.approved)
 }
 
-/// Every result made for the pose, oldest first.
+/// Every result made for the pose, oldest first: the lines of its calls
+/// that made a picture ([`Candidate::is_made`]).
 pub fn candidates(run: &Path, cell: &str) -> Vec<Candidate> {
+    call_lines(run, cell)
+        .into_iter()
+        .filter(Candidate::is_made)
+        .collect()
+}
+
+/// Every line of the pose's candidates file, oldest first: the pictures
+/// made and the calls refused or failed (GitHub issue 177).
+pub fn call_lines(run: &Path, cell: &str) -> Vec<Candidate> {
     let f = candidates_path(run, cell);
     fs::read_to_string(&f)
         .unwrap_or_default()
@@ -2432,6 +2673,86 @@ pub fn candidates(run: &Path, cell: &str) -> Vec<Candidate> {
                 .ok()
         })
         .collect()
+}
+
+/// A paid call that ended with no picture, as its pose's candidates file
+/// keeps it (GitHub issue 177).
+#[derive(Debug, Clone, Default)]
+pub struct Unmade {
+    /// The call's key in the ledger, and its attempt.
+    pub call: String,
+    pub attempt: u32,
+    pub task: String,
+    pub model: String,
+    /// What it cost (0 for a refund).
+    pub credits: u32,
+    /// [`OUTCOME_REFUSED`] or [`OUTCOME_FAILED`].
+    pub outcome: String,
+    /// The service's code and its reason, in its words.
+    pub code: String,
+    pub reason: String,
+    /// [`Candidate::origin`]; empty: said from the call's kind.
+    pub origin: String,
+}
+
+/// The outcome of a call that ended with `code`: refused when the code is
+/// the model's safety or moderation check's, else failed.
+pub fn unmade_outcome(code: &str) -> &'static str {
+    let c = code.to_ascii_uppercase();
+    if c.contains("SAFETY") || c.contains("MODERATION") {
+        OUTCOME_REFUSED
+    } else {
+        OUTCOME_FAILED
+    }
+}
+
+/// Keeps a paid call of the pose that ended with no picture as a line of
+/// its candidates file, with no picture and its code and reason. A call
+/// (its key and attempt) the file already has a line of is not written
+/// again. The line goes in one write ([`gp_evidence::jsonl::append`]).
+pub fn add_unmade(run: &Path, cell: &str, u: &Unmade) -> Result<bool, String> {
+    if call_lines(run, cell)
+        .iter()
+        .any(|c| !u.call.is_empty() && c.call == u.call && c.attempt == u.attempt)
+    {
+        return Ok(false);
+    }
+    let c = Candidate {
+        sha256: String::new(),
+        round: 0,
+        model: u.model.clone(),
+        credits: u.credits,
+        outline: None,
+        prompt: String::new(),
+        refs: Vec::new(),
+        made_ms: now_ms(),
+        pruned: false,
+        settings: std::collections::BTreeMap::new(),
+        references: Vec::new(),
+        layers: Vec::new(),
+        own: None,
+        call: u.call.clone(),
+        task: u.task.clone(),
+        figure_box: None,
+        gp: GP_VERSION.to_owned(),
+        attempt: u.attempt,
+        origin: if u.origin.is_empty() {
+            origin_of_call(&u.call).to_owned()
+        } else {
+            u.origin.clone()
+        },
+        outcome: if u.outcome.is_empty() {
+            unmade_outcome(&u.code).to_owned()
+        } else {
+            u.outcome.clone()
+        },
+        code: u.code.clone(),
+        reason: u.reason.clone(),
+    };
+    let f = candidates_path(run, cell);
+    let line = serde_json::to_string(&c).map_err(|e| e.to_string())? + "\n";
+    gp_evidence::jsonl::append(&f, &line).map_err(|e| format!("writing {}: {e}", f.display()))?;
+    Ok(true)
 }
 
 fn now_ms() -> u64 {
@@ -2460,6 +2781,20 @@ pub struct Sent {
     pub call: String,
     pub task: String,
     pub figure_box: Option<[u32; 4]>,
+    /// The call's attempt in the ledger, and what made the call
+    /// ([`Candidate::origin`]; empty: said from the call's kind).
+    pub attempt: u32,
+    pub origin: String,
+}
+
+/// What made a call, from its id in the ledger when nothing else says:
+/// `edit:CELL` is gp theme pose edit's, any other a generate's.
+pub fn origin_of_call(call: &str) -> &'static str {
+    if call.starts_with("edit:") {
+        "edit"
+    } else {
+        "generate"
+    }
 }
 
 /// Keeps a result made for the pose as a candidate: its picture as
@@ -2530,6 +2865,19 @@ pub fn add_candidate_sent(
         task: sent.map(|s| s.task.clone()).unwrap_or_default(),
         figure_box: sent.and_then(|s| s.figure_box),
         gp: sent.map(|_| GP_VERSION.to_owned()).unwrap_or_default(),
+        attempt: sent.map_or(0, |s| s.attempt),
+        origin: sent
+            .map(|s| {
+                if s.origin.is_empty() {
+                    origin_of_call(&s.call).to_owned()
+                } else {
+                    s.origin.clone()
+                }
+            })
+            .unwrap_or_default(),
+        outcome: OUTCOME_MADE.to_owned(),
+        code: String::new(),
+        reason: String::new(),
     };
     let f = candidates_path(run, cell);
     if let Some(d) = f.parent() {
@@ -4071,7 +4419,17 @@ pub fn approve_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
     approve(&run, &a.cell, a.sha256.as_deref())?;
     let mut v = show(&run, &a.cell);
     if fs::read(record_path(&run, &a.cell)).ok() != before {
-        v["home_only"] = json!(home_only_approval_words(&a.game, &a.theme));
+        v[if linked_source(&run).is_some() {
+            "in_source"
+        } else {
+            "home_only"
+        }] = json!(match linked_source(&run) {
+            Some(src) => format!(
+                "Written in the theme's source, {}: a commit of the games checkout lands it.",
+                src.display()
+            ),
+            None => home_only_approval_words(&a.game, &a.theme),
+        });
     }
     if let Some(s) = seeded {
         v["seeded"] = json!(s.words());
@@ -4305,8 +4663,91 @@ mod tests {
         );
     }
 
+    /// GitHub issue 177: the one reference rule. A character's look pose
+    /// sends @orig and @outline, every other pose @look too; more is no
+    /// breach, and a refusal names what lacks with the rule's sentence.
+    #[test]
+    fn the_reference_rule_names_what_a_call_lacks() {
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(rule_refs(false), t(&["orig", "outline"]));
+        assert_eq!(rule_refs(true), t(&["orig", "outline", "look"]));
+        assert!(check_reference_rule("Y01", &t(&["orig", "outline"]), false).is_ok());
+        assert!(
+            check_reference_rule("Y02", &t(&["orig", "outline", "look", "face"]), true).is_ok()
+        );
+        let e = check_reference_rule("Y02", &t(&["orig"]), true).unwrap_err();
+        assert!(
+            e.starts_with("Y02: its call would send @orig, without @outline and @look. "),
+            "{e}"
+        );
+        assert!(e.contains(REFERENCE_RULE), "{e}");
+        // A pose of no character is held to no rule.
+        let d = tempfile::tempdir().unwrap();
+        assert!(check_pose_reference_rule(d.path(), "Y01", &[]).is_ok());
+    }
+
+    /// GitHub issue 177: both skills quote the reference rule as the code
+    /// says it, word for word.
+    #[test]
+    fn both_skills_quote_the_reference_rule() {
+        for skill in ["character-poses", "theme-generation"] {
+            let f = format!(
+                "{}/../../skills/{skill}/SKILL.md",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let text = fs::read_to_string(&f).unwrap();
+            assert!(
+                text.contains(&format!("> {REFERENCE_RULE}")),
+                "{skill} does not quote the rule"
+            );
+        }
+    }
+
+    /// GitHub issue 177: a paid call that made no picture is a line of its
+    /// pose's candidates with its outcome, code and reason, written once;
+    /// it is no candidate to pick.
+    #[test]
+    fn a_call_with_no_picture_is_a_line_and_no_candidate() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        let u = Unmade {
+            call: "enhance:R01@ab".into(),
+            task: "t1".into(),
+            model: "seedream5.5".into(),
+            code: "INPUT_PREPROCESSING.SAFETY.TEXT".into(),
+            reason: "Text prompt did not pass moderation check".into(),
+            ..Unmade::default()
+        };
+        assert!(add_unmade(run, "R01", &u).unwrap());
+        assert!(!add_unmade(run, "R01", &u).unwrap());
+        let lines = call_lines(run, "R01");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            (lines[0].outcome.as_str(), lines[0].origin.as_str()),
+            ("refused", "generate")
+        );
+        assert!(candidates(run, "R01").is_empty());
+        assert_eq!(unmade_outcome("INTERNAL"), OUTCOME_FAILED);
+        let pic = d.path().join("a.png");
+        fs::write(&pic, b"first").unwrap();
+        let sent = Sent {
+            call: "enhance:R01@cd".into(),
+            attempt: 1,
+            origin: "make".into(),
+            ..Sent::default()
+        };
+        let c = add_candidate_sent(run, "R01", &pic, &made("draw him"), Some(&sent)).unwrap();
+        assert_eq!(
+            (c.outcome.as_str(), c.origin.as_str(), c.attempt),
+            ("made", "make", 1)
+        );
+        assert_eq!(candidates(run, "R01").len(), 1);
+    }
+
     /// GitHub issue 141: a run made before runs were linked is moved once.
-    /// Its text goes into the source and its pictures stay; a file of
+    /// Its text is copied into the source, with the picture a person
+    /// picked as kept/SHA.png, and the home's copies stay where they are,
+    /// listed as unused; the other pictures stay home. A file of
     /// lines the home has more of replaces the source's shorter one; a
     /// file the same in both leaves the source's alone. With a file that
     /// differs any other way nothing at all is written, and it is named.
@@ -4324,6 +4765,7 @@ mod tests {
             &Record {
                 cell: "R01".into(),
                 prompt: "draw him".into(),
+                picked: c.sha256.clone(),
                 ..Record::default()
             },
         )
@@ -4363,7 +4805,18 @@ mod tests {
         assert_eq!(dry.moved, ["poses/R01.candidates.jsonl", "poses/R01.toml"]);
         assert_eq!(dry.grown, ["ledger.jsonl"]);
         assert_eq!(dry.dropped, ["plan.json"]);
+        assert_eq!(dry.pictures, [c.sha256.clone()]);
+        assert_eq!(
+            dry.unused,
+            [
+                "ledger.jsonl",
+                "plan.json",
+                "poses/R01.candidates.jsonl",
+                "poses/R01.toml"
+            ]
+        );
         assert!(run.join("plan.json").is_file() && linked_source(&run).is_none());
+        assert!(!source.join("kept").exists());
         // The move.
         let m = move_to_source(&run, &source, true).unwrap();
         assert!(m.written, "{m:?}");
@@ -4379,11 +4832,22 @@ mod tests {
         assert_eq!(read(&run, "R01").unwrap().prompt, "draw him");
         assert_eq!(candidates(&run, "R01").len(), 1);
         assert!(picture(&run, "R01", &c.sha256).is_file());
+        assert_eq!(
+            file_sha(&source.join("kept").join(format!("{}.png", c.sha256))),
+            Some(c.sha256.clone())
+        );
+        // The home's copies are left, each one listed as unused.
         for rel in files_below(&run) {
-            assert!(!committed(&rel), "the home still holds {rel}");
+            assert!(
+                !committed(&rel) || m.unused.contains(&rel),
+                "the home holds {rel}, not listed"
+            );
         }
         for rel in files_below(&source) {
-            assert!(committed(&rel), "the source holds {rel}");
+            assert!(
+                committed(&rel) || rel.starts_with("kept/"),
+                "the source holds {rel}"
+            );
         }
         // Once.
         let again = move_to_source(&run, &source, true).unwrap();
@@ -5518,6 +5982,7 @@ mod tests {
             call: "enhance:R02@0123456789abcdef".into(),
             task: "task-7".into(),
             figure_box: Some([0, 64, 64, 64]),
+            ..Sent::default()
         }
     }
 
@@ -5949,8 +6414,9 @@ mod tests {
     /// GitHub issue 129: the pose tools make a home that has no run
     /// folder of a theme from the pose run the theme's source keeps, and
     /// say so once. The home then shows the pose approved with its picked
-    /// picture, a second call says nothing of it, and an approval that
-    /// changes the record says the change is in the home alone.
+    /// picture, a second call says nothing of it. The home is linked to
+    /// the source (GitHub issue 141), so an approval that changes the
+    /// record writes the source's, the one copy, and says so.
     #[test]
     fn the_pose_tools_make_a_home_from_the_source_and_say_what_is_home_only() {
         let d = tempfile::tempdir().unwrap();
@@ -6005,7 +6471,9 @@ mod tests {
         assert_eq!(read(&home_run, "R01"), read(&source, "R01"));
         let v = show_tool(&config, args(None)).unwrap().json;
         assert_eq!(v.get("seeded"), None);
-        // Another candidate approved: a change of the home alone.
+        assert_eq!(linked_source(&home_run), Some(source.clone()));
+        assert!(!home_run.join("poses/R01.toml").exists());
+        // Another candidate approved: a change of the source's record.
         let pic = d.path().join("b.png");
         fs::write(&pic, b"second").unwrap();
         let c = add_candidate(&home_run, "R01", &pic, &made(APPROVED)).unwrap();
@@ -6013,11 +6481,9 @@ mod tests {
         open.approved = false;
         write(&home_run, &open).unwrap();
         let v = approve_tool(&config, args(Some(&c.sha256))).unwrap().json;
-        assert_eq!(
-            v["home_only"],
-            json!(home_only_approval_words("hilltop", "chalk"))
-        );
-        assert_eq!(read(&source, "R01").unwrap().picked, picked);
+        assert_eq!(v.get("home_only"), None, "{v}");
+        assert!(v["in_source"].as_str().unwrap().contains("a commit"), "{v}");
+        assert_eq!(read(&source, "R01").unwrap().picked, c.sha256);
         // A hash cut for a line, on a character's edge.
         assert_eq!(sha12(&"a".repeat(64)), "a".repeat(12));
         assert_eq!(sha12("é".repeat(20).as_str()), "é".repeat(12));

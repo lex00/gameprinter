@@ -2344,7 +2344,21 @@ fn poses_route(
                 ),
                 None => Words::Prompt(v["prompt"].as_str().unwrap_or("").to_owned()),
             };
-            match pose_generate(paths, &run, cell, &words, &models, !follow.is_empty()) {
+            // What made the call, for its candidate's line: gp theme pose
+            // make says `make` (GitHub issue 177).
+            let origin = match v["origin"].as_str() {
+                Some("make") => "make",
+                _ => "generate",
+            };
+            match pose_generate(
+                paths,
+                &run,
+                cell,
+                &words,
+                &models,
+                !follow.is_empty(),
+                origin,
+            ) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -2406,10 +2420,13 @@ fn poses_route(
                     r.approved = false;
                     match pose::write(&run, &r) {
                         Ok(()) => {
-                            // An approved pose's record changed in the
-                            // home alone: the reply says where it is.
+                            // An approved pose's record changed: the
+                            // reply says where it is, in the home alone or,
+                            // for a linked run, in the theme's source.
                             let mut v = show(cell);
-                            v["home_only"] = json!(pose::home_only_approval_words(game, theme));
+                            if pose::linked_source(&run).is_none() {
+                                v["home_only"] = json!(pose::home_only_approval_words(game, theme));
+                            }
                             Response::json(&v)
                         }
                         Err(e) => Response::error(500, &e),
@@ -4010,7 +4027,9 @@ pub(crate) fn enhance_args(run: &Path) -> Result<crate::theme_generate::Generate
             run.display()
         )
     })?;
-    serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))
+    serde_json::from_str(&t)
+        .map(|a| crate::theme_generate::in_linked_folders(run, a))
+        .map_err(|e| format!("{}: {e}", f.display()))
 }
 
 /// The model the run's own enhance calls go to (`poses/enhance.json`), or
@@ -4083,6 +4102,9 @@ fn pose_call_args(
     anchor: bool,
     try_layer: Option<String>,
 ) -> Result<crate::theme_generate::GenerateArgs, String> {
+    // The one reference rule, held before anything is paid for (GitHub
+    // issue 177).
+    gp_mcp::pose::check_pose_reference_rule(run, cell, &pose_sent_set(run, cell, None))?;
     let mut a = enhance_args(run)?;
     a.person = true;
     // A look anchor the person said to make again ([`poses_route`]).
@@ -4148,6 +4170,7 @@ fn pose_generate(
     words: &Words,
     models: &[String],
     anchor: bool,
+    origin: &str,
 ) -> Result<(), String> {
     use gp_mcp::pose;
     if pose::approved(run, cell) {
@@ -4238,7 +4261,8 @@ fn pose_generate(
     if !composed {
         pose::by_person(run, cell, &pose::same_character(&run.join("sheets"), cell))?;
     }
-    let a = pose_call_args(run, cell, anchor, try_layer)?;
+    let mut a = pose_call_args(run, cell, anchor, try_layer)?;
+    a.origin = Some(origin.to_owned());
     said(json!({"state": "making", "at_ms": now_ms()}));
     let (paths, run, cell) = (paths.clone(), run.to_owned(), cell.to_owned());
     // One call for each model ticked (owner 2026-11-29: side by side with
@@ -4667,6 +4691,7 @@ fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, Str
         }
         let mut a = pose_call_args(run, c, !follow.is_empty(), None).map_err(|e| (409, e))?;
         a.beside_approved = approved;
+        a.origin = Some("remake".to_owned());
         let was = approved
             .then(|| {
                 pose::candidates(run, c)
@@ -6329,8 +6354,6 @@ pub(crate) mod tests {
                 .is_some_and(|w| w.contains("can't be cut yet")),
             "{v}"
         );
-        let before = json!(crate::theme_pose_drift::drift_of(&run, &src));
-        let carried = crate::theme_pose_carry::carry(&run, &src, None, false, false).unwrap();
 
         // A keeper in place of the ROM: GENERATE's own keep of a piece.
         let piece = d.path().join("piece.png");
@@ -6391,18 +6414,14 @@ pub(crate) mod tests {
         assert!(pose::original_path(&run, "Y04").is_file());
         assert_eq!(count.load(Ordering::SeqCst), 3);
 
-        // No record, no call's line, and nothing for drift or a landing.
+        // No record, no call's line, and no text of the run written.
         for cell in ["Y02", "Y03", "Y04"] {
             assert!(pose::read(&run, cell).is_none(), "{cell}");
             assert!(pose::candidates(&run, cell).is_empty(), "{cell}");
         }
         assert!(!run.join("ledger.jsonl").exists());
         assert!(!run.join("plan.json").exists());
-        assert_eq!(json!(crate::theme_pose_drift::drift_of(&run, &src)), before);
-        assert_eq!(
-            crate::theme_pose_carry::carry(&run, &src, None, false, false).unwrap(),
-            carried
-        );
+        assert!(fs::read_dir(src.join("poses")).unwrap().next().is_none());
     }
 
     /// The pose editor's routes (pose-editor): a pose's original at 4x,
@@ -10595,8 +10614,9 @@ pub(crate) mod tests {
     /// GitHub issue 129: a home's run folder made from the pose run the
     /// theme's source keeps opens in the pose editor: the list and the
     /// pose read, with no picture of the original's shape in the folder,
-    /// the picked picture is served, and UNLOCK says the change is in the
-    /// home alone.
+    /// the picked picture is served. The home is linked to the source
+    /// (GitHub issue 141), so UNLOCK writes the source's record and says
+    /// nothing of the home.
     #[test]
     fn a_home_made_from_the_source_opens_in_the_pose_editor() {
         use gp_mcp::pose;
@@ -10667,14 +10687,13 @@ pub(crate) mod tests {
         let after: Value = serde_json::from_str(&b).unwrap();
         assert!(after.get("built").is_some());
 
-        // UNLOCK changes an approved pose's record in the home alone.
+        // UNLOCK changes the source's record: one copy.
         let (st, v) = post(&srv, "/api/poses/R01/unlock?look=chalk", json!({}));
         assert_eq!(st, 200);
         assert_eq!(v["approved"], false);
-        assert_eq!(
-            v["home_only"],
-            "This change is in the home's run folder only: gp theme pose drift mosshop chalk lists it, and the pose's next approval in the pose editor carries it into the theme's source (gp theme pose land carries a record only when both places have the pose approved with the same picture)."
-        );
+        assert_eq!(v.get("home_only"), None);
+        assert!(!pose::read(&source, "R01").unwrap().approved);
+        assert!(!run.join("poses/R01.toml").exists());
         // Unlocked already: nothing changes and nothing is said.
         let (_, v) = post(&srv, "/api/poses/R01/unlock?look=chalk", json!({}));
         assert_eq!(v.get("home_only"), None);

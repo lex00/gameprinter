@@ -571,7 +571,7 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
     let s = spec(&["Y03"]);
     refused(
         &make(&s),
-        "Y03: its call would send orig, outline, pose_Y04, and the rule gives it orig, outline",
+        "Y03: its call would send orig, outline, pose_Y04, and the rule gives it orig, outline (A pose of a character sends @orig and @outline, and every pose but the character's look pose also sends @look, the look pose's picture)",
     );
 
     let mut s = spec(&["Y01"]);
@@ -1347,7 +1347,7 @@ fn look_first_takes_off_what_a_pose_kept_from_older_work() {
     let o = go(&run, &m, None);
     assert_eq!(o.exit, 1, "{}", o.text);
     for line in [
-        "  Y03: its call would send orig, outline, look, pose_Y02, and the rule gives it orig, outline, look: with --redo the run takes @pose_Y02 off its own references, or set its references in the pose editor\n",
+        "  Y03: its call would send orig, outline, look, pose_Y02, and the rule gives it orig, outline, look (A pose of a character sends @orig and @outline, and every pose but the character's look pose also sends @look, the look pose's picture): with --redo the run takes @pose_Y02 off its own references, or set its references in the pose editor\n",
         "Y01 has no problem and can be made now, with --first-only. The 1 problem listed above is in the other poses: the whole run and --rest-only are refused until it is fixed\n",
     ] {
         assert!(o.text.contains(line), "{line}\n{}", o.text);

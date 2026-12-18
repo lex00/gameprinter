@@ -317,14 +317,10 @@ impl Plan {
     }
 }
 
-/// The references the rule gives a pose: the original and its outline,
-/// and the look when one is named.
+/// The references the rule gives a pose ([`pose::REFERENCE_RULE`]): the
+/// original and its outline, and the look when one is named.
 fn wanted(look: Option<&str>) -> Vec<String> {
-    let mut w = vec!["orig".to_owned(), "outline".to_owned()];
-    if look.is_some() {
-        w.push("look".to_owned());
-    }
-    w
+    pose::rule_refs(look.is_some())
 }
 
 /// References as a prompt names them: `@face, @own`.
@@ -812,9 +808,10 @@ pub(crate) fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan 
         p.credits = credits + rw::reference_credits(&model, p.refs.len());
         if p.refs != want {
             p.problems.push(format!(
-                "its call would send {}, and the rule gives it {}: {}set its references in the pose editor",
+                "its call would send {}, and the rule gives it {} ({}): {}set its references in the pose editor",
                 p.refs.join(", "),
                 want.join(", "),
+                pose::REFERENCE_RULE.trim_end_matches('.'),
                 if staged && !beyond.is_empty() {
                     format!(
                         "with --redo the run takes {} off its own references, or ",
@@ -1009,7 +1006,7 @@ impl Editor for Serve {
         self.call(
             "POST",
             &format!("{cell}/generate"),
-            Some(&json!({"models": []})),
+            Some(&json!({"models": [], "origin": "make"})),
         )
     }
 }

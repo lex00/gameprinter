@@ -2091,10 +2091,10 @@ when the editor opens it, and the reply of `GET api/poses` and of
 `GET api/poses/CELL` that made it has `seeded`, with what was copied. The
 source keeps no picture of the original's shape, so such a home has no
 `orig` and no `outline` until GENERATE draws them from your ROM or
-`gp theme pose refs --write` makes them. UNLOCK on an approved pose
-changes its record in the home only: the reply has `home_only`, one
-sentence that says the drift check lists it and the pose's next approval
-carries it. The page says `seeded` and UNLOCK's `home_only` in its line
+`gp theme pose refs --write` makes them. Such a home is linked to the
+source, so UNLOCK on an approved pose changes the source's record, the
+one copy. For a run not linked UNLOCK changes the home's record only: the
+reply has `home_only`, one sentence that names `gp theme pose move`. The page says `seeded` and UNLOCK's `home_only` in its line
 of words. A prune that marks lines of candidates has `home_only` too. A
 theme's name in `?look=` is checked as a game's name is before it goes
 into a path.

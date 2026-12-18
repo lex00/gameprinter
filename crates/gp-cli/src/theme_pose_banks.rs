@@ -544,7 +544,7 @@ pub(crate) fn words(run: &Path, plan: &Plan, wrote: bool) -> String {
         if wrote {
             let _ = writeln!(
                 t,
-                "Written. gp theme pose drift names sheets/sheets.json as changed, and gp theme pose land carries it whole. Look at a new cell before any call: gp theme pose sheet GAME THEME CELL... --banks -o FILE.png."
+                "Written. In a run linked to its source (gp theme pose move) sheets/sheets.json is the games checkout's, and a commit lands it. Look at a new cell before any call: gp theme pose sheet GAME THEME CELL... --banks -o FILE.png."
             );
         } else {
             let _ = writeln!(t, "Nothing was written. With --write the sheets are.");

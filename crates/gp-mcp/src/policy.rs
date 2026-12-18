@@ -295,8 +295,11 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     // own for the length of the call and compares hashes.
     ("theme pose refs", &["write"]),
     // Without --write it reads both run folders and lists what it would
-    // carry.
-    ("theme pose land", &["write"]),
+    // copy.
+    ("theme pose move", &["write"]),
+    // Without --write it reads the ledger and the candidates' lines and
+    // lists the lines it would write.
+    ("theme pose backfill", &["write"]),
     // Without --write it reads the run's sheets and the board's banks and
     // lists the cells it would rename and add.
     ("theme pose banks", &["write"]),
@@ -629,10 +632,13 @@ pub const TABLE: &[Row] = &[
     // repo, one cell for a part of a sprite; without it, words only
     // (WRITES_WITH). No call.
     r("theme pose part", J, Write),
-    // Reads the poses' records, the names of the kept pictures, the
-    // ledger and the plan in the home's theme run and in the copy in the
-    // theme's source folder, and lists what differs; writes nothing.
-    r("theme pose drift", J, Read),
+    // Reads the theme run's ledger and its poses' candidates' lines and
+    // counts them; writes nothing.
+    r("theme pose calls", J, Read),
+    // With --write writes the candidates' lines the theme run's ledger
+    // says are owed (in the games checkout for a linked run); no line is
+    // taken away. Without it, a list only (WRITES_WITH). No call.
+    r("theme pose backfill", J, Write),
     // Writes one pose's record (its figure box) in the home's theme run,
     // outside any repo; makes no call.
     r("theme pose figure-box", J, Write),
@@ -645,13 +651,11 @@ pub const TABLE: &[Row] = &[
     // Without --write it writes nothing and lists, a read (WRITES_WITH).
     // No call, no picture.
     r("theme pose keep", J, Write),
-    // With --write makes one patch, below the home, of what the home's
-    // theme run has that the theme's source lacks and a landing may
-    // bring, in a worktree of the games checkout's HEAD that it takes
-    // away again; the checkout's files are not changed and nothing lands:
-    // it prints the gate command. Without it, a list only (WRITES_WITH).
-    // No call.
-    r("theme pose land", J, Write),
+    // With --write copies the home's theme run's text and the pictures a
+    // person ruled on into the theme's source folder in the games
+    // checkout and links the run to it; the home's files are left. A
+    // commit lands it. Without it, a list only (WRITES_WITH). No call.
+    r("theme pose move", J, Write),
     // One paid call for each pose of the spec, made by the running gp
     // serve through the pose editor's GENERATE, sending the original,
     // its outline and with --look another pose's picture: the rule theme
@@ -1940,12 +1944,11 @@ mod tests {
                 "{flags:?}"
             );
         }
-        // Landing what the home has: a list without --write, which runs
-        // at once as a read, and with it a write, which makes a patch in
-        // the home and changes no file of the games checkout.
-        let land = row("theme pose land").unwrap();
+        // Moving the home's run into the source: a list without --write,
+        // which runs at once as a read, and with it a write.
+        let land = row("theme pose move").unwrap();
         assert_eq!(land.rule, Rule::Write);
-        assert!(WRITES_WITH.contains(&("theme pose land", &["write"][..])));
+        assert!(WRITES_WITH.contains(&("theme pose move", &["write"][..])));
         assert_eq!(
             decide(land, &given(&[]), &[]),
             Decision::Run { writes: false }

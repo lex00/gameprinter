@@ -9,6 +9,10 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 
 ## The rule
 
+The reference rule, as gp says it (`gp_mcp::pose::REFERENCE_RULE`; `gp theme pose make`, the pose editor's GENERATE and its REMAKE refuse a call that breaks it before anything is paid):
+
+> A pose of a character sends @orig and @outline, and every pose but the character's look pose also sends @look, the look pose's picture.
+
 - One pose of the character is his look pose. It is made first, from `@orig` and `@outline` and one sentence that says what he is. Its picture is kept as his look, and every other pose sends it as `@look` (a hint sheet: his figure, large, over swatches of his colours).
 - The hint carries the character. The words of the other poses say only what the hint cannot: the eyes, the mouth, the hands, what the clothes are where the model gets them wrong. They do not describe him again.
 - A pose whose figure is small in a wide frame (a guest catching or sliding a glass) gets the colours-only hint and the one sentence, or the model draws him too large and cuts his head off. gp picks this itself: a cell the sheets list in two parts or more and wider than tall. The dry run prints each pose's hint form.
@@ -26,7 +30,7 @@ This skill was rewritten on 2026-12-07 from the remake of Last Call's characters
 - The games checkout, named for every gp command: `export GP_GAMES_DIR=/path/to/games`. Without it gp can't tell your ROM is the game's, and a sheet draws stick figures for the originals.
 - The owner's yes for the cost. Tell them the dry run's credits. On seedream5.5 the first pose is 4 credits and every other pose 5, so a character of eight poses is about 40, and corrections come on top. The dry run's own total is the figure to say.
 
-Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME` (`~/.gameprinter` when GP_HOME is unset). SRC is the theme's source in the games repo, `GAMES/GAME/themes/THEME-src`.
+Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME` (`~/.gameprinter` when GP_HOME is unset). SRC is the theme's source in the games repo, `GAMES/GAME/themes/THEME-src`. The run has one store: its records, candidates' lines, ledger and prompt layers are in `SRC/pose-run`, and RUN keeps only pictures and scratch. A run made before that is moved once with `gp theme pose move GAME THEME` (a dry run first, then `--write`, then a commit in the games checkout). Every paid call leaves a line in its pose's candidates, refused and failed ones too; `gp theme pose calls GAME THEME` checks it.
 
 ## Steps
 
@@ -107,7 +111,7 @@ Paths below: RUN is the home's run folder, `$GP_HOME/work/theme-runs/GAME/THEME`
 
 10. Read the verdicts, enter what was said in chat, land and commit.
 
-    `gp theme pending GAME THEME --verdicts` lists what waits on you: approved on the page and not landed yet, approved in chat and not entered yet, and sent back with the owner's words and no newer round. A page approval is entered already and its card's patch is listed with it: in the games checkout `git apply --index` the newest patch listed (it holds the theme's earlier cards) and commit; the approve command below would leave such a pose as it is and land nothing. Enter a chat approval with the command below. Either way the commit message names whose word it was and where it was given (on the pending page, or in chat).
+    `gp theme pending GAME THEME --verdicts` lists what waits on you: approved on the page and not landed yet, approved in chat and not entered yet, and sent back with the owner's words and no newer round. A page approval of a linked run is a commit of the games checkout already, made by the approval itself; for a run not linked its card's patch is listed with it: in the games checkout `git apply --index` the newest patch listed (it holds the theme's earlier cards) and commit; the approve command below would leave such a pose as it is and land nothing. Enter a chat approval with the command below. Either way the commit message names whose word it was and where it was given (on the pending page, or in chat).
 
     ```sh
     gp theme pose approve agame alook Y01 Y02 Y03=4c1f9a2e --dry-run
