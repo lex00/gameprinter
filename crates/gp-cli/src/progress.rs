@@ -111,6 +111,11 @@ pub struct ProgressArgs {
     /// a measure.
     #[arg(long, value_name = "FILE")]
     pub propose_mapping: Option<PathBuf>,
+    /// With `--propose-mapping`: propose for every game-state byte, those
+    /// the mapping names too, as if the mapping were empty, and say how
+    /// many of the mapping's fields a proposal has the same bytes as.
+    #[arg(long, requires = "propose_mapping")]
+    pub propose_all: bool,
     /// With `--measure`, the game's built module, for a model with hooks
     /// (gameprinter's hooks live in each game's module).
     #[arg(long)]
@@ -375,6 +380,26 @@ fn game_state(f: &Facts, m: &Measured) -> BTreeSet<u16> {
         .iter()
         .copied()
         .filter(|a| f.named_ram.contains(a) || !f.ignored.contains_key(a))
+        .collect()
+}
+
+/// The bytes `--propose-mapping` proposes for: the game-state bytes the
+/// measure counts, less those the trace says aren't game state (input,
+/// counters, scratch, sound, pointers) when the mapping has no [[ignore]]
+/// list saying so, and less those the mapping names unless `all` (a
+/// proposal against an empty mapping).
+fn proposal_bytes(f: &Facts, m: &Measured, all: bool) -> BTreeSet<u16> {
+    let not_state: BTreeSet<u16> = m
+        .roles
+        .roles
+        .iter()
+        .filter(|r| r.role != gp_nes::ramrole::Role::State)
+        .map(|r| r.addr)
+        .collect();
+    game_state(f, m)
+        .into_iter()
+        .filter(|a| all || !f.named_ram.contains(a))
+        .filter(|a| f.named_ram.contains(a) || !not_state.contains(a))
         .collect()
 }
 
@@ -1080,10 +1105,12 @@ pub(crate) fn named_ram(m: &gp_interp::mapping::Mapping) -> BTreeSet<u16> {
         field: &dyn Fn(&gp_interp::mapping::Field, &mut BTreeSet<u16>, u16),
     ) {
         let n = s.count;
-        for b in [Some(s.active), s.id, s.state, s.turn]
-            .into_iter()
-            .flatten()
-        {
+        // The flags by their stride (`active_stride`): a table whose flag
+        // is one byte of each slot's record names no byte between them.
+        for i in 0..n {
+            out.insert(s.active_at(i) & 0x7FF);
+        }
+        for b in [s.id, s.state, s.turn].into_iter().flatten() {
             for i in 0..n {
                 out.insert((b + i) & 0x7FF);
             }
@@ -1675,12 +1702,9 @@ pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Out
             &game,
             Some(&paths.home.join("work").join("serve").join(run)),
         );
-        let bytes: BTreeSet<u16> = game_state(&f, m)
-            .difference(&f.named_ram)
-            .copied()
-            .collect();
+        let bytes = proposal_bytes(&f, m, args.propose_all);
         let playthrough = args.playthrough.as_deref().unwrap_or(&m.playthrough);
-        let (n, of) = crate::mapping_propose::write(
+        let w = crate::mapping_propose::write(
             paths,
             &game,
             &mdir,
@@ -1690,9 +1714,24 @@ pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Out
             &f.labels,
         )?;
         notes.push(format!(
-            "wrote {n} proposed mapping rows for {of} unnamed game-state bytes to {}",
-            file.display()
+            "wrote {} proposed mapping rows for {} {} game-state bytes to {} ({} bytes that held one value all through have none)",
+            w.proposals.len(),
+            w.bytes,
+            if args.propose_all { "named and unnamed" } else { "unnamed" },
+            file.display(),
+            w.constant
         ));
+        if args.propose_all {
+            let mapping = gp_interp::mapping::Mapping::parse(
+                &std::fs::read_to_string(mdir.join(gp_interp::mapping::MAPPING_FILE))
+                    .with_context(|| format!("reading {}/mapping.toml", mdir.display()))?,
+            )
+            .map_err(anyhow::Error::msg)?;
+            let (same, of) = crate::mapping_propose::agreement(&w.proposals, &mapping);
+            notes.push(format!(
+                "{same} of the mapping's {of} RAM fields are proposed with the same bytes"
+            ));
+        }
     }
     let v = json_of(&f);
     let mut text = text_of(&f, &v);
@@ -2203,6 +2242,36 @@ ids = [6]
         );
     }
 
+    /// GitHub issue 102: a slot table's flags are counted by their
+    /// stride, so the bytes between two slots' flags, which no field
+    /// names, stay unnamed.
+    #[test]
+    fn slot_flags_are_named_by_their_stride() {
+        let m = gp_interp::mapping::Mapping::parse(
+            r#"schema = 9
+model = "m"
+source = "s"
+align = "polled"
+
+[slots]
+count = 3
+active = 0x40
+active_stride = 4
+id = 0x50
+clock = 0x09
+
+[[slots.kind]]
+entity = "walker"
+ids = [6]
+"#,
+        )
+        .unwrap();
+        let n = named_ram(&m);
+        let want: BTreeSet<u16> = [0x09, 0x40, 0x44, 0x48, 0x50, 0x51, 0x52].into();
+        assert_eq!(n, want);
+        assert!(!n.contains(&0x41) && !n.contains(&0x42), "{n:?}");
+    }
+
     /// GitHub issue 116, landing 2: `gp progress GAME` is the game's
     /// ladder byte for byte as `gp progress --template GAME` prints it,
     /// text and JSON, on Moss Hop's folder in this repo; and the ladder's
@@ -2225,6 +2294,7 @@ ids = [6]
             no_whole: false,
             write_ignore: None,
             propose_mapping: None,
+            propose_all: false,
             module: None,
             no_save: false,
         };

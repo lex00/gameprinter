@@ -11,13 +11,15 @@
 //!
 //! | Rule | When |
 //! |---|---|
-//! | A number of several bytes | Each byte's change of its next more significant one happens on a frame it wraps (0xFx to 0x0x or back; 0x9x to 0x0x for decimal digits), and it wraps at least once |
+//! | A number of several bytes | Each byte's change of its next more significant one happens on a frame it wraps (0xFx to 0x0x or back; 0x9x to 0x0x for decimal digits; or from the top eighth of the byte's own range to its bottom eighth or back, as a clock's seconds carry at 0x59), and it wraps at least once |
 //! | `flag` | One byte holding 0 and one other value |
 //! | `names` | One byte holding at most 8 values, each held 16 frames or more on average |
 //! | `bcd` | Every value two decimal digits (both nibbles 9 or less), at least 10 values for one byte |
 //! | `number` | The rest; `signed` when one byte crosses zero in steps of 32 or less and never holds 0x60 to 0xA0 |
 //!
-//! The same histories give the same file.
+//! A byte that held one value over the whole playthrough (written and put
+//! back inside a frame) gets no row: [`kept`] leaves it out and says how
+//! many. The same histories give the same file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -70,14 +72,24 @@ fn bcd_byte(v: u8) -> bool {
 }
 
 /// The frames `lo` wraps on: from 0xFx to 0x0x or back, or for decimal
-/// digits from 0x9x to 0x0x or back.
+/// digits from 0x9x to 0x0x or back; or from the top eighth of the values
+/// it holds to the bottom eighth or back, for a byte that carries before
+/// it fills (a clock's seconds, 0x59 to 0x00).
 fn wraps(lo: &[u8], decimal: bool) -> BTreeSet<usize> {
     let top = if decimal { 0x90 } else { 0xF0 };
     let bottom = if decimal { 0x09 } else { 0x0F };
+    let (min, max) = (
+        lo.iter().copied().min().unwrap_or(0),
+        lo.iter().copied().max().unwrap_or(0),
+    );
+    let span = max - min;
+    let near = span / 8;
     (1..lo.len())
         .filter(|&t| {
             let (a, b) = (lo[t - 1], lo[t]);
-            (a >= top && b <= bottom) || (a <= bottom && b >= top)
+            let own = span >= 8
+                && ((a >= max - near && b <= min + near) || (a <= min + near && b >= max - near));
+            (a >= top && b <= bottom) || (a <= bottom && b >= top) || own
         })
         .collect()
 }
@@ -139,6 +151,34 @@ pub(crate) fn propose(h: &Histories) -> Vec<Proposal> {
     }
     out.sort_by_key(|p| p.bytes.iter().min().copied());
     out
+}
+
+/// The proposals worth a row: those whose value changed in play. A byte
+/// that held one value over the whole playthrough is left out, and the
+/// count of them returned.
+pub(crate) fn kept(ps: Vec<Proposal>) -> (Vec<Proposal>, usize) {
+    let (keep, constant): (Vec<Proposal>, Vec<Proposal>) =
+        ps.into_iter().partition(|p| p.changes > 0);
+    (keep, constant.len())
+}
+
+/// How many of the mapping's fields read from RAM a proposal has the same
+/// bytes as (by their index in the 2 KB the measure counts), of how many
+/// such fields: the agreement of proposals made against an empty mapping
+/// with the hand-written one.
+pub(crate) fn agreement(ps: &[Proposal], m: &gp_interp::mapping::Mapping) -> (usize, usize) {
+    let proposed: BTreeSet<BTreeSet<u16>> = ps
+        .iter()
+        .map(|p| p.bytes.iter().copied().collect())
+        .collect();
+    let fields: Vec<BTreeSet<u16>> = m
+        .fields
+        .iter()
+        .filter(|f| !f.ram.is_empty())
+        .map(|f| f.ram.iter().map(|a| a & 0x7FF).collect())
+        .collect();
+    let same = fields.iter().filter(|f| proposed.contains(*f)).count();
+    (same, fields.len())
 }
 
 fn classify(h: &Histories, bytes: Vec<u16>) -> Proposal {
@@ -261,10 +301,19 @@ fn refuse_the_mapping(file: &Path, game: &Path, mdir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What `write` proposed.
+pub(crate) struct Written {
+    pub proposals: Vec<Proposal>,
+    /// The bytes replayed.
+    pub bytes: usize,
+    /// Proposals left out: a value held over the whole playthrough.
+    pub constant: usize,
+}
+
 /// `gp progress --propose-mapping FILE`: replays the measure's playthrough
 /// on the original for `bytes` (the game-state bytes stage 2 counts that
-/// the mapping doesn't name) and writes their proposals to `file`. The
-/// count of proposals and of bytes.
+/// the mapping doesn't name, or every one for a proposal against an empty
+/// mapping) and writes their proposals to `file`.
 pub(crate) fn write(
     paths: &gp_evidence::Paths,
     game: &Path,
@@ -273,7 +322,7 @@ pub(crate) fn write(
     playthrough: &str,
     bytes: &BTreeSet<u16>,
     labels: &BTreeMap<u16, String>,
-) -> Result<(usize, usize)> {
+) -> Result<Written> {
     refuse_the_mapping(file, game, mdir)?;
     if playthrough.starts_with("baseline:") {
         bail!(
@@ -293,14 +342,14 @@ pub(crate) fn write(
     let addrs: Vec<u16> = bytes.iter().copied().collect();
     let h = crate::progress_measure::histories(&rom, play.as_ref(), &inputs, &addrs)?;
     let frames = h.values().next().map_or(0, Vec::len);
-    let ps = propose(&h);
+    let (ps, constant) = kept(propose(&h));
     let base = if mapping.platform.as_deref() == Some("arcade") {
         0xE000
     } else {
         0
     };
     let header = format!(
-        "Proposed state mapping rows (gp progress --propose-mapping, docs/progress.md,\n\"Proposing the rest of the mapping\"): one for each run of the game-state\nbytes progress stage 2 counts that the mapping doesn't name, by the\nbytes' values over {frames} frames in play of the playthrough {pname} ({pid}).\nWritten by gp, not by hand: give each field its model path and put it in\nmapping.toml. {} proposals for {} bytes.",
+        "Proposed state mapping rows (gp progress --propose-mapping, docs/progress.md,\n\"Proposing the rest of the mapping\"): one for each run of the game-state\nbytes progress stage 2 counts that the mapping doesn't name, by the\nbytes' values over {frames} frames in play of the playthrough {pname} ({pid}).\nWritten by gp, not by hand: give each field its model path and put it in\nmapping.toml. {} proposals for {} bytes; {constant} more held one value\nover the whole playthrough and have none.",
         ps.len(),
         addrs.len()
     );
@@ -309,7 +358,11 @@ pub(crate) fn write(
     }
     std::fs::write(file, text(&ps, base, labels, &header))
         .with_context(|| format!("writing {}", file.display()))?;
-    Ok((ps.len(), addrs.len()))
+    Ok(Written {
+        proposals: ps,
+        bytes: addrs.len(),
+        constant,
+    })
 }
 
 #[cfg(test)]
@@ -463,5 +516,51 @@ mod tests {
                 (vec![0x21], Kind::Flag, false)
             ]
         );
+    }
+
+    /// GitHub issue 102: a clock whose seconds carry at 0x59 (decimal
+    /// digits that never reach 0x9x) and a byte that carries at 0x29 are
+    /// one number with the byte they carry into.
+    #[test]
+    fn a_clock_that_carries_before_it_fills_is_one_number() {
+        let n = 400usize;
+        let bcd = |v: usize| ((v / 10) << 4 | (v % 10)) as u8;
+        // Seconds 0 to 59 a frame each, minutes up at each wrap.
+        let secs: Vec<u8> = (0..n).map(|t| bcd(t % 60)).collect();
+        let mins: Vec<u8> = (0..n).map(|t| bcd(t / 60)).collect();
+        // A counter 0 to 0x29 that carries into the next byte.
+        let lo: Vec<u8> = (0..n).map(|t| (t % 0x2A) as u8).collect();
+        let hi: Vec<u8> = (0..n).map(|t| (t / 0x2A) as u8).collect();
+        let ps = propose(&hist(&[(0x80, secs), (0x81, mins), (0x90, lo), (0x91, hi)]));
+        let bytes: Vec<Vec<u16>> = ps.iter().map(|p| p.bytes.clone()).collect();
+        assert_eq!(bytes, [vec![0x80, 0x81], vec![0x90, 0x91]]);
+        assert_eq!(ps[0].kind, Kind::Bcd);
+    }
+
+    /// A byte that held one value all through gets no row, and the
+    /// proposals made against an empty mapping are counted against the
+    /// mapping's own fields.
+    #[test]
+    fn constant_bytes_get_no_row_and_proposals_agree_with_fields() {
+        let n = 100;
+        let flag: Vec<u8> = (0..n).map(|t| if t >= 50 { 1 } else { 0 }).collect();
+        let still: Vec<u8> = vec![7; n];
+        let count: Vec<u16> = (0..n).map(|t| (t * 5) as u16).collect();
+        let lo: Vec<u8> = count.iter().map(|v| (v & 0xFF) as u8).collect();
+        let hi: Vec<u8> = count.iter().map(|v| (v >> 8) as u8).collect();
+        let (ps, constant) = kept(propose(&hist(&[
+            (0x10, flag),
+            (0x20, still),
+            (0x30, lo),
+            (0x31, hi),
+        ])));
+        assert_eq!(constant, 1);
+        let bytes: Vec<Vec<u16>> = ps.iter().map(|p| p.bytes.clone()).collect();
+        assert_eq!(bytes, [vec![0x10], vec![0x30, 0x31]]);
+        let m = gp_interp::mapping::Mapping::parse(
+            "schema = 9\nmodel = \"m\"\nsource = \"s\"\nalign = \"polled\"\n\n[[field]]\npath = \"counters.a\"\nram = [0x10]\n\n[[field]]\npath = \"counters.b\"\nram = [0x30]\n\n[[field]]\npath = \"counters.c\"\nram = [0x30, 0x31]\n",
+        )
+        .unwrap();
+        assert_eq!(agreement(&ps, &m), (2, 3), "a and c, not b");
     }
 }

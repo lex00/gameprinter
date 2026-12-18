@@ -142,7 +142,7 @@ Its limits. The catalogue runs every element record's closed steps on each call,
 | Stage | The number | Done when |
 |---|---|---|
 | 1. Source | Of four checks: registered in the game's `roms.toml` (or built from source with a hash `template.toml` accepts), verified, the ROM found in the ROM folder by its hash, and the game's `labels.toml` | All four |
-| 2. Memory map | The share of the game-state RAM bytes the game changes in a full playthrough that the state mapping names: the bytes it changes less those the mapping's ignore list leaves out. A byte the mapping names (a field, a slot table, or its `[cells]` level grid) is game state whatever the list says | Every game-state byte is named |
+| 2. Memory map | The share of the game-state RAM bytes the game changes in a full playthrough that the state mapping names: the bytes it changes less those the mapping's ignore list leaves out. A byte the mapping names (a field, a slot table, or its `[cells]` level grid) is game state whatever the list says. A slot table's flags are counted by their `active_stride`, so the bytes between two slots' flags stay unnamed | Every game-state byte is named |
 | 3. Objects | The share of the object kinds a full playthrough shows (each slot table's ID byte in a live slot) that the model has. Also: how many of those a scored clip measures | Every kind is modelled and measured in a scored clip |
 | 4. Levels | The share of the game's levels (the mapping's slot levels, else the model's) the model has. The starts the rebuilt game can begin at aren't counted in gameprinter yet | Every level is in the model and every start can begin |
 | 5. Mechanics | The share of the model's facts whose evidence cites the game's code. Also: the open missing-mechanic findings (unanswered questions that carry one, a part counted once) | No finding is open |
@@ -178,15 +178,19 @@ A byte the mapping names never goes in the list. The stage also says how many by
 
 Stage 2 fixes which bytes the mapping should name: the game-state bytes, those the playthrough changes in play less the ignore list's. `gp progress --template GAME --run RUN --propose-mapping FILE` proposes a mapping row for each of them the mapping doesn't name yet (issue 67, the first gap of issue 65). The bytes, how they group and what kind of number each holds are gp's, so the measure every score compares through isn't an agent's to choose. Only each row's model path is left to the agent, who names it into mapping.toml. The code is `crates/gp-cli/src/mapping_propose.rs`.
 
+The bytes are the game-state bytes the mapping doesn't name, less those the measure's trace says aren't game state (input, counters, scratch, sound, pointers) even when the mapping has no `[[ignore]]` list yet. `--propose-all` proposes for every game-state byte, the named ones too, as against an empty mapping, and says how many of the mapping's RAM fields a proposal has the same bytes as (issue 67's second number).
+
 It needs a measure (`--measure`), whose playthrough it plays again on the original, keeping each unnamed byte's value on every frame in play (the same window as the measure, `crate::progress_measure::histories`). `--playthrough` names another, and must for a measure taken on a baseline file. It never writes the mapping, and refuses FILE when FILE is the mapping. The rules, in this order:
 
 | Rule | When |
 |---|---|
-| One number of several bytes | Each byte's next more significant one changes only on frames the byte wraps (0xFx to 0x0x or back; 0x9x to 0x0x or back for decimal digits), and it wraps at least once. Either way round in memory |
+| One number of several bytes | Each byte's next more significant one changes only on frames the byte wraps (0xFx to 0x0x or back; 0x9x to 0x0x or back for decimal digits; or from the top eighth of the values the byte holds to the bottom eighth or back, for a byte that carries before it fills, as a clock's seconds at 0x59), and it wraps at least once. Either way round in memory |
 | `flag` | One byte holding 0 and one other value |
 | `names` | One byte holding at most 8 values, each held 16 frames or more on average; the values are listed for the agent to name |
 | `bcd` | Every value two decimal digits (both nibbles 9 or less), and at least 10 values for one byte |
 | `number` | The rest, `signed` when one byte crosses zero in steps of 32 or less and never holds 0x60 to 0xA0 |
+
+A byte that held one value over the whole playthrough (written and put back inside a frame) gets no row; the header and the command's line say how many.
 
 Each `[[proposal]]` in FILE has its `ram` (least significant first), `kind`, `values_seen`, `changes`, the first frame in play it changed on (`first_change`), its `values` when there are 8 or fewer, the RAM `labels` labels.toml has for its bytes, and a `[proposal.field]` that is a mapping field but for its empty `path` (a `bcd` field's bytes most significant first, as the field reads them). An arcade board's addresses are written from E000. The same measure and model write the same file.
 
