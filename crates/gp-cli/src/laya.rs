@@ -7,7 +7,8 @@
 //! - A server already answering at the address is used as it is, whoever
 //!   started it, and nobody here stops it.
 //! - Else, at the default address, the tool asks `gp serve` (its
-//!   `POST /api/laya/start`, at $GP_SERVE_URL or http://127.0.0.1:7710) to
+//!   `POST /api/laya/start`, at $GP_SERVE_URL, else the address the gp
+//!   serve running for the home records in `$GP_HOME/work/serve/serve.json`) to
 //!   start it. gp serve runs scripts/laya/serve.mjs on an install already
 //!   there ($LAYA_DIR, else $GP_HOME/work/laya, whose weights are cached in ~/.cache/receptron-laya), waits until it
 //!   answers, and keeps it while it runs. The child holds a pipe from gp
@@ -53,9 +54,6 @@ fn port() -> u16 {
 
 /// How long a started Laya may take to load its model and answer.
 const LOAD_DEADLINE: Duration = Duration::from_secs(180);
-
-/// gp serve's address when $GP_SERVE_URL doesn't say.
-const SERVE_URL: &str = "http://127.0.0.1:7710";
 
 /// What answers at an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,12 +304,15 @@ pub(crate) fn stop() -> bool {
     true
 }
 
-/// gp serve's address for a tool: $GP_SERVE_URL, else 127.0.0.1:7710.
-fn serve_url() -> String {
+/// gp serve's address for a tool: $GP_SERVE_URL, else the port the gp
+/// serve running for `home` records (serve.json), as crate::capture finds
+/// it. None when neither names one: no gp serve runs.
+fn serve_url(home: &Path) -> Option<String> {
     std::env::var("GP_SERVE_URL")
         .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| SERVE_URL.to_owned())
+        .filter(|u| !u.trim().is_empty())
+        .map(|u| u.trim().trim_end_matches('/').to_owned())
+        .or_else(|| gp_mcp::asks::served_port(home).map(|p| format!("http://127.0.0.1:{p}")))
 }
 
 /// Before a tool asks `decide` for decisions: a decision server answering
@@ -330,7 +331,15 @@ pub(crate) fn for_tool(home: &Path, decide: &str) -> Result<String> {
             "no decision server at {decide}; gp serve starts Laya only at {managed}, so leave --decide at its default or start the server at {decide} yourself"
         );
     }
-    let serve = serve_url();
+    let Some(serve) = serve_url(home) else {
+        let logs = home.join("work").join("laya-runs");
+        let st = ensure(home, &crate::serve::repo_root(), &logs)?;
+        return Ok(format!(
+            "no gp serve runs for this home ({} records none), so this command started Laya itself and stops it when it ends: {}",
+            gp_mcp::asks::serve_file(home).display(),
+            st["says"].as_str().unwrap_or("")
+        ));
+    };
     let host = host_of(&serve)?;
     match exchange(
         host,
@@ -381,6 +390,28 @@ mod tests {
                 Ok(n) => got.extend_from_slice(&buf[..n]),
             }
         }
+    }
+
+    /// #276: gp serve is found by $GP_SERVE_URL, else the home's
+    /// serve.json; with neither, none runs (no fixed old port). A temp
+    /// home; never the real one.
+    #[test]
+    fn gp_serve_is_found_by_the_homes_record() {
+        assert!(
+            std::env::var("GP_SERVE_URL").is_err(),
+            "GP_SERVE_URL is set, so the home's record isn't what is read"
+        );
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        assert_eq!(serve_url(&home), None);
+        let file = gp_mcp::asks::serve_file(&home);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({"pid": std::process::id(), "port": 7123}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(serve_url(&home).as_deref(), Some("http://127.0.0.1:7123"));
     }
 
     #[test]
