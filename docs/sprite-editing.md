@@ -138,7 +138,7 @@ The large-art themes the page plays (`theme/look.txt`, `theme/art.txt` and PNGs,
 | Decide | The person | ACCEPT writes the new picture over the theme's (refused, and the proposal marked not used, when the file changed since it was proposed). REJECT keeps the theme and records the words. After an ACCEPT, PUT THE OLD ONE BACK writes the old picture back (one level). In a terminal, `gp theme picture accept`, `reject --words` and `undo` do the same; `gp_run` refuses those three, so only the person decides |
 | Hear | The agent | `next` lists an open proposal and an answer the agent hasn't read in `waits_for_yes` (`what: "picture"`), so `next` with `wait_s` returns when the person answers; `gp theme picture list` gives the answers with the person's words and marks them read |
 
-Not built yet: the picture placed on a still of the game (the stage drawn by tile kind, or with the lifted art when a ROM is here); the card shows the pictures on their own. A proposal is a whole PNG the agent wrote; the deterministic operations above (`recolor`, `flip` and the rest) work on a model's tiles, not on a theme's PNGs.
+The card shows the pictures on their own. A proposal is a whole PNG the agent wrote; the deterministic operations above (`recolor`, `flip` and the rest) work on a model's tiles, not on a theme's PNGs.
 
 ## A theme picture's candidate by hand
 
