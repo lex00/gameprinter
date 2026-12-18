@@ -120,6 +120,14 @@ impl Kind {
         format!("{} {n}", self.name())
     }
 
+    /// Whether a record of the kind with no format line is read as version
+    /// 1 and counted apart, not missing (GitHub issue 289): a ledger is the
+    /// account of the calls made, and its lines from before the format
+    /// line are that history as it was written.
+    pub fn old_reads_as_first(self) -> bool {
+        self == Kind::Ledger
+    }
+
     /// Whether a record of the kind is a file of lines, one record a line.
     pub fn is_lines(self) -> bool {
         matches!(
@@ -311,6 +319,10 @@ pub struct Found {
     /// The records with no format line: 1 for a whole-file record, and
     /// for a file of lines the lines' numbers, from 1.
     pub missing: Vec<usize>,
+    /// The records with no format line of a kind whose old records read
+    /// as version 1 ([`Kind::old_reads_as_first`]), by number as above:
+    /// read, and listed apart, not missing.
+    pub first: Vec<usize>,
     /// The records refused, by number as above, with why.
     pub refused: Vec<(usize, String)>,
     /// The records with a line this gp reads.
@@ -335,6 +347,7 @@ impl Found {
 pub fn survey(kind: Kind, text: &str) -> Found {
     let mut f = Found::default();
     let mut one = |n: usize, found: Result<Option<String>, String>| match found {
+        Ok(None) if kind.old_reads_as_first() => f.first.push(n),
         Ok(None) => f.missing.push(n),
         Ok(Some(line)) => match version(kind, Some(&line)) {
             Ok(_) => f.lined += 1,
@@ -396,7 +409,8 @@ pub fn migrate_text(kind: Kind, text: &str) -> Result<Option<String>, String> {
             why.clone()
         });
     }
-    if found.missing.is_empty() {
+    let missing: Vec<usize> = found.missing.iter().chain(&found.first).copied().collect();
+    if missing.is_empty() {
         return Ok(None);
     }
     if !kind.is_lines() {
@@ -421,9 +435,9 @@ pub fn migrate_text(kind: Kind, text: &str) -> Result<Option<String>, String> {
         }
         return Ok(Some(format!("{KEY} = \"{}\"\n{text}", kind.line_of(1))));
     }
-    let mut out = String::with_capacity(text.len() + found.missing.len() * 32);
+    let mut out = String::with_capacity(text.len() + missing.len() * 32);
     for (i, l) in text.split_inclusive('\n').enumerate() {
-        if found.missing.contains(&(i + 1)) {
+        if missing.contains(&(i + 1)) {
             out.push_str(&with_json_format(kind, l));
         } else {
             out.push_str(l);
@@ -581,7 +595,7 @@ mod tests {
             Kind::Ledger,
             "{\"a\":1}\n{\"format\":\"gp-ledger 1\"}\nnot json\n{\"format\":\"gp-ledger 4\"}\n",
         );
-        assert_eq!(f.missing, vec![1]);
+        assert_eq!((&f.missing, &f.first), (&vec![], &vec![1]));
         assert_eq!(f.lined, 1);
         assert_eq!(f.unreadable.len(), 1);
         assert_eq!(f.unreadable[0].0, 3);
@@ -599,5 +613,35 @@ mod tests {
         );
         assert!(!survey(Kind::Pose, "cell = ").ok());
         assert!(survey(Kind::Pose, "format = \"gp-pose 1\"\ncell = \"A\"\n").ok());
+    }
+
+    /// GitHub issue 289: a ledger's lines from before the format line read
+    /// as its first format and are listed apart, so the file is no
+    /// failure; a line of a newer format still is. Another kind's record
+    /// with no line is still missing.
+    #[test]
+    fn a_ledger_line_with_no_format_reads_as_the_first_and_a_newer_one_fails() {
+        let old = "{\"cell\":\"A01\"}\n{\"format\":\"gp-ledger 1\",\"cell\":\"A02\"}\n{\"cell\":\"A03\"}\n";
+        let f = survey(Kind::Ledger, old);
+        assert_eq!(
+            (f.first.clone(), f.missing.clone(), f.lined),
+            (vec![1, 3], vec![], 1)
+        );
+        assert!(f.ok(), "{f:?}");
+        // Each reads as version 1, as a reader takes it.
+        for l in old.lines() {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            assert_eq!(take(Kind::Ledger, &mut v), Ok(1));
+        }
+        let newer = format!("{old}{{\"format\":\"gp-ledger 2\",\"cell\":\"A04\"}}\n");
+        let f = survey(Kind::Ledger, &newer);
+        assert_eq!(f.refused.len(), 1, "{f:?}");
+        assert!(
+            f.refused[0].1.contains("a version this gp does not read"),
+            "{f:?}"
+        );
+        assert!(!f.ok());
+        let f = survey(Kind::PoseCandidate, "{\"sha256\":\"a\"}\n");
+        assert_eq!((f.missing, f.first), (vec![1], vec![]));
     }
 }

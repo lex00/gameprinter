@@ -194,7 +194,7 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
         changed.push(json!({
             "file": shown(f, &games),
             "kind": kind.name(),
-            "records": found.missing.len(),
+            "records": found.missing.len() + found.first.len(),
             "to": if picture.is_some() { kind.line() } else { kind.line_of(1) },
             "picture": picture.is_some(),
         }));
@@ -409,6 +409,9 @@ pub fn formats(a: &FormatsArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
     let files = record_files(&dirs);
     let mut bad: Vec<Value> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
+    // Records from before the format line that read as their kind's
+    // first format (a ledger's; GitHub issue 289): listed, no failure.
+    let mut first: Vec<String> = Vec::new();
     for (f, kind) in &files {
         let found = match fs::read_to_string(f) {
             Ok(t) => record_format::survey(*kind, &t),
@@ -417,6 +420,14 @@ pub fn formats(a: &FormatsArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
                 continue;
             }
         };
+        if !found.first.is_empty() {
+            first.push(format!(
+                "{}: {} record(s) with no format line, read as {}",
+                shown(f, &games),
+                found.first.len(),
+                kind.line_of(1)
+            ));
+        }
         for (n, why) in &found.unreadable {
             unreadable.push(format!("{} line {n}: {why}", shown(f, &games)));
         }
@@ -459,6 +470,15 @@ pub fn formats(a: &FormatsArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
             let _ = write!(text, "\n    refused {}", r.as_str().unwrap_or_default());
         }
     }
+    if !first.is_empty() {
+        let _ = write!(
+            text,
+            "\nRecords from before the format line, read as their kind's first format:"
+        );
+        for l in &first {
+            let _ = write!(text, "\n  {l}");
+        }
+    }
     if !unreadable.is_empty() {
         let _ = write!(
             text,
@@ -469,7 +489,7 @@ pub fn formats(a: &FormatsArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
         }
     }
     Ok(Outcome {
-        json: json!({"game": a.game, "theme": a.theme, "files": files.len(), "without": bad, "unreadable": unreadable}),
+        json: json!({"game": a.game, "theme": a.theme, "files": files.len(), "without": bad, "unreadable": unreadable, "first": first}),
         text,
         exit: u8::from(!bad.is_empty()),
     })
@@ -608,6 +628,44 @@ mod tests {
         // A02 has only its draws: no pose yet.
         let a02 = fs::read_to_string(run.join("poses/A02.toml")).unwrap();
         assert_eq!(gp_theme_records::picture::read_pose(&a02).unwrap(), None);
+    }
+
+    /// GitHub issue 289: a run ledger's lines with no format line read as
+    /// gp-ledger 1 and are listed so, and the check passes; a line of a
+    /// newer format still fails it.
+    #[test]
+    fn a_ledgers_old_lines_read_as_the_first_format_and_a_newer_one_fails() {
+        let d = checkout();
+        migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
+        let ledger = d.path().join("hop/themes/moss-src/pose-run/ledger.jsonl");
+        fs::write(
+            &ledger,
+            "{\"event\":\"submitting\"}\n{\"event\":\"downloaded\"}\n{\"format\":\"gp-ledger 1\",\"event\":\"ended\"}\n",
+        )
+        .unwrap();
+        let check = formats_of(d.path());
+        assert_eq!(check.exit, 0, "{}", check.text);
+        assert_eq!(
+            check.json["first"],
+            json!([
+                "hop/themes/moss-src/pose-run/ledger.jsonl: 2 record(s) with no format line, read as gp-ledger 1"
+            ]),
+            "{}",
+            check.text
+        );
+        assert!(
+            check
+                .text
+                .contains("\nRecords from before the format line, read as their kind's first format:\n  hop/themes/moss-src/pose-run/ledger.jsonl: 2 record(s)"),
+            "{}",
+            check.text
+        );
+        let mut t = fs::read_to_string(&ledger).unwrap();
+        t.push_str("{\"format\":\"gp-ledger 2\",\"event\":\"ended\"}\n");
+        fs::write(&ledger, t).unwrap();
+        let check = formats_of(d.path());
+        assert_eq!(check.exit, 1, "{}", check.text);
+        assert!(check.text.contains("\"gp-ledger 2\""), "{}", check.text);
     }
 
     #[test]
