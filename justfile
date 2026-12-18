@@ -2,7 +2,7 @@
 
 gp_home := env_var_or_default("GP_HOME", env_var("HOME") / ".gameprinter")
 target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() / "target")
-# Default dev, the checks' profile; the gate and a --rust worker set GP_PROFILE=fastdev.
+# Default dev, the checks' profile; a --rust worker sets GP_PROFILE=fastdev.
 profile := env_var_or_default("GP_PROFILE", "dev")
 profile_dir := if profile == "dev" { "debug" } else { profile }
 # GP_CHECK_BIN: the copy of gp that just check's lanes run, made once its
@@ -11,10 +11,8 @@ profile_dir := if profile == "dev" { "debug" } else { profile }
 # another lane is running.
 gp := env_var_or_default("GP_CHECK_BIN", target / profile_dir / "gp")
 # Where check's clippy step compiles: the target folder, unless
-# GP_CLIPPY_TARGET_DIR names another. The tool gate names one, the folder it
-# ran this same clippy in beside its build of the tests (two cargo runs in
-# one target folder wait for each other; docs/gate.md, "The compiles"), so
-# the step finds its work done there.
+# GP_CLIPPY_TARGET_DIR names another (two cargo runs in one target folder
+# wait for each other).
 clippy_target := env_var_or_default("GP_CLIPPY_TARGET_DIR", target)
 mosshop_dir := target / "mosshop"
 mosshop_rom := mosshop_dir / "mosshop.nes"
@@ -30,8 +28,8 @@ setup:
     mkdir -p {{quote(gp_home / "bin" / "locked")}}
     install -m 755 scripts/cargo/locked.py {{quote(gp_home / "bin" / "locked" / "cargo")}}
 
-# Publishes this checkout's gp, optimized, at $GP_HOME/bin/gp: the first
-# published build, before any gate has run. The gate publishes after that.
+# Publishes this checkout's gp, optimized, at $GP_HOME/bin/gp (docs/gate.md,
+# "A commit lands it": a change to gp is published from its build).
 # The editor is built first: a gp is published only with its page's files
 # (mechanic/ and editor/dist) beside it.
 publish: editor
@@ -73,8 +71,8 @@ release-check ARCHIVE *ARGS:
 # in target/: the tree is committed and at main, main is origin's main, the
 # dry run of the cut passes (the commit is green on GitHub and CHANGELOG.md
 # has the version's section, which the workflow checks only after every
-# build), then `just check` with the slow tests and `just check-web`, which
-# the tool gate leaves out. When it refuses, nothing is dispatched. The
+# build), then `just check` with the slow tests and `just check-web`. When
+# it refuses, nothing is dispatched. The
 # workflow takes main's head once its
 # checks on GitHub are green, builds gp on each platform's runner, cuts the
 # release v<version>, stamps the version into crates/gp-cli/Cargo.toml and
@@ -148,8 +146,7 @@ mosshop:
     scripts/mosshop/build.sh {{quote(mosshop_dir)}}
 
 # Everything this repo holds, on Moss Hop alone. Exits non-zero when any
-# step fails. The tool gate sets GP_GATE_RUNS_TESTS=1 and GP_GATE_RUN (its
-# pid) and runs the tests itself, once. After the steps everything else reads (_check-first: fmt, Moss Hop's
+# step fails. After the steps everything else reads (_check-first: fmt, Moss Hop's
 # assets lifted and packed), the rest runs as lanes at once
 # (scripts/check/parallel.sh): each lane's steps in order, each step timed
 # (scripts/check/step.sh), each lane's output printed whole when it ends,
@@ -236,19 +233,10 @@ _check-rust:
     scripts/check/step.sh romguard python3 -I -B -m unittest discover -s scripts/romguard -q
     scripts/check/step.sh site-prose just --no-deps site-prose
 
-# The tests' lane: `just test`, unless a live tool gate run runs them
-# itself: GP_GATE_RUNS_TESTS=1 with GP_GATE_RUN the pid of a running gate.
-# GP_GATE_RUNS_TESTS=1 alone (left in a shell) is ignored, with a line.
-# SHARD is check-tests' (I/N, one part of the runs); `just check` gives none.
+# The tests' lane: `just test`. SHARD is check-tests' (I/N, one part of the
+# runs); `just check` gives none.
 _check-tests SHARD="":
     #!/usr/bin/env bash
-    if [ "${GP_GATE_RUNS_TESTS:-}" = 1 ] && [ -n "${GP_GATE_RUN:-}" ] && kill -0 "$GP_GATE_RUN" 2>/dev/null; then
-        echo "just check: the tests are left to the gate's own run (gate pid $GP_GATE_RUN)"
-        exit 0
-    fi
-    if [ "${GP_GATE_RUNS_TESTS:-}" = 1 ]; then
-        echo "just check: GP_GATE_RUNS_TESTS=1 ignored, since GP_GATE_RUN names no running gate; the tests run here"
-    fi
     exec scripts/check/step.sh test just --no-deps test {{ if SHARD == "" { "" } else { quote(SHARD) } }}
 
 # Formats the Rust code.
@@ -270,12 +258,11 @@ fmt:
 # its end and every failed one is named. Every test runs once, or the run
 # fails: the binaries run are the ones cargo built, each once, and each must
 # run as many tests as it lists with none filtered out. The binaries named
-# in scripts/check/serial-tests.txt never run beside each other. The tool
-# gate runs the same script, the copy built into its gp. The tests run with
+# in scripts/check/serial-tests.txt never run beside each other. The tests run with
 # no ROM and no games checkout (row tests-run-without-roms): GP_GAMES_DIR is
 # unset and GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a
 # shell's own don't reach them; Moss Hop, built from source, is their game.
-# The tool gate's own test run sets the same. `just test I/N` runs part I
+# `just test I/N` runs part I
 # of N of the runs, as one of GitHub's tests jobs does, cut by the times
 # kept in scripts/check/test-times.tsv; the N parts are every run, once.
 test SHARD="":

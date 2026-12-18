@@ -4,7 +4,7 @@
 #   scripts/check/what-changed.sh --files       the kind of the file names on
 #                                               stdin, docs or full (the tests)
 #
-# docs: every changed file is words, by the tool gate's rule (tool_gate.rs
+# docs: every changed file is words, by gp's rule (loop_cmd.rs
 # docs_only): Markdown or a page of the docs site, and never CLI.md, which
 # gp's commands generate. check.yml then runs the prose lint and the tests
 # that read the repo's words (scripts/check/doc-tests.sh).

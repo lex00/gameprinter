@@ -2,7 +2,7 @@
 //! (docs/workers.md). A coordinator runs several workers (agents, each in
 //! its own git worktree) at once; this gives each a private output folder,
 //! a cargo target folder of its worktree's own, the fast build profile and
-//! the gate's published gp, a nice level and a job limit from the
+//! the published gp, a nice level and a job limit from the
 //! machine's load, and the rules every brief repeats. It works the same in
 //! a worktree of `gameprinter` or of `games`.
 //!
@@ -29,11 +29,10 @@ pub enum WorkerCmd {
     /// ($GP_HOME/work/workers/NAME, made if missing), the cargo target folder
     /// of the worktree it runs in ($GP_HOME/work/target/BRANCH/HASH, HASH from
     /// the worktree's path; $GP_TARGET_DIR replaces $GP_HOME/work/target), the
-    /// build profile (fastdev) and the gate's published gp ($GP_HOME/bin/gp), a
+    /// build profile (fastdev) and the published gp ($GP_HOME/bin/gp), a
     /// nice level from the machine's load, a job limit of its cores divided by
     /// the loop's workers in a tool worktree now, and the rules every brief
-    /// repeats. It says when gp serve's runner started the target folder as
-    /// a clone of the tool gate's build. With `--shell`, the same as lines for
+    /// repeats. With `--shell`, the same as lines for
     /// `eval "$(gp worker env NAME --shell)"`: exports of GP_WORKER,
     /// GP_WORKER_OUT, CARGO_TARGET_DIR, GP_PROFILE, GP_BIN, GP (the gp the
     /// games repo's `just check` runs), CARGO_BUILD_JOBS and GP_JOBS,
@@ -153,8 +152,8 @@ pub(crate) const RULES: &[&str] = &[
     "Never commit with --no-verify, and never push.",
     "Never open $GP_HOME/sealed or a sealed run's session; those are scored only by the coordinator.",
     "ROMs stay in $GP_ROM_DIR. Nothing made from a ROM (bytes, lifted files, a built game) goes into a commit or leaves this machine.",
-    "A game change lands through `gp model gate PACKAGE --patch FILE --onto main -m MSG`; a change to the tool lands through `gp tool gate --patch FILE --onto main -m MSG` (docs/gate.md). Neither repo's main branch takes a commit any other way.",
-    "Not changing Rust? Run the gate's published gp ($GP_HOME/bin/gp, `gp` on PATH after --shell) and build nothing. Changing Rust? Pass --rust and build with the nice level and job limit below, in your worktree's own target folder, in the fastdev profile.",
+    "A game change lands through `gp model gate PACKAGE --patch FILE --onto main -m MSG`. A change to the tool lands as a commit on your worktree's branch, once the tests of the code it touches pass (docs/gate.md, \"A commit lands it\"). Never commit on main.",
+    "Not changing Rust? Run the published gp ($GP_HOME/bin/gp, `gp` on PATH after --shell) and build nothing. Changing Rust? Pass --rust and build with the nice level and job limit below, in your worktree's own target folder, in the fastdev profile.",
     "Build through the locked cargo ($GP_HOME/bin/locked/cargo, first on PATH after --shell): one build at a time on the machine, jobs from free memory. At most 2 workers change Rust at once.",
     "Write outputs in your own folder below, never in a shared one.",
     "Do one task, then stop with a report: what changed, the numbers checked, and the open items.",
@@ -318,7 +317,7 @@ pub(crate) struct Env {
     pub target: PathBuf,
     /// The worktree whose sources build into `target`.
     pub worktree: PathBuf,
-    /// The gate's newest published gp (docs/gate.md, "Published builds").
+    /// The newest published gp (docs/gate.md, "Published builds").
     pub bin: PathBuf,
     /// The worker builds its own gp; else `gp` on PATH is `bin`.
     pub rust: bool,
@@ -390,9 +389,8 @@ impl Env {
             format!("  output folder   {}", self.out.display()),
             format!("  worktree        {}", self.worktree.display()),
             format!(
-                "  cargo target    {} (this worktree's own{})",
-                self.target.display(),
-                warm_words(&self.target)
+                "  cargo target    {} (this worktree's own)",
+                self.target.display()
             ),
             if self.rust {
                 format!(
@@ -401,7 +399,7 @@ impl Env {
                 )
             } else {
                 format!(
-                    "  gp              {} (the gate's newest build; --shell puts it first on PATH; pass --rust to build your own)",
+                    "  gp              {} (the newest published build; --shell puts it first on PATH; pass --rust to build your own)",
                     self.bin.display()
                 )
             },
@@ -431,26 +429,6 @@ impl Env {
         lines.extend(RULES.iter().map(|r| format!("  - {r}")));
         lines.join("\n")
     }
-}
-
-/// `, started from the tool gate's build of TIP` when gp serve's runner
-/// started `target` warm (crate::warm), else nothing.
-fn warm_words(target: &Path) -> String {
-    let Some(v) = fs::read(target.join(crate::warm::MARKER))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-    else {
-        return String::new();
-    };
-    let tip = v["tree_tip"].as_str().unwrap_or("");
-    format!(
-        ", started from the tool gate's build{}: only what you change compiles",
-        if tip.len() >= 12 {
-            format!(" of {}", &tip[..12])
-        } else {
-            String::new()
-        }
-    )
 }
 
 fn shell_quote(s: &str) -> String {
@@ -500,7 +478,6 @@ pub(crate) fn run(cmd: &WorkerCmd, paths: &Paths) -> Result<Outcome> {
                     "load": env.load.load,
                     "cores": env.load.cores,
                     "builders": env.load.builders,
-                    "warm": warm_words(&env.target).trim_start_matches(", "),
                     "rules": RULES,
                 }),
                 text: if *shell { env.shell() } else { env.words() },
@@ -638,7 +615,7 @@ mod tests {
         assert!(sh.contains("renice -n 15 -p $$"));
         assert!(sh.contains("# No rm in any form"));
         assert!(sh.contains("gp model gate"));
-        assert!(sh.contains("gp tool gate"));
+        assert!(sh.contains("A commit lands it"));
         assert!(sh.contains("export GP='/h/gp home/bin/gp'"));
         let w = Path::new("/w/one");
         let root = Env::new(

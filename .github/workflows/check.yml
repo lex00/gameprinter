@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
-      # The slow tests run here, not in the tool gate, which lands in minutes.
+      # The slow tests run here, and in `just check` on the machine.
       GP_SLOW_TESTS: "1"
       # The dev profile's builds here carry line tables and no other debug
       # info: a panic and a backtrace still name file and line, and no
@@ -64,7 +64,7 @@ jobs:
           # The whole history, so the push's first commit's parent is here.
           fetch-depth: 0
       # What the push changed (scripts/check/what-changed.sh): docs for
-      # words alone (the tool gate's rule, tool_gate.rs docs_only), version
+      # words alone (Markdown and other docs only), version
       # for the release's stamp of the version lines alone, full otherwise.
       # Words alone and the version alone have one job's tests, which the
       # first shard runs: the other shards are idle, set nothing up and

@@ -29,8 +29,6 @@
 //! line goes back to next when the commits its
 //! trouble names change (a newer push failing the same way), and a health
 //! row whose problem two checks a minute apart no longer print is set done.
-//! A row whose patch is handed in to the train stays in line through both,
-//! its count still counted, until the train lands it or sends it back.
 //! Trouble whose words name a trouble row is no new row: it counts on the
 //! row it names (issue 176).
 //! docs/loop.md, "The loop files its own trouble".
@@ -241,17 +239,11 @@ fn file_rows(
     {
         q.push(r);
     }
-    let train = train_building(&paths.home, q, &k, &names);
     if let Some(r) = q.iter_mut().find(|r| of_cause(r, &k, &names)) {
         let count = r["trouble"]["count"].as_u64().unwrap_or(1) + 1;
         r["trouble"]["count"] = json!(count);
         r["trouble"]["last_ms"] = json!(now);
         let done = r["status"] == json!("done") && r["scope"] != json!("out");
-        let waits = handed_in(&paths.home, r);
-        if done && waits {
-            // Its patch is on the train: it waits there, not for a worker.
-            r["status"] = json!("in line");
-        }
         // A card's failure the row has had already is still printed for its
         // hour, fixed or not, and so is an older card's that failed the same
         // way: only a newer card's failure brings a done row back.
@@ -259,7 +251,7 @@ fn file_rows(
         if let Some(c) = &card {
             add_card(r, c);
         }
-        let back = done && !waits && !old && !same_run(r, &k, &at);
+        let back = done && !old && !same_run(r, &k, &at);
         if back {
             r["status"] = json!("next");
             r["trouble"]["came_back"] = json!(now);
@@ -273,10 +265,6 @@ fn file_rows(
             .is_some_and(|m| !m.trim().is_empty())
         {
             r["measure_needed"] = json!(measure_words(t.kind));
-        }
-        // Sent back to next, it is marked for the train as a new row is.
-        if back || moved {
-            mark_for_train(r, train.as_deref());
         }
         let row = r["mechanic"].clone();
         let mut v = json!({"row": row, "added": false, "count": count, "came_back": back});
@@ -304,7 +292,6 @@ fn file_rows(
     if let Some(c) = &card {
         add_card(&mut r, c);
     }
-    mark_for_train(&mut r, train.as_deref());
     q.push(r);
     Ok(json!({"row": row, "added": true, "count": 1, "came_back": false}))
 }
@@ -444,102 +431,6 @@ fn measure_words(kind: Kind) -> &'static str {
         }
         Kind::Hand | Kind::Worker => "a test that makes this trouble and passes once it is fixed",
     }
-}
-
-/// The start of the iterating words a trouble row gets while the train is
-/// building: they name the train (crate::steps::for_the_train), and only a
-/// mark that starts so is the loop's to take off again.
-const TRAIN_MARK: &str = "for the train: the loop filed it while";
-
-/// Why a tools trouble row of cause `k` filed now goes to the train: tools
-/// hand-ins wait for it, or tools rows marked for it (a batch) are still
-/// being built, in `q` (the row's game's quest log, but for the row
-/// itself). None when nothing waits, so the row gates alone, and none for
-/// a cause that says the loop can't land at all ([`cannot_land`]): the
-/// train would hold the fix it needs (the owner, 2026-11-30: a trouble
-/// row's own tool gate card moved main under ten waiting hand-ins).
-fn train_building(home: &Path, q: &[Value], k: &str, names: &[Vec<String>]) -> Option<String> {
-    if cannot_land(k) {
-        return None;
-    }
-    let waiting = crate::loop_train::pending(home)
-        .iter()
-        .filter(|h| h.repo == "tools")
-        .count();
-    let building = q
-        .iter()
-        .filter(|r| {
-            r["repo"] == json!("tools")
-                && r["status"] != json!("done")
-                && r["scope"] != json!("out")
-                && crate::steps::for_the_train(r)
-                && !handed_in(home, r)
-                && !of_cause(r, k, names)
-        })
-        .count();
-    if waiting == 0 && building == 0 {
-        return None;
-    }
-    let mut why: Vec<String> = Vec::new();
-    if waiting > 0 {
-        why.push(format!("{waiting} tools hand-in(s) waited for the train"));
-    }
-    if building > 0 {
-        why.push(format!("{building} tools row(s) for it were being built"));
-    }
-    Some(format!(
-        "{TRAIN_MARK} {}: its worker hands it in, and gp loop train gates it with them",
-        why.join(" and ")
-    ))
-}
-
-/// Whether a trouble's key says the loop can't land at all: it names a
-/// gate, the train or a landing, or a card that failed (a gate's run).
-/// Such a row is never held for the train.
-fn cannot_land(k: &str) -> bool {
-    let words: Vec<&str> = k.split(' ').collect();
-    const LANDING: [&str; 10] = [
-        "gate", "gates", "gated", "gating", "train", "trains", "land", "lands", "landed", "landing",
-    ];
-    words.iter().any(|w| LANDING.contains(w))
-        || words
-            .windows(3)
-            .any(|w| w[0] == "card" && w[1] == "#" && w[2] == "failed")
-}
-
-/// Marks row `r` for the train with words `train`, or with None takes off
-/// a mark the loop put on it before. A row iterating for another reason
-/// (a person's words, a batch) is left as it is.
-fn mark_for_train(r: &mut Value, train: Option<&str>) {
-    let ours = r["iterating"]
-        .as_str()
-        .is_none_or(|w| w.trim().is_empty() || w.starts_with(TRAIN_MARK));
-    if !ours || crate::loop_batch::of(r).is_some() {
-        return;
-    }
-    match (train, r.as_object_mut()) {
-        (Some(w), Some(o)) => {
-            o.insert("iterating".into(), json!(w));
-        }
-        (None, Some(o)) => {
-            o.remove("iterating");
-        }
-        _ => {}
-    }
-}
-
-/// Whether row `r` has a hand-in still on the train: its `train.id` with
-/// both files under crate::loop_train::train_dir. Such a row stays in line
-/// until the train lands it or sends it back, whatever its trouble does
-/// (row trouble-row-handed-in-reopened-by-its-trouble: a handed-in row was
-/// set done when its problem went and next when it came back, and the
-/// runner started a worker with nothing to build).
-fn handed_in(home: &Path, r: &Value) -> bool {
-    let Some(id) = r["train"]["id"].as_str() else {
-        return false;
-    };
-    let dir = crate::loop_train::train_dir(home);
-    dir.join(format!("{id}.json")).is_file() && dir.join(format!("{id}.patch")).is_file()
 }
 
 /// A parked row of the trouble whose commits changed goes back to next,
@@ -731,7 +622,7 @@ pub(crate) fn health_seen(
 /// is of, printed or held back: one missed by two checks a minute or more
 /// apart is set done, its problem gone (2026-11-26: trouble rows stayed
 /// open after their checks said OK). A row a worker is on waits for it to
-/// end, a row handed in to the train waits for the train, and a GitHub row
+/// end, and a GitHub row
 /// waits while GitHub can't be read. Says the rows
 /// missed so far, each with the first check that missed it.
 fn settle_gone(
@@ -766,7 +657,6 @@ fn settle_gone(
             if r["trouble"]["kind"] != json!("health")
                 || status == "done"
                 || status.contains("working")
-                || handed_in(&paths.home, r)
                 || (had.starts_with("github s ") && held.is_none())
                 || keys.iter().any(|k| of_cause(r, k, &names))
             {
@@ -1249,189 +1139,33 @@ mod tests {
         assert_eq!(read_queue(&f)[1]["status"], "done");
     }
 
-    /// A health row handed in to the train stays in line while its hand-in
-    /// is there: its problem gone two checks doesn't set it done, and back
-    /// again doesn't set it next, though its count goes on. A row already
-    /// set done with its hand-in pending goes back in line, not next. Once
-    /// the train has it, the problem gone settles it as before (row
-    /// trouble-row-handed-in-reopened-by-its-trouble).
+    /// Every trouble row has a measure_needed, so the runner gives it a
+    /// worker (row trouble-rows-hand-in-while-a-train-is-building).
     #[test]
-    fn a_handed_in_row_waits_for_its_train() {
-        let d = tempfile::tempdir().unwrap();
-        let p = paths(d.path());
-        let g = "made-up";
-        let lock = "gate.lock is held by process 12 with no step logged".to_owned();
-        let none: &[String] = &[];
-        let one = std::slice::from_ref(&lock);
-        health_seen(&p, g, one, Some(none), 0);
-        assert_eq!(health_seen(&p, g, one, Some(none), 61_000).len(), 1);
-        let f = queue_file(&p, g).unwrap();
-        let row = read_queue(&f)[0]["mechanic"].as_str().unwrap().to_owned();
-        // Handed in: its files on the train, the row in line.
-        let id = format!("0000000070000-{g}-{row}");
-        let dir = crate::loop_train::train_dir(&p.home);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
-        fs::write(dir.join(format!("{id}.patch")), "diff\n").unwrap();
-        let mut q = read_queue(&f);
-        q[0]["status"] = json!("in line");
-        q[0]["train"] = json!({"id": id, "at_ms": 70_000});
-        write_queue(&f, &q).unwrap();
-
-        health_seen(&p, g, none, Some(none), 120_000);
-        health_seen(&p, g, none, Some(none), 200_000);
-        let q = read_queue(&f);
-        assert_eq!(q[0]["status"], "in line", "gone, it waits for the train");
-        assert!(q[0]["trouble"].get("gone_ms").is_none());
-
-        let t = Trouble {
-            game: g,
-            kind: Kind::Health,
-            what: &lock,
-            from: "gp loop health",
-        };
-        let back = file(&p, &t, 300_000).unwrap();
-        assert_eq!(back["came_back"], json!(false));
-        let q = read_queue(&f);
-        assert_eq!(q[0]["status"], "in line", "back, it still waits");
-        assert_eq!(q[0]["trouble"]["count"], 2);
-        assert_eq!(q[0]["trouble"]["last_ms"], 300_000);
-
-        // Set done before this was so, its hand-in pending: back in line.
-        let mut q = read_queue(&f);
-        q[0]["status"] = json!("done");
-        write_queue(&f, &q).unwrap();
-        file(&p, &t, 400_000).unwrap();
-        assert_eq!(read_queue(&f)[0]["status"], "in line");
-
-        // The train took it (its files gone): gone two checks, it is done.
-        fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
-        fs::remove_file(dir.join(format!("{id}.patch"))).unwrap();
-        health_seen(&p, g, none, Some(none), 500_000);
-        health_seen(&p, g, none, Some(none), 600_000);
-        assert_eq!(read_queue(&f)[0]["status"], "done");
-    }
-
-    /// A tools trouble row filed while tools hand-ins wait for the train,
-    /// or while tools rows for it are being built, is marked for the train
-    /// (its worker hands in, raising no card); with nothing waiting it
-    /// gates alone, a row about the gate or the train is never held, and
-    /// every trouble row has a measure_needed (row
-    /// trouble-rows-hand-in-while-a-train-is-building).
-    #[test]
-    fn a_trouble_row_filed_while_the_train_builds_goes_with_it() {
+    fn a_trouble_row_has_a_measure() {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let g = "rooftop";
         let f = queue_file(&p, g).unwrap();
-        let file_it = |what: &str, kind: Kind, now: u64| {
-            file(
-                &p,
-                &Trouble {
-                    game: g,
-                    kind,
-                    what,
-                    from: "made up",
-                },
-                now,
-            )
-            .unwrap()
-        };
-        let row_of = |v: &Value| {
-            let name = v["row"].as_str().unwrap().to_owned();
-            read_queue(&f)
-                .into_iter()
-                .find(|r| r["mechanic"] == json!(name))
-                .unwrap()
-        };
-        let dir = crate::loop_train::train_dir(&p.home);
-        fs::create_dir_all(&dir).unwrap();
-        let hand_in = |id: &str, repo: &str| {
-            let v = json!({"id": id, "game": g, "row": "other-work", "repo": repo, "at_ms": 1});
-            fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
-            fs::write(dir.join(format!("{id}.patch")), "diff\n").unwrap();
-        };
-
-        // Nothing waits: it gates alone, as before.
-        let alone = file_it("the page polled a row that wasn't there", Kind::Page, 1000);
-        let r = row_of(&alone);
+        let v = file(
+            &p,
+            &Trouble {
+                game: g,
+                kind: Kind::Page,
+                what: "the page polled a row that wasn't there",
+                from: "made up",
+            },
+            1000,
+        )
+        .unwrap();
+        let name = v["row"].as_str().unwrap().to_owned();
+        let r = read_queue(&f)
+            .into_iter()
+            .find(|r| r["mechanic"] == json!(name))
+            .unwrap();
         assert!(r.get("iterating").is_none(), "{r}");
-        assert!(!crate::steps::for_the_train(&r));
         assert!(r["measure_needed"].as_str().is_some_and(|m| !m.is_empty()));
         assert!(!crate::steps::no_measure(&r));
-
-        // A games hand-in alone doesn't hold a tools row.
-        hand_in("0000000000001-rooftop-games-work", "games");
-        let r = row_of(&file_it("a step ran with no worktree", Kind::Health, 2000));
-        assert!(!crate::steps::for_the_train(&r), "{r}");
-
-        // A tools hand-in waits: the new row goes with the train.
-        hand_in("0000000000002-rooftop-other-work", "tools");
-        let held = file_it(
-            "rooftop is next and no worker has held it",
-            Kind::Health,
-            3000,
-        );
-        let r = row_of(&held);
-        assert!(crate::steps::for_the_train(&r), "{r}");
-        let w = r["iterating"].as_str().unwrap();
-        assert!(
-            w.starts_with(TRAIN_MARK) && w.contains("1 tools hand-in"),
-            "{w}"
-        );
-        assert!(r["measure_needed"].is_string());
-
-        // A row about the gate or the train is never held for it.
-        for what in [
-            "the tool gate stopped with its hook still running",
-            "gp loop train sent every hand-in back: no tree",
-            "Card a1b2c3 failed in the last hour: FAIL (fmt)",
-        ] {
-            let r = row_of(&file_it(what, Kind::Health, 4000));
-            assert!(!crate::steps::for_the_train(&r), "{what}: {r}");
-        }
-
-        // A done row its trouble comes back to goes back marked; with
-        // nothing waiting by then, the loop's mark comes off.
-        let mut q = read_queue(&f);
-        for r in q.iter_mut() {
-            r["status"] = json!("done");
-        }
-        write_queue(&f, &q).unwrap();
-        let back = file_it("the page polled a row that wasn't there", Kind::Page, 5000);
-        assert_eq!(back["came_back"], json!(true));
-        assert!(crate::steps::for_the_train(&row_of(&back)));
-        fs::remove_file(dir.join("0000000000002-rooftop-other-work.patch")).unwrap();
-        let mut q = read_queue(&f);
-        for r in q.iter_mut() {
-            r["status"] = json!("done");
-        }
-        write_queue(&f, &q).unwrap();
-        let r = row_of(&file_it(
-            "the page polled a row that wasn't there",
-            Kind::Page,
-            6000,
-        ));
-        assert!(r.get("iterating").is_none(), "{r}");
-
-        // A tools row of a batch still being built holds it too, and a
-        // person's own iterating words on a row are left as they are.
-        let mut q = read_queue(&f);
-        q.push(
-            json!({"mechanic": "batch-work", "status": "next", "repo": "tools",
-            "batch": "night", "iterating": "for the train: batch night"}),
-        );
-        for r in q.iter_mut().filter(|r| r["trouble"].is_object()) {
-            r["iterating"] = json!("the owner tries it by hand");
-            r["status"] = json!("done");
-        }
-        write_queue(&f, &q).unwrap();
-        let r = row_of(&file_it("a worker's report was cut", Kind::Worker, 7000));
-        let w = r["iterating"].as_str().unwrap();
-        assert!(w.contains("1 tools row(s) for it were being built"), "{w}");
-        let back = file_it("the page polled a row that wasn't there", Kind::Page, 8000);
-        assert_eq!(back["came_back"], json!(true));
-        assert_eq!(row_of(&back)["iterating"], "the owner tries it by hand");
     }
 
     /// A health row for a card that failed, set done once its fix landed,

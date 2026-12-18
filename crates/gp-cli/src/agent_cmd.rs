@@ -176,8 +176,8 @@ pub enum AgentCmd {
     /// in order, onto a new branch of this checkout, numbers the versions
     /// once, regenerates the schema, writes the attempts' CHANGE.md notes
     /// into the ROADMAP, and runs `gp model check` on the games. Stops at
-    /// the first conflict. It doesn't merge into main or score: the tool
-    /// gate lands the branch (docs/agents.md, "Merging attempts").
+    /// the first conflict. It doesn't merge into main or score: the branch
+    /// lands by a merge (docs/agents.md, "Merging attempts").
     Integrate {
         /// The new branch, made from main in the checkout, which must be
         /// clean.

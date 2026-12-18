@@ -960,7 +960,6 @@ pub const TABLE: &[Row] = &[
     r("testroms built", D, Read),
     r("testroms fetch", D, DOWNLOAD),
     r("testroms run", D, Rule::Ask(Ask::Download, &["offline"])),
-    r("tool gate", D, Rule::Ask(Ask::Publish, DRY_RUN)),
     // The checks before a release or a push: it runs just check and just
     // check-web in the checkout and lands, pushes and publishes nothing.
     r("tool preflight", D, Read),
@@ -1007,15 +1006,6 @@ pub const TABLE: &[Row] = &[
     // it, it removes those folders and never a tree. Nothing of the games
     // checkout is touched, and a removed build is made again by the next.
     r("loop trees clean", S, Write),
-    // A train row's worker hands its patch in: it writes the home's train
-    // folder and the row.
-    r("loop hand-in", S, Write),
-    // Takes a hand-in off the train, filed away and kept, its row parked:
-    // the home's train folder and the row, as a hand-in writes them.
-    r("loop hand-out", S, Write),
-    // Lands the handed-in patches through the gates: the person's yes, as
-    // a gate's; its dry run lands nothing.
-    r("loop train", S, Rule::Ask(Ask::Publish, DRY_RUN)),
     // Puts the games checkout's local changes under a game in a git stash
     // (the person's files, so their yes on a card that lists them).
     r("loop set-aside", S, Rule::Ask(Ask::Replace, DRY_RUN)),
@@ -1033,9 +1023,6 @@ pub const LONG: &[(&str, u64)] = &[
     ("baseline check", 1800),
     ("capture verify", 1800),
     ("corpus score", 1800),
-    // gp loop hand-in runs clippy on the worker's tree before it takes
-    // the patch (GitHub issue 85): minutes when the tree is cold.
-    ("loop hand-in", 1800),
     ("corpus verify", 1800),
     ("game score", 1800),
     ("interp baselines", 1800),
@@ -1052,7 +1039,6 @@ pub const LONG: &[(&str, u64)] = &[
     ("agent attempt", 1800),
     // The gates (their dry runs and score-only runs are free).
     ("model gate", 3600),
-    ("tool gate", 3600),
     // just check with the slow tests, then just check-web.
     ("tool preflight", 3600),
     // A release waits for its run on GitHub.
@@ -1507,7 +1493,6 @@ mod tests {
         for p in [
             "registry publish",
             "registry submit",
-            "tool gate",
             "tool release",
             "game attest",
         ] {
@@ -1668,7 +1653,7 @@ mod tests {
             assert!(!flags.is_empty(), "{p}");
         }
         assert!(reads(row("mechanic show").unwrap(), &given(&[])));
-        assert!(!reads(row("tool gate").unwrap(), &given(&["dry-run"])));
+        assert!(!reads(row("tool release").unwrap(), &given(&["dry-run"])));
     }
 
     #[test]

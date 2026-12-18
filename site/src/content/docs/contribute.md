@@ -20,14 +20,12 @@ Run it again after your change, then open a pull request. If you changed a `gp` 
 
 ## How changes land
 
-Everything reaches `main` through a gate. A maintainer runs your patch through `gp tool gate`. It builds the tool and runs `just check` and the full test suite. `just check` plays Moss Hop, a small game built from source, through the new tool and holds it to its recorded baselines, so a change that breaks how games run fails there. It needs no ROM.
+Everything reaches `main` as a commit. A maintainer merges your change once `just check` and the full test suite pass. `just check` plays Moss Hop, a small game built from source, through the new tool and holds it to its recorded baselines, so a change that breaks how games run fails there. It needs no ROM.
 
 You can run it yourself:
 
 ```sh
-git diff > /tmp/fix.patch
-git checkout -- .
-gp tool gate --patch /tmp/fix.patch --onto main --dry-run -m "what you changed"
+just check
 ```
 
 Without a ROM, the Donkey Kong step says so and passes without running, and a maintainer runs it for you.

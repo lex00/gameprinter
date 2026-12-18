@@ -9,9 +9,7 @@
 //!
 //! The rule that clears it: a commit on the tool's branch that adds a line
 //! naming the objection's id, which is a test or a fixture that pins the
-//! rule change. The tool gate checks each patch it lands
-//! ([`clear_landed`]); `gp loop resume ID` checks the branch's history
-//! for one, for a change that landed before the objection was read.
+//! rule change. `gp loop resume ID` checks the branch's history for one.
 
 use std::path::Path;
 
@@ -110,38 +108,6 @@ fn clear(home: &Path, mut v: Value, commit: &str, by: &str) -> Result<Value> {
     Ok(v)
 }
 
-/// After the tool gate lands `commit`: each open objection whose id a
-/// line the commit adds names is cleared. Returns a line for each.
-pub(crate) fn clear_landed(home: &Path, repo: &Path, commit: &str) -> Vec<String> {
-    let open: Vec<Value> = all(home)
-        .into_iter()
-        .filter(|v| v["state"] == json!("open"))
-        .collect();
-    if open.is_empty() {
-        return Vec::new();
-    }
-    let Ok(diff) = crate::gate::git(repo, &["show", "--format=", "--unified=0", commit]) else {
-        return Vec::new();
-    };
-    let added: Vec<&str> = diff
-        .lines()
-        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
-        .collect();
-    let mut out = Vec::new();
-    for v in open {
-        let id = v["id"].as_str().unwrap_or("").to_owned();
-        if !id.is_empty()
-            && added.iter().any(|l| l.contains(&id))
-            && clear(home, v, commit, "gate").is_ok()
-        {
-            out.push(format!(
-                "the loop resumes: the change names objection {id}, which halted it"
-            ));
-        }
-    }
-    out
-}
-
 /// `gp loop resume ID`: clears objection `id` when a commit on `branch`
 /// of `repo` adds a line naming it.
 pub(crate) fn resume(home: &Path, repo: &Path, branch: &str, id: &str) -> Result<Value> {
@@ -158,7 +124,7 @@ pub(crate) fn resume(home: &Path, repo: &Path, branch: &str, id: &str) -> Result
     let found = crate::gate::git(repo, &["log", "--format=%H", "-S", id, branch])?;
     let Some(commit) = found.lines().next().filter(|c| !c.is_empty()) else {
         bail!(
-            "no commit on {branch} adds a line naming {id}: land the rule change with a test that names it through gp tool gate, which clears it"
+            "no commit on {branch} adds a line naming {id}: commit the rule change with a test that names it, then run gp loop resume {id} again"
         );
     };
     clear(home, v, commit, "resume")
@@ -168,7 +134,7 @@ pub(crate) fn resume(home: &Path, repo: &Path, branch: &str, id: &str) -> Result
 pub(crate) fn says(v: &Value) -> String {
     let step = &v["step"];
     format!(
-        "The loop is halted: you marked step {} wrong ({}): \"{}\" No step starts until a change to the tool that names {} (a test that pins it) lands through gp tool gate.",
+        "The loop is halted: you marked step {} wrong ({}): \"{}\" No step starts until a change to the tool that names {} (a test that pins it) lands as a commit and gp loop resume clears it.",
         step["id"].as_str().unwrap_or("?"),
         crate::next::cut(step["says"].as_str().unwrap_or(""), 80),
         v["why"].as_str().unwrap_or("").trim(),
@@ -279,26 +245,13 @@ mod tests {
         assert!(a.next.says.contains(&id), "{}", a.next.says);
         assert_eq!(a.halted.as_ref().unwrap()["id"], json!(id));
 
-        // A landing that doesn't name it leaves the halt; resume finds no commit.
+        // A commit that doesn't name it leaves the halt; resume finds no
+        // commit.
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
         git_in(&repo, &["add", "."]);
         git_in(&repo, &["commit", "-qm", "unrelated"]);
-        let head = crate::gate::git(&repo, &["rev-parse", "HEAD"]).unwrap();
-        assert!(clear_landed(&home, &repo, &head).is_empty());
         assert!(resume(&home, &repo, "main", &id).is_err());
         assert!(halt(&home).is_some());
-
-        // A landing whose test names it clears it.
-        std::fs::write(repo.join("pin.rs"), format!("// pins objection {id}\n")).unwrap();
-        git_in(&repo, &["add", "."]);
-        git_in(&repo, &["commit", "-qm", "the rule change and its test"]);
-        let head = crate::gate::git(&repo, &["rev-parse", "HEAD"]).unwrap();
-        let lines = clear_landed(&home, &repo, &head);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(halt(&home).is_none());
-        let v = all(&home).pop().unwrap();
-        assert_eq!(v["cleared"]["commit"], json!(head));
-        assert_eq!(v["cleared"]["by"], "gate");
     }
 
     #[test]

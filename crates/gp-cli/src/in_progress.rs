@@ -5,17 +5,17 @@
 //! ongoing". While `in_progress` is set in loop.toml (`gp loop set
 //! --in-progress BRANCH`):
 //!
-//! - the tool gate lands what is meant for main on BRANCH ([`onto`]), made
-//!   from main when the repo has none;
-//! - the published gp is BRANCH's build: a build landed on another branch
-//!   is published beside it and doesn't take the link ([`holds_link`]), so
-//!   gp serve and its page stay on the work in progress;
-//! - gp loop train fast-forwards main to BRANCH once nothing is in flight
-//!   (no tools hand-in waits for the train) and clears the setting
-//!   ([`merge`]);
+//! - a tools worker's tree starts from BRANCH ([`onto`]), made from main
+//!   when the repo has none;
+//! - the published gp is BRANCH's build: a build of another branch is
+//!   published beside it and doesn't take the link ([`holds_link`]), so gp
+//!   serve and its page stay on the work in progress;
 //! - gp loop health says where BRANCH stands, and a commit on main that
-//!   BRANCH doesn't hold (a landing on main while it is in progress) is a
+//!   BRANCH doesn't hold (a commit on main while it is in progress) is a
 //!   problem ([`health_line`]).
+//!
+//! BRANCH goes into main as any change does, by a commit (docs/gate.md,
+//! "A commit lands it"), and `gp loop set --in-progress ""` clears it.
 
 use std::path::Path;
 
@@ -55,11 +55,13 @@ pub(crate) fn set(home: &Path, name: &str) -> Result<()> {
     gp_mcp::steps::save(home, &s).map_err(anyhow::Error::msg)
 }
 
-/// The branch a landing meant for `onto` goes on in `repo`: the in-progress
+/// The branch work meant for `onto` starts from in `repo`: the in-progress
 /// branch when `onto` is main and one is set, made from main's tip when the
 /// repo has none yet; else `onto`.
 pub(crate) fn onto(home: &Path, repo: &Path, onto: &str) -> Result<String> {
-    let b = lands_on(home, onto);
+    let b = branch(home)
+        .filter(|_| onto == MAIN)
+        .unwrap_or_else(|| onto.to_owned());
     if b == onto {
         return Ok(b);
     }
@@ -67,15 +69,6 @@ pub(crate) fn onto(home: &Path, repo: &Path, onto: &str) -> Result<String> {
         git(repo, &["branch", &b, MAIN])?;
     }
     Ok(b)
-}
-
-/// The branch a landing meant for `onto` goes on, as [`onto`] picks it,
-/// without making it: gp loop train stacks the tools' hand-ins on its tip
-/// (row train-stacks-on-the-in-progress-branch).
-pub(crate) fn lands_on(home: &Path, onto: &str) -> String {
-    branch(home)
-        .filter(|_| onto == MAIN)
-        .unwrap_or_else(|| onto.to_owned())
 }
 
 pub(crate) fn has_branch(repo: &Path, b: &str) -> bool {
@@ -91,67 +84,15 @@ pub(crate) fn has_branch(repo: &Path, b: &str) -> bool {
     .is_ok()
 }
 
-/// Whether a build landed on `onto` leaves the published link where it
-/// is: an in-progress branch is set and `onto` is another branch. Its line
-/// for the publish's output.
+/// Whether a build of `onto` leaves the published link where it is: an
+/// in-progress branch is set and `onto` is another branch. Its line for
+/// the publish's output.
 pub(crate) fn holds_link(home: &Path, onto: Option<&str>) -> Option<String> {
     let b = branch(home)?;
     let o = onto?;
     (o != b).then(|| {
-        format!("the link stays on the in-progress branch {b}'s build until gp loop train merges it into main")
+        format!("the link stays on the in-progress branch {b}'s build until it is merged into main")
     })
-}
-
-/// gp loop train's merge: once nothing is in flight (`in_flight` empty),
-/// main is fast-forwarded to the in-progress branch in `repo` and the
-/// setting cleared. The line saying what it did, None when no branch is in
-/// progress.
-pub(crate) fn merge(home: &Path, repo: &Path, in_flight: &[String]) -> Option<String> {
-    let b = branch(home)?;
-    if !in_flight.is_empty() {
-        return Some(format!(
-            "the in-progress branch {b} isn't merged into main: {} still in flight",
-            in_flight.join(", ")
-        ));
-    }
-    if !has_branch(repo, &b) {
-        let _ = set(home, "");
-        return Some(format!(
-            "the in-progress branch {b} took no landing; nothing to merge, and it is no longer in progress"
-        ));
-    }
-    let main = match git(repo, &["rev-parse", MAIN]) {
-        Ok(m) => m,
-        Err(e) => return Some(format!("couldn't read main to merge {b}: {e:#}")),
-    };
-    let tip = match git(repo, &["rev-parse", &b]) {
-        Ok(t) => t,
-        Err(e) => return Some(format!("couldn't read {b} to merge it: {e:#}")),
-    };
-    if git(repo, &["merge-base", "--is-ancestor", &main, &tip]).is_err() {
-        return Some(format!(
-            "the in-progress branch {b} isn't merged: main has commits it doesn't hold (a landing on main while it was in progress), so main can't fast-forward; merge main into {b} and run gp loop train again"
-        ));
-    }
-    if main != tip
-        && let Err((why, _)) = crate::gate::land(repo, MAIN, &main, &tip)
-    {
-        return Some(format!("couldn't fast-forward main to {b}: {why}"));
-    }
-    if let Err(e) = set(home, "") {
-        return Some(format!(
-            "main is at {b} ({}), but the setting stays: {e:#}",
-            short(&tip)
-        ));
-    }
-    Some(format!(
-        "nothing in flight: main fast-forwarded to the in-progress branch {b} ({}), and no branch is in progress now",
-        short(&tip)
-    ))
-}
-
-fn short(c: &str) -> &str {
-    &c[..c.len().min(12)]
 }
 
 /// gp loop health's line on the in-progress branch, with no OK or PROBLEM
@@ -170,7 +111,7 @@ pub(crate) fn health_line(
     };
     if !has_branch(repo, &b) {
         return Some(Ok(format!(
-            "In progress: {b}, made from main at the tool gate's first landing"
+            "In progress: {b}, made from main when the first tools worker starts on it"
         )));
     }
     let count = |range: &str| {
@@ -183,11 +124,11 @@ pub(crate) fn health_line(
     let ahead = count(&format!("{MAIN}..{b}"));
     if behind > 0 {
         return Some(Err(format!(
-            "main has {behind} commit(s) the in-progress branch {b} doesn't: a landing on main while {b} is in progress. Merge main into {b}; landings go to {b} until gp loop train merges it."
+            "main has {behind} commit(s) the in-progress branch {b} doesn't: a commit on main while {b} is in progress. Merge main into {b}."
         )));
     }
     Some(Ok(format!(
-        "In progress: {b}, {ahead} commit(s) ahead of main; the tool gate lands there and gp loop train merges it into main once nothing is in flight"
+        "In progress: {b}, {ahead} commit(s) ahead of main; tools workers start from it, and it goes into main by a merge"
     )))
 }
 
@@ -218,14 +159,12 @@ mod tests {
         git(repo, &["rev-parse", "HEAD"]).unwrap()
     }
 
-    /// A made-up home whose in-progress branch is `batch`: a landing meant
-    /// for main goes to it; its build is published and keeps the link when
+    /// A made-up home whose in-progress branch is `batch`: work meant for
+    /// main starts from it; its build is published and keeps the link when
     /// a main build is published; health says a commit on main while it is
-    /// in progress is a problem; the train doesn't merge it while a hand-in
-    /// is in flight, and with none main fast-forwards to it and landings go
-    /// to main again.
+    /// in progress is a problem; cleared, work starts from main again.
     #[test]
-    fn an_in_progress_branch_takes_the_landings_until_the_merge() {
+    fn an_in_progress_branch_is_where_work_starts_until_it_is_cleared() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         fs::create_dir_all(&home).unwrap();
@@ -242,7 +181,7 @@ mod tests {
         set(&home, "batch").unwrap();
         assert_eq!(branch(&home).as_deref(), Some("batch"));
 
-        // A landing meant for main goes to batch, made from main.
+        // Work meant for main starts from batch, made from main.
         assert_eq!(onto(&home, &repo, MAIN).unwrap(), "batch");
         assert_eq!(git(&repo, &["rev-parse", "batch"]).unwrap(), base);
         assert_eq!(onto(&home, &repo, "other").unwrap(), "other");
@@ -282,26 +221,14 @@ mod tests {
         assert!(said.contains("in-progress branch batch"), "{said}");
         assert_eq!(linked(), build(&landed), "batch's build keeps the link");
 
-        // A landing on main while batch is in progress is a problem, and
-        // main can't fast-forward past it.
+        // A commit on main while batch is in progress is a problem.
         let h = health_line(&home, Some(&repo)).unwrap().unwrap_err();
-        assert!(h.contains("landing on main while batch"), "{h}");
-        let m = merge(&home, &repo, &[]).unwrap();
-        assert!(m.contains("can't fast-forward"), "{m}");
-        assert_eq!(branch(&home).as_deref(), Some("batch"));
-        git(&repo, &["update-ref", "refs/heads/main", &base]).unwrap();
+        assert!(h.contains("commit on main while batch"), "{h}");
 
-        // Not merged while a hand-in is in flight.
-        let m = merge(&home, &repo, &["rooftop/one".into()]).unwrap();
-        assert!(m.contains("rooftop/one"), "{m}");
-        assert_eq!(git(&repo, &["rev-parse", MAIN]).unwrap(), base);
-
-        // Nothing in flight: main fast-forwards and landings go to main.
-        let m = merge(&home, &repo, &[]).unwrap();
-        assert!(m.contains("fast-forwarded"), "{m}");
-        assert_eq!(git(&repo, &["rev-parse", MAIN]).unwrap(), landed);
+        // Cleared: work starts from main again.
+        set(&home, "").unwrap();
         assert!(branch(&home).is_none());
         assert_eq!(onto(&home, &repo, MAIN).unwrap(), MAIN);
-        assert!(merge(&home, &repo, &[]).is_none());
+        assert!(health_line(&home, Some(&repo)).is_none());
     }
 }

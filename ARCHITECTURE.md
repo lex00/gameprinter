@@ -234,7 +234,7 @@ ROMs and the store are refused inside any git work tree, so nothing made from a 
 | `capture/` | Scratch by run name for `gp corpus score --run`, `gp picture`, `gp solve`, the bench and the background queue (`generated/` and the like); an event folder's `events.ndjson` and `writer.lock` |
 | `watch/` | `gp watch` sessions and their event streams |
 | `sealed/` | Sealed runs, behind the guard |
-| `gate/` | The gates' home (`$GP_GATE_HOME`): worktrees, the queue of waiting patches, scores, the tool gate's target folders and logs |
+| `gate/` | The gates' home (`$GP_GATE_HOME`): worktrees, the queue of waiting patches, scores |
 | `keys/` | Signing keys, such as the staging key |
 | `themes/`, `sound-banks/`, `config/`, `reports/`, `play/`, `author/` | Theme stacks, SF2 banks, image config, gap reports, free-play sessions and the authoring log |
 
@@ -257,4 +257,4 @@ Moss Hop, the test game the tool owns, stays in this repo: its source in `games/
 
 `just check` builds gp, assembles Moss Hop with cc65, and runs formatting, clippy, the workspace tests, the CLI.md check, the baselines, the asset round trip, the model checks, the interpreter on Moss Hop, the browser players against their native replays (`play-web`, on Moss Hop; a game's arcade player is checked by the games repo's play-web-arcade recipe, run in the game's folder), the editor's tests, the mechanic page, web parity, the template check, the hook's self-test and the ROM guard's tests.
 
-Nothing lands on `main` except through a gate. `gp tool gate` builds the patched tool, runs `just check` (which holds Moss Hop, built from source with no ROM, to its baselines, the interpreter, web parity and the page's players, all through the patched gp) and the whole test suite; it then publishes the new build to `$GP_HOME/bin`. `gp model gate` does the same for a game, on its corpus. Workers each have a worktree, an output folder and a target folder of their own ([docs/workers.md](docs/workers.md)).
+A change to gp lands on `main` as a commit with the tests of the code it touches passing, and `just publish` puts its build at `$GP_HOME/bin`; GitHub runs `just check` (which holds Moss Hop, built from source with no ROM, to its baselines, the interpreter, web parity and the page's players) and the whole test suite after the push ([docs/gate.md](docs/gate.md), "A commit lands it"). `gp model gate` tests a game's patch on its corpus. Workers each have a worktree, an output folder and a target folder of their own ([docs/workers.md](docs/workers.md)).

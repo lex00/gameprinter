@@ -40,7 +40,7 @@ gp --help
 
 The tool knows no game by name, and none of its recipes reads a game's files. The checks of a game against its ROM are the games repo's: its justfile runs them from a game's folder with an installed gp (or `GP=path`), each saying plainly when a ROM is missing: `just check-game` (the game's model checked and in canonical form, `gp corpus score` with every clip exact, each MAME capture its `oracle/mame-captures.toml` names on gp-arcade, the arcade player against the native replay, the model in the page's player against the native run), or its check-all recipe, run at its top, for every game. The few of those that run a script or example of this repo find it through `GAMEPRINTER` (else `../gameprinter`); `just play-arcade-wasm` here builds the arcade player and its native examples for them. What is left here of the old by-hand checks needs no game: `just web-page check` (the public page, played headless), `just page-tests` (its `share.test.mjs` and `theme-line.test.mjs`) and `gp baseline check`.
 
-Changes land on `main` only through `gp tool gate` ([docs/gate.md](docs/gate.md)).
+Changes land on `main` as commits, with the tests of the code they touch passing ([docs/gate.md](docs/gate.md)).
 
 ROMs never go in a repo. They live in `$GP_ROM_DIR` (`~/.gameprinter/roms` by default), and the git hook refuses them. Read the [ROM rules](site/src/content/docs/rom-rules.md) before you use one.
 

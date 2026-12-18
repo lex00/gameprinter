@@ -41,7 +41,7 @@
 //! scratch home after it ended: 114 GB of them on 2026-11-27. A trial now
 //! removes it as it ends, and those left go ([`ended_replay_builds`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -193,9 +193,12 @@ pub(crate) fn ended_worktrees(home: &Path, live: &BTreeSet<String>) -> Vec<PathB
 /// - a card open, holding a yes or running that names its step anywhere
 ///   (its `step`, a `--patch` file or a look's folder in its argv): on
 ///   2026-12-01 three cards' patches were lost with their trees;
-/// - a hand-in waiting for the train whose record names a path in it;
 /// - a quest-log row still in a game's log whose text names a path in it
-///   (a note, or its clip's `look_dir`, which the page draws from).
+///   (a note, or its clip's `look_dir`, which the page draws from);
+/// - a tree of gameprinter whose branch holds commits main doesn't (nor
+///   the in-progress branch): a tools worker's change lands as a commit on
+///   its branch, and stays there until it is merged
+///   ([`unmerged_commits`]).
 ///
 /// A tree with no worker record goes once nothing was added to or taken
 /// from its top folder for [`TREE_LATE`]: its record is gone, so nothing
@@ -218,8 +221,8 @@ pub(crate) fn ended_worktrees_after(
         })
         .map(|a| a.to_string())
         .collect();
-    // The waiting hand-ins' records and each game's quest log, as text: a
-    // path into a tree reads `.../trees/ID/...` wherever it is written.
+    // Each game's quest log, as text: a path into a tree reads
+    // `.../trees/ID/...` wherever it is written.
     let json_in = |dir: PathBuf| {
         fs::read_dir(dir)
             .into_iter()
@@ -227,15 +230,16 @@ pub(crate) fn ended_worktrees_after(
             .flatten()
             .map(|e| e.path())
     };
-    let pointers: Vec<String> = json_in(gp_mcp::steps::loop_dir(home).join("train"))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .chain(json_in(home.join("mechanics")).map(|g| g.join("queue.json")))
+    let pointers: Vec<String> = json_in(home.join("mechanics"))
+        .map(|g| g.join("queue.json"))
         .filter_map(|p| fs::read_to_string(p).ok())
         .collect();
     let trees = gp_mcp::steps::loop_dir(home).join("trees");
     let used = |id: &str| {
         let path = format!("trees/{id}");
-        cards.iter().any(|c| c.contains(id)) || pointers.iter().any(|t| t.contains(&path))
+        cards.iter().any(|c| c.contains(id))
+            || pointers.iter().any(|t| t.contains(&path))
+            || unmerged_commits(home, &trees.join(id))
     };
     let workers = gp_mcp::steps::workers(home);
     let recorded: BTreeSet<&str> = workers
@@ -279,6 +283,37 @@ pub(crate) fn ended_worktrees_after(
     out.sort();
     out.dedup();
     out
+}
+
+/// Whether worktree `tree` is one of gameprinter's (it has crates/gp-cli)
+/// whose HEAD holds commits that neither main nor the home's in-progress
+/// branch (crate::in_progress) holds: a tools worker's change, which
+/// lands as a commit on its branch (docs/gate.md, "A commit lands it") and
+/// is not merged yet. Removing the tree would delete its branch with it.
+/// False when git can't say.
+pub(crate) fn unmerged_commits(home: &Path, tree: &Path) -> bool {
+    if !tree.join("crates").join("gp-cli").is_dir() {
+        return false;
+    }
+    let mut args = vec!["rev-list", "--count", "HEAD", "--not", "main"];
+    let progress =
+        crate::in_progress::branch(home).filter(|b| crate::in_progress::has_branch(tree, b));
+    if let Some(b) = &progress {
+        args.push(b);
+    }
+    std::process::Command::new("git")
+        .args(&args)
+        .current_dir(tree)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .is_some_and(|n| n > 0)
 }
 
 /// The git folder a worktree's `.git` file names, as `gitdir: DIR`.
@@ -464,8 +499,8 @@ fn remove_old_cache(dir: &Path) -> u64 {
     n
 }
 
-/// The compile cache the locked cargo (scripts/cargo/locked.py) and the
-/// tool gate's cargo give sccache: $GP_HOME/work/sccache. sccache keeps it
+/// The compile cache the locked cargo (scripts/cargo/locked.py) gives
+/// sccache: $GP_HOME/work/sccache. sccache keeps it
 /// under its cap (SCCACHE_CACHE_SIZE, 10G) by dropping the entries least
 /// lately used, and sets an entry's time each time a build reads it, so a
 /// file untouched in [`CACHE_AGE`] is one no build of the last day used. A
@@ -580,288 +615,25 @@ pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The tool gate's build folders under its home (crate::gate::gate_home):
-/// they build again on its next run. `target` is gp's and the tests',
-/// `target-clippy` clippy's (crate::tool_gate, `compiles`), and
-/// `target-tests` was the tests' own until 2026-12-03: no gate of this gp
-/// builds there, and it is listed so that it is still cleared.
+/// The tool gate's build folders under the gate's home
+/// (crate::gate::gate_home). No gate builds there since the tool gate was
+/// deleted (GitHub issue 202), so gp loop clean --gate clears them all:
+/// `target`, `target-clippy` and `target-tests`, and the build inside each
+/// tree the tool gate worked in (`tree`, then `tree-tool-lock`).
 fn gate_builds(gate_home: &Path) -> Vec<PathBuf> {
     let tool = gate_home.join("tool");
     vec![
         tool.join("target"),
         tool.join("target-clippy"),
         tool.join("target-tests"),
+        tool.join("tree").join("target"),
+        tool.join("tree-tool-lock").join("target"),
     ]
 }
 
-/// Every build folder of the gate's under its home: its targets and
-/// the build inside each of its trees.
+/// Every build folder of the gate's under its home.
 pub(crate) fn gate_folders(gate_home: &Path) -> Vec<PathBuf> {
-    let mut out = gate_builds(gate_home);
-    out.extend([old_tree_build(gate_home), tree_build(gate_home)]);
-    out
-}
-
-/// The build folder inside the tree a tool gate of a gp from before the two
-/// locks worked in (`tool/tree/target`: the scripts' page, preview and
-/// wasm builds and a debug build, 7.1 GB on 2026-11-25). A tool gate of
-/// this gp works in `tool/tree-tool-lock` ([`crate::tool_gate::TREE`]), so
-/// nothing builds there unless such an older gate runs, and gp loop clean
-/// --gate clears it whenever none does, a tool gate of this gp running or
-/// not (trouble-the-home-s-disk-has-gb-free-under-gb-gp-8546ab: the tool
-/// gate ran, so the gate's builds were skipped, with 15.7 GB free).
-fn old_tree_build(gate_home: &Path) -> PathBuf {
-    gate_home.join("tool").join("tree").join("target")
-}
-
-/// The build folder inside the tool gate's own tree, where the scripts
-/// build the page and the wasm modules and some steps run cargo in place:
-/// its incremental caches are pruned with the gate's targets.
-fn tree_build(gate_home: &Path) -> PathBuf {
-    gate_home
-        .join("tool")
-        .join(crate::tool_gate::TREE)
-        .join("target")
-}
-
-/// A crate's incremental folder in the gate's builds untouched this long
-/// belongs to a build no gate makes now (other features, an older rustc).
-const INCREMENTAL_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// The tool gate's prune of its own build folders' incremental caches, run
-/// at its start while it holds tool.lock, so no cargo builds in them. The
-/// gate is busy most of the day, so gp loop clean --gate, which clears them
-/// only while the lock is free, seldom could: they reached 45 GB, 38 GB of
-/// it `incremental` (docs/gate.md, 2026-11-24). Each
-/// crate's folder there keeps only its newest finished session (what the
-/// next build starts from) and that session's lock; older sessions, the
-/// `-working` ones a stopped lane left, a crate folder whose newest
-/// session is older than [`INCREMENTAL_IDLE`], and one a newer build of
-/// the same crate superseded ([`INCREMENTAL_SUPERSEDED`]: gp of an older
-/// version) go. So do the build products in `deps` of the crates that
-/// folder names, superseded the same way ([`prune_deps`]). The bytes freed.
-pub(crate) fn prune_gate_incremental(gate_home: &Path) -> u64 {
-    let now = SystemTime::now();
-    let mut freed = 0;
-    let mut targets = gate_builds(gate_home);
-    targets.push(tree_build(gate_home));
-    for target in targets {
-        // TARGET/PROFILE, and TARGET/TRIPLE/PROFILE.
-        for d in fs::read_dir(&target).into_iter().flatten().flatten() {
-            let d = d.path();
-            freed += prune_profile(&d, now);
-            for p in fs::read_dir(&d).into_iter().flatten().flatten() {
-                freed += prune_profile(&p.path(), now);
-            }
-        }
-    }
-    freed
-}
-
-/// One profile folder of a gate's build: its `incremental` pruned, and its
-/// `deps` of the crates `incremental` names (read before the prune).
-fn prune_profile(profile: &Path, now: SystemTime) -> u64 {
-    let inc = profile.join("incremental");
-    let names: BTreeSet<String> = fs::read_dir(&inc)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| crate_name(&e.file_name().to_string_lossy()).to_owned())
-        .filter(|n| n != "build_script_build")
-        .collect();
-    prune_incremental(&inc, now) + prune_deps(&profile.join("deps"), &names)
-}
-
-/// A `deps` entry's crate name and cargo's 16-digit hash:
-/// `libgp_cli-HASH.rlib`, `gp_cli-HASH.d` and the test binary `gp-HASH`
-/// each give theirs; a name not in `names` gives none.
-fn deps_entry<'a>(file: &'a str, names: &BTreeSet<String>) -> Option<(&'a str, &'a str)> {
-    let stem = file.split('.').next()?;
-    let (name, hash) = stem.rsplit_once('-')?;
-    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    if names.contains(name) {
-        return Some((name, hash));
-    }
-    let name = name.strip_prefix("lib")?;
-    names.contains(name).then_some((name, hash))
-}
-
-/// [`prune_gate_incremental`] on one `deps` folder: for each of the
-/// workspace's crates (`names`, which `incremental` holds; no dependency
-/// from crates.io builds there), the files of one hash whose newest is
-/// [`INCREMENTAL_SUPERSEDED`] older than the newest of another hash of the
-/// same name go. Cargo never removes them: each release's new gp-cli
-/// version gives gp, libgp_cli and each of gp-cli's test binaries a new
-/// hash, and the old ones stayed in the gate's two build folders, 15.4 GB
-/// with 17.9 GB free on 2026-11-27, after the incremental prune
-/// (trouble-the-home-s-disk-has-gb-free-under-gb-gp-18851b).
-fn prune_deps(deps: &Path, names: &BTreeSet<String>) -> u64 {
-    if names.is_empty() {
-        return 0;
-    }
-    // (name, hash) -> its newest time and its entries.
-    let mut builds: BTreeMap<(String, String), (Option<SystemTime>, Vec<PathBuf>)> =
-        BTreeMap::new();
-    for e in fs::read_dir(deps).into_iter().flatten().flatten() {
-        let file = e.file_name().to_string_lossy().into_owned();
-        let Some((name, hash)) = deps_entry(&file, names) else {
-            continue;
-        };
-        let at = e.metadata().and_then(|m| m.modified()).ok();
-        let b = builds
-            .entry((name.to_owned(), hash.to_owned()))
-            .or_default();
-        b.0 = b.0.max(at);
-        b.1.push(e.path());
-    }
-    let mut newest: BTreeMap<&str, SystemTime> = BTreeMap::new();
-    for ((name, _), (at, _)) in &builds {
-        if let Some(at) = *at {
-            let e = newest.entry(name.as_str()).or_insert(at);
-            *e = (*e).max(at);
-        }
-    }
-    let mut freed = 0;
-    for ((name, _), (at, paths)) in &builds {
-        let superseded = at.zip(newest.get(name.as_str())).is_some_and(|(at, top)| {
-            top.duration_since(at)
-                .is_ok_and(|d| d >= INCREMENTAL_SUPERSEDED)
-        });
-        if !superseded {
-            continue;
-        }
-        for p in paths {
-            if p.is_dir() {
-                freed += remove(p);
-            } else {
-                let b = size(p);
-                if fs::remove_file(p).is_ok() {
-                    freed += b;
-                }
-            }
-        }
-    }
-    freed
-}
-
-/// A crate's incremental folder whose newest session is this much older
-/// than the newest of another folder of the same crate name belongs to a
-/// build the gate no longer makes. Each release stamps gp-cli's version
-/// into crates/gp-cli/Cargo.toml, which gives gp and every one of its
-/// test binaries a new hash: on 2026-11-24 the gate's target-tests held
-/// seven builds of gp (0.1.1 to 0.1.7), 9 GB of its 12 GB incremental,
-/// all newer than [`INCREMENTAL_IDLE`]. A crate's lib, bin and tests
-/// build together in one gate run, minutes apart (a run that logs no step
-/// for 15 minutes stops), so three hours keeps them all. It was a day, but
-/// gp releases several times a day and every version built in the last
-/// day stayed: on 2026-11-27, with the deps prune landed, the two build
-/// folders were still 12.5 GB during a run, with 9.6 GB free
-/// (trouble-the-home-s-disk-has-gb-free-under-gb-gp-18851b). A build that
-/// was current and goes anyway is built again by the next run.
-const INCREMENTAL_SUPERSEDED: Duration = Duration::from_secs(3 * 60 * 60);
-
-/// A crate folder's name, `NAME-HASH`, without its hash.
-fn crate_name(folder: &str) -> &str {
-    folder.rsplit_once('-').map_or(folder, |(n, _)| n)
-}
-
-/// [`prune_gate_incremental`] on one `incremental` folder: a crate folder
-/// superseded by a newer one of its name ([`INCREMENTAL_SUPERSEDED`]) goes
-/// whole; every other is pruned by [`prune_crate`]. Build scripts all
-/// share one name, `build_script_build`, whatever their package, so they
-/// are never superseded.
-fn prune_incremental(dir: &Path, now: SystemTime) -> u64 {
-    let crates: Vec<(PathBuf, String, Option<SystemTime>)> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .map(|p| {
-            let name = crate_name(&p.file_name().unwrap_or_default().to_string_lossy()).to_owned();
-            let at = newest_session(&p).map(|(t, _)| t);
-            (p, name, at)
-        })
-        .collect();
-    let mut newest: BTreeMap<&str, SystemTime> = BTreeMap::new();
-    for (_, name, at) in &crates {
-        if let Some(at) = *at {
-            let e = newest.entry(name.as_str()).or_insert(at);
-            *e = (*e).max(at);
-        }
-    }
-    crates
-        .iter()
-        .map(|(krate, name, at)| {
-            let superseded = name != "build_script_build"
-                && at.zip(newest.get(name.as_str())).is_some_and(|(at, top)| {
-                    top.duration_since(at)
-                        .is_ok_and(|d| d >= INCREMENTAL_SUPERSEDED)
-                });
-            if superseded {
-                remove(krate)
-            } else {
-                prune_crate(krate, now)
-            }
-        })
-        .sum()
-}
-
-/// A crate folder's newest finished session: its time and folder name.
-fn newest_session(krate: &Path) -> Option<(SystemTime, String)> {
-    fs::read_dir(krate)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if !n.starts_with("s-") || n.ends_with("-working") {
-                return None;
-            }
-            Some((e.metadata().ok()?.modified().ok()?, n))
-        })
-        .max()
-}
-
-/// A session's stem, `s-TIME-RANDOM`, of its folder `s-TIME-RANDOM-SVH`
-/// (or `-working`) or its lock `s-TIME-RANDOM.lock`.
-fn session_stem(name: &str) -> String {
-    let name = name.strip_suffix(".lock").unwrap_or(name);
-    name.splitn(4, '-').take(3).collect::<Vec<_>>().join("-")
-}
-
-/// One crate's incremental folder: its newest finished session and that
-/// session's lock kept, the rest removed; the whole folder when it has no
-/// finished session or its newest is older than [`INCREMENTAL_IDLE`].
-fn prune_crate(krate: &Path, now: SystemTime) -> u64 {
-    let Some((at, keep)) = newest_session(krate) else {
-        return remove(krate);
-    };
-    if now.duration_since(at).is_ok_and(|d| d >= INCREMENTAL_IDLE) {
-        return remove(krate);
-    }
-    let stem = session_stem(&keep);
-    let mut freed = 0;
-    for e in fs::read_dir(krate).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        let p = e.path();
-        if n == keep || (n.ends_with(".lock") && session_stem(&n) == stem) {
-            continue;
-        }
-        if p.is_dir() {
-            freed += remove(&p);
-        } else {
-            let b = size(&p);
-            if fs::remove_file(&p).is_ok() {
-                freed += b;
-            }
-        }
-    }
-    freed
+    gate_builds(gate_home)
 }
 
 /// What gp loop clean can clear, each with its bytes, biggest first:
@@ -910,7 +682,6 @@ pub(crate) fn clearable(
         out.extend(
             gate_builds(g)
                 .into_iter()
-                .chain([old_tree_build(g)])
                 .filter(|p| p.is_dir())
                 .map(Clear::folder),
         );
@@ -919,8 +690,7 @@ pub(crate) fn clearable(
     out
 }
 
-/// Clears what [`clearable`] lists; the gate's build folders only while no
-/// gate runs (its lock is free). Each thing cleared with its bytes, and
+/// Clears what [`clearable`] lists. Each thing cleared with its bytes, and
 /// what was skipped with why.
 pub(crate) fn clean(
     home: &Path,
@@ -956,44 +726,17 @@ pub(crate) fn clean(
         }
     }
     if let Some(g) = gate {
-        let older = crate::gate_hold::older_tool_gate_runs(g);
-        let old = old_tree_build(g);
-        if old.is_dir() {
-            if older {
-                skipped.push(format!(
-                    "{}: an older gp's tool gate runs now",
-                    old.display()
-                ));
+        for p in gate_builds(g).into_iter().filter(|p| p.is_dir()) {
+            let bytes = remove(&p);
+            if p.exists() {
+                skipped.push(format!("{}: couldn't be removed", p.display()));
             } else {
-                let bytes = remove(&old);
-                if old.exists() {
-                    skipped.push(format!("{}: couldn't be removed", old.display()));
-                } else {
-                    done.push(Clear {
-                        path: old,
-                        bytes,
-                        old_files: false,
-                    });
-                }
+                done.push(Clear {
+                    path: p,
+                    bytes,
+                    old_files: false,
+                });
             }
-        }
-        // The tool gate holds its lock while it runs (crate::tool_gate), and
-        // a tool gate of a gp from before the two locks held gate.lock.
-        let free = crate::gate_hold::open_lock(g, crate::gate_hold::Lane::Tool)
-            .ok()
-            .filter(|f| f.try_lock().is_ok());
-        match free {
-            Some(_held) if !older => {
-                for p in gate_builds(g).into_iter().filter(|p| p.is_dir()) {
-                    let bytes = remove(&p);
-                    done.push(Clear {
-                        path: p,
-                        bytes,
-                        old_files: false,
-                    });
-                }
-            }
-            _ => skipped.push("the gate's build folders: a tool gate runs now".into()),
         }
     }
     (done, skipped)
@@ -1177,9 +920,10 @@ mod tests {
     /// GitHub issue 85: an ended worker's tree and branch go some hours
     /// after it ended, a few a pass, and the patch files at its top are
     /// kept first. A tree stays while a worker is live on it, the runner
-    /// has its step, a card that waits names a file in it, a waiting
-    /// hand-in or a quest-log row points into it, or it ended a minute
-    /// ago. On 2026-12-01 three cards' patches were lost with their trees.
+    /// has its step, a card that waits names a file in it, a quest-log row
+    /// points into it, its branch holds a tools worker's commit main
+    /// doesn't, or it ended a minute ago. On 2026-12-01 three cards'
+    /// patches were lost with their trees.
     #[test]
     fn an_ended_workers_tree_is_removed_and_its_patches_kept() {
         if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
@@ -1207,6 +951,11 @@ mod tests {
             git(repo, &["add", "a.txt"]);
             git(repo, &["commit", "-q", "-m", "a"]);
         }
+        // The tools' checkout is gameprinter's: it has crates/gp-cli.
+        fs::create_dir_all(tools.join("crates/gp-cli")).unwrap();
+        fs::write(tools.join("crates/gp-cli/Cargo.toml"), "").unwrap();
+        git(&tools, &["add", "crates"]);
+        git(&tools, &["commit", "-q", "-m", "crates"]);
         let trees = gp_mcp::steps::loop_dir(&home).join("trees");
         let workers = gp_mcp::steps::workers_dir(&home);
         fs::create_dir_all(&workers).unwrap();
@@ -1217,7 +966,7 @@ mod tests {
         let carded = "s0000000000c3"; // an open card's --patch is in it: kept
         let working = "s0000000000c4"; // its worker is live: kept
         let minute = "s0000000000c5"; // ended a minute ago: kept
-        let handed = "s0000000000c6"; // a waiting hand-in points into it: kept
+        let handed = "s0000000000c6"; // its branch holds a commit main doesn't: kept
         let rowed = "s0000000000c7"; // a quest-log row's clip draws from it: kept
         let starting = "s0000000000c8"; // the runner has its step again: kept
         let unrecorded = "s0000000000c9"; // no record, untouched two days: goes
@@ -1251,11 +1000,10 @@ mod tests {
         let card = serde_json::json!({"id": "c1", "state": "open", "made_ms": now,
             "argv": ["tool", "gate", "--patch", trees.join(carded).join("fix.patch")]});
         fs::write(asks.join("c1.json"), card.to_string()).unwrap();
-        let train = gp_mcp::steps::loop_dir(&home).join("train");
-        fs::create_dir_all(&train).unwrap();
-        let hand_in = serde_json::json!({"id": "1-rooftop-row", "game": "rooftop",
-            "from": trees.join(handed).join("fix.patch")});
-        fs::write(train.join("1-rooftop-row.json"), hand_in.to_string()).unwrap();
+        // A tools worker's change, committed on its branch and not merged.
+        fs::write(trees.join(handed).join("b.txt"), "b").unwrap();
+        git(&trees.join(handed), &["add", "b.txt"]);
+        git(&trees.join(handed), &["commit", "-q", "-m", "b"]);
         let log = home.join("mechanics").join("hilltop");
         fs::create_dir_all(&log).unwrap();
         let rows = serde_json::json!([{"mechanic": "a", "status": "next",
@@ -1339,253 +1087,6 @@ mod tests {
         let (done, _) = clean(&home, &BTreeSet::new(), Some(&g), Some(&g));
         assert_eq!(done, vec![Clear::of(t.clone(), 5)]);
         assert!(!t.exists());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// The build in an older gp's tool tree goes while a tool gate of this
-    /// gp runs, its own builds kept; the incremental caches of its own
-    /// tree's build are pruned with its targets.
-    #[test]
-    fn the_old_tool_trees_build_clears_while_a_tool_gate_runs() {
-        if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {
-            return;
-        }
-        let root = tmp("old-tree");
-        let g = root.join("gate");
-        let t = g.join("tool").join("target");
-        fs::create_dir_all(&t).unwrap();
-        fs::write(t.join("f"), b"12345").unwrap();
-        let old = old_tree_build(&g);
-        fs::create_dir_all(old.join("debug")).unwrap();
-        fs::write(old.join("debug").join("gp"), b"1234567").unwrap();
-        let mine = g.join("tool/tree-tool-lock/target");
-        let k = mine.join("debug/incremental/gp_web-1x");
-        let hour = Duration::from_secs(60 * 60);
-        file_aged(&k.join("s-old-aaa-svh1/query-cache.bin"), 11, hour);
-        file_aged(
-            &k.join("s-new-bbb-svh2/query-cache.bin"),
-            3,
-            Duration::from_secs(60),
-        );
-        fs::File::open(k.join("s-old-aaa-svh1"))
-            .unwrap()
-            .set_modified(SystemTime::now() - hour)
-            .unwrap();
-        let home = root.join("home");
-        fs::create_dir_all(&home).unwrap();
-        assert_eq!(
-            clearable(&home, &BTreeSet::new(), Some(&g), None),
-            vec![Clear::of(old.clone(), 7), Clear::of(t.clone(), 5)]
-        );
-        let lock = crate::gate_hold::open_lock(&g, crate::gate_hold::Lane::Tool).unwrap();
-        lock.try_lock().unwrap();
-        let (done, skipped) = clean(&home, &BTreeSet::new(), Some(&g), None);
-        assert_eq!(done, vec![Clear::of(old.clone(), 7)]);
-        assert_eq!(
-            skipped,
-            vec!["the gate's build folders: a tool gate runs now"]
-        );
-        assert!(!old.exists());
-        assert!(t.join("f").exists());
-        assert_eq!(prune_gate_incremental(&g), 11);
-        assert!(k.join("s-new-bbb-svh2/query-cache.bin").exists());
-        drop(lock);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_gate_keeps_each_crates_newest_incremental_session_only() {
-        let root = tmp("incr");
-        let g = root.join("gate");
-        let week = Duration::from_secs(8 * 24 * 60 * 60);
-        let hour = Duration::from_secs(60 * 60);
-        let new = Duration::from_secs(60);
-        let inc = g.join("tool/target-tests/fastdev/incremental");
-        // A crate with two finished sessions and one a stopped lane left.
-        let k = inc.join("gp_runtime-03w7r280oi2yh");
-        file_aged(&k.join("s-old-aaa-svh1/query-cache.bin"), 100, hour);
-        file_aged(&k.join("s-old-aaa.lock"), 0, hour);
-        file_aged(&k.join("s-new-bbb-svh2/query-cache.bin"), 30, new);
-        file_aged(&k.join("s-new-bbb.lock"), 0, new);
-        file_aged(&k.join("s-cut-ccc-working/x.o"), 50, new);
-        file_aged(&k.join("s-cut-ccc.lock"), 0, new);
-        for (s, ago) in [("s-old-aaa-svh1", hour), ("s-new-bbb-svh2", new)] {
-            fs::File::open(k.join(s))
-                .unwrap()
-                .set_modified(SystemTime::now() - ago)
-                .unwrap();
-        }
-        // A crate hash no build has made in a week.
-        let stale = inc.join("gp_runtime-02e00mjautffv");
-        file_aged(&stale.join("s-a-b-c/dep-graph.bin"), 7, week);
-        fs::File::open(stale.join("s-a-b-c"))
-            .unwrap()
-            .set_modified(SystemTime::now() - week)
-            .unwrap();
-        // The other target, under a triple: only a working session.
-        let w = g.join("tool/target/wasm32-unknown-unknown/fastdev/incremental/play-1x");
-        file_aged(&w.join("s-t-r-working/y.o"), 9, new);
-        assert_eq!(prune_gate_incremental(&g), 100 + 50 + 7 + 9);
-        assert!(k.join("s-new-bbb-svh2/query-cache.bin").exists());
-        assert!(k.join("s-new-bbb.lock").exists());
-        assert!(!k.join("s-old-aaa-svh1").exists());
-        assert!(!k.join("s-old-aaa.lock").exists());
-        assert!(!k.join("s-cut-ccc-working").exists());
-        assert!(!k.join("s-cut-ccc.lock").exists());
-        assert!(!stale.exists());
-        assert!(!w.exists());
-        assert_eq!(prune_gate_incremental(&g), 0, "nothing left to prune");
-        assert_eq!(
-            session_stem("s-hoe1t7j0u8-0jvpybx.lock"),
-            "s-hoe1t7j0u8-0jvpybx"
-        );
-        assert_eq!(
-            session_stem("s-hoe1t7j0u8-0jvpybx-85r3edlsn4i0sp7njs9vo7nh8"),
-            "s-hoe1t7j0u8-0jvpybx"
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_gate_drops_a_crates_builds_a_newer_build_of_it_superseded() {
-        let root = tmp("superseded");
-        let g = root.join("gate");
-        let inc = g.join("tool/target-tests/fastdev/incremental");
-        let days = Duration::from_secs(2 * 24 * 60 * 60);
-        let minutes = Duration::from_secs(10 * 60);
-        let new = Duration::from_secs(60);
-        let session = |krate: &str, bytes: usize, ago: Duration| {
-            let s = inc.join(krate).join("s-t-r-svh");
-            file_aged(&s.join("query-cache.bin"), bytes, ago);
-            file_aged(&inc.join(krate).join("s-t-r.lock"), 0, ago);
-            fs::File::open(&s)
-                .unwrap()
-                .set_modified(SystemTime::now() - ago)
-                .unwrap();
-        };
-        // gp of an older version, two days older than the current one.
-        session("gp-old0version", 40, days);
-        session("mcp-old0version", 3, days);
-        // gp of a version released earlier the same day.
-        session("gp-earlier0today", 400, Duration::from_secs(4 * 60 * 60));
-        // The current gp: its lib and its bin, minutes apart.
-        session("gp-lib0current", 20, new);
-        session("gp-bin0current", 20, minutes);
-        session("mcp-new0version", 2, new);
-        // Two packages' build scripts, one built long ago: both stay.
-        session("build_script_build-0aaa", 5, days);
-        session("build_script_build-0bbb", 5, new);
-        assert_eq!(prune_gate_incremental(&g), 40 + 3 + 400);
-        assert!(!inc.join("gp-earlier0today").exists());
-        assert!(!inc.join("gp-old0version").exists());
-        assert!(!inc.join("mcp-old0version").exists());
-        for k in [
-            "gp-lib0current",
-            "gp-bin0current",
-            "mcp-new0version",
-            "build_script_build-0aaa",
-            "build_script_build-0bbb",
-        ] {
-            assert!(
-                inc.join(k).join("s-t-r-svh/query-cache.bin").exists(),
-                "{k}"
-            );
-        }
-        assert_eq!(crate_name("gp_sound_bank-0yl8m1fq2a1tb"), "gp_sound_bank");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_gate_drops_an_older_versions_build_products_from_deps() {
-        let root = tmp("deps");
-        let g = root.join("gate");
-        let days = Duration::from_secs(2 * 24 * 60 * 60);
-        let minutes = Duration::from_secs(10 * 60);
-        let new = Duration::from_secs(60);
-        let profile = g.join("tool/target-tests/fastdev");
-        let inc = profile.join("incremental");
-        let deps = profile.join("deps");
-        // incremental names the workspace's crates: gp-cli's lib, its bin
-        // and a test, and a build script.
-        for k in [
-            "gp_cli-1abc",
-            "gp-2abc",
-            "author-3abc",
-            "build_script_build-4abc",
-        ] {
-            let s = inc.join(k).join("s-t-r-svh");
-            file_aged(&s.join("query-cache.bin"), 0, new);
-            fs::File::open(&s)
-                .unwrap()
-                .set_modified(SystemTime::now() - new)
-                .unwrap();
-        }
-        let old = "0123456789abcdef";
-        let cur = "fedcba9876543210";
-        let other = "00112233aabbccdd";
-        let earlier = "aaaabbbbccccdddd";
-        // gp of a version released earlier the same day, four hours back.
-        let hours = Duration::from_secs(4 * 60 * 60);
-        for f in [format!("libgp_cli-{earlier}.rlib"), format!("gp-{earlier}")] {
-            file_aged(&deps.join(f), 1000, hours);
-        }
-        // gp of an older version, two days before the current one.
-        for f in [
-            format!("libgp_cli-{old}.rlib"),
-            format!("libgp_cli-{old}.rmeta"),
-            format!("gp_cli-{old}.d"),
-            format!("gp-{old}"),
-            format!("author-{old}"),
-        ] {
-            file_aged(&deps.join(f), 100, days);
-        }
-        // An older version's bin with a dSYM folder beside it.
-        file_aged(&deps.join(format!("gp-{old}.dSYM/Contents/x")), 7, days);
-        fs::File::open(deps.join(format!("gp-{old}.dSYM")))
-            .unwrap()
-            .set_modified(SystemTime::now() - days)
-            .unwrap();
-        // The current gp: lib and bin minutes apart, its test.
-        for (f, ago) in [
-            (format!("libgp_cli-{cur}.rlib"), new),
-            (format!("gp_cli-{cur}.d"), new),
-            (format!("gp-{cur}"), minutes),
-            (format!("gp_cli-{other}"), minutes),
-            (format!("author-{cur}"), new),
-        ] {
-            file_aged(&deps.join(f), 10, ago);
-        }
-        // A dependency from crates.io, two builds days apart (two feature
-        // sets): not the workspace's, so both stay; and a file with no hash.
-        file_aged(&deps.join(format!("libserde-{old}.rlib")), 5, days);
-        file_aged(&deps.join(format!("libserde-{cur}.rlib")), 5, new);
-        file_aged(&deps.join("gp_cli.d"), 3, days);
-        assert_eq!(prune_gate_incremental(&g), 5 * 100 + 7 + 2 * 1000);
-        for f in [
-            format!("libgp_cli-{earlier}.rlib"),
-            format!("gp-{earlier}"),
-            format!("libgp_cli-{old}.rlib"),
-            format!("libgp_cli-{old}.rmeta"),
-            format!("gp_cli-{old}.d"),
-            format!("gp-{old}"),
-            format!("author-{old}"),
-            format!("gp-{old}.dSYM"),
-        ] {
-            assert!(!deps.join(&f).exists(), "{f}");
-        }
-        for f in [
-            format!("libgp_cli-{cur}.rlib"),
-            format!("gp_cli-{cur}.d"),
-            format!("gp-{cur}"),
-            format!("gp_cli-{other}"),
-            format!("author-{cur}"),
-            format!("libserde-{old}.rlib"),
-            format!("libserde-{cur}.rlib"),
-            "gp_cli.d".to_owned(),
-        ] {
-            assert!(deps.join(&f).exists(), "{f}");
-        }
-        assert_eq!(prune_gate_incremental(&g), 0, "nothing left to prune");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -9,9 +9,7 @@
 their sum. This builds them once (`cargo test --workspace --no-run`), then
 runs each binary cargo built as its own process, up to N at once, and the
 doctests as one more run (`cargo test --workspace --doc`), which holds one of
-the N places. `just test` runs it, and the tool gate runs the copy built
-into its gp (crates/gp-cli/src/tool_gate.rs, tests_lane), so a patch can't
-change what the gate runs.
+the N places. `just test` runs it.
 
 How many at once: --jobs, else $GP_TEST_JOBS, else the machine's cores less a
 quarter of them, and never under 2. A binary named in the --serial file (one
@@ -33,8 +31,7 @@ folder.
 What it prints, all on stdout: `check-step: test-compile S s` for the build
 and `check-step: test-plan S s` for the question, then for each binary as it
 ends `check-step: tests/NAME S s`, with ` (failed)` after it and the binary's
-whole output before it when it failed (scripts/check/step.sh's line, which
-the tool gate reads into its steps.jsonl). Each binary's output is kept in
+whole output before it when it failed (scripts/check/step.sh's line). Each binary's output is kept in
 DIR/NAME.log. Every binary runs to its end whatever fails. It exits 1 naming
 every failed binary.
 

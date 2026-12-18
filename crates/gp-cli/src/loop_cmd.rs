@@ -51,8 +51,8 @@ pub enum LoopCmd {
     /// cache files older than a day, and the worktrees
     /// ($GP_HOME/work/loop/trees/STEP) of workers that ended over six
     /// hours ago, each with its loop/STEP branch, unless a card open,
-    /// holding a yes or running names its step, or a waiting hand-in or
-    /// a quest-log row names a file in it; and print what each freed.
+    /// holding a yes or running names its step, or a quest-log row names
+    /// a file in it; and print what each freed.
     /// The *.patch files at a tree's top are copied to
     /// $GP_HOME/work/loop/tree-patches/STEP first. A live worker's build
     /// and worktree are kept. The branch (loop/STEP) of a worktree that
@@ -65,12 +65,11 @@ pub enum LoopCmd {
     /// its floor of free disk). The target folders of agents' worktrees
     /// are gp loop trees clean's.
     Clean {
-        /// Also clear the tool gate's build folders (tool/target,
-        /// tool/target-clippy and the older tool/target-tests in its home,
-        /// $GP_GATE_HOME else
-        /// ~/.gameprinter/gate), unless a gate runs now; its next run
-        /// builds from nothing. The build in an older gp's gate tree
-        /// (tool/tree/target) goes even while a tool gate runs.
+        /// Also clear the build folders the tool gate left in the gate's
+        /// home ($GP_GATE_HOME else ~/.gameprinter/gate): tool/target,
+        /// tool/target-clippy, tool/target-tests and the builds in its
+        /// trees (tool/tree/target, tool/tree-tool-lock/target). Nothing
+        /// builds there since the tool gate was deleted.
         #[arg(long)]
         gate: bool,
         /// List what would be cleared, with sizes, and remove nothing.
@@ -133,78 +132,6 @@ pub enum LoopCmd {
         /// The worker's command (default: $GP_CLIP_AGENT, else claude).
         #[arg(long)]
         agent: Option<String>,
-    },
-    /// A worker's last call on a row marked for the train (its iterating
-    /// words name the train; docs/loop.md, "The train"): keeps the patch
-    /// and its message under $GP_HOME/work/loop/train/ with the row, its
-    /// repo, the tip it was made on and the time, and sets the row in line,
-    /// handed in. gp loop train gates it with the other rows' patches. A
-    /// row handed in again replaces its earlier patch.
-    HandIn {
-        /// The game whose quest log has the row ("rooftop").
-        game: String,
-        /// The row.
-        row: String,
-        /// The patch: git diff output from the worker's worktree.
-        #[arg(long)]
-        patch: std::path::PathBuf,
-        /// What it changes, as a gate's commit message says it.
-        #[arg(long, short)]
-        message: String,
-        /// A test the patch takes out of the checks on purpose (repeatable):
-        /// the train passes it to the tool gate.
-        #[arg(long = "removes-test", value_name = "NAME")]
-        removes_test: Vec<String>,
-    },
-    /// Take a row's hand-in off the train (docs/loop.md, "The train"): its
-    /// patch and message are filed under $GP_HOME/work/loop/train/off/,
-    /// gp loop train no longer stacks it, and the row is parked in line
-    /// with why. --replaced-by names the row whose hand-in on the train
-    /// redoes its work; else --why says why.
-    HandOut {
-        /// The game whose quest log has the row ("rooftop").
-        game: String,
-        /// The row whose hand-in comes off.
-        row: String,
-        /// The row whose hand-in on the train replaces this one's.
-        #[arg(long, value_name = "ROW")]
-        replaced_by: Option<String>,
-        /// Why it comes off, when no hand-in replaces it.
-        #[arg(long)]
-        why: Option<String>,
-    },
-    /// Gate the handed-in patches together (docs/loop.md, "The train"):
-    /// stacks them in the order they came on a scratch worktree of the tip
-    /// with git apply --3way, keeping both where two only added lines at
-    /// the same place, and drops any that doesn't apply or fails the name
-    /// check, its row back to next with why; then one gp tool gate for the
-    /// tools' patches and one gp model gate for each game's. A failing
-    /// stack is split in halves (dry runs) to find
-    /// the patch at fault, whose row goes back to next with the gate's
-    /// words while the rest land. When the tools' patches change the page
-    /// or a page check (the page's own files, a narrower list than the
-    /// paths of .github/workflows/check-web.yml), the
-    /// stack runs just check-web after the tool gate's dry pass and before
-    /// it lands, a failure handled as the gate's. Each landed row is set
-    /// done with the commit. One line a row. Only the person runs it.
-    Train {
-        /// Print the order, what applies, which gate would take it and
-        /// which patches would run just check-web, and gate nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Run no just check-web, even on a stack that changes the page; the
-        /// output says so.
-        #[arg(long)]
-        no_check_web: bool,
-        /// The gameprinter checkout the tool gate lands in (default: the one
-        /// gp was built from).
-        #[arg(long)]
-        repo: Option<std::path::PathBuf>,
-        /// Only these hand-ins, by id (repeatable): the ones the train's
-        /// card listed. A hand-in that came after the card stays in line
-        /// for the next train.
-        #[arg(long)]
-        only: Vec<String>,
     },
     /// Set aside the games checkout's local changes under GAME/ (the files
     /// gp loop health names under its problem), so a landing there can go
@@ -307,12 +234,10 @@ pub enum LoopCmd {
         #[arg(long, value_name = "GAME")]
         move_on: Option<String>,
         /// The branch of gameprinter work is in progress on; "" for none.
-        /// While it is set the tool gate lands what is meant for main
-        /// there (made from main at its first landing), tools workers'
-        /// trees start from it, its builds are the published gp and the
-        /// page's, and gp loop train fast-forwards main to it once no tools
-        /// hand-in waits, then clears it. gp loop health calls a landing
-        /// on main meanwhile a problem.
+        /// While it is set tools workers' trees start from it (made from
+        /// main when the first starts), and its builds are the published gp
+        /// and the page's. gp loop health calls a commit on main meanwhile a
+        /// problem. It goes into main by a merge, like any change.
         #[arg(long, value_name = "BRANCH")]
         in_progress: Option<String>,
         /// The least free disk, in GB, on the home's and the checkout's
@@ -324,7 +249,7 @@ pub enum LoopCmd {
     },
     /// Mark an open step wrong, with why: the loop halts (next emits no
     /// steps, gp_run runs none, the runner starts no worker) until a change
-    /// to the tool that names the objection's id lands through gp tool gate.
+    /// to the tool that names the objection's id lands as a commit.
     /// The page's WRONG does the same. Only the person runs this.
     Wrong {
         /// The step's id, from gp loop steps or next.
@@ -334,9 +259,8 @@ pub enum LoopCmd {
         why: String,
     },
     /// Clear objection ID once a commit on the tool's branch adds a line
-    /// naming it (a test that pins the rule change). The tool gate does this
-    /// itself for each patch it lands; this is for one that landed another
-    /// way or before. Run in the gameprinter checkout. Only the person runs
+    /// naming it (a test that pins the rule change). Run in the
+    /// gameprinter checkout. Only the person runs
     /// this.
     Resume {
         /// The objection's id (w and 12 hex digits), from gp loop steps.
@@ -485,10 +409,10 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
         )
     };
     let limits = if s.in_progress.trim().is_empty() {
-        format!("{limits}\nin progress: no branch; the tool gate lands on main")
+        format!("{limits}\nin progress: no branch; tools workers start from main")
     } else {
         format!(
-            "{limits}\nin progress: {}; the tool gate lands there and gp loop train merges it into main once nothing is in flight",
+            "{limits}\nin progress: {}; tools workers start from it, and it goes into main by a merge",
             s.in_progress.trim()
         )
     };
@@ -873,55 +797,6 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             Ok(Outcome::ok(v, text))
         }
         LoopCmd::Hook { event } => crate::loop_hook::run(*event, paths),
-        LoopCmd::HandIn {
-            game,
-            row,
-            patch,
-            message,
-            removes_test,
-        } => {
-            let v = crate::loop_train::hand_in_checked(
-                paths,
-                game,
-                row,
-                patch,
-                message,
-                removes_test,
-                &mut crate::loop_train::hand_in_compile,
-            )?;
-            let text = format!(
-                "{game}/{row} handed in to the train ({}); the row is in line until gp loop train gates it.",
-                v["id"].as_str().unwrap_or("")
-            );
-            Ok(Outcome::ok(v, text))
-        }
-        LoopCmd::HandOut {
-            game,
-            row,
-            replaced_by,
-            why,
-        } => {
-            let v = crate::loop_train::hand_out(
-                paths,
-                game,
-                row,
-                replaced_by.as_deref(),
-                why.as_deref(),
-            )?;
-            let text = format!(
-                "{game}/{row}'s hand-in ({}) is off the train, filed under {}; the row is parked: {}.",
-                v["id"].as_str().unwrap_or(""),
-                v["filed"].as_str().unwrap_or(""),
-                v["parked"].as_str().unwrap_or("")
-            );
-            Ok(Outcome::ok(v, text))
-        }
-        LoopCmd::Train {
-            dry_run,
-            no_check_web,
-            repo,
-            only,
-        } => crate::loop_train::run_train(paths, repo.as_deref(), *dry_run, !*no_check_web, only),
         LoopCmd::Steps => {
             let v = steps_json(paths, None);
             let text = steps_text(&v);
@@ -1359,7 +1234,7 @@ fn published_pages_problem(link: &std::path::Path) -> Option<String> {
         return None;
     }
     Some(format!(
-        "The published gp {name} has no {} in {}, so gp serve on it has no page of its own (no editor at /). The tool gate's next landing that changes more than words builds the editor and publishes them (a words-only landing publishes nothing); to publish them now, run `just publish` in a clean checkout of main.",
+        "The published gp {name} has no {} in {}, so gp serve on it has no page of its own (no editor at /). To publish them, run `just publish` in a clean checkout of main.",
         missing.join(" and "),
         dir.display()
     ))
@@ -1401,7 +1276,7 @@ fn published_against(
                 return Some(Ok(line));
             }
             return Some(Err(format!(
-                "The published gp {short} is of a commit {branch} doesn't hold (a history rebased under it?), so gp serve serves a page {branch} ({at}) may no longer have. The tool gate's next landing on {branch} moves the link; to move it now, run `just publish` in a clean checkout of {branch}."
+                "The published gp {short} is of a commit {branch} doesn't hold (a history rebased under it?), so gp serve serves a page {branch} ({at}) may no longer have. To move the link, run `just publish` in a clean checkout of {branch}."
             )));
         };
         let landed = &same[..12];
@@ -1417,15 +1292,27 @@ fn published_against(
     }
     let n = git(&["rev-list", "--count", &format!("{base}..{tip}")])?;
     let files = git(&["diff", "--name-only", &base, &tip])?;
-    Some(Ok(if crate::tool_gate::docs_only(&files) {
+    Some(Ok(if docs_only(&files) {
         format!(
             "The published gp {short} {is} {n} commit(s) behind its tip {at} by words alone (a words-only landing publishes nothing)"
         )
     } else {
         format!(
-            "The published gp {short} {is} {n} commit(s) behind its tip {at}, which change more than words (landed by hand, or a release's version): the tool gate's next landing publishes them, or `just publish` in a clean checkout of {branch}"
+            "The published gp {short} {is} {n} commit(s) behind its tip {at}, which change more than words (landed by hand, or a release's version): `just publish` in a clean checkout of {branch} publishes them"
         )
     }))
+}
+
+/// Changed files `files` (one a line) are words alone: every one is
+/// Markdown or a page of the docs site. CLI.md is generated from gp's
+/// commands, so a change to it is not words alone.
+pub(crate) fn docs_only(files: &str) -> bool {
+    files.lines().all(|f| {
+        f != "CLI.md"
+            && (f.ends_with(".md")
+                || f.starts_with("site/src/content/")
+                || f.starts_with("site/public/"))
+    })
 }
 
 /// Where the published `commit`, which `branch` (at `tip`) doesn't hold,
@@ -1460,7 +1347,7 @@ fn on_a_branch_of_its_own(
     let own = git(&["rev-list", "--count", &format!("{tip}..{commit}")])?;
     let past = git(&["rev-list", "--count", &format!("{commit}..{tip}")])?;
     Some(format!(
-        "The published gp {commit} is of {on}, a branch {own} commit(s) past {branch}'s {} that {branch} doesn't hold yet (published from a checkout on it); {branch} is {past} commit(s) past where they part, at {}. The tool gate's next landing on {branch} moves the link onto {branch}, without {on}'s commits",
+        "The published gp {commit} is of {on}, a branch {own} commit(s) past {branch}'s {} that {branch} doesn't hold yet (published from a checkout on it); {branch} is {past} commit(s) past where they part, at {}. The next publish from {branch} moves the link onto {branch}, without {on}'s commits",
         &fork[..fork.len().min(12)],
         &tip[..tip.len().min(12)],
     ))
@@ -1969,7 +1856,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         }
     }
     // The published gp against main's tip, in the checkout gp was built
-    // from (the tool gate's tree, which shares the repo's branches).
+    // from (it shares the repo's branches).
     if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {
         match published_against(&home.join("bin").join("gp"), &repo, "main") {
             Some(Ok(l)) => ok(&mut lines, l),
@@ -2266,9 +2153,6 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         Ok(l) => ok(&mut lines, l),
         Err(l) => bad(&mut lines, &mut problems, l),
     }
-    // The hand-ins waiting for the train, and how many still applied on
-    // the tip when the last landing tried them (crate::loop_train::sweep).
-    ok(&mut lines, crate::loop_train::health_line(home));
     // The in-progress branch of gameprinter, and a landing on main while
     // it is set (crate::in_progress).
     let tool_repo = crate::repo::built().filter(|r| r.join(".git").exists());
@@ -2277,8 +2161,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         Some(Err(l)) => bad(&mut lines, &mut problems, l),
         None => {}
     }
-    // The gates' locks (the model gate's and the tool gate's): who holds
-    // each, and a holder that logs no step or names no pid
+    // The model gate's lock: who holds it, and a holder that logs no step or names no pid
     // (gate-lock-orphan) is a problem.
     if let Some(g) = crate::gate::gate_home(None).ok().as_deref() {
         for lane in crate::gate_hold::Lane::ALL {
@@ -2388,11 +2271,6 @@ pub(crate) fn runner_takes(
     let Some(r) = r else {
         return format!("won't take it: {game} has no row {row}");
     };
-    let train = if crate::steps::for_the_train(&r) {
-        " It is marked for the train: its worker builds it whole and hands it in (gp loop hand-in), and gp loop train gates it with the others."
-    } else {
-        ""
-    };
     if let Err(why) = crate::steps::row_open(
         &s,
         game,
@@ -2400,11 +2278,11 @@ pub(crate) fn runner_takes(
         || crate::steps::talk_of(paths, game, row).0,
         || crate::mechanic::session::card_in_play(&paths.home, game, row),
     ) {
-        return format!("won't take it: {why}.{train}");
+        return format!("won't take it: {why}.");
     }
     if let Some(h) = crate::wrong::halt(home) {
         return format!(
-            "won't take it: the loop is halted ({}).{train}",
+            "won't take it: the loop is halted ({}).",
             crate::wrong::halted_json(&h)["says"].as_str().unwrap_or("")
         );
     }
@@ -2418,7 +2296,7 @@ pub(crate) fn runner_takes(
         .any(|st| st["touches"].as_array().is_some_and(|t| t.contains(&touch)))
     {
         return format!(
-            "won't take it now: an open step of the game's engine touches what it claims, so the row's step waits for it (gp loop steps).{train}"
+            "won't take it now: an open step of the game's engine touches what it claims, so the row's step waits for it (gp loop steps)."
         );
     }
     let workers = gp_mcp::steps::workers(home);
@@ -2448,7 +2326,7 @@ pub(crate) fn runner_takes(
         Some(Standing::Not(why)) => format!("won't take it now: {why}"),
         None => "won't take it: its step isn't the agent's".to_owned(),
     };
-    format!("{says}.{train}")
+    format!("{says}.")
 }
 
 /// How long an open quest-log item may stand with no worker holding it
@@ -2541,13 +2419,8 @@ pub(crate) fn open_unheld(
             .as_str()
             .filter(|t| !t.is_empty())
             .unwrap_or("open");
-        let train = if crate::steps::for_the_train(&s) {
-            " (marked for the train: its worker builds it and hands it in)"
-        } else {
-            ""
-        };
         out.problems.push(format!(
-            "{name} is {status}{train} and no worker has held it for {} min: {why}.",
+            "{name} is {status} and no worker has held it for {} min: {why}.",
             unheld / 60_000
         ));
     }
@@ -3782,72 +3655,6 @@ mod tests {
         assert!(failed_card_problem(&failed, now).is_some());
     }
 
-    /// The owner, 2026-11-29: a tools row filed next and marked for the
-    /// train, with no target, sat unrun for hours while health said IDLE.
-    /// The mark puts off only the gate: the runner's selection takes the
-    /// row like any next row, a row with no measure and no train mark
-    /// still gets none, and gp mechanic queue's line says which.
-    #[test]
-    fn a_train_marked_next_row_is_taken_by_the_runner() {
-        let t = tempfile::tempdir().unwrap();
-        let p = crate::test_paths(&t.path().join("home"));
-        let games = t.path().join("games");
-        std::fs::create_dir_all(games.join("hilltop")).unwrap();
-        std::fs::write(games.join("hilltop").join("package.toml"), "").unwrap();
-        let q = json!([
-            {"mechanic": "build-it", "status": "next", "repo": "tools",
-             "iterating": "for the train: build them all, gate them together at the end"},
-            {"mechanic": "no-measure", "status": "next", "repo": "tools"},
-            {"mechanic": "parked-one", "status": "in line", "repo": "tools"},
-        ]);
-        let f = crate::mechanic::session::queue_file(&p, "hilltop").unwrap();
-        crate::mechanic::session::write_queue(&f, q.as_array().unwrap()).unwrap();
-        let open = crate::steps::row_steps(&p, Some(&games));
-        let r = gp_mcp::steps::Runner {
-            on: true,
-            max_workers: 2,
-            fail_tries: 0,
-            measure_required: true,
-            // runner_takes asks held_now, which reads the machine's real
-            // load against these saved settings: a ceiling no load reaches
-            // keeps a busy machine (a full tool gate run) from holding the
-            // runner (train-row-test-fails-under-load).
-            max_load: f64::MAX,
-            ..gp_mcp::steps::Runner::default()
-        };
-        let none = std::collections::BTreeSet::new();
-        let st = crate::serve::runner::standing(&open, || None, Vec::new, &r, &[], &none, 1);
-        let of = |row: &str| {
-            st.iter()
-                .find(|(s, _)| s["touches"][0] == json!(format!("row:hilltop/{row}")))
-                .map(|(_, x)| x.clone())
-        };
-        use crate::serve::runner::Standing;
-        assert_eq!(of("build-it"), Some(Standing::Starts), "{st:?}");
-        assert!(
-            matches!(of("no-measure"), Some(Standing::Not(w)) if w.contains("what would measure it")),
-            "{st:?}"
-        );
-        assert_eq!(of("parked-one"), None, "a parked row isn't open");
-        // gp mechanic queue's line, by the same notion.
-        let mut s = gp_mcp::steps::settings(&p.home);
-        s.runner = r.clone();
-        gp_mcp::steps::save(&p.home, &s).unwrap();
-        let says = runner_takes(&p, Some(&games), "hilltop", "build-it");
-        assert!(says.starts_with("takes it on its next look"), "{says}");
-        assert!(says.contains("marked for the train"), "{says}");
-        let says = runner_takes(&p, Some(&games), "hilltop", "no-measure");
-        assert!(
-            says.starts_with("won't take it now: it has no target"),
-            "{says}"
-        );
-        let says = runner_takes(&p, Some(&games), "hilltop", "parked-one");
-        assert!(
-            says.starts_with("won't take it: its status is in line"),
-            "{says}"
-        );
-    }
-
     /// Health and the runner share one notion of open: an open card no
     /// worker has held for over ten minutes is a PROBLEM naming it and
     /// why; a newer one is open but no problem yet; one a live worker
@@ -3858,8 +3665,7 @@ mod tests {
         let step = |since: u64| {
             json!({"id": "s0000000000a1", "journey": "quest log", "who": "agent",
                 "subject": "hilltop", "says": "Work on build-it.", "touches": ["row:hilltop/build-it"],
-                "status": "next", "since_ms": since, "no_measure": false,
-                "iterating": "for the train"})
+                "status": "next", "since_ms": since, "no_measure": false})
         };
         let r = gp_mcp::steps::Runner {
             on: true,
@@ -3875,14 +3681,13 @@ mod tests {
         assert_eq!(old.problems.len(), 1, "{:?}", old.problems);
         let p = &old.problems[0];
         assert!(
-            p.starts_with("hilltop/build-it is next (marked for the train")
+            p.starts_with("hilltop/build-it is next and no worker")
                 && p.contains("no worker has held it for 11 min"),
             "{p}"
         );
         // Held back by the runner's own reason: health says that reason.
         let mut no = step(now - OPEN_UNHELD_MS - 60_000);
         no["no_measure"] = json!(true);
-        no["iterating"] = Value::Null;
         let req = gp_mcp::steps::Runner {
             measure_required: true,
             ..r.clone()
@@ -3959,8 +3764,7 @@ mod tests {
         let step = |id: &str, row: &str| {
             json!({"id": id, "journey": "quest log", "who": "agent",
                 "subject": "hilltop", "says": "Work on it.", "touches": [format!("row:hilltop/{row}")],
-                "status": "next", "since_ms": now - 17 * 60_000, "no_measure": false,
-                "iterating": "for the train"})
+                "status": "next", "since_ms": now - 17 * 60_000, "no_measure": false})
         };
         let r = gp_mcp::steps::Runner {
             on: true,

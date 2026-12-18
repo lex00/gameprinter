@@ -5,9 +5,9 @@
 //!
 //! Why it exists. A release ships origin's main: `just release` dispatches
 //! the workflow from there, and on 2026-12-01 local main was 13 landings
-//! ahead of it. The tool gate lands in minutes by leaving the slow tests
-//! (`GP_SLOW_TESTS=1`) out and never runs `just check-web`, so both first
-//! failed on GitHub, after the push. And the release's own refusals (the
+//! ahead of it. A landing that left the slow tests (`GP_SLOW_TESTS=1`)
+//! out and never ran `just check-web` first failed on GitHub, after the
+//! push. And the release's own refusals (the
 //! commit's checks on GitHub are green, CHANGELOG.md has the version's
 //! section) run in the workflow's `cut` job, after every build, about 25
 //! minutes in: chant renders that order under `green: "forge-checks"` and
@@ -101,8 +101,7 @@ impl Check {
     }
 }
 
-/// What `just check` and `just check-web` need on PATH: the tool gate's
-/// list with cargo. `just check-web`'s page checks drive a pinned Chrome
+/// What `just check` and `just check-web` need on PATH. `just check-web`'s page checks drive a pinned Chrome
 /// Headless Shell, which scripts/inspector/fetch-browser.sh fetches once
 /// into $GP_HOME/work/chrome-headless-shell, so no browser is listed.
 const CHECK_NEEDS: &[&str] = &[
@@ -138,14 +137,14 @@ pub(crate) fn checks(label: &str) -> Vec<Check> {
         },
         Check {
             name: "check",
-            about: "just check as GitHub's check runs it: its tests with the slow ones (GP_SLOW_TESTS=1), which the tool gate leaves out",
+            about: "just check as GitHub's check runs it: its tests with the slow ones (GP_SLOW_TESTS=1)",
             how: argv(&["just", "check"]),
             needs: CHECK_NEEDS,
             after_push: false,
         },
         Check {
             name: "check-web",
-            about: "just check-web as GitHub's check-web runs it: the browser checks, which the tool gate never runs and the train runs only for page files",
+            about: "just check-web as GitHub's check-web runs it: the browser checks",
             how: argv(&["just", "check-web"]),
             needs: CHECK_NEEDS,
             after_push: false,
@@ -416,17 +415,12 @@ pub(crate) fn failure_words(said: &str) -> String {
 }
 
 /// A check's command in `top`, as GitHub's workflows run it: the slow
-/// tests on (`GP_SLOW_TESTS=1`, which check.yml sets), and nothing of a
-/// tool gate's left in the shell, since `just check` leaves its tests to
-/// a gate that `GP_GATE_RUNS_TESTS` and `GP_GATE_RUN` name and the
-/// preflight is the run that must not leave them out.
+/// tests on (`GP_SLOW_TESTS=1`, which check.yml sets).
 pub(crate) fn command_for(top: &Path, argv: &[String]) -> Command {
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..])
         .current_dir(top)
         .env("GP_SLOW_TESTS", "1")
-        .env_remove("GP_GATE_RUNS_TESTS")
-        .env_remove("GP_GATE_RUN")
         .stdin(Stdio::null());
     c
 }
@@ -770,7 +764,7 @@ mod tests {
     /// (`just check-tests` and `just check-rust`, GitHub issue 117), the
     /// tests lane as shards 1/N to N/N, a job each, which together are
     /// the whole lane (GitHub issue 122;
-    /// tool_gate's the_shards_are_every_test_run_each_in_exactly_one), and
+    /// test-binaries.py's shards), and
     /// the justfile holds them to `just check`: the same first steps
     /// and the same two lanes, and no shard in `just check` itself. A push
     /// to main runs to its end, in a group of its own commit that nothing
@@ -924,8 +918,7 @@ mod tests {
             .collect();
         assert_eq!(after, ["origin", "cut-plan"]);
 
-        // The slow tests are on, and a gate's variables left in the shell
-        // don't make just check leave its tests out.
+        // The slow tests are on.
         let c = command_for(Path::new("/repo"), &argv("check"));
         let env = |k: &str| {
             c.get_envs()
@@ -933,8 +926,6 @@ mod tests {
                 .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
         assert_eq!(env("GP_SLOW_TESTS"), Some(Some("1".into())));
-        assert_eq!(env("GP_GATE_RUNS_TESTS"), Some(None));
-        assert_eq!(env("GP_GATE_RUN"), Some(None));
         assert_eq!(c.get_program(), "just");
         assert_eq!(c.get_current_dir(), Some(Path::new("/repo")));
     }

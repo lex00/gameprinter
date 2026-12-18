@@ -1,6 +1,6 @@
 //! The published gp: `$GP_HOME/bin/gp`, a link to `$GP_HOME/bin/gp-<commit>`,
-//! which the tool gate moves as it lands patches (docs/gate.md, "Published
-//! builds"), and `gp self path`, which names the file behind the link.
+//! which `gp self publish` moves (docs/gate.md, "Published builds"), and
+//! `gp self path`, which names the file behind the link.
 //! A publish never goes backwards, and each one that takes the link is a
 //! line of `$GP_HOME/bin/published.jsonl` (docs/loop.md, "One line
 //! publishes gp").
@@ -22,14 +22,14 @@ const KEEP: usize = 8;
 #[derive(Subcommand)]
 pub enum SelfCmd {
     /// Print the newest published build: the file $GP_HOME/bin/gp points
-    /// at, which the tool gate keeps at the newest commit it built gp for.
-    /// A worker that isn't changing Rust runs this build instead of
+    /// at, the newest commit gp was published for. A worker that isn't changing Rust runs this build instead of
     /// building gp. Exits 1 when none is published yet.
     Path,
     /// Publish this binary as the build of the commit checked out here, as
-    /// the tool gate does after a landing. For a first setup, before any
-    /// gate has run: `just publish`. Refuses a tree with uncommitted changes,
-    /// and a commit that doesn't contain the published one.
+    /// a change to gp is published once it lands (docs/gate.md, "A commit
+    /// lands it"). `just publish` builds and publishes in one. Refuses a
+    /// tree with uncommitted changes, and a commit that doesn't contain the
+    /// published one.
     Publish,
     /// Write the command list, CLI.md, from the commands gp has. With
     /// --check, fail if the file differs.
@@ -136,7 +136,7 @@ fn self_path(paths: &Paths) -> Result<Outcome> {
     let link = paths.home.join("bin").join("gp");
     let real = fs::canonicalize(&link).with_context(|| {
         format!(
-            "no build is published at {}: the tool gate publishes one when it lands, or run `just publish`",
+            "no build is published at {}: run `just publish`, or `gp self publish` from a build",
             link.display()
         )
     });
@@ -404,51 +404,9 @@ pub(crate) fn builds_after(home: &Path, build: &Path) -> Option<usize> {
 }
 
 /// The page's own files a published gp serves, from the tree it was
-/// built in. They are copied beside the build because that tree is the
-/// tool gate's, which holds every patch it tries, landed or not.
+/// built in. They are copied beside the build so the page changes only
+/// when gp is published, whatever that tree holds after.
 pub(crate) const PAGES: [&str; 2] = ["mechanic", "editor/dist"];
-
-/// The file in a built editor/dist naming the editor sources it was built
-/// from: git's hash of editor/ (its sources and its lock; dist and
-/// node_modules are ignored, so they aren't in it). Inside dist, which
-/// git ignores, so the gate's `git clean -fd` keeps it with the build.
-const EDITOR_BUILT_FROM: &str = "editor/dist/.built-from";
-
-/// Makes sure `tree`'s editor/dist is the build of its editor/ as it is at
-/// `source` (git's hash of the folder): a dist whose [`EDITOR_BUILT_FROM`]
-/// names `source` is kept; else `build` runs on editor/ (the justfile's
-/// `editor` recipe's npm ci and vite build), which must leave
-/// editor/dist/index.html, and the new dist is marked with `source`.
-/// The line saying which, or None when `tree` has no editor
-/// (editor/package.json).
-pub(crate) fn ensure_editor(
-    tree: &Path,
-    source: &str,
-    build: impl FnOnce(&Path) -> std::result::Result<(), String>,
-) -> std::result::Result<Option<String>, String> {
-    let editor = tree.join("editor");
-    if !editor.join("package.json").is_file() {
-        return Ok(None);
-    }
-    let mark = tree.join(EDITOR_BUILT_FROM);
-    let index = tree.join("editor/dist/index.html");
-    let short = &source[..source.len().min(12)];
-    if index.is_file() && fs::read_to_string(&mark).is_ok_and(|s| s.trim() == source) {
-        return Ok(Some(format!(
-            "the editor's build kept: editor/dist is built from these sources ({short})"
-        )));
-    }
-    // A build that stops half way leaves no mark, so the next one builds.
-    let _ = fs::remove_file(&mark);
-    build(&editor)?;
-    if !index.is_file() {
-        return Err(format!("the editor's build left no {}", index.display()));
-    }
-    fs::write(&mark, format!("{source}\n")).map_err(|e| format!("{}: {e}", mark.display()))?;
-    Ok(Some(format!(
-        "the editor built into editor/dist from its sources ({short})"
-    )))
-}
 
 /// The player modules the page plays with, as scripts/web/build-play.sh
 /// builds them into [`PLAY_WEB`]: the NES player, the arcade player (an
@@ -990,46 +948,6 @@ mod tests {
         assert!(!other.exists(), "one nothing runs goes");
         assert!(!bin.join(format!("gp-{:012}", 0)).exists());
         assert!(bin.join(format!("gp-{:012}", 11)).is_file());
-    }
-
-    /// A tree with the editor's sources and no editor/dist (the tool
-    /// gate's new tree) has it built; the build is kept while editor/'s
-    /// sources stay, built again when they change, and a build that fails
-    /// or leaves no index.html says so and is built again next time.
-    #[test]
-    fn a_tree_with_no_dist_has_its_editor_built_and_kept_while_its_sources_stay() {
-        let dir = tempfile::tempdir().unwrap();
-        let tree = dir.path();
-        let builds = std::cell::Cell::new(0);
-        let vite = |editor: &Path| -> std::result::Result<(), String> {
-            builds.set(builds.get() + 1);
-            fs::create_dir_all(editor.join("dist")).unwrap();
-            fs::write(editor.join("dist/index.html"), "editor").unwrap();
-            Ok(())
-        };
-        // No editor at all: nothing to build.
-        assert_eq!(ensure_editor(tree, "a1", vite), Ok(None));
-        assert_eq!(builds.get(), 0);
-
-        fs::create_dir_all(tree.join("editor")).unwrap();
-        fs::write(tree.join("editor/package.json"), "{}").unwrap();
-        let said = ensure_editor(tree, "a1", vite).unwrap().unwrap();
-        assert!(said.contains("built"), "{said}");
-        assert_eq!(builds.get(), 1);
-        assert!(tree.join("editor/dist/index.html").is_file());
-        let said = ensure_editor(tree, "a1", vite).unwrap().unwrap();
-        assert!(said.contains("kept"), "{said}");
-        assert_eq!(builds.get(), 1, "the same sources build nothing");
-        ensure_editor(tree, "b2", vite).unwrap();
-        assert_eq!(builds.get(), 2, "changed sources build again");
-
-        let failed = ensure_editor(tree, "c3", |_| Err("npm ci failed".into()));
-        assert_eq!(failed, Err("npm ci failed".into()));
-        ensure_editor(tree, "c3", vite).unwrap();
-        assert_eq!(builds.get(), 3, "after a failed build the next one builds");
-        fs::remove_dir_all(tree.join("editor/dist")).unwrap();
-        let empty = ensure_editor(tree, "d4", |_| Ok(()));
-        assert!(empty.unwrap_err().contains("index.html"));
     }
 
     /// Publishing is all or nothing: a tree with mechanic/ and the editor's

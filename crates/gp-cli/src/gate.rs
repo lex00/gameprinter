@@ -13,8 +13,7 @@
 //! On a working copy with no git of its own (a folder from `gp game fetch`)
 //! the gate keeps a private git of it in its home (`gate_copy`): the edits
 //! since the last landed commit are the patch, and a landing is a commit
-//! there. A tool patch is the other half (`tool_gate`), and shares the
-//! apply, hook, tree and landing code here.
+//! there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -284,7 +283,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// The gp file this gate runs, its links followed, found once: every gp
-/// the gate starts is this one, so a gate running while the tool gate
+/// the gate starts is this one, so a gate running while `gp self publish`
 /// publishes a new gp (moving `$GP_HOME/bin/gp`) finishes on the gp it
 /// started on. A published build is kept for the next eight publishes.
 pub(crate) fn this_gp() -> Result<PathBuf> {
@@ -386,8 +385,8 @@ pub(crate) fn reran_lines(v: &Value, side: &str) -> Vec<String> {
 /// How many scoring passes this gate made (each a `score NAME` step).
 static SCORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The model gate's steps: one JSON line per step, as the tool gate's
-/// (`<gate home>/tool/steps.jsonl`). Its watch and gp loop health read it.
+/// The model gate's steps: one JSON line per step, as the deleted tool
+/// gate's (`<gate home>/tool/steps.jsonl`, kept as history). Its watch and gp loop health read it.
 pub(crate) fn steps_file(home: &Path) -> PathBuf {
     home.join("steps.jsonl")
 }
@@ -458,7 +457,7 @@ fn rows_of(v: &Value) -> Option<Rows> {
 
 /// A dry run's pass, kept so the gate after the person's YES lands it
 /// without scoring again (row workers-start-from-a-warm-build, the model
-/// gate's counterpart of the tool gate's checks-run-once): the same patch
+/// gate's counterpart of the old tool gate's checks-run-once): the same patch
 /// (its bytes, message and author, its --removes and --replaces), for the
 /// same game and branch, passed on the same tip with the same gp and game
 /// kit. Its commit stays in the repo's objects, on top of the tip, so
@@ -1321,10 +1320,6 @@ impl std::fmt::Display for NotThePatch {
 
 impl std::error::Error for NotThePatch {}
 
-/// The phases of a FAIL whose cause is outside the patch: `ready` (it
-/// can't land now: [`can_land`]), `checkout`, `land` and `tip`.
-pub(crate) const NOT_THE_PATCH: &[&str] = &["ready", "checkout", "land", "tip"];
-
 /// A gate's FAIL for a cause outside its patch, as its outcome.
 pub(crate) fn not_the_patch_outcome(n: &NotThePatch) -> Outcome {
     let line = format!("FAIL ({}): {}", n.phase, n.why);
@@ -1729,32 +1724,6 @@ fn merged_how(unmerged: &str) -> String {
 /// tool repo's CLI.md (`gp self docs`).
 pub(crate) fn generated_file(f: &str) -> bool {
     f == "CLI.md"
-}
-
-/// Writes CLI.md in a tool tree with `gp`, the build of that tree, after a
-/// merge took the tip's side of it. Returns whether it changed; a tree with
-/// no CLI.md has nothing to write. What it writes is staged.
-pub(crate) fn regenerate(tree: &Path, gp: &Path) -> Result<bool> {
-    if !tree.join("CLI.md").is_file() {
-        return Ok(false);
-    }
-    let o = Command::new(gp)
-        .current_dir(tree)
-        .args(["self", "docs", "CLI.md"])
-        .output()
-        .with_context(|| format!("running {}", gp.display()))?;
-    if !o.status.success() {
-        bail!(
-            "gp self docs fails: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        );
-    }
-    git(tree, &["add", "--", "CLI.md"])?;
-    Ok(git(
-        tree,
-        &["diff", "--cached", "--quiet", "HEAD", "--", "CLI.md"],
-    )
-    .is_err())
 }
 
 /// After a three-way merge that conflicts: each conflicted file with a rule
@@ -3558,7 +3527,7 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
         let rel = game.strip_prefix(&repo)?.to_owned();
         let onto = onto_branch(a.onto.as_deref(), &repo, a.score_only)?;
         // A score-only run reads the checkout as it stands: it's made by
-        // the tool gate for this one job and never changes.
+        // its caller for this one job and never changes.
         let tree = if a.score_only {
             repo.clone()
         } else {
@@ -3811,22 +3780,10 @@ pub(crate) fn run(a: &GateArgs, paths: &Paths) -> Result<Outcome> {
         outcomes.iter().all(|o| o.exit == 0),
         record,
     );
-    // Something landed: the games' hand-ins waiting for the train are
-    // tried on the new tip (stale-hand-ins-go-back-on-landing).
-    let swept = match outcomes.iter().find_map(|o| o.json["landed"].as_str()) {
-        Some(commit) if !a.dry_run && c.copy.is_none() => {
-            crate::loop_train::sweep(&paths.home, &c.repo, &c.onto, "games", commit)
-        }
-        _ => Vec::new(),
-    };
     let outcomes: Vec<Outcome> = outcomes
         .into_iter()
         .map(|mut o| {
             o.json["counts"] = json!({"scores": scores, "patches": items.len()});
-            if !swept.is_empty() && o.json["landed"].is_string() {
-                o.text = format!("{}\n{}", o.text, swept.join("\n"));
-                o.json["hand_ins"] = json!(swept);
-            }
             o
         })
         .collect();
@@ -4707,7 +4664,7 @@ mod theme_tests {
 }
 
 /// The old gate's tests (game-printer's gate.rs), for what the game gate
-/// and the tool gate keep of it: the no-regression rule and its failure
+/// keeps of it: the no-regression rule and its failure
 /// line, the picture rule, lanes, batches settled by halves, and three-way
 /// merges with their rules for generated, append-only and canonical files.
 #[cfg(test)]
@@ -5916,7 +5873,7 @@ mod tests {
     }
 
     /// Two patches that each change CLI.md conflict there; the merge takes
-    /// the tip's side, which the tool gate writes again with the merged gp.
+    /// the tip's side, which is written again from the merged sources.
     #[test]
     fn a_conflict_in_a_generated_file_is_no_conflict() {
         let (t, _) = repo_with_patch();
@@ -6069,26 +6026,9 @@ mod tests {
         assert_eq!(held_line("a/made-from.txt", "placed x y"), "placed x y");
     }
 
-    /// CLI.md is written again with the tree's gp and staged; a second
-    /// time there is nothing to write.
+    /// CLI.md is the file gp writes of itself.
     #[test]
-    fn the_generated_files_are_written_again_with_the_trees_gp() {
-        let (t, _) = repo_with_patch();
-        let d = t.path();
-        let g = |args: &[&str]| git(d, args).unwrap();
-        fs::write(d.join("CLI.md"), "cli\n").unwrap();
-        g(&["add", "."]);
-        g(&["commit", "-q", "-m", "patch one"]);
-        // A gp whose commands are a and b, as the merged code has them.
-        let bin = tempfile::tempdir().unwrap();
-        let gp = bin.path().join("gp");
-        fs::write(&gp, "#!/bin/sh\nprintf 'a\\nb\\n' > \"$3\"\n").unwrap();
-        gp_mcp::proc::make_executable(&gp).unwrap();
-        assert!(regenerate(d, &gp).unwrap());
-        assert_eq!(fs::read_to_string(d.join("CLI.md")).unwrap(), "a\nb\n");
-        assert_eq!(g(&["diff", "--cached", "--name-only"]), "CLI.md");
-        g(&["commit", "-q", "-m", "written"]);
-        assert!(!regenerate(d, &gp).unwrap());
+    fn cli_md_is_a_generated_file() {
         assert!(generated_file("CLI.md"));
         assert!(!generated_file("docs/gate.md"));
     }

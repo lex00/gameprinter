@@ -1,9 +1,7 @@
-//! The gates' queues (docs/gate.md, "Batches"): the game gate's, and the
-//! tool gate's, whose tickets batch only with each other. Gates of one kind
-//! on one home run one at a time, holding their kind's lock
-//! (crate::gate_hold::Lane: `gate.lock`, `tool.lock`). A gate that waits
-//! leaves a ticket in its kind's `queue/` (the home's for the model gate,
-//! `tool/queue/` for the tool gate): what it asks and a copy of its patch.
+//! The game gate's queue (docs/gate.md, "Batches"). Gates on one home run
+//! one at a time, holding the lock (crate::gate_hold::Lane: `gate.lock`).
+//! A gate that waits leaves a ticket in the home's `queue/`: what it asks
+//! and a copy of its patch.
 //! The gate whose
 //! turn comes takes the waiting tickets that agree with it on the repo, the
 //! game, the branch and the run into its batch (a `.claim` with its pid),
@@ -244,8 +242,8 @@ impl Ticket {
         // first to the lock used to start alone, with the rest each scoring
         // the corpus again behind it. So a gate waits for the others before
         // it takes its batch, but only while one may still be coming
-        // ([`Ticket::gather`]): it waited 8 s every time, and 3 s more in
-        // the tool gate, with nothing in the queue and nothing on its way
+        // ([`Ticket::gather`]): it waited 8 s every time, with nothing in
+        // the queue and nothing on its way
         // (GitHub issue 117). GP_GATE_GATHER_MS sets the longest wait; a
         // test waits for nothing.
         let most = std::env::var("GP_GATE_GATHER_MS")
@@ -272,12 +270,6 @@ impl Ticket {
             }
         }
         out
-    }
-
-    /// Gives back the claimed ticket `name` with no outcome: its own gate
-    /// runs its patch itself when its turn comes.
-    pub(crate) fn release(&self, name: &str) {
-        let _ = fs::remove_file(side(&self.queue, name, "claim"));
     }
 
     /// Writes `o` as the outcome of the claimed ticket `name`.
@@ -777,9 +769,7 @@ mod tests {
     }
 
     /// The gate's own wait is the one above with the real clock and the
-    /// real sleep, 2 s of quiet and 8 s at most, and the tool gate has no
-    /// wait of its own before its batch: its 3 s for the gates started with
-    /// it is the quiet time here.
+    /// real sleep, 2 s of quiet and 8 s at most.
     #[test]
     fn the_gates_wait_for_a_batch_only_in_claim() {
         let src = include_str!("gate_queue.rs");
@@ -790,14 +780,6 @@ mod tests {
         assert_eq!(
             (QUIET, GATHER),
             (Duration::from_secs(2), Duration::from_secs(8))
-        );
-        let tool = include_str!("tool_gate.rs");
-        let run = &tool[tool.find("\npub(crate) fn run(a: &ToolGateArgs").unwrap()..];
-        let run = &run[..run.find("\n}\n").unwrap()];
-        assert!(run.contains(".claim()"));
-        assert!(
-            !run.contains("sleep("),
-            "the tool gate sleeps on its way to its batch"
         );
     }
 
@@ -871,13 +853,5 @@ mod tests {
         drop(same);
         assert!(!side(&q, &name, "json").exists() && !side(&q, &name, "patch").exists());
         drop((game, branch, run));
-
-        // A claim given back can be taken again.
-        let again = Ticket::enter(home, req(home, "mosshop", "main", "gate"), &patch).unwrap();
-        let taken = me.claim();
-        assert_eq!(taken.len(), 1);
-        me.release(&taken[0].0);
-        assert_eq!(me.claim().len(), 1);
-        drop(again);
     }
 }

@@ -163,7 +163,7 @@ game-printer also credited a tell when its clip got better after it (`resolved` 
 5. Adds the ROADMAP line at the top of the Decided list and a row to docs/model.md's "Changes", removes the notes, and commits.
 6. Runs `gp model check` on every game of the games checkout and exits 1 if one fails.
 
-It never merges into main or scores: the tool gate lands the branch (docs/gate.md). `--check` runs `just check` on the branch at the end (game-printer's ran its scripts/merge-check.sh, which gameprinter doesn't have).
+It never merges into main or scores: the branch lands by a merge (docs/gate.md, "A commit lands it"). `--check` runs `just check` on the branch at the end (game-printer's ran its scripts/merge-check.sh, which gameprinter doesn't have).
 
 ## Loop efficiency
 

@@ -557,10 +557,6 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             if loop_state::settings(&ctx.paths.home).runner.on {
                 run_yeses(&ctx);
                 run_confirms(&ctx);
-                // The queue built, the train's dry run goes on the page as
-                // one card; its YES runs the train as the yeses above do
-                // (runner-raises-the-train-card).
-                train_card(&ctx);
             }
             // Clip keeping waits for the move; the new build takes it up.
             if !super::reload::draining()
@@ -581,25 +577,6 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
     });
 }
 
-/// The train's card (serve/train_card.rs): raised from a dry run once
-/// hand-ins wait and no train row is open or held by a live worker.
-fn train_card(ctx: &Arc<Ctx>) {
-    let tools = tools_checkout(&ctx.repo);
-    super::train_card::look(&ctx.paths.home, &ctx.games, &tools, || {
-        let v = crate::loop_cmd::steps_json(&ctx.paths, Some(&ctx.games));
-        let open = v["open"].as_array().cloned().unwrap_or_default();
-        let live = running_ids();
-        let held: Vec<Value> = loop_state::workers(&ctx.paths.home)
-            .into_iter()
-            .filter(|w| {
-                w["step"]["id"].as_str().is_some_and(|id| live.contains(id)) || loop_state::holds(w)
-            })
-            .map(|w| w["step"].clone())
-            .collect();
-        super::train_card::building(&open, &held)
-    });
-}
-
 /// The person's yeses, run by the runner itself: each yes on an ask not
 /// yet used runs that exact call once (`gp --json COMMAND ARGV`), in a
 /// thread of its own, and its ask records running, then landed, passed
@@ -608,31 +585,6 @@ fn train_card(ctx: &Arc<Ctx>) {
 fn run_yeses(ctx: &Arc<Ctx>) {
     let home = ctx.paths.home.clone();
     let now = gp_mcp::asks::now_ms();
-    // A worker's card for a change to gp itself is answered by the gate:
-    // its landing run checks the patch, and a patch that fails lands
-    // nothing (Runner::land_tools).
-    if gp_mcp::steps::settings(&home).runner.land_tools {
-        for a in gp_mcp::asks::all(&home) {
-            if gp_mcp::asks::is_open(&a, now)
-                && a["command"] == json!("tool gate")
-                && a["step"].as_str().is_some_and(|s| !s.is_empty())
-                && let Some(id) = a["id"].as_str()
-            {
-                // A patch that takes a test out of the checks, or changes
-                // what steers later workers, is the person's to answer
-                // (issue 51): its card stays open, with why on it.
-                if let Some(why) = tool_card_is_the_persons(&home, &a) {
-                    if a["waits_for_person"].is_null() {
-                        let _ = gp_mcp::asks::mark(&home, id, "waits_for_person", json!(why));
-                    }
-                    continue;
-                }
-                if gp_mcp::asks::answer(&home, id, gp_mcp::asks::Answer::Yes).is_ok() {
-                    let _ = gp_mcp::asks::mark(&home, id, "answered_by", json!("the gate"));
-                }
-            }
-        }
-    }
     // A worker's model fix that shows only inside clips, whose dry run
     // passed with nothing measured worse, lands with no question to the
     // person (cards-must-say-what-changes), and so does one whose dry run
@@ -719,12 +671,10 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 }
             }
             let _ran = Ran(id.clone());
-            // Gates all start at once (owner, yeses-land-together): those
-            // of a kind hold their lock in turn (model gates gate.lock,
-            // tool gates tool.lock, so a model gate and a tool gate run at
-            // once: gate_hold::Lane) and the one holding it takes the
-            // waiting ones of its kind into its batch (gate_queue), so
-            // several yeses land in one run of the checks. Any other yes
+            // Gates all start at once (owner, yeses-land-together): they
+            // hold the gate's lock in turn (gate_hold::Lane) and the one
+            // holding it takes the waiting ones into its batch
+            // (gate_queue), so several yeses land in one run of the checks. Any other yes
             // runs one at a time.
             // A corpus import that writes runs as `gp model gate --import`:
             // in a tree of its own, landing on main through the gate, never
@@ -751,24 +701,16 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             // A release waits up to an hour for its run on GitHub, and
             // holds no other yes back meanwhile.
             let words = call[..call.len().min(2)].join(" ");
-            // The train runs its gates for hours too, and they take the
-            // gates' own locks.
-            let _one = (!is_gate(&words)
-                && words != "tool release"
-                && words != super::train_card::COMMAND)
+            let _one = (!is_gate(&words) && words != "tool release")
                 .then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
             let mut args: Vec<String> = vec!["--json".into()];
             args.extend(call);
-            // The tool's own commands (gp tool gate) act on gameprinter's
+            // The tool's own commands (gp tool release) act on gameprinter's
             // checkout, found from the current folder; the rest on the games.
             let tool = a["command"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("tool "));
             let dir = if tool { &tools } else { &games };
-            if a["command"] == json!("tool gate") && !args.iter().any(|x| x == "--onto") {
-                args.push("--onto".into());
-                args.push("main".into());
-            }
             // Its output goes to files beside the ask, not pipes, so a run
             // that outlives this server still ends with its words kept, and
             // the next server reads them (gp_mcp::asks::end_dead_runs).
@@ -839,20 +781,6 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             let _ = fs::remove_file(&out_f);
             let _ = fs::remove_file(&err_f);
         });
-    }
-}
-
-/// Why tool gate card `a` is the person's to answer, not the gate's own
-/// (land_tools): its patch names a test it takes out of the checks
-/// (`--removes-test`), or changes a file that steers later workers, or
-/// can't be read to tell (crate::tool_guard). None for any other.
-fn tool_card_is_the_persons(home: &Path, a: &Value) -> Option<String> {
-    let removes = arg_values(a, "--removes-test");
-    match card_patch(home, a["game"].as_str().unwrap_or(""), a) {
-        Ok(p) => crate::tool_guard::needs_person(&String::from_utf8_lossy(&p), &removes),
-        Err(e) => Some(format!(
-            "its patch can't be read to see what it changes ({e})"
-        )),
     }
 }
 
@@ -2924,18 +2852,6 @@ pub(crate) fn standing(
             })
         });
     }
-    // While a train lands the tools' hand-ins no tools row gets a worker:
-    // a row the train sends back would get one at once, and that worker
-    // makes the train's own gate refuse the rest of its batch (GitHub
-    // issue 85). The wait ends with the train, so it is no problem.
-    for (s, st) in out.iter_mut().filter(|(_, st)| st.is_none()) {
-        if s["train_landing"] == json!(true) {
-            *st = Some(Standing::Resting(
-                "gp loop train is landing the tools' hand-ins; a worker takes it when the train ends"
-                    .into(),
-            ));
-        }
-    }
     if out.iter().any(|(_, st)| st.is_none())
         && let Some(why) = held()
     {
@@ -3426,17 +3342,6 @@ fn worktree(setup: &Setup, id: &str, games: bool) -> anyhow::Result<(PathBuf, St
     Ok((path, branch, !has_branch))
 }
 
-/// Starts the build folder `gp worker env` gives the worker in `wt` (on
-/// `branch`) as a clone of the tool gate's (crate::warm::start).
-fn warm_start(setup: &Setup, wt: &Path, branch: &str) -> Value {
-    let Ok(gate) = crate::gate::gate_home(None) else {
-        return json!({"warm": false, "why": "no gate home"});
-    };
-    let wt = fs::canonicalize(wt).unwrap_or_else(|_| wt.to_owned());
-    let dst = crate::worker::target_of(&crate::builds::target_root(&setup.home), Some(branch), &wt);
-    crate::warm::start(&gate, &dst, &wt)
-}
-
 /// One of a game's pending patches as a worker's tree took it: its card's
 /// id, row, what it changes, and why it was left out when it didn't apply.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3851,109 +3756,6 @@ fn kept_words(kept: &Value) -> String {
     format!("{lead} {rest}")
 }
 
-/// The files a patch changes, each by its last part, as a tools row's file
-/// claim names them (crate::steps::file_claims).
-fn patch_files(text: &str) -> BTreeSet<String> {
-    text.lines()
-        .filter_map(|l| l.strip_prefix("diff --git "))
-        .filter_map(|l| l.rsplit_once(" b/").map(|(_, b)| b))
-        .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
-        .collect()
-}
-
-/// The file claims of a step (`file:NAME`), by name.
-fn claimed_files(step: &Value) -> Vec<String> {
-    step["touches"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|t| t.strip_prefix("file:"))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// A tools row's worker's tree `wt` (its branch just made) with the train's
-/// tools hand-ins on it that change a file its step claims (`files`), in
-/// the order they came, each a commit of its own; the row's own hand-in is
-/// left out, and one that doesn't apply on what is below it is left out
-/// with why (row tools-rows-claim-their-files). The patches are kept in
-/// the worker's folder `dir`. Returns each hand-in as it was taken and the
-/// commit the worker's own change starts from, as [`stack_pending`] does
-/// for a game's cards.
-fn stack_hand_ins(
-    home: &Path,
-    wt: &Path,
-    dir: &Path,
-    (game, row): (&str, &str),
-    files: &[String],
-) -> anyhow::Result<(Vec<Pending>, String)> {
-    let mut out = Vec::new();
-    for h in crate::loop_train::pending(home) {
-        if h.repo != "tools" || (h.game == game && h.row == row) {
-            continue;
-        }
-        let Ok(text) = fs::read(&h.patch) else {
-            continue;
-        };
-        let changes = patch_files(&String::from_utf8_lossy(&text));
-        if !files.iter().any(|f| changes.contains(f)) {
-            continue;
-        }
-        let what = h.message.lines().next().unwrap_or("").trim().to_owned();
-        let msg = format!("hand-in {}: {what}", h.id);
-        let mut p = Pending {
-            id: h.id.clone(),
-            row: Some(h.row.clone()),
-            what,
-            skipped: None,
-        };
-        if let Err(e) = commit_patch(
-            wt,
-            &dir.join(format!("hand-in-{}.patch", h.id)),
-            &text,
-            &msg,
-        ) {
-            p.skipped = Some(format!(
-                "it doesn't apply on main with the hand-ins before it ({e})"
-            ));
-        }
-        out.push(p);
-    }
-    let base = git_in(wt, &["rev-parse", "HEAD"])?;
-    Ok((out, base))
-}
-
-/// The brief's words on the hand-ins a tools row's tree has.
-fn hand_in_words(files: &[String], pending: &[Pending], base: &str) -> String {
-    let (on, off): (Vec<&Pending>, Vec<&Pending>) =
-        pending.iter().partition(|p| p.skipped.is_none());
-    let name = |p: &Pending| {
-        format!(
-            "hand-in {} (row {}): {}",
-            p.id,
-            p.row.as_deref().unwrap_or("?"),
-            p.what
-        )
-    };
-    let mut b = Vec::new();
-    if !on.is_empty() {
-        b.push(format!(
-            "Your worktree is main plus the train's hand-ins that change the files this row claims ({}), applied in the order they came, each a commit on your branch: {}. Build on these, don't remake them. Make your patch with git diff {base} (a diff from main would carry them again) and hand it in: the train stacks the hand-ins in the order they came, so yours goes on after them.",
-            files.join(", "),
-            on.iter().map(|p| name(p)).collect::<Vec<_>>().join("; ")
-        ));
-    }
-    for p in off {
-        b.push(format!(
-            "Left out of your worktree: {}, since {}.",
-            name(p),
-            p.skipped.as_deref().unwrap_or("it didn't apply")
-        ));
-    }
-    b.join("\n")
-}
-
 /// A row with a target whose gap the pending patches on its tree `wt`
 /// already close (its line measured there meets it): set in line, waiting
 /// on the row of the newest such card (the gates land them in the order
@@ -4115,7 +3917,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         format!("Run gp commands that write, land or publish with the MCP tool gp_run only: from your shell they are refused. Reads may run in Bash as {gp} COMMAND ARGS, one command a call: no eval, no &&, no pipes. Before cargo in the worktree, run {gp} worker env loop-{id} --rust and set what it prints."),
         format!("Every gp_run call that writes, lands or publishes is this step: gp_run cites {id} for you and refuses any other step."),
         format!("python3 and cp are not yours to run bare: run them as {gp} worker confined -- python3 SCRIPT ARGS (or -- cp FROM TO), which lets them write only in your worktree and keeps them off the network. You read files in your worktree, the gameprinter and games checkouts and the home's work folders, nowhere else, and your shell has only the variables it was started with."),
-        "A change lands only through a gate: gp model gate for a game, gp tool gate for the tool. A landing waits for the person's yes on their page; ask and wait, never work around it.".to_owned(),
+        "A change to a game lands only through gp model gate, and its landing waits for the person's yes on their page; ask and wait, never work around it. A change to gameprinter lands as a commit on your branch (docs/gate.md, \"A commit lands it\").".to_owned(),
         "The step is the whole item: do what it needs now, as far as a card for the person's yes. If what is left is a landing, make the patch, dry-run it and raise the card in this step; never leave it to another step. Don't answer the person with an explanation in place of the work: when they say they don't understand, do the next thing and tell them in one line what is on their page.".to_owned(),
         "When the step is done, or you can't do it, stop with a short report: what you did, what you checked, and what is left.".to_owned(),
         limits_words(setup),
@@ -4126,7 +3928,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         b.push(String::new());
         b.extend([
             if step["repo"] == json!("tools") {
-                format!("The step is quest-log item {row} of {game}, and its work is in gameprinter itself: your worktree is of the gameprinter checkout. Land the change with gp tool gate --patch FILE -m MESSAGE. Check it once: build gp, run only the tests you added or changed (cargo test -p CRATE NAME), then git diff > a patch file and gp_run tool gate with patch FILE, message and dry_run. Don't run the whole test suite, just check or clippy yourself: the dry run runs them all, and its FAIL line names what failed (for fmt, the files to format). Its pass is kept, so the gate after the person's YES lands that same tree without checking it again while main hasn't moved. In gameprinter's code, comments and tests, cite a row by its name alone ({row}), never with the game ({game}/{row}), and name no ported game or any theme of one; a test uses a made-up game (rooftop, hilltop); a commit message may name them. The gate's first step after applying the patch is that name check (scripts/check/no-game-names.sh), and it fails on any such word.")
+                format!("The step is quest-log item {row} of {game}, and its work is in gameprinter itself: your worktree is of the gameprinter checkout. The change lands as a commit on your branch {branch} (docs/gate.md, \"A commit lands it\"): build gp, run the tests you added or changed and those of the code you touched (cargo test -p CRATE NAME), cargo clippy -p CRATE --all-targets -- -D warnings, cargo fmt, and scripts/check/no-game-names.sh, then git commit with a message that says what changes, why, and what you checked. Commit only on {branch}: never on main, and never push. The commit on your branch is the landing; the person's session merges it into main and publishes gp. Say the commit in your report and set the row in line with its note naming the commit. In gameprinter's code, comments and tests, cite a row by its name alone ({row}), never with the game ({game}/{row}), and name no ported game or any theme of one; a test uses a made-up game (rooftop, hilltop); a commit message may name them. The name check fails on any such word.")
             } else {
                 format!("The step is quest-log item {row} of {game}. Your worktree is of the games checkout: make the change there. A row about {game}'s own look (no theme named) is the port's fidelity work, not a theme: the model draws the original's pictures from the person's own ROM as it plays (gp needs their ROM file to run it), and the games repo holds no ROM bytes and no art copied from it, so making the model's screen match the original frame for frame is what an emulator does. A theme is new art of its own under {game}/themes/NAME, and only a row that names one is theme work.")
             },
@@ -4180,15 +3982,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if let Some((game, row)) = row_of(step).filter(|_| for_the_train(step)) {
-        // A row for the train (issue 58): its work is gated with the
-        // others' once the queue is built, so the worker builds it whole
-        // and hands it in in place of landing the measure.
-        b.push(String::new());
-        b.push(format!(
-            "This row is for the train (its iterating words say so): don't gate anything in this step, not its measure on its own either. Build the row's whole work with its measure in it (a test that passes once the work is in, no ignore left on it), run only the tests you added or changed (cargo test -p CRATE NAME), then run cargo clippy --workspace --all-targets -- -D warnings and cargo fmt (the train's first check: a patch that fails it comes back), then make the patch as the row's whole change from the tip: git add -A, then git diff --cached START > a patch file in your worktree, where START is the commit your worktree began on (HEAD, if you made no commit of your own; plain git diff leaves out what is staged or committed; on a second hand-in it would hold only your last edit, and gp loop hand-in refuses a patch that doesn't apply on the tip), and end with gp_run loop hand-in with game {game}, row {row}, patch FILE and message \"WHAT CHANGES. Expect: ... Checked: ...\" (removes_test NAME for a test it takes out on purpose). That sets the row in line, handed in; the person runs gp loop train once the queue is built, which gates every handed-in patch together, and a patch that doesn't apply or fails comes back to the row as next with why."
-        ));
-    } else if row_of(step).is_some()
+    if row_of(step).is_some()
         && step.get("target").is_none_or(Value::is_null)
         && !landed_tests.is_empty()
     {
@@ -4233,12 +4027,6 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
     }
     b.push(RECORD_CLOSE.to_owned());
     b.join("\n") + "\n"
-}
-
-/// Whether a row's step is for the train: its iterating words name it
-/// ("for the train", "gp loop train").
-fn for_the_train(step: &Value) -> bool {
-    crate::steps::for_the_train(step)
 }
 
 /// The game and row of a quest-log item's step (it touches `row:GAME/ROW`).
@@ -4693,13 +4481,6 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     rec["branch"] = json!(branch);
     let dir = files_dir(&setup.home, &id);
     fs::create_dir_all(&dir)?;
-    // A tools worker's build folder starts as a clone of the tool gate's
-    // warm build, so its first cargo build compiles only what it changes
-    // (crate::warm); where it can't, it starts empty and says why.
-    if fresh && !in_games && wt.join("crates").join("gp-cli").is_dir() {
-        rec["warm"] = warm_start(setup, &wt, &branch);
-        write(&setup.home, rec);
-    }
     // A game row's worker starts from main plus the game's pending
     // patches, so it builds on the fixes waiting on a card or in the
     // gate's queue instead of making them again; a row whose target they
@@ -4722,24 +4503,6 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
             Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
         }
     }
-    // A tools row's worker whose step claims files starts from main plus
-    // the train's hand-ins that change them: the row it waited for handed
-    // in, and its work is built on (crate::steps::file_claims).
-    let files = claimed_files(&step);
-    if fresh
-        && !in_games
-        && !files.is_empty()
-        && let Some((game, row)) = row_of(&step)
-    {
-        match stack_hand_ins(&setup.home, &wt, &dir, (&game, &row), &files) {
-            Ok((pending, base)) => {
-                rec["pending"] = json!(pending);
-                rec["base"] = json!(base);
-                write(&setup.home, rec);
-            }
-            Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
-        }
-    }
     // A row whose card the person answered KEEP IT AND FIX THIS: its
     // worker starts from the kept change, put on the tree after the
     // patches above, so it fixes what they wrote on top of it.
@@ -4756,7 +4519,7 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     let mut on_pending = if in_games {
         pending_words(&row_game, &pending, &base)
     } else {
-        hand_in_words(&files, &pending, &base)
+        String::new()
     };
     if rec["kept"].is_object() {
         if !on_pending.is_empty() {
@@ -7503,56 +7266,10 @@ mod tests {
         );
     }
 
-    /// Issue 51: the gate answers a worker's tool gate card itself, but
-    /// not one whose patch names a test it takes out, changes what steers
-    /// later workers, or can't be read.
-    #[test]
-    fn a_tool_card_that_steers_workers_or_removes_a_test_is_the_persons() {
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path().join("home");
-        let card = |name: &str, diff: &str, extra: &[&str]| {
-            let p = t.path().join(name);
-            fs::write(&p, diff).unwrap();
-            let mut argv = vec!["--patch".to_owned(), p.to_string_lossy().into_owned()];
-            argv.extend(extra.iter().map(|s| (*s).to_owned()));
-            json!({"id": "ask-2", "command": "tool gate", "state": "open",
-                "step": "s000000000001", "argv": argv})
-        };
-        let change = |f: &str| format!("--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-a\n+b\n");
-        let plain = card("a.patch", &change("crates/gp-cli/src/trees.rs"), &[]);
-        assert_eq!(tool_card_is_the_persons(&home, &plain), None);
-        for f in [
-            ".claude/settings.json",
-            "AGENTS.md",
-            "crates/gp-mcp/src/policy.rs",
-            "crates/gp-cli/src/serve/runner.rs",
-        ] {
-            let c = card("b.patch", &change(f), &[]);
-            let why = tool_card_is_the_persons(&home, &c).unwrap();
-            assert!(why.contains(f), "{why}");
-        }
-        let named = card(
-            "c.patch",
-            &change("crates/gp-cli/src/trees.rs"),
-            &["--removes-test", "an_old_test"],
-        );
-        assert!(
-            tool_card_is_the_persons(&home, &named)
-                .unwrap()
-                .contains("an_old_test")
-        );
-        let gone = json!({"id": "ask-3", "command": "tool gate", "state": "open",
-            "step": "s000000000001", "argv": ["--patch", t.path().join("none.patch")]});
-        assert!(
-            tool_card_is_the_persons(&home, &gone)
-                .unwrap()
-                .contains("can't be read")
-        );
-    }
-
     /// A tools row's brief says to cite a row by its name alone and name no
     /// ported game in gameprinter's code (scripts/check/no-game-names.sh),
-    /// and that the gate checks it first; a games row's brief doesn't.
+    /// and that its change lands as a commit on its branch, never on main;
+    /// a games row's brief doesn't.
     #[test]
     fn a_tools_rows_brief_says_to_cite_rows_without_the_game() {
         let t = tempfile::tempdir().unwrap();
@@ -7565,7 +7282,8 @@ mod tests {
             "cite a row by its name alone (r), never with the game (g/r)",
             "name no ported game or any theme of one",
             "a commit message may name them",
-            "The gate's first step after applying the patch is that name check",
+            "The change lands as a commit on your branch loop/s0000000000h2",
+            "never on main, and never push",
         ] {
             assert!(b.contains(want), "no {want:?} in:\n{b}");
         }
@@ -7576,23 +7294,15 @@ mod tests {
         assert!(!b.contains("cite a row by its name alone"), "{b}");
     }
 
-    /// Issue 58: a row whose iterating words name the train is told to
-    /// build the whole work and end with gp loop hand-in, in place of
-    /// landing its measure; a row iterating for another reason isn't.
+    /// A row with only words for its measure is told its first job is the
+    /// measure, whatever its iterating words say.
     #[test]
-    fn a_train_rows_brief_ends_with_hand_in() {
+    fn a_rows_brief_with_words_for_its_measure_measures_first() {
         let t = tempfile::tempdir().unwrap();
         let setup = rig(t.path(), "true\n");
         let wt = t.path().join("wt");
         let mut step = s("s0000000000h3", "agent", &["row:g/r"]);
         step["measure_needed"] = json!("a test");
-        step["iterating"] = json!("for the train: build them all first, gate them together");
-        let b = brief(&setup, &step, &wt, "loop/s0000000000h3", &Run::default());
-        assert!(b.contains("gp_run loop hand-in with game g, row r"), "{b}");
-        assert!(
-            !b.contains("Your first job, before any other change, is its measure"),
-            "{b}"
-        );
         step["iterating"] = json!("the person is still trying it");
         let b = brief(&setup, &step, &wt, "loop/s0000000000h3", &Run::default());
         assert!(!b.contains("loop hand-in"), "{b}");
@@ -7661,33 +7371,6 @@ mod tests {
         );
         let open = second.find(&format!("\n{RECORD_OPEN}\n")).unwrap();
         assert!(second.find("Your try 1 at this step").unwrap() > open);
-    }
-
-    /// While a train lands the tools' hand-ins, a tools row gets no
-    /// worker and rests (no problem to gp loop health); a game's row
-    /// starts as ever (GitHub issue 85).
-    #[test]
-    fn a_tools_row_gets_no_worker_while_a_train_lands() {
-        let mut tool = s("s0000000000c1", "agent", &["row:g/tool"]);
-        tool["train_landing"] = json!(true);
-        let game = s("s0000000000c2", "agent", &["row:g/game"]);
-        let r = loop_state::Runner {
-            measure_required: false,
-            max_workers: 3,
-            fail_tries: 0,
-            ..loop_state::Runner::default()
-        };
-        let none = BTreeSet::new();
-        let st = standing(&[tool.clone(), game], || None, Vec::new, &r, &[], &none, 1);
-        assert!(
-            matches!(&st[0].1, Standing::Resting(w) if w.contains("gp loop train is landing")),
-            "{st:?}"
-        );
-        assert_eq!(st[1].1, Standing::Starts, "{st:?}");
-        // The train over, the same row starts.
-        tool["train_landing"] = json!(false);
-        let st = standing(&[tool], || None, Vec::new, &r, &[], &none, 1);
-        assert_eq!(st[0].1, Standing::Starts, "{st:?}");
     }
 
     /// Issue 55: a row with neither a target nor words for what would
@@ -7913,13 +7596,9 @@ mod tests {
         let allowed = claude_args(&setup, &wt, &mcp);
         let tools = crate::mcp_keeps_up::tool_names();
         for repo in ["tools", "games"] {
-            let cli = format!(
-                "{}{}",
-                crate::steps::ROW_CLI
-                    .replace("GAME", "g")
-                    .replace("ROW", "r"),
-                crate::steps::TOOL_ROW_CLI
-            );
+            let cli = crate::steps::ROW_CLI
+                .replace("GAME", "g")
+                .replace("ROW", "r");
             let step = json!({
                 "id": "s0000000000b1", "subject": "g", "says": "Work on r.",
                 "how": {"cli": cli}, "commands": crate::steps::commands_of(&cli),
@@ -7927,9 +7606,9 @@ mod tests {
             });
             let b = brief(&setup, &step, &wt, "loop/s0000000000b1", &Run::default());
             assert_eq!(
-                b.contains("run only the tests you added or changed"),
+                b.contains("run the tests you added or changed"),
                 repo == "tools",
-                "a tools row's worker checks once and leaves the rest to the dry run:\n{b}"
+                "a tools row's worker runs the tests of its change before its commit:\n{b}"
             );
             assert_eq!(
                 crate::mcp_keeps_up::unknown_commands(&b),
@@ -8342,10 +8021,10 @@ mod tests {
     /// files its words name, and those of a near row that shares a name
     /// with it. A second row claiming a file a live worker's row claims
     /// waits, the page saying for which and why; once that worker has
-    /// handed in, it starts, and its tree has the hand-in to build on. A
-    /// row naming no file claims only itself and runs beside them.
+    /// ended, it starts. A row naming no file claims only itself and runs
+    /// beside them.
     #[test]
-    fn a_tools_row_waits_for_the_row_that_changes_its_file_and_builds_on_its_hand_in() {
+    fn a_tools_row_waits_for_the_row_that_changes_its_file() {
         let t = tempfile::tempdir().unwrap();
         let p = crate::test_paths(&t.path().join("home"));
         let games = t.path().join("games");
@@ -8356,7 +8035,7 @@ mod tests {
             {"mechanic": "b", "status": "next", "repo": "tools", "note": "crates/gp-cli/src/steps.rs: clashes() misses a case"},
             {"mechanic": "c", "status": "next", "repo": "tools", "note": "fmt_why words a refusal wrong"},
             {"mechanic": "d", "status": "next", "repo": "tools", "note": "the page's steps say too little", "measure_needed": "docs/loop.md says so"},
-            {"mechanic": "e", "status": "next", "repo": "tools", "note": "tool_gate.rs calls fmt_why twice"},
+            {"mechanic": "e", "status": "next", "repo": "tools", "note": "gate.rs calls fmt_why twice"},
             {"mechanic": "f", "status": "done", "repo": "tools", "note": "steps.rs and fmt_why, long done"},
             {"mechanic": "g", "status": "next", "note": "a game row naming steps.rs"},
         ]);
@@ -8381,8 +8060,8 @@ mod tests {
         assert_eq!(touches("a"), ["row:rooftop/a", "file:steps.rs"]);
         assert_eq!(touches("b"), ["row:rooftop/b", "file:steps.rs"]);
         // c names no file, but shares fmt_why with e, which names one.
-        assert_eq!(touches("c"), ["row:rooftop/c", "file:tool_gate.rs"]);
-        assert_eq!(touches("e"), ["row:rooftop/e", "file:tool_gate.rs"]);
+        assert_eq!(touches("c"), ["row:rooftop/c", "file:gate.rs"]);
+        assert_eq!(touches("e"), ["row:rooftop/e", "file:gate.rs"]);
         // A doc is no claim; nor is a game row's word for gameprinter's file.
         assert_eq!(touches("d"), ["row:rooftop/d"]);
         assert_eq!(touches("g"), ["row:rooftop/g"]);
@@ -8409,74 +8088,10 @@ mod tests {
             crate::steps::waits_for(&step("d"), std::slice::from_ref(&a)),
             None
         );
-        // Its worker handed in and ended: b starts.
+        // Its worker ended: b starts.
         assert_eq!(
             ids(plan(&open[1..2], &[], &BTreeSet::new(), 9, 0)),
             ["row:rooftop/b"]
-        );
-        // b's fresh tree: main plus a's hand-in, which changes steps.rs; e's,
-        // which doesn't, and one that doesn't apply are left out.
-        let repo = t.path().join("repo");
-        fs::create_dir_all(repo.join("src")).unwrap();
-        git_in(&repo, &["init", "-q", "-b", "main"]);
-        fs::write(repo.join("src/steps.rs"), "one\n").unwrap();
-        fs::write(repo.join("src/tool_gate.rs"), "gate\n").unwrap();
-        git_in(&repo, &["add", "."]);
-        git_in(&repo, &["commit", "-qm", "first"]);
-        let patch = |name: &str, file: &str, from: &str, to: &str| {
-            let f = t.path().join(name);
-            fs::write(
-                &f,
-                format!("diff --git a/src/{file} b/src/{file}\n--- a/src/{file}\n+++ b/src/{file}\n@@ -1 +1 @@\n-{from}\n+{to}\n"),
-            )
-            .unwrap();
-            f
-        };
-        let hand = |row: &str, f: &Path| {
-            crate::loop_train::hand_in(
-                &p,
-                "rooftop",
-                row,
-                f,
-                &format!("{row}'s fix. Expect: x"),
-                &[],
-            )
-            .unwrap();
-        };
-        hand("a", &patch("a.patch", "steps.rs", "one", "two"));
-        hand("e", &patch("e.patch", "tool_gate.rs", "gate", "gates"));
-        hand("c", &patch("c.patch", "steps.rs", "nine", "ten"));
-        let dir = t.path().join("files");
-        let files = claimed_files(&step("b"));
-        assert_eq!(files, ["steps.rs"]);
-        let (took, base) = stack_hand_ins(&p.home, &repo, &dir, ("rooftop", "b"), &files).unwrap();
-        let rows: Vec<(&str, bool)> = took
-            .iter()
-            .map(|h| (h.row.as_deref().unwrap(), h.skipped.is_none()))
-            .collect();
-        assert_eq!(rows, [("a", true), ("c", false)]);
-        assert_eq!(
-            fs::read_to_string(repo.join("src/steps.rs")).unwrap(),
-            "two\n"
-        );
-        let head = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["log", "-1", "--format=%s %H"])
-            .output()
-            .unwrap();
-        let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-        assert!(
-            head.starts_with("hand-in ") && head.contains("a's fix"),
-            "{head}"
-        );
-        assert!(head.ends_with(&base), "{head} {base}");
-        let words = hand_in_words(&files, &took, &base);
-        assert!(words.contains(&format!("git diff {base}")), "{words}");
-        assert!(words.contains("(row a): a's fix"), "{words}");
-        assert!(
-            words.contains("Left out of your worktree: hand-in"),
-            "{words}"
         );
     }
 

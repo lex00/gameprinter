@@ -1789,10 +1789,10 @@ pub fn run_in(
             cmd.current_dir(&config.work);
         }
     }
-    // The tool's own commands (gp tool gate, and gp self publish, which
-    // names its build by that checkout's commit) act on gameprinter's
-    // checkout, found from the current folder: run them there, not in the
-    // games checkout, whose commits the tool gate took for its base.
+    // The tool's own commands (gp tool preflight, and gp self publish,
+    // which names its build by that checkout's commit) act on
+    // gameprinter's checkout, found from the current folder: run them
+    // there, not in the games checkout.
     if path.starts_with("tool ") || path == "self publish" {
         cmd.current_dir(&config.repo);
     }

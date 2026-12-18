@@ -1,6 +1,7 @@
 //! Scoring the workers (issue 53): a replay set made from archived rows,
 //! and `gp loop replay`, which runs a worker on one of them again and
-//! scores what it makes with the gate's dry run. Nothing lands.
+//! scores what it makes: a game's with the model gate's dry run, a tools
+//! row's with `just check` in its tree. Nothing lands.
 //!
 //! The corpus, the gates and the bench score the games. Nothing scored
 //! the workers: a change to the brief, the tools a worker is given or the
@@ -22,8 +23,9 @@
 //! branch made at the task's base commit, so nothing that landed after
 //! the base is in it: the first real trial, on 2026-11-26, was a worktree
 //! of the person's checkout, and its worker found the fix on main with
-//! git log and in the checkout with Grep, and changed nothing. The gate's
-//! dry run is the real gate's, onto that branch, which is deleted after.
+//! git log and in the checkout with Grep, and changed nothing. The model
+//! gate's dry run is the real gate's, onto that branch, which is deleted
+//! after.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -419,12 +421,9 @@ pub(crate) fn step_of(task: &Value, stamp: &str) -> Value {
         task["row"].as_str().unwrap_or(""),
     );
     let tools = task["repo"] == json!("tools");
-    let mut cli = crate::steps::ROW_CLI
+    let cli = crate::steps::ROW_CLI
         .replace("GAME", game)
         .replace("ROW", row);
-    if tools {
-        cli.push_str(crate::steps::TOOL_ROW_CLI);
-    }
     let mut commands = crate::steps::commands_of(&cli);
     commands.push("*".into());
     let note = task["task"]["note"].as_str().unwrap_or("");
@@ -483,8 +482,8 @@ fn wait(child: &mut std::process::Child, timeout: Duration) -> Option<i32> {
 }
 
 /// One trial of `task`: a worker with today's brief and tools on the
-/// task's base commit, in a scratch home, then the gate's dry run on what
-/// it made. Gives the trial's result line; nothing lands, and the trial's
+/// task's base commit, in a scratch home, then the model gate's dry run
+/// (a game's row) or `just check` (a tools row) on what it made. Gives the trial's result line; nothing lands, and the trial's
 /// worktree and branch are removed.
 pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -> Result<Value> {
     let (game, row) = (
@@ -638,14 +637,35 @@ pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -
         fs::write(&patch_path, &patch)?;
         let (pass, why) = if patch.is_empty() {
             (false, "the worker changed nothing".to_owned())
+        } else if tools_row {
+            // A tools row's change lands as a commit once its checks pass
+            // (docs/gate.md, "A commit lands it"), so the trial runs those
+            // checks, `just check`, in its tree with the change in it.
+            let o = Command::new("just")
+                .arg("check")
+                .current_dir(&tree)
+                .env("GP_HOME", &rig.home)
+                .env(
+                    "CARGO_TARGET_DIR",
+                    scratch.join("work").join("target").join("replay-check"),
+                )
+                .env_remove(gp_mcp::steps::STEP_ENV)
+                .stdin(Stdio::null())
+                .output()
+                .context("running just check on the change")?;
+            let why = if o.status.success() {
+                "just check passed on the change".to_owned()
+            } else {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let tail: Vec<&str> = err.trim().lines().rev().take(4).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                format!("just check: {}", crate::next::cut(&tail.join(" "), 300))
+            };
+            (o.status.success(), why)
         } else {
             let mut gate = Command::new(&rig.gp);
             gate.arg("--json");
-            if tools_row {
-                gate.args(["tool", "gate"]);
-            } else {
-                gate.args(["model", "gate", game]);
-            }
+            gate.args(["model", "gate", game]);
             gate.arg("--patch")
                 .arg(&patch_path)
                 .args([
@@ -997,7 +1017,7 @@ mod tests {
             step["commands"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("tool gate"))
+                .contains(&json!("mechanic queue"))
         );
         let other = step_of(
             &json!({"game": "g", "row": "tree-count", "repo": "tools", "task": {}}),

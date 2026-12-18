@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # step.sh NAME CMD...: runs CMD, then prints how long it took as
 # `check-step: NAME S s`, with ` (failed)` after it when CMD failed, and
-# exits with CMD's status. The tool gate reads these lines into its
-# steps.jsonl (docs/gate.md, "Timings").
+# exits with CMD's status.
 name=$1
 shift
 start=$(python3 -I -c 'import time; print(time.monotonic())')

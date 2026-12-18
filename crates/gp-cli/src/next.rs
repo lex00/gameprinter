@@ -891,9 +891,8 @@ fn set_up_step(f: &Facts) -> Step {
 }
 
 /// How a step of the tool's own lands: the fix made in a gameprinter
-/// worktree, through the tool gate.
-pub(crate) const TOOL_FIX_CLI: &str =
-    "gp tool gate --patch FILE -m MSG, with the fix made in a worktree of gameprinter";
+/// worktree, as a commit (docs/gate.md, "A commit lands it").
+pub(crate) const TOOL_FIX_CLI: &str = "a commit with the fix, made in a worktree of gameprinter (docs/gate.md, \"A commit lands it\")";
 
 /// The step when gp serve's background scoring stopped with an error (it
 /// couldn't open the model): a game's model lands only through the model
@@ -901,7 +900,7 @@ pub(crate) const TOOL_FIX_CLI: &str =
 /// as a clip's score, so the fault is in gp's own work (the server's
 /// build, the loader) and the step is the tool's own. It
 /// touches `tools`, which one such step holds at a time (the same error on
-/// two games is most often one cause), and runs the tool gate.
+/// two games is most often one cause), and lands as a commit.
 fn tool_fault_step(error: &str) -> Step {
     step(
         Who::Agent,

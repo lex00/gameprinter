@@ -11,7 +11,7 @@ cd gameprinter && just setup && just publish
 cd ../games && just setup
 ```
 
-`just setup` turns on the ROM-blocking git hook and installs the locked cargo at `$GP_HOME/bin/locked/cargo`. `just publish` builds gp (optimized) and publishes it at `$GP_HOME/bin/gp`, so workers have a gp to run before any gate has run. After that the tool gate publishes a new build each time it lands a patch. `$GP_HOME` is `~/.gameprinter`. `$GP_ROM_DIR` is where ROMs live (`/Users/alex/Documents/roms` on the maintainer's machine).
+`just setup` turns on the ROM-blocking git hook and installs the locked cargo at `$GP_HOME/bin/locked/cargo`. `just publish` builds gp (optimized) and publishes it at `$GP_HOME/bin/gp`, so workers have a gp to run before any gate has run. Each change to gp that lands is published the same way ([docs/gate.md](gate.md), "A commit lands it"). `$GP_HOME` is `~/.gameprinter`. `$GP_ROM_DIR` is where ROMs live (`/Users/alex/Documents/roms` on the maintainer's machine).
 
 ## Setup, at the start of each shell
 
@@ -29,17 +29,13 @@ A worker changing Rust passes `--rust`. Run it again at the start of each new sh
 | What | Where it comes from |
 |---|---|
 | `GP_WORKER`, `GP_WORKER_OUT` | The name, and your private folder `$GP_HOME/work/workers/NAME`. Write outputs there, never in a shared folder |
-| `CARGO_TARGET_DIR` | This worktree's own target folder, `$GP_HOME/work/target/BRANCH/HASH`. Never another worktree's: cargo mixes checkouts that share a folder. Sharing happens through the compile cache below instead, and for a loop worker through a warm start (below) |
+| `CARGO_TARGET_DIR` | This worktree's own target folder, `$GP_HOME/work/target/BRANCH/HASH`. Never another worktree's: cargo mixes checkouts that share a folder. Sharing happens through the compile cache below instead, |
 | `GP`, `GP_BIN`, `PATH` | The published gp, first on `PATH`, unless `--rust`: `$GP` runs the games repo's `just check`. A worker not changing Rust builds nothing and runs this build |
 | `GP_PROFILE` | `fastdev`, the optimized profile the gate also publishes. Workers changing Rust build with it: `cargo build --profile fastdev -p gp-cli`, then run `$CARGO_TARGET_DIR/fastdev/gp`. A debug build runs the game gate three times slower |
 | `CARGO_BUILD_JOBS` | The cores divided by the loop's workers in a `gameprinter` worktree now (this one among them), at least 2. The load average used to set it, and on a machine busy scoring that left -j 2 |
 | nice level | From the machine's load: 10 under half load, 15 under full, 19 past it |
 
-`$GP_HOME/bin/locked` comes first on `PATH`, so every `cargo` goes through the locked cargo: one compile at a time on the machine, jobs from free memory, and compiled dependencies shared across worktrees through `sccache` when it is installed. Tests run outside the lock. The tool gate takes the lock once for its three compiles and shares one build's jobs among them ([docs/gate.md](gate.md), "The compiles").
-
-### A warm start
-
-gp serve's runner makes a tools worker's target folder when it makes its worktree, as a copy-on-write clone of the tool gate's own target (`<gate home>/tool/target`, built from main's tip): `cp -c` (clonefile) on macOS, `cp --reflink=always` on Linux, so it takes no disk until a build writes. Each file of the worktree that is byte for byte the gate tree's takes the gate tree's file's modified time, so cargo finds fresh what the gate built from those bytes and compiles only what the worker changes; a file that differs keeps its own time and is built again. Where the disk can't clone, or a tool gate is building in its target at that moment, the folder starts empty as before, and the worker's record (`warm`) says why. `gp worker env` says when the folder started warm. A game's module build needs none of this: it already builds in one folder per game, `$GP_HOME/work/module-build/GAME`, kept between builds.
+`$GP_HOME/bin/locked` comes first on `PATH`, so every `cargo` goes through the locked cargo: one compile at a time on the machine, jobs from free memory, and compiled dependencies shared across worktrees through `sccache` when it is installed. Tests run outside the lock.
 
 ## Tests
 
@@ -47,9 +43,9 @@ Build with incremental compilation on: never set `CARGO_INCREMENTAL=0` in a work
 
 While working, run the tests of the crate you change: `cargo test -p <crate>`. A few tests take 10 s or more each (the Tapper harvest, the arcade `game new` and lockstep tests, Moss Hop's static model, validate and author runs). They start with `if gp_arcade::skip_slow_test() { return; }`, so without `GP_SLOW_TESTS=1` they print "skipped: slow test, set GP_SLOW_TESTS=1" and pass. That takes `cargo test -p gp-cli` from 218 s to about 60 s. A new test that takes over about 10 s gets the same first line.
 
-To see whether main itself passes the tool gate (after a merge, before blaming a patch), dry-run a patch that changes a source file, even by a comment: `gp tool gate --patch FILE -m MESSAGE --dry-run`. Its FAIL line then names what is wrong on main. A patch of docs alone runs only the prose lint, so its pass says nothing of the code.
+To see whether main itself passes (after a merge, before blaming a change), run `just check` in a worktree of main.
 
-`just check` (through `just test`) runs every test, the slow ones included: each test binary as a process of its own, several at once, so the run takes about as long as its longest binary ([docs/gate.md](gate.md), "The tests lane"; `GP_TEST_JOBS=N` sets how many at once). `gp tool gate` runs the rest and leaves the slow ones out, so a change lands in minutes; they run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
+`just check` (through `just test`) runs every test, the slow ones included: each test binary as a process of its own, several at once, so the run takes about as long as its longest binary ([docs/gate.md](gate.md), "The tests lane"; `GP_TEST_JOBS=N` sets how many at once). They also run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
 
 ## Dependencies
 
@@ -78,19 +74,19 @@ No regex crate is in the build (regex comes only with criterion's benches): matc
 
 - No `rm` in any form. List what should be deleted in your report; the person deletes it.
 - Remove a worktree with `git worktree remove`, adding `--force` once its patch has landed: the change is still uncommitted in it. Empty a build folder with `cargo clean --target-dir DIR`.
-- A loop worker leaves its worktree where it is: gp serve removes it and its `loop/ID` branch 6 hours after the worker ended, unless a card, a waiting hand-in or a quest-log row still names a file in it. The `*.patch` files at the tree's top are copied to `$GP_HOME/work/loop/tree-patches/ID/` first, so write a patch file there and not in a folder below ([loop.md](loop.md), "Its tree's end").
+- A loop worker leaves its worktree where it is: gp serve removes it and its `loop/ID` branch 6 hours after the worker ended, unless a card or a quest-log row still names a file in it, or its branch holds a commit main doesn't. The `*.patch` files at the tree's top are copied to `$GP_HOME/work/loop/tree-patches/ID/` first, so write a patch file there and not in a folder below ([loop.md](loop.md), "Its tree's end").
 - Never commit with `--no-verify`, and never push. A loop worker that runs `git push`, a gate from its shell, a gp_run call citing another step, or an edit of the person's games checkout is stopped by the runner as it runs ([loop.md](loop.md), "The runner's limits").
 - Never release gp: no `just release`, `just release-on-main`, `chant release cut --yes` or `chant release publish`, and no release tag pushed. The owner starts a release ([docs/release.md](release.md)); `just release-plan` is a dry run anyone may use.
 - Never open `$GP_HOME/sealed` or a sealed run's session.
 - ROMs stay in `$GP_ROM_DIR`. Nothing made from a ROM (bytes, lifted files, a built game) goes into a commit or leaves the machine.
-- A change lands only through a gate: `gp model gate` for a game, `gp tool gate` for the tool. See [docs/gate.md](gate.md).
+- A game's change lands through `gp model gate`; a change to the tool lands as a commit on your branch, never on main. See [docs/gate.md](gate.md).
 - Not changing Rust? Run the published gp and build nothing. Changing Rust? Pass `--rust` and build in your worktree's target folder, in the `fastdev` profile. At most two workers change Rust at once.
 - Write outputs in your own folder.
 - Do one task, then stop with a report: what changed, the numbers you checked, and what is left.
 
 ## Rules the owner set
 
-These came from the owner while working with agent sessions, and lived only in the sessions' notes until 2026-12-01. They hold for a session at the keyboard as much as for a loop worker. [The audit](research/skills-memory-audit.md) lists each with the code that holds it, or says that nothing does yet. Rules the owner set that have a better home are said there: the train, the in-progress branch and parked rows in [loop.md](loop.md), themes in [theme-kit.md](theme-kit.md), releases in [release.md](release.md), publishing an arcade game in [packages.md](packages.md).
+These came from the owner while working with agent sessions, and lived only in the sessions' notes until 2026-12-01. They hold for a session at the keyboard as much as for a loop worker. [The audit](research/skills-memory-audit.md) lists each with the code that holds it, or says that nothing does yet. Rules the owner set that have a better home are said there: the in-progress branch and parked rows in [loop.md](loop.md), themes in [theme-kit.md](theme-kit.md), releases in [release.md](release.md), publishing an arcade game in [packages.md](packages.md).
 
 - 2026-11-15. Make a small change directly, in the working branch, and run the test that covers it. Add no survey, extra agent, second validation or status message the owner did not ask for.
 - 2026-11-15. The tools know no ported game. Code, checks, tests and schemas name none, and what is true of one game lives in that game's folder of the games repo, read by code that works for any game.

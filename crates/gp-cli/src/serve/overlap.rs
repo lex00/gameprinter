@@ -2,19 +2,18 @@
 //! cards-name-overlapping-patches): two workers' fixes of one fault reached
 //! the person as two cards whose patches conflicted, and one was closed by
 //! hand as a duplicate. The page's cards (`GET /api/asks`) each name the
-//! rows whose open cards, or whose hand-ins waiting for the train, change
-//! the same lines of the same file: `overlaps` (each `{row, card | hand_in,
-//! files, same, this_first}`) and `overlap_says`, a sentence for each that
-//! the card shows.
+//! rows whose open cards change the same lines of the same file:
+//! `overlaps` (each `{row, card, files, same, this_first}`) and
+//! `overlap_says`, a sentence for each that the card shows.
 //!
 //! Lines are read from the patches' hunks (`@@ -A,B +C,D @@`): the old
 //! file's lines A to A+B-1, context included, as `git apply` needs them.
 //! Two patches cut from near the same tip that share any such line of a
-//! file conflict, or at best land the same change twice. A tool gate card
-//! is compared with the other tool gate cards and the tools' hand-ins, a
-//! model gate card with the other model gate cards of its game and its
-//! game's hand-ins. A card of the same row as another is left out: it is
-//! that row's newer try, not another row's work.
+//! file conflict, or at best land the same change twice. A model gate card
+//! is compared with the other model gate cards of its game (a tool gate
+//! card left from before the tool gate was deleted, with the other tool
+//! gate cards). A card of the same row as another is left out: it is that
+//! row's newer try, not another row's work.
 //!
 //! Each overlap says whether it is the same fix twice or a clash
 //! (overlap-note-says-same-fix-or-clash): where the two patches' hunks
@@ -22,8 +21,7 @@
 //! fix (`same: true`), and one of the two is not needed; else they are two
 //! different changes at one place, and the one that lands second has to be
 //! made again on top of the first. The note says which card to answer
-//! first: of two cards, the older; a card before a hand-in, since the
-//! train sends a hand-in that no longer applies back to its row.
+//! first: of two cards, the older.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -153,7 +151,7 @@ fn row_name(home: &Path, a: &Value) -> Option<String> {
 
 /// `cards` (the page's, newest first) with `overlaps` and `overlap_says` on
 /// each card in play whose patch shares a line with another card in play
-/// or a waiting hand-in of its lane.
+/// of its lane.
 pub(crate) fn mark(home: &Path, mut cards: Vec<Value>) -> Vec<Value> {
     let now = gp_mcp::asks::now_ms();
     let patch = |a: &Value| {
@@ -187,28 +185,6 @@ pub(crate) fn mark(home: &Path, mut cards: Vec<Value>) -> Vec<Value> {
     if by_lane.is_empty() {
         return cards;
     }
-    for h in crate::loop_train::pending(home) {
-        let l = if h.repo == "tools" {
-            "tools".to_owned()
-        } else {
-            h.game.clone()
-        };
-        let Some(list) = by_lane.get_mut(&l) else {
-            continue;
-        };
-        let Ok(text) = std::fs::read(&h.patch) else {
-            continue;
-        };
-        list.push((
-            String::new(),
-            Other {
-                row: Some(format!("{}/{}", h.game, h.row)),
-                what: json!({"hand_in": h.id}),
-                made: 0,
-                hunks: hunks(&String::from_utf8_lossy(&text)),
-            },
-        ));
-    }
     for c in &mut cards {
         let (Some(l), Some(id)) = (lane(c), c["id"].as_str()) else {
             continue;
@@ -231,11 +207,9 @@ pub(crate) fn mark(home: &Path, mut cards: Vec<Value>) -> Vec<Value> {
             let mut v = o.what.clone();
             v["row"] = json!(o.row);
             v["same"] = json!(same_change(&mine.hunks, &o.hunks, &files));
-            // This card is answered first: before a hand-in, and before a
-            // newer card (the older id first when both were made at once).
-            v["this_first"] = json!(
-                o.what.get("hand_in").is_some() || (mine.made, id) < (o.made, other_id.as_str())
-            );
+            // This card is answered first before a newer card (the older
+            // id first when both were made at once).
+            v["this_first"] = json!((mine.made, id) < (o.made, other_id.as_str()));
             v["files"] = json!(files);
             found.push(v);
         }
@@ -248,8 +222,7 @@ pub(crate) fn mark(home: &Path, mut cards: Vec<Value>) -> Vec<Value> {
 }
 
 /// The sentences a card shows for its overlaps, one for each other row
-/// (or card, when it has no row): whether its change is a card or a
-/// hand-in, the files they share lines of, whether it is the same fix
+/// (or card, when it has no row): the files they share lines of, whether it is the same fix
 /// twice or a clash, and what the person does about it.
 fn says(found: &[Value]) -> String {
     let each: Vec<String> = found
@@ -258,13 +231,7 @@ fn says(found: &[Value]) -> String {
             let who = match (o["row"].as_str(), o["card"].as_str()) {
                 (Some(r), _) => format!("row {r}"),
                 (None, Some(c)) => format!("card {c}"),
-                (None, None) => "a hand-in".to_owned(),
-            };
-            let hand_in = o.get("hand_in").is_some();
-            let kind = if hand_in {
-                "hand-in waiting for the train"
-            } else {
-                "card"
+                (None, None) => "another card".to_owned(),
             };
             let files: Vec<&str> = o["files"]
                 .as_array()
@@ -273,26 +240,20 @@ fn says(found: &[Value]) -> String {
                 .filter_map(Value::as_str)
                 .map(|f| f.rsplit('/').next().unwrap_or(f))
                 .collect();
-            let other = format!("{who}'s {kind} ({})", files.join(", "));
+            let other = format!("{who}'s card ({})", files.join(", "));
             let first = o["this_first"] == json!(true);
             if o["same"] == json!(true) {
-                let todo = match (hand_in, first) {
-                    (true, _) => "the train lands it, so answer this one NO".to_owned(),
-                    (false, true) => format!("land this one and answer {who}'s card NO"),
-                    (false, false) => format!("land {who}'s card and answer this one NO"),
+                let todo = if first {
+                    format!("land this one and answer {who}'s card NO")
+                } else {
+                    format!("land {who}'s card and answer this one NO")
                 };
                 format!("Makes the same change as {other}: it is the same fix twice; {todo}.")
             } else {
-                let todo = match (hand_in, first) {
-                    (true, _) => format!(
-                        "this one can land first; the train then sends {who}'s hand-in back to be remade"
-                    ),
-                    (false, true) => {
-                        format!("answer this one first; {who}'s card is remade after it lands")
-                    }
-                    (false, false) => {
-                        format!("answer {who}'s card first; this one is remade after it lands")
-                    }
+                let todo = if first {
+                    format!("answer this one first; {who}'s card is remade after it lands")
+                } else {
+                    format!("answer {who}'s card first; this one is remade after it lands")
                 };
                 format!(
                     "Changes the same lines as {other} in another way, so both can't land as they are: {todo}."
@@ -373,21 +334,6 @@ mod tests {
             "far-away",
             &write("c.patch", &patch("src/gate.rs", 400, 7)),
         );
-        // A hand-in waiting for the train over the same lines.
-        let train = crate::loop_train::train_dir(home);
-        std::fs::create_dir_all(&train).unwrap();
-        let hid = "1-rooftop-gate-fmt-c";
-        std::fs::write(
-            train.join(format!("{hid}.patch")),
-            patch("src/gate.rs", 98, 4),
-        )
-        .unwrap();
-        std::fs::write(
-            train.join(format!("{hid}.json")),
-            json!({"id": hid, "game": "rooftop", "row": "gate-fmt-c", "repo": "tools", "at_ms": 1})
-                .to_string(),
-        )
-        .unwrap();
         let cards = mark(home, gp_mcp::asks::shown(home));
         let of = |id: &str| cards.iter().find(|c| c["id"] == json!(id)).unwrap().clone();
         let says = |id: &str| of(id)["overlap_says"].as_str().unwrap_or("").to_owned();
@@ -401,7 +347,6 @@ mod tests {
             "{}",
             says("ask-1")
         );
-        assert!(says("ask-1").contains("row rooftop/gate-fmt-c's hand-in waiting for the train"));
         assert_eq!(of("ask-2")["overlaps"][0]["card"], json!("ask-1"));
         assert_eq!(of("ask-2")["overlaps"][0]["files"], json!(["src/gate.rs"]));
         assert!(of("ask-3").get("overlaps").is_none());
@@ -449,21 +394,6 @@ mod tests {
         card(1, "add-a", &add_at_49("let a = 1;", 2));
         card(2, "add-b", &add_at_49("let b = 2;", 2));
         card(3, "add-a-again", &add_at_49("let a = 1;", 4));
-        // A hand-in adding yet another line there.
-        let train = crate::loop_train::train_dir(home);
-        std::fs::create_dir_all(&train).unwrap();
-        let hid = "1-rooftop-add-c";
-        std::fs::write(
-            train.join(format!("{hid}.patch")),
-            add_at_49("let c = 3;", 3),
-        )
-        .unwrap();
-        std::fs::write(
-            train.join(format!("{hid}.json")),
-            json!({"id": hid, "game": "rooftop", "row": "add-c", "repo": "tools", "at_ms": 1})
-                .to_string(),
-        )
-        .unwrap();
         let cards = mark(home, gp_mcp::asks::shown(home));
         let of = |id: &str| cards.iter().find(|c| c["id"] == json!(id)).unwrap().clone();
         let says = |id: &str| of(id)["overlap_says"].as_str().unwrap_or("").to_owned();
@@ -479,7 +409,6 @@ mod tests {
         assert_eq!(with("ask-1", "add-b")["same"], json!(false));
         assert_eq!(with("ask-1", "add-a-again")["same"], json!(true));
         assert_eq!(with("ask-3", "add-b")["same"], json!(false));
-        assert_eq!(with("ask-1", "add-c")["same"], json!(false));
         let one = says("ask-1");
         assert!(
             one.contains("Changes the same lines as row rooftop/add-b's card (gate.rs) in another way, so both can't land as they are: answer this one first; row rooftop/add-b's card is remade after it lands."),
@@ -487,10 +416,6 @@ mod tests {
         );
         assert!(
             one.contains("Makes the same change as row rooftop/add-a-again's card (gate.rs): it is the same fix twice; land this one and answer row rooftop/add-a-again's card NO."),
-            "{one}"
-        );
-        assert!(
-            one.contains("this one can land first; the train then sends row rooftop/add-c's hand-in back to be remade."),
             "{one}"
         );
         assert!(!one.contains("or is the same fix twice"), "{one}");
@@ -505,20 +430,6 @@ mod tests {
         assert!(
             three.contains("Makes the same change as row rooftop/add-a's card (gate.rs): it is the same fix twice; land row rooftop/add-a's card and answer this one NO."),
             "{three}"
-        );
-        // A hand-in making the same change as a card: the train lands it.
-        std::fs::write(
-            train.join(format!("{hid}.patch")),
-            add_at_49("let b = 2;", 3),
-        )
-        .unwrap();
-        let cards = mark(home, gp_mcp::asks::shown(home));
-        let two = cards.iter().find(|c| c["id"] == json!("ask-2")).unwrap();
-        assert!(
-            two["overlap_says"].as_str().unwrap().contains(
-                "Makes the same change as row rooftop/add-c's hand-in waiting for the train (gate.rs): it is the same fix twice; the train lands it, so answer this one NO."
-            ),
-            "{two}"
         );
     }
 }

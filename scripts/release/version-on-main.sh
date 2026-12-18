@@ -18,8 +18,8 @@
 #   scripts/release/version-on-main.sh 0.1.3
 #   scripts/release/version-on-main.sh latest
 #
-# Local main is brought along, never rebased: a rebase gives the tool gate's
-# landings new commits and leaves the published gp's link on one main no
+# Local main is brought along, never rebased: a rebase gives its commits
+# new hashes and leaves the published gp's link on one main no
 # longer has. Local main at or behind origin/main: the stamp goes on
 # origin/main, is pushed, and local main moves forward to it. Local main
 # with landings origin/main lacks: the stamp goes on local main, after them,

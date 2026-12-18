@@ -216,8 +216,8 @@ module or lifted assets, or the preview's crates, change. The preview's
 crates, its build script and its page scripts are the person's own
 gameprinter checkout's, on its branch: the one the server's checkout is a
 worktree of (`live::source`), as `gp theme look play` builds its page from
-the checkout it runs in. A published gp's checkout is the tool gate's tree,
-whose HEAD each gate try moves. On 2026-11-29 the screen page, built from
+the checkout it runs in. A published gp's checkout can be a worktree on
+another commit (until 2026-12-17 the tool gate's tree). On 2026-11-29 the screen page, built from
 a tree without the owner's branch's board code, drew a theme's colour-bank
 pictures as the originals while theme look play, built from that branch,
 drew them (row screen-page-banked-pictures). The page's own files are
@@ -981,7 +981,8 @@ once (`row_settled` on the card).
 
 A gate card whose change is on main already (its gate command was run by
 hand, say) has nothing to land. Once a minute the runner's
-`settle_cards_on_main` checks each open model gate and tool gate card: its
+`settle_cards_on_main` checks each open model gate card (and an older
+tool gate card): its
 patch is on main when it comes off main's tree (`git apply --reverse
 --check` in an index of its own) and doesn't go on again, or, with its
 patch gone, when a commit on main has its message's first line. Such a
@@ -1107,13 +1108,12 @@ for the page):
   `--after`, DUPLICATE OF), in capitals or not, and is in the notes the
   runner writes on the row.
 - One question in large type: a gate's "Land in GAME: what you will see?"
-  from its `--see` sentence, a tool gate's and a paid generate's first line.
+  from its `--see` sentence, a paid generate's first line.
 - One short paragraph: what yes does, and "Nothing is paid for by
   answering." or what yes pays.
 - What there is to look at: LOOK AT IT, as before.
 - The two primary answers, YES worded for the kind (YES, LAND IT on a
-  gate's card; YES, USE IT on a pose's; YES, LAND THEM on the train's) and
-  NO.
+  gate's card; YES, USE IT on a pose's) and NO.
 - A quieter line: KEEP IT AND FIX THIS..., NOT NEEDED ANY MORE and MORE.
 
 | Answer | What it sends | The card | Its row |
@@ -1131,8 +1131,8 @@ the button is on a row's cards only: "fix this" needs a this, and a worker
 to take it up. YES, NO and NOT NEEDED ANY MORE take the box's words with
 them too, and the line under the box says so. Enter in the box sends
 nothing. NOT NEEDED ANY MORE is on every card still asking, so no card is
-one the person can't close; a card with no row (the train's, one raised
-outside the loop) just closes. MORE opens the detail that crowded the
+one the person can't close; a card with no row (one raised outside the
+loop) just closes. MORE opens the detail that crowded the
 card: what changes, what to expect, the checks and what was not checked
 (the parts of a gate's message), another card on the same lines, the
 command in full, the card's whole id and A DUPLICATE OF...; LESS closes it.

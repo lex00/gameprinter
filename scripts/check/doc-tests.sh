@@ -6,7 +6,7 @@
 # AGENTS.md or ARCHITECTURE.md), and its tests run: a file under a crate's
 # src/ by its module path (src/a/b.rs is a::b::, src/a/mod.rs a::), one under
 # tests/ as that test target. gp-cli's
-# tool_gate::tests::the_doc_readers_list_is_every_reader_of_the_repo_s_words
+# repo_checks::the_doc_readers_list_is_every_reader_of_the_repo_s_words
 # holds the list to what crates/ reads, so a new reader can't be left out.
 #   scripts/check/doc-tests.sh [CARGO TEST ARGS...]
 set -euo pipefail

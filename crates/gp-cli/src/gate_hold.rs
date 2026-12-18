@@ -1,10 +1,9 @@
 //! Who holds a gate home's locks, and the watch that makes an orphaned gate
 //! run let go of one (docs/gate.md, "The locks").
 //!
-//! The two gates land in different repos, so each has its own lock
-//! ([`Lane`]): the model gate `gate.lock`, the tool gate `tool.lock`. A
-//! model gate and a tool gate run at the same time; two of one kind run in
-//! turn.
+//! The model gate's lock is `gate.lock` ([`Lane`]): two model gates run
+//! in turn. The tool gate's `tool.lock` went with the tool gate (GitHub
+//! issue 202).
 //!
 //! The gate that takes a lock writes its holder file beside it: its
 //! pid, its parent's, when it took the lock, what it is and the steps file
@@ -257,40 +256,35 @@ fn idle() -> Duration {
         .map_or(IDLE, Duration::from_secs)
 }
 
-/// Which gate a lock is for: each kind has its own lock, holder file and
-/// queue in the gate's home.
+/// Which gate a lock is for. The model gate is the only one left since the
+/// tool gate was deleted (GitHub issue 202); its lock, holder file and
+/// queue are in the gate's home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lane {
     /// gp model gate: lands in the games checkout.
     Model,
-    /// gp tool gate: lands in gameprinter and publishes gp.
-    Tool,
 }
 
 impl Lane {
-    pub(crate) const ALL: [Lane; 2] = [Lane::Model, Lane::Tool];
+    pub(crate) const ALL: [Lane; 1] = [Lane::Model];
 
     fn lock_name(self) -> &'static str {
         match self {
             Lane::Model => "gate.lock",
-            Lane::Tool => "tool.lock",
         }
     }
 
     fn holder_name(self) -> &'static str {
         match self {
             Lane::Model => "gate.holder.json",
-            Lane::Tool => "tool.holder.json",
         }
     }
 
     /// The folder whose `queue/` holds this kind's tickets
-    /// (crate::gate_queue): the home itself for the model gate, its
-    /// `tool/` for the tool gate.
+    /// (crate::gate_queue): the home itself for the model gate.
     pub(crate) fn queue_home(self, home: &Path) -> PathBuf {
         match self {
             Lane::Model => home.to_owned(),
-            Lane::Tool => home.join("tool"),
         }
     }
 }
@@ -311,36 +305,6 @@ pub(crate) fn open_lock(home: &Path, lane: Lane) -> std::io::Result<fs::File> {
 
 pub(crate) fn holder_file(home: &Path, lane: Lane) -> PathBuf {
     home.join(lane.holder_name())
-}
-
-/// A tool gate of a gp from before the two locks holds `gate.lock` and
-/// works in the same `tool/` folders: a tool gate that holds `tool.lock`
-/// waits for it to end. Its holder file names it (`what` a tool gate).
-/// The lock it returns is held while this gate runs, or `None` when no
-/// such gate holds `gate.lock`.
-pub(crate) fn wait_for_an_older_tool_gate(home: &Path) -> Option<fs::File> {
-    let h = older_tool_gate(home)?;
-    let lock = open_lock(home, Lane::Model).ok()?;
-    say(&format!(
-        "tool gate: an older gp's tool gate (pid {}) holds gate.lock: waiting for it",
-        h["pid"]
-    ));
-    lock.lock().ok()?;
-    Some(lock)
-}
-
-/// The holder of `gate.lock` when it is a tool gate (an older gp's).
-fn older_tool_gate(home: &Path) -> Option<Value> {
-    live_holder(home, Lane::Model).filter(|h| {
-        h["what"]
-            .as_str()
-            .is_some_and(|w| w.starts_with("tool gate"))
-    })
-}
-
-/// Whether a tool gate of an older gp runs now, holding `gate.lock`.
-pub(crate) fn older_tool_gate_runs(home: &Path) -> bool {
-    older_tool_gate(home).is_some()
 }
 
 fn parent() -> u32 {
@@ -488,7 +452,7 @@ pub(crate) struct Hold {
 
 impl Hold {
     /// Writes the holder file for the gate that just took `home`'s lock of
-    /// `lane` and starts its watch. `what` names the gate ("tool gate dry
+    /// `lane` and starts its watch. `what` names the gate ("model gate dry
     /// run"), `steps` is the file it logs its steps to, and `turn` how it
     /// came to hold the lock (crate::gate_queue::take_turn): its lock line
     /// says how long it waited, how many were ahead of it when it came and
@@ -923,7 +887,6 @@ pub(crate) fn health_line(home: &Path, lane: Lane, now_ms: u64) -> Option<Result
             "{line}: every other {} waits behind it. It gives the lock up by itself; if it doesn't, kill {pid}.",
             match lane {
                 Lane::Model => "model gate",
-                Lane::Tool => "tool gate",
             }
         ))
     } else {
@@ -946,7 +909,7 @@ mod tests {
         let now = modified_ms(&steps).unwrap();
         let idle = Duration::from_secs(60);
         let h = |dry: bool, steps: Option<&Path>, since: u64| {
-            json!({"pid": 1, "ppid": 500, "since_ms": since, "what": "tool gate",
+            json!({"pid": 1, "ppid": 500, "since_ms": since, "what": "model gate",
                    "steps": steps.map(|p| p.display().to_string()), "dry_run": dry})
         };
         let dry = h(true, Some(&steps), now);
@@ -1073,8 +1036,6 @@ mod tests {
             problems[0]
         );
         assert!(problems[0].contains(&format!("kill {me}.")));
-        // The tool gate's line is another line.
-        assert!(line_problems_by(home, Lane::Tool, &|_| Some(1)).is_empty());
         lock.unlock().unwrap();
         waits.join().unwrap();
         assert!(crate::gate_queue::dry_places(home).is_empty());
@@ -1090,97 +1051,39 @@ mod tests {
     fn health_names_the_pid_holding_the_lock() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path();
-        let lock = open_lock(home, Lane::Tool).unwrap();
+        let lock = open_lock(home, Lane::Model).unwrap();
         let now = gp_mcp::asks::now_ms();
-        assert!(
-            health_line(home, Lane::Tool, now)
-                .unwrap()
-                .unwrap()
-                .ends_with("tool.lock is free")
-        );
-        lock.lock().unwrap();
-        let steps = home.join("steps.jsonl");
-        fs::write(&steps, "{}\n").unwrap();
-        let hold = Hold::take(
-            home,
-            Lane::Tool,
-            "tool gate dry run",
-            Some(&steps),
-            false,
-            &Default::default(),
-        );
-        let me = std::process::id();
-        let line = health_line(home, Lane::Tool, now).unwrap().unwrap();
-        assert!(
-            line.contains(&format!(
-                "tool.lock is held by pid {me} (tool gate dry run)"
-            )),
-            "{line}"
-        );
-        // The model gate's lock is another lock: free while this is held.
         assert!(
             health_line(home, Lane::Model, now)
                 .unwrap()
                 .unwrap()
                 .ends_with("gate.lock is free")
         );
-        let later = now + IDLE.as_millis() as u64 + 60_000;
-        let problem = health_line(home, Lane::Tool, later).unwrap().unwrap_err();
-        assert!(problem.contains(&format!("kill {me}")), "{problem}");
-        assert!(problem.contains("every other tool gate"), "{problem}");
-        drop(hold);
-        assert!(!holder_file(home, Lane::Tool).exists());
-    }
-
-    /// A tool gate and a model gate run at the same time: each holds its
-    /// own lock, so neither waits for the other, while a second gate of
-    /// the same kind does wait.
-    #[test]
-    fn a_tool_gate_and_a_model_gate_hold_different_locks() {
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path();
-        let model = open_lock(home, Lane::Model).unwrap();
-        model.lock().unwrap();
-        let _m = Hold::take(
+        lock.lock().unwrap();
+        let steps = home.join("steps.jsonl");
+        fs::write(&steps, "{}\n").unwrap();
+        let hold = Hold::take(
             home,
             Lane::Model,
-            "model gate",
-            None,
+            "model gate dry run",
+            Some(&steps),
             false,
             &Default::default(),
         );
-        let tool = open_lock(home, Lane::Tool).unwrap();
+        let me = std::process::id();
+        let line = health_line(home, Lane::Model, now).unwrap().unwrap();
         assert!(
-            tool.try_lock().is_ok(),
-            "a model gate holds back no tool gate"
+            line.contains(&format!(
+                "gate.lock is held by pid {me} (model gate dry run)"
+            )),
+            "{line}"
         );
-        let _t = Hold::take(
-            home,
-            Lane::Tool,
-            "tool gate",
-            None,
-            false,
-            &Default::default(),
-        );
-        assert!(lock_held(home, Lane::Model) && lock_held(home, Lane::Tool));
-        assert!(
-            open_lock(home, Lane::Model).unwrap().try_lock().is_err(),
-            "a second model gate waits"
-        );
-        assert!(
-            open_lock(home, Lane::Tool).unwrap().try_lock().is_err(),
-            "a second tool gate waits"
-        );
-        // Each holder file names its own gate.
-        let what = |lane| live_holder(home, lane).unwrap()["what"].clone();
-        assert_eq!(
-            (what(Lane::Model), what(Lane::Tool)),
-            (json!("model gate"), json!("tool gate"))
-        );
-        // A model gate holding gate.lock is no older tool gate to wait for.
-        assert!(wait_for_an_older_tool_gate(home).is_none());
-        // Each kind's tickets go in a queue of its own.
-        assert_ne!(Lane::Model.queue_home(home), Lane::Tool.queue_home(home));
+        let later = now + IDLE.as_millis() as u64 + 60_000;
+        let problem = health_line(home, Lane::Model, later).unwrap().unwrap_err();
+        assert!(problem.contains(&format!("kill {me}")), "{problem}");
+        assert!(problem.contains("every other model gate"), "{problem}");
+        drop(hold);
+        assert!(!holder_file(home, Lane::Model).exists());
     }
 
     /// gate-lock-held-silent: a gate waiting for the lock ends a holder that

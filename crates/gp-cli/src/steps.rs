@@ -179,9 +179,6 @@ pub(crate) fn listed(a: &Answer, s: &Step) -> Value {
 /// checks and the gate its change lands through.
 pub(crate) const ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp mechanic probe GAME, gp clip presses GAME, gp corpus import GAME, gp model gate GAME";
 
-/// What a row of the tool's work runs besides: the gate it lands through.
-pub(crate) const TOOL_ROW_CLI: &str = ", gp tool gate --patch FILE";
-
 /// What a row gp loop health filed runs besides: the set-aside its problem
 /// names for the games checkout's local changes, a card for the person's
 /// yes. A step's `*` covers no ask, so without it the row's worker had
@@ -304,7 +301,7 @@ fn row_words(r: &Value) -> String {
 /// row names, one of `others` (the other open tools rows) whose words
 /// share a file or function name with this row's. Two tools rows that
 /// will change one file so claim the same thing, and the second waits for
-/// the first's worker to hand in, then starts from its hand-in. A row
+/// the first's worker to end. A row
 /// naming no file claims only itself.
 pub(crate) fn file_claims(row: &Value, others: &[&Value]) -> Vec<String> {
     use crate::mechanic::propose::code_names;
@@ -386,8 +383,7 @@ pub(crate) fn waits_for(s: &Value, held: &[Value]) -> Option<String> {
             .find_map(|t| t.strip_prefix("row:"))
             .map(|r| r.split_once('/').map_or(r, |(_, r)| r).to_owned())
             .unwrap_or_else(|| h["id"].as_str().unwrap_or("another step").to_owned());
-        // A tools row's file claim: the first changes it, and this one
-        // starts from its hand-in.
+        // A tools row's file claim: the first changes it.
         if let Some(f) = x.strip_prefix("file:") {
             return Some(format!("Waits for {row}, which changes {f}."));
         }
@@ -435,26 +431,9 @@ pub(crate) fn clashes(taken: &BTreeSet<String>, t: &str) -> bool {
 /// problem is gone (crate::trouble). The runner starts no worker on a row
 /// with no measure, since a worker that picks its own finish line picks a
 /// near one (issue 55).
-///
-/// A row for the train ([`for_the_train`]) has its measure in its work:
-/// its brief has the worker build the test that passes once the work is
-/// in and hand it in with the work (crate::loop_train), so the mark never
-/// keeps a worker off the row.
 pub(crate) fn no_measure(r: &Value) -> bool {
     let has = |k: &str| r[k].as_str().is_some_and(|v| !v.trim().is_empty());
-    !has("target") && !has("measure_needed") && !r["trouble"].is_object() && !for_the_train(r)
-}
-
-/// Whether a row (or its step) is for the train: its iterating words name
-/// it ("for the train", "gp loop train"). The mark puts off the row's gate
-/// and tests till gp loop train, never its work: the runner takes the row
-/// like any next row, and its worker hands its patch in (issue 58). A row
-/// in a batch (crate::loop_batch) is for the train too.
-pub(crate) fn for_the_train(r: &Value) -> bool {
-    r["iterating"]
-        .as_str()
-        .is_some_and(|w| w.to_lowercase().contains("train"))
-        || crate::loop_batch::of(r).is_some()
+    !has("target") && !has("measure_needed") && !r["trouble"].is_object()
 }
 
 /// Whether quest-log row `r` of game `g` is open for the runner: the one
@@ -555,7 +534,6 @@ pub(crate) fn talk_of(paths: &gp_evidence::Paths, g: &str, row: &str) -> (Option
 /// status does, so a worker that ends with its row still open isn't
 /// started again on it until the row's status or note changes.
 pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<Value> {
-    let train_landing = crate::loop_train::landing(&paths.home);
     let dir = crate::roms_cmd::games_dir(games);
     let all = dir
         .as_deref()
@@ -636,11 +614,10 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             // A row of the tool's work holds its row and the source files
             // its words name, with those of the near rows that share a name
             // with it ([`file_claims`]): two tools rows that change one file
-            // went side by side, and the train sent one back for clashing
-            // (16 of 40 hand-ins on 2026-11-30). Now the second waits for
-            // the first's worker and starts from its hand-in
-            // (serve/runner.rs, stack_hand_ins); tools rows that name no
-            // file in common run side by side up to the runner's limit.
+            // went side by side, and one was sent back for clashing (16 of
+            // 40 on 2026-11-30). Now the second waits for the first's
+            // worker; tools rows that name no file in common run side by
+            // side up to the runner's limit.
             // A game's row holds the narrowest thing its work needs
             // ([`claim_of`]): the scoreboard line its target or clip is on
             // (`line:GAME/LINE`) and the lines of the clips it was seen in,
@@ -661,12 +638,6 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 });
                 touches.extend(claim_of(g, &r, lines));
             }
-            // A tool row lands through the tool gate.
-            let cli = if r["repo"] == json!("tools") {
-                format!("{cli}{TOOL_ROW_CLI}")
-            } else {
-                cli
-            };
             let cli = if r["trouble"]["kind"] == json!("health") {
                 format!("{cli}{}", HEALTH_ROW_CLI.replace("GAME", g))
             } else {
@@ -693,10 +664,6 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 "touches": touches,
                 "how": {"cli": cli},
                 "repo": if tools { "tools" } else { "games" },
-                // A train is landing the tools' hand-ins now: the runner
-                // starts no worker on a tools row till it ends
-                // (serve/runner.rs, standing).
-                "train_landing": tools && train_landing,
                 // The row's measure, for the runner (issue 55): a row with
                 // neither a target nor words for what would measure it
                 // gets no worker ([`no_measure`]).
@@ -705,8 +672,7 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 // Its measure, landed as ignored tests: the work is what
                 // takes their ignore off.
                 "measure_tests": r["measure_tests"],
-                // Why the row is iterating; words naming the train make its
-                // brief end with gp loop hand-in (crate::loop_train).
+                // Why the row is iterating.
                 "iterating": r["iterating"],
                 "no_measure": no_measure(&r),
                 // For gp loop health: the row's status, and since when it
@@ -938,13 +904,6 @@ mod tests {
                 .iter()
                 .find(|s| s["touches"][0] == json!(format!("row:g/{row}")))
                 .unwrap();
-            assert!(
-                s["commands"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("tool gate")),
-                "{s}"
-            );
             s["commands"]
                 .as_array()
                 .unwrap()

@@ -16,7 +16,7 @@ The full lists behind it are the port ledger and its three audits, kept outside 
 | Registry | `lex00/gp-registry`, a public git repo read at its raw GitHub address, unsigned by the owner's choice |
 | The public page | [gameprinter.intentius.workers.dev](https://gameprinter.intentius.workers.dev): Donkey Kong from a ROM the visitor loads, with the clay theme `lex00/turnips` beside it |
 | Game modules | A game's hooks in one Wasm module, built from a kit in a sandbox with no network, the same bytes on a Mac and on Linux, run in the page's Worker and in gp under wasmtime with a deadline and a memory cap ([docs/modules.md](docs/modules.md)) |
-| Gates | `gp model gate` for games and `gp tool gate` for the tool, with batches, three-way merges and append-only rows; the tool gate publishes each landing's build ([docs/gate.md](docs/gate.md)) |
+| Gates | `gp model gate` for games, with batches, three-way merges and append-only rows ([docs/gate.md](docs/gate.md)) |
 | Workers | `gp worker env`, the locked cargo and the rules in [docs/workers.md](docs/workers.md) |
 
 Where the migration went another way than its plan is in [docs/migration-differences.md](docs/migration-differences.md): a git registry instead of R2, no official root key, signing off, `gp loop` left out, and the old repo kept as a read-only bundle.

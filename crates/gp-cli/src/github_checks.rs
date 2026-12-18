@@ -595,7 +595,7 @@ pub(crate) fn line(
     };
     let fix = match s.repo {
         Repo::Gameprinter => {
-            "`just check` runs no such check, so fix it as a tools row and land it through the tool gate"
+            "`just check` runs no such check, so fix it as a tools row and land it as a commit"
         }
         Repo::Games => "Fix it as a games row and land it through the model gate",
     };

@@ -608,7 +608,7 @@ pub fn test_hooks(dir: &Path, kit_dir: &Path) -> Result<Outcome> {
     let tail: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = tail[tail.len().saturating_sub(20)..].join("\n");
     Ok(Outcome {
-        json: json!({ "passed": passed, "failed": crate::tool_gate::failed_tests(&all) }),
+        json: json!({ "passed": passed, "failed": crate::tool_preflight::failed_tests(&all) }),
         text: format!("{krate}: the tests fail:\n{tail}"),
         exit: 1,
     })

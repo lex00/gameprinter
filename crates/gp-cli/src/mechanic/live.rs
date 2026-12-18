@@ -203,9 +203,9 @@ pub(crate) fn page_problems(paths: &Paths, repo: &Path) -> Vec<String> {
 /// scripts are served from: the person's own, the one `repo` is a
 /// worktree of ([`crate::serve::runner::tools_checkout`]), on its branch,
 /// as `gp theme look play` builds its page from the checkout it runs in.
-/// A published gp's `repo` is the tool gate's tree, whose HEAD each gate
-/// try moves (docs/loop.md, "The train"): built from it, the screen page
-/// played whatever code the last try held. On 2026-11-29 the owner's
+/// A published gp's `repo` can be a worktree on another commit (until
+/// 2026-12-17 the tool gate's tree, whose HEAD each gate try moved): built
+/// from it, the screen page played whatever code the last try held. On 2026-11-29 the owner's
 /// theme drew its colour-bank pictures (`NAME@BANK`) and the bartender's
 /// parts on theme look play's page, built from their branch, while the
 /// screen page's board, built from a tree without that branch's board
@@ -1106,8 +1106,8 @@ mod tests {
         assert!(current(&p, "mosshop").ends_with("b"));
     }
 
-    /// Run where gp was built in a worktree of the person's checkout (the
-    /// tool gate's tree, holding another commit than the person's branch),
+    /// Run where gp was built in a worktree of the person's checkout (one
+    /// holding another commit than the person's branch),
     /// the preview is the person's checkout's: its key is that checkout's
     /// crates, and its page scripts are that checkout's (row
     /// screen-page-banked-pictures).

@@ -17,8 +17,8 @@
 //! A gp built from source carries nothing: it reads the checkout it was
 //! built from, so there its check uses that checkout in place of a bundle
 //! (the first line says so) and exits 1 by what failed there, or when the
-//! checkout is gone. Every gp the tool gate publishes on a developer's
-//! machine is such a build. `--as-installed` checks it as a released gp,
+//! checkout is gone. Every gp `gp self publish` publishes on a
+//! developer's machine is such a build. `--as-installed` checks it as a released gp,
 //! from its bundle alone, as the release's own check does.
 //!
 //! It installs, downloads and changes nothing outside $GP_HOME: there it
@@ -390,19 +390,6 @@ fn checks(paths: &Paths) -> Vec<Item> {
     });
 
     items
-}
-
-/// Why this machine can't build a module from the kit, so self check
-/// skips 'a module built from the kit': no Rust with the module's target,
-/// or no build sandbox. None when it can.
-pub(crate) fn why_no_module_build() -> Option<String> {
-    let (rust, rust_found, _) = rust_here();
-    let (sandbox, sandbox_found, _) = sandbox_here();
-    match (rust, sandbox) {
-        (true, true) => None,
-        (false, _) => Some(format!("no toolchain ({rust_found})")),
-        (true, false) => Some(format!("no build sandbox ({sandbox_found})")),
-    }
 }
 
 /// Whether Rust is here with the toolchain file's channel and the

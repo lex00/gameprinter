@@ -37,9 +37,8 @@ pub struct Settings {
     /// rows go on. `gp loop set --hold` sets it, `--go-on` lifts it.
     pub hold: Vec<String>,
     /// The home's in-progress branch of gameprinter (`gp loop set
-    /// --in-progress`), empty for none: while it is set the tool gate lands
-    /// what is meant for main there, its builds are the published gp, and
-    /// gp loop train fast-forwards main to it once nothing is in flight
+    /// --in-progress`), empty for none: while it is set tools workers'
+    /// trees start from it and its builds are the published gp
     /// (crates/gp-cli/src/in_progress.rs).
     pub in_progress: String,
     /// The least free disk, in GB, on the home's and the checkout's
@@ -78,12 +77,6 @@ pub struct Runner {
     /// Its effort (`--effort`: low, medium, high, xhigh, max); empty leaves
     /// it to the person's own.
     pub effort: String,
-    /// A change to gp itself lands once its gate passes, with no card
-    /// waiting for a YES: the card is a notice. On by default (the owner,
-    /// 2026-11-22: card waits were 38% of a tools row's time, and half
-    /// the cards were answered in under a minute). A game's change still
-    /// waits for its card, since only a person judges a look.
-    pub land_tools: bool,
     /// The most turns one run of a `claude` worker takes (`--max-turns`);
     /// 0 for no cap. A run past it is cut off and counts as a failed try.
     pub max_turns: u32,
@@ -137,7 +130,6 @@ impl Default for Runner {
         Runner {
             on: false,
             max_workers: 2,
-            land_tools: true,
             spending: String::new(),
             model: WORKER_MODEL.into(),
             effort: WORKER_EFFORT.into(),
@@ -793,7 +785,6 @@ mod tests {
                 spending: "about 5 dollars a day".into(),
                 model: "sonnet".into(),
                 effort: "medium".into(),
-                land_tools: true,
                 max_turns: 120,
                 max_spend_usd: 12.5,
                 measure_required: false,

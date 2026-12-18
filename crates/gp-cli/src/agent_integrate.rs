@@ -4,7 +4,7 @@
 //! version only for a note that says `breaking:`, regenerates schema/,
 //! writes the notes into the ROADMAP and the change log, and runs `gp
 //! model check` on the games. It never merges into main: in gameprinter
-//! the tool gate (`gp tool gate`) lands the branch. Changed from
+//! the branch lands by a merge (docs/gate.md, "A commit lands it"). Changed from
 //! game-printer: the schema comes from `gp self schemas` (was `gp docs
 //! schemas`), the model check runs on the games of the games checkout
 //! (was templates/), and `--check` runs `just check` on the branch (was
@@ -829,7 +829,7 @@ pub(crate) fn run(args: &Args, paths: &Paths) -> anyhow::Result<Outcome> {
         }
     }
     lines.push(format!(
-        "Branch {} holds {} attempt(s). Run `just check` there and land it through the tool gate.",
+        "Branch {} holds {} attempt(s). Run `just check` there, then merge it into main and push.",
         args.branch,
         done.len()
     ));

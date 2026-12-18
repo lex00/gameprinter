@@ -34,4 +34,4 @@ Each hook runs `gp loop hook EVENT` (crates/gp-cli/src/loop_hook.rs), which read
 
 ## The loop's workers
 
-The runner starts its workers with a setup of its own (crates/gp-cli/src/serve/runner.rs: gp's MCP server with the worker's step, tools scoped to its worktree) and in a worktree of gameprinter or the games repo, so they read the same skills from `.claude/skills` without the plugin. A worker whose row changes a skill edits `skills/NAME/SKILL.md` and lands it with `gp tool gate`; its Edit rule (the worktree) covers that path and not the same file named through `.claude`.
+The runner starts its workers with a setup of its own (crates/gp-cli/src/serve/runner.rs: gp's MCP server with the worker's step, tools scoped to its worktree) and in a worktree of gameprinter or the games repo, so they read the same skills from `.claude/skills` without the plugin. A worker whose row changes a skill edits `skills/NAME/SKILL.md` and lands it as a commit on its branch; its Edit rule (the worktree) covers that path and not the same file named through `.claude`.

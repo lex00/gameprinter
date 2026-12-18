@@ -99,10 +99,8 @@ mod level_picture;
 mod localize;
 mod localize_z80;
 mod lockstep;
-mod loop_batch;
 mod loop_cmd;
 mod loop_hook;
-mod loop_train;
 mod mapping_propose;
 mod mcp;
 #[cfg(test)]
@@ -157,6 +155,8 @@ mod registry_recheck;
 mod registry_submit;
 mod replay;
 mod repo;
+#[cfg(test)]
+mod repo_checks;
 mod rom_dataset;
 mod rom_extract;
 mod rom_grade;
@@ -269,8 +269,6 @@ mod theme_template;
 mod theme_verdicts;
 mod theme_where;
 mod theme_words;
-mod tool_gate;
-mod tool_guard;
 mod tool_preflight;
 mod tool_release;
 mod trace;
@@ -282,7 +280,6 @@ mod validate;
 mod validate_fit;
 mod validate_target;
 mod video;
-mod warm;
 mod watch;
 mod watch_serve;
 mod watch_z80;
@@ -623,8 +620,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: worker::WorkerCmd,
     },
-    /// Land a patch to the tool itself (the gameprinter repo), or release
-    /// it on the person's yes.
+    /// Release the tool itself (the gameprinter repo) on the person's yes,
+    /// and the checks before a release.
     Tool {
         #[command(subcommand)]
         cmd: ToolCmd,
@@ -762,10 +759,6 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ToolCmd {
-    /// Hold a patch to gameprinter to the tool's checks (`just check`, which
-    /// holds Moss Hop through the patched gp, and every test), and land it
-    /// when it passes (docs/gate.md).
-    Gate(tool_gate::ToolGateArgs),
     /// Release gp on the person's yes: run `just release LABEL` in this
     /// gameprinter checkout with GP_RELEASE_ASK naming the ask the person
     /// said yes to (docs/release.md). From an agent it waits for that yes
@@ -778,7 +771,7 @@ enum ToolCmd {
     /// origin's main, the dry run of the release's cut passes (the
     /// commit's checks on GitHub are green and the changelog has the
     /// version's section), then `just check` with the slow tests and `just
-    /// check-web`, which the tool gate leaves out. It stops at the first
+    /// check-web`. It stops at the first
     /// that fails, naming the failed step and tests, and dispatches,
     /// builds for upload and pushes nothing. A check whose program isn't
     /// on PATH is skipped with a line. Example: gp tool preflight
@@ -1669,9 +1662,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         },
         Cmd::Worker { cmd } => worker::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Loop { cmd } => loop_cmd::run(cmd, &gp_evidence::Paths::from_env()?),
-        Cmd::Tool {
-            cmd: ToolCmd::Gate(a),
-        } => gate::kept_yes(tool_gate::run(a, &gp_evidence::Paths::from_env()?)),
         Cmd::Tool {
             cmd: ToolCmd::Release(a),
         } => tool_release::run(a),

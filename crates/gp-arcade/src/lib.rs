@@ -103,8 +103,8 @@ pub use romset::Romset;
 /// The workspace's slow-test switch, for the few tests that take about
 /// 10 s or more (docs/workers.md, "Tests"). Such a test starts with
 /// `if gp_arcade::skip_slow_test() { return; }`. It runs when
-/// GP_SLOW_TESTS is set to anything but empty or `0`, as `just check` and
-/// `gp tool gate` set it; otherwise it prints that it skipped and passes,
+/// GP_SLOW_TESTS is set to anything but empty or `0`, as `just test` sets
+/// it; otherwise it prints that it skipped and passes,
 /// so `cargo test -p CRATE` while working leaves it out. Here because
 /// gp-arcade is the one crate every slow test's crate can reach.
 pub fn skip_slow_test() -> bool {
