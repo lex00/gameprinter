@@ -15,14 +15,45 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Config, Reply, policy, run_gp};
+use crate::{Config, Reply, ladders, policy, run_gp};
 
-/// host_your_own's description, with the publishes gp_run asks for from
-/// the policy table.
+/// How each rung of the host road ([`ladders::HOST`]) is done, by its
+/// key: the commands and who runs them. The rungs' order and names are
+/// the ladder's.
+fn how(key: &str) -> &'static str {
+    match key {
+        "repo" => {
+            "a public GitHub repo for the registry, cloned: the person, or you with gh and their yes"
+        }
+        "registry" => "registry init git:DIR",
+        "namespace" => "registry grant",
+        "publish" => "registry publish and reindex, which list it",
+        "check" => "registry check on the raw address, as a browser reads it",
+        "share" => "link: the public page with g=, c= and r=, their registry, which holds no game",
+        "page" => {
+            "gp page build PAGE_DIR --themes RAW --content THEME (from the page this gp carries, no checkout, no ROM), then gp page deploy PAGE_DIR --worker NAME to their Cloudflare account; a game they made goes in one folder with its registry (gp game share, then gp page build PAGE_DIR --registry DIR --game NAME)"
+        }
+        _ => "",
+    }
+}
+
+/// host_your_own's description: the host road's rungs from
+/// [`ladders::HOST`], and the publishes gp_run asks for from the policy
+/// table.
 pub fn host_description() -> &'static str {
     static D: LazyLock<String> = LazyLock::new(|| {
+        let steps: Vec<String> = ladders::HOST
+            .rungs
+            .iter()
+            .enumerate()
+            .map(|(i, r)| match how(r.key) {
+                "" => format!("{} {}", i + 1, r.name),
+                h => format!("{} {} ({h})", i + 1, r.name),
+            })
+            .collect();
         format!(
-            "The road to a registry and a page of the person's own, the way the owner hosts lex00/gp-registry and the public page (docs/host-your-own.md), step by step from gp registry host. A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. The steps: 1 make a public GitHub repo for the registry and clone it (the person, or you with gh and their yes), 2 make it a registry (registry init git:DIR), 3 grant their namespace (registry grant), 4 publish their theme and list it (registry publish and reindex), 5 check it from outside as a browser reads it (registry check on the raw address), 6 share the link (link: the public page with g=, c= and r=, their registry, which holds no game), 7 optionally a page of their own: gp page build PAGE_DIR --themes RAW --content THEME (from the page this gp carries, no checkout, no ROM), then gp page deploy PAGE_DIR --worker NAME to their Cloudflare account; a game they made goes in one folder with its registry (gp game share, then gp page build PAGE_DIR --registry DIR --game NAME). Gives stage (which step is now), stands (one sentence), next, steps (each with done, who, says, the commands in cli, and asks_first), raw (the registry's raw address, for r= and for gp page build --themes) and link. Reads only: run each step's commands through gp_run and call this again after each. Every step with asks_first writes to the outside world (a public repo, a commit pushed, an upload): tell the person exactly what and where and ask first; {}. registry is the checkout's folder; leave it out before there is one.",
+            "The road to a registry and a page of the person's own, the way the owner hosts lex00/gp-registry and the public page (docs/host-your-own.md), step by step from gp registry host. A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. The steps: {}. Gives stage (which step is now), stands (one sentence), next, steps (each with done, who, says, the commands in cli, and asks_first), raw (the registry's raw address, for r= and for gp page build --themes) and link. Reads only: run each step's commands through gp_run and call this again after each. Every step with asks_first writes to the outside world (a public repo, a commit pushed, an upload): tell the person exactly what and where and ask first; {}. registry is the checkout's folder; leave it out before there is one.",
+            steps.join(", "),
             policy::publish_words()
         )
     });
@@ -163,6 +194,21 @@ mod tests {
             std::fs::read_to_string(&log).unwrap().trim(),
             "--json registry host /tmp/acme-registry --theme acme/harbor-lights --game acme/rooftop"
         );
+    }
+
+    /// GitHub issue 276: the description's steps are the host ladder's
+    /// rungs, in its order, each with how it is done.
+    #[test]
+    fn the_description_lists_the_host_ladders_rungs() {
+        let d = host_description();
+        let mut at = 0;
+        for (i, r) in ladders::HOST.rungs.iter().enumerate() {
+            let step = format!("{} {} (", i + 1, r.name);
+            let found = d[at..].find(&step).map(|p| p + at);
+            assert!(found.is_some(), "no {step:?} after {at} in {d}");
+            at = found.unwrap();
+            assert!(!how(r.key).is_empty(), "no how for {}", r.key);
+        }
     }
 
     #[test]

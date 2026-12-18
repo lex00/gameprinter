@@ -1304,7 +1304,7 @@ fn steps_named(list: &[&Value]) -> String {
 /// or publishes runs only as a step the loop gave, cited by its id, whose
 /// commands include the call's. Reads, and refusals already made, pass as
 /// they are. While the loop is halted nothing is a step, but a worker
-/// holding one may still write (not land or publish) to finish it.
+/// holding one may still write (not spend or publish) to finish it.
 pub fn decide_step(decision: Decision, path: &str, st: &Steps) -> Decision {
     if !matches!(
         decision,

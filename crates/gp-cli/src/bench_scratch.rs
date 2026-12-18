@@ -1696,8 +1696,7 @@ mod tests {
         let home = d.path().join("home");
         crate::bench_clips::home_with_rom(&home, &rom).unwrap();
         assert!(home.join(gp_mcp::steps::BENCH_HOME).is_file());
-        // The runner check, the worker's and an agent's shell checks all
-        // read it (gp_mcp::steps::in_bench_home, on GP_HOME).
+        // The runner check reads it (gp_mcp::steps::bench_home).
         assert!(gp_mcp::steps::bench_home(&home));
         assert!(!gp_mcp::steps::bench_home(d.path()));
         assert!(home.join("roms").join("game.nes").is_file());

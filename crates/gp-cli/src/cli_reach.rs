@@ -792,9 +792,12 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
     }
 
-    /// The ladders' code: `next`, a theme's ladder, the journeys and the
-    /// row steps, whose `cli` lines name the commands a step runs.
+    /// The ladders' code: the ladders themselves (gp_mcp::ladders, whose
+    /// rungs' `also` name commands), `next`, a theme's ladder, the
+    /// journeys and the row steps, whose `cli` lines name the commands a
+    /// step runs.
     const LADDERS: &[&str] = &[
+        "crates/gp-mcp/src/ladders.rs",
         "crates/gp-theme-cli/src/ladder.rs",
         "crates/gp-theme-cli/src/theme_ladder",
         "crates/gp-cli/src/theme_ladder",

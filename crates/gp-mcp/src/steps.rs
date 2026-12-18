@@ -309,32 +309,6 @@ fn actions_job(github_actions: Option<&str>, up: &[String]) -> bool {
             .any(|c| c.rsplit(['/', '\\']).next() == Some("Runner.Worker"))
 }
 
-/// A worker's own write from its shell, not through gp_run: the refusal's
-/// words, so the step and the person's yes would hold for it (a publish
-/// run from a shell asks no one). None when this gp may go on. Nothing
-/// calls it since 56e05c6e: a worker's shell runs every gp command.
-pub fn worker_shell_write() -> Option<String> {
-    let step = std::env::var(STEP_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())?;
-    if test_home() || in_check() {
-        return None;
-    }
-    // A gp between this one and the worker's agent started it (gp_run's
-    // commands, a script a gp command runs): the loop's own machinery.
-    let up = ancestors();
-    let agent = up
-        .iter()
-        .position(|c| c == "claude" || c.ends_with("/claude"))
-        .unwrap_or(up.len());
-    let by_gp = up[..agent].iter().any(|c| is_gp(c));
-    // A stage tool a bench runs on its own home ([`in_bench_home`]) is the
-    // bench's machinery too (bench-scratch-fails-on-refused-tools).
-    (!by_gp && !in_bench_home()).then(|| format!(
-        "this is a loop worker's shell (step {step}): a gp command that writes, spends or publishes runs only through the gp_run tool, where the step and the person's yes hold. Run it with gp_run."
-    ))
-}
-
 /// The runner's heartbeats: each gp serve's runner writes its own,
 /// `runner-PID.json`, every look, so two servers on one home (two ports)
 /// don't write over each other. gp serve refuses to start while another's
@@ -472,16 +446,6 @@ pub const BENCH_HOME: &str = "bench.home";
 /// Whether `home` is a bench's own home ([`BENCH_HOME`]).
 pub fn bench_home(home: &Path) -> bool {
     home.join(BENCH_HOME).is_file()
-}
-
-/// Whether this gp runs on a bench's own home (`GP_HOME` is one): a
-/// bench's stage tool, run by the bench. Like the runner check, the
-/// worker's and an agent's shell checks leave it be: the call that started
-/// the bench was decided where it was made, and its tools' calls inherit
-/// the agent's variables (`GP_STEP`, `CLAUDECODE`) while the ancestor walk
-/// ([`inside`]) can't be counted on under the bench's sandbox-exec.
-pub fn in_bench_home() -> bool {
-    std::env::var_os("GP_HOME").is_some_and(|h| !h.is_empty() && bench_home(Path::new(&h)))
 }
 
 /// Whether the runner check holds for calls on `home`: not in a gp a gp
