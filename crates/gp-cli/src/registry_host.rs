@@ -264,7 +264,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
                 format!("Publish your theme {theme_s} for {game_s}, then list it, so the page offers it.")
             },
             cli: vec![
-                format!("gp registry publish {target} {theme_dir} --name {theme_s} --version VERSION --kind content --title TITLE --for {game_s}"),
+                format!("gp registry publish {target} {theme_dir} --kind content --title TITLE --for {game_s}"),
                 format!("gp registry reindex {target} --keep {theme_s}@VERSION"),
             ],
             asks_first: true,

@@ -308,7 +308,7 @@ The older way to make a theme comes from game-printer, the tool before this one.
 | `gp theme paint GAME -o THEME` | A paper theme, painted in code |
 | `gp theme check GAME --theme THEME --original` | The readability check, the style and geometry checks, and the originality check against your own ROM |
 | `gp theme video GAME --input LOG --theme THEME -o FILE.png` | The model played on an input, drawn with the theme |
-| `gp registry publish TARGET STAGE --name NS/NAME --version V --title T --for GAME --dry-run` | What the theme's package would hold and where it would go. Without `--dry-run` it is a publish |
+| `gp registry publish TARGET STAGE --title T --for GAME --dry-run` | What the theme's package would hold and where it would go, named and versioned by its package.toml. Without `--dry-run` it is a publish |
 
 `GAME` is the game's folder (`~/games/donkey-kong`) or its name in your games checkout. The page's THEMES tab does all of this for the game it's on. It shows the kit and the checks, lists the game's themes and any folder you link, and runs the commands in the background. It never makes a paid call: generate is a dry run there. The clip review is on the game's screen page: SEE IT IN THE GAME opens it with your theme picked under PICTURES, and a clip there plays the original beside the model in your theme, frame for frame. A large-art theme is reviewed the same way, its pictures fitted to the screen. POINT AND TELL (T) holds the game and takes a click or a box on the model's side with your words, kept as a report your agent reads. The repo's docs on this are `docs/theme-kit.md` and `docs/theme-publishing.md`.
 

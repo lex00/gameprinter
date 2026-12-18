@@ -98,14 +98,18 @@ pub enum RegistryCmd {
         /// The folder to publish, as it should arrive. Example: ./stage
         dir: PathBuf,
         /// The package's name, NAMESPACE/NAME, in lowercase letters,
-        /// digits, '-' and '.'. Example: --name friend/night
+        /// digits, '-' and '.'. Read from DIR/package.toml's [package]
+        /// name; needed only for a folder without one, and refused when it
+        /// differs from it. Example: --name friend/night
         #[arg(long)]
-        name: String,
+        name: Option<String>,
         /// This version, never published before under the name. Versions
-        /// compare by their dotted numbers (1.0.10 after 1.0.9). Example:
+        /// compare by their dotted numbers (1.0.10 after 1.0.9). Read from
+        /// DIR/package.toml's [package] version; needed only for a folder
+        /// without one, and refused when it differs from it. Example:
         /// --version 0.9.0
         #[arg(long)]
-        version: String,
+        version: Option<String>,
         /// content (a theme or other content for a game) or game. Example:
         /// --kind content
         #[arg(long, default_value = "content")]
@@ -507,15 +511,18 @@ pub fn run(cmd: &RegistryCmd) -> Result<Outcome> {
             for_games,
             key,
             how,
-        } => publish_cmd(
-            target,
-            dir,
-            (name, version),
-            (kind, title),
-            for_games,
-            key.as_deref(),
-            *how,
-        ),
+        } => {
+            let (name, version) = package_identity(dir, name.as_deref(), version.as_deref())?;
+            publish_cmd(
+                target,
+                dir,
+                (&name, &version),
+                (kind, title),
+                for_games,
+                key.as_deref(),
+                *how,
+            )
+        }
         RegistryCmd::Reindex {
             target,
             versions,
@@ -1277,6 +1284,58 @@ fn init_inner(
     })
 }
 
+/// A package's name and version as package.toml's `[package]` gives them
+/// (GitHub issue 212, docs/formats/sources.md): the one source. A flag
+/// that differs from it is refused, saying to change package.toml; a
+/// flag is needed only for a folder whose package.toml doesn't give one.
+pub(crate) fn package_identity(
+    dir: &Path,
+    name: Option<&str>,
+    version: Option<&str>,
+) -> Result<(String, String)> {
+    let (own_name, own_version) = package_toml_identity(dir)?;
+    let pick = |what: &str, flag: Option<&str>, own: Option<String>| -> Result<String> {
+        match (flag, own) {
+            (Some(f), Some(o)) if f != o => Err(identity_refusal(dir, what, f, &o)),
+            (_, Some(o)) => Ok(o),
+            (Some(f), None) => Ok(f.to_owned()),
+            (None, None) => Err(anyhow!(
+                "{}/package.toml gives no [package] {what}, and no --{what} was given: put it in package.toml. Nothing was published",
+                dir.display()
+            )),
+        }
+    };
+    Ok((
+        pick("name", name, own_name)?,
+        pick("version", version, own_version)?,
+    ))
+}
+
+/// package.toml's `[package]` name and version, each None when it isn't
+/// there (or there is no package.toml).
+fn package_toml_identity(dir: &Path) -> Result<(Option<String>, Option<String>)> {
+    let Ok(text) = fs::read_to_string(dir.join("package.toml")) else {
+        return Ok((None, None));
+    };
+    let t: toml::Table = text
+        .parse()
+        .with_context(|| format!("reading {}/package.toml", dir.display()))?;
+    let get = |k: &str| {
+        t.get("package")
+            .and_then(|p| p.get(k))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    Ok((get("name"), get("version")))
+}
+
+fn identity_refusal(dir: &Path, what: &str, given: &str, own: &str) -> anyhow::Error {
+    anyhow!(
+        "--{what} {given}, but {}/package.toml says {own}: a package's {what} comes from package.toml alone (docs/formats/sources.md). Change it in package.toml, or leave --{what} out. Nothing was published",
+        dir.display()
+    )
+}
+
 /// Publishes a folder of text files as one exact version.
 pub fn publish_cmd(
     target: &str,
@@ -1313,6 +1372,15 @@ pub fn publish_with(
     key: Option<&Path>,
     how: Writing,
 ) -> Result<Outcome> {
+    // Every way of publishing comes here: a name or version that isn't
+    // package.toml's is refused before anything is read or written.
+    let (own_name, own_version) = package_toml_identity(dir)?;
+    if let Some(own) = own_name.filter(|o| o != name) {
+        return Err(identity_refusal(dir, "name", name, &own));
+    }
+    if let Some(own) = own_version.filter(|o| o != version) {
+        return Err(identity_refusal(dir, "version", version, &own));
+    }
     let compared = if Repo::at(target).is_some() {
         no_rom_bytes(dir, &paths.roms)?
     } else {
@@ -3682,7 +3750,13 @@ mod command_tests {
                 "[corpus]\nformat = \"1.0.0\"\nname = \"cab\"\nversion = \"1.0.0\"\nrecipes = \"x\"\n\n[target]\ngame = \"cab\"\nrom = \"{rom}\"\n\n[[clip]]\nid = \"cab.1\"\nname = \"one\"\nsource = \"played\"\nstart = \"inputs/a.start.presses\"\npresses = \"inputs/a.presses\"\nframes = 10\n"
             ),
         );
+        // The version is package.toml's (#212): each publish sets it there.
         let publish_as = |version: &str| {
+            let pkg = fs::read_to_string(dir.join("package.toml")).unwrap();
+            let at = pkg.find("version = \"").unwrap();
+            let end = at + pkg[at..].find('\n').unwrap();
+            let pkg = format!("{}version = \"{version}\"{}", &pkg[..at], &pkg[end..]);
+            fs::write(dir.join("package.toml"), pkg).unwrap();
             publish_cmd(
                 &spec,
                 dir,
@@ -3920,5 +3994,79 @@ mod publish_script_tests {
         let (o, calls, _d) = publish(&["--version", "0.1.0", "--no-check"]);
         assert!(o.status.success(), "{o:?}");
         assert_eq!(calls.lines().count(), 2, "{calls}");
+    }
+}
+
+#[cfg(test)]
+mod package_identity_tests {
+    use super::*;
+
+    /// gp registry publish reads the name and version from package.toml,
+    /// and a --name or --version that differs is refused before anything
+    /// is written, saying to change package.toml (#212).
+    #[test]
+    fn publish_takes_name_and_version_from_package_toml_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let spec = d.path().join("reg").display().to_string();
+        init(
+            &*open(&spec),
+            "scratch",
+            &Signer::none(),
+            &[],
+            &[("own".to_owned(), Vec::new())],
+            "2026-01-01",
+        )
+        .unwrap();
+        let pkg = d.path().join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(
+            pkg.join("package.toml"),
+            "[package]\nname = \"own/dusk\"\nversion = \"0.2.0\"\nkind = \"content\"\ntitle = \"Dusk\"\n",
+        )
+        .unwrap();
+        // No flags: package.toml's.
+        assert_eq!(
+            package_identity(&pkg, None, None).unwrap(),
+            ("own/dusk".to_owned(), "0.2.0".to_owned())
+        );
+        // The same flags are taken; a differing one is refused.
+        assert!(package_identity(&pkg, Some("own/dusk"), Some("0.2.0")).is_ok());
+        let e = package_identity(&pkg, None, Some("0.2.1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("--version 0.2.1, but") && e.contains("package.toml says 0.2.0"),
+            "{e}"
+        );
+        assert!(e.contains("Change it in package.toml"), "{e}");
+        let e = package_identity(&pkg, Some("own/dawn"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("package.toml says own/dusk"), "{e}");
+        // Every way of publishing is held to it, and nothing is written.
+        let before = fs::read_dir(&spec).unwrap().count();
+        let e = publish_cmd(
+            &spec,
+            &pkg,
+            ("own/dusk", "0.2.1"),
+            ("content", "Dusk"),
+            &[],
+            None,
+            Writing::default(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("Nothing was published"), "{e}");
+        assert_eq!(fs::read_dir(&spec).unwrap().count(), before);
+        assert!(!Path::new(&spec).join("packages").exists());
+        // A folder with no package.toml takes the flags, and needs them.
+        let bare = d.path().join("bare");
+        fs::create_dir_all(&bare).unwrap();
+        assert_eq!(
+            package_identity(&bare, Some("own/bare"), Some("1.0.0")).unwrap(),
+            ("own/bare".to_owned(), "1.0.0".to_owned())
+        );
+        assert!(package_identity(&bare, None, Some("1.0.0")).is_err());
     }
 }

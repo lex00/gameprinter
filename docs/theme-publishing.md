@@ -8,13 +8,13 @@ The by-game list is the one place a published theme is listed. The themes index 
 
 ```sh
 gp theme look check DIR --game GAME                  # the page's answer before publishing
-gp registry publish TARGET STAGE --name NS/NAME --version V --title T --for GAME --dry-run
-gp registry publish TARGET STAGE --name NS/NAME --version V --title T --for GAME
+gp registry publish TARGET STAGE --title T --for GAME --dry-run
+gp registry publish TARGET STAGE --title T --for GAME
 gp registry reindex TARGET                           # the by-game lists name the new version
 gp registry check TARGET --for GAME --theme NAME     # the page's answer after publishing
 ```
 
-STAGE is a copy of the theme's folder without hidden files. `gp registry publish` and `gp registry reindex` are publishes: `gp_run` asks the person first, and a dry run writes nothing ([host your own](host-your-own.md) walks the whole road for a theme maker's own registry).
+STAGE is a copy of the theme's folder without hidden files. The name and version are its package.toml's: a `--name` or `--version` that differs from it is refused, so a new version is a change to package.toml first ([one source for each copied fact](formats/sources.md)). `gp registry publish` and `gp registry reindex` are publishes: `gp_run` asks the person first, and a dry run writes nothing ([host your own](host-your-own.md) walks the whole road for a theme maker's own registry).
 
 ## The page's answer, before and after
 
