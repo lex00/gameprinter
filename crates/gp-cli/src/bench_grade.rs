@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use toml::Value as Toml;
 
 #[derive(Deserialize)]
-struct Grade {
+struct AnswerKey {
     /// The real model and its state mapping: the answer key for the
     /// facts. A package folder.
     model: PathBuf,
@@ -44,7 +44,7 @@ impl Grader {
     pub(crate) fn load(root: &Path, bench_file: &Path) -> Result<Self> {
         #[derive(Deserialize)]
         struct OnlyGrade {
-            grade: Grade,
+            grade: AnswerKey,
         }
         let g: OnlyGrade = toml::from_str(&fs::read_to_string(bench_file)?)
             .with_context(|| format!("{}: [grade]", bench_file.display()))?;
@@ -327,7 +327,7 @@ mod tests {
                 continue;
             }
             let t = fs::read_to_string(f).unwrap();
-            for marker in ["struct Grade ", "games/keys"] {
+            for marker in ["struct AnswerKey ", "games/keys"] {
                 if t.contains(marker) {
                     bad.push(format!("{} names {marker}", f.display()));
                 }
