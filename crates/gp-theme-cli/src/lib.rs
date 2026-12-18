@@ -90,6 +90,21 @@ mod steps;
 #[cfg(test)]
 mod test_host;
 
+/// GitHub issue 276: the version the theme commands write into their
+/// records is gp-cli's, read when the crate is built, with no call to gp:
+/// the same as gp-cli's Cargo.toml says, which the release stamps.
+#[cfg(test)]
+#[test]
+fn the_theme_crates_gp_version_is_gp_clis() {
+    let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-cli/Cargo.toml");
+    let t = std::fs::read_to_string(&f).unwrap();
+    let v: toml::Value = toml::from_str(&t).unwrap();
+    assert_eq!(
+        gp_mcp::pose::GP_VERSION,
+        v["package"]["version"].as_str().unwrap()
+    );
+}
+
 /// A home's paths for tests (gp_cli_kit::test_paths), with the stand-in
 /// for gp-cli's hosts installed: a test that makes a home may reach what
 /// this crate calls of gp-cli.

@@ -140,7 +140,7 @@ fn now(f: &Folders, r: &Record, equal: bool) -> Line {
                 sha256: sha_at(&crate::theme_element::output_file(f, &o.file)),
             })
             .collect(),
-        gp: crate::cli::cli().gp_version().to_owned(),
+        gp: gp_mcp::pose::GP_VERSION.to_owned(),
         at_ms: gp_cli_kit::journeys::now_ms(),
     }
 }

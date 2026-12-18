@@ -411,8 +411,9 @@ pub fn unkeep(
     Ok(out.into_iter().map(|(_, k)| k).collect())
 }
 
-/// gp's version, as a candidate's line and an approved recipe keep it.
-pub const GP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// gp's version, as a candidate's line and an approved recipe keep it:
+/// gp-cli's, which the release stamps (this crate's build.rs reads it).
+pub const GP_VERSION: &str = env!("GP_CLI_VERSION");
 
 /// What a sent reference was, read from its tag and the file it was sent
 /// from: `file` under the run folder `run`, for a call of pose `cell`.
@@ -3665,6 +3666,22 @@ pub fn approve_tool(config: &Config, a: PoseArgs) -> Result<Reply, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// gp-cli's version as its Cargo.toml says it, which the release
+    /// stamps.
+    pub(crate) fn gp_cli_version() -> String {
+        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-cli/Cargo.toml");
+        let t = fs::read_to_string(&f).unwrap();
+        let v: toml::Value = toml::from_str(&t).unwrap();
+        v["package"]["version"].as_str().unwrap().to_owned()
+    }
+
+    /// GitHub issue 276: the version the theme records keep is gp's own,
+    /// the one stamped into gp-cli's Cargo.toml, not the workspace's.
+    #[test]
+    fn gp_version_is_gp_clis() {
+        assert_eq!(GP_VERSION, gp_cli_version());
+    }
 
     fn made(prompt: &str) -> Made<'_> {
         Made {

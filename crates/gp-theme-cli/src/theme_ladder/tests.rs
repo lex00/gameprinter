@@ -1167,7 +1167,7 @@ fn a_script_record_counts_while_its_proof_holds_and_each_change_makes_it_stale()
                 {"what": "step 1's input other.png (file:swatch.png)", "sha256": sha(&m.src.join("swatch.png"))},
             ],
             "outputs": [{"what": "art/sign.png", "sha256": sha(&m.theme.join("art/sign.png"))}],
-            "gp": env!("CARGO_PKG_VERSION"),
+            "gp": gp_mcp::pose::GP_VERSION,
             "at_ms": at_ms,
         })
     );
@@ -1182,7 +1182,7 @@ fn a_script_record_counts_while_its_proof_holds_and_each_change_makes_it_stale()
     let words = format!(
         "on {} with gp {}",
         crate::theme_catalogue::when(at_ms),
-        env!("CARGO_PKG_VERSION")
+        gp_mcp::pose::GP_VERSION
     );
     let after = cat();
     let r = row(&after, "art/sign.png");

@@ -36,8 +36,8 @@ impl gp_cli_kit::host::Cli for Host {
 
 impl crate::cli::Cli for Host {
     fn gp_version(&self) -> &'static str {
-        // gp-cli's version: the workspace's, as this crate's is.
-        env!("CARGO_PKG_VERSION")
+        // gp-cli's version, read when gp-mcp is built.
+        gp_mcp::pose::GP_VERSION
     }
 
     fn own_themes(&self, paths: &Paths, game: &str) -> Vec<(String, PathBuf)> {

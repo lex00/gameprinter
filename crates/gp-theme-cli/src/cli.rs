@@ -17,8 +17,9 @@ use crate::theme_recheck::RecheckArgs;
 /// What gp-cli does for the theme commands. Each method names the gp-cli
 /// function it stands for.
 pub trait Cli: Send + Sync {
-    /// The gp version the commands write into their records (gp-cli's
-    /// `CARGO_PKG_VERSION`).
+    /// gp-cli's `CARGO_PKG_VERSION`. The theme commands no longer ask for
+    /// it: they write gp_mcp::pose::GP_VERSION, the same version read at
+    /// build time (GitHub issue 276).
     fn gp_version(&self) -> &'static str;
 
     /// mechanic::live::own_themes: the themes the screen offers for
