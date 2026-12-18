@@ -349,7 +349,9 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
             "pose_approve",
             "search",
             "gp_commands",
-            "gp_run"
+            "gp_run",
+            "scene_find",
+            "scene_check"
         ]
     );
     let missing = c.request(
