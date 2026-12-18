@@ -748,37 +748,13 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     let out = reader(Box::new(child.stdout.take().expect("piped")));
     let err = reader(Box::new(child.stderr.take().expect("piped")));
     let mut timed_out = false;
-    // The time a command it started stood in line for a lock isn't counted
-    // (crate::lock_wait): read once a second once the limit has passed.
-    let home = cmd
-        .get_envs()
-        .find(|(k, _)| *k == "GP_HOME")
-        .and_then(|(_, v)| v.map(PathBuf::from));
-    let since_ms = crate::asks::now_ms();
-    let mut waited = Duration::ZERO;
-    let mut looked = Instant::now();
-    let pid = child.id();
-    let mut over = |elapsed: Duration| {
-        if elapsed < limit + waited {
-            return false;
-        }
-        let Some(home) = &home else { return true };
-        if waited > Duration::ZERO && looked.elapsed() < Duration::from_secs(1) {
-            return false;
-        }
-        looked = Instant::now();
-        let now = crate::asks::now_ms();
-        let w = crate::lock_wait::waited_ms(home, crate::lock_wait::Whose::Pid(pid), since_ms, now);
-        waited = Duration::from_millis(w);
-        elapsed >= limit + waited
-    };
     let status = loop {
         match child
             .try_wait()
             .map_err(|e| format!("waiting for gp: {e}"))?
         {
             Some(s) => break Some(s),
-            None if over(started.elapsed()) => {
+            None if started.elapsed() >= limit => {
                 timed_out = true;
                 crate::proc::stop_group(child.id(), Duration::from_millis(200));
                 let _ = child.kill();
@@ -1924,43 +1900,6 @@ mod tests {
         let r = call(&c, json!({"command": "tool"}));
         assert!(r.is_error);
         assert_eq!(r.json["commands"][0]["command"], "tool release");
-    }
-
-    /// A command that stands in line for a lock past the call's limit isn't
-    /// stopped for it: the time its own record of the wait covers isn't the
-    /// call's (crate::lock_wait). One with no such record is stopped.
-    #[test]
-    fn a_calls_time_waiting_for_a_lock_is_not_counted() {
-        let dir = tempfile::tempdir().unwrap();
-        let waits = crate::lock_wait::dir(dir.path());
-        std::fs::create_dir_all(&waits).unwrap();
-        // It waits 4 s for "the lock", closes its record (to the second)
-        // and works 0.2 s; the limit is 2 s. It writes its record beside
-        // it and moves it into place, as lock_wait's write does:
-        // written in place, the record was once read empty in the moment
-        // of its closing, 4 s in, which is when the limit and the 2 s
-        // counted so far are up and the record is read again, and the run
-        // was stopped as one with no record (GitHub issue 126).
-        let script = format!(
-            "f='{w}/s1.'$$'.0.json'; t='{w}/s1.'$$'.0.tmp'; \
-             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":null}}' > \"$t\"; mv \"$t\" \"$f\"; \
-             sleep 4; \
-             echo '{{\"step\":\"s1\",\"pid\":'$$',\"from_ms\":0,\"to_ms\":'$(date +%s)'000}}' > \"$t\"; mv \"$t\" \"$f\"; \
-             sleep 0.2; echo done",
-            w = waits.display()
-        );
-        let sh = |s: &str| {
-            let mut c = Command::new("sh");
-            c.args(["-c", s]).env("GP_HOME", dir.path());
-            c
-        };
-        let r = run_limited(sh(&script), Duration::from_secs(2)).unwrap();
-        assert!(!r.timed_out, "{r:?}");
-        assert_eq!((r.code, r.stdout.as_slice()), (Some(0), &b"done\n"[..]));
-        // A run with no record of a wait runs out its two seconds. Its
-        // sleep ends only by being stopped, however late the stop comes.
-        let r = run_limited(sh("sleep 600; echo done"), Duration::from_secs(2)).unwrap();
-        assert!(r.timed_out, "{r:?}");
     }
 
     /// A command past its time limit is stopped with the child it started,

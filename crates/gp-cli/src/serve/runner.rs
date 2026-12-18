@@ -4501,23 +4501,8 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     let started_ms = rec["started_ms"]
         .as_u64()
         .unwrap_or_else(gp_mcp::asks::now_ms);
-    // Less the time its gates stood in line for a lock: that isn't the
-    // worker's (gp_mcp::lock_wait, row dry-runs-dont-wait-behind-the-gate-lock).
     let limit_ms = setup.timeout.as_millis() as u64;
-    let lock_waited = |now: u64| {
-        gp_mcp::lock_wait::waited_ms(
-            &setup.home,
-            gp_mcp::lock_wait::Whose::Step(&id),
-            started_ms,
-            now,
-        )
-    };
-    let timed_out = || {
-        let now = gp_mcp::asks::now_ms();
-        // The records are read only once the plain clock has run out.
-        gp_mcp::lock_wait::out_of_time(started_ms, now, 0, limit_ms)
-            && gp_mcp::lock_wait::out_of_time(started_ms, now, lock_waited(now), limit_ms)
-    };
+    let timed_out = || gp_mcp::asks::now_ms().saturating_sub(started_ms) >= limit_ms;
     let flag = &live.stop;
     // A `claude` worker's log is stream-json: its result line says how the
     // run ended, and its tool calls can be read as it runs (issue 49).
@@ -4622,18 +4607,10 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
                 set_out(live, false);
                 end(&p);
                 rec["state"] = json!("stopped");
-                let waited = lock_waited(gp_mcp::asks::now_ms()) / 60_000;
-                rec["why"] = json!(if waited > 0 {
-                    format!(
-                        "its time ran out ({} minutes, not counting {waited} minutes its calls waited for a lock)",
-                        setup.timeout.as_secs() / 60
-                    )
-                } else {
-                    format!(
-                        "its time ran out ({} minutes)",
-                        setup.timeout.as_secs() / 60
-                    )
-                });
+                rec["why"] = json!(format!(
+                    "its time ran out ({} minutes)",
+                    setup.timeout.as_secs() / 60
+                ));
                 return Ok(());
             }
             // Every card, every run record and the log's tail: read every
