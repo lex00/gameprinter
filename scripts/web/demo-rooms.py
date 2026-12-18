@@ -176,7 +176,7 @@ def record_command(plan, part, out):
 
 def record(plan, part):
     out, key = plan.rec(part), plan.key(part)
-    env = dict(os.environ, GP_LEADS=f"{plan.work}/{key}.leads", GP_MBIT=plan.mbit, GP_FIRST_PASS="1")
+    env = dict(os.environ, GP_LEADS=f"{plan.work}/{key}.leads", GP_MBIT=plan.mbit)
     if plan.browser:
         env["GP_BROWSER"] = os.path.expanduser(plan.browser)
     for _ in range(3):

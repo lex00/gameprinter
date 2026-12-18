@@ -8813,10 +8813,12 @@ pub(crate) mod tests {
 
     /// The demo recorder's check of a recording
     /// (scripts/web/demo-check.test.mjs; GitHub issue 255): missing frames,
-    /// a late first picture and a silent stretch are each named. And the
-    /// scene recorder's (scripts/web/demo-scene.test.mjs; issue 256): the
-    /// play page it opens plays scenes, and a scene not started, cut off or
-    /// played slow is named. Skipped where there is no node.
+    /// a late first picture, a picture standing still, a sound track that
+    /// starts late and a silent stretch are each named, and the recording
+    /// waits for the page to draw smoothly. And the scene recorder's
+    /// (scripts/web/demo-scene.test.mjs; issue 256): the play page it opens
+    /// plays scenes, and a scene not started, cut off or played slow is
+    /// named. Skipped where there is no node.
     #[test]
     fn the_demo_recorder_says_whether_a_recording_is_whole() {
         let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web");
