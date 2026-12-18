@@ -2121,6 +2121,23 @@ pub fn add_by_hand(
     ))
 }
 
+/// The candidate whose call made `c`'s picture: `c` itself, or for one
+/// edited by hand, the candidate it was edited from (and that one's, for
+/// an edit of an edit).
+fn recipe_of<'a>(c: &'a Candidate, all: &'a [Candidate]) -> &'a Candidate {
+    let mut at = c;
+    for _ in 0..all.len() {
+        if !at.call.is_empty() || at.from.is_empty() {
+            break;
+        }
+        match all.iter().find(|x| x.sha256 == at.from) {
+            Some(x) => at = x,
+            None => break,
+        }
+    }
+    at
+}
+
 pub fn approve(f: &Folders, id: &str, candidate: Option<&str>, write: bool) -> Result<Outcome> {
     let (r, p) = prompt_record(f, id)?;
     let all = element::candidates(&f.src, id);
@@ -2234,28 +2251,53 @@ pub fn approve(f: &Folders, id: &str, candidate: Option<&str>, write: bool) -> R
             "unshipped": !in_theme,
         }));
     }
-    // The source as the candidate's call sent it: the recipe.
-    let setting = |k: &str| c.settings.get(k).cloned();
+    // The source as the candidate's call sent it: the recipe. A picture no
+    // call made (uploaded, or edited by hand) has none of its own: an
+    // edited one takes the call of the candidate it was edited from, and
+    // one with no such call says unknown, never an empty call (GitHub
+    // issue 276).
+    let made = recipe_of(c, &all);
+    if !c.origin.is_empty() && made.sha256 != c.sha256 {
+        text.push_str(&format!(
+            "  {} from candidate r{} {}: the record keeps that candidate's call\n",
+            c.origin,
+            made.round,
+            short(&made.sha256)
+        ));
+    } else if c.call.is_empty() && c.model.is_empty() {
+        text.push_str(&format!(
+            "  {} with no call: the record's call, model and prompt say {UNKNOWN}\n",
+            if c.origin.is_empty() {
+                "made"
+            } else {
+                c.origin.as_str()
+            }
+        ));
+    }
+    let setting = |k: &str| made.settings.get(k).cloned();
+    let or_unknown = |v: &str| {
+        if v.is_empty() {
+            UNKNOWN.to_owned()
+        } else {
+            v.to_owned()
+        }
+    };
     new.source = Source::Prompt(Prompt {
-        model: c.model.clone(),
+        model: or_unknown(&made.model),
         model_version: setting("model_version").unwrap_or_default(),
         seed: setting("seed").and_then(|v| v.parse().ok()),
         ratio: setting("ratio").unwrap_or_else(|| UNKNOWN.to_owned()),
         quality: setting("quality").unwrap_or_else(|| "none".to_owned()),
-        prompt: c.prompt.clone(),
-        call: if c.call.is_empty() {
-            UNKNOWN.to_owned()
-        } else {
-            c.call.clone()
-        },
+        prompt: or_unknown(&made.prompt),
+        call: or_unknown(&made.call),
         result: c.sha256.clone(),
-        own: if c.own.is_empty() {
+        own: if made.own.is_empty() {
             p.own.clone()
         } else {
-            c.own.clone()
+            made.own.clone()
         },
-        layers: c.layers.clone(),
-        references: c.references.clone(),
+        layers: made.layers.clone(),
+        references: made.references.clone(),
         nudge: c.nudge,
     });
     new.approved = Some(element::Approved {
@@ -2270,10 +2312,13 @@ pub fn approve(f: &Folders, id: &str, candidate: Option<&str>, write: bool) -> R
             wrong.join("; ")
         );
     }
+    let Source::Prompt(kept) = &new.source else {
+        unreachable!("written as a prompt just above")
+    };
     let said = [
-        ("model", p.model != c.model),
-        ("prompt", p.prompt != c.prompt),
-        ("call", p.call != c.call),
+        ("model", p.model != kept.model),
+        ("prompt", p.prompt != kept.prompt),
+        ("call", p.call != kept.call),
         ("result", p.result != c.sha256),
         ("nudge", p.nudge != c.nudge),
     ];
@@ -4641,5 +4686,128 @@ pub mod tests {
         );
         assert!(generate(&f, &ask(&run, 1, false), &p, Some(&client)).is_err());
         assert_eq!(posts(&said), 0);
+    }
+
+    /// GitHub issue 276: an uploaded candidate is approved with no empty
+    /// field in the record's recipe: the call, model and prompt no call
+    /// made say unknown. An edited one keeps the call of the candidate it
+    /// was edited from.
+    #[test]
+    fn approving_an_uploaded_or_edited_candidate_writes_no_empty_call() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let up = result(200, 200, [10, 10, 50, 50], BROWN);
+        add_by_hand(&f, "barrel", &up, "uploaded", "", "up.png", true).unwrap();
+        let o = approve(&f, "barrel", None, true).unwrap();
+        assert!(
+            o.text
+                .contains("uploaded with no call: the record's call, model and prompt say unknown"),
+            "{}",
+            o.text
+        );
+        let r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(kept) = &r.source else {
+            panic!("a prompt record")
+        };
+        assert_eq!(
+            (
+                kept.call.as_str(),
+                kept.model.as_str(),
+                kept.prompt.as_str()
+            ),
+            (UNKNOWN, UNKNOWN, UNKNOWN)
+        );
+        assert_eq!(kept.result, element::sha_of(&up));
+        assert!(
+            element::problems(&r).is_empty(),
+            "{:?}",
+            element::problems(&r)
+        );
+        assert_eq!(kept.own[layers::ELEMENT], WORDS);
+
+        // A call's candidate, then the same edited by hand.
+        let (client, _said) = service(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+        let mut a = ask(&run, 1, false);
+        let models = ["seedream5.5".to_owned()];
+        a.models = &models;
+        generate(&f, &a, &p, Some(&client)).unwrap();
+        let first = element::candidates(&f.src, "barrel")
+            .into_iter()
+            .find(|c| !c.call.is_empty())
+            .unwrap();
+        let ed = result(200, 200, [24, 30, 60, 90], BROWN);
+        add_by_hand(
+            &f,
+            "barrel",
+            &ed,
+            "edited",
+            &first.sha256,
+            "pixelorama",
+            true,
+        )
+        .unwrap();
+        let o = approve(&f, "barrel", None, true).unwrap();
+        assert!(
+            o.text.contains(&format!(
+                "edited from candidate r{} {}: the record keeps that candidate's call",
+                first.round,
+                short(&first.sha256)
+            )),
+            "{}",
+            o.text
+        );
+        let r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(kept) = &r.source else {
+            panic!("a prompt record")
+        };
+        assert_eq!(kept.call, first.call);
+        assert_eq!(
+            (kept.model.as_str(), kept.prompt.as_str()),
+            ("seedream5.5", first.prompt.as_str())
+        );
+        assert_eq!(kept.layers, first.layers);
+        assert_eq!(kept.result, element::sha_of(&ed));
+        assert!(element::problems(&r).is_empty());
+    }
+
+    /// GitHub issue 276: what survives means here. APPROVE builds the
+    /// outputs by the record's steps (their crop to the output's box
+    /// among them) and then the candidate's nudge, so the approved picture
+    /// is the cropped one moved and scaled by it, and the record keeps the
+    /// nudge, so a build from the record makes the same pixels again.
+    #[test]
+    fn a_nudge_set_before_approve_is_on_the_approved_picture_after_the_crop() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (f, run) = made_up(d.path());
+        let (client, _said) = service(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+        generate(&f, &ask(&run, 1, false), &p, Some(&client)).unwrap();
+        let c = element::candidates(&f.src, "barrel").remove(0);
+        let plain = Rgba::from_png(
+            &fs::read(element::built_dir(&f.src, "barrel", &c.sha256).join("art/barrel.png"))
+                .unwrap(),
+        )
+        .unwrap();
+        let n = element::Nudge {
+            by: [2, -1],
+            scale: 100,
+        };
+        nudge(&f, "barrel", "r1", n, true).unwrap();
+        approve(&f, "barrel", None, true).unwrap();
+        let approved = Rgba::load(&f.theme.join("art/barrel.png")).unwrap();
+        assert_eq!(approved, theme_ops::nudge(&plain, n.by, n.scale));
+        assert_ne!(approved, plain);
+        let r = element::read(&f.src, "barrel").unwrap();
+        let Source::Prompt(kept) = &r.source else {
+            panic!("a prompt record")
+        };
+        assert_eq!(kept.nudge, Some(n));
+        // Built again from the record: the same pixels.
+        let built = crate::theme_element::build_record(&f, &r, false);
+        let crate::theme_element::Build::Built(b) = built else {
+            panic!("built")
+        };
+        assert_eq!(b.pictures.get(&r.outputs[0].from), Some(&approved));
     }
 }
