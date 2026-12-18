@@ -6310,9 +6310,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let art = "gp-art 1\nscale 4\npic frame-0-0.png art/roll.png 16 16 0 0\npic frame-1-0.png art/roll.png 16 16 0 0\n\
                    #+ sprite hat\n#+ sprite_frame hat 1 art/roll.png 16 4 0 -4\n\
+                   #+ sprite plume\n#+ sprite_frame plume 1 art/roll.png 4 4 0 -4\n\
                    #+ sprite roller depth 1\n#+ sprite_anchor roller frame-0-0.png\n\
                    #+ sprite_input roller rolling pose frame-0-0.png\n\
-                   #+ sprite_slot roller hat hat at 0 -2 on rolling\n#+ sprite_slot roller/hat top hat frame 1\n\
+                   #+ sprite_slot roller hat hat at 0 -2 on rolling\n#+ sprite_slot roller/hat top plume frame 1\n\
                    #+ sprite_slot roller/cap top hat\n";
         theme(t.path(), GOOD_PACKAGE, GOOD_LOOK, art);
         put(
@@ -6325,7 +6326,7 @@ mod tests {
         assert_eq!(problems.len(), 1, "{}", o.text);
         assert!(
             problems[0].starts_with(
-                "theme/art.txt 12 the page can't read this line (`#+ sprite_slot` takes a sprite or a slot of one given before"
+                "theme/art.txt 14 the page can't read this line (`#+ sprite_slot` takes a sprite or a slot of one given before"
             ),
             "{}",
             o.text
