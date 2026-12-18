@@ -3300,20 +3300,6 @@ mod tests {
         );
     }
 
-    fn sh(dir: &std::path::Path, line: &str) {
-        let o = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(line)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "{line}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-    }
-
     /// GitHub issue 129: a decision taken back does not return. A
     /// decision reaches the source only through the patch `keep --write`
     /// makes: taken out of the checkout before it landed, `keep --remove`
@@ -3330,9 +3316,18 @@ mod tests {
         git(&games, &["add", "-A"]);
         git(&games, &["commit", "-q", "-m", "tip"]);
 
-        // Written in both, then taken out of the checkout as printed.
+        // Written in both, then taken out of the checkout before it is
+        // committed (the next step printed is the commit).
         let o = keep_in(&paths, &src, &["R02"], false, true);
-        sh(d.path(), o.json["next"][0].as_str().unwrap());
+        assert!(o.json["next"][0].as_str().unwrap().contains(" commit -m "));
+        git(
+            &games,
+            &[
+                "checkout",
+                "--",
+                "agame/themes/alook-src/pose-run/poses/R02.toml",
+            ],
+        );
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert!(pose::read(&home, "R02").unwrap().kept.is_some());
         // --remove clears the home's, though the source keeps none.
@@ -3359,11 +3354,12 @@ mod tests {
         assert_eq!(pose::read(&home, "R02").unwrap().kept, None);
         let text = std::fs::read_to_string(o.json["patch"].as_str().unwrap()).unwrap();
         assert!(text.contains("-[kept]"), "{text}");
+        let next = o.json["next"][0].as_str().unwrap();
         assert!(
-            o.json["next"][0]
-                .as_str()
-                .unwrap()
-                .ends_with(" checkout -- agame/themes/alook-src/pose-run/poses/R02.toml")
+            next.starts_with("git -C ")
+                && next.contains(" commit -m ")
+                && next.ends_with(" -- agame/themes/alook-src/pose-run/poses/R02.toml"),
+            "{next}"
         );
     }
 
@@ -3426,7 +3422,15 @@ mod tests {
         assert_eq!(h, s);
         // The patch, in a real checkout: taken out and applied to the tip.
         let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
-        sh(d.path(), o.json["next"][0].as_str().unwrap());
+        assert!(o.json["next"][0].as_str().unwrap().contains(" commit -m "));
+        git(
+            &games,
+            &[
+                "checkout",
+                "--",
+                "agame/themes/alook-src/pose-run/poses/R02.toml",
+            ],
+        );
         assert_eq!(pose::read(&src_run, "R02"), Some(s2));
         git(&games, &["apply", "--binary", &patch.to_string_lossy()]);
         assert_eq!(
