@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -391,4 +391,18 @@ test("an element approval whose outputs went under the source does not say it wa
   const j = { of: "glow", what: "element", label: "glow R2", round: 2, sha256: SHA("e"), at_ms: 9, by: "page", entered: true, unshipped: ["pieces/glow-sample.png"] };
   assert.equal(judgedParts(j).state, "ITS RECORD IS WRITTEN INTO THE GAMES REPO; pieces/glow-sample.png IS KEPT UNDER THE THEME'S SOURCE (elements/unshipped), NOT IN THE THEME, SINCE NOTHING DRAWS IT: YOUR AGENT COMMITS IT");
   assert.equal(judgedParts({ ...j, unshipped: [] }).state, "WRITTEN INTO THE GAMES REPO'S THEME: YOUR AGENT COMMITS IT");
+});
+
+test("the agent's note is under its picture, marked as the agent's, and a picture with none has none", () => {
+  const g = structuredClone(reply.groups[0]);
+  g.poses[0].items[1].note = "the left half is cut again from the approved picture";
+  const e = structuredClone(reply.groups[1]);
+  e.elements[0].items[0].note = "  ";
+  const [y01] = groupParts(g, "alook").poses;
+  assert.equal(y01.rounds[0].note, null);
+  assert.equal(y01.rounds[1].note, "YOUR AGENT SAYS: the left half is cut again from the approved picture");
+  assert.equal(groupParts(e, "alook").elements[0].rounds[0].note, null, "a blank note is none");
+  assert.equal(agentNoteWords(undefined), null);
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /if \(r\.note\) f\.append\(el\("p", "pend-said pend-agent", r\.note\)\)/, "the page draws it beside the picture");
 });

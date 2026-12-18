@@ -396,6 +396,7 @@ pub(crate) fn say(
     approved: &[String],
     sent_back: &[String],
     keep: &[String],
+    notes: &[String],
     words: Option<&str>,
 ) -> Result<Outcome> {
     let run = run
@@ -405,8 +406,33 @@ pub(crate) fn say(
         bail!("{} is not there: no run of that theme", run.display());
     }
     let src = crate::theme_pose::src_of(game, theme, src);
-    let (lines, wrote) = say_in(&run, src.as_deref(), approved, sent_back, keep, words)?;
+    // The agent's notes are checked before anything is written, and kept
+    // apart from the owner's verdicts (GitHub issue 247).
+    let pairs: Vec<(String, String)> = notes
+        .chunks(2)
+        .filter_map(|p| match p {
+            [t, n] => Some((t.clone(), n.clone())),
+            _ => None,
+        })
+        .collect();
+    let noted = crate::theme_pending::check_notes(&run, src.as_deref(), &pairs)
+        .map_err(|e| anyhow::anyhow!("nothing was kept:\n  {e}"))?;
+    let (lines, wrote) =
+        if approved.is_empty() && sent_back.is_empty() && keep.is_empty() && !noted.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            say_in(&run, src.as_deref(), approved, sent_back, keep, words)?
+        };
+    crate::theme_pending::write_notes(&run, &noted).map_err(anyhow::Error::msg)?;
     let mut t = String::new();
+    for n in &noted {
+        let label = format!("{}{} R{}", n.cell, n.element, n.round);
+        if n.note.is_empty() {
+            t.push_str(&format!("{label}: the agent's note taken off\n"));
+        } else {
+            t.push_str(&format!("{label}: the agent's note kept: \"{}\"\n", n.note));
+        }
+    }
     for v in &lines {
         let rounds = v
             .pictures
@@ -444,9 +470,16 @@ pub(crate) fn say(
     if lines.iter().any(|v| v.kind == Kind::KeptApproved) {
         t.push_str("Nothing was approved and no picture of the theme changed. A record written in the games checkout waits there to be committed.\n");
     }
-    t.push_str(&format!("in {}\n", path(&run).display()));
+    if lines.is_empty() {
+        t.push_str(&format!(
+            "in {}\n",
+            crate::theme_pending::notes_path(&run).display()
+        ));
+    } else {
+        t.push_str(&format!("in {}\n", path(&run).display()));
+    }
     Ok(Outcome::ok(
-        json!({"verdicts": lines, "file": path(&run), "wrote": wrote}),
+        json!({"verdicts": lines, "notes": noted, "file": path(&run), "wrote": wrote}),
         t,
     ))
 }
@@ -495,7 +528,7 @@ pub(crate) fn say_in(
 ) -> Result<(Vec<Verdict>, Vec<PathBuf>)> {
     if approved.is_empty() && sent_back.is_empty() && keep.is_empty() {
         bail!(
-            "say a verdict: --approved CELL=SHAPREFIX, --sent-back CELL \"WORDS\" or --keep-approved ID"
+            "say a verdict: --approved CELL=SHAPREFIX, --sent-back CELL \"WORDS\" or --keep-approved ID, or a note: --note TARGET \"NOTE\""
         );
     }
     let mut out = Vec::new();

@@ -208,6 +208,10 @@ pub struct Item {
     /// it again (GitHub issue 244).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_built_old: bool,
+    /// The agent's one line beside the picture (`gp theme pending say
+    /// --note`): its claim, not the owner's word.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// The approved picture of a pose or an element that waits again.
@@ -591,6 +595,149 @@ fn unshipped_of(src: &Path, r: &element::Record) -> Vec<String> {
         .collect()
 }
 
+/// The agent's notes beside the pictures, in the run folder: one line a
+/// note, only ever added to; a picture's last line is its note, and an
+/// empty note takes it off (GitHub issue 247).
+pub const NOTES_FILE: &str = "notes.jsonl";
+
+/// One line of [`NOTES_FILE`]: the agent's one line on a candidate of a
+/// pose (`cell`) or of an element (`element`), its claim and not the
+/// owner's word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Note {
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cell: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub element: String,
+    pub sha256: String,
+    pub round: u32,
+    pub note: String,
+    pub by: String,
+}
+
+/// The run folder's notes file.
+pub fn notes_path(run: &Path) -> PathBuf {
+    run.join(NOTES_FILE)
+}
+
+/// Each picture's note, by the pose or element and the sha256: the last
+/// line of each, those taken off left out.
+pub fn notes(run: &Path) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for l in std::fs::read_to_string(notes_path(run))
+        .unwrap_or_default()
+        .lines()
+    {
+        let Ok(n) = serde_json::from_str::<Note>(l) else {
+            continue;
+        };
+        let of = if n.cell.is_empty() { n.element } else { n.cell };
+        if n.note.trim().is_empty() {
+            out.remove(&(of, n.sha256));
+        } else {
+            out.insert((of, n.sha256), n.note);
+        }
+    }
+    out
+}
+
+/// A note's target, `CELL`, `CELL=SHAPREFIX` or `ID=SHAPREFIX`, as one
+/// candidate: a pose's as gp theme pose approve resolves it, else an
+/// element's in the source (`src`) by its prefix, or its newest.
+fn note_target(run: &Path, src: Option<&Path>, t: &str) -> Result<Note, String> {
+    let (name, prefix) = t.split_once('=').unwrap_or((t, ""));
+    if !pose::candidates(run, name).is_empty() {
+        let p = crate::theme_pose_approve::picks(run, &[t.to_owned()])
+            .map_err(|e| e.join("; "))?
+            .remove(0);
+        return Ok(Note {
+            at_ms: 0,
+            cell: p.cell,
+            element: String::new(),
+            sha256: p.sha256,
+            round: p.round,
+            note: String::new(),
+            by: String::new(),
+        });
+    }
+    let cands = src
+        .map(|s| element::candidates(s, name))
+        .unwrap_or_default();
+    let prefix = prefix.to_ascii_lowercase();
+    let hits: Vec<&element::Candidate> = cands
+        .iter()
+        .filter(|c| c.sha256.starts_with(&prefix))
+        .collect();
+    let c = match (hits.as_slice(), prefix.is_empty()) {
+        ([], _) if cands.is_empty() => {
+            return Err(format!("{name} is no pose or element with a candidate"));
+        }
+        (_, true) => cands.last(),
+        ([one], false) => Some(*one),
+        ([], false) => None,
+        (_, false) => {
+            return Err(format!(
+                "{t}: {prefix} names {} candidates; give more of the sha256",
+                hits.len()
+            ));
+        }
+    };
+    let Some(c) = c else {
+        return Err(format!(
+            "{name} has no candidate whose sha256 starts with {prefix}"
+        ));
+    };
+    Ok(Note {
+        at_ms: 0,
+        cell: String::new(),
+        element: name.to_owned(),
+        sha256: c.sha256.clone(),
+        round: c.round,
+        note: String::new(),
+        by: String::new(),
+    })
+}
+
+/// The agent's notes, each `(TARGET, NOTE)`, checked and not written:
+/// every target names one candidate, and a note is one line.
+pub(crate) fn check_notes(
+    run: &Path,
+    src: Option<&Path>,
+    pairs: &[(String, String)],
+) -> Result<Vec<Note>, String> {
+    let mut out = Vec::new();
+    let mut problems = Vec::new();
+    for (t, words) in pairs {
+        if words.contains('\n') {
+            problems.push(format!("{t}: a note is one line"));
+            continue;
+        }
+        match note_target(run, src, t) {
+            Ok(mut n) => {
+                n.at_ms = gp_mcp::asks::now_ms();
+                n.note = words.trim().to_owned();
+                n.by = "agent".to_owned();
+                out.push(n);
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n  "));
+    }
+    Ok(out)
+}
+
+/// Writes notes [`check_notes`] gave.
+pub(crate) fn write_notes(run: &Path, out: &[Note]) -> Result<(), String> {
+    for n in out {
+        gp_evidence::jsonl::append_value(&notes_path(run), n)
+            .map_err(|e| format!("writing {}: {e}", notes_path(run).display()))?;
+    }
+    Ok(())
+}
+
 /// The list, from the run folder and, for the elements, the theme's source
 /// folder, with the owner's verdicts. Reads only.
 pub fn list(run: &Path, src: Option<&Path>) -> Pending {
@@ -601,6 +748,13 @@ pub fn list(run: &Path, src: Option<&Path>) -> Pending {
 /// longer than [`LANDED_SHOWN_MS`] before is no longer listed.
 pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
     let verdicts = theme_verdicts::read(run);
+    let notes = notes(run);
+    let note_of = |of: &str, sha: &str| {
+        notes
+            .get(&(of.to_owned(), sha.to_owned()))
+            .cloned()
+            .unwrap_or_default()
+    };
     let of = |what: &str| -> Vec<&Verdict> { verdicts.iter().filter(|v| v.of() == what).collect() };
     let source = src.map(pose::source_run);
     let shown = |landed: Option<bool>, at: u64| {
@@ -778,6 +932,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             approved_said: None,
             not_built: String::new(),
             not_built_old: false,
+            note: note_of(&cell, &c.sha256),
         };
         let (why, mut items, approved) = if r.approved {
             approved_of
@@ -982,6 +1137,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                 approved_said: None,
                 not_built: c.not_built.clone(),
                 not_built_old: !c.not_built.is_empty() && !element::not_built_holds(src, &r, c),
+                note: note_of(&r.id, &c.sha256),
             };
             let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
@@ -1145,6 +1301,9 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 said(a),
                 quoted(&a.words)
             ));
+        }
+        if !i.note.is_empty() {
+            t.push_str(&format!("      the agent's note: \"{}\"\n", i.note));
         }
         if i.not_built_old {
             t.push_str(&format!(
@@ -1752,6 +1911,73 @@ pub mod tests {
         assert!(t.contains("(its picture is not here)"), "{t}");
         assert!(!t.contains("Y03") && !t.contains("Y04"), "{t}");
         assert!(!t.contains("crate"), "{t}");
+    }
+
+    /// The agent's note on a candidate of a pose or an element is kept in
+    /// RUN/notes.jsonl, not among the verdicts; the list carries it on its
+    /// picture and the text prints it under its line; an empty note takes
+    /// it off; a target that names no candidate refuses every note with
+    /// nothing written (GitHub issue 247).
+    #[test]
+    fn the_agents_note_is_kept_beside_its_picture() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let p = list(&run, Some(&src));
+        let r2 = p.groups[2].poses[0].items[1].sha256.clone();
+        let pair = |t: &str, n: &str| (t.to_owned(), n.to_owned());
+
+        let bad = check_notes(
+            &run,
+            Some(&src),
+            &[pair("Y01", "fine"), pair("Z09", "no such pose")],
+        )
+        .unwrap_err();
+        assert!(bad.contains("Z09 is no pose or element"), "{bad}");
+        assert!(check_notes(&run, Some(&src), &[pair("Y01", "two\nlines")]).is_err());
+        assert!(!notes_path(&run).exists());
+
+        let n = check_notes(
+            &run,
+            Some(&src),
+            &[
+                pair(&format!("Y01={}", &r2[..8]), "the left half is cut again"),
+                pair("keg=2222", "made from the approved keg"),
+            ],
+        )
+        .unwrap();
+        write_notes(&run, &n).unwrap();
+        assert_eq!((n[0].cell.as_str(), n[0].round), ("Y01", 2));
+        assert_eq!((n[1].element.as_str(), n[1].round), ("keg", 2));
+        assert!(
+            theme_verdicts::read(&run).is_empty(),
+            "a note is no verdict"
+        );
+
+        let p = list(&run, Some(&src));
+        let y01 = &p.groups[2].poses[0];
+        assert_eq!(y01.items[0].note, "");
+        assert_eq!(y01.items[1].note, "the left half is cut again");
+        assert_eq!(
+            p.groups[0].elements[0].items[0].note,
+            "made from the approved keg"
+        );
+        let v = to_json(&p, "agame", "alook");
+        assert_eq!(
+            v["groups"][2]["poses"][0]["items"][1]["note"],
+            "the left half is cut again"
+        );
+        assert!(v["groups"][2]["poses"][0]["items"][0].get("note").is_none());
+        let t = text(&p, "agame", "alook");
+        assert!(
+            t.contains(&format!(
+                "    Y01 R2  made 1970-01-01 00:00 UTC  outline 0.90  {r2}\n      the agent's note: \"the left half is cut again\"\n"
+            )),
+            "{t}"
+        );
+
+        let off = check_notes(&run, Some(&src), &[pair("Y01", "")]).unwrap();
+        write_notes(&run, &off).unwrap();
+        assert_eq!(list(&run, Some(&src)).groups[2].poses[0].items[1].note, "");
     }
 
     /// With every pose approved and nothing newer, and no source folder,

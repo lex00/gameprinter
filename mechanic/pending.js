@@ -47,6 +47,10 @@
 // pose with nothing waiting is opened by its label in the line under the
 // page's head (EDIT A REGION OF: A04).
 //
+// The agent's one-line note on a picture (`gp theme pending say --note`) is
+// under it, marked YOUR AGENT SAYS: it is the agent's claim, not a verdict
+// (GitHub issue 247).
+//
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
 
@@ -305,6 +309,13 @@ function sentBackOf(s, now) {
   return `${s.taken_off ? "APPROVAL TAKEN OFF" : "SENT BACK"} ${saidWords(s, now)}${s.words ? `: "${s.words}"` : ""}`;
 }
 
+/** The agent's note beside a picture (`gp theme pending say --note`;
+ *  GitHub issue 247), marked as the agent's claim; null for none. */
+export function agentNoteWords(note) {
+  const n = String(note ?? "").trim();
+  return n ? `YOUR AGENT SAYS: ${n}` : null;
+}
+
 /** What a remade pose's newest round answers. */
 function beforeOf(s, now) {
   if (!s) return null;
@@ -344,6 +355,7 @@ export function groupParts(g, theme, now = Date.now()) {
         // The picture whose approval the owner took off: no APPROVE on it.
         takenOff: i.sent_back?.taken_off === true,
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
+        note: agentNoteWords(i.note),
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
@@ -367,6 +379,7 @@ export function groupParts(g, theme, now = Date.now()) {
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
         notBuilt: notBuiltWords(i.not_built, i.not_built_old),
         notBuiltOld: notBuiltOldWords(i.not_built, i.not_built_old, e.id),
+        note: agentNoteWords(i.note),
       })),
       approved: approvedOf(e.approved, e.id),
       seenApproved: e.approved?.sha256 ?? null,
@@ -609,6 +622,7 @@ function drawItem(p, kind) {
       f.append(el("p", "pend-cut", r.cut.words));
       if (r.cut.picture) f.append(picture(r.cut.picture, `${r.label}, what the paste would cut`, "pend-cut-pic"), el("p", "pend-said pend-cut-caption", CUT_CAPTION));
     }
+    if (r.note) f.append(el("p", "pend-said pend-agent", r.note));
     if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
     if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
     if (r.notBuilt) f.append(el("p", "pend-mark pend-bad", r.notBuilt));

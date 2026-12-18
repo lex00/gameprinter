@@ -106,6 +106,13 @@ pub enum PendingCmd {
         /// that the owner turned down, keeping what is approved.
         #[arg(long, value_name = "ID")]
         keep_approved: Vec<String>,
+        /// The agent's one-line note beside a picture, its own claim and
+        /// not the owner's word: CELL, CELL=SHAPREFIX or ID=SHAPREFIX (an
+        /// element), then the note; an empty note takes it off. The
+        /// pending list prints it under the picture and the page shows it
+        /// beside it. It goes in RUN/notes.jsonl, not among the verdicts.
+        #[arg(long, num_args = 2, value_names = ["TARGET", "NOTE"])]
+        note: Vec<String>,
         /// The owner's words for the approvals and keeps, as they gave
         /// them.
         #[arg(long, value_name = "WORDS")]
@@ -996,6 +1003,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
                     approved,
                     sent_back,
                     keep_approved,
+                    note,
                     words,
                     run,
                     src,
@@ -1010,6 +1018,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
             approved,
             sent_back,
             keep_approved,
+            note,
             words.as_deref(),
         ),
         ThemeCmd::Pending {
