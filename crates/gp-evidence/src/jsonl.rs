@@ -43,6 +43,17 @@ pub fn read_checked<T: DeserializeOwned>(path: &Path) -> io::Result<(Vec<T>, Bad
 /// line (a writer stopped halfway), a newline goes first, so the new line
 /// is not joined to that tail: a reader then passes over only the tail.
 pub fn append(path: &Path, text: &str) -> io::Result<()> {
+    append_with(path, text, false)
+}
+
+/// [`append`], with the file synced to disk before it returns: a line
+/// that must be on disk before what it records is done (the theme run
+/// ledger's, before the paid call it records is made).
+pub fn append_synced(path: &Path, text: &str) -> io::Result<()> {
+    append_with(path, text, true)
+}
+
+fn append_with(path: &Path, text: &str, sync: bool) -> io::Result<()> {
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(d)?;
     }
@@ -60,7 +71,11 @@ pub fn append(path: &Path, text: &str) -> io::Result<()> {
         out.push('\n');
     }
     // One write per append, so concurrent appends can't interleave in a line.
-    f.write_all(out.as_bytes())
+    f.write_all(out.as_bytes())?;
+    if sync {
+        f.sync_data()?;
+    }
+    Ok(())
 }
 
 /// Appends `value` as one JSON line to the file at `path`, as [`append`].
@@ -174,10 +189,6 @@ mod tests {
         // A command's output log, which its child process writes to too.
         ("gp-theme-cli/src/theme_serve.rs", 1),
         ("gp-cli/src/github_checks.rs", 1),
-        // A run's ledger of paid calls: its writer writes each line in one
-        // write and starts a new line after an unfinished tail itself
-        // (Ledger::unfinished). Another row owns the file (#289).
-        ("gp-theme-cli/src/theme_generate.rs", 1),
         // A video's pieces as the page sends them, raw bytes each at the
         // offset the file has reached, not lines (#257).
         ("gp-cli/src/mechanic/play_video.rs", 1),

@@ -2112,19 +2112,14 @@ impl Ledger {
             self.turned = true;
             self.turn(std::time::SystemTime::now())?;
         }
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file)?;
-        let mut line = String::from(if self.unfinished { "\n" } else { "" });
-        line.push_str(
-            &gp_theme::record_format::json_line(gp_theme::record_format::Kind::Ledger, &e)
-                .map_err(|e| anyhow!(e))?,
-        );
-        line.push('\n');
-        f.write_all(line.as_bytes())?;
+        // The shared append (gp_evidence::jsonl): the line and its newline
+        // in one write, after a newline of its own when the file ends in
+        // an unfinished line (as it is on disk now, whoever left it), and
+        // synced before the call is made.
+        let line = gp_theme::record_format::json_line(gp_theme::record_format::Kind::Ledger, &e)
+            .map_err(|e| anyhow!(e))?;
+        gp_evidence::jsonl::append_synced(&self.file, &line)?;
         self.unfinished = false;
-        f.sync_data()?;
         // A pose's paid call that ended with no picture leaves its line in
         // the pose's candidates (GitHub issue 177); one that made a
         // picture leaves it when the picture is kept.
@@ -7564,6 +7559,37 @@ mod tests {
         l.turn(later + std::time::Duration::from_secs(40 * 86_400))
             .unwrap();
         assert!(f.is_file());
+    }
+
+    /// GitHub issue 289 (#118's): the ledger appends through the shared
+    /// append, so a line after a tail with no newline that another run
+    /// left since the ledger was opened is a line of its own, not joined
+    /// to the tail.
+    #[test]
+    fn a_ledger_line_after_an_unfinished_tail_is_a_line_of_its_own() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ledger.jsonl");
+        let whole = "{\"event\":\"submitting\",\"key\":\"c@1\",\"credits_est\":20}\n";
+        fs::write(&f, whole).unwrap();
+        let mut l = Ledger::open(&f).unwrap();
+        // Another run, stopped halfway through its line.
+        fs::write(&f, format!("{whole}{{\"event\":\"subm")).unwrap();
+        l.write(Entry {
+            event: "submitting".into(),
+            key: "d@2".into(),
+            credits_est: 5,
+            ..Default::default()
+        })
+        .unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert_eq!(lines[1], "{\"event\":\"subm", "{text}");
+        let last: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(last["key"], "d@2", "{text}");
+        assert!(text.ends_with('\n'));
+        let (good, bad, tail) = ledger_lines(&text);
+        assert_eq!((good.len(), bad, tail), (2, vec![2], false), "{text}");
     }
 
     /// GitHub issue 118: a last line with no newline is an unfinished
