@@ -49,6 +49,11 @@ pub(crate) enum By {
 }
 
 impl By {
+    /// Whether this reach makes a command public.
+    pub(crate) fn public(self) -> bool {
+        matches!(self, By::Ladder | By::Mcp | By::Page | By::Person)
+    }
+
     /// Its name, as `gp self commands` gives it.
     pub(crate) fn word(self) -> &'static str {
         match self {
@@ -700,11 +705,337 @@ pub(crate) const REACH: &[Reach] = &[
 ];
 
 /// What reaches a command, as `gp self commands` gives it: each row's
-/// `by` and `at`.
+/// `by` and `at`, and whether it makes the command public.
 pub(crate) fn of(command: &str) -> Vec<serde_json::Value> {
     REACH
         .iter()
         .filter(|r| r.command == command)
-        .map(|r| serde_json::json!({"by": r.by.word(), "at": r.at}))
+        .map(|r| serde_json::json!({"by": r.by.word(), "at": r.at, "public": r.by.public()}))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// The repo's root, which every row's file is read from.
+    fn root() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+    }
+
+    /// The ladders' code: `next`, a theme's ladder, the journeys and the
+    /// row steps, whose `cli` lines name the commands a step runs.
+    const LADDERS: &[&str] = &[
+        "crates/gp-cli/src/ladder.rs",
+        "crates/gp-cli/src/theme_ladder",
+        "crates/gp-cli/src/next",
+        "crates/gp-cli/src/steps.rs",
+        "crates/gp-cli/src/journeys",
+    ];
+
+    /// The page: its server's code (the mechanic page's routes and gp
+    /// serve's), and the pages' scripts and HTML.
+    const PAGE: &[&str] = &[
+        "crates/gp-cli/src/mechanic/",
+        "crates/gp-cli/src/serve/",
+        "crates/gp-web",
+        "mechanic/",
+        "editor/",
+        "scripts/web/public/",
+    ];
+
+    /// What a person reads to set gp up and run it.
+    const PERSON: &[&str] = &[
+        "AGENTS.md",
+        "README.md",
+        ".mcp.json",
+        "crates/gp-mcp/src/server.rs",
+        "plugin/agents/porter.md",
+        "plugin/commands/port.md",
+        "site/src/content/docs/install.md",
+        "site/src/content/docs/registry.md",
+        "site/src/content/docs/host-your-own.md",
+        "site/src/content/docs/improve.md",
+        "docs/host-your-own.md",
+        "docs/loop.md",
+        "docs/modules.md",
+        "docs/search.md",
+    ];
+
+    /// Whether a public reach may be shown by this file. An MCP tool is
+    /// gp-mcp's code, not gp_run's policy table (which has a row for every
+    /// command, so it proves nothing) nor its activity words or asks.
+    fn may_show(by: By, at: &str) -> bool {
+        match by {
+            By::Ladder => LADDERS.iter().any(|p| at.starts_with(p)),
+            By::Mcp => {
+                at.starts_with("crates/gp-mcp/src/")
+                    && !["policy.rs", "activity.rs", "asks", "tests.rs"]
+                        .iter()
+                        .any(|x| at.contains(x))
+            }
+            By::Page => PAGE.iter().any(|p| at.starts_with(p)) && !at.ends_with(".test.mjs"),
+            By::Person => PERSON.contains(&at),
+            _ => true,
+        }
+    }
+
+    /// A file's words that run or show something: for Rust its code before
+    /// its tests, with no comment line; for a script, no comment line.
+    fn code_of(path: &str, text: &str) -> String {
+        if path.ends_with(".rs") {
+            let code = text
+                .find("\n#[cfg(test)]\nmod ")
+                .map_or(text, |i| &text[..i]);
+            return code
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if path.ends_with(".js") || path.ends_with(".mjs") {
+            return text
+                .lines()
+                .filter(|l| {
+                    let t = l.trim_start();
+                    !(t.starts_with("//") || t.starts_with('*') || t.starts_with("/*"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        text.to_owned()
+    }
+
+    /// The subcommands of the group a command's words lead to.
+    fn subcommands(group: &[&str]) -> BTreeSet<String> {
+        let mut at = crate::steps::root();
+        for w in group {
+            match at.find_subcommand(w) {
+                Some(c) => at = c,
+                None => return BTreeSet::new(),
+            }
+        }
+        at.get_subcommands()
+            .map(|c| c.get_name().to_owned())
+            .filter(|n| n != "help")
+            .collect()
+    }
+
+    /// The string literals of a text, each with where it starts and ends.
+    fn literals(text: &str) -> Vec<(usize, usize, &str)> {
+        let b = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'"' {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'"' {
+                    if b[j] == b'\\' {
+                        j += 1;
+                    }
+                    j += 1;
+                }
+                let j = j.min(b.len());
+                out.push((i, j, text.get(i + 1..j).unwrap_or("")));
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Whether a text names a command: `gp` and its words (`gp mechanic
+    /// log, pin and problem` names all three), the words as a string
+    /// (`"theme pose make"`, a page action's command), or each word as a
+    /// string of an argument list (`["model", "questions"]`, `"input-log"
+    /// .as_ref(), "generate".as_ref()`).
+    fn names(text: &str, command: &str) -> bool {
+        let words: Vec<&str> = command.split(' ').collect();
+        let (group, leaf) = words.split_at(words.len() - 1);
+        let leaf = leaf[0];
+        let toks: Vec<&str> = text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        let siblings = subcommands(group);
+        for (i, t) in toks.iter().enumerate() {
+            if !t.eq_ignore_ascii_case("gp") {
+                continue;
+            }
+            let mut j = i + 1;
+            while toks.get(j).is_some_and(|t| t.starts_with('-')) {
+                j += 1;
+            }
+            if toks.get(j..j + group.len()) != Some(group) {
+                continue;
+            }
+            let mut k = j + group.len();
+            while let Some(t) = toks.get(k) {
+                if *t == leaf {
+                    return true;
+                }
+                if group.is_empty() || !(siblings.contains(*t) || *t == "and" || *t == "or") {
+                    break;
+                }
+                k += 1;
+            }
+        }
+        let quoted = format!("\"{command}");
+        let mut from = 0;
+        while let Some(i) = text[from..].find(&quoted) {
+            let end = from + i + quoted.len();
+            let next = text[end..].chars().next();
+            if !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return true;
+            }
+            from = from + i + 1;
+        }
+        let lits = literals(text);
+        let gap_ok = |g: &str| {
+            g.len() < 40
+                && g.contains(',')
+                && g.chars()
+                    .all(|c| c.is_ascii_lowercase() || " \t\n,.()&_:".contains(c))
+        };
+        for a in 0..lits.len() {
+            let fits = words.iter().enumerate().all(|(n, w)| {
+                lits.get(a + n).is_some_and(|l| l.2 == *w)
+                    && (n == 0 || gap_ok(&text[lits[a + n - 1].1 + 1..lits[a + n].0]))
+            });
+            if !fits {
+                continue;
+            }
+            if words.len() > 1 {
+                return true;
+            }
+            let before = text[..lits[a].0].trim_end();
+            if before.ends_with('[') || before.ends_with(".arg(") {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Every command gp runs, as `gp self commands` lists them.
+    fn commands() -> Vec<String> {
+        let mut out = Vec::new();
+        crate::cli_doc::walk(crate::steps::root(), "", &mut |w, c, leaf| {
+            if !w.is_empty() && crate::cli_tree::runnable(c, leaf) {
+                out.push(w.to_owned());
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn every_command_has_a_row_and_every_row_a_command() {
+        let have = commands();
+        let missing: Vec<&String> = have
+            .iter()
+            .filter(|c| !REACH.iter().any(|r| r.command == c.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "commands with no row in REACH (say what reaches each): {missing:?}"
+        );
+        let stale: Vec<&str> = REACH
+            .iter()
+            .map(|r| r.command)
+            .filter(|c| !have.iter().any(|h| h == c))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "rows of REACH that name no command: {stale:?}"
+        );
+        for r in REACH.iter().filter(|r| r.by == By::Alias) {
+            assert!(
+                have.iter().any(|h| h == r.at),
+                "{} is an alias of {}, which isn't a command",
+                r.command,
+                r.at
+            );
+        }
+    }
+
+    /// The test issue 204 asks for: a command reached by nothing that makes
+    /// it public fails, and so does a row whose file doesn't show it. A
+    /// ladder's row is held to the ladders' code, an MCP tool's to gp-mcp's
+    /// tools, the page's to its routes and scripts.
+    #[test]
+    fn a_public_command_is_reached_where_its_row_says() {
+        let mut wrong = Vec::new();
+        for r in REACH.iter().filter(|r| r.by.public()) {
+            if !may_show(r.by, r.at) {
+                wrong.push(format!(
+                    "{}: {} can't show a {:?} reach",
+                    r.command, r.at, r.by
+                ));
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(root().join(r.at)) else {
+                wrong.push(format!("{}: no file {}", r.command, r.at));
+                continue;
+            };
+            if !names(&code_of(r.at, &text), r.command) {
+                wrong.push(format!("{}: {} doesn't name it", r.command, r.at));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Each action the page starts (crate::serve::jobs::ACTIONS) is the
+    /// page's reach of its command.
+    #[test]
+    fn the_page_s_actions_are_its_commands() {
+        for a in crate::serve::jobs::ACTIONS {
+            assert!(
+                REACH
+                    .iter()
+                    .any(|r| r.command == a.command && r.by.public()),
+                "the page's {} runs gp {}, which has no public row",
+                a.name,
+                a.command
+            );
+        }
+    }
+
+    /// A hidden command's row names a file here that names it (the games
+    /// checkout's aren't here to read).
+    #[test]
+    fn a_hidden_command_s_row_names_a_file_that_names_it() {
+        let mut wrong = Vec::new();
+        for r in REACH.iter().filter(|r| !r.by.public()) {
+            if matches!(r.by, By::Alias | By::Nothing | By::Games) {
+                continue;
+            }
+            match std::fs::read_to_string(root().join(r.at)) {
+                Ok(text) if names(&text, r.command) => {}
+                Ok(_) => wrong.push(format!("{}: {} doesn't name it", r.command, r.at)),
+                Err(_) => wrong.push(format!("{}: no file {}", r.command, r.at)),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_name_is_found_in_its_forms() {
+        assert!(names(
+            "run gp mechanic log, pin and problem GAME",
+            "mechanic pin"
+        ));
+        assert!(names("`gp --json loop steps`", "loop steps"));
+        assert!(names("command: \"corpus verify\",", "corpus verify"));
+        assert!(names(
+            "vec![\"model\".as_ref(), \"questions\".as_ref()]",
+            "model questions"
+        ));
+        assert!(names(".args([\"progress\", \"--next\"])", "progress"));
+        assert!(!names("the model checks it", "model check"));
+        assert!(!names("gp mechanic logs", "mechanic log"));
+        assert!(!names("\"corpus verifying\"", "corpus verify"));
+    }
 }
