@@ -30,7 +30,7 @@
 //! | `GET /api/clips/N.measure.json` | A clip's measurements, when `gp mechanic contacts` wrote them |
 //! | `POST /api/clips/stage` | Whether a clip about to be handed off spans a stage |
 //! | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone; nothing is written |
-//! | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and gp next reads them |
+//! | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and gp progress --next reads them |
 //! | `GET /api/rebuild/status`, `/api/rebuild/profiles`, `POST /api/rebuild/build`, `/api/rebuild/start`, `GET /rebuild/*` | The rebuild played live ([`super::live`]) |
 //! | `GET /api/rebuild/status?ask=ID`, `POST /api/rebuild/build` and `/api/rebuild/start` with `ask`, `GET /rebuild-ask/ID/*` | A gate card's look: the model as the card's patch would leave it ([`super::ask_look`]) |
 
@@ -1779,11 +1779,11 @@ fn build_look(s: &Server, rb: &super::review::Rebuild, id: &str) -> Response {
 /// `GET /api/rebuild/scores`: no score. The gate's status file it read
 /// (`work/refine/GAME/status.json`) is written by nothing now, and no page
 /// asks for this route; a game's scores are gp serve's background store,
-/// which `gp next` reads (GitHub issue 276).
+/// which `gp progress --next` reads (GitHub issue 276).
 fn scores() -> Response {
     Response::json(&json!({
         "status": null,
-        "why": "no score here: a game's clips are scored by gp serve's background work, and gp next says where they stand",
+        "why": "no score here: a game's clips are scored by gp serve's background work, and gp progress --next says where they stand",
     }))
 }
 
